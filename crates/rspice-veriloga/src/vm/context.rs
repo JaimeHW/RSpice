@@ -2840,7 +2840,14 @@ impl VmContext {
     /// at this evaluation's point: its event-state lane, committed in place of
     /// this evaluation's own, and its task and assignment journals, which hold
     /// the event bodies' effects and this point's other tasks once.
-    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext) {
+    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext, bound_slot: Option<usize>) {
+        // Keep the left-limit equations. Both passes constrain the *next*
+        // interval. The lowering encodes an invalid request as a negative
+        // value so it also survives the minimum across the two passes.
+        if let Some(index) = bound_slot {
+            let bound = self.variables[index].min(pass.variables[index]);
+            self.variables.write_evaluated(index, bound);
+        }
         self.event_lane_after.clear();
         let mut stepped = false;
         // Edge flags are trial inputs. A task-only wake must neither

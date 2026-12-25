@@ -180,6 +180,94 @@ endmodule
 "#;
 
 #[test]
+fn event_bound_is_replayed_after_rejection_and_expires_at_the_following_point() {
+    for event in ["timer(1.0)", "cross(V(p,n)-0.5,1)"] {
+        for cap in [1e-5_f64, 0.0] {
+            for stamp in [false, true] {
+                let mut device = compile_device(
+                    "B",
+                    &format!(
+                        "module bounds(p,n); inout p,n; electrical p,n; real held;
+                     analog begin
+                        $bound_step(0.5);
+                        @({event}) begin held=2; $bound_step({cap:?}); $discontinuity(0); end
+                        I(p,n)<+V(p,n)+held;
+                     end endmodule"
+                    ),
+                );
+                device.set_analysis_type(2);
+                let run = |device: &mut VerilogADevice, time: f64, dt: f64, v: f64, held: f64| {
+                    device.set_time(time);
+                    device.set_timestep(dt);
+                    if stamp {
+                        let mut rhs = 0.0;
+                        device
+                            .try_stamp(&[v], |_, _, _| {}, |_, value| rhs += value)
+                            .unwrap();
+                        assert_eq!(rhs, -held);
+                    } else {
+                        device.update_voltages(&[v]);
+                        assert_eq!(device.try_evaluate().unwrap()[0], v + held);
+                    }
+                };
+                run(&mut device, 0.0, 0.0, 0.0, 0.0);
+                device.advance_state();
+                run(&mut device, 0.5, 0.5, 0.0, 0.0);
+                assert_eq!(device.try_transient_bound_step().unwrap(), Some(0.5));
+                device.advance_state();
+                let mut saved = rspice_veriloga::device::VerilogAEvaluationSnapshot::default();
+                device.capture_evaluation_state(&mut saved);
+                for _ in 0..2 {
+                    device.restore_evaluation_state(&saved).unwrap();
+                    run(&mut device, 1.0, 0.5, 1.0, 0.0);
+                    assert!(device.discontinuity_pending(), "{event}");
+                    assert_eq!(
+                        device.try_transient_bound_step().unwrap(),
+                        Some(cap),
+                        "{event}"
+                    );
+                }
+                device.advance_state();
+                run(&mut device, 1.0 + 1e-6, 1e-6, 1.0, 2.0);
+                assert!(!device.discontinuity_pending());
+                assert_eq!(device.try_transient_bound_step().unwrap(), Some(0.5));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_settled_digital_edge_can_request_the_next_step() {
+    let report = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    })
+    .compile_runtime(
+        "module digital_bound(p,n); inout p,n; electrical p,n; logic clk;
+         analog begin @(posedge clk) $bound_step(1e-5); I(p,n)<+V(p,n); end endmodule",
+        Some("digital_bound"),
+    )
+    .unwrap();
+    let edge = usize::from(report.canonical_ir.hir.discrete_edges[0].value);
+    let mut device =
+        VerilogADevice::try_new_with_canonical_ir("D", report.model, &report.canonical_ir, &[1, 0])
+            .unwrap();
+    device.set_analysis_type(2);
+    for (time, dt, sample, expected) in [
+        (0.0, 0.0, 0.0, None),
+        (1.0, 1.0, 1.0, Some(1e-5)),
+        (1.0 + 1e-6, 1e-6, 0.0, None),
+    ] {
+        device.set_time(time);
+        device.set_timestep(dt);
+        device.sample_discrete_state(edge, sample).unwrap();
+        stamp_once(&mut device, &[1.0]);
+        assert_eq!(device.try_transient_bound_step().unwrap(), expected);
+        device.advance_state();
+    }
+}
+
+#[test]
 fn invalid_requests_survive_reduction_in_either_order_only_when_active() {
     for expression in ["sqrt(V(p,n))", "1.0/V(p,n)", "-1.0"] {
         for finite_first in [true, false] {

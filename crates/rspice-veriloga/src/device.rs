@@ -4328,8 +4328,8 @@ impl VerilogADevice {
     /// `$abstime`, the analog values and every operator output at their left
     /// limit there, with the settled discrete values for event reads.
     /// Only what the bodies leave is kept — the event-state lane,
-    /// the task and assignment journals, a `$discontinuity` and the next
-    /// timer — so the trial's equations and the operator histories it commits
+    /// the task and assignment journals, solver hints and the next timer
+    /// — so the trial's equations and the operator histories it commits
     /// are the left limit's, while its tasks, a `$finish` among them, and a
     /// mixed module's analog occurrences are the event's, inside the trial
     /// that finds it. A lane that moved restarts integration from the point
@@ -4344,7 +4344,8 @@ impl VerilogADevice {
             return Ok(());
         }
         let mut pass = self.event_image(false, evaluate)?;
-        self.context.take_event_pass(&mut pass.context);
+        self.context
+            .take_event_pass(&mut pass.context, self.facts.bound_step_slot);
         if pass.discontinuity_pending()
             && let Some(slot) = self.facts.discontinuity_slot
             && let Some(flags) = pass.context.variables.get(slot).copied()

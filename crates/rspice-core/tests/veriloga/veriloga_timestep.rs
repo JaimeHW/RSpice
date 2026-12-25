@@ -33,6 +33,46 @@ endmodule
 "#;
 
 #[test]
+fn a_timer_caps_exactly_the_outgoing_interval() {
+    let model = write_model(
+        &format!("event_cap_{}.va", std::process::id()),
+        "module event_cap(p); inout p; electrical p;
+         analog begin
+            $bound_step(0.5);
+            @(timer(1.0)) $bound_step(1e-5);
+            I(p)<+V(p);
+         end endmodule",
+    );
+    let deck = Netlist::parse(&format!(
+        "event cap\nX1 out event_cap\nI1 0 out 1\n.va \"{model}\" event_cap\n.end\n"
+    ))
+    .unwrap();
+    for spice_dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
+        let result = Engine::new(SimulationConfig {
+            spice_dialect,
+            ..SimulationConfig::default()
+        })
+        .run_tran(&deck, 2.0, 0.25)
+        .unwrap();
+        let at = result
+            .time
+            .iter()
+            .position(|time| *time == 1.0)
+            .expect("timer landing");
+        let dt = result.time[at + 1] - result.time[at];
+        assert!(
+            dt > 0.0 && dt <= 1e-5 + f64::EPSILON,
+            "{spice_dialect:?}: dt={dt}"
+        );
+        assert!(
+            result.time[at + 1..].windows(2).any(|w| w[1] - w[0] > 1e-4),
+            "cap did not expire"
+        );
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
 fn switch_branch_currents_follow_both_transient_mode_changes() {
     let model = write_model(
         &format!("switch_modes_{}.va", std::process::id()),
