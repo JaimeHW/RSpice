@@ -10,11 +10,14 @@ cargo test --release --locked -p rspice-core --test periodic --test small_signal
 cargo core-lib-test --locked --no-fail-fast -- --test-threads=3
 cargo test --locked -p rspice-core -p rspice-cli -p rspice-conformance --test generated --test veriloga --no-fail-fast -- --test-threads=2 veriloga_hb generated_hb generated_envelope veriloga_noise::
 cargo test --locked -p rspice-cli -p rspice-core -p rspice-conformance --test advanced_outputs --test advanced_cancellation --test control_noise --test control_stability --test noise_continuous --test periodic_cards --test quasiperiodic_execution --test sp_noise_output --no-fail-fast -- --test-threads=2
+cargo test --locked -j 2 -p rspice-simulation -p rspice-results -p rspice-cli -p rspice-conformance --lib --no-fail-fast -- --test-threads=2 nyquist noise stability rf_analysis sampled_pnoise
 python RF_AUDIT/test_replay.py
 python RF_AUDIT/replay.py target/release/rspice.exe --out target/rf-replay
 ```
 
 On Linux the CLI is `target/release/rspice`. Building alongside the conformance package enables the native Verilog-A backend and a selection of generated compact models. Use the same packages, features, toolchain and build profile on both sides of a timing comparison. Do not infer release speed from a debug CLI.
+
+To run the two normally ignored live BSIM tests, set `RSPICE_NGSPICE_EXE` to the ngspice-46 console executable, then run `cargo test --locked -p rspice-core-devices --lib live_ngspice_oracle_dc_and_charge -- --ignored --test-threads=1`.
 
 The replay evaluates the 44 original checks and two additional cases. R44 runs even without `--bench`. Missing IDs, incomplete axes, nonfinite values and wrong complex phases fail the run. The Linux CLI job runs the mutation tests and the replay. To reproduce the historical 24/20 result, use the archived runner at `b6bc347750` against a release executable built from `4d3ea3b38f`. The current replay enforces more checks.
 
