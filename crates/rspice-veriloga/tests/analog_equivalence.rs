@@ -186,3 +186,27 @@ fn pure_math_has_the_same_meaning_in_bounds_and_equations() {
         );
     }
 }
+
+#[test]
+fn invalid_range_arithmetic_identifies_the_source_parameter() {
+    for (expr, op) in [("sqrt(-1.0)", "sqrt"), ("1.0/0.0", "division")] {
+        let source = format!(
+            "module m(p); inout p; electrical p;
+        parameter real width=4 from ({expr}:inf); analog I(p)<+width*V(p); endmodule"
+        );
+        let error = rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("width") && error.contains(op) && error.contains("non-finite"),
+            "{error}"
+        );
+    }
+    gain(
+        "parameter real k=4 from (-inf:inf) exclude (0 && 1/0);",
+        "I(p,n)<+k*V(p,n);",
+        4.0,
+    );
+}

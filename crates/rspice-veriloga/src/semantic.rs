@@ -2688,6 +2688,7 @@ impl SemanticAnalyzer {
                 for excluded in &mut range.exclude {
                     *excluded = self.normalize_integer_expression(excluded)?;
                 }
+                self.check_range_arithmetic(parameter, &range, &param_names)?;
                 let range = self.parse_range(&range, &param_names);
                 if let Some((min, max)) = range
                     .min
@@ -11863,6 +11864,14 @@ impl SemanticAnalyzer {
             }
             Expression::Binary(b) => {
                 let l = eval(&b.left)?;
+                if ((b.op == BinaryOp::And && !l.is_truthy())
+                    || (b.op == BinaryOp::Or && l.is_truthy()))
+                    && analyzer.is_none_or(|a| {
+                        a.logical_pass(expr, LogicalPass::Lower) != LogicalPass::Preserve
+                    })
+                {
+                    return Some(ConstantValue::Integer(i64::from(l.is_truthy())));
+                }
                 let r = eval(&b.right)?;
                 Some(match b.op {
                     BinaryOp::CheckedValue | BinaryOp::DiscreteValue => return None,
@@ -12033,6 +12042,58 @@ impl SemanticAnalyzer {
             .map(|(name, value)| (name.clone(), ConstantValue::Real(*value)))
             .collect();
         Self::eval_const_value_with(expr, &typed_env).map(ConstantValue::as_f64)
+    }
+
+    /// Reject invalid arithmetic before a NaN can enter two copies of a
+    /// range and fail IR equality. Explicit infinity remains a legal endpoint.
+    fn check_range_arithmetic(
+        &self,
+        parameter: &ParameterDecl,
+        range: &ParameterRange,
+        names: &HashSet<SmolStr>,
+    ) -> CompileResult<()> {
+        for expr in range
+            .bounds
+            .iter()
+            .flat_map(|b| [b.lower.as_ref(), b.upper.as_ref()])
+            .flatten()
+            .chain(&range.exclude)
+        {
+            if Self::references_identifiers(expr, names) {
+                // Instance setup checks computed bounds after applying overrides.
+                continue;
+            }
+            let Some(value) = self.eval_const(expr) else {
+                continue;
+            };
+            if value.is_finite() {
+                continue;
+            }
+            let mut endpoint = expr;
+            while let Expression::Unary(unary) = endpoint
+                && matches!(unary.op, UnaryOp::Pos | UnaryOp::Neg)
+            {
+                endpoint = &unary.operand;
+            }
+            if matches!(endpoint, Expression::Identifier(id) if id.name == "inf") {
+                continue;
+            }
+            let operation = match endpoint {
+                Expression::Call(call) => call.name.as_str(),
+                Expression::Binary(b) if matches!(b.op, BinaryOp::Div | BinaryOp::IntDiv) => {
+                    "division"
+                }
+                _ => "arithmetic",
+            };
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "parameter '{}' range {operation} produced a non-finite value ({value})",
+                    parameter.name
+                )),
+                expr.span(),
+            )));
+        }
+        Ok(())
     }
 
     fn parse_range(
@@ -12597,6 +12658,7 @@ impl SemanticAnalyzer {
             );
             return Ok(());
         }
+        self.check_range_arithmetic(parameter, range, names)?;
         let typed = self.parse_range(range, names);
         let Some(Expression::ArrayLiteral(value)) = value else {
             return Ok(());
