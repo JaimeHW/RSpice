@@ -54,8 +54,14 @@ impl Decay {
 pub(crate) struct SourceStepLimits {
     /// The bound from tones that are present throughout the run.
     continuous: Option<Value>,
-    delayed: Vec<(Value, Value)>,
+    timed: Vec<TimedLimit>,
     decays: Vec<Decay>,
+}
+
+struct TimedLimit {
+    start: Value,
+    end: Value,
+    step: Value,
 }
 
 impl SourceStepLimits {
@@ -90,14 +96,21 @@ impl SourceStepLimits {
                 amplitude,
                 frequency,
                 delay,
+                damping,
+                cycles,
                 ..
             } => {
                 let frequency = VoltageSources::resolve_sin_frequency(*frequency, context);
-                self.tone(*amplitude, frequency, *delay);
+                let duration = VoltageSources::sin_burst_duration(*cycles, frequency);
+                self.tone_until(*amplitude, frequency, *delay, duration);
+                if *amplitude != 0.0 {
+                    self.envelope(*delay, *damping);
+                }
             }
             SourceSpec::MultiTone(source) => {
-                for tone in source.tones() {
-                    self.tone(tone.amplitude, tone.frequency, source.delay);
+                if let Some(highest) = source.highest_frequency() {
+                    self.tone(1.0, highest, source.delay);
+                    self.envelope(source.delay, source.damping);
                 }
             }
             SourceSpec::Exp {
@@ -176,24 +189,48 @@ impl SourceStepLimits {
     }
 
     fn tone(&mut self, amplitude: Value, frequency: Value, delay: Value) {
+        self.tone_until(amplitude, frequency, delay, None);
+    }
+
+    fn tone_until(
+        &mut self,
+        amplitude: Value,
+        frequency: Value,
+        delay: Value,
+        duration: Option<Value>,
+    ) {
         let frequency = frequency.abs();
         if amplitude == 0.0 || !frequency.is_finite() || frequency <= 0.0 {
             return;
         }
         let step = (8.0 * SINE_CHORD_TOLERANCE).sqrt() / (std::f64::consts::TAU * frequency);
-        if delay <= 0.0 {
+        self.bound(delay, duration.map_or(Value::INFINITY, |d| delay + d), step);
+    }
+
+    fn envelope(&mut self, delay: Value, damping: Value) {
+        // QSPICE freezes only the phase at NCYCLES. The envelope continues
+        // from the original onset. A growing exponential cannot be retired.
+        if damping > 0.0 {
+            self.decay(delay, damping.recip());
+        } else if damping < 0.0 {
+            self.bound(delay, Value::INFINITY, 0.04 / -damping);
+        }
+    }
+
+    fn bound(&mut self, start: Value, end: Value, step: Value) {
+        if start <= 0.0 && end.is_infinite() {
             self.continuous = Some(self.continuous.map_or(step, |old| old.min(step)));
-        } else {
-            self.delayed.push((delay, step));
+        } else if end > 0.0 {
+            self.timed.push(TimedLimit { start, end, step });
         }
     }
 
     #[inline]
     pub(crate) fn limit(&self, time: Value, maximum: Value) -> Value {
         let start = self.continuous.map_or(maximum, |bound| maximum.min(bound));
-        let bound = self.delayed.iter().fold(start, |bound, &(delay, step)| {
-            if time >= delay {
-                bound.min(step)
+        let bound = self.timed.iter().fold(start, |bound, tone| {
+            if time >= tone.start && time < tone.end {
+                bound.min(tone.step)
             } else {
                 bound
             }
@@ -208,6 +245,32 @@ impl SourceStepLimits {
 mod tests {
     use super::*;
     use crate::config::SpiceDialect;
+
+    #[test]
+    fn a_burst_only_releases_its_own_carrier_at_the_resolved_clock() {
+        let mut limits = SourceStepLimits::default();
+        let end = 0.1 + 1.25 / 1e6;
+        let burst = SourceSpec::Sin {
+            amplitude: 1.0,
+            frequency: -1e6,
+            phase: 0.0,
+            offset: 0.0,
+            delay: 0.1,
+            damping: 1e3,
+            cycles: Some(1.25),
+        };
+        limits.include(&burst, None);
+        let active = limits.limit(0.1, 1.0);
+        assert!(active < 3e-8);
+        let held = limits.limit(end, 1.0);
+        assert!((4e-5..5e-5).contains(&held));
+        assert_eq!(limits.limit(0.2, 1.0), 1.0);
+        limits.tone(1.0, 1e3, 0.0);
+        let other = limits.limit(0.0, 1.0);
+        assert_eq!(limits.limit(end, 1.0), other);
+        assert_eq!(limits.limit(end.next_down(), 1.0), active);
+        assert_eq!(limits.limit(end, 1e-6), 1e-6);
+    }
 
     #[test]
     fn a_signed_burst_reverses_phase_but_keeps_the_same_clock() {
