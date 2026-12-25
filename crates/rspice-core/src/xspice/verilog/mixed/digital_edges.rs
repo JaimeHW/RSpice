@@ -56,6 +56,10 @@ struct WatchList {
     participants: Vec<(usize, Vec<DiscreteAnalogInput>)>,
 }
 
+/// Signal -> (watched edge mask, index in the participant table).
+/// Only watched signals need storage, even in a large integrated netlist.
+type WatchIndex = BTreeMap<usize, Vec<(u8, usize)>>;
+
 #[derive(Clone)]
 struct ComputedEvents {
     inputs: Arc<BTreeMap<DigitalSignalId, Vec<usize>>>,
@@ -84,6 +88,10 @@ pub(crate) struct AnalogEdgeLatch {
     /// so another edge later in the same tick starts a fresh event body.
     pending: Vec<u8>,
     participants: Arc<[(usize, Vec<DiscreteAnalogInput>)]>,
+    index: Option<Arc<WatchIndex>>,
+    changed: Vec<usize>,
+    #[cfg(test)]
+    visits: usize,
     rounds: BTreeMap<usize, DigitalEventRounds>,
     /// Part of the trial image. On restart these pure baselines are rebuilt
     /// from the restored signal values, so checkpoints carry no extra state.
@@ -104,6 +112,22 @@ impl AnalogEdgeLatch {
             mut watched,
             participants,
         } = watches;
+        // For small designs a linear walk costs less than maintaining
+        // another signal index. Share the large immutable index on rollback.
+        self.index = (participants.len() >= 32).then(|| {
+            let mut index = WatchIndex::new();
+            for (position, (_, inputs)) in participants.iter().enumerate() {
+                for input in inputs {
+                    if let Some(edge) = input.edge {
+                        index
+                            .entry(usize::from(input.signal))
+                            .or_default()
+                            .push((edge_bit(edge), position));
+                    }
+                }
+            }
+            Arc::new(index)
+        });
         self.participants = participants.into();
         if let Some(computed) = &self.computed {
             for signal in computed.inputs.keys() {
@@ -118,10 +142,16 @@ impl AnalogEdgeLatch {
         self.clear();
     }
 
+    #[cfg(test)]
+    pub(crate) fn use_reference_scan(&mut self) {
+        self.index = None;
+    }
+
     /// Keep another store's watch list, with nothing seen.
     pub(crate) fn inherit(&mut self, source: &Self) {
         self.watched = Arc::clone(&source.watched);
         self.participants = Arc::clone(&source.participants);
+        self.index.clone_from(&source.index);
         self.clear();
     }
 
@@ -174,6 +204,9 @@ impl AnalogEdgeLatch {
             self.seen.resize(self.watched.len(), 0);
             self.seen[index] |= edges;
             self.pending.resize(self.watched.len(), 0);
+            if self.index.is_some() && self.pending[index] == 0 {
+                self.changed.push(index);
+            }
             self.pending[index] |= edges;
         }
         watched & COMPUTED != 0
@@ -223,6 +256,7 @@ impl AnalogEdgeLatch {
     pub(crate) fn clear(&mut self) {
         self.seen.clear();
         self.pending.clear();
+        self.changed.clear();
         self.rounds.clear();
     }
 
@@ -242,20 +276,57 @@ impl AnalogEdgeLatch {
             return;
         }
         let mut latch = std::mem::take(store.analog_edges_mut());
-        for (participant, inputs) in latch.participants.iter() {
+        // Reuse the host's trigger scratch. A signal and a participant
+        // can each occur more than once in an Active round. Restore source
+        // order before sampling, independent of transition order.
+        debug_assert!(triggered.is_empty());
+        if let Some(index) = &latch.index
+            && latch.changed.len() <= latch.participants.len() / 4
+        {
+            for &signal in &latch.changed {
+                let mask = latch.pending[signal];
+                for &(bit, position) in &index[&signal] {
+                    if mask & bit != 0 {
+                        triggered.push(position);
+                    }
+                }
+            }
+            triggered.sort_unstable();
+            triggered.dedup();
+            #[cfg(test)]
+            {
+                latch.visits = triggered.len();
+            }
+        } else {
+            for (position, (_, inputs)) in latch.participants.iter().enumerate() {
+                if inputs.iter().any(|input| {
+                    input.edge.is_some_and(|edge| {
+                        flag(latch.pending[usize::from(input.signal)], edge) == 1.0
+                    })
+                }) {
+                    triggered.push(position);
+                }
+            }
+            #[cfg(test)]
+            {
+                latch.visits = latch.participants.len();
+            }
+        }
+        for position in triggered {
+            let (participant, inputs) = &latch.participants[*position];
+            *position = *participant;
             let edge = |input: &DiscreteAnalogInput| {
                 input
                     .edge
                     .map(|event| flag(latch.pending[usize::from(input.signal)], event))
             };
-            if !inputs.iter().any(|input| edge(input) == Some(1.0)) {
-                continue;
-            }
-            triggered.push(*participant);
             let samples = inputs
                 .iter()
-                .filter(|input| input.edge.is_some() || input.capture.iter()
-                    .any(|&(signal,event)| flag(latch.pending[usize::from(signal)],event) != 0.0))
+                .filter(|input| {
+                    input.edge.is_some() || input.capture.iter().any(|&(signal, event)| {
+                        flag(latch.pending[usize::from(signal)], event) != 0.0
+                    })
+                })
                 .flat_map(|input| {
                     let value = edge(input)
                         .or_else(|| {
@@ -277,7 +348,133 @@ impl AnalogEdgeLatch {
             Arc::make_mut(latch.rounds.entry(*participant).or_default()).push(samples);
         }
         latch.pending.clear();
+        latch.changed.clear();
         *store.analog_edges_mut() = latch;
+    }
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::*;
+
+    fn bank() -> (DigitalSignalStore, usize) {
+        let host = MixedSignalHost::compile(
+            include_str!("../../../../tests/veriloga/fixtures/two.va"),
+            None,
+            "sample",
+            &[1],
+            SchedulerLimits::default(),
+        )
+        .unwrap();
+        let signals = host.digital_plan().signals.len();
+        let mut store = DigitalSignalStore::new(host.digital_plan());
+        // Each instance has two private clocks but shares the data net.
+        let maps: Vec<_> = (0..512)
+            .map(|i| {
+                host.digital_plan()
+                    .signals
+                    .iter()
+                    .map(|signal| match signal.name.as_str() {
+                        "clk" => DigitalSignalId::from(signals + 2 * i),
+                        "clk2" => DigitalSignalId::from(signals + 2 * i + 1),
+                        _ => signal.id,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let watches = watch_list(
+            signals + 1024,
+            maps.iter()
+                .map(|map| (host.discrete_inputs.as_slice(), Some(map.as_slice()))),
+        );
+        store.analog_edges_mut().watch(watches);
+        (store, signals)
+    }
+
+    fn round(
+        store: &mut DigitalSignalStore,
+        start: usize,
+        active: usize,
+        triggered: &mut Vec<usize>,
+    ) {
+        triggered.clear();
+        let latch = store.analog_edges_mut();
+        latch.clear();
+        latch.visits = 0;
+        let change = TransitionValues::FourState {
+            previous: FourStateValue::from_u64(1, 0),
+            next: FourStateValue::from_u64(1, 1),
+        };
+        // Reverse publication with two flags each to exercise stable
+        // participant ordering and one capture per control.
+        for i in (0..active * 2).rev() {
+            latch.observe(DigitalSignalId::from(start + i), &change);
+        }
+        AnalogEdgeLatch::finish_active(store, 1, triggered);
+    }
+
+    #[test]
+    fn sparse_index_matches_linear_order_and_snapshots_on_retry() {
+        let (indexed, start) = bank();
+        for count in [0, 1, 16, 512] {
+            let mut reference = indexed.clone();
+            reference.analog_edges_mut().index = None;
+            let mut expected = Vec::new();
+            round(&mut reference, start, count, &mut expected);
+            let mut triggered = Vec::new();
+            for _retry in 0..2 {
+                let mut store = indexed.clone();
+                round(&mut store, start, count, &mut triggered);
+                assert_eq!(triggered.len(), count);
+                assert_eq!(triggered, expected);
+                assert_eq!(store.analog_edges().rounds, reference.analog_edges().rounds);
+                assert_eq!(store.analog_edges().visits, count);
+                assert_eq!(
+                    store
+                        .analog_edges()
+                        .rounds
+                        .values()
+                        .map(|r| r[0].len())
+                        .sum::<usize>(),
+                    6 * count
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual event watcher microbenchmark"]
+    fn sparse_index_benchmark() {
+        let (source, start) = bank();
+        for active in [0, 1, 16, 512] {
+            let iterations = if active == 512 { 128 } else { 2048 };
+            for indexed in [false, true] {
+                let mut store = source.clone();
+                if !indexed {
+                    store.analog_edges_mut().index = None;
+                }
+                let mut triggered = Vec::new();
+                round(&mut store, start, active, &mut triggered);
+                let mut times = Vec::new();
+                for _ in 0..5 {
+                    let now = std::time::Instant::now();
+                    for _ in 0..iterations {
+                        round(&mut store, start, active, &mut triggered);
+                        std::hint::black_box(&triggered);
+                    }
+                    times.push(now.elapsed().as_nanos() / iterations);
+                }
+                times.sort_unstable();
+                let latch = store.analog_edges();
+                let slots = latch.rounds.values().map(|r| r[0].len()).sum::<usize>();
+                println!(
+                    "indexed={indexed} active={active} visits={} slots={slots} ns/round={} ns/participant={:.2}",
+                    latch.visits,
+                    times[2],
+                    times[2] as f64 / active.max(1) as f64
+                );
+            }
+        }
     }
 }
 

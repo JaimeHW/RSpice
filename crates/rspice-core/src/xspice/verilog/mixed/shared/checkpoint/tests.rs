@@ -6,6 +6,10 @@ const OBSERVER: &str = "`timescale 1ns/1ps\nmodule observer(a); input a; electri
     endmodule";
 
 fn fixture(source: &str) -> (MixedDigitalCoordinator, Vec<MixedSignalHost>) {
+    named_fixture(source, &["first", "second"])
+}
+
+fn named_fixture(source: &str, names: &[&str]) -> (MixedDigitalCoordinator, Vec<MixedSignalHost>) {
     let compiled = VerilogACompiler::new(CompilerOptions {
         enable_ams: true,
         ..Default::default()
@@ -13,7 +17,7 @@ fn fixture(source: &str) -> (MixedDigitalCoordinator, Vec<MixedSignalHost>) {
     .compile_runtime(source, None)
     .unwrap();
     let model = Arc::new(compiled.model);
-    let mut hosts: Vec<_> = ["first", "second"]
+    let mut hosts: Vec<_> = names
         .iter()
         .enumerate()
         .map(|(i, name)| {
@@ -48,6 +52,16 @@ fn step(
     time: f64,
     value: f64,
 ) {
+    attempt(coordinator, hosts, time, value, false);
+}
+
+fn attempt(
+    coordinator: &mut MixedDigitalCoordinator,
+    hosts: &mut [MixedSignalHost],
+    time: f64,
+    value: f64,
+    reject: bool,
+) -> Vec<f64> {
     let dt = time - coordinator.accepted_time.unwrap_or(0.0);
     let mut cursor = coordinator.open_trial(time, false).unwrap();
     for host in hosts.iter_mut() {
@@ -63,13 +77,17 @@ fn step(
             host.note_scheduled_activation();
         }
     }
-    let solution = [value, value * 2.0];
+    let mut solution = vec![value; hosts.len()];
+    solution[1] = value * 2.0;
+    let mut rhs = vec![0.0; hosts.len()];
     let mut quiet = false;
     for _ in 0..8 {
         coordinator.advance(&mut cursor, hosts, &solution).unwrap();
         let mut changed = coordinator.synchronize(hosts).unwrap();
-        for host in hosts.iter_mut() {
-            host.stamp(&solution, |_, _, _| {}, |_, _| {}).unwrap();
+        rhs.fill(0.0);
+        for (host, entry) in hosts.iter_mut().zip(&mut rhs) {
+            host.stamp(&solution, |_, _, _| {}, |_, value| *entry += value)
+                .unwrap();
             changed |= host.settle_analog_bridges(&solution).unwrap();
         }
         changed |= coordinator
@@ -88,10 +106,75 @@ fn step(
         }
     }
     assert!(quiet, "shared trial did not settle");
-    for host in hosts {
-        host.accept_trial().unwrap();
+    if reject {
+        for host in hosts {
+            host.reject_trial().unwrap();
+        }
+        coordinator.rollback_trial(cursor);
+    } else {
+        for host in hosts {
+            host.accept_trial().unwrap();
+        }
+        coordinator.commit_trial(cursor);
     }
-    coordinator.commit_trial(cursor);
+    rhs
+}
+
+#[test]
+fn sparse_watcher_trace_matches_linear_scan_across_retry_and_checkpoint() {
+    let source = include_str!("../../../../../../tests/veriloga/fixtures/two.va")
+        .replace(
+            "#1 clk=1; d<=1; clk2<=1;",
+            "#1 if (V(p)>0.25) begin clk=1; d<=1; clk2<=1; end",
+        )
+        .replace("$display(\"sample=%g\",q);", "")
+        .replace("$display(\"q=%g d=%b data=%d\",q,d,data);", "");
+    let names: Vec<_> = (0..32).map(|i| format!("clock{i}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let (mut template, mut templates) = named_fixture(&source, &names);
+    step(&mut template, &mut templates, 0.0, 0.0);
+    let before = template.checkpoint(Default::default()).unwrap();
+    let mut reference = None;
+    for indexed in [false, true] {
+        let mut coordinator = template
+            .restored_checkpoint(&before, Default::default())
+            .unwrap();
+        if !indexed {
+            coordinator
+                .digital
+                .make_mut()
+                .analog_edges_mut()
+                .use_reference_scan();
+        }
+        let mut hosts: Vec<_> = templates
+            .iter()
+            .map(|host| {
+                let image = host.participant_checkpoint(Default::default()).unwrap();
+                host.restored_participant_checkpoint(&image, &coordinator, Default::default())
+                    .unwrap()
+            })
+            .collect();
+        let log = crate::xspice::verilog::mixed::trace::capture(|| {
+            attempt(&mut coordinator, &mut hosts, 1e-9, 0.2, true);
+            assert_eq!(coordinator.checkpoint(Default::default()).unwrap(), before);
+            step(&mut coordinator, &mut hosts, 1e-9, 0.2);
+            let rhs = attempt(&mut coordinator, &mut hosts, 2e-9, 0.2, false);
+            for (i, host) in hosts.iter().enumerate() {
+                let expected = if i == 1 { 12 } else { 0 };
+                assert_eq!(
+                    host.read_digital("data").unwrap(),
+                    format!("{expected:032b}")
+                );
+                assert!((rhs[i] - f64::from(expected) / 1000.0).abs() < 1e-12);
+            }
+        });
+        let result = (log, coordinator.checkpoint(Default::default()).unwrap());
+        if let Some(reference) = &reference {
+            assert_eq!(&result, reference);
+        } else {
+            reference = Some(result);
+        }
+    }
 }
 
 #[test]

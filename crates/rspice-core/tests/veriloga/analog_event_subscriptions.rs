@@ -72,6 +72,90 @@ fn event_divider(label: &str, text: &str, initial: f64, expected: f64) {
     }
 }
 
+#[path = "../common/allocations.rs"]
+#[allow(dead_code)]
+mod allocations;
+
+/// Whole-engine counterpart to the watcher microbenchmark. The two
+/// models differ only in whether the private clock toggles. Measure
+/// warm builds plus the accepted trajectory and check every output.
+#[test]
+#[ignore = "manual AMS event throughput experiment"]
+fn sparse_watcher_throughput() {
+    use std::fmt::Write;
+    use std::time::Instant;
+    let model = r#"`timescale 1ns/1ps
+module clocked(p);
+    inout p; electrical p;
+    reg clk,d; real held=0;
+    initial begin clk=0; d=0; repeat(20) #1 clk=~clk; end
+    analog begin
+        @(posedge clk) held=held+1.0+d;
+        I(p)<+(V(p)-held)/1000;
+    end
+endmodule"#;
+    let clocked = Source::new(model);
+    let resting = Source::new(
+        &model
+            .replace("clocked", "resting")
+            .replace("repeat(20) #1 clk=~clk;", ""),
+    );
+    for active in [0, 1, 16, 64] {
+        let mut text = format!(
+            "* watcher throughput\n.va \"{}\" clocked module=clocked\n.va \"{}\" resting module=resting\n",
+            clocked.path(),
+            resting.path()
+        );
+        for i in 0..64 {
+            let kind = if i < active { "clocked" } else { "resting" };
+            writeln!(&mut text, "X{i} p{i} {kind}\nR{i} p{i} 0 1k").unwrap();
+        }
+        text.push_str(".end\n");
+        let deck = Netlist::parse(&text).unwrap();
+        let engine = Engine::default();
+        let mut reference = None;
+        for run in 0..4 {
+            let start = Instant::now();
+            let (result, stats) =
+                allocations::measured_stats(|| engine.run_tran(&deck, 21e-9, 0.5e-9).unwrap());
+            let seconds = start.elapsed().as_secs_f64();
+            let end = *result.time.last().unwrap();
+            assert!((end - 21e-9).abs() < 1e-16);
+            let steps = result.time.len();
+            let mut waveform = Vec::new();
+            for i in 0..64 {
+                let node = format!("p{i}");
+                let want = if i < active { 5.0 } else { 0.0 };
+                assert!((voltage(&result, &node, end) - want).abs() < 1e-6);
+                let slot = result
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(&node))
+                    .unwrap()
+                    + 1;
+                waveform.extend(
+                    result
+                        .try_voltage_waveform(slot)
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.to_bits()),
+                );
+            }
+            if run == 0 {
+                reference = Some((result.time, waveform));
+            } else {
+                assert_eq!(reference.as_ref().unwrap(), &(result.time, waveform));
+                println!(
+                    "active={active} run={run} steps={steps} seconds={seconds:.6} steps/s={:.2} allocations={} bytes={}",
+                    steps as f64 / seconds,
+                    stats.calls,
+                    stats.bytes
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn explicit_returns_chain_and_settle_across_multiple_instances() {
     let text = include_str!("fixtures/two.va")
