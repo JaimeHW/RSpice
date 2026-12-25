@@ -202,12 +202,13 @@ impl PreparedSampling {
     pub(super) fn prepare(
         request: &PeriodicNoiseSampling,
         state: &HbSolverState,
-        names: &[String],
-        nodes: (usize, Option<usize>),
+        probes: &NoiseProbeNodes<'_>,
+        nodes: (Option<usize>, Option<usize>),
         frequency: Value,
         abort: &dyn AbortSignal,
     ) -> Result<Self, SimulationError> {
         request.validate().map_err(invalid)?;
+        let names = probes.names;
         let make_sample = |nodes: (Option<usize>, Option<usize>),
                            edge: Option<&PeriodicNoiseEdge>,
                            phase: Value|
@@ -265,7 +266,7 @@ impl PreparedSampling {
         } else {
             0.0
         };
-        let (output, output_evidence) = make_sample((Some(nodes.0), nodes.1), edge, phase)?;
+        let (output, output_evidence) = make_sample(nodes, edge, phase)?;
         let (reference, reference_evidence, delay_cycles) = if let PeriodicNoiseSampling::Delay {
             reference_node,
             reference_ref,
@@ -274,20 +275,7 @@ impl PreparedSampling {
             ..
         } = request
         {
-            let resolve = |name: &str| -> Result<Option<usize>, SimulationError> {
-                if name == "0" || name.eq_ignore_ascii_case("gnd") {
-                    return Ok(None);
-                }
-                names
-                    .iter()
-                    .position(|node| node.eq_ignore_ascii_case(name.trim()))
-                    .map(Some)
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "sampled PNOISE reference node {name:?} was not found"
-                        ))
-                    })
-            };
+            let resolve = |name: &str| probes.resolve(name, "sampled reference");
             let reference_nodes = (
                 resolve(reference_node)?,
                 reference_ref.as_deref().map(resolve).transpose()?.flatten(),
@@ -305,10 +293,25 @@ impl PreparedSampling {
         } else {
             (None, None, 0.0)
         };
+        // Serialized evidence need not carry the netlist's entire dialect
+        // policy. Canonicalize only aliases actually resolved to ground.
+        let mut retained_request = request.clone();
+        if let PeriodicNoiseSampling::Delay {
+            reference_node,
+            reference_ref,
+            ..
+        } = &mut retained_request
+        {
+            for terminal in std::iter::once(reference_node).chain(reference_ref.iter_mut()) {
+                if probes.ground.is_ground(terminal) {
+                    *terminal = "0".into();
+                }
+            }
+        }
         Ok(Self {
             evidence: PeriodicNoiseSamplingEvidence {
                 carrier_frequency_hz: frequency,
-                request: request.clone(),
+                request: retained_request,
                 output: output_evidence,
                 reference: reference_evidence,
                 nominal_delay_seconds: reference.as_ref().map(|_| delay_cycles / frequency),

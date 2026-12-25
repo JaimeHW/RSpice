@@ -13,8 +13,11 @@ fn prepare(request: &PeriodicNoiseSampling) -> Result<PreparedSampling, Simulati
     PreparedSampling::prepare(
         request,
         &sine_state(),
-        &["out".into()],
-        (0, None),
+        &NoiseProbeNodes {
+            names: &["out".into()],
+            ground: crate::netlist::GroundPolicy::NgspiceGnd,
+        },
+        (Some(0), None),
         1.0,
         &NoAbort,
     )
@@ -141,8 +144,11 @@ fn sampled_pnoise_delay_preserves_different_probe_slopes_and_fractional_phase() 
     let prepared = PreparedSampling::prepare(
         &request,
         &state,
-        &["out".into(), "reference".into()],
-        (0, None),
+        &NoiseProbeNodes {
+            names: &["out".into(), "reference".into()],
+            ground: crate::netlist::GroundPolicy::NgspiceGnd,
+        },
+        (Some(0), None),
         1.0,
         &NoAbort,
     )
@@ -222,8 +228,11 @@ fn sampled_pnoise_crossing_search_resolves_close_pairs_and_refuses_tangencies() 
         PreparedSampling::prepare(
             &request,
             &sine_state(),
-            &["out".into()],
-            (0, None),
+            &NoiseProbeNodes {
+                names: &["out".into()],
+                ground: crate::netlist::GroundPolicy::NgspiceGnd
+            },
+            (Some(0), None),
             1.0,
             &crate::abort_signal::ImmediateAbort
         ),

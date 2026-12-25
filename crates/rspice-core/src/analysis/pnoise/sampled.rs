@@ -68,11 +68,10 @@ impl PeriodicNoiseSamplingEvidence {
             }
             Ok(())
         };
-        let same_node = |first: &str, second: &str| {
-            let is_ground = |s: &str| s == "0" || s.eq_ignore_ascii_case("gnd");
-            first.trim().eq_ignore_ascii_case(second.trim())
-                || (is_ground(first) && is_ground(second))
-        };
+        // Ground was canonicalized during elaboration. A retained "gnd"
+        // can be an independent node in an Xyce circuit.
+        let same_node =
+            |first: &str, second: &str| first.trim().eq_ignore_ascii_case(second.trim());
         match &self.request {
             PeriodicNoiseSampling::Phase { phase_degrees } => {
                 point(&self.output, None)?;

@@ -9,6 +9,106 @@ use rspice_core::{Netlist, NoAbort};
 use std::f64::consts::TAU;
 
 #[test]
+fn pnoise_output_respects_ground_policy_for_either_leg_and_rejects_unknowns() {
+    use rspice_core::engine::SpiceDialect;
+    use rspice_core::netlist::NetlistParseOptions;
+    for (dialect, preprocess, alias) in [
+        (SpiceDialect::Ngspice, "", "gNd"),
+        (
+            SpiceDialect::Xyce,
+            ".PREPROCESS REPLACEGROUND TRUE",
+            "ground",
+        ),
+        (SpiceDialect::Xyce, ".PREPROCESS REPLACEGROUND TRUE", "GND!"),
+        (SpiceDialect::Xyce, ".PREPROCESS REPLACEGROUND FALSE", "0"),
+    ] {
+        let netlist = Netlist::parse_with_options(
+            &format!("noise references\n{preprocess}\nR1 out 0 50\n.end\n"),
+            NetlistParseOptions {
+                spice_dialect: Some(dialect),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let run = |node: &str, reference: Option<&str>| {
+            engine.run_pnoise(&netlist, 1e6, &[1e3, 1e4], node, reference, None, 1)
+        };
+        let single = run("out", None).unwrap();
+        for (node, reference) in [("out", "0"), ("out", alias), (alias, "out")] {
+            assert_eq!(
+                run(node, Some(reference)).unwrap().output_noise,
+                single.output_noise
+            );
+        }
+        for (node, reference) in [("missing", "out"), ("out", "missing")] {
+            assert!(
+                run(node, Some(reference))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("missing")
+            );
+        }
+    }
+}
+
+#[test]
+fn pnoise_delay_preserves_xyce_live_ground_name_across_renaming() {
+    use rspice_core::engine::SpiceDialect;
+    use rspice_core::netlist::NetlistParseOptions;
+    let run = |name: &str| {
+        let netlist = Netlist::parse_with_options(
+            &format!(
+                "reference delay
+.PREPROCESS REPLACEGROUND FALSE
+V1 in 0 SIN(0 1 1meg)
+RS in out 50
+RL out 0 50
+Vss {name} 0 SIN(0 0.25 1meg)
+Rss {name} 0 10k
+.PNOISE DEC 2 1k 10k OUT=V(out,0) MAXSIDEBAND=1 SAMPLING=delay REFOUT=V(out,{name}) PERIODS=1
+.end"
+            ),
+            NetlistParseOptions {
+                spice_dialect: Some(SpiceDialect::Xyce),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rspice_core::netlist::AnalysisCommand::Pnoise(card) = &netlist.analyses[0] else {
+            panic!()
+        };
+        let engine = Engine::default();
+        let carrier = engine
+            .run_hb(&netlist, HbConfig::new(1e6).with_harmonics(4))
+            .unwrap();
+        let result = engine
+            .run_pnoise_card_from_hb_with_abort(&netlist, card, &carrier.operating_point, &NoAbort)
+            .unwrap();
+        let PeriodicNoiseResult::Driven { result, .. } = result else {
+            panic!()
+        };
+        let mut evidence = result.sampling.unwrap();
+        evidence.validate().unwrap();
+        let reference = evidence.reference.as_mut().unwrap();
+        assert!(
+            reference
+                .reference
+                .take()
+                .unwrap()
+                .eq_ignore_ascii_case(name)
+        );
+        assert!(evidence.validate().is_err());
+        result.output_noise
+    };
+    let gnd = run("gnd");
+    let renamed = run("vss");
+    for (value, expected) in gnd.iter().zip(renamed) {
+        assert!((value / expected - 1.0).abs() < 1e-11);
+    }
+}
+
+#[test]
 fn sampled_pnoise_card_runs_and_publishes_timing_units_and_geometry() {
     let netlist = Netlist::parse(
         "Sampled card\nI1 0 out SIN(0 1m 1k) AC 1\nR1 out 0 1k\n.options temp=27\n\

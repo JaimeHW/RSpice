@@ -43,6 +43,30 @@ pub struct PeriodicNoiseSidebands {
     pub output: i32,
 }
 
+/// The elaborated deck decides which aliases name node zero. In particular
+/// "gnd" is a live node in Xyce unless REPLACEGROUND is enabled.
+struct NoiseProbeNodes<'a> {
+    names: &'a [String],
+    ground: crate::netlist::GroundPolicy,
+}
+
+impl NoiseProbeNodes<'_> {
+    fn resolve(&self, name: &str, role: &str) -> Result<Option<usize>, SimulationError> {
+        if self.ground.is_ground(name) {
+            return Ok(None);
+        }
+        self.names
+            .iter()
+            .position(|node| node.eq_ignore_ascii_case(name.trim()))
+            .map(Some)
+            .ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "pnoise {role} node '{name}' not found in circuit nodes"
+                ))
+            })
+    }
+}
+
 /// Frequency channels and observations around one periodic operating point.
 #[derive(Debug, Clone, Copy)]
 pub struct PeriodicNoiseRequest<'a> {
@@ -929,33 +953,22 @@ impl Engine {
             }
         }
 
-        let out_idx = node_names
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(output_node.trim()))
-            .ok_or_else(|| {
-                SimulationError::Circuit(format!(
-                    "pnoise output node '{output_node}' not found in circuit nodes"
-                ))
-            })?;
+        let probes = NoiseProbeNodes {
+            names: &node_names,
+            ground: netlist.ground_policy(),
+        };
+        let out_idx = probes.resolve(output_node, "output")?;
         let ref_idx = output_ref
-            .map(|name| {
-                node_names
-                    .iter()
-                    .position(|n| n.eq_ignore_ascii_case(name.trim()))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "pnoise output reference node '{name}' not found in circuit nodes"
-                        ))
-                    })
-            })
-            .transpose()?;
+            .map(|name| probes.resolve(name, "output reference"))
+            .transpose()?
+            .flatten();
 
         let sampled = sampling
             .map(|request| {
                 sampled::PreparedSampling::prepare(
                     request,
                     &state,
-                    &node_names,
+                    &probes,
                     (out_idx, ref_idx),
                     fundamental_freq,
                     abort,
@@ -1104,7 +1117,7 @@ impl Engine {
                         phase_response: None,
                         terms: vec![(
                             crate::analysis::harmonic_balance::PeriodicNoiseOutput {
-                                node_pos: Some(out_idx),
+                                node_pos: out_idx,
                                 node_neg: ref_idx,
                                 sideband: output_sideband,
                             },
