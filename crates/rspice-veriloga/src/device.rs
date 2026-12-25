@@ -415,6 +415,22 @@ mod runtime_checkpoint_codec_tests {
     }
 
     #[test]
+    fn prior_event_histories_require_a_restart_even_with_the_same_shape() {
+        let mut old = checkpoint_with_slew_entries();
+        old.state_version = 19;
+        let words = old.to_words();
+        let err = VerilogADeviceCheckpoint::from_words(
+            old.instance_name,
+            old.model_name,
+            old.source_digest,
+            old.shape_identity,
+            &words,
+        )
+        .unwrap_err();
+        assert!(err.contains("unsupported runtime Verilog-A state version 19"));
+    }
+
+    #[test]
     fn accepted_runtime_transport_sides_round_trip_exactly() {
         let mut checkpoint = checkpoint_with_slew_entries();
         checkpoint.accepted.delay_buffers[1].left_limits = vec![(0.0, -0.0), (1.0, 3.0)];
@@ -1265,7 +1281,9 @@ impl Clone for VerilogADevice {
 
 /// The accepted-state payload's own version, independent of the outer
 /// checkpoint file format.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 19;
+/// Version 20 records histories produced by ordered mixed Active rounds.
+/// Older images can have identical shapes and different accepted samples.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 20;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
