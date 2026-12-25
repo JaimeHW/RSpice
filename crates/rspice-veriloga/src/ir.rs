@@ -5442,6 +5442,11 @@ pub mod autodiff {
                         // the same expression and the finite oracle compares
                         // them instead of skipping a non-finite reference.
                         match *arena.node(right) {
+                            // Keep structural noise axes exact. A zero
+                            // coefficient buried in a ratio still looks
+                            // like a dependency to the symbolic pass.
+                            Node::Const(0.0) => constant!(0.0),
+                            Node::Const(1.0) => dl,
                             Node::Const(0.5) => {
                                 // Differentiating a negative power again can
                                 // underflow before either tangent is applied.
@@ -6774,6 +6779,11 @@ pub mod autodiff {
                 ("zero power removes derivative", |arena| {
                     let base = noise(arena, 0);
                     let exponent = constant(arena, 0.0);
+                    arena.push(Node::Binary(BinaryOp::Pow, base, exponent))
+                }),
+                ("unit power retains the original noise axis", |arena| {
+                    let base = noise(arena, 0);
+                    let exponent = constant(arena, 1.0);
                     arena.push(Node::Binary(BinaryOp::Pow, base, exponent))
                 }),
                 ("discrete operator has zero derivative", |arena| {
