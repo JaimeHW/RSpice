@@ -289,12 +289,14 @@ impl AnalogModelParticipant<'_> {
                         }
                     })?;
                     #[cfg(test)]
-                    super::trace::record(exchange.tick(), || {
-                        format!(
-                            "Active subscriber {}.{name}={value} probe={index}",
-                            self.instance
-                        )
-                    });
+                    if requested.contains(&probe_id(index)) {
+                        super::trace::record(exchange.tick(), || {
+                            format!(
+                                "Active subscriber {}.{name}={value} probe={index} source={:?}",
+                                self.instance, self.event_probes[index].span
+                            )
+                        });
+                    }
                     samples.push((probe_id(index), value));
                 }
             }

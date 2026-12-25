@@ -2165,8 +2165,13 @@ impl DigitalHost {
         super::mixed::trace::record(tick, || {
             let process = self.slots[index].process;
             format!(
-                "Active process={process} statement={:?} resume={:?}",
-                self.plan.processes[process].span, self.slots[index].resume
+                "Active process={process} source={:?} statement={:?} resume={:?}",
+                self.plan.processes[process].origin,
+                self.plan.processes[process].span,
+                self.slots[index]
+                    .resume
+                    .as_ref()
+                    .map(|resume| (resume.block(), resume.analog_instruction()))
             )
         });
         let mut rounds: u64 = 0;
@@ -2420,6 +2425,17 @@ impl DigitalHost {
                         unreachable!("interpreter emits a single repeat control")
                     }
                     DigitalWaitRequest::Expressions(wait) => {
+                        #[cfg(test)]
+                        for &signal in wait.dependencies() {
+                            super::mixed::trace::record(tick, || {
+                                let process = &self.plan.processes[self.slots[index].process];
+                                let signal = &self.plan.signals[usize::from(signal)];
+                                format!(
+                                    "Active dependency={} reason=expression process={index} source={:?} declaration={:?}",
+                                    signal.name, process.origin, signal.span
+                                )
+                            });
+                        }
                         let token = self.store.register_expression_wait(wait, remaining);
                         self.bind_wait_frame(index, token);
                         self.expression_processes.insert(token, index);
@@ -2427,6 +2443,27 @@ impl DigitalHost {
                         Ok(())
                     }
                     DigitalWaitRequest::Event(terms) => {
+                        #[cfg(test)]
+                        for term in &terms {
+                            super::mixed::trace::record(tick, || {
+                                let process = &self.plan.processes[self.slots[index].process];
+                                let signal = &self.plan.signals[usize::from(term.signal)];
+                                let origin = process
+                                    .static_sensitivity
+                                    .as_ref()
+                                    .filter(|s| s.terms == terms)
+                                    .map(|s| &s.origin);
+                                let reason = match origin {
+                                    Some(rspice_veriloga::canonical_ir::digital::DigitalSensitivityOrigin::Explicit) => "explicit",
+                                    Some(rspice_veriloga::canonical_ir::digital::DigitalSensitivityOrigin::Implicit) => "wildcard",
+                                    None => "procedural wait",
+                                };
+                                format!(
+                                    "Active dependency={} reason={reason} edge={:?} process={index} source={:?} declaration={:?}",
+                                    signal.name, term.edge, process.origin, signal.span
+                                )
+                            });
+                        }
                         self.slots[index].remaining_events = remaining;
                         // Every procedural event control starts waiting when
                         // execution reaches it, including the back edge of an
@@ -2547,8 +2584,9 @@ impl DigitalHost {
                 #[cfg(test)]
                 super::mixed::trace::record(tick, || {
                     format!(
-                        "trigger {} {transition:?}",
-                        self.plan.signals[usize::from(transition.signal)].name
+                        "trigger {} {transition:?} source={:?}",
+                        self.plan.signals[usize::from(transition.signal)].name,
+                        self.plan.signals[usize::from(transition.signal)].span
                     )
                 });
                 while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {

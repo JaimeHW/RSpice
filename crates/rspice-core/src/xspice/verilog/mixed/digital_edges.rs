@@ -340,7 +340,10 @@ impl AnalogEdgeLatch {
                         })
                         .filter(|value| value.is_finite());
                     #[cfg(test)]
-                    super::trace::record(_tick, || format!("Active participant={participant} operand={} slot={} sample={value:?} reason={:?} source={:?}", input.name, input.variable, input.edge, input.read_at));
+                    super::trace::record(_tick, || {
+                        format!("Active participant={participant} operand={} slot={} sample={value:?} edge={:?} controls={:?} reads={:?} source_signal={:?}",
+                            input.name, input.variable, input.edge, input.capture, input.read_at, input.signal)
+                    });
                     let [value, valid] = DiscreteAnalogInput::lanes(value);
                     [(input.variable, value), (input.validity, valid)]
                 })
