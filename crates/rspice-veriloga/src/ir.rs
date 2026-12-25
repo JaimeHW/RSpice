@@ -5420,7 +5420,7 @@ pub mod autodiff {
                                 let scaled = binary!(BinaryOp::Mul, two, root);
                                 binary!(BinaryOp::Div, dl, scaled)
                             }
-                            Node::Const(c) if higher_order && c > 0.0 && c < 1.0 => {
+                            Node::Const(c) if c < 0.0 || (higher_order && c < 1.0) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let power = binary!(BinaryOp::Pow, base, right);
                                 let factor = binary!(BinaryOp::Mul, right, power);
@@ -5437,7 +5437,7 @@ pub mod autodiff {
                             _ => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let one = constant!(1.0);
-                                let from_base = if higher_order {
+                                let from_base = {
                                     let reduced_exponent = binary!(BinaryOp::Sub, right, one);
                                     // For b<1 form b*u^b*du/u with a scaled
                                     // product. Its derivative needs u^(b-1),
@@ -5456,15 +5456,6 @@ pub mod autodiff {
                                         IrFunction::SumProductsDiv,
                                         &[dl, factor, divisor],
                                     )
-                                } else {
-                                    // At b=0 the coefficient vanishes. Avoid
-                                    // overflowing 1/u before multiplication by zero.
-                                    let zero = constant!(0.0);
-                                    let nonzero = binary!(BinaryOp::Ne, right, zero);
-                                    let reduced_exponent = binary!(BinaryOp::Sub, right, nonzero);
-                                    let reduced = binary!(BinaryOp::Pow, base, reduced_exponent);
-                                    let scaled = binary!(BinaryOp::Mul, right, reduced);
-                                    binary!(BinaryOp::Mul, dl, scaled)
                                 };
                                 let power = binary!(BinaryOp::Pow, left, right);
                                 let log = power_rule_guarded_log(arena, left);

@@ -1077,6 +1077,50 @@ fn ddx_readback<B>(
     value.unwrap_or_else(|| emit(builder, CfgValueKind::RealConstant(0.0)))
 }
 
+/// Use u^b / u for b < 1, so reducing the exponent cannot underflow
+/// before the incoming tangent is applied. For b >= 1 use u^(b-1),
+/// including at zero. The guarded base also keeps b=0 safe.
+fn power_ratio(
+    base: ValueId,
+    right: ValueId,
+    one: ValueId,
+    mut emit: impl FnMut(CfgValueType, CfgValueKind) -> ValueId,
+) -> (ValueId, ValueId) {
+    let below = emit(
+        CfgValueType::Boolean,
+        CfgValueKind::Binary {
+            op: CfgBinaryOp::Lt,
+            left: right,
+            right: one,
+        },
+    );
+    let reduced = emit(
+        CfgValueType::Real,
+        CfgValueKind::Binary {
+            op: CfgBinaryOp::Sub,
+            left: right,
+            right: one,
+        },
+    );
+    let exponent = emit(
+        CfgValueType::Real,
+        CfgValueKind::Select {
+            condition: below,
+            then_value: right,
+            else_value: reduced,
+        },
+    );
+    let divisor = emit(
+        CfgValueType::Real,
+        CfgValueKind::Select {
+            condition: below,
+            then_value: base,
+            else_value: one,
+        },
+    );
+    (exponent, divisor)
+}
+
 /// Between remainder discontinuities, d(a % b) = da - trunc(a/b) db.
 /// Express truncation using existing scalar operations, whose derivatives are
 /// zero. The two clipped terms also avoid infinity times a zero sign mask.
@@ -1813,39 +1857,14 @@ impl<'a> ScalarDdxBuilder<'a> {
                     // u^(b-1) into u^(b-2). The latter loses finite curvature
                     // at extreme biases. Keep the ordinary packed rule cheap.
                     let (exponent, divisor) = match self.values[usize::from(right)].kind {
-                        CfgValueKind::RealConstant(b) if b > 0.0 && b < 1.0 => (right, base),
+                        CfgValueKind::RealConstant(b) if b < 1.0 => (right, base),
                         CfgValueKind::RealConstant(_) => {
                             let exponent = self.push_binary(CfgBinaryOp::Sub, right, self.one);
                             let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
                             let factor = self.push_binary(CfgBinaryOp::Mul, right, reduced);
                             return self.push_binary(CfgBinaryOp::Mul, derivative, factor);
                         }
-                        _ => {
-                            let below = self.push_typed(
-                                CfgValueType::Boolean,
-                                CfgBinaryOp::Lt,
-                                right,
-                                self.one,
-                            );
-                            let reduced = self.push_binary(CfgBinaryOp::Sub, right, self.one);
-                            let exponent = self.push(
-                                CfgValueType::Real,
-                                CfgValueKind::Select {
-                                    condition: below,
-                                    then_value: right,
-                                    else_value: reduced,
-                                },
-                            );
-                            let divisor = self.push(
-                                CfgValueType::Real,
-                                CfgValueKind::Select {
-                                    condition: below,
-                                    then_value: base,
-                                    else_value: self.one,
-                                },
-                            );
-                            (exponent, divisor)
-                        }
+                        _ => power_ratio(base, right, self.one, |ty, kind| self.push(ty, kind)),
                     };
                     let power = self.push_binary(CfgBinaryOp::Pow, base, exponent);
                     let factor = self.push_binary(CfgBinaryOp::Mul, right, power);
@@ -3230,38 +3249,31 @@ impl<'a> AdBuilder<'a> {
             // constant exponent — which is almost all of them — costs one power
             // and no logarithm.
             CfgBinaryOp::Pow => {
-                let from_base = d_left.map(|d_left| {
+                let from_base = d_left.and_then(|d_left| {
                     let base = self.power_rule_base_term_base(left, right);
-                    if matches!(
-                        self.values[usize::from(right)].kind,
-                        CfgValueKind::RealConstant(0.5)
-                    ) {
-                        let root = self.push_unary(CfgUnaryOp::Sqrt, base);
-                        let two = self.constant(2.0);
-                        let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
-                        return self.lane_scalar(CfgBinaryOp::Div, d_left, scaled);
-                    }
-                    // b=0 gives a zero coefficient. Do not evaluate 1/u
-                    // in that case: u may be nonzero but subnormal.
-                    let exponent = match self.values[usize::from(right)].kind {
-                        CfgValueKind::RealConstant(0.0) => right,
-                        CfgValueKind::RealConstant(_) => {
-                            self.push_binary(CfgBinaryOp::Sub, right, self.one)
+                    let (exponent, divisor) = match self.values[usize::from(right)].kind {
+                        CfgValueKind::RealConstant(0.5) => {
+                            let root = self.push_unary(CfgUnaryOp::Sqrt, base);
+                            let two = self.constant(2.0);
+                            let scaled = self.push_binary(CfgBinaryOp::Mul, two, root);
+                            return Some(self.lane_scalar(CfgBinaryOp::Div, d_left, scaled));
                         }
-                        _ => {
-                            let zero = self.constant(0.0);
-                            let nonzero = self.push_typed(
-                                CfgValueType::Boolean,
-                                CfgBinaryOp::Ne,
-                                right,
-                                zero,
-                            );
-                            self.push_binary(CfgBinaryOp::Sub, right, nonzero)
+                        CfgValueKind::RealConstant(b) if b < 0.0 => (right, base),
+                        CfgValueKind::RealConstant(b) => {
+                            let reduced = if b == 0.0 {
+                                right
+                            } else {
+                                self.push_binary(CfgBinaryOp::Sub, right, self.one)
+                            };
+                            let power = self.push_binary(CfgBinaryOp::Pow, base, reduced);
+                            let factor = self.push_binary(CfgBinaryOp::Mul, right, power);
+                            return Some(self.scale(d_left, factor));
                         }
+                        _ => power_ratio(base, right, self.one, |ty, kind| self.push(ty, kind)),
                     };
-                    let reduced = self.push_binary(CfgBinaryOp::Pow, base, exponent);
-                    let scaled = self.push_binary(CfgBinaryOp::Mul, right, reduced);
-                    self.scale(d_left, scaled)
+                    let power = self.push_binary(CfgBinaryOp::Pow, base, exponent);
+                    let factor = self.push_binary(CfgBinaryOp::Mul, right, power);
+                    self.sum_products_div(vec![(d_left, factor)], divisor, target)
                 });
                 // Guarded like the scalar rule above: `a^b · ln(a)` exists
                 // only for `a > 0`, and at `a = 0` the unguarded product is
