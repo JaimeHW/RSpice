@@ -736,18 +736,38 @@ struct DcSourcePoints<'a> {
     coordinates: &'a [Value],
 }
 
+fn checked_sweep_level(
+    name: &str,
+    level: Value,
+    multiplier: Value,
+) -> Result<Value, SimulationError> {
+    let effective = level * multiplier;
+    if !effective.is_finite() {
+        return Err(SimulationError::Circuit(format!(
+            "Source '{name}' has a non-finite effective DC value ({effective}) after scaling {level} by {multiplier}"
+        )));
+    }
+    Ok(effective)
+}
+
 impl DcSweepSource {
-    fn set_value(&self, circuit: &mut CircuitData, value: Value) {
+    fn set_value(&self, circuit: &mut CircuitData, value: Value) -> Result<(), SimulationError> {
         match self {
             Self::Voltage { index, .. } => {
-                circuit.voltage_sources.dc_values[*index] = value;
+                circuit.voltage_sources.dc_values[*index] =
+                    checked_sweep_level(&circuit.voltage_sources.names[*index], value, 1.0)?;
             }
             Self::Current {
                 index, multiplier, ..
             } => {
-                circuit.current_sources.dc_values[*index] = value * multiplier;
+                circuit.current_sources.dc_values[*index] = checked_sweep_level(
+                    &circuit.current_sources.names[*index],
+                    value,
+                    *multiplier,
+                )?;
             }
         }
+        Ok(())
     }
 
     fn restore(self, circuit: &mut CircuitData) {
@@ -1386,7 +1406,7 @@ impl Engine {
         } = segment;
         let span = to_value - from_value;
         if !span.is_finite() || span == 0.0 {
-            sweep_source.set_value(circuit, to_value);
+            sweep_source.set_value(circuit, to_value)?;
             circuit
                 .prepare_veriloga_dc_analysis_point(target_initial_step, target_final_step)
                 .map_err(SimulationError::Circuit)?;
@@ -1405,7 +1425,7 @@ impl Engine {
             }
 
             circuit.restore_nonlinear_state(start_state.clone());
-            sweep_source.set_value(circuit, from_value);
+            sweep_source.set_value(circuit, from_value)?;
             let mut solution = seed.to_vec();
             let mut accepted = true;
 
@@ -1414,7 +1434,7 @@ impl Engine {
                     return Err(SimulationError::Aborted);
                 }
                 let alpha = step_idx as Value / subdivisions as Value;
-                sweep_source.set_value(circuit, from_value + alpha * span);
+                sweep_source.set_value(circuit, from_value + alpha * span)?;
                 let public_target = step_idx == subdivisions;
                 circuit
                     .prepare_veriloga_dc_analysis_point(
@@ -1447,7 +1467,7 @@ impl Engine {
         }
 
         circuit.restore_nonlinear_state(start_state);
-        sweep_source.set_value(circuit, from_value);
+        sweep_source.set_value(circuit, from_value)?;
         circuit
             .prepare_veriloga_dc_analysis_point(target_initial_step, target_final_step)
             .map_err(SimulationError::Circuit)?;
@@ -2356,7 +2376,7 @@ impl Engine {
                 let multiplier = element.current_source_multiplier();
                 return match &mut element.kind {
                     ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
-                        spec.set_dc_value(value * multiplier);
+                        spec.set_dc_value(checked_sweep_level(source_name, value, multiplier)?);
                         // The inner sweep can replay the root source. Keep this
                         // binding over the replay, including any source-only plan.
                         netlist.retain_device_parameter(
@@ -2366,7 +2386,7 @@ impl Engine {
                         Ok(())
                     }
                     _ => Err(SimulationError::Circuit(format!(
-                        "Second DC sweep source '{}' must be an independent source",
+                        "DC sweep source '{}' must be an independent source",
                         source_name
                     ))),
                 };
@@ -2379,7 +2399,7 @@ impl Engine {
             return Ok(());
         }
         Err(SimulationError::Circuit(format!(
-            "Second DC sweep source not found: {}",
+            "DC sweep source not found: {}",
             source_name
         )))
     }
@@ -2686,7 +2706,7 @@ impl Engine {
             let mut matrix = Self::model_observation_matrix()?;
             circuit.link_indices(&matrix);
             for (&level, &value) in sweep_points.iter().zip(coordinates) {
-                sweep_source.set_value(&mut circuit, level);
+                sweep_source.set_value(&mut circuit, level)?;
                 lifecycle.sweep_value = value;
                 let (initial_step, final_step) = lifecycle.flags()?;
                 circuit
@@ -2755,7 +2775,7 @@ impl Engine {
                     .prepare_veriloga_dc_analysis_point(analysis_initial_step, analysis_final_step)
                     .map_err(SimulationError::Circuit)?;
                 // Update source value.
-                sweep_source.set_value(&mut circuit, sweep_value);
+                sweep_source.set_value(&mut circuit, sweep_value)?;
                 engine.ensure_dc_paths_to_ground(&circuit)?;
                 // This sweep solves its points itself, so it owes the
                 // per-point reset the operating-point solve does.
@@ -2780,7 +2800,7 @@ impl Engine {
                                 }
                                 Err(_) => {
                                     circuit.restore_nonlinear_state(start_state.clone());
-                                    sweep_source.set_value(&mut circuit, previous_value);
+                                    sweep_source.set_value(&mut circuit, previous_value)?;
                                     match engine.solve_nonlinear_dc_sweep_target_with_substeps(
                                         &mut circuit,
                                         &mut matrix,
@@ -2807,7 +2827,7 @@ impl Engine {
                                             }
 
                                             circuit.restore_nonlinear_state(start_state);
-                                            sweep_source.set_value(&mut circuit, sweep_value);
+                                            sweep_source.set_value(&mut circuit, sweep_value)?;
                                             // Startup hints belong only to the first public
                                             // point, including when continuation recovery
                                             // needs a fresh numerical guess later in the sweep.

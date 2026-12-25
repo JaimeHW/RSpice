@@ -77,6 +77,31 @@ fn empty_dc_system_still_resolves_the_source() {
 }
 
 #[test]
+fn dc_sweep_validates_scaled_levels_even_without_unknowns() {
+    let engine = Engine::default();
+    for node in ["0", "out"] {
+        let circuit = Netlist::parse(&format!(
+            "* source scaling\nI1 0 {node} 0 M=1e308\nR1 {node} 0 1\n.end\n"
+        ))
+        .unwrap();
+        let error = engine.run_dc_sweep(&circuit, "i1", 2., 3., 1.).unwrap_err();
+        assert!(
+            matches!(&error, SimulationError::Circuit(message)
+            if message.contains("I1") && message.contains("non-finite effective DC")),
+            "{error:?}"
+        );
+    }
+    let circuit = Netlist::parse("* finite scaling\nI1 0 0 0 M=1e308\n.end\n").unwrap();
+    assert_eq!(
+        engine
+            .run_dc_sweep(&circuit, "i1", 0., 1., 1.)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn xyce_dc_upgrade_sweep_modes_parse_and_generate_points() {
     let list = single_dc_analysis(".dc vt1 list -17 12 188 5");
     assert!(matches!(list.mode, DcSweepMode::List(_)));
