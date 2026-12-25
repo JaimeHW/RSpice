@@ -142,7 +142,7 @@ fn current_referred_noise_and_contribution_vectors_keep_ampere_units() {
     let traces = print(
         &mut circuit,
         &engine,
-        "inoise_spectrum inoise input_gain_squared dni(R1) dno(R1)",
+        "inoise_spectrum inoise input_gain_squared dni(R1) dno(R1) input_gain_magnitude input_referral_capped",
     );
     assert_eq!(traces[0].y.unit, SignalUnit::Custom("A/sqrt(Hz)".into()));
     assert_eq!(traces[1].y.unit, SignalUnit::Custom("A^2/Hz".into()));
@@ -152,6 +152,10 @@ fn current_referred_noise_and_contribution_vectors_keep_ampere_units() {
     relative(traces[0].y.samples[0].re.powi(2), input);
     relative(traces[3].y.samples[0].re, input);
     relative(traces[4].y.samples[0].re, input * 1e6);
+    assert_eq!(traces[5].y.unit, SignalUnit::Ohm);
+    relative(traces[5].y.samples[0].re, 1000.0);
+    assert_eq!(traces[6].y.unit, SignalUnit::Dimensionless);
+    assert_eq!(traces[6].y.samples[0].re, 0.0);
     for expression in [
         "dno(MISSING)",
         "dni(R1,missing)",
@@ -203,6 +207,36 @@ fn noise_options_and_alterations_preserve_earlier_datasets_and_ordinal_order() {
         circuit.datasets()[1].analysis_id,
         circuit.datasets()[2].analysis_id
     );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn control_distinguishes_capped_and_unavailable_referrals_from_physical_gain() {
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        let mut circuit = ControlCircuit::new(
+            Netlist::parse("Isolated source\nV1 in 0 0 AC 1\nR1 out 0 1k\n.end\n").unwrap(),
+        )
+        .unwrap();
+        execute(&mut circuit, &engine, "noise", "V(out) V1 lin 3 10 100").unwrap();
+        execute(&mut circuit, &engine, "setplot", "noise1").unwrap();
+        let traces = print(
+            &mut circuit,
+            &engine,
+            "input_gain_magnitude input_gain_squared input_referral_capped dno(R1)",
+        );
+        let capped = dialect == SpiceDialect::Ngspice;
+        assert_eq!(traces[0].y.samples[0].re, 0.0);
+        assert_eq!(traces[1].y.samples[0].re, if capped { 1e-20 } else { 0.0 });
+        assert_eq!(traces[2].y.samples[0].re, if capped { 1.0 } else { 0.0 });
+        assert!(traces[3].y.samples[0].re > 0.0);
+        for expression in ["inoise", "inoise_spectrum", "dni(R1)"] {
+            assert_eq!(
+                execute(&mut circuit, &engine, "print", expression).is_ok(),
+                capped
+            );
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

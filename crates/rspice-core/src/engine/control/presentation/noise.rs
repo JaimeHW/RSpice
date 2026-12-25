@@ -11,6 +11,8 @@ pub(super) enum NoiseColumn {
     OutputDensity,
     InputDensity,
     GainSquared,
+    GainMagnitude,
+    ReferralCapped,
 }
 
 impl NoiseColumn {
@@ -21,6 +23,14 @@ impl NoiseColumn {
             Self::OutputDensity => point.output_noise_density,
             Self::InputDensity => point.input_referred_density,
             Self::GainSquared => point.input_gain_squared,
+            Self::GainMagnitude => point.input_gain_magnitude,
+            Self::ReferralCapped => {
+                if point.input_referral_capped() {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
@@ -41,7 +51,10 @@ impl NoiseColumn {
                 SignalUnit::Custom(if current { "A^2/Hz" } else { "V^2/Hz" }.into())
             }
             Self::GainSquared if current => SignalUnit::Custom("ohm^2".into()),
-            Self::GainSquared => SignalUnit::Dimensionless,
+            Self::GainMagnitude if current => SignalUnit::Ohm,
+            Self::GainSquared | Self::GainMagnitude | Self::ReferralCapped => {
+                SignalUnit::Dimensionless
+            }
         }
     }
 }
@@ -108,6 +121,8 @@ pub(super) fn select<'a>(
             (NoiseColumn::InputDensity, "input_referred_density")
         }
         "input_gain_squared" => (NoiseColumn::GainSquared, "input_gain_squared"),
+        "input_gain_magnitude" => (NoiseColumn::GainMagnitude, "input_gain_magnitude"),
+        "input_referral_capped" => (NoiseColumn::ReferralCapped, "input_referral_capped"),
         _ => return Ok(None),
     };
     if matches!(
