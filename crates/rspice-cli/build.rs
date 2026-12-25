@@ -53,13 +53,12 @@ fn normalize_commit(value: &str) -> Option<String> {
 }
 
 fn register_git_revision_inputs() {
-    for arguments in [
-        &["rev-parse", "--git-path", "HEAD"][..],
-        &["rev-parse", "--git-path", "refs/heads/main"][..],
-    ] {
-        if let Some(path) = git_output(arguments) {
-            emit_rerun_path(&path);
-        }
+    // HEAD belongs to this worktree. Its symbolic target, when present,
+    // is the only branch whose movement changes the recorded commit.
+    // Watching an unrelated main can relink a detached verification CLI
+    // between the cold and warm Verilog-A runs.
+    if let Some(path) = git_output(&["rev-parse", "--git-path", "HEAD"]) {
+        emit_rerun_path(&path);
     }
     if let Some(reference) = git_output(&["symbolic-ref", "-q", "HEAD"])
         && let Some(path) = git_output(&["rev-parse", "--git-path", &reference])
