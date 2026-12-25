@@ -761,3 +761,40 @@ fn rejected_stamps_do_not_reach_a_retry() {
     );
     runtime_host::run_both("rejected-generated-stamps", &code);
 }
+
+#[test]
+fn generated_parameter_guards_skip_only_inactive_integer_faults() {
+    let code = host(
+        &[
+            (
+                "guarded_and",
+                "parameter integer p=0;
+                parameter real a=(p!=0 && 1/p>0) ? 1 : 2;
+                parameter real b=1 from [0:((p!=0 && 1/p>0) ? 1 : 2)];
+                analog I(y)<+a*b*V(x);",
+            ),
+            (
+                "guarded_or",
+                "parameter integer p=0;
+                parameter real a=(p==0 || 1/p>0) ? 1 : 2;
+                parameter real b=1 exclude ((p==0 || (1/p>0 && 2/p>0)) ? 2 : 3);
+                analog I(y)<+a*b*V(x);",
+            ),
+            (
+                "active",
+                "parameter integer p=1;
+                parameter real a=(p==0 && 1/p>0) ? 1 : 2;
+                analog I(y)<+a*V(x);",
+            ),
+        ],
+        r#"
+        check_stamp!(guarded_and,1.0,2.0,2.0);
+        check_stamp!(guarded_or,1.0,1.0,1.0);
+        let mut i=active::Instance::new(&[1,2]);
+        let error=i.set_parameter("p",0.0).unwrap_err();
+        assert!(error.contains("division by zero"),"{error}");
+        close(point(1.0,|ctx,s,_|i.stamp(ctx,s)).1,2.0);
+        "#,
+    );
+    runtime_host::run_both("guarded-parameter-defaults", &code);
+}
