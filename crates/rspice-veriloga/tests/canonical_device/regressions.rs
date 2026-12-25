@@ -127,3 +127,68 @@ fn scaled_power_and_arctangent_have_finite_first_and_second_derivatives() {
     );
     runtime_host::run("scaled-slopes", &code);
 }
+
+#[test]
+fn signed_method_receivers_survive_folding_and_inlining() {
+    let code = host(
+        &[
+            ("negative", "analog I(y)<+hypot(-3.0,V(x));"),
+            ("even", "analog I(y)<+pow(-2.0,floor(V(x)));"),
+            ("reactive", "analog I(y)<+hypot(-3.0,V(x)+ddt(V(x)));"),
+            (
+                "signed_zero",
+                "analog I(y)<+atan2(pow(-0.0,floor(V(x))),-1.0);",
+            ),
+            (
+                "shared",
+                r#"(* units="A" *) real magnitude;
+             analog begin
+                magnitude=hypot(1.0-4.0,V(x));
+                I(y)<+magnitude;
+                I(y)<+white_noise(magnitude,"input");
+             end"#,
+            ),
+            (
+                "domain",
+                r#"(* units="A" *) real result;
+              analog begin result=pow(-2.0,V(x)); I(y)<+V(x); end"#,
+            ),
+        ],
+        r#"
+        check_stamp!(negative, 4.0, 5.0, 0.8);
+        check_stamp!(even, 2.25, 4.0, 0.0);
+        check_stamp!(even, 3.25, -8.0, 0.0);
+        check_stamp!(signed_zero, 2.25, std::f64::consts::PI, 0.0);
+        let mut q = reactive::Instance::new(&[1, 2]);
+        let (_, _, _, imag) = point(4.0, |ctx, s, r| {
+            q.stamp(ctx, s);
+            q.stamp_reactive(ctx, r);
+        });
+        close(imag, 0.8);
+        let mut i = shared::Instance::new(&[1, 2]);
+        let (value, slope, rhs, _) = point(4.0, |ctx, s, _| {
+            i.stamp(ctx, s);
+            let mut out = [0.0];
+            i.operating_point_outputs(ctx, &mut out);
+            close(out[0], 5.0);
+            let mut psd = Vec::new();
+            i.evaluate_noise_processes_at_frequency(ctx, 1., &mut |_, p: GeneratedNoiseProcessEvaluationRef<'_>| {
+                if p.active { psd.push(p.psd); }
+                true
+            }).unwrap();
+            assert_eq!(psd, [5.0]);
+        });
+        close(value, 5.0);
+        close(slope, 0.8);
+        close(rhs, -1.8);
+        let mut i = domain::Instance::new(&[1, 2]);
+        point(0.5, |ctx, s, _| {
+            i.stamp(ctx, s);
+            let mut out = [0.0];
+            i.operating_point_outputs(ctx, &mut out);
+            assert!(out[0].is_nan());
+        });
+        "#,
+    );
+    runtime_host::run_both("signed-receivers", &code);
+}

@@ -2001,6 +2001,11 @@ impl<'a> Emitter<'a> {
     }
 
     fn inlined_expression_is_atomic(&self, value: ValueId) -> bool {
+        if let CfgValueKind::RealConstant(literal) = self.function.value(value).kind {
+            // In Rust the sign is a unary operator. A method call binds
+            // tighter than that operator, including for negative zero.
+            return !literal.is_sign_negative();
+        }
         if matches!(
             self.function.value(value).kind,
             CfgValueKind::ParameterGiven(_)
@@ -2020,8 +2025,7 @@ impl<'a> Emitter<'a> {
         }
         matches!(
             self.function.value(value).kind,
-            CfgValueKind::RealConstant(_)
-                | CfgValueKind::BooleanConstant(_)
+            CfgValueKind::BooleanConstant(_)
                 | CfgValueKind::Parameter(_)
                 | CfgValueKind::ParameterGiven(_)
                 | CfgValueKind::EventState(_)
