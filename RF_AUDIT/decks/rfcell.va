@@ -1,0 +1,9 @@
+module rfcell(p,n);
+inout p,n;
+electrical p,n;
+parameter real r = 1000.0;
+analog begin
+   I(p,n) <+ V(p,n)/r;
+   I(p,n) <+ white_noise(4*1.380649e-23*$temperature/r,"thermal");
+end
+endmodule

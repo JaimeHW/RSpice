@@ -44,6 +44,19 @@ def decks():
         yield f"devices{n}", read("jhb").replace("J1 d g 0 n\n", bodies).replace(
             "HARMS=4", "HARMS=16").replace("Vd d 0 -2", "Vd d 0 2").replace(
             "SIN(-3", "SIN(-1"), "csv"
+    for n in (1, 32):
+        cells = "\n".join(f"X{i} in out rfcell r={1000*n}" for i in range(1, n+1))
+        yield f"va{n}", """VA RC
+V1 in 0 SIN(0 0.7 1meg)
+.va "rfcell.va" rfcell
+{devices}
+C1 out 0 100p
+.temp 26.85
+.HB 1meg HARMS=16
+.PXF LIN 101 1k 400k OUT=V(out) INPUT=V1 INPUTSIDEBAND=0 OUTSIDEBAND=0 MAXSIDEBAND=8
+.PNOISE DEC 10 1k 100k OUT=V(out) INPUT=V1 MAXSIDEBAND=8
+.end
+""".format(devices=cells), "csv"
     yield "disto", read("sq").replace("DISTOF1 1m", "DISTOF1 1m DISTOF2 1m").replace(
         "lin 2 1k 2k", "lin 1001 1k 2k 0.9"), "csv"
 
@@ -106,6 +119,7 @@ def main():
               "runs": args.runs, "executables": identities, "cases": {}}
     with tempfile.TemporaryDirectory(prefix="rf-timing-") as tmp:
         root = Path(tmp)
+        (root / "rfcell.va").write_bytes((Path(__file__).with_name("decks") / "rfcell.va").read_bytes())
         for name, deck, fmt in decks():
             if not re.fullmatch(args.only, name):
                 continue
