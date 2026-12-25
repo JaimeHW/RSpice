@@ -13,6 +13,7 @@ use crate::resource::{ResourceKind, ResourceLimitError, ResourceLimits};
 use crate::solver::StaticMatrix;
 use crate::{CircuitData, SimulationError, Value};
 use rustc_hash::FxHashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A linear capacitor with exactly one plate on an island: the island, the
 /// matrix row of that plate, the row of the far plate (`None` for ground) and
@@ -110,6 +111,11 @@ impl CircuitData {
         if !eligible.iter().any(|&v| v) {
             return Ok(None);
         }
+        // Count directed plates as well as unknowns. Check representable
+        // array lengths even when the caller supplies unlimited budgets.
+        let max_plates = self.capacitors.len().saturating_mul(2);
+        check_storage::<IslandCoupling>(max_plates, usize::MAX)?;
+        check_storage::<Vec<IslandCoupling>>(count, usize::MAX)?;
         let mut members = vec![Vec::new(); count];
         for (row, component) in self
             .dc_floating_component_by_node
@@ -126,6 +132,7 @@ impl CircuitData {
         }
         let mut plates = vec![Vec::new(); count];
         let mut positions = FxHashSet::default();
+        let mut entries = 0usize;
         let capacitors = &self.capacitors;
         for (index, stamp) in capacitors.stamps.iter().enumerate() {
             if index.is_multiple_of(4096) && abort.is_aborted() {
@@ -157,6 +164,8 @@ impl CircuitData {
                 (negative_island, negative, positive),
             ] {
                 if let (Some(island), Some(near)) = (island, near) {
+                    entries = entries.saturating_add(1);
+                    check_storage::<IslandCoupling>(entries, limits.max_result_values)?;
                     if let Some(far) = far {
                         positions.insert((far, near));
                     }
@@ -221,8 +230,11 @@ impl CircuitData {
                 queue.push(i);
             }
         }
-        let mut k = 0;
+        let mut k: usize = 0;
         while k < queue.len() {
+            if k.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
             let i = queue[k];
             k += 1;
             for edge in &plates[i] {
@@ -271,11 +283,7 @@ impl ChargeRows {
     ) -> Result<Vec<Value>, SimulationError> {
         let n = point.len();
         // A general (nonsymmetric) reader can cause arbitrary factor fill.
-        ResourceLimitError::ensure(
-            ResourceKind::ResultValues,
-            n.saturating_mul(n),
-            limits.max_result_values,
-        )?;
+        check_storage::<(usize, usize, Value)>(n.saturating_mul(n), limits.max_result_values)?;
         let mut replaced = vec![false; n];
         let mut entries = Vec::new();
         for &i in &self.active {
@@ -333,32 +341,57 @@ impl ChargeRows {
         for (pos, &i) in self.active.iter().enumerate() {
             positions[i] = Some(pos);
         }
-        let values = size.saturating_mul(size);
-        ResourceLimitError::ensure(ResourceKind::ResultValues, values, limits.max_result_values)?;
-        let mut system = vec![0.; values];
-        let mut charge = vec![0.; size];
-        for (row, &i) in self.active.iter().enumerate() {
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            for edge in &self.plates[i] {
-                let far_voltage = edge.far.map_or(0., |j| solution[j]);
-                system[row * size + row] += edge.capacitance;
-                charge[row] -= edge.capacitance * (solution[edge.near] - far_voltage);
-                if let Some(far) = edge
-                    .far
-                    .and_then(|j| circuit.dc_floating_component_for_matrix_row(j))
-                    .and_then(|j| positions[j])
-                {
-                    system[row * size + far] -= edge.capacitance;
+        // Dense pivoting is attractive only for tiny systems. Charge
+        // graphs are Laplacians, so no dense factor is needed for a chain
+        // or a larger network.
+        let far = |edge: &IslandCoupling| {
+            edge.far
+                .and_then(|row| circuit.dc_floating_component_for_matrix_row(row))
+                .and_then(|i| positions[i])
+        };
+        let dense = if size <= 24 && size * size <= limits.max_result_values {
+            let mut system = vec![0.; size * size];
+            let mut charge = vec![0.; size];
+            for (row, &i) in self.active.iter().enumerate() {
+                for (index, edge) in self.plates[i].iter().enumerate() {
+                    if index.is_multiple_of(1024) && abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    let voltage = edge.far.map_or(0., |j| solution[j]);
+                    system[row * size + row] += edge.capacitance;
+                    charge[row] -= edge.capacitance * (solution[edge.near] - voltage);
+                    if let Some(col) = far(edge) {
+                        system[row * size + col] -= edge.capacitance;
+                    }
                 }
             }
-        }
-        let shift = solve_dense(size, system, charge).ok_or_else(|| {
-            SimulationError::Circuit(
-                "Could not establish charge neutrality on a capacitive island".into(),
-            )
-        })?;
+            solve_dense(size, system, charge)
+        } else {
+            None
+        };
+        let shift = if let Some(shift) = dense {
+            shift
+        } else {
+            check_storage::<ChargeRow>(size, limits.max_result_values)?;
+            let mut rows = Vec::with_capacity(size);
+            for &i in &self.active {
+                let mut row = ChargeRow::default();
+                for (index, edge) in self.plates[i].iter().enumerate() {
+                    if index.is_multiple_of(1024) && abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    let voltage = edge.far.map_or(0., |j| solution[j]);
+                    row.rhs -= edge.capacitance * (solution[edge.near] - voltage);
+                    if let Some(col) = far(edge) {
+                        *row.edges.entry(col).or_default() += edge.capacitance;
+                    } else {
+                        row.boundary += edge.capacitance;
+                    }
+                }
+                rows.push(row);
+            }
+            solve_charge_graph(rows, limits.max_result_values, abort)?
+        };
         for (&i, delta) in self.active.iter().zip(shift) {
             for &row in &self.members[i] {
                 solution[row] += delta;
@@ -366,6 +399,105 @@ impl ChargeRows {
         }
         Ok(())
     }
+}
+
+/// Check element and byte counts before any factor or dense allocation.
+fn check_storage<T>(count: usize, limit: usize) -> Result<(), SimulationError> {
+    let addressable = (isize::MAX as usize) / std::mem::size_of::<T>().max(1);
+    ResourceLimitError::ensure(ResourceKind::ResultValues, count, limit.min(addressable))?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct ChargeRow {
+    boundary: Value,
+    rhs: Value,
+    edges: BTreeMap<usize, Value>,
+}
+
+/// Eliminate a capacitive star by its equivalent mesh. All additions to
+/// the graph have the same sign, including indirect paths to the fixed
+/// boundary. This avoids subtracting almost equal diagonal contributions
+/// when a very weak plate is the only path to a known voltage. A minimum
+/// degree order leaves chains and trees free of fill, regardless of node
+/// numbering. The stored star suffices for back substitution.
+fn solve_charge_graph(
+    mut rows: Vec<ChargeRow>,
+    limit: usize,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<Value>, SimulationError> {
+    let n = rows.len();
+    let mut order = BTreeSet::new();
+    let mut terms = n;
+    for (i, row) in rows.iter().enumerate() {
+        if i.is_multiple_of(1024) && abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        order.insert((row.edges.len(), i));
+        terms = terms.saturating_add(row.edges.len());
+    }
+    check_storage::<(usize, Value)>(terms, limit)?;
+    let mut factors = Vec::with_capacity(n);
+    let mut work = 0usize;
+    while let Some((_, index)) = order.pop_first() {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let star = std::mem::take(&mut rows[index]);
+        let diag = star.boundary + star.edges.values().sum::<Value>();
+        if !diag.is_finite() || diag <= 0. {
+            return Err(SimulationError::Circuit(
+                "Capacitive island has no finite path to a reference".into(),
+            ));
+        }
+        for (&other, &weight) in &star.edges {
+            let row = &mut rows[other];
+            order.remove(&(row.edges.len(), other));
+            row.edges.remove(&index);
+            terms -= 1;
+            let ratio = weight / diag;
+            row.boundary += ratio * star.boundary;
+            row.rhs += ratio * star.rhs;
+        }
+        for (&i, &a) in &star.edges {
+            for (&j, &b) in star.edges.range(..i) {
+                work = work.wrapping_add(1);
+                if work.is_multiple_of(1024) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if !rows[i].edges.contains_key(&j) {
+                    terms = terms.saturating_add(2);
+                    check_storage::<(usize, Value)>(terms, limit)?;
+                }
+                let fill = (a.max(b) / diag) * a.min(b);
+                *rows[i].edges.entry(j).or_default() += fill;
+                *rows[j].edges.entry(i).or_default() += fill;
+            }
+        }
+        // Fill can increase either endpoint's degree. Reinsert only after
+        // the entire mesh has been added, once per affected endpoint.
+        for &i in star.edges.keys() {
+            order.insert((rows[i].edges.len(), i));
+        }
+        factors.push((index, diag, star));
+    }
+    let mut solution = vec![0.; n];
+    for (index, diag, star) in factors.into_iter().rev() {
+        if index.is_multiple_of(1024) && abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let mut rhs = star.rhs;
+        for (j, weight) in star.edges {
+            rhs += weight * solution[j];
+        }
+        solution[index] = rhs / diag;
+        if !solution[index].is_finite() {
+            return Err(SimulationError::Circuit(
+                "Non-finite capacitor charge solution".into(),
+            ));
+        }
+    }
+    Ok(solution)
 }
 
 /// Solve the dense `size` x `size` system by elimination with partial
@@ -421,6 +553,85 @@ fn solve_dense(size: usize, mut system: Vec<Value>, mut rhs: Vec<Value>) -> Opti
 mod tests {
     use crate::netlist::{DcSecondSweep, DcSweepSpec};
     use crate::{Engine, Netlist, NoAbort};
+
+    use super::{ChargeRow, check_storage, solve_charge_graph};
+    use crate::SimulationError;
+    use crate::abort_signal::CountingAbort;
+
+    fn chain(n: usize) -> Vec<ChargeRow> {
+        let mut rows: Vec<_> = (0..n).map(|_| ChargeRow::default()).collect();
+        rows[0].rhs = 1.;
+        rows[0].boundary = 1.;
+        rows[n - 1].boundary = 1.;
+        for i in 1..n {
+            rows[i - 1].edges.insert(i, 1.);
+            rows[i].edges.insert(i - 1, 1.);
+        }
+        rows
+    }
+
+    #[test]
+    fn sparse_charge_factors_bound_every_drop_without_dense_storage() {
+        for n in [512, 1024, 2048, 4096] {
+            let result = solve_charge_graph(chain(n), 3 * n, &NoAbort).unwrap();
+            let mut last = 1.;
+            let drop = 1. / (n + 1) as f64;
+            for voltage in result.into_iter().chain([0.]) {
+                assert!(
+                    (last - voltage - drop).abs() < 1e-12,
+                    "{n}: {last} {voltage}"
+                );
+                last = voltage;
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_charge_fill_and_abort_are_bounded() {
+        assert!(check_storage::<ChargeRow>(usize::MAX, usize::MAX).is_err());
+        assert!(matches!(
+            solve_charge_graph(chain(4096), 4096, &NoAbort),
+            Err(SimulationError::ResourceLimit(_))
+        ));
+        let abort = CountingAbort::new(10);
+        assert!(matches!(
+            solve_charge_graph(chain(512), 1536, &abort),
+            Err(SimulationError::Aborted)
+        ));
+        assert_eq!(abort.count(), 11);
+        // K4,4 starts with 8 + 32 terms. Its first star requires
+        // six new undirected edges after four back edges are removed.
+        let bipartite = || {
+            let mut rows: Vec<_> = (0..8)
+                .map(|_| ChargeRow {
+                    boundary: 1.,
+                    rhs: 0.5,
+                    ..Default::default()
+                })
+                .collect();
+            for i in 0..4 {
+                for j in 4..8 {
+                    rows[i].edges.insert(j, 1.);
+                    rows[j].edges.insert(i, 1.);
+                }
+            }
+            rows
+        };
+        assert!(matches!(
+            solve_charge_graph(bipartite(), 40, &NoAbort),
+            Err(SimulationError::ResourceLimit(_))
+        ));
+        let result = solve_charge_graph(bipartite(), 80, &NoAbort).unwrap();
+        assert!(result.iter().all(|v| (*v - 0.5).abs() < 1e-12));
+        let mut floating = chain(10);
+        for row in &mut floating {
+            row.boundary = 0.;
+        }
+        assert!(matches!(
+            solve_charge_graph(floating, 30, &NoAbort),
+            Err(SimulationError::Circuit(_))
+        ));
+    }
 
     fn feedback(source: &str, sign: f64) -> Netlist {
         Netlist::parse(&format!(
