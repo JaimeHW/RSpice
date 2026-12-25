@@ -200,7 +200,7 @@ fn resistor_copies_include_series_and_parallel_parasitics() {
                 );
                 let ac = engine.run_ac(&deck, &[1000.]).unwrap();
                 let index = ac[0].branch_names.iter().position(|n| n == "V1").unwrap();
-                let i = ac[0].branch_currents[index];
+                let i = ac[0].currents[index];
                 close(i.re, current);
                 close(i.im, -(mult as f64) * std::f64::consts::TAU * 1000. * cap);
             }
@@ -278,9 +278,8 @@ fn shunted_resistor_lead_is_the_sum_of_its_physical_currents() {
             assert!((point.try_dc_observable_named("P(R1)").unwrap() - v * v * 1e-3).abs() < 1e-12);
         }
         for point in engine.run_ac(&deck, &[1000.]).unwrap() {
-            let branch = |name| {
-                point.branch_currents[point.branch_names.iter().position(|n| n == name).unwrap()]
-            };
+            let branch =
+                |name| point.currents[point.branch_names.iter().position(|n| n == name).unwrap()];
             let i = branch("R1");
             close(i.re, 2e-3);
             close(i.im, std::f64::consts::TAU * 1e-3);
