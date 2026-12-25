@@ -6505,9 +6505,8 @@ impl SemanticAnalyzer {
     }
 
     /// `$bound_step(max_dt)`: cap the next transient step while the call
-    /// is active. Lowers to `$bound_step = min($bound_step, max_dt)` on a
-    /// hidden variable reset to +inf at the top of every evaluation, so
-    /// multiple calls and guards compose naturally.
+    /// is active. Only the reset may supply +inf. Validate each request
+    /// before reducing it, since ordinary `min` discards a single NaN.
     fn analyze_bound_step(
         &mut self,
         call: &CallStmt,
@@ -6524,7 +6523,29 @@ impl SemanticAnalyzer {
             return Ok(());
         };
         let var_index = self.ensure_task_variable("$bound_step", f64::INFINITY, module, call.span);
-        let bound = self.lower_expression_with_side_effects(arg, module, sink)?;
+        // A negative value survives every subsequent min and is rejected by
+        // try_transient_bound_step. Evaluate the argument once, under its
+        // original guard, even when it draws a random sample or calls a task.
+        let bound = if let Some(value) = self.eval_const_invariant(arg) {
+            Self::number_expr(if value.is_finite() { value } else { -1.0 }, call.span)
+        } else {
+            let name = self.evaluate_once(arg.clone(), VarType::Real, call.span, module, sink)?;
+            let request = Expression::Identifier(Identifier {
+                name,
+                span: call.span,
+            });
+            Expression::Conditional(ConditionalExpr {
+                condition: Box::new(Expression::Binary(BinaryExpr {
+                    op: BinaryOp::Lt,
+                    left: Box::new(request.clone()),
+                    right: Box::new(Self::number_expr(f64::INFINITY, call.span)),
+                    span: call.span,
+                })),
+                then_expr: Box::new(request),
+                else_expr: Box::new(Self::number_expr(-1.0, call.span)),
+                span: call.span,
+            })
+        };
         let current = Expression::Identifier(Identifier {
             name: "$bound_step".into(),
             span: call.span,

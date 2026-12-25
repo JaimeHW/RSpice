@@ -180,6 +180,40 @@ endmodule
 "#;
 
 #[test]
+fn invalid_requests_survive_reduction_in_either_order_only_when_active() {
+    for expression in ["sqrt(V(p,n))", "1.0/V(p,n)", "-1.0"] {
+        for finite_first in [true, false] {
+            let cap = "$bound_step(0.5);";
+            let invalid = format!("if (enable) $bound_step({expression});");
+            let body = if finite_first {
+                format!("{cap} {invalid}")
+            } else {
+                format!("{invalid} {cap}")
+            };
+            let mut device = compile_device(
+                "B",
+                &format!(
+                    "module bounds(p,n); inout p,n; electrical p,n;
+                 parameter integer enable=1;
+                 analog begin {body} I(p,n)<+V(p,n); end endmodule"
+                ),
+            );
+            let voltage = if expression.starts_with("1.0/") {
+                0.0
+            } else {
+                -1.0
+            };
+            stamp_once(&mut device, &[voltage]);
+            let error = device.try_transient_bound_step().unwrap_err();
+            assert!(error.to_string().contains("$bound_step"), "{error}");
+            device.try_set_parameter("enable", 0.0).unwrap();
+            stamp_once(&mut device, &[voltage]);
+            assert_eq!(device.try_transient_bound_step().unwrap(), Some(0.5));
+        }
+    }
+}
+
+#[test]
 fn zero_bound_requests_the_solver_minimum_and_invalid_bounds_fail_closed() {
     let mut device = compile_device("BZERO", PARAMETERIZED_BOUND);
     stamp_once(&mut device, &[0.0]);
