@@ -317,6 +317,19 @@ impl Engine {
                 &starts,
                 &readout,
             );
+        // A coupled affine ladder needs all columns. Beyond two blocks
+        // serial propagation loses to parallel unit perturbations on a
+        // wide pool. Return to that path before doing any block solves.
+        // Keep batching on narrow pools and always compress independent
+        // rows, including when parallel execution is disabled.
+        #[cfg(feature = "parallel")]
+        if affine
+            && !independent
+            && starts.len() > 2 * COLUMNS_PER_BLOCK
+            && self.parallel_worker_count(starts.len()) >= 8
+        {
+            return Ok(None);
+        }
         if independent {
             let mut combined = vec![0.0; n];
             for start in &starts {
