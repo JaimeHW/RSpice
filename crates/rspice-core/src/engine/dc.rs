@@ -1858,7 +1858,7 @@ impl Engine {
             )?;
         }
         if !holds_initial_conditions {
-            engine.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
+            engine.settle_and_check_dc_solution(&mut circuit, &mut matrix, &mut solution, abort)?;
         }
         if requires_nonlinear_observation {
             engine.try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)?;
@@ -1871,10 +1871,6 @@ impl Engine {
                 "Code-model evaluation failed: {message}"
             )));
         }
-        if let Some(linearize) = linearize {
-            linearize(&engine, &mut circuit, &mut matrix, &solution)?;
-        }
-
         let mut solution = if let Some(state) = lifecycle.as_mut() {
             engine.finalize_dc_sweep_candidate(
                 netlist,
@@ -1887,6 +1883,9 @@ impl Engine {
         } else {
             solution
         };
+        if let Some(linearize) = linearize {
+            linearize(&engine, &mut circuit, &mut matrix, &solution)?;
+        }
         // The converged point is the held equilibrium (S1): kept, so a sweep's
         // next point starts from it, and checked for converter inputs sitting
         // on a decision boundary (S5(c)).
@@ -2887,7 +2886,12 @@ impl Engine {
                         .as_ref()
                         .map(|_| SavedLayout::new(&circuit, &netlist.saves));
                 }
-                engine.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
+                engine.settle_and_check_dc_solution(
+                    &mut circuit,
+                    &mut matrix,
+                    &mut solution,
+                    abort,
+                )?;
                 if circuit.has_nonlinear_devices() || !circuit.generic_switches.is_empty() {
                     engine.try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)?;
                 }
@@ -2897,6 +2901,14 @@ impl Engine {
                         "Code-model evaluation failed: {message}"
                     )));
                 }
+                let solution = engine.finalize_dc_sweep_candidate(
+                    netlist,
+                    &mut circuit,
+                    &mut matrix,
+                    solution,
+                    lifecycle,
+                    abort,
+                )?;
                 if let Some(linearize) = linearize.as_deref_mut() {
                     linearize(
                         DcSweepPoint {
@@ -2911,15 +2923,6 @@ impl Engine {
                     )?;
                 }
                 rebuilt = false;
-
-                let solution = engine.finalize_dc_sweep_candidate(
-                    netlist,
-                    &mut circuit,
-                    &mut matrix,
-                    solution,
-                    lifecycle,
-                    abort,
-                )?;
                 // The point's held equilibrium, which the next point starts
                 // from (S6).
                 let findings = engine.hold_equilibrium(&mut circuit, &solution)?;
