@@ -212,6 +212,7 @@ fn signed_zero_in_authored_factors_survives_differentiation() {
             (|x: f64| 0.0 * x) as fn(f64) -> f64,
         ),
         ("0.0/V(q)", [-2.0, 2.0], |x| 0.0 / x),
+        ("ceil(V(q))", [-0.25, 0.0_f64.next_down()], f64::ceil),
         ("0.0+V(q)", [-0.0, 0.0], |x| 0.0 + x),
         ("V(q)-(-0.0)", [-0.0, 0.0], |x| x - (-0.0)),
         ("pow(0.0*V(q),0.5)", [-2.0, 2.0], |x| (0.0 * x).powf(0.5)),

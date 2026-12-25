@@ -46,7 +46,8 @@ use std::sync::OnceLock;
 /// derivatives of a CFG entry share, and gives up the register that is read
 /// last. 17 passes an operator's derivative inside a noise gain the noise
 /// process it is along.
-const STORED_IMAGE_FORMAT: u32 = 17;
+/// 18 preserves the sign of zero when rounding negative fractions up on x64.
+const STORED_IMAGE_FORMAT: u32 = 18;
 
 /// A compiled native image another process can install.
 ///
@@ -420,6 +421,47 @@ endmodule
         .expect("compile under a second key");
         assert!(emitted, "another role's image is another image");
         assert_eq!(store.images.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn ceiling_survives_image_reload_and_pre_fix_images_are_recompiled() {
+        let source = "module phase(p,q); inout p,q; electrical p,q;
+                   analog I(p) <+ V(p)*atan2(ceil(V(q)), -1.0); endmodule";
+        let compiler = VerilogACompiler::new(CompilerOptions::default());
+        let model = compiler.compile(source).unwrap();
+        let artifact = compiler.compile_canonical_ir(source).unwrap();
+        let store = MemoryStore::default();
+        let key = key(NativeCompileRole::Evaluation, &model, &artifact);
+        for (attempt, should_emit) in [true, false, true].into_iter().enumerate() {
+            if attempt == 2 {
+                // Even an old image returned under the new key must be refused.
+                let image_key = NativeImageKey::for_compilation(&key).unwrap();
+                store
+                    .images
+                    .lock()
+                    .unwrap()
+                    .get_mut(&image_key)
+                    .unwrap()
+                    .format = 17;
+            }
+            let mut emitted = false;
+            let image = install_through_store(Some(&store), &key, &model, || {
+                emitted = true;
+                emit(&model, &artifact)
+            })
+            .unwrap();
+            assert_eq!(emitted, should_emit);
+            let mut vm = crate::vm::VmContext::new(2);
+            vm.voltages.copy_from_slice(&[1.0, -0.25]);
+            vm.prelude_slots
+                .resize(image.required_storage().prelude_slots, 0.0);
+            let ctx = crate::native::abi::EvalContext::from_vm_context(&mut vm);
+            let vars = std::ptr::null();
+            image.run_prelude(&ctx, vars);
+            let phase = Some(-std::f64::consts::PI);
+            assert_eq!(image.run_stamp_value(0, &ctx, vars), phase);
+            assert_eq!(image.run_jacobian(0, 0, &ctx, vars), phase);
+        }
     }
 
     /// A stored image that fails verification is never run: the image is

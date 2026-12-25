@@ -3204,6 +3204,14 @@ impl FunctionCompiler {
         self.encoder.add_r64_imm32(Gpr::R10, adjustment);
         self.patch_rel32_to_current(skip_adjust)?;
         self.encoder.cvtsi2sd_xmm_r64(target, Gpr::R10);
+        if matches!(direction, RoundDirection::Ceil) {
+            // Both signed input zeros bypass this path. A zero result here
+            // can only come from (-1, 0), whose integer round trip lost -0.
+            self.encoder.cmp_r64_imm32(Gpr::R10, 0);
+            let nonzero = self.encoder.jcc_rel32_placeholder(ConditionCode::NotEqual);
+            self.emit_literal_load(target, -0.0);
+            self.patch_rel32_to_current(nonzero)?;
+        }
         Ok(())
     }
 
@@ -13380,6 +13388,7 @@ mod tests {
             ),
             ("ceil-positive", Instruction::Ceil, 3.25, 4.0_f64),
             ("ceil-negative", Instruction::Ceil, -3.75, -3.0_f64),
+            ("ceil-negative-fraction", Instruction::Ceil, -0.25, -0.0_f64),
             ("ceil-integral", Instruction::Ceil, 4.0, 4.0_f64),
             ("ceil-negative-zero", Instruction::Ceil, -0.0, -0.0_f64),
             (
@@ -13422,6 +13431,48 @@ mod tests {
                 expected.to_bits(),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn ceiling_keeps_signed_zero_in_register_and_spill_paths() {
+        for spill in [false, true] {
+            let mut compiler =
+                FunctionCompiler::new(false, false, false, 0, LoopCounterBand::NONE, None, 0)
+                    .unwrap();
+            compiler.depth = 1;
+            compiler.scratch_end = if spill { 1 } else { 2 };
+            compiler
+                .emit_floor_or_ceil(Xmm::Xmm0, super::RoundDirection::Ceil)
+                .unwrap();
+            compiler.encoder.ret();
+            let bytes = compiler.finish_with_literals().unwrap().bytes;
+            assert_eq!(
+                contains_bytes(&bytes, &sub_rsp_bytes(ROUND_TEMP_FRAME_BYTES)),
+                spill
+            );
+            let memory = ExecutableMemory::allocate(&bytes).unwrap();
+            // The scalar argument and result both use XMM0 on both host ABIs.
+            let ceil: extern "C" fn(f64) -> f64 =
+                unsafe { std::mem::transmute(memory.ptr_at(0).unwrap()) };
+            for x in [
+                f64::NEG_INFINITY,
+                -f64::MAX,
+                (-1.0_f64).next_down(),
+                -1.0,
+                (-1.0_f64).next_up(),
+                -0.25,
+                -f64::MIN_POSITIVE,
+                0.0_f64.next_down(),
+                -0.0,
+                0.0,
+                0.0_f64.next_up(),
+                f64::MAX,
+                f64::INFINITY,
+            ] {
+                assert_eq!(ceil(x).to_bits(), x.ceil().to_bits(), "x={x} spill={spill}");
+            }
+            assert!(ceil(f64::NAN).is_nan());
         }
     }
 
