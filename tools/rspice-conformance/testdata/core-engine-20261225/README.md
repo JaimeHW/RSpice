@@ -2,6 +2,8 @@
 
 This suite retains the original 44 CLI circuits and 12 benchmark configurations from the audit of `4d3ea3b38f40013a80b2f209f0773f554d704e45`. The baseline directory records the original results and executable identity. An empty tolerance in the historical table marks a diagnostic or an observation that had no threshold during the audit. The replay now requires a numerical result or a specific rejection on every row.
 
+See the [qualification report](qualification/README.md) for the measured results and the oscillator accuracy cost.
+
 ## Behavior changes
 
 * A DC operating point, a reused sweep point and a restarted sweep point must agree on the neutral charge of an isolated capacitive divider. Feedback that moves a load must satisfy its electrical equations after charge settlement. A failed physical check or an unsupported constrained solve produces a diagnostic. An unrelated floating component no longer justifies loading a grounded high-impedance net.
