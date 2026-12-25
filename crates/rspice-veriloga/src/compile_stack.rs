@@ -438,6 +438,41 @@ mod tests {
     }
 
     #[test]
+    fn canonical_analysis_and_lowering_share_one_compile_stack() {
+        use crate::metrics::{PhaseTiming, PipelineControl, PipelineMetrics, PipelinePhase};
+
+        #[derive(Default)]
+        struct Observer(Mutex<Vec<(PipelinePhase, std::thread::ThreadId)>>);
+        impl PipelineControl for Observer {
+            fn is_cancelled(&self) -> bool {
+                false
+            }
+
+            fn phase_completed(&self, timing: PhaseTiming, _: &PipelineMetrics) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((timing.phase, std::thread::current().id()));
+            }
+        }
+
+        let observer = Observer::default();
+        crate::VerilogACompiler::default()
+            .compile_canonical_ir_module_measured_with_control(
+                "module counter; integer n; initial n = 1; endmodule",
+                None,
+                &observer,
+            )
+            .unwrap();
+        let phases = observer.0.into_inner().unwrap();
+        let thread_for = |phase| phases.iter().find(|(p, _)| *p == phase).unwrap().1;
+        let lex = thread_for(PipelinePhase::Lex);
+        assert_eq!(lex, thread_for(PipelinePhase::Semantic));
+        assert_eq!(lex, thread_for(PipelinePhase::HirLowering));
+        assert_eq!(lex, thread_for(PipelinePhase::IntegrityValidation));
+    }
+
+    #[test]
     fn the_callers_abort_hook_reaches_the_compile_thread() {
         use rspice_veriloga_runtime::loop_abort::{aborted, with_hook};
         assert!(!run("", || Ok(aborted())).unwrap());

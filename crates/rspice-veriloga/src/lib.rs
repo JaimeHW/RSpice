@@ -500,6 +500,7 @@ impl TestbenchUnit<'_> {
         self.compiler
             .compile_canonical_ir_preprocessed_with_metadata_measured(
                 "<input>",
+                "<input>",
                 self.source(),
                 module,
                 &mut metrics::MetricsRecorder::with_control(
@@ -1834,6 +1835,7 @@ impl VerilogACompiler {
         measurements.metrics_mut().preprocessed_bytes = metrics::usize_to_u64(preprocessed.len());
         let output = self.compile_canonical_ir_preprocessed_with_metadata_measured(
             "<input>",
+            "<input>",
             &preprocessed,
             module_name,
             &mut measurements,
@@ -2148,36 +2150,28 @@ impl VerilogACompiler {
     /// caller-provided source package metadata.
     fn compile_canonical_ir_preprocessed_with_metadata_measured(
         &self,
+        diagnostic_source: &str,
         source_package: &str,
         source: &str,
         module_name: Option<&str>,
         measurements: &mut metrics::MetricsRecorder,
     ) -> CompileResult<canonical_ir::CanonicalIrArtifact> {
-        let analyzed =
-            self.analyze_preprocessed(source_package, source, module_name, measurements)?;
-        self.build_canonical_ir_artifact(
-            source_package,
-            source,
-            &analyzed,
-            module_name,
-            measurements,
-        )
-    }
-
-    fn build_canonical_ir_artifact(
-        &self,
-        source_package: &str,
-        source: &str,
-        analyzed: &semantic::AnalyzedFile,
-        module_name: Option<&str>,
-        measurements: &mut metrics::MetricsRecorder,
-    ) -> CompileResult<canonical_ir::CanonicalIrArtifact> {
+        // Both phases recurse over the same preprocessed text. Size its stack
+        // once and keep the analyzed tree there through lowering and drop.
         compile_stack::run(source, || {
-            let module = self.select_executable_module(analyzed, module_name)?;
+            let analyzed = self.analyze_preprocessed_with_parameters_inline(
+                diagnostic_source,
+                source,
+                module_name,
+                &[],
+                None,
+                measurements,
+            )?;
+            let module = self.select_executable_module(&analyzed, module_name)?;
             self.build_canonical_ir_artifact_from_module(
                 source_package,
                 source,
-                analyzed,
+                &analyzed,
                 &module,
                 measurements,
                 None,
@@ -2886,16 +2880,10 @@ impl VerilogACompiler {
         // identical source package does not change the canonical artifact.
         let diagnostic_source = crate::source::display_path(&source_package_path);
         let source_package = self.logical_file_source_package(&source_package_path);
-        let analyzed = self.analyze_preprocessed(
+        let artifact = self.compile_canonical_ir_preprocessed_with_metadata_measured(
             &diagnostic_source,
-            &preprocessed,
-            module_name,
-            &mut measurements,
-        )?;
-        let artifact = self.build_canonical_ir_artifact(
             &source_package,
             &preprocessed,
-            &analyzed,
             module_name,
             &mut measurements,
         )?;
