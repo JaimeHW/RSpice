@@ -44,11 +44,23 @@ impl CircuitData {
                 largest[component] = largest[component].max(conductance.abs());
             }
         }
-        for (node, component) in by_node.iter().enumerate().skip(1) {
-            let Some(component) = *component else {
+        let local = gmin == 0.;
+        let floor = if local { self.settled_node_gmin } else { gmin };
+        let rows = if local {
+            self.dc_floor_held_nodes.len()
+        } else {
+            by_node.len().saturating_sub(1)
+        };
+        for index in 0..rows {
+            let node = if local {
+                self.dc_floor_held_nodes[index] + 1
+            } else {
+                index + 1
+            };
+            let Some(component) = by_node[node] else {
                 continue;
             };
-            let raised = ROUNDING_MARGIN * largest[component] - gmin;
+            let raised = ROUNDING_MARGIN * largest[component] - floor;
             let qualifies = |flags: &[bool]| flags.get(component).copied().unwrap_or(false);
             if raised > 0.0
                 && qualifies(&self.dc_floating_component_is_certain)

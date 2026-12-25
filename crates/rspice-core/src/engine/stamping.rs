@@ -77,6 +77,9 @@ impl Engine {
             }
             Self::stamp_settled_node_gmin(circuit, matrix);
             Self::stamp_held_node_gmin(circuit, matrix);
+            if !circuit.dc_floor_held_nodes.is_empty() && !circuit.resistors.is_empty() {
+                circuit.stamp_resistive_island_floor(matrix, 0.);
+            }
             return;
         }
         for index in 0..circuit.num_nodes() {

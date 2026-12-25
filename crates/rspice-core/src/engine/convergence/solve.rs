@@ -1863,7 +1863,8 @@ impl Engine {
     /// (`CircuitData::dc_floating_component_for_matrix_row`) whose row the
     /// system leaves empty (only capacitors reach it) or whose column it
     /// leaves empty (what reaches it is a controlled current its own voltage
-    /// does not set). Nothing fixes its voltage, so the system is singular. A
+    /// does not set), or one reference of a proven common-mode nullspace.
+    /// Nothing fixes its voltage, so the system is singular. A
     /// node with a path whose conductances cancel is not one: its system has
     /// no solution, and holding it would answer for another circuit.
     /// Spectre installs GMIN on a node with no DC path alone
@@ -1883,10 +1884,47 @@ impl Engine {
         {
             return false;
         }
-        let unconstrained: Vec<usize> = Self::nodes_proven_without_dc_path(circuit)
-            .into_iter()
-            .filter(|&row| matrix.row_is_deficient(row) || matrix.column_is_deficient(row))
-            .collect();
+        let candidates = Self::nodes_proven_without_dc_path(circuit);
+        let mut unconstrained = Vec::new();
+        let mut groups = Vec::new();
+        for row in candidates {
+            if matrix.row_is_deficient(row) || matrix.column_is_deficient(row) {
+                unconstrained.push(row);
+            } else if let Some(group) = circuit.dc_floating_component_for_matrix_row(row)
+                && circuit.dc_floating_component_nodes[group].len() > 1
+            {
+                groups.push((group, row));
+            }
+        }
+        if !groups.is_empty() {
+            // An isolated resistor or an ideal source between two floating
+            // nodes has no empty row or column. A simultaneous translation
+            // of the group's potentials must be in the nullspace, including
+            // all external equations (feedback may set its common mode).
+            // Test the grouped column sums in one pass over the CSC entries.
+            let mut products = std::collections::HashMap::new();
+            let mut free = vec![true; circuit.dc_floating_component_nodes.len()];
+            for (row, column, value) in matrix.stored_entries() {
+                if value != 0.
+                    && let Some(group) = circuit.dc_floating_component_for_matrix_row(column)
+                    && circuit.dc_floating_component_nodes[group].len() > 1
+                {
+                    *products.entry((group, row)).or_insert(0.) += value;
+                }
+            }
+            for ((group, _), value) in products {
+                if value != 0. {
+                    free[group] = false;
+                }
+            }
+            // Only one reference per null mode. A valid floating voltage
+            // source then sees no fictitious current through two shunts.
+            for (group, row) in groups {
+                if std::mem::take(&mut free[group]) {
+                    unconstrained.push(row);
+                }
+            }
+        }
         Self::hold_alone_through_gmin(circuit, unconstrained)
     }
 
@@ -4418,6 +4456,25 @@ mod correction_constraint_tests {
             assert!(b > 0.4, "{deck}: {point:?}");
             assert!((c - 0.5 * b).abs() <= 1e-12, "{deck}: {point:?}");
         }
+    }
+
+    #[test]
+    fn floating_resistors_and_voltage_sources_leave_grounded_bias_unshunted() {
+        for extra in ["", "R2 n m 1k", "R2 n m 1m", "V2 n m 2"] {
+            let point = operating_point(&format!(
+                "local floor\nI1 0 a 10f\nR1 a 0 1e14\n{extra}\n.options abstol=1e-19 reltol=1e-7\n.op\n.end\n"
+            ));
+            assert!(
+                (voltage(&point, "a") - 1.).abs() < 1e-10,
+                "{extra}: {point:?}"
+            );
+            if extra.starts_with('V') {
+                assert!((voltage(&point, "n") - voltage(&point, "m") - 2.).abs() < 1e-10);
+            }
+        }
+        let inconsistent =
+            crate::Netlist::parse("missing return\nI1 0 a 1m\nR1 a b 1k\n.op\n.end\n").unwrap();
+        assert!(Engine::default().run_dc_op(&inconsistent).is_err());
     }
 
     /// A transistor whose base sits behind 220 Ohm on a 5 V drive, over a
