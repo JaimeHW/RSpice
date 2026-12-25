@@ -3897,6 +3897,10 @@ impl XyceTestRunner {
                 .then_some(1.0e-2),
             max_iterations: defaults.max_iterations.max(1200),
             convergence_config,
+            // The archived PRN data uses Xyce's k/q for native junctions.
+            // The input dialect alone still selects the ordinary SI constants.
+            diode_constants: rspice_core::config::DiodeConstants::Spice3,
+            gp_constants: rspice_core::config::JunctionConstants::Spice3,
             classic_mos_model: rspice_core::config::ClassicMosModel::Xyce,
             noise_reference: rspice_core::config::NoiseReference::AcOutput,
             mos_noise_model: rspice_core::config::MosNoiseModel::FixedCurrent,
