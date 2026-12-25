@@ -390,18 +390,25 @@ fn visit_white_noise_terms(
     binary_scale_exponent: i32,
     mut visit: impl FnMut(ScaledComplex) -> Result<(), &'static str>,
 ) -> Result<usize, &'static str> {
+    // Covariance is Hermitian Toeplitz with support |k-m| <= radius.
+    // A stationary source therefore visits one term per common sideband,
+    // including when the intensity transform is explicitly zero-padded.
+    let Some(radius) = psd.iter().rposition(|&value| value != Complex64::ZERO) else {
+        return Ok(0);
+    };
     let mut term_count = 0usize;
     for (k_idx, &gain_k) in gains.iter().enumerate() {
-        for (m_idx, &gain_m) in other_gains.iter().enumerate() {
-            let d = (k_idx as i32) - (m_idx as i32);
-            let d_abs = d.unsigned_abs() as usize;
-            if d_abs >= psd.len() {
-                continue;
-            }
-            let s_d = if d >= 0 {
-                psd[d_abs]
+        let start = k_idx.saturating_sub(radius);
+        if start >= other_gains.len() {
+            break;
+        }
+        let end = k_idx.saturating_add(radius + 1).min(other_gains.len());
+        for (index, &gain_m) in other_gains[start..end].iter().enumerate() {
+            let m_idx = start + index;
+            let s_d = if k_idx >= m_idx {
+                psd[k_idx - m_idx]
             } else {
-                psd[d_abs].conj()
+                psd[m_idx - k_idx].conj()
             };
             visit(scaled_complex_product3(
                 gain_k,
@@ -2792,6 +2799,59 @@ pub struct PeriodicFlickerNoise {
 #[cfg(test)]
 mod matrix_free_tests {
     use super::*;
+
+    #[test]
+    fn white_noise_band_matches_exhaustive_complex_cross_power() {
+        let mut seed = 81591_u64;
+        let mut sample = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 11) as Value * 2.0_f64.powi(-52) - 1.0
+        };
+        let mut series = |len| {
+            (0..len)
+                .map(|_| Complex64::new(sample(), sample()))
+                .collect::<Vec<_>>()
+        };
+        for (n, m) in [(0, 1), (1, 0), (7, 19), (15, 15), (19, 7)] {
+            let first = series(n);
+            let second = series(m);
+            for support in [0, 1, 2, 5, 19, 30] {
+                let mut psd = series(support);
+                if support > 0 {
+                    psd[0] = Complex64::new(2.0, 0.0);
+                }
+                psd.extend([Complex64::ZERO; 2]);
+                for exponent in [-720, 0, 720] {
+                    let mut expected = Vec::new();
+                    for (k, &a) in first.iter().enumerate() {
+                        for (j, &b) in second.iter().enumerate() {
+                            if k.abs_diff(j) >= support {
+                                continue;
+                            }
+                            let p = if k >= j {
+                                psd[k - j]
+                            } else {
+                                psd[j - k].conj()
+                            };
+                            let term = scaled_complex_product3(a, b.conj(), p, exponent).unwrap();
+                            expected.push((term.mantissa, term.exponent));
+                        }
+                    }
+                    let mut actual = Vec::new();
+                    let count = visit_white_noise_terms(&first, &second, &psd, exponent, |term| {
+                        actual.push((term.mantissa, term.exponent));
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(actual, expected);
+                    assert_eq!(count, expected.len());
+                    if support == 1 {
+                        assert_eq!(count, n.min(m));
+                    }
+                }
+            }
+        }
+    }
 
     fn scaled_flicker_density(
         gain: Complex64,
