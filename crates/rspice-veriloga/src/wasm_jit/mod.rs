@@ -7402,6 +7402,65 @@ endmodule
     }
 
     #[test]
+    fn wasm_scaled_tangents_match_closed_forms_in_both_plans() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let power = 1e-310_f64.powf(0.001);
+        let slope = 1e100 / 400.0_f64.cosh() / 400.0_f64.cosh();
+        for (expr, x, y, g) in [
+            ("pow(1e-310*V(a),0.001)", 1., power, 0.001 * power),
+            (
+                "ddx(pow(1e-310*V(a),p),V(a))",
+                1.,
+                0.001 * power,
+                -0.999 * 0.001 * power,
+            ),
+            ("hypot(1e-200+1e200*(V(a)-1.0),1e150)", 1., 1e150, 1e-150),
+            ("1e200*(hypot(1e-200+1e200*V(a),1e200)-1e200)", 0., 0., 1.),
+            ("tanh(400.0+1e100*V(a))", 0., 1., slope),
+            (
+                "ddx(tanh(400.0+1e100*V(a)),V(a))",
+                0.,
+                slope,
+                -2e100 * slope,
+            ),
+            (
+                "atan2(1e308*V(a),1e308*(2.0-V(a)))",
+                1.,
+                std::f64::consts::FRAC_PI_4,
+                1.,
+            ),
+            (
+                "1e-308*(1e308*V(a)*(V(a)-1.0)+1e308*(V(a)-1.0))",
+                1.,
+                0.,
+                2.,
+            ),
+        ] {
+            let source = format!(
+                "module domains(a,y); inout a,y; electrical a,y; parameter real p=0.001; analog I(y)<+{expr}; endmodule"
+            );
+            for postfix in [false, true] {
+                let mut h = FusedKernelHarness::for_source_with_plan(&source, "domains", postfix);
+                h.reset();
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize, x);
+                h.write_f64(FusedKernelHarness::PARAMETERS as usize, 0.001);
+                h.call_assignments();
+                h.call_prelude();
+                for (entry, expected) in
+                    [(h.stamp_value_export(0), y), (h.jacobian_export(0, 0), g)]
+                {
+                    assert_eq!(h.call(&entry), 0, "{expr}, {entry}, postfix={postfix}");
+                    let actual = h.read_f64(FRAME_RESULT_OFFSET as usize);
+                    assert!(
+                        actual.is_finite() && (actual - expected).abs() <= 1e-12 * expected.abs(),
+                        "{expr}, {entry}, postfix={postfix}: {actual:e} != {expected:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wasm_scaled_runtime_power_curvature() {
         for scale in [1e-309_f64, 1e-307, 1e307] {
             for p in [0.25_f64, 0.5, 1.0, 0.0] {
