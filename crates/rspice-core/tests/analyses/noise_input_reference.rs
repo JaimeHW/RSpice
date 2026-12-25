@@ -290,3 +290,40 @@ fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() 
             .contains("result_values")
     );
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn authored_current_multiplicity_distinguishes_swept_gain_and_total_port_units() {
+    let deck = "parallel inputs\nIIN 0 out DC 0 AC 1 30 M=4\nR1 out ref 1k\nVREF ref 0 0\n.end\n";
+    let network = Netlist::parse(deck).unwrap();
+    let core = Engine::default();
+    let dc = core
+        .run_transfer_function_with_abort(&network, "out", None, false, "IIN", &NoAbort)
+        .unwrap();
+    relative(dc.gain, 1000.);
+    relative(dc.input_impedance, 1000.);
+    relative(dc.output_impedance, 1000.);
+
+    let swept = core
+        .run_swept_transfer_function_with_abort(&network, "VREF", None, true, &[1., 1e6], &NoAbort)
+        .unwrap();
+    let source = swept.sources.iter().find(|c| c.source == "IIN").unwrap();
+    for z in &source.transfer {
+        relative(z.re, 4.);
+        assert!(z.im.abs() < 1e-12);
+    }
+
+    let authored_ac = Engine::new(SimulationConfig {
+        noise_reference: rspice_core::config::NoiseReference::AcOutput,
+        ..SimulationConfig::default()
+    });
+    for (engine, gain) in [(&core, 1e6), (&authored_ac, 16e6)] {
+        for point in noise(engine, deck, "IIN") {
+            relative(point.input_gain_squared, gain);
+            relative(
+                point.input_referred_density,
+                point.output_noise_density / gain,
+            );
+        }
+    }
+}
