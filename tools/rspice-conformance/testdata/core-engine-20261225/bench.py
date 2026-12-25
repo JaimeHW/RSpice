@@ -2,6 +2,7 @@
 import argparse
 import csv
 import ctypes
+import math
 from pathlib import Path
 import statistics
 import subprocess
@@ -62,13 +63,34 @@ def trial(exe, root, name, lines, index):
         peak = peak_mib(p)
     with out.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.reader(row for row in stream if not row.startswith("#"))
-        next(reader)
+        header = next(reader)
         data = list(reader)
+    if not data or not all(math.isfinite(float(row[1])) for row in data):
+        raise ValueError(f"{name}: empty or non-finite result")
     if name.startswith("dc_"):
-        assert len(data) == int(name[3:]) and abs(float(data[-1][1]) - (len(data)-1) / 513) < 1e-7
+        if header != ["V1", "V(N512)"] or len(data) != int(name[3:]):
+            raise ValueError(f"{name}: invalid saved columns or row count")
+        for i, (coordinate, value) in enumerate(data):
+            if float(coordinate) != i or abs(float(value) - i / 513) > 1e-7:
+                raise ValueError(f"{name}: incorrect ladder voltage at {coordinate}")
     if name.startswith("chain_"):
         n = int(name[6:])
-        assert abs(float(data[0][1]) - n / (1+n)) < 1e-7
+        if len(data) != 1 or data[0][0] != "V(N1)" or abs(float(data[0][1]) - n / (1+n)) > 1e-7:
+            raise ValueError(f"{name}: incorrect capacitor division")
+    if name in ("burst", "continuous"):
+        if header != ["time", "V(A)"] or abs(float(data[-1][0]) - .001) > 1e-14:
+            raise ValueError(f"{name}: invalid transient grid")
+        samples = [(float(t), float(v)) for t, v in data]
+        for t, v in samples:
+            expected = 0. if name == "burst" and t >= 1e-6 else math.sin(math.tau * 1e6 * t)
+            if abs(v - expected) > 1e-8:
+                raise ValueError(f"{name}: wrong carrier at {t}")
+        if max(abs(v) for t, v in samples if t <= 1e-6) < .99:
+            raise ValueError(f"{name}: first cycle missed")
+    if name.startswith("model_"):
+        current = dict(data)["I(V1)"]
+        if abs(float(current) + .01789637925543952) > 1e-10:
+            raise ValueError(f"{name}: model current mismatch")
     return ms, peak, len(data), out.stat().st_size, data[-1][-1]
 
 
@@ -90,6 +112,8 @@ def main():
     table.writerow(("deck", "median_ms", "median_peak_MiB", "rows", "csv_bytes", "last_value", "trials_ms"))
     for name, runs in results.items():
         elapsed, peaks, counts, sizes, values = zip(*runs)
+        if len(set(counts)) != 1 or len(set(values)) != 1:
+            raise ValueError(f"{name}: unstable row count or value across trials")
         table.writerow((name, round(statistics.median(elapsed), 2),
                         round(statistics.median(peaks), 2) or "", counts[0], sizes[0],
                         values[0], ",".join(f"{x:.2f}" for x in elapsed)))
