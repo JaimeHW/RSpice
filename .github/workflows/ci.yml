@@ -301,12 +301,12 @@ jobs:
       - name: Check Verilog-A derivatives and trial rollback (bytecode)
         run: >-
           python3 tools/ci/checked_tests.py
-          --require scaled_derivatives=4
+          --require analog_equivalence=8 --require scaled_derivatives=12
           --require timestep_control=failed_deferred_stamp_publishes_nothing
           --require timestep_control=event_bound_is_replayed_after_rejection
           --require analog_control_flow=an_executed_integer_fault_survives_an_overwrite
           -- cargo test --locked -p rspice-veriloga
-          --test scaled_derivatives --test timestep_control --test analog_control_flow -- --test-threads=1
+          --test analog_equivalence --test scaled_derivatives --test timestep_control --test analog_control_flow -- --test-threads=1
       - name: Test Verilog-A-gated core suites through the bytecode interpreter
         run: >-
           cargo test --locked -p rspice-core -p rspice-core-base -p rspice-core-netlist -p rspice-core-devices --features veriloga --no-fail-fast
@@ -515,12 +515,12 @@ jobs:
       - name: Check Verilog-A derivatives and trial rollback (native)
         run: >-
           python3 tools/ci/checked_tests.py
-          --require scaled_derivatives=4
+          --require analog_equivalence=8 --require scaled_derivatives=12
           --require timestep_control=failed_deferred_stamp_publishes_nothing
           --require timestep_control=event_bound_is_replayed_after_rejection
           --require analog_control_flow=an_executed_integer_fault_survives_an_overwrite
           -- cargo test --locked -p rspice-veriloga --features native
-          --test scaled_derivatives --test timestep_control --test analog_control_flow -- --test-threads=1
+          --test analog_equivalence --test scaled_derivatives --test timestep_control --test analog_control_flow -- --test-threads=1
       - name: Verify generated Rust stamps and worker module cache identity
         run: |
           python3 tools/ci/checked_tests.py --require canonical_device=regressions:: -- cargo test --locked -p rspice-veriloga --test canonical_device -- regressions:: --test-threads=1
@@ -530,6 +530,7 @@ jobs:
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
           python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
           python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
+          python3 tools/ci/checked_tests.py --require analog_equivalence=8 --require scaled_derivatives=12 -- cargo test --locked -p rspice-veriloga --release --features native --test analog_equivalence --test scaled_derivatives -- --test-threads=1
       # The same gated targets as `test-linux-veriloga`, compiled against the
       # x64 JIT instead of the bytecode interpreter: the two routes lower the
       # same modules through different back ends, so a suite that passes on one
@@ -701,6 +702,10 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
+      - name: Verify optimized Verilog-A source equivalence and derivatives
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require analog_equivalence=8 --require scaled_derivatives=12 -- cargo test --locked -p rspice-veriloga --release --features native --test analog_equivalence --test scaled_derivatives -- --test-threads=1
       - name: Verilog-A native JIT contract tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: cargo test --locked -p rspice-veriloga --features native-bytecode-contract-tests --test native_contract -- --test-threads=1
@@ -751,6 +756,7 @@ jobs:
           cargo test --locked -p rspice-veriloga --features native --test branch_matrix --test expression_semantics -- --test-threads=1
           python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --features native --lib -- native:: --test-threads=1
           python3 tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
+          python3 tools/ci/checked_tests.py --require analog_equivalence=8 --require scaled_derivatives=12 -- cargo test --locked -p rspice-veriloga --release --features native --test analog_equivalence --test scaled_derivatives -- --test-threads=1
       - name: Test Intel macOS hardened-runtime JIT entitlements
         run: >-
           python3 tools/ci/checked_tests.py --require rspice_veriloga
@@ -833,6 +839,10 @@ jobs:
           RUSTFLAGS: -D warnings ${{ runner.os == 'Windows' && '-C link-arg=/DEBUG:NONE' || '' }}
         run: >-
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require rspice_veriloga=native:: -- cargo test --locked -p rspice-veriloga --release --features native --lib -- native:: --test-threads=1
+      - name: Verify optimized Verilog-A source equivalence and derivatives
+        if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
+        run: >-
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/ci/checked_tests.py --require analog_equivalence=8 --require scaled_derivatives=12 -- cargo test --locked -p rspice-veriloga --release --features native --test analog_equivalence --test scaled_derivatives -- --test-threads=1
       - name: Test macOS hardened-runtime JIT entitlements
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.arch.outcome == 'success' }}
         env:
