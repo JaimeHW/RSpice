@@ -88,8 +88,7 @@ fn admits_variational(circuit: &CircuitData) -> bool {
 }
 
 impl Engine {
-    /// Whether the recurrence states this driven circuit's period map.
-    pub(super) fn pss_admits_variational(
+    fn pss_admits_variational_devices(
         &self,
         circuit: &PssCircuit,
         config: &crate::analysis::PssConfig,
@@ -98,6 +97,15 @@ impl Engine {
             && self.config.resolved_numerical_policy().periodic
                 != crate::config::PeriodicPolicy::Xyce
             && admits_variational(circuit)
+    }
+
+    /// Whether the recurrence states this driven circuit's period map.
+    pub(super) fn pss_admits_variational(
+        &self,
+        circuit: &PssCircuit,
+        config: &crate::analysis::PssConfig,
+    ) -> bool {
+        self.pss_admits_variational_devices(circuit, config)
             && circuit.charge_coordinate_maps().is_some()
     }
 
@@ -112,7 +120,10 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<Option<Vec<Vec<Value>>>, SimulationError> {
         let PssJacobianProbe { period, config, .. } = probe;
-        if !self.pss_admits_variational(circuit, config) {
+        // One nominal and two confirmation traversals can cost more than
+        // parallel, one-sided columns on a very small affine system.
+        let affine = Self::pss_period_map_is_affine(circuit, config);
+        if (affine && x0.len() < 8) || !self.pss_admits_variational_devices(circuit, config) {
             return Ok(None);
         }
         let Some((starts, readout)) = circuit.charge_coordinate_maps() else {
@@ -211,7 +222,13 @@ impl Engine {
                 abort,
             );
         }
-        let mut steps = Vec::with_capacity(trace.steps.len());
+        // A change in any G or C entry disqualifies cross-step factor
+        // reuse, even when the state map is affine. Step lengths and
+        // integration formulas need not be constant over the period.
+        let fixed = affine && parts.iter().skip(1).all(|part| *part == parts[0]);
+        let mut factors = std::collections::BTreeMap::new();
+        let mut steps = Vec::new();
+        let mut order = Vec::with_capacity(trace.steps.len());
         for (&(h, coefficients), (g, c)) in trace.steps.iter().zip(&parts[1..]) {
             if !h.is_finite() || h <= 0.0 {
                 return Ok(None);
@@ -226,6 +243,16 @@ impl Engine {
                 },
                 coefficients.coeff_i_n,
             );
+            if fixed {
+                let key = [weights.0, weights.1, weights.2, weights.3].map(Value::to_bits);
+                let index = *factors.entry(key).or_insert(steps.len());
+                order.push(index);
+                if index < steps.len() {
+                    continue;
+                }
+            } else {
+                order.push(steps.len());
+            }
             let mut a = template.clone_structure();
             for ((value, g), c) in a.values_mut().iter_mut().zip(g).zip(c) {
                 *value = weights.0 * c + g;
@@ -239,11 +266,39 @@ impl Engine {
                 weights,
             });
         }
-        let starts: Vec<Vec<Value>> = starts
+        let mut starts: Vec<Vec<Value>> = starts
             .into_iter()
             .map(|start| start[1..].iter().copied().take(n).collect())
             .collect();
-        let Some(images) = propagate(n, &positions, &parts[0].1, &starts, &[], &mut steps, abort)?
+        // A grounded fanout has many states but each can see only its own
+        // perturbation. Propagate their sum, then recover each diagonal
+        // entry separately. Coupled circuits retain all tangent columns.
+        let independent = fixed
+            && independent_charge_rows(
+                circuit.num_nodes(),
+                &positions,
+                &parts[0],
+                &starts,
+                &readout,
+            );
+        if independent {
+            let mut combined = vec![0.0; n];
+            for start in &starts {
+                for (value, component) in combined.iter_mut().zip(start) {
+                    *value += component;
+                }
+            }
+            starts = vec![combined];
+        }
+        let Some(images) = propagate(
+            n,
+            &positions,
+            &parts[0].1,
+            &starts,
+            &[],
+            (&mut steps, &order),
+            abort,
+        )?
         else {
             return Ok(None);
         };
@@ -253,17 +308,32 @@ impl Engine {
         };
         let dimension = readout.len();
         let mut phi = vec![vec![0.0; dimension]; dimension];
-        for (j, image) in images.iter().enumerate() {
+        if independent {
             for (i, &pair) in readout.iter().enumerate() {
-                phi[i][j] = read(image, pair);
+                phi[i][i] = read(&images[0], pair);
+            }
+        } else {
+            for (j, image) in images.iter().enumerate() {
+                for (i, &pair) in readout.iter().enumerate() {
+                    phi[i][j] = read(image, pair);
+                }
             }
         }
         if phi.iter().flatten().any(|value| !value.is_finite()) {
             return Ok(None);
         }
-        Ok(self
-            .pss_variational_confirmed(circuit, x0, probe, &phi, abort)?
-            .then_some(phi))
+        if !self.pss_variational_confirmed(circuit, x0, probe, &phi, abort)? {
+            return Ok(None);
+        }
+        if fixed {
+            log::debug!(
+                "PSS affine recurrence: {dimension} states, {} tangent columns, {} step matrices across {} steps",
+                starts.len(),
+                steps.len(),
+                order.len()
+            );
+        }
+        Ok(Some(phi))
     }
 
     /// Whether the period map's central difference along one seeded
@@ -317,6 +387,66 @@ impl Engine {
     }
 }
 
+/// Prove that each measured state is its own differential equation.
+/// A pure branch constraint g*x = source fixes x's tangent to zero at
+/// every step. No other off-diagonal G or C term can enter a measured
+/// node's equation. The initial perturbations must obey the same split.
+fn independent_charge_rows(
+    nodes: usize,
+    positions: &[(usize, usize)],
+    (g, c): &(Vec<Value>, Vec<Value>),
+    starts: &[Vec<Value>],
+    readout: &[(usize, usize)],
+) -> bool {
+    let Some(first) = starts.first() else {
+        return false;
+    };
+    let n = first.len();
+    let mut terms = vec![0usize; n];
+    let mut constraint = vec![None; n];
+    for (&(row, col), (&g, &c)) in positions.iter().zip(g.iter().zip(c)) {
+        if row >= nodes && (g != 0.0 || c != 0.0) {
+            terms[row] += 1;
+            if col < nodes && c == 0.0 {
+                constraint[row] = Some(col);
+            }
+        }
+    }
+    let mut pinned = vec![false; n + 1];
+    pinned[0] = true;
+    for row in nodes..n {
+        if terms[row] == 1
+            && let Some(col) = constraint[row]
+        {
+            pinned[col + 1] = true;
+        }
+    }
+    let mut owner = vec![None; n];
+    for (index, &(p, m)) in readout.iter().enumerate() {
+        let node = match (pinned[p], pinned[m]) {
+            (false, true) => p,
+            (true, false) => m,
+            _ => return false,
+        };
+        if node > nodes || owner[node - 1].replace(index).is_some() {
+            return false;
+        }
+    }
+    for (index, start) in starts.iter().enumerate() {
+        for (col, &value) in start.iter().enumerate() {
+            if value != 0.0 && (pinned[col + 1] || owner[col].is_some_and(|own| own != index)) {
+                return false;
+            }
+        }
+    }
+    positions
+        .iter()
+        .zip(g.iter().zip(c))
+        .all(|(&(row, col), (&g, &c))| {
+            row == col || owner[row].is_none() || pinned[col + 1] || (g == 0.0 && c == 0.0)
+        })
+}
+
 /// `y += M·x` for the operator `M` on `positions`.
 fn multiply(positions: &[(usize, usize)], values: &[Value], x: &[Value], y: &mut [Value]) {
     for (&(row, col), &value) in positions.iter().zip(values) {
@@ -335,7 +465,7 @@ fn propagate(
     c0: &[Value],
     starts: &[Vec<Value>],
     start_rates: &[Vec<Value>],
-    steps: &mut [Step],
+    (steps, order): (&mut [Step], &[usize]),
     abort: &dyn AbortSignal,
 ) -> Result<Option<Vec<Vec<Value>>>, SimulationError> {
     let mut images = Vec::with_capacity(starts.len());
@@ -368,7 +498,8 @@ fn propagate(
             }
             continue;
         }
-        for step in steps.iter_mut() {
+        for &index in order {
+            let step = &mut steps[index];
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }

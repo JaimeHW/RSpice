@@ -215,7 +215,16 @@ impl Engine {
             rates.push(rate);
         }
         let c0 = reactive(&parts[0].1);
-        let Some(images) = propagate(size, &augmented, &c0, &starts, &rates, &mut steps, abort)?
+        let order: Vec<_> = (0..steps.len()).collect();
+        let Some(images) = propagate(
+            size,
+            &augmented,
+            &c0,
+            &starts,
+            &rates,
+            (&mut steps, &order),
+            abort,
+        )?
         else {
             return Ok(None);
         };

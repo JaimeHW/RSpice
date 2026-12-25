@@ -3053,7 +3053,8 @@ impl Engine {
         // Jacobian is independent of bias and already describes this orbit.
         // A mesh closed by fixed-point steps alone, such as a delay basis
         // whose reflections contract each period, holds no Jacobian; its
-        // affine map is then differenced exactly at one traversal per column.
+        // affine map uses the variational recurrence when admitted and
+        // unit-scale differences otherwise.
         self.pss_set_reactive_state(&mut circuit, &shooting_state.x0)?;
         let affine = Self::pss_period_map_is_affine(&circuit, &config);
         let monodromy = match preconditioner_jacobian.filter(|_| affine) {
@@ -4454,11 +4455,7 @@ impl Engine {
             fd_step,
         } = probe;
         let n = state.dimension();
-        let exact = if matches!(stencil, PssColumnStencil::Central) {
-            self.pss_variational_monodromy(circuit, &state.x0, probe, abort)?
-        } else {
-            None
-        };
+        let exact = self.pss_variational_monodromy(circuit, &state.x0, probe, abort)?;
         if let Some(mut jacobian) = exact {
             for (index, row) in jacobian.iter_mut().enumerate() {
                 row[index] -= 1.0;
@@ -4612,10 +4609,7 @@ impl Engine {
             fd_step,
         } = probe;
         let n = state.dimension();
-        if !affine
-            && let Some(monodromy) =
-                self.pss_variational_monodromy(circuit, &state.x0, probe, abort)?
-        {
+        if let Some(monodromy) = self.pss_variational_monodromy(circuit, &state.x0, probe, abort)? {
             return Ok(monodromy);
         }
         let columns = self.pss_sensitivity_columns(
@@ -7610,6 +7604,77 @@ mod tests {
         let error = Engine::ensure_pss_state_supported(&circuit)
             .expect_err("distributed-line convolution still needs its own state basis");
         assert!(error.to_string().contains("transmission-line convolution"));
+    }
+
+    #[test]
+    fn affine_rc_tangents_match_central_differences_and_keep_every_mode() {
+        // The first network has a fixed drive in common. A resistor between
+        // neighbors in the second means a single tangent would be invalid.
+        for (states, coupled) in [(12, false), (33, true)] {
+            let mut body = String::from("RC sensitivities\nV1 inp 0 SIN(0 1 1k)\n");
+            for i in 1..=states {
+                body.push_str(&format!("R{i} inp n{i} 1k\nC{i} n{i} 0 {}n\n", 400 + i));
+                if coupled && i > 1 {
+                    body.push_str(&format!("Rx{i} n{} n{i} 2k\n", i - 1));
+                }
+            }
+            let deck = Netlist::parse(&format!("{body}.end\n")).unwrap();
+            let engine = Engine::new(
+                SimulationConfig::default()
+                    .with_numerical_policy(crate::config::NumericalPolicy::NATIVE),
+            );
+            let config = PssConfig::new(1e3)
+                .with_harmonics(3)
+                .with_points_per_period(32)
+                .with_tstab_periods(1);
+            let (pss, circuit, _, x0) = engine
+                .run_pss_with_state_and_frozen_sources_abort(
+                    &deck,
+                    config.clone(),
+                    &std::collections::BTreeSet::new(),
+                    None,
+                    None,
+                    &crate::NoAbort,
+                )
+                .unwrap();
+            assert_eq!(pss.floquet_multipliers.len(), states);
+            assert_eq!(pss.monodromy.len(), states);
+            let probe = PssJacobianProbe {
+                period: pss.period,
+                config: &config,
+                fd_step: 1e-2,
+            };
+            let tangent = engine
+                .pss_variational_monodromy(&circuit, &x0, probe, &crate::NoAbort)
+                .unwrap()
+                .expect("the RC monodromy is certified");
+            let columns = engine
+                .pss_sensitivity_columns(
+                    &circuit,
+                    &x0,
+                    probe,
+                    PssColumnStencil::Central,
+                    false,
+                    &crate::NoAbort,
+                )
+                .unwrap();
+            for (i, row) in tangent.iter().enumerate() {
+                for (j, &value) in row.iter().enumerate() {
+                    let reference = columns[j][i];
+                    assert!(
+                        (value - reference).abs() < 1e-8,
+                        "entry ({i},{j}): {value} vs {reference}"
+                    );
+                    assert!((pss.monodromy[i][j] - reference).abs() < 1e-8);
+                    if !coupled && i != j {
+                        assert_eq!(value, 0.0);
+                    }
+                }
+            }
+            if coupled {
+                assert!(tangent[0][1].abs() > 1e-3);
+            }
+        }
     }
 
     #[test]
