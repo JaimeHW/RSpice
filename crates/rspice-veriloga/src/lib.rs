@@ -449,6 +449,39 @@ pub struct TestbenchUnit<'a> {
 }
 
 impl TestbenchUnit<'_> {
+    /// Module declarations in source order, and all syntactically instantiated
+    /// module names. Count even empty wrappers and unselected generate arms.
+    /// Neither an elaborated scope table nor an identifier search can do that.
+    pub fn declared_modules(
+        &self,
+    ) -> CompileResult<(Vec<String>, std::collections::BTreeSet<String>)> {
+        let tokens = Lexer::new(self.source(), SourceId::new(0)).collect_tokens()?;
+        let unit = self
+            .compiler
+            .parse_unit(Parser::new(&tokens).reading_syntax_only())?;
+        let mut declared = Vec::new();
+        let mut instantiated = std::collections::BTreeSet::new();
+        for item in &unit.items {
+            let ast::Item::Module(module) = item else {
+                continue;
+            };
+            declared.push(module.name.to_string());
+            let generated = module
+                .generates
+                .iter()
+                .flat_map(ast::GenerateConstruct::written_blocks)
+                .flat_map(|block| &block.items.instances);
+            instantiated.extend(
+                module
+                    .instances
+                    .iter()
+                    .chain(generated)
+                    .map(|instance| instance.module.to_string()),
+            );
+        }
+        Ok((declared, instantiated))
+    }
+
     pub fn source(&self) -> &str {
         &self.expanded.source
     }
@@ -478,6 +511,18 @@ impl TestbenchUnit<'_> {
 }
 
 pub use rspice_veriloga_runtime::LimexpMode;
+
+impl VerilogACompiler {
+    fn parse_unit(&self, parser: Parser<'_>) -> CompileResult<ast::SourceFile> {
+        parser
+            .selecting_delays(self.options.delay_select)
+            .allowing_icarus_extensions(self.options.icarus_extensions)
+            .parse_all()
+            .map_err(|errors| {
+                CompileError::multiple(errors.into_iter().map(CompileError::Parser).collect())
+            })
+    }
+}
 
 /// Compiler configuration options.
 ///
@@ -1895,13 +1940,7 @@ impl VerilogACompiler {
         measurements.checkpoint(PipelinePhase::Parse)?;
         trace_compiler_phase(trace, &target, "parse", None, None);
         let phase_started = web_time::Instant::now();
-        let mut source_file = Parser::new(&tokens)
-            .selecting_delays(self.options.delay_select)
-            .allowing_icarus_extensions(self.options.icarus_extensions)
-            .parse_all()
-            .map_err(|errors| {
-                CompileError::multiple(errors.into_iter().map(CompileError::Parser).collect())
-            })?;
+        let mut source_file = self.parse_unit(Parser::new(&tokens))?;
         // Packages, imports and nettypes (IEEE 1800-2017 clause 26), once the
         // whole unit is read, so a package may follow its importer.
         semantic::packages::resolve(&mut source_file)?;

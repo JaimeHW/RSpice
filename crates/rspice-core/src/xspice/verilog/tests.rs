@@ -2083,6 +2083,53 @@ fn every_uninstantiated_module_is_a_linked_root() {
     assert_eq!(report.end_tick, 2, "the timescale carried into alpha.v");
 }
 
+#[test]
+fn root_discovery_distinguishes_event_controls_from_instantiations() {
+    for (name, event) in [
+        ("victim", "@victim"),
+        ("victim", "@(victim)"),
+        ("victim", "@victim #1"),
+        (r"\edge.name ", r"@\edge.name "),
+    ] {
+        let source = format!(
+            r#"module {name}; initial $display("alive"); endmodule
+               module top;
+                 reg {name}, seen;
+                 always {event} seen = {name};
+                 initial begin #1 {name}=1; #2 $display("seen=%b",seen); end
+               endmodule"#
+        );
+        assert_eq!(both_orders(&source), "alive\nseen=1\n", "{source}");
+        let selected = testbench(
+            &[("roots.v", &source)],
+            &HdlTestbenchOptions {
+                top_module: Some("top".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&selected), "seen=1\n");
+    }
+}
+
+#[test]
+fn root_discovery_counts_wrappers_and_unselected_generate_instances() {
+    let source = r#"module leaf; initial $display("%m"); endmodule
+        module \empty.box ; leaf child(); endmodule
+        module absent; initial $display("not a root"); endmodule
+        module top;
+          \empty.box \in.st ();
+          generate if (0) begin : off
+            if (1) begin : nested absent #() hidden(); end
+          end endgenerate
+        endmodule"#;
+    let printed = both_orders(source);
+    assert_eq!(printed.lines().count(), 1);
+    assert!(
+        printed.starts_with("top.") && printed.ends_with(".child\n"),
+        "{printed}"
+    );
+}
+
 /// The reverse schedule starts same-tick activations
 /// in the reverse of source order, which is what exposes a racy test.
 #[test]

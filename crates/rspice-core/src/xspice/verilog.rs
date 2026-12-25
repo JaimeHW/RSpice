@@ -879,59 +879,6 @@ pub struct HdlTestbenchReport {
     pub fatals: u32,
 }
 
-/// The modules a source declares, in order, and the ones it instantiates.
-fn declared_modules(
-    source: &str,
-    options: &HdlTestbenchOptions,
-) -> Result<(Vec<String>, std::collections::BTreeSet<String>), DigitalRunError> {
-    use rspice_veriloga::lexer::{Lexer, TokenKind};
-    if let Some(top) = &options.top_module {
-        // The compiler validates the selected name and elaborates its children.
-        return Ok((vec![top.clone()], Default::default()));
-    }
-    let mut sources = rspice_veriloga::SourceMap::new();
-    let id = sources.add_source("unit", source);
-    let tokens =
-        Lexer::new(source, id)
-            .collect_tokens()
-            .map_err(|error| DigitalRunError::Compile {
-                detail: error.to_string(),
-            })?;
-    // An escaped name is the name without its backslash (IEEE 1364-2005
-    // section 3.7.1), which is how the compiler declares the module.
-    let name = |token: &rspice_veriloga::lexer::Token| -> Option<String> {
-        let text = token.text.as_deref()?;
-        Some(match token.kind {
-            TokenKind::EscapedIdentifier => text.strip_prefix('\\').unwrap_or(text).to_owned(),
-            _ => text.to_owned(),
-        })
-    };
-    let declared: Vec<String> = tokens
-        .windows(2)
-        .filter(|pair| matches!(pair[0].kind, TokenKind::Module | TokenKind::Macromodule))
-        .filter_map(|pair| name(&pair[1]))
-        .collect();
-    // An instantiation is a declared module's name followed by an instance
-    // name or a parameter override, anywhere but after `module` itself. The
-    // plan's scope table misses an instance with no digital content of its
-    // own, such as one that only holds further instances.
-    let named: std::collections::BTreeSet<&str> = declared.iter().map(String::as_str).collect();
-    let instantiated = tokens
-        .windows(3)
-        .filter(|triple| {
-            !matches!(triple[0].kind, TokenKind::Module | TokenKind::Macromodule)
-                && matches!(
-                    triple[1].kind,
-                    TokenKind::Identifier | TokenKind::EscapedIdentifier
-                )
-                && matches!(triple[2].kind, TokenKind::Identifier | TokenKind::Hash)
-        })
-        .filter_map(|triple| name(&triple[1]))
-        .filter(|name| named.contains(name.as_str()))
-        .collect();
-    Ok((declared, instantiated))
-}
-
 /// Run a self-checking HDL testbench to its end.
 ///
 /// Every source is one compilation unit, read in order, so macros and
@@ -1092,7 +1039,10 @@ fn execute_testbench(
         DigitalRunError::Compile { detail }
     };
     let mut plans = Vec::new();
-    let (declared, mut instantiated) = declared_modules(prepared.source(), options)?;
+    let (declared, mut instantiated) = match &options.top_module {
+        Some(top) => (vec![top.clone()], Default::default()),
+        None => prepared.declared_modules().map_err(compile_error)?,
+    };
     // A unit that declares no module still goes through the front end: a
     // directive, an included file or a primitive in it can be in error, and
     // only the absence of a module is the absence of a design.
