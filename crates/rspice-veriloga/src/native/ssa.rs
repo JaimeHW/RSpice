@@ -3261,7 +3261,7 @@ fn eliminate_dead_instructions(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SharedOutputGroup {
     representative: usize,
-    outputs: Box<[usize]>,
+    outputs: Vec<usize>,
 }
 
 impl SharedOutputGroup {
@@ -3274,24 +3274,52 @@ impl SharedOutputGroup {
     }
 }
 
-pub(crate) fn plan_shared_outputs(programs: &[Program]) -> Vec<SharedOutputGroup> {
+pub(crate) fn plan_shared_outputs(
+    programs: &[impl std::borrow::Borrow<Program>],
+) -> Vec<SharedOutputGroup> {
+    group_outputs_by(programs, |program| {
+        let mut hash = std::hash::DefaultHasher::new();
+        program.codegen_identity_hash(&mut hash);
+        hash.finish()
+    })
+}
+
+fn group_outputs_by(
+    programs: &[impl std::borrow::Borrow<Program>],
+    hash: impl Fn(&Program) -> u64,
+) -> Vec<SharedOutputGroup> {
     let mut groups: Vec<SharedOutputGroup> = Vec::with_capacity(programs.len());
+    // Most devices have only a few columns. Avoid hashing a whole graph
+    // there. For wide rows bound the search to exact matches in one bucket.
+    let mut buckets = HashMap::<u64, Vec<usize>>::new();
     for (output, program) in programs.iter().enumerate() {
-        let reusable = program.permits_result_sharing();
-        let existing = reusable.then(|| {
-            groups.iter().position(|group| {
-                programs[group.representative].permits_result_sharing()
-                    && programs[group.representative].is_codegen_identical_to(program)
-            })
-        });
-        if let Some(Some(group)) = existing {
-            let mut outputs = groups[group].outputs.to_vec();
-            outputs.push(output);
-            groups[group].outputs = outputs.into_boxed_slice();
+        let program = program.borrow();
+        let matches = |group: &SharedOutputGroup| {
+            programs[group.representative]
+                .borrow()
+                .is_codegen_identical_to(program)
+        };
+        let existing = if !program.permits_result_sharing() {
+            None
+        } else if programs.len() <= 16 {
+            groups.iter().position(matches)
+        } else {
+            let bucket = buckets.entry(hash(program)).or_default();
+            let found = bucket
+                .iter()
+                .copied()
+                .find(|&index| matches(&groups[index]));
+            if found.is_none() {
+                bucket.push(groups.len());
+            }
+            found
+        };
+        if let Some(group) = existing {
+            groups[group].outputs.push(output);
         } else {
             groups.push(SharedOutputGroup {
                 representative: output,
-                outputs: vec![output].into_boxed_slice(),
+                outputs: vec![output],
             });
         }
     }
@@ -4839,6 +4867,20 @@ mod tests {
         assert_eq!(groups[0].outputs(), &[0, 1]);
         assert_eq!(groups[1].representative(), 2);
         assert_eq!(groups[1].outputs(), &[2]);
+    }
+
+    #[test]
+    fn wide_output_groups_keep_first_occurrences_even_when_hashes_collide() {
+        let row: Vec<_> = (0..256)
+            .map(|i| Program::lower(&program(vec![NativeOp::LoadVariable(i % 32)], 1)).unwrap())
+            .collect();
+        let groups = plan_shared_outputs(&row);
+        assert_eq!(groups, super::group_outputs_by(&row, |_| 0));
+        assert_eq!(groups.len(), 32);
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(group.representative(), i);
+            assert_eq!(group.outputs(), (i..256).step_by(32).collect::<Vec<_>>());
+        }
     }
 
     #[test]
