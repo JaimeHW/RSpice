@@ -654,6 +654,14 @@ Use `@(data)` to observe signal changes or `@(timer(1p,1p))` to schedule
 periodic sampling. [CLI checks](../rspice-cli/tests/compile_va.rs) exercise
 this distinction at executable construction.
 
+An explicit digital edge samples its operands when the current Active
+queue settles. A blocking write is visible at that point. A nonblocking
+update scheduled for later in the tick is visible to a subsequent edge.
+Separate Active rounds at the same time can therefore produce distinct
+samples. A rejected step restores the pending edges and held output.
+The [mixed-signal fixtures](../rspice-core/tests/veriloga/analog_event_subscriptions.rs)
+exercise this behavior with a resistive divider and computed edges.
+
 ### Analog functions and conversions
 
 The [relay](../rspice-cli/README.md#checking-an-ideal-relay) uses
@@ -678,6 +686,18 @@ and [wide digital operands](../rspice-core/tests/veriloga/analog_change_events.r
 Ground terminals in the containing circuit. Ground declarations on module
 ports are rejected. Pre-simulation initializers reject `$stop` and `$error`,
 including in called functions and constant-folded branches.
+
+For a packed integral expression, `$itor` preserves the operand's width
+and signedness. For example, `$itor(32'hffffffff)` yields 4294967295.
+Assigning the same bits to a signed 32-bit `integer` first gives −1.
+The assignment also truncates wider operands. Use this explicit step
+when matching a simulator that converts through a 32-bit integer.
+
+An ambiguous four-state condition with real alternatives yields 0.0,
+including when both alternatives have the same nonzero value (IEEE
+1364-2005 §5.1.13). Icarus 13 preserves equal arms in this case. The
+[digital tests](tests/digital_process_execution.rs) cover unknown
+selectors in folded expressions, procedural evaluation and real nets.
 
 ### Digital declarations and timing
 
