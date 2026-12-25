@@ -12,7 +12,9 @@ use super::*;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::HbError as AnalysisHbError;
 use crate::analysis::harmonic_balance::{PeriodicAcExcitation, PeriodicSidebandWindow};
-use crate::analysis::pac::{PacConfig, PacResult};
+use crate::analysis::pac::{PacConfig, PacResult, SidebandTransfer};
+use crate::analysis::pxf::PxfResult;
+use crate::netlist::PxfCard;
 
 /// PAC analysis result with convergence info
 #[derive(Debug)]
@@ -29,6 +31,19 @@ pub struct PacAnalysisResult {
 pub(super) struct PacInputPort {
     pub(super) node_injections: Vec<(usize, Complex64)>,
     pub(super) voltage_source_index: Option<usize>,
+}
+
+/// The source sign, differential observation and frequency axes are common
+/// to the complete PAC report and a scalar path through the same system.
+struct ForwardDrive {
+    prepared: PreparedPeriodicAc,
+    input_name: String,
+    input_port: PacInputPort,
+    branch_voltage: Vec<(usize, Complex64)>,
+    swept: Vec<Value>,
+    frequencies: Vec<Value>,
+    output_idx: Option<usize>,
+    output_ref_idx: Option<usize>,
 }
 
 impl Engine {
@@ -111,89 +126,75 @@ impl Engine {
         )
     }
 
-    /// Run one authored `.PXF` card against a retained shooting-`.PSS`
-    /// carrier.
-    ///
-    /// The card describes a periodic AC solve and one path through its
-    /// conversion matrix; this runs that solve and reads that path. The
-    /// element is taken straight from
-    /// [`crate::analysis::pac::ConversionMatrix::get_transfer`],
-    /// which is the only code that knows how a sideband pair maps onto the
-    /// matrix's storage — reassembling the matrix into a dense cube first, as
-    /// a caller once did, both costs `O(F*S^2)` and re-states that mapping in
-    /// a second place where it can drift.
+    /// Run a single source-to-output transfer on a retained shooting orbit.
     pub fn run_pxf_card_from_pss_with_abort(
         &self,
         netlist: &Netlist,
-        card: &crate::netlist::PxfCard,
+        card: &PxfCard,
         operating_point: &super::super::PssOperatingPoint,
         abort: &dyn AbortSignal,
-    ) -> Result<crate::analysis::pxf::PxfResult, SimulationError> {
-        let pac = self.run_pac_from_pss_with_abort(
+    ) -> Result<PxfResult, SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let engine = self.resolved_for_netlist(netlist);
+        if operating_point.is_event_orbit() {
+            let pac =
+                engine.run_event_pac(netlist, PacConfig::from(card), operating_point, abort)?;
+            let transfers = pac
+                .result
+                .conversion_matrix
+                .get_transfer(card.input_sideband, card.output_sideband)
+                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+            return pxf_transfer(card, pac.fundamental_freq, &transfers, abort);
+        }
+        engine.run_pxf_impl(
             netlist,
-            PacConfig::from(card),
-            operating_point,
+            card,
+            PacOperatingPoint::Shooting(operating_point),
             abort,
-        )?;
-        pxf_transfer_from_pac(card, &pac, abort)
+        )
     }
 
-    /// Run one authored `.PXF` card against a retained harmonic-balance
-    /// carrier.
-    ///
-    /// `.PAC` and `.PNOISE` both accept either periodic carrier, and the
-    /// conversion matrix a harmonic-balance operating point produces is the
-    /// same object with the same axes, so `.PXF FROM=HB` reads out of it the
-    /// same way.
+    /// Run a single source-to-output transfer on a retained HB carrier.
     pub fn run_pxf_card_from_hb_with_abort(
         &self,
         netlist: &Netlist,
-        card: &crate::netlist::PxfCard,
+        card: &PxfCard,
         operating_point: &HbOperatingPoint,
         abort: &dyn AbortSignal,
-    ) -> Result<crate::analysis::pxf::PxfResult, SimulationError> {
-        let pac = self.run_pac_from_hb_with_abort(
+    ) -> Result<PxfResult, SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        self.resolved_for_netlist(netlist).run_pxf_impl(
             netlist,
-            PacConfig::from(card),
-            operating_point,
+            card,
+            PacOperatingPoint::HarmonicBalance(operating_point),
             abort,
-        )?;
-        pxf_transfer_from_pac(card, &pac, abort)
+        )
     }
 
-    fn run_pac_impl(
+    fn prepare_forward_drive(
         &self,
         netlist: &Netlist,
-        mut config: PacConfig,
+        config: &mut PacConfig,
         operating_point: Option<PacOperatingPoint<'_>>,
+        output: PeriodicAcOutput,
         abort: &dyn AbortSignal,
-    ) -> Result<PacAnalysisResult, SimulationError> {
+    ) -> Result<ForwardDrive, SimulationError> {
         let input_name = config
             .input_source
             .clone()
             .ok_or_else(|| SimulationError::Circuit("PAC requires an input source".to_string()))?;
 
-        let PreparedPeriodicAc {
-            circuit,
-            mut solver,
-            state,
-            node_names,
-            branch_names,
-            sweep,
-            ..
-        } = self.prepare_periodic_ac(
-            netlist,
-            &mut config,
-            operating_point,
-            PeriodicAcOutput::NodeSpectra,
-            abort,
-        )?;
+        let prepared = self.prepare_periodic_ac(netlist, config, operating_point, output, abort)?;
+        let node_names = &prepared.node_names;
         let num_nodes = node_names.len();
-        let branch_count = branch_names.len();
-        let sideband_count = config.num_sidebands();
-
+        let solver = &prepared.solver;
+        let circuit = &prepared.circuit;
         // Resolve the named source to an exact unit small-signal excitation.
-        let input_port = Self::pac_input_port(&circuit, &input_name, num_nodes)?;
+        let input_port = Self::pac_input_port(circuit, &input_name, num_nodes)?;
         let branch_voltage = input_port
             .voltage_source_index
             .map(|source_index| {
@@ -266,6 +267,169 @@ impl Engine {
                 "PAC output node and reference node must be different".to_owned(),
             ));
         }
+
+        Ok(ForwardDrive {
+            prepared,
+            input_name,
+            input_port,
+            branch_voltage,
+            swept,
+            frequencies,
+            output_idx,
+            output_ref_idx,
+        })
+    }
+
+    fn run_pxf_impl(
+        &self,
+        netlist: &Netlist,
+        card: &PxfCard,
+        operating_point: PacOperatingPoint<'_>,
+        abort: &dyn AbortSignal,
+    ) -> Result<PxfResult, SimulationError> {
+        let mut config = PacConfig::from(card);
+        let reported = config.sideband_min..=config.sideband_max;
+        if !reported.contains(&card.input_sideband) || !reported.contains(&card.output_sideband) {
+            return Err(SimulationError::Circuit(format!(
+                "PXF transfer from sideband {} to sideband {} is unavailable at MAXSIDEBAND={}",
+                card.input_sideband, card.output_sideband, card.max_sideband
+            )));
+        }
+        let ForwardDrive {
+            prepared:
+                PreparedPeriodicAc {
+                    circuit,
+                    mut solver,
+                    state,
+                    sweep,
+                    ..
+                },
+            input_port,
+            branch_voltage,
+            frequencies,
+            output_idx,
+            output_ref_idx,
+            ..
+        } = self.prepare_forward_drive(
+            netlist,
+            &mut config,
+            Some(operating_point),
+            PeriodicAcOutput::SingleTransfer,
+            abort,
+        )?;
+        let output = output_idx
+            .ok_or_else(|| SimulationError::Circuit("PXF requires an output node".into()))?;
+        let drive = [PeriodicAcExcitation {
+            sideband: card.input_sideband,
+            injections: input_port.node_injections,
+        }];
+        let mut transfers = Vec::new();
+        transfers
+            .try_reserve_exact(frequencies.len())
+            .map_err(|error| {
+                SimulationError::Circuit(format!("PXF transfer allocation failed: {error}"))
+            })?;
+        for offset in frequencies {
+            transfers.push(SidebandTransfer::new(
+                card.input_sideband,
+                card.output_sideband,
+                offset,
+                Complex64::default(),
+            ));
+        }
+        // One RHS per offset, irrespective of MAXSIDEBAND. The full window
+        // still participates in every internal conversion and return path.
+        let mut solves = 0usize;
+        sweep.run(self, &config, |pass| {
+            let (low, high) = pass.bounds;
+            let band = usize::try_from(i64::from(card.output_sideband) - i64::from(low))
+                .ok()
+                .filter(|&band| band < pass.count)
+                .ok_or_else(|| {
+                    SimulationError::Circuit(
+                        "PXF requested output is outside the solve window".into(),
+                    )
+                })?;
+            for transfer in &mut transfers {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let offset = transfer.frequency_offset;
+                let window = PeriodicSidebandWindow {
+                    offset_hz: offset,
+                    sideband_min: low,
+                    sideband_max: high,
+                };
+                solver
+                    .solve_periodic_ac_each_with_branch_voltages(
+                        &state,
+                        window,
+                        &drive,
+                        &[branch_voltage.as_slice()],
+                        |_, solution| {
+                            if solution.len() != pass.lifted_unknowns {
+                                return Err(AnalysisHbError::InvalidCircuit(
+                                    "PXF solution has an unexpected size".into(),
+                                ));
+                            }
+                            pass.inspect(&solution);
+                            let at = |node: usize| solution[node * pass.count + band];
+                            let voltage =
+                                at(output) - output_ref_idx.map_or_else(Complex64::default, at);
+                            pass.observe(transfer.transfer, voltage);
+                            transfer.transfer = voltage;
+                            solves += 1;
+                            Ok(())
+                        },
+                    )
+                    .map_err(|error| {
+                        forward_solve_error(error, &circuit, &config, offset, (low, high))
+                    })?;
+            }
+            Ok(())
+        })?;
+        log::debug!(
+            "PXF solved {solves} drive columns for {} offsets",
+            transfers.len()
+        );
+        pxf_transfer(card, config.fundamental_freq, &transfers, abort)
+    }
+
+    fn run_pac_impl(
+        &self,
+        netlist: &Netlist,
+        mut config: PacConfig,
+        operating_point: Option<PacOperatingPoint<'_>>,
+        abort: &dyn AbortSignal,
+    ) -> Result<PacAnalysisResult, SimulationError> {
+        let ForwardDrive {
+            prepared:
+                PreparedPeriodicAc {
+                    circuit,
+                    mut solver,
+                    state,
+                    node_names,
+                    branch_names,
+                    sweep,
+                    ..
+                },
+            input_name,
+            input_port,
+            branch_voltage,
+            swept,
+            frequencies,
+            output_idx,
+            output_ref_idx,
+        } = self.prepare_forward_drive(
+            netlist,
+            &mut config,
+            operating_point,
+            PeriodicAcOutput::NodeSpectra,
+            abort,
+        )?;
+        let num_nodes = node_names.len();
+        let branch_count = branch_names.len();
+        let sideband_count = config.num_sidebands();
 
         let mut result = if output_idx.is_some() {
             PacResult::new(
@@ -438,24 +602,9 @@ impl Engine {
                             Ok(())
                         },
                     )
-                    .map_err(|error| match error {
-                        AnalysisHbError::Aborted => SimulationError::Aborted,
-                        error => SimulationError::Circuit(
-                            matches!(error, AnalysisHbError::SingularMatrix)
-                                .then(|| {
-                                    circuit.translated_transfer_on(
-                                        (solve_sideband_min..=solve_sideband_max).map(|sideband| {
-                                            offset + f64::from(sideband) * config.fundamental_freq
-                                        }),
-                                        "small-signal",
-                                    )
-                                })
-                                .flatten()
-                                .unwrap_or_else(|| {
-                                    format!("PAC solve failed at offset {offset:.6e} Hz: {error}")
-                                }),
-                        ),
-                    })?;
+                    .map_err(|error| forward_solve_error(
+                        error, &circuit, &config, offset, pass.bounds
+                    ))?;
 
                 if published != excitation_count {
                     return Err(SimulationError::Circuit(format!(
@@ -543,43 +692,47 @@ impl Engine {
     }
 }
 
-/// Read the one transfer an authored `.PXF` card names out of the periodic AC
-/// solve it described.
-///
-/// The card's sweep is an *offset* grid, so `TransferPoint::freq_in` is the
-/// offset the deck authored and `freq_out` is the absolute frequency the
-/// converted response appears at, `output_sideband * f0 + offset`, which is
-/// how `PacSidebandDescriptor::absolute_frequencies` already states an output
-/// frequency for the same solve.
-fn pxf_transfer_from_pac(
-    card: &crate::netlist::PxfCard,
-    pac: &PacAnalysisResult,
+fn forward_solve_error(
+    error: AnalysisHbError,
+    circuit: &CircuitData,
+    config: &PacConfig,
+    offset: Value,
+    (low, high): (i32, i32),
+) -> SimulationError {
+    match error {
+        AnalysisHbError::Aborted => SimulationError::Aborted,
+        error => SimulationError::Circuit(
+            matches!(error, AnalysisHbError::SingularMatrix)
+                .then(|| {
+                    circuit.translated_transfer_on(
+                        (low..=high)
+                            .map(|sideband| offset + f64::from(sideband) * config.fundamental_freq),
+                        "small-signal",
+                    )
+                })
+                .flatten()
+                .unwrap_or_else(|| format!("PAC solve failed at offset {offset:.6e} Hz: {error}")),
+        ),
+    }
+}
+
+/// The card sweeps offsets. Output frequencies include the signed translation.
+fn pxf_transfer(
+    card: &PxfCard,
+    fundamental: Value,
+    transfers: &[SidebandTransfer],
     abort: &dyn AbortSignal,
-) -> Result<crate::analysis::pxf::PxfResult, SimulationError> {
-    use crate::analysis::pxf::{PxfResult, TransferPoint};
+) -> Result<PxfResult, SimulationError> {
+    use crate::analysis::pxf::TransferPoint;
 
     if abort.is_aborted() {
         return Err(SimulationError::Aborted);
     }
-    let fundamental = pac.fundamental_freq;
     if !fundamental.is_finite() || fundamental <= 0.0 {
         return Err(SimulationError::Circuit(
             "PXF requires a positive fundamental frequency from its periodic carrier".to_string(),
         ));
     }
-    // `get_transfer` is also the range check: a sideband the solve did not
-    // span has no element, and it says so by coordinate. Asking the same
-    // question twice is how the two answers start to differ.
-    let transfers = pac
-        .result
-        .conversion_matrix
-        .get_transfer(card.input_sideband, card.output_sideband)
-        .map_err(|error| {
-            SimulationError::Circuit(format!(
-                "PXF transfer from sideband {} to sideband {} is unavailable: {error}",
-                card.input_sideband, card.output_sideband
-            ))
-        })?;
     if transfers.is_empty() {
         return Err(SimulationError::Circuit(
             "PXF conversion matrix has no frequency points".to_string(),

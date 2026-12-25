@@ -338,16 +338,9 @@ impl From<&crate::netlist::PxfCard> for PacConfig {
     /// Convert an authored `.PXF` card into the periodic-AC configuration its
     /// transfer is read out of.
     ///
-    /// A `.PXF` run *is* a PAC solve: the transfer it reports is one element
-    /// of the conversion matrix that solve already fills. Only the reported
-    /// sidebands differ, and `MAXSIDEBAND` states them outright: they are
-    /// `-MAXSIDEBAND..=MAXSIDEBAND`. On a harmonic-balance steady state the
-    /// solve spans every sideband its harmonics couple whatever the card
-    /// says, so there the depth bounds what may be read, not how accurately
-    /// it is computed. A card
-    /// whose sideband pair falls outside the depth it states is refused: by
-    /// the parser where a deck writes one, and by the conversion lookup, which
-    /// names the missing coordinate, where a caller builds one by hand.
+    /// `MAXSIDEBAND` bounds both signed coordinates of the requested
+    /// element. The spectral PXF solver drives only the selected input
+    /// column and can widen the internal solve for multistage conversions.
     ///
     /// `fundamental_freq` stays zero: the runner binds it from the upstream
     /// `.PSS`/`.HB` operating point, exactly as the `.PAC` conversion does.

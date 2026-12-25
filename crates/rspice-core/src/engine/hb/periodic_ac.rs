@@ -16,6 +16,8 @@ pub(super) enum PacOperatingPoint<'a> {
 
 pub(super) enum PeriodicAcOutput {
     NodeSpectra,
+    /// One forward transfer from a particular source and input sideband.
+    SingleTransfer,
     PortScattering,
     /// A loop gain read at sideband zero. Its caller widens the solve from
     /// the returned window until the loop gain settles, and accounts for its
@@ -31,7 +33,7 @@ impl PeriodicAcOutput {
     fn analysis(&self) -> &'static str {
         match self {
             Self::NodeSpectra | Self::PortScattering | Self::LoopGain => "PAC",
-            Self::SourceTransfers => ".PXF",
+            Self::SingleTransfer | Self::SourceTransfers => ".PXF",
         }
     }
 }
@@ -74,6 +76,7 @@ impl Engine {
     ) -> Result<PreparedPeriodicAc, SimulationError> {
         let reuse_kind = match output {
             PeriodicAcOutput::NodeSpectra => crate::identity::AnalysisKind::Pac,
+            PeriodicAcOutput::SingleTransfer => crate::identity::AnalysisKind::Pxf,
             PeriodicAcOutput::PortScattering => crate::identity::AnalysisKind::Psp,
             PeriodicAcOutput::LoopGain => crate::identity::AnalysisKind::Stb,
             PeriodicAcOutput::SourceTransfers => crate::identity::AnalysisKind::Hbxf,
@@ -186,7 +189,9 @@ impl Engine {
         Self::ensure_carrier_analysis_capability(
             &circuit,
             match output {
-                PeriodicAcOutput::SourceTransfers => crate::engine::CapabilityAnalysis::Pxf,
+                PeriodicAcOutput::SingleTransfer | PeriodicAcOutput::SourceTransfers => {
+                    crate::engine::CapabilityAnalysis::Pxf
+                }
                 PeriodicAcOutput::NodeSpectra
                 | PeriodicAcOutput::PortScattering
                 | PeriodicAcOutput::LoopGain => crate::engine::CapabilityAnalysis::Pac,
@@ -241,6 +246,7 @@ impl Engine {
         })?;
         self.ensure_matrix_unknowns(lifted_dimension(periodic_unknowns, base_count)?)?;
         let retained_complex_values = match output {
+            PeriodicAcOutput::SingleTransfer => Some(frequency_count),
             PeriodicAcOutput::NodeSpectra => result_record_count
                 .checked_mul(periodic_unknowns)
                 .and_then(|spectra| {
@@ -413,6 +419,7 @@ impl Engine {
         // determine whether a second step can take a path outside it.
         let edges = match output {
             PeriodicAcOutput::NodeSpectra
+            | PeriodicAcOutput::SingleTransfer
             | PeriodicAcOutput::LoopGain
             | PeriodicAcOutput::SourceTransfers => {
                 if abort.is_aborted() {

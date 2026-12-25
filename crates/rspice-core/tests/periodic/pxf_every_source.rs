@@ -602,6 +602,71 @@ fn multistage_conversion_resolves_feedback_against_the_full_window_and_closed_fo
     }
 }
 
+#[test]
+fn scalar_pxf_drives_one_signed_column_per_offset_and_preserves_delay() {
+    // A positive current drawn from the 1-ohm RF input gives -1 V. The
+    // differential output is across the series resistor of the RC filter.
+    let netlist = deck(
+        "* signed scalar path\niin rf 0 0\nrin rf 0 1\nvlo lo 0 sin(0 1 1meg)\n\
+         b1 mix 0 v=v(lo)*v(rf)\nrout mix out 1k\ncout out 0 100p\n\
+         .pxf lin 5 10k 50k out=v(out,mix) input=iin inputsideband=-2 outsideband=-1 maxsideband=4\n",
+    );
+    let carrier = steady_state(&netlist, 8);
+    let Some(AnalysisCommand::Pxf(card)) = netlist.analyses.last() else {
+        panic!("expected a scalar transfer card")
+    };
+    let engine = Engine::default();
+    let forward = engine
+        .run_pac_from_hb_with_abort(
+            &netlist,
+            PacConfig::from(card.as_ref()),
+            &carrier.operating_point,
+            &NoAbort,
+        )
+        .unwrap()
+        .result;
+    for (input, output) in [(-2, -1), (2, 1), (0, -1), (0, 1)] {
+        let mut card = card.as_ref().clone();
+        card.input_sideband = input;
+        card.output_sideband = output;
+        let (scalar, log) = rspice_core_log_capture(|| {
+            engine
+                .run_pxf_card_from_hb_with_abort(
+                    &netlist,
+                    &card,
+                    &carrier.operating_point,
+                    &NoAbort,
+                )
+                .unwrap()
+        });
+        assert!(
+            log.iter()
+                .any(|line| line == "PXF solved 5 drive columns for 5 offsets"),
+            "{log:?}"
+        );
+        assert_eq!(scalar.points.len(), 5);
+        let mut reference = scalar.clone();
+        for (i, point) in scalar.points.iter().enumerate() {
+            assert_eq!((point.sideband_in, point.sideband_out), (input, output));
+            assert_eq!(point.freq_in, forward.frequencies[i]);
+            assert_eq!(point.freq_out, point.freq_in + f64::from(output) * F0);
+            let h = Complex64::new(1.0, 2.0 * PI * point.freq_out * 1e-7).inv();
+            let expected = Complex64::new(0.0, 0.5 * f64::from(output - input)) * (h - 1.0);
+            assert!((point.transfer - expected).norm() < 1e-9);
+            let matrix = forward.conversion_matrix.get(i, output, input).unwrap();
+            assert!((point.transfer - matrix).norm() < 1e-12);
+            reference.points[i].transfer = matrix;
+        }
+        assert_eq!(scalar.group_delay_curve(), reference.group_delay_curve());
+    }
+    let mut bad = card.as_ref().clone();
+    bad.input_sideband = -5;
+    let error = engine
+        .run_pxf_card_from_hb_with_abort(&netlist, &bad, &carrier.operating_point, &NoAbort)
+        .unwrap_err();
+    assert!(error.to_string().contains("sideband -5"), "{error}");
+}
+
 /// A level-1 MOS held in saturation is an exact square law: through a drain
 /// resistor R the gate hears sideband 0 as `-R*KP*(W/L)*(VB - VTO)` and
 /// sidebands +1 and -1 as `+/- R*KP*(W/L)*A/(2j)`, the RF and LO sources
