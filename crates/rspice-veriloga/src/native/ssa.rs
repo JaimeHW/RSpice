@@ -3278,7 +3278,7 @@ pub(crate) fn plan_shared_outputs(
     programs: &[impl std::borrow::Borrow<Program>],
 ) -> Vec<SharedOutputGroup> {
     group_outputs_by(programs, |program| {
-        let mut hash = std::hash::DefaultHasher::new();
+        let mut hash = rustc_hash::FxHasher::default();
         program.codegen_identity_hash(&mut hash);
         hash.finish()
     })
@@ -3289,9 +3289,9 @@ fn group_outputs_by(
     hash: impl Fn(&Program) -> u64,
 ) -> Vec<SharedOutputGroup> {
     let mut groups: Vec<SharedOutputGroup> = Vec::with_capacity(programs.len());
-    // Most devices have only a few columns. Avoid hashing a whole graph
-    // there. For wide rows bound the search to exact matches in one bucket.
-    let mut buckets = HashMap::<u64, Vec<usize>>::new();
+    // Even a wide Jacobian can repeat just a handful of programs. In that
+    // case an exact scan costs less than hashing every instruction in a row.
+    let mut buckets = rustc_hash::FxHashMap::<u64, usize>::default();
     for (output, program) in programs.iter().enumerate() {
         let program = program.borrow();
         let matches = |group: &SharedOutputGroup| {
@@ -3301,18 +3301,28 @@ fn group_outputs_by(
         };
         let existing = if !program.permits_result_sharing() {
             None
-        } else if programs.len() <= 16 {
+        } else if programs.len() <= 32 || groups.len() < 16 {
             groups.iter().position(matches)
         } else {
-            let bucket = buckets.entry(hash(program)).or_default();
-            let found = bucket
-                .iter()
-                .copied()
-                .find(|&index| matches(&groups[index]));
-            if found.is_none() {
-                bucket.push(groups.len());
+            if buckets.is_empty() {
+                buckets.reserve(programs.len().min(128));
+                for (index, group) in groups.iter().enumerate() {
+                    let prior = programs[group.representative].borrow();
+                    if prior.permits_result_sharing() {
+                        buckets.entry(hash(prior)).or_insert(index);
+                    }
+                }
             }
-            found
+            // Keep one index per fingerprint. A rare collision falls back
+            // to exact comparison, preserving every distinct first occurrence.
+            let index = *buckets.entry(hash(program)).or_insert(groups.len());
+            if index == groups.len() {
+                None
+            } else if matches(&groups[index]) {
+                Some(index)
+            } else {
+                groups.iter().position(matches)
+            }
         };
         if let Some(group) = existing {
             groups[group].outputs.push(output);
@@ -4867,6 +4877,26 @@ mod tests {
         assert_eq!(groups[0].outputs(), &[0, 1]);
         assert_eq!(groups[1].representative(), 2);
         assert_eq!(groups[1].outputs(), &[2]);
+    }
+
+    #[test]
+    fn small_and_repetitive_output_rows_need_no_graph_hashes() {
+        for (width, unique) in [(32usize, 32usize), (128, 8), (1024, 1)] {
+            let row: Vec<_> = (0..width)
+                .map(|i| {
+                    Program::lower(&program(vec![NativeOp::LoadVariable(i % unique)], 1)).unwrap()
+                })
+                .collect();
+            let groups = super::group_outputs_by(&row, |_| panic!("unexpected graph hash"));
+            assert_eq!(groups.len(), unique);
+            for (i, group) in groups.iter().enumerate() {
+                assert_eq!(group.representative(), i);
+                assert_eq!(
+                    group.outputs(),
+                    (i..width).step_by(unique).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 
     #[test]
