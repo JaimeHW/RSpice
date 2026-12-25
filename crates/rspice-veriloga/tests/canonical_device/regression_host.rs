@@ -18,12 +18,24 @@ fn point(
         &mut GeneratedReactiveStamper<'_>,
     ),
 ) -> (f64, f64, f64, f64) {
+    point_in(GeneratedAnalysisKind::Ac, x, stamp)
+}
+
+fn point_in(
+    analysis: GeneratedAnalysisKind,
+    x: f64,
+    stamp: impl FnOnce(
+        &GeneratedEvalContext<'_>,
+        &mut GeneratedStamper<'_>,
+        &mut GeneratedReactiveStamper<'_>,
+    ),
+) -> (f64, f64, f64, f64) {
     let v = [x, 0.0];
     let mut rhs = [0.; 2];
     let mut a = StaticMatrix::from_triplets(2, 2, &[(1, 0, 0.), (1, 1, 0.)]).unwrap();
     let mut cache = GeneratedStaticStampCache::default();
     cache.link(&a, &[1, 2], &[], 2);
-    let ctx = GeneratedEvalContext::with_analysis(&v, 300.15, 2, GeneratedAnalysisKind::Ac);
+    let ctx = GeneratedEvalContext::with_analysis(&v, 300.15, 2, analysis);
     let mut q = ComplexMatrix::from_real_structure(&a);
     stamp(
         &ctx,

@@ -508,3 +508,39 @@ fn overwritten_integer_checks_keep_their_guard_and_source_order() {
     );
     runtime_host::run("integer-faults", &code);
 }
+
+/// Integer parameter products can route a charge without scaling it by bias.
+/// A mode flip integrates the terminal's total charge, not the two separate
+/// derivative operands. This is the small counterpart of the EKV3 inverter.
+#[test]
+fn integer_parameter_products_keep_charge_on_the_terminal() {
+    let code = host(
+        &[(
+            "routed",
+            r#"
+        parameter integer signum=2, mult=3;
+        real scale, forward, reverse;
+        analog begin
+            scale=signum*mult;
+            if (V(x)>=0) begin forward=1; reverse=0; end
+            else begin forward=0; reverse=1; end
+            I(y)<+scale*(forward*ddt(V(x))+reverse*ddt(2.0*V(x)));
+        end
+    "#,
+        )],
+        r#"
+        let mut i=routed::Instance::new(&[1,2]);
+        i.set_timepoint(0.0,0.0,GeneratedDdtCoefficients::inactive());
+        point_in(GeneratedAnalysisKind::Tran, 2.0, |ctx,s,_| i.stamp(ctx,s));
+        i.set_timepoint(1.0,1.0,GeneratedDdtCoefficients {
+            active:true, derivative_scale:1.0,previous_value_scale:1.0,
+            older_value_scale:0.0,previous_derivative_scale:0.0,
+        });
+        let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, -1.0, |ctx,s,_| i.stamp(ctx,s));
+        close(current, -24.0);
+        close(slope, 12.0);
+        assert_eq!(i.capture_persistent_state().ddt_previous,vec![12.0]);
+    "#,
+    );
+    runtime_host::run("routed-charge", &code);
+}

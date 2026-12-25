@@ -824,7 +824,7 @@ fn classify(
             if value.value_type.shape().is_some() {
                 return InvalidationClass::Newton;
             }
-            leaf_class(&value.kind, parameter_scopes)
+            execution_leaf_class(&value.kind, parameter_scopes)
         })
         .collect();
     let blocks = vec![InvalidationClass::Model; function.blocks.len()];
@@ -1975,14 +1975,28 @@ fn postorder_and_loop_headers(blocks: &[CfgBlock], entry: BlockId) -> (Vec<Block
     (postorder, headers)
 }
 
-/// What a value depends on before anything it reads is considered.
+/// Checks must run in source order for each evaluation, including a check
+/// with no readers. This constrains placement, independently of whether
+/// the checked value changes. In particular EKV3 uses checked integer
+/// constants to route one charge to different terminals on a mode flip.
+fn execution_leaf_class(
+    kind: &CfgValueKind,
+    parameter_scopes: &[ParameterScope],
+) -> InvalidationClass {
+    if super::cfg_opt::checks_input(kind) {
+        InvalidationClass::Newton
+    } else {
+        leaf_class(kind, parameter_scopes)
+    }
+}
+
+/// What the numerical value depends on before its operands are considered.
+/// Integer conversions and arithmetic inherit their operands' classes.
 fn leaf_class(kind: &CfgValueKind, parameter_scopes: &[ParameterScope]) -> InvalidationClass {
     match kind {
-        // A check without any consumers would disappear entirely in a
-        // precomputation with no exported slots. Report errors in their
-        // original control flow and source order on every evaluation.
-        kind if super::cfg_opt::checks_input(kind) => InvalidationClass::Newton,
-        CfgValueKind::NodePotential(_)
+        CfgValueKind::ArrayIndex { .. }
+        | CfgValueKind::EvaluationInputIndexed { .. }
+        | CfgValueKind::NodePotential(_)
         | CfgValueKind::BranchFlow(_)
         | CfgValueKind::BranchUnknownFlow(_)
         | CfgValueKind::EventState(_)
@@ -2809,6 +2823,11 @@ mod digital_leaf_class {
     fn checked_integer_operations_report_into_the_current_evaluation() {
         let value = ValueId::from(0usize);
         for kind in [
+            CfgValueKind::IntegerArithmetic {
+                op: crate::integer_runtime::IntegerArithmeticOperation::Mul,
+                left: value,
+                right: value,
+            },
             CfgValueKind::IntegerBitwise {
                 op: crate::canonical_ir::CfgIntegerBitwiseOp::And,
                 left: value,
@@ -2816,8 +2835,9 @@ mod digital_leaf_class {
             },
             CfgValueKind::IntegerBitwiseNot { input: value },
         ] {
+            assert_eq!(leaf_class(&kind, &[]), InvalidationClass::Model, "{kind:?}");
             assert_eq!(
-                leaf_class(&kind, &[]),
+                execution_leaf_class(&kind, &[]),
                 InvalidationClass::Newton,
                 "{kind:?}"
             );
