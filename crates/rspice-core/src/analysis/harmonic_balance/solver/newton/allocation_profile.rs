@@ -17,6 +17,9 @@ fn profile<T>(label: &str, mut operation: impl FnMut() -> T) -> T {
         elapsed
     });
     times.sort_unstable();
+    if label == "device stamps" {
+        assert_eq!(stats.calls, 0, "the compact-device loop allocated");
+    }
     eprintln!(
         "{label} calls={} bytes={} peak={} us={}",
         stats.calls,
@@ -104,6 +107,26 @@ fn hb_nonlinear_allocation_profile() {
             assert!(
                 (measured - predicted).norm() <= 1e-10 + predicted.norm() * 1e-6,
                 "{label}: {measured} vs {predicted}"
+            );
+        }
+        // The private compact-device path must retain the public order
+        // including repeated entries from coincident terminals.
+        for device in &solver.nonlinear_devices {
+            assert_eq!(
+                device.evaluate(&v).into_iter().collect::<Vec<_>>(),
+                prototype.evaluate(&v)
+            );
+            assert_eq!(
+                device.charge(&v).into_iter().collect::<Vec<_>>(),
+                prototype.charge(&v)
+            );
+            assert_eq!(
+                device.jacobian(&v).into_iter().collect::<Vec<_>>(),
+                prototype.jacobian(&v)
+            );
+            assert_eq!(
+                device.charge_jacobian(&v).into_iter().collect::<Vec<_>>(),
+                prototype.charge_jacobian(&v)
             );
         }
         let fingerprint = residual

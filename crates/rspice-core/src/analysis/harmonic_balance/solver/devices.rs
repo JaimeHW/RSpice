@@ -6,6 +6,56 @@ use super::*;
 /// continued linearly so the current keeps responding to the voltage.
 const MAX_EXP_ARG: Value = 40.0;
 
+/// Keep one sample's compact-device stamps local. MOS charge is the largest
+/// case: three bulk entries plus four intrinsic terminals, and seven bulk
+/// derivatives plus the 4x4 intrinsic charge Jacobian. Preserve insertion
+/// order even for tied terminals and repeated matrix entries.
+pub(super) type NodeStamps = Stamps<(usize, Value), 7>;
+pub(super) type MatrixStamps = Stamps<((usize, usize), Value), 23>;
+
+pub(super) struct Stamps<T, const N: usize> {
+    values: [T; N],
+    len: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Default for Stamps<T, N> {
+    fn default() -> Self {
+        Self {
+            values: [T::default(); N],
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize, const M: usize> From<[T; M]> for Stamps<T, N> {
+    fn from(entries: [T; M]) -> Self {
+        let mut stamps = Self::default();
+        stamps.extend(entries);
+        stamps
+    }
+}
+
+impl<T: Copy, const N: usize> Stamps<T, N> {
+    fn extend<const M: usize>(&mut self, entries: [T; M]) {
+        self.values[self.len..self.len + M].copy_from_slice(&entries);
+        self.len += M;
+    }
+
+    fn push(&mut self, entry: T) {
+        self.values[self.len] = entry;
+        self.len += 1;
+    }
+}
+
+impl<T, const N: usize> IntoIterator for Stamps<T, N> {
+    type Item = T;
+    type IntoIter = std::iter::Take<std::array::IntoIter<T, N>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.into_iter().take(self.len)
+    }
+}
+
 /// A compact device contributes one mechanism (diode or switch) or
 /// three (FET). Keep both the terminal pairs and each phase's intensities
 /// inline, in the order used for the published branch labels.
@@ -278,6 +328,8 @@ impl NonlinearDeviceInstance {
     /// Returns Vec of (node_index, current) pairs - current flowing INTO each node
     pub fn evaluate(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         self.evaluate_resolved(node_voltages, None, None)
+            .into_iter()
+            .collect()
     }
 
     fn evaluate_resolved(
@@ -285,7 +337,7 @@ impl NonlinearDeviceInstance {
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
         branch: Option<&crate::device::VoltageSwitchBranch>,
-    ) -> Vec<(usize, Value)> {
+    ) -> NodeStamps {
         match self.device_type {
             NonlinearDeviceType::Diode => self.eval_diode(node_voltages, diode_junction),
             NonlinearDeviceType::Nmos => self.eval_nmos(node_voltages),
@@ -300,6 +352,8 @@ impl NonlinearDeviceInstance {
     /// Returns Vec of ((from_node, to_node), dI/dV) - linearized conductance stamps
     pub fn jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
         self.jacobian_resolved(node_voltages, None, None)
+            .into_iter()
+            .collect()
     }
 
     fn jacobian_resolved(
@@ -307,7 +361,7 @@ impl NonlinearDeviceInstance {
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
         branch: Option<&crate::device::VoltageSwitchBranch>,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         match self.device_type {
             NonlinearDeviceType::Diode => self.jac_diode(node_voltages, diode_junction),
             NonlinearDeviceType::Nmos => self.jac_nmos(node_voltages),
@@ -327,7 +381,7 @@ impl NonlinearDeviceInstance {
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
         branch: Option<&crate::device::VoltageSwitchBranch>,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         match self.device_type {
             NonlinearDeviceType::Njfet => self.jac_jfet(1.0, node_voltages, false),
             NonlinearDeviceType::Pjfet => self.jac_jfet(-1.0, node_voltages, false),
@@ -636,15 +690,17 @@ impl NonlinearDeviceInstance {
     /// storage return an empty vector.
     pub fn charge(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         self.charge_with_diode_junction(node_voltages, None)
+            .into_iter()
+            .collect()
     }
 
     fn charge_with_diode_junction(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
-    ) -> Vec<(usize, Value)> {
+    ) -> NodeStamps {
         if !self.has_charge_storage() {
-            return Vec::new();
+            return Default::default();
         }
         match self.device_type {
             NonlinearDeviceType::Diode => self.charge_diode(node_voltages, diode_junction),
@@ -652,7 +708,7 @@ impl NonlinearDeviceInstance {
             NonlinearDeviceType::Pmos => self.charge_mos(-1.0, node_voltages),
             NonlinearDeviceType::Njfet => self.charge_jfet(1.0, node_voltages),
             NonlinearDeviceType::Pjfet => self.charge_jfet(-1.0, node_voltages),
-            _ => Vec::new(),
+            _ => Default::default(),
         }
     }
 
@@ -662,15 +718,17 @@ impl NonlinearDeviceInstance {
     #[cfg(test)]
     pub(crate) fn charge_jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
         self.charge_jacobian_with_diode_junction(node_voltages, None)
+            .into_iter()
+            .collect()
     }
 
     fn charge_jacobian_with_diode_junction(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         if !self.has_charge_storage() {
-            return Vec::new();
+            return Default::default();
         }
         match self.device_type {
             NonlinearDeviceType::Diode => self.cap_diode(node_voltages, diode_junction),
@@ -678,7 +736,7 @@ impl NonlinearDeviceInstance {
             NonlinearDeviceType::Pmos => self.cap_mos(-1.0, node_voltages),
             NonlinearDeviceType::Njfet => self.cap_jfet(1.0, node_voltages),
             NonlinearDeviceType::Pjfet => self.cap_jfet(-1.0, node_voltages),
-            _ => Vec::new(),
+            _ => Default::default(),
         }
     }
 
@@ -884,9 +942,9 @@ impl NonlinearDeviceInstance {
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
-    ) -> Vec<(usize, Value)> {
+    ) -> NodeStamps {
         if self.terminals[0] == self.terminals[1] {
-            return Vec::new();
+            return Default::default();
         }
         let v_a = self.get_terminal_voltage(node_voltages, 0);
         let v_c = self.get_terminal_voltage(node_voltages, 1);
@@ -897,19 +955,19 @@ impl NonlinearDeviceInstance {
         // Return current contribution to each node equation (current INTO node convention)
         // Diode current id flows FROM anode TO cathode
         // So current INTO anode = -id, current INTO cathode = +id
-        vec![
+        NodeStamps::from([
             (self.terminals[0], -id), // Current INTO anode (negative = leaving)
             (self.terminals[1], id),  // Current INTO cathode (positive = entering)
-        ]
+        ])
     }
 
     fn jac_diode(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         if self.terminals[0] == self.terminals[1] {
-            return Vec::new();
+            return Default::default();
         }
         let v_a = self.get_terminal_voltage(node_voltages, 0);
         let v_c = self.get_terminal_voltage(node_voltages, 1);
@@ -923,7 +981,7 @@ impl NonlinearDeviceInstance {
         // Return MNA conductance stamp
         // Physical conductance gd is POSITIVE. MNA stamp for 2-terminal conductance:
         // G[n+,n+] += gd, G[n+,n-] -= gd, G[n-,n+] -= gd, G[n-,n-] += gd
-        vec![((a, a), gd), ((a, c), -gd), ((c, a), -gd), ((c, c), gd)]
+        MatrixStamps::from([((a, a), gd), ((a, c), -gd), ((c, a), -gd), ((c, c), gd)])
     }
 
     /// Level-1 MOSFET core in the polarity frame after drain/source swap.
@@ -1012,10 +1070,10 @@ impl NonlinearDeviceInstance {
         (p * (v_b - v_s), p * (v_b - v_d))
     }
 
-    fn eval_mos(&self, p: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn eval_mos(&self, p: Value, node_voltages: &[Value]) -> NodeStamps {
         let (eff_d, eff_s, ids, _, _, _) = self.mos_operating_point(p, node_voltages);
         let absorbed = if eff_d == eff_s { 0.0 } else { p * ids };
-        let mut out = vec![(eff_d, -absorbed), (eff_s, absorbed)];
+        let mut out = NodeStamps::from([(eff_d, -absorbed), (eff_s, absorbed)]);
 
         // Bulk diode conduction (normally reverse biased; matters when the
         // body forward-biases). Current flows bulk -> terminal when v_j > 0.
@@ -1033,7 +1091,7 @@ impl NonlinearDeviceInstance {
         out
     }
 
-    fn jac_mos(&self, p: Value, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    fn jac_mos(&self, p: Value, node_voltages: &[Value]) -> MatrixStamps {
         let (eff_d, eff_s, _, gm, gds, gmbs) = self.mos_operating_point(p, node_voltages);
         let g = self.terminals[1];
         let b = self.terminals[3];
@@ -1051,7 +1109,7 @@ impl NonlinearDeviceInstance {
         // Ids falls as Vsb rises (gmbs acts like a back-gate gm controlled by
         // the effective source-bulk voltage), so the source column carries
         // the full -(gm + gds + gmbs) dependence and the bulk column +gmbs.
-        let mut stamps = vec![
+        let mut stamps = MatrixStamps::from([
             ((eff_d, eff_d), gds),
             ((eff_d, g), gm),
             ((eff_d, b), gmbs),
@@ -1060,7 +1118,7 @@ impl NonlinearDeviceInstance {
             ((eff_s, g), -gm),
             ((eff_s, b), -gmbs),
             ((eff_s, eff_s), gss),
-        ];
+        ]);
 
         // Bulk diode conductances on the physical terminals.
         let (vj_sb, vj_db) = self.mos_bulk_junctions(p, node_voltages);
@@ -1070,7 +1128,7 @@ impl NonlinearDeviceInstance {
         let s = self.terminals[2];
         let g_sb = if b == s { 0.0 } else { g_sb };
         let g_db = if b == d { 0.0 } else { g_db };
-        stamps.extend_from_slice(&[
+        stamps.extend([
             ((b, b), g_sb + g_db),
             ((b, s), -g_sb),
             ((s, b), -g_sb),
@@ -1082,19 +1140,19 @@ impl NonlinearDeviceInstance {
         stamps
     }
 
-    fn eval_nmos(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn eval_nmos(&self, node_voltages: &[Value]) -> NodeStamps {
         self.eval_mos(1.0, node_voltages)
     }
 
-    fn jac_nmos(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    fn jac_nmos(&self, node_voltages: &[Value]) -> MatrixStamps {
         self.jac_mos(1.0, node_voltages)
     }
 
-    fn eval_pmos(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn eval_pmos(&self, node_voltages: &[Value]) -> NodeStamps {
         self.eval_mos(-1.0, node_voltages)
     }
 
-    fn jac_pmos(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    fn jac_pmos(&self, node_voltages: &[Value]) -> MatrixStamps {
         self.jac_mos(-1.0, node_voltages)
     }
 
@@ -1191,7 +1249,7 @@ impl NonlinearDeviceInstance {
         (igs, ggs, igd, ggd)
     }
 
-    fn eval_jfet(&self, polarity: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn eval_jfet(&self, polarity: Value, node_voltages: &[Value]) -> NodeStamps {
         let (id, _, _) = self.jfet_ids_gm_gds(node_voltages, polarity);
         let (igs, _, igd, _) = self.jfet_stamped_gate_junctions(node_voltages, polarity, true);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
@@ -1201,7 +1259,9 @@ impl NonlinearDeviceInstance {
             polarity * igs,
             polarity * igd,
         );
-        nodes.into_iter().zip(injections).collect()
+        NodeStamps::from(std::array::from_fn::<_, 3, _>(|i| {
+            (nodes[i], injections[i])
+        }))
     }
 
     fn jac_jfet(
@@ -1209,13 +1269,13 @@ impl NonlinearDeviceInstance {
         polarity: Value,
         node_voltages: &[Value],
         large_signal: bool,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         let (_, gm, gds) = self.jfet_ids_gm_gds(node_voltages, polarity);
         let (_, ggs, _, ggd) =
             self.jfet_stamped_gate_junctions(node_voltages, polarity, large_signal);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let jacobian = crate::device::Jfet::terminal_jacobian(nodes, gm, gds, ggs, ggd, 0.0, 0.0);
-        let mut entries = Vec::with_capacity(9);
+        let mut entries = MatrixStamps::default();
         for (row, values) in jacobian.into_iter().enumerate() {
             for (column, value) in values.into_iter().enumerate() {
                 if value != 0.0 {
@@ -1226,11 +1286,11 @@ impl NonlinearDeviceInstance {
         entries
     }
 
-    fn eval_njfet(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn eval_njfet(&self, node_voltages: &[Value]) -> NodeStamps {
         self.eval_jfet(1.0, node_voltages)
     }
 
-    fn eval_pjfet(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn eval_pjfet(&self, node_voltages: &[Value]) -> NodeStamps {
         self.eval_jfet(-1.0, node_voltages)
     }
 
@@ -1331,23 +1391,23 @@ impl NonlinearDeviceInstance {
         &self,
         node_voltages: &[Value],
         branch: Option<&crate::device::VoltageSwitchBranch>,
-    ) -> Vec<(usize, Value)> {
+    ) -> NodeStamps {
         let (i, _, _) = self.switch_terms(node_voltages, branch);
-        vec![(self.terminals[0], -i), (self.terminals[1], i)]
+        NodeStamps::from([(self.terminals[0], -i), (self.terminals[1], i)])
     }
 
     fn jac_voltage_switch(
         &self,
         node_voltages: &[Value],
         branch: Option<&crate::device::VoltageSwitchBranch>,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         let (_, g, g_ctrl) = self.switch_terms(node_voltages, branch);
         let p = self.terminals[0];
         let n = self.terminals[1];
         let cp = self.terminals[2];
         let cn = self.terminals[3];
 
-        vec![
+        MatrixStamps::from([
             ((p, p), g),
             ((p, n), -g),
             ((n, p), -g),
@@ -1356,7 +1416,7 @@ impl NonlinearDeviceInstance {
             ((p, cn), -g_ctrl),
             ((n, cp), -g_ctrl),
             ((n, cn), g_ctrl),
-        ]
+        ])
     }
 
     /// Diode stored charge: depletion plus diffusion `TT * Id`.
@@ -1364,9 +1424,9 @@ impl NonlinearDeviceInstance {
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
-    ) -> Vec<(usize, Value)> {
+    ) -> NodeStamps {
         if self.terminals[0] == self.terminals[1] {
-            return Vec::new();
+            return Default::default();
         }
         let v_a = self.get_terminal_voltage(node_voltages, 0);
         let v_c = self.get_terminal_voltage(node_voltages, 1);
@@ -1376,16 +1436,16 @@ impl NonlinearDeviceInstance {
         let (id, _) = self.diode_current_and_conductance(vd, diode_junction);
         let q = q_dep + self.params.tt_f * id;
 
-        vec![(self.terminals[0], -q), (self.terminals[1], q)]
+        NodeStamps::from([(self.terminals[0], -q), (self.terminals[1], q)])
     }
 
     fn cap_diode(
         &self,
         node_voltages: &[Value],
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
-    ) -> Vec<((usize, usize), Value)> {
+    ) -> MatrixStamps {
         if self.terminals[0] == self.terminals[1] {
-            return Vec::new();
+            return Default::default();
         }
         let v_a = self.get_terminal_voltage(node_voltages, 0);
         let v_c = self.get_terminal_voltage(node_voltages, 1);
@@ -1397,7 +1457,7 @@ impl NonlinearDeviceInstance {
 
         let a = self.terminals[0];
         let k = self.terminals[1];
-        vec![((a, a), c), ((a, k), -c), ((k, a), -c), ((k, k), c)]
+        MatrixStamps::from([((a, a), c), ((a, k), -c), ((k, a), -c), ((k, k), c)])
     }
 
     /// Smoothing half-width (volts) for the effective overdrive in the
@@ -1550,7 +1610,7 @@ impl NonlinearDeviceInstance {
 
     /// MOSFET stored charge: bulk junction depletion (source-bulk on
     /// `cap_a`, drain-bulk on `cap_b`) plus the intrinsic channel charge.
-    fn charge_mos(&self, p: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn charge_mos(&self, p: Value, node_voltages: &[Value]) -> NodeStamps {
         let (vj_sb, vj_db) = self.mos_bulk_junctions(p, node_voltages);
         let (q_sb, _) = depletion_charge(&self.params.cap_a, vj_sb);
         let (q_db, _) = depletion_charge(&self.params.cap_b, vj_db);
@@ -1559,7 +1619,7 @@ impl NonlinearDeviceInstance {
         let s = self.terminals[2];
         let q_sb = if b == s { 0.0 } else { q_sb };
         let q_db = if b == d { 0.0 } else { q_db };
-        let mut out = vec![(b, -p * (q_sb + q_db)), (s, p * q_sb), (d, p * q_db)];
+        let mut out = NodeStamps::from([(b, -p * (q_sb + q_db)), (s, p * q_sb), (d, p * q_db)]);
 
         if self.params.cox_wl > 0.0 {
             let (nodes, q, _) = self.mos_intrinsic_charge_state(p, node_voltages);
@@ -1571,7 +1631,7 @@ impl NonlinearDeviceInstance {
         out
     }
 
-    fn cap_mos(&self, p: Value, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    fn cap_mos(&self, p: Value, node_voltages: &[Value]) -> MatrixStamps {
         let (vj_sb, vj_db) = self.mos_bulk_junctions(p, node_voltages);
         let (_, c_sb) = depletion_charge(&self.params.cap_a, vj_sb);
         let (_, c_db) = depletion_charge(&self.params.cap_b, vj_db);
@@ -1580,7 +1640,7 @@ impl NonlinearDeviceInstance {
         let s = self.terminals[2];
         let c_sb = if b == s { 0.0 } else { c_sb };
         let c_db = if b == d { 0.0 } else { c_db };
-        let mut out = vec![
+        let mut out = MatrixStamps::from([
             ((b, b), c_sb + c_db),
             ((b, s), -c_sb),
             ((s, b), -c_sb),
@@ -1588,7 +1648,7 @@ impl NonlinearDeviceInstance {
             ((b, d), -c_db),
             ((d, b), -c_db),
             ((d, d), c_db),
-        ];
+        ]);
 
         if self.params.cox_wl > 0.0 {
             let (nodes, _, dq) = self.mos_intrinsic_charge_state(p, node_voltages);
@@ -1618,20 +1678,20 @@ impl NonlinearDeviceInstance {
         (q_gs, c_gs, q_gd, c_gd)
     }
 
-    fn charge_jfet(&self, p: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    fn charge_jfet(&self, p: Value, node_voltages: &[Value]) -> NodeStamps {
         let (q_gs, _, q_gd, _) = self.jfet_junction_charges(p, node_voltages);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let charges =
             crate::device::Jfet::terminal_current_injections(nodes, 0.0, p * q_gs, p * q_gd);
-        nodes.into_iter().zip(charges).collect()
+        NodeStamps::from(std::array::from_fn::<_, 3, _>(|i| (nodes[i], charges[i])))
     }
 
-    fn cap_jfet(&self, p: Value, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    fn cap_jfet(&self, p: Value, node_voltages: &[Value]) -> MatrixStamps {
         let (_, c_gs, _, c_gd) = self.jfet_junction_charges(p, node_voltages);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let capacitance =
             crate::device::Jfet::terminal_jacobian(nodes, 0.0, 0.0, c_gs, c_gd, 0.0, 0.0);
-        let mut entries = Vec::with_capacity(9);
+        let mut entries = MatrixStamps::default();
         for (row, values) in capacitance.into_iter().enumerate() {
             for (column, value) in values.into_iter().enumerate() {
                 if value != 0.0 {
@@ -1652,7 +1712,7 @@ impl HbNonlinearDevice {
                 .is_some_and(|branch| branch.continuous_control())
     }
 
-    pub(super) fn evaluate(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    pub(super) fn evaluate(&self, node_voltages: &[Value]) -> NodeStamps {
         self.device.evaluate_resolved(
             node_voltages,
             self.resolved_diode_junction,
@@ -1660,7 +1720,7 @@ impl HbNonlinearDevice {
         )
     }
 
-    pub(super) fn jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    pub(super) fn jacobian(&self, node_voltages: &[Value]) -> MatrixStamps {
         self.device.jacobian_resolved(
             node_voltages,
             self.resolved_diode_junction,
@@ -1670,10 +1730,7 @@ impl HbNonlinearDevice {
 
     /// The Jacobian the periodic small-signal analyses read, which loads
     /// what stationary AC loads.
-    pub(super) fn small_signal_jacobian(
-        &self,
-        node_voltages: &[Value],
-    ) -> Vec<((usize, usize), Value)> {
+    pub(super) fn small_signal_jacobian(&self, node_voltages: &[Value]) -> MatrixStamps {
         self.device.small_signal_jacobian_resolved(
             node_voltages,
             self.resolved_diode_junction,
@@ -1681,12 +1738,12 @@ impl HbNonlinearDevice {
         )
     }
 
-    pub(super) fn charge(&self, node_voltages: &[Value]) -> Vec<(usize, Value)> {
+    pub(super) fn charge(&self, node_voltages: &[Value]) -> NodeStamps {
         self.device
             .charge_with_diode_junction(node_voltages, self.resolved_diode_junction)
     }
 
-    pub(super) fn charge_jacobian(&self, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
+    pub(super) fn charge_jacobian(&self, node_voltages: &[Value]) -> MatrixStamps {
         self.device
             .charge_jacobian_with_diode_junction(node_voltages, self.resolved_diode_junction)
     }
