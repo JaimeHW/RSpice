@@ -4341,17 +4341,38 @@ impl VerilogADevice {
         evaluate: impl FnOnce(&mut Self) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
         if !self.context.deferred_an_event() {
+            self.context.event_newton_retry = None;
             return Ok(());
         }
         let mut pass = self.event_image(false, evaluate)?;
+        self.merge_event_discontinuity(&pass)?;
         self.context
             .take_event_pass(&mut pass.context, self.facts.bound_step_slot);
-        if pass.discontinuity_pending()
-            && let Some(slot) = self.facts.discontinuity_slot
-            && let Some(flags) = pass.context.variables.get(slot).copied()
-        {
-            self.context.variables.write_evaluated(slot, flags);
+        Ok(())
+    }
+
+    fn merge_event_discontinuity(&mut self, pass: &Self) -> Result<(), VmError> {
+        let Some(slot) = self.facts.discontinuity_slot else {
+            return Ok(());
+        };
+        self.validate_discontinuity_state()?;
+        pass.validate_discontinuity_state()?;
+        let ordinary = self.context.variables[slot] as u8;
+        let mut event = pass.context.variables[slot] as u8;
+        // A transient hint survives every iteration. An event's Newton hint
+        // asks for one additional iteration at this point. Never consume an
+        // ordinary Newton request that the left-limit evaluation also made.
+        let trial = (self.context.time, self.context.timestep());
+        if event & 2 != 0 {
+            if self.context.event_newton_retry.replace(trial) == Some(trial) {
+                event &= !2;
+            }
+        } else {
+            self.context.event_newton_retry = None;
         }
+        self.context
+            .variables
+            .write_evaluated(slot, f64::from(ordinary | event));
         Ok(())
     }
 
@@ -10371,6 +10392,7 @@ impl VerilogADevice {
     pub fn evaluation_repeats(&self) -> bool {
         self.facts.named_limiter_slots(&self.model).is_empty()
             && !self.limits_newton_steps()
+            && self.context.event_newton_retry.is_none()
             && !self.context.records_tasks()
             && self.context.periodic_frame.is_none()
             && self.context.small_signal_tape.is_none()

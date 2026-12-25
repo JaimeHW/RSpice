@@ -180,6 +180,52 @@ endmodule
 "#;
 
 #[test]
+fn deferred_newton_hint_requests_one_retry_per_trial_independent_of_transient_hint() {
+    for extra in ["", "$discontinuity(0);"] {
+        for stamp in [false, true] {
+            let mut device = compile_device(
+                "D",
+                &format!(
+                    "module hints(p,n); inout p,n; electrical p,n; real held;
+                 analog begin
+                  @(timer(1.0)) begin held=held+1; $discontinuity(-1); {extra} end
+                  I(p,n)<+V(p,n)*held;
+                 end endmodule"
+                ),
+            );
+            device.set_analysis_type(2);
+            stamp_once(&mut device, &[1.0]);
+            device.advance_state();
+            let mut saved = rspice_veriloga::device::VerilogAEvaluationSnapshot::default();
+            device.capture_evaluation_state(&mut saved);
+            for _ in 0..2 {
+                device.restore_evaluation_state(&saved).unwrap();
+                device.set_time(1.0);
+                device.set_timestep(1.0);
+                for iteration in 0..3 {
+                    if stamp {
+                        stamp_once(&mut device, &[1.0]);
+                    } else {
+                        device.update_voltages(&[1.0]);
+                        assert_eq!(device.try_evaluate().unwrap()[0], 0.0);
+                    }
+                    assert_eq!(device.discontinuity_pending(), !extra.is_empty());
+                    assert_eq!(device.limiter_converged(), iteration != 0);
+                    assert_eq!(device.variable_after_events("held"), Some(1.0));
+                }
+            }
+            device.advance_state();
+            device.set_time(1.5);
+            device.set_timestep(0.5);
+            device.update_voltages(&[1.0]);
+            assert_eq!(device.try_evaluate().unwrap()[0], 1.0);
+            assert!(device.limiter_converged());
+            assert!(!device.discontinuity_pending());
+        }
+    }
+}
+
+#[test]
 fn event_bound_is_replayed_after_rejection_and_expires_at_the_following_point() {
     for event in ["timer(1.0)", "cross(V(p,n)-0.5,1)"] {
         for cap in [1e-5_f64, 0.0] {

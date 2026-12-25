@@ -579,6 +579,10 @@ pub struct VmContext {
     /// Whether [`Self::event_lane_after`] moves a value the equations read:
     /// the point is a discontinuity, and integration restarts from it.
     pub(crate) event_lane_stepped: bool,
+    /// Trial (endpoint, width) whose deferred event already requested a
+    /// Newton retry. Re-evaluating the event must not request it forever.
+    /// Discard on rejection and acceptance. Never serialized.
+    pub(crate) event_newton_retry: Option<(f64, f64)>,
     /// Accepted: the time of the accepted point whose events moved the
     /// event-state lane, while the interval leaving it is solved. Every
     /// `transition` dates the step that explains at that time, as it does a
@@ -658,6 +662,7 @@ impl Clone for VmContext {
             event_pass,
             event_lane_after,
             event_lane_stepped,
+            event_newton_retry,
             accepted_event_step,
             host_input_step_origin,
         } = self;
@@ -722,6 +727,7 @@ impl Clone for VmContext {
             event_pass: event_pass.clone(),
             event_lane_after: event_lane_after.clone(),
             event_lane_stepped: event_lane_stepped.clone(),
+            event_newton_retry: *event_newton_retry,
             accepted_event_step: accepted_event_step.clone(),
             host_input_step_origin: host_input_step_origin.clone(),
         }
@@ -789,6 +795,7 @@ impl Clone for VmContext {
             event_pass,
             event_lane_after,
             event_lane_stepped,
+            event_newton_retry,
             accepted_event_step,
             host_input_step_origin,
         } = source;
@@ -861,6 +868,7 @@ impl Clone for VmContext {
         self.event_pass.clone_from(event_pass);
         self.event_lane_after.clone_from(event_lane_after);
         self.event_lane_stepped.clone_from(event_lane_stepped);
+        self.event_newton_retry = *event_newton_retry;
         self.accepted_event_step.clone_from(accepted_event_step);
         self.host_input_step_origin
             .clone_from(host_input_step_origin);
@@ -977,6 +985,7 @@ impl Default for VmContext {
             event_pass: false,
             event_lane_after: Vec::new(),
             event_lane_stepped: false,
+            event_newton_retry: None,
             accepted_event_step: None,
             host_input_step_origin: None,
         }
@@ -1094,6 +1103,7 @@ impl VmContext {
         self.event_deferral = 0;
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
+        self.event_newton_retry = None;
         if let Some(journal) = &mut self.analog_occurrences {
             journal.clear();
         }
@@ -1290,6 +1300,7 @@ impl VmContext {
             event_pass: false,
             event_lane_after: Vec::new(),
             event_lane_stepped: false,
+            event_newton_retry: None,
             accepted_event_step: None,
             host_input_step_origin: None,
         }
@@ -1745,6 +1756,7 @@ impl VmContext {
         }
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
+        self.event_newton_retry = None;
         let arrival = self.delay_step_arrives();
         self.accepted_event_step = (lane_stepped || arrival).then_some(time);
         for index in 0..self.state_candidate_valid.len() {
@@ -2260,6 +2272,7 @@ impl VmContext {
         self.analysis_final_step = false;
         self.timer_event_bound = checkpoint.timer_event_bound.unwrap_or(f64::INFINITY);
         self.accepted_event_step = checkpoint.accepted_event_step;
+        self.event_newton_retry = None;
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
         self.event_deferral = 0;
@@ -2339,6 +2352,7 @@ impl VmContext {
         self.analysis_final_step = false;
         self.timer_event_bound = f64::INFINITY;
         self.accepted_event_step = None;
+        self.event_newton_retry = None;
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
         self.event_deferral = 0;
