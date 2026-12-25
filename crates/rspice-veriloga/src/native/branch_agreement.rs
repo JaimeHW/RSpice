@@ -87,8 +87,20 @@ use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_mo
 /// The new plan has 1,700,341 conditional programs. Splitting 1,883,450
 /// conditionals sank 19,628 potentially failing operands. All 1,461,727
 /// executable programs agreed on three fills, with no select-only failures.
-const CENSUS_PROGRAMS: usize = 1_935_923;
-const CENSUS_EXECUTIONS: usize = 4_385_181;
+///
+/// # Re-measured on Win64 with the model plans at `7fc5a7c5be`
+///
+/// The Linux run at `d6da84d774` generated 1,936,287 programs but ran
+/// only 4,336,884 comparisons. The harness skipped range-protected
+/// derivative arithmetic. Executing ProductRatio and SumProductsDiv adds
+/// 738,066 comparisons across all 60 models. Each model retains exactly
+/// the same program and operation counts as in that Linux run.
+///
+/// Of 1,700,542 conditional programs, 1,691,650 ran with three fills.
+/// All agreed, with zero select-only failures. Stateful operands still
+/// require model storage the bare context does not provide.
+const CENSUS_PROGRAMS: usize = 1_936_287;
+const CENSUS_EXECUTIONS: usize = 5_074_950;
 use crate::jit::expr::{NativeOp, NativeProgram};
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::jit::plan_program::PlanProgram;
@@ -134,6 +146,10 @@ fn is_executable_here(program: &NativeProgram) -> bool {
                 | NativeOp::Sub
                 | NativeOp::Mul
                 | NativeOp::Div
+                // Scaled derivative arithmetic uses only its operands.
+                // Neither operation needs model state in the test context.
+                | NativeOp::ProductRatio
+                | NativeOp::SumProductsDiv(_)
                 | NativeOp::AddConst(_)
                 | NativeOp::SubConst(_)
                 | NativeOp::MulConst(_)
@@ -442,6 +458,35 @@ fn compare_program(
             ),
         }
     }
+}
+
+#[test]
+fn scaled_derivatives_are_executable_in_the_branch_census() {
+    // Both arms use range-protected arithmetic from symbolic differentiation.
+    // The harness must execute these programs after compiling both forms.
+    use NativeOp::{Const, IfElse, LoadTemperature, ProductRatio, SumProductsDiv};
+    let program = NativeProgram::from_ops_for_test(
+        vec![
+            LoadTemperature,
+            Const(2.0),
+            Const(3.0),
+            Const(4.0),
+            Const(5.0),
+            ProductRatio,
+            Const(1.0),
+            Const(2.0),
+            Const(3.0),
+            Const(4.0),
+            Const(5.0),
+            SumProductsDiv(2),
+            IfElse,
+        ],
+        7,
+        vec![],
+        vec![],
+    );
+    assert!(is_executable_here(&program));
+    assert!(Program::lower(&program).is_ok());
 }
 
 #[test]
