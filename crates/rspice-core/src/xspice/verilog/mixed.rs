@@ -147,6 +147,8 @@ mod drive_edges;
 mod periodic;
 mod shared;
 mod standalone;
+#[cfg(test)]
+pub(super) mod trace;
 mod traced;
 use analog_samples::{AnalogModelParticipant, PreparedAnalogStamp};
 #[doc(hidden)]
@@ -3998,6 +4000,14 @@ impl MixedSignalHost {
         vectors
             .adc_moved
             .resize(self.state.bridges.adc.len(), false);
+        #[cfg(test)]
+        trace::record(tick, || {
+            format!(
+                "attempt {} t={time_seconds} dt={timestep_seconds} initial={initial_step} timer={:?}",
+                self.instance,
+                self.analog.try_transient_event_time()
+            )
+        });
         self.trial = Some(ActiveTrial {
             observation_refinement: None,
             start_digital,
@@ -4994,6 +5004,14 @@ impl MixedSignalHost {
         std::mem::swap(&mut self.state.adc_history, &mut self.scratch.adc_history);
         std::mem::swap(&mut self.state.port_history, &mut self.scratch.port_history);
         self.analog.make_mut().apply_validated_advance_state();
+        #[cfg(test)]
+        trace::record(trial.tick, || {
+            format!(
+                "commit {} timer={:?} drive={drive_edge:?}",
+                self.instance,
+                self.analog.try_transient_event_time()
+            )
+        });
         self.state.accepted_tick = trial.tick;
         self.state.accepted_time = trial.time_seconds;
         self.state.started = true;
@@ -5175,6 +5193,8 @@ impl MixedSignalHost {
     /// values the device was holding a moment ago; if one is, the refusal worth
     /// reporting is the caller's rather than a consequence of it.
     fn unwind(&mut self, trial: ActiveTrial) {
+        #[cfg(test)]
+        trace::record(trial.tick, || format!("reject {}", self.instance));
         self.analog.make_mut().set_digital_event_rounds(None);
         if let Some(standalone) = &mut self.standalone {
             standalone.reject();
@@ -7037,6 +7057,40 @@ endmodule
         begin(&mut host, 3);
         assert!((current(&mut host) + 5e-3).abs() < 1e-12);
         host.accept_trial().unwrap();
+    }
+
+    #[test]
+    fn trace_explicit_returns_across_retry_and_restore() {
+        let source = include_str!("../../../tests/veriloga/fixtures/two.va");
+        let mut host =
+            MixedSignalHost::compile(source, None, "sample", &[1], SchedulerLimits::default())
+                .unwrap();
+        host.begin_analog_analysis(2).unwrap();
+        host.start_digital_execution().unwrap();
+        let log = trace::capture(|| {
+            begin(&mut host, 0);
+            current(&mut host);
+            host.accept_trial().unwrap();
+            let before = host.checkpoint().unwrap();
+            for reject in [true, false, false] {
+                begin(&mut host, 1);
+                for _ in 0..3 {
+                    current(&mut host);
+                }
+                if reject {
+                    host.reject_trial().unwrap();
+                } else {
+                    host.accept_trial().unwrap();
+                }
+                host.restore(&before).unwrap();
+            }
+        });
+        println!("{}", log.join("\n"));
+        for (kind, count) in [("attempt ", 4), ("commit ", 3), ("reject ", 1)] {
+            assert_eq!(log.iter().filter(|line| line.contains(kind)).count(), count);
+        }
+        assert!(log.iter().any(|line| line.contains("subscriber")));
+        assert!(log.iter().any(|line| line.contains("operand")));
     }
 
     #[test]

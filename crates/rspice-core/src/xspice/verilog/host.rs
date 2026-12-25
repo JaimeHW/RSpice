@@ -1941,7 +1941,7 @@ impl DigitalHost {
     /// one is promoted, so a nonblocking update scheduled by an inactive-region
     /// process still lands after every process in the slot has run.
     fn promote_region(&mut self, tick: u64, at: Instant) -> Result<bool, DigitalRunError> {
-        super::mixed::digital_edges::AnalogEdgeLatch::finish_active(&mut self.store);
+        super::mixed::digital_edges::AnalogEdgeLatch::finish_active(&mut self.store, tick);
         self.set_event_clock(tick, None)?;
         for region in DigitalSchedulingRegion::ORDERED {
             let mut promoted = false;
@@ -1993,6 +1993,8 @@ impl DigitalHost {
             }
 
             if promoted {
+                #[cfg(test)]
+                super::mixed::trace::record(tick, || format!("promoted {}", region.name()));
                 return Ok(true);
             }
         }
@@ -2103,6 +2105,14 @@ impl DigitalHost {
     /// next. A thread that reaches `disable` goes on once the kernel has
     /// carried it out, without yielding (IEEE 1364-2005 section 10.3).
     fn run_process(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {
+        #[cfg(test)]
+        super::mixed::trace::record(tick, || {
+            let process = self.slots[index].process;
+            format!(
+                "Active process={process} statement={:?} resume={:?}",
+                self.plan.processes[process].span, self.slots[index].resume
+            )
+        });
         let mut rounds: u64 = 0;
         loop {
             self.run_activation(index, tick)?;
@@ -2478,6 +2488,13 @@ impl DigitalHost {
             // can run and resubscribe. A queued slot no longer satisfies a wait.
             let mut other_nets = BTreeSet::new();
             for (position, transition) in drained.iter().enumerate() {
+                #[cfg(test)]
+                super::mixed::trace::record(tick, || {
+                    format!(
+                        "trigger {} {transition:?}",
+                        self.plan.signals[usize::from(transition.signal)].name
+                    )
+                });
                 while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {
                     if let Some(index) = self.expression_processes.remove(&token) {
                         self.queue_ready(index, tick)?;
