@@ -307,3 +307,22 @@ fn tiny_literal_scales_rescue_a_finite_sum_of_tangents() {
     device.update_voltages(&[1.]);
     assert!(device.try_stamp(&[1.], |_, _, _| {}, |_, _| {}).is_err());
 }
+
+#[test]
+fn ordinary_scaled_sum_keeps_add_then_multiply_rounding() {
+    let model = DeviceFixture::compile(
+        "module rounding(p); inout p; electrical p; analog I(p)<+1e-308*(6e305*V(p)+1e307*V(p)); endmodule",
+    );
+    let mut device = model.device("X", &[1]);
+    device.begin_analysis(0);
+    let (scale, a, b) = (1e-308_f64, 6e305, 1e307);
+    let expected = scale * (a + b);
+    assert_ne!(expected, scale * a + scale * b);
+    device.update_voltages(&[1.]);
+    assert_eq!(device.try_evaluate().unwrap()[0], expected);
+    let mut g = 0.;
+    device
+        .try_stamp(&[1.], |_, _, v| g += v, |_, _| {})
+        .unwrap();
+    assert_eq!(g, expected);
+}
