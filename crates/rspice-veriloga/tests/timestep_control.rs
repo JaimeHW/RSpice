@@ -204,7 +204,10 @@ fn failed_deferred_stamp_publishes_nothing_and_can_be_retried() {
             |r, v| rhs.push((r, v)),
         )
         .unwrap_err();
-    assert!(error.to_string().contains("non-finite"), "{error}");
+    assert!(
+        matches!(error, rspice_veriloga::vm::VmError::InvalidNumericResult(_)),
+        "{error}"
+    );
     assert_eq!(matrix, [(99, 99, 1.0)]);
     assert_eq!(rhs, [(99, 1.0)]);
     assert!(device.validate_advance_state().is_err());
