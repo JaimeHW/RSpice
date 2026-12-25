@@ -2615,7 +2615,7 @@ endmodule
                 ctx.analysis_type = 2;
                 ctx.time = 1.0;
                 ctx.set_timestep(1.0);
-                ctx.event_pass = true;
+                ctx.start_event_pass();
                 ctx.begin_stateful_evaluation();
                 // The worker lends the VM's variable array to the kernel.
                 // Wasmi owns separate memory. Restore each trial's accepted
