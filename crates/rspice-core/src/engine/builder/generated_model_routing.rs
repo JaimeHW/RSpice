@@ -164,7 +164,7 @@ pub(super) fn generated_card_terminals(
         ElementKind::Bjt { model, .. } => generated_bjt_route(
             element,
             model,
-            find_model_def(netlist, model),
+            netlist.exact_model(model),
             config.spice_dialect,
         ),
         ElementKind::Mosfet {
@@ -200,7 +200,7 @@ pub(super) fn generated_card_terminals(
 
 pub(super) fn try_route_generated_resistor_model(
     circuit: &mut CircuitData,
-    netlist: &Netlist,
+    netlist: &ModelResolution<'_>,
     element: &Element,
     model_name: &str,
     context: GeneratedRoutingContext<'_>,
@@ -212,11 +212,11 @@ pub(super) fn try_route_generated_resistor_model(
 }
 
 fn generated_resistor_route<'a>(
-    netlist: &'a Netlist,
+    netlist: &'a ModelResolution<'_>,
     element: &Element,
     model_name: &str,
 ) -> Result<Option<GeneratedCardRoute<'a>>, SimulationError> {
-    let model_def = find_model_def(netlist, model_name);
+    let model_def = netlist.exact_model(model_name);
     let target = generated_resistor_target(model_name, model_def)?;
     let Some(target) = target.filter(|target| target.is_available()) else {
         return Ok(None);
@@ -253,7 +253,7 @@ fn generated_resistor_route<'a>(
 
 pub(super) fn try_route_generated_diode_model(
     circuit: &mut CircuitData,
-    netlist: &Netlist,
+    netlist: &ModelResolution<'_>,
     element: &Element,
     model_name: &str,
     context: GeneratedRoutingContext<'_>,
@@ -265,11 +265,11 @@ pub(super) fn try_route_generated_diode_model(
 }
 
 fn generated_diode_route<'a>(
-    netlist: &'a Netlist,
+    netlist: &'a ModelResolution<'_>,
     element: &Element,
     model_name: &str,
 ) -> Result<Option<GeneratedCardRoute<'a>>, SimulationError> {
-    let model_def = find_model_def(netlist, model_name);
+    let model_def = netlist.exact_model(model_name);
     let target = generated_diode_target(model_name, model_def)?;
     let Some(target) = target.filter(|target| target.is_available()) else {
         return Ok(None);
@@ -549,7 +549,7 @@ pub(super) fn generated_card_module(
 /// R2_ET_CMC and R3_CMC, multiplies its drawn geometry by `$simparam("scale")`
 /// itself.
 pub(super) fn is_generated_resistor(netlist: &ModelResolution<'_>, model_name: &str) -> bool {
-    generated_resistor_target(model_name, find_model_def(netlist, model_name))
+    generated_resistor_target(model_name, netlist.exact_model(model_name))
         .ok()
         .flatten()
         .is_some_and(GeneratedTarget::is_available)

@@ -145,7 +145,7 @@ fn waveform_levels(
     Ok(())
 }
 
-fn root(parents: &mut [usize], mut node: usize) -> usize {
+pub(super) fn root(parents: &mut [usize], mut node: usize) -> usize {
     while parents[node] != node {
         parents[node] = parents[parents[node]];
         node = parents[node];
@@ -301,8 +301,10 @@ impl CircuitData {
         }
         // Even an open terminal can draw a spurious current when the two
         // ends of a link round to adjacent voltages. Count connections only
-        // if this error could exceed ABSTOL. Loaded nodes, including model
-        // internals, must not seed an open-end walk.
+        // if this error could exceed ABSTOL. An unconstrained capacitor
+        // contributes no DC current. A junction can draw just its reverse
+        // leakage, so protect its terminals at the same absolute budget
+        // without evaluating a diode or guessing its eventual operating point.
         if let Excitation::Dc {
             elements,
             sweep,
@@ -316,8 +318,14 @@ impl CircuitData {
                 if index.is_multiple_of(1024) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                if matches!(element.kind, ElementKind::CurrentSource(SourceSpec::Dc(0.)))
-                    && sweep.is_none_or(|(name, _)| !element.name.eq_ignore_ascii_case(name))
+                if matches!(
+                    element.kind,
+                    ElementKind::Capacitor {
+                        initial_voltage: None,
+                        ..
+                    }
+                ) || (matches!(element.kind, ElementKind::CurrentSource(SourceSpec::Dc(0.)))
+                    && sweep.is_none_or(|(name, _)| !element.name.eq_ignore_ascii_case(name)))
                 {
                     continue;
                 }
@@ -328,6 +336,15 @@ impl CircuitData {
                 }
             }
             let weak = load_scale(0., current_abstol) / voltage;
+            if !self.diodes.devices.is_empty() {
+                weakest.resize(self.num_nodes() + 1, Value::INFINITY);
+                *min = min.min(weak);
+                for diode in &self.diodes.devices {
+                    for node in [diode.node_anode, diode.node_cathode] {
+                        weakest[node] = weakest[node].min(weak);
+                    }
+                }
+            }
             for (index, stamp) in self.resistors.stamps.iter().enumerate() {
                 let (p, n) = (stamp.pp.row, stamp.nn.row);
                 if p == 0 || n == 0 || !at_risk(self.resistors.conductances[index].abs(), weak) {

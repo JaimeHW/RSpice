@@ -202,22 +202,34 @@ struct DcOuterLevel {
     points: Vec<Value>,
 }
 
+/// Indexed API callers always retain the complete node and branch vectors.
+/// Only a flat export may renumber them to just the authored operands.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::engine) enum DcRetention {
+    Full,
+    IndexedSaves,
+    Export,
+}
+
 /// What a DC sweep keeps of each point when it honours the deck's save list:
 /// the operating-point observables (`I(R1)`, `P(R1)`, `R1:R`) and device
-/// values (`@m1[gm]`) the list names. The node voltages and branch currents
-/// stay whole: every reader indexes them by node, and they are a small part
-/// of a point beside a large circuit's per-device values.
+/// values (`@m1[gm]`) the list names.
 struct DcSweepKept {
+    export: bool,
     saves: crate::netlist::SaveSet,
 }
 
 impl DcSweepKept {
     /// What `netlist`'s save list keeps of each point, or `None` when every
     /// point keeps everything.
-    fn of(netlist: &Netlist) -> Option<Self> {
-        (netlist.control_script.is_none()
+    fn of(netlist: &Netlist, retention: DcRetention) -> Option<Self> {
+        (retention != DcRetention::Full
+            && netlist.control_script.is_none()
             && !netlist.reads_every_signal_of(crate::netlist::OutputAnalysisKind::Dc, "dc"))
         .then(|| Self {
+            export: retention == DcRetention::Export
+                && netlist.bias_files.saves.is_empty()
+                && netlist.measurements.is_empty(),
             saves: netlist.saves.clone(),
         })
     }
@@ -736,18 +748,38 @@ struct DcSourcePoints<'a> {
     coordinates: &'a [Value],
 }
 
+fn checked_sweep_level(
+    name: &str,
+    level: Value,
+    multiplier: Value,
+) -> Result<Value, SimulationError> {
+    let effective = level * multiplier;
+    if !effective.is_finite() {
+        return Err(SimulationError::Circuit(format!(
+            "Source '{name}' has a non-finite effective DC value ({effective}) after scaling {level:e} by {multiplier:e}"
+        )));
+    }
+    Ok(effective)
+}
+
 impl DcSweepSource {
-    fn set_value(&self, circuit: &mut CircuitData, value: Value) {
+    fn set_value(&self, circuit: &mut CircuitData, value: Value) -> Result<(), SimulationError> {
         match self {
             Self::Voltage { index, .. } => {
-                circuit.voltage_sources.dc_values[*index] = value;
+                circuit.voltage_sources.dc_values[*index] =
+                    checked_sweep_level(&circuit.voltage_sources.names[*index], value, 1.0)?;
             }
             Self::Current {
                 index, multiplier, ..
             } => {
-                circuit.current_sources.dc_values[*index] = value * multiplier;
+                circuit.current_sources.dc_values[*index] = checked_sweep_level(
+                    &circuit.current_sources.names[*index],
+                    value,
+                    *multiplier,
+                )?;
             }
         }
+        Ok(())
     }
 
     fn restore(self, circuit: &mut CircuitData) {
@@ -1084,7 +1116,16 @@ impl Engine {
                     .and_then(Option::as_ref)
                     .map(|state| state.output_resistance)
                     .unwrap_or(circuit.resistors.reported_resistances[index]);
-                [reported_resistance, current, power, power]
+                [
+                    reported_resistance,
+                    circuit.dc_resistor_lead_current(
+                        &circuit.resistors.names[index],
+                        solution,
+                        current,
+                    ),
+                    power,
+                    power,
+                ]
             },
         );
 
@@ -1105,7 +1146,11 @@ impl Engine {
                 let power = voltage * current;
                 [
                     circuit.resistor_branches.reported_resistances[index],
-                    current,
+                    circuit.dc_resistor_lead_current(
+                        &circuit.resistor_branches.names[index],
+                        solution,
+                        current,
+                    ),
                     power,
                     power,
                 ]
@@ -1167,7 +1212,8 @@ impl Engine {
                 .evaluate(solution, 0.0)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
             let power = voltage * current;
-            result.push_dc_observable(format!("I({})", source.name), current);
+            let lead_current = circuit.dc_resistor_lead_current(&source.name, solution, current);
+            result.push_dc_observable(format!("I({})", source.name), lead_current);
             result.push_dc_observable(format!("P({})", source.name), power);
             result.push_dc_observable(format!("W({})", source.name), power);
         }
@@ -1386,7 +1432,7 @@ impl Engine {
         } = segment;
         let span = to_value - from_value;
         if !span.is_finite() || span == 0.0 {
-            sweep_source.set_value(circuit, to_value);
+            sweep_source.set_value(circuit, to_value)?;
             circuit
                 .prepare_veriloga_dc_analysis_point(target_initial_step, target_final_step)
                 .map_err(SimulationError::Circuit)?;
@@ -1405,7 +1451,7 @@ impl Engine {
             }
 
             circuit.restore_nonlinear_state(start_state.clone());
-            sweep_source.set_value(circuit, from_value);
+            sweep_source.set_value(circuit, from_value)?;
             let mut solution = seed.to_vec();
             let mut accepted = true;
 
@@ -1414,7 +1460,7 @@ impl Engine {
                     return Err(SimulationError::Aborted);
                 }
                 let alpha = step_idx as Value / subdivisions as Value;
-                sweep_source.set_value(circuit, from_value + alpha * span);
+                sweep_source.set_value(circuit, from_value + alpha * span)?;
                 let public_target = step_idx == subdivisions;
                 circuit
                     .prepare_veriloga_dc_analysis_point(
@@ -1447,7 +1493,7 @@ impl Engine {
         }
 
         circuit.restore_nonlinear_state(start_state);
-        sweep_source.set_value(circuit, from_value);
+        sweep_source.set_value(circuit, from_value)?;
         circuit
             .prepare_veriloga_dc_analysis_point(target_initial_step, target_final_step)
             .map_err(SimulationError::Circuit)?;
@@ -1837,8 +1883,10 @@ impl Engine {
                 abort,
             )?;
         }
-        if !holds_initial_conditions {
-            engine.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
+        // The initial solve and any link retry already settle the bias.
+        // Only nonlinear polishing above can subsequently move it.
+        if !holds_initial_conditions && requires_nonlinear_observation {
+            engine.settle_and_check_dc_solution(&mut circuit, &mut matrix, &mut solution, abort)?;
         }
         if requires_nonlinear_observation {
             engine.try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)?;
@@ -1851,10 +1899,6 @@ impl Engine {
                 "Code-model evaluation failed: {message}"
             )));
         }
-        if let Some(linearize) = linearize {
-            linearize(&engine, &mut circuit, &mut matrix, &solution)?;
-        }
-
         let mut solution = if let Some(state) = lifecycle.as_mut() {
             engine.finalize_dc_sweep_candidate(
                 netlist,
@@ -1867,6 +1911,9 @@ impl Engine {
         } else {
             solution
         };
+        if let Some(linearize) = linearize {
+            linearize(&engine, &mut circuit, &mut matrix, &solution)?;
+        }
         // The converged point is the held equilibrium (S1): kept, so a sweep's
         // next point starts from it, and checked for converter inputs sitting
         // on a decision boundary (S5(c)).
@@ -2036,7 +2083,7 @@ impl Engine {
             primary,
             sweep2.map_or(&[][..], std::slice::from_ref),
             None,
-            false,
+            DcRetention::Full,
             &mut [],
             abort,
         )
@@ -2060,7 +2107,7 @@ impl Engine {
             primary,
             outer,
             None,
-            false,
+            DcRetention::Full,
             &mut [],
             abort,
         )
@@ -2087,7 +2134,7 @@ impl Engine {
             primary,
             sweep2.map_or(&[][..], std::slice::from_ref),
             None,
-            true,
+            DcRetention::IndexedSaves,
             &mut [],
             abort,
         )
@@ -2110,7 +2157,7 @@ impl Engine {
             primary,
             outer,
             None,
-            true,
+            DcRetention::IndexedSaves,
             &mut [],
             abort,
         )
@@ -2119,7 +2166,7 @@ impl Engine {
     /// [`Self::run_nested_dc_sweep_spec_with_report_and_abort`], with
     /// `linearize` run against every converged point before it is accepted,
     /// and of each point only what the deck's save list names when
-    /// `keep_saves` is set.
+    /// a saved output mode is requested.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn run_dc_sweep2_spec_with_linearization_and_abort(
         &self,
@@ -2128,7 +2175,7 @@ impl Engine {
         primary: &crate::netlist::DcSweepSpec,
         outer: &[crate::netlist::DcSecondSweep],
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
-        keep_saves: bool,
+        retention: DcRetention,
         bindings: &mut [(String, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
@@ -2142,7 +2189,7 @@ impl Engine {
                 source_name,
                 primary,
                 linearize,
-                keep_saves,
+                retention,
                 bindings,
                 abort,
             );
@@ -2185,7 +2232,7 @@ impl Engine {
                 )
             })?;
         let mut lifecycle = DcSweepLifecycle::new(total_point_count, bindings)?;
-        lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
+        lifecycle.kept = DcSweepKept::of(netlist, retention);
         lifecycle.restart = primary.restart;
         lifecycle.sweep_label = sweep2.source.clone();
 
@@ -2356,7 +2403,7 @@ impl Engine {
                 let multiplier = element.current_source_multiplier();
                 return match &mut element.kind {
                     ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
-                        spec.set_dc_value(value * multiplier);
+                        spec.set_dc_value(checked_sweep_level(source_name, value, multiplier)?);
                         // The inner sweep can replay the root source. Keep this
                         // binding over the replay, including any source-only plan.
                         netlist.retain_device_parameter(
@@ -2366,7 +2413,7 @@ impl Engine {
                         Ok(())
                     }
                     _ => Err(SimulationError::Circuit(format!(
-                        "Second DC sweep source '{}' must be an independent source",
+                        "DC sweep source '{}' must be an independent source",
                         source_name
                     ))),
                 };
@@ -2379,7 +2426,7 @@ impl Engine {
             return Ok(());
         }
         Err(SimulationError::Circuit(format!(
-            "Second DC sweep source not found: {}",
+            "DC sweep source not found: {}",
             source_name
         )))
     }
@@ -2431,7 +2478,7 @@ impl Engine {
             source_name,
             spec,
             None,
-            false,
+            DcRetention::Full,
             &mut [],
             abort,
         )
@@ -2444,7 +2491,7 @@ impl Engine {
         source_name: &str,
         spec: &crate::netlist::DcSweepSpec,
         linearize: Option<DcSweepLinearization<'_, '_>>,
-        keep_saves: bool,
+        retention: DcRetention,
         bindings: &mut [(String, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
@@ -2459,7 +2506,7 @@ impl Engine {
             ));
         }
         let mut lifecycle = DcSweepLifecycle::new(sweep_points.len(), bindings)?;
-        lifecycle.kept = keep_saves.then(|| DcSweepKept::of(netlist)).flatten();
+        lifecycle.kept = DcSweepKept::of(netlist, retention);
         lifecycle.restart = spec.restart;
         let mut results = self.run_dc_sweep_points_with_lifecycle_and_abort(
             netlist,
@@ -2625,39 +2672,6 @@ impl Engine {
         #[cfg(feature = "veriloga")]
         lifecycle.start_mixed_point(&mut circuit)?;
 
-        if circuit.matrix_size() == 0 {
-            engine.ensure_result_shape(sweep_points.len(), 2)?;
-            let mut results = Vec::with_capacity(sweep_points.len());
-            let mut matrix = Self::model_observation_matrix()?;
-            circuit.link_indices(&matrix);
-            for &value in coordinates {
-                lifecycle.sweep_value = value;
-                let (initial_step, final_step) = lifecycle.flags()?;
-                circuit
-                    .prepare_veriloga_dc_analysis_point(initial_step, final_step)
-                    .map_err(SimulationError::Circuit)?;
-                engine.finalize_dc_sweep_candidate(
-                    netlist,
-                    &mut circuit,
-                    &mut matrix,
-                    Vec::new(),
-                    lifecycle,
-                    abort,
-                )?;
-                lifecycle.accept_public_point(netlist, &mut circuit, abort)?;
-                results.push(DcSweepPointResult {
-                    sweep_value: value,
-                    result: Self::build_empty_dc_result(),
-                    device_op_report: crate::circuit::DeviceOpReport::default(),
-                });
-                if lifecycle.finished {
-                    break;
-                }
-            }
-            lifecycle.carry_accepted_state(&circuit)?;
-            return Ok(results);
-        }
-
         // Find source index (case-insensitive comparison - SPICE standard)
         let source_name_upper = source_name.to_uppercase();
         let sweep_source = if let Some(index) = circuit
@@ -2711,6 +2725,42 @@ impl Engine {
             )));
         };
 
+        // Ground-only circuits can still have independent current sources.
+        // Resolve the requested axis before publishing even an empty result.
+        if circuit.matrix_size() == 0 {
+            engine.ensure_result_shape(sweep_points.len(), 2)?;
+            let mut results = Vec::with_capacity(sweep_points.len());
+            let mut matrix = Self::model_observation_matrix()?;
+            circuit.link_indices(&matrix);
+            for (&level, &value) in sweep_points.iter().zip(coordinates) {
+                sweep_source.set_value(&mut circuit, level)?;
+                lifecycle.sweep_value = value;
+                let (initial_step, final_step) = lifecycle.flags()?;
+                circuit
+                    .prepare_veriloga_dc_analysis_point(initial_step, final_step)
+                    .map_err(SimulationError::Circuit)?;
+                engine.finalize_dc_sweep_candidate(
+                    netlist,
+                    &mut circuit,
+                    &mut matrix,
+                    Vec::new(),
+                    lifecycle,
+                    abort,
+                )?;
+                lifecycle.accept_public_point(netlist, &mut circuit, abort)?;
+                results.push(DcSweepPointResult {
+                    sweep_value: value,
+                    result: Self::build_empty_dc_result(),
+                    device_op_report: crate::circuit::DeviceOpReport::default(),
+                });
+                if lifecycle.finished {
+                    break;
+                }
+            }
+            lifecycle.carry_accepted_state(&circuit)?;
+            return Ok(results);
+        }
+
         // Build matrix structure (done once)
         let matrix = engine.build_matrix(&circuit)?;
         circuit.link_indices(&matrix);
@@ -2718,9 +2768,17 @@ impl Engine {
 
         let sorted_node_names = circuit.node_names_sorted();
         let branch_names = circuit.branch_names_sorted();
+        let projection = lifecycle
+            .kept
+            .as_ref()
+            .filter(|kept| kept.export)
+            .and_then(|_| {
+                saved::SavedVoltages::resolve(&circuit, &sorted_node_names, &netlist.saves)
+            });
         let mut saved = lifecycle
             .kept
             .as_ref()
+            .filter(|_| projection.is_none())
             .map(|_| SavedLayout::new(&circuit, &netlist.saves));
 
         let node_hints = if lifecycle.next_public_point == 0 {
@@ -2752,7 +2810,7 @@ impl Engine {
                     .prepare_veriloga_dc_analysis_point(analysis_initial_step, analysis_final_step)
                     .map_err(SimulationError::Circuit)?;
                 // Update source value.
-                sweep_source.set_value(&mut circuit, sweep_value);
+                sweep_source.set_value(&mut circuit, sweep_value)?;
                 engine.ensure_dc_paths_to_ground(&circuit)?;
                 // This sweep solves its points itself, so it owes the
                 // per-point reset the operating-point solve does.
@@ -2777,7 +2835,7 @@ impl Engine {
                                 }
                                 Err(_) => {
                                     circuit.restore_nonlinear_state(start_state.clone());
-                                    sweep_source.set_value(&mut circuit, previous_value);
+                                    sweep_source.set_value(&mut circuit, previous_value)?;
                                     match engine.solve_nonlinear_dc_sweep_target_with_substeps(
                                         &mut circuit,
                                         &mut matrix,
@@ -2804,7 +2862,7 @@ impl Engine {
                                             }
 
                                             circuit.restore_nonlinear_state(start_state);
-                                            sweep_source.set_value(&mut circuit, sweep_value);
+                                            sweep_source.set_value(&mut circuit, sweep_value)?;
                                             // Startup hints belong only to the first public
                                             // point, including when continuation recovery
                                             // needs a fresh numerical guess later in the sweep.
@@ -2859,12 +2917,17 @@ impl Engine {
                 {
                     // Nodal resistor indices have changed. Resolve the saves
                     // again while preserving the sweep's public branch layout.
-                    saved = lifecycle
-                        .kept
-                        .as_ref()
-                        .map(|_| SavedLayout::new(&circuit, &netlist.saves));
+                    // Conditioning changes branch indices, never the node IDs.
+                    if saved.is_some() {
+                        saved = Some(SavedLayout::new(&circuit, &netlist.saves));
+                    }
                 }
-                engine.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
+                engine.settle_and_check_dc_solution(
+                    &mut circuit,
+                    &mut matrix,
+                    &mut solution,
+                    abort,
+                )?;
                 if circuit.has_nonlinear_devices() || !circuit.generic_switches.is_empty() {
                     engine.try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)?;
                 }
@@ -2874,6 +2937,14 @@ impl Engine {
                         "Code-model evaluation failed: {message}"
                     )));
                 }
+                let solution = engine.finalize_dc_sweep_candidate(
+                    netlist,
+                    &mut circuit,
+                    &mut matrix,
+                    solution,
+                    lifecycle,
+                    abort,
+                )?;
                 if let Some(linearize) = linearize.as_deref_mut() {
                     linearize(
                         DcSweepPoint {
@@ -2888,15 +2959,6 @@ impl Engine {
                     )?;
                 }
                 rebuilt = false;
-
-                let solution = engine.finalize_dc_sweep_candidate(
-                    netlist,
-                    &mut circuit,
-                    &mut matrix,
-                    solution,
-                    lifecycle,
-                    abort,
-                )?;
                 // The point's held equilibrium, which the next point starts
                 // from (S6).
                 let findings = engine.hold_equilibrium(&mut circuit, &solution)?;
@@ -2904,23 +2966,30 @@ impl Engine {
                     .held_findings
                     .note(&circuit, lifecycle.sweep_value, findings);
 
-                // Build result
-                let mut result = SimulationResult::new(circuit.num_nodes(), circuit.num_branches());
-                result.node_names = std::iter::once("0".to_string())
-                    .chain(sorted_node_names.iter().cloned())
-                    .collect();
-                result.branch_names = branch_names.clone();
-                populate_public_dc_solution(&circuit, &solution, &mut result)?;
-                result.branch_currents.truncate(branch_names.len());
-                let device_op_report = Self::populate_dc_observables(
-                    netlist,
-                    &mut circuit,
-                    &solution,
-                    &mut result,
-                    saved.as_ref(),
-                )?;
-                circuit.append_passive_names(&mut result.branch_names);
-                circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
+                let (result, device_op_report) = if let Some(projection) = &projection {
+                    (projection.project(&solution)?, Default::default())
+                } else {
+                    // Build result
+                    let mut result =
+                        SimulationResult::new(circuit.num_nodes(), circuit.num_branches());
+                    result.node_names = std::iter::once("0".to_string())
+                        .chain(sorted_node_names.iter().cloned())
+                        .collect();
+                    result.branch_names = branch_names.clone();
+                    populate_public_dc_solution(&circuit, &solution, &mut result)?;
+                    result.branch_currents.truncate(branch_names.len());
+                    let device_op_report = Self::populate_dc_observables(
+                        netlist,
+                        &mut circuit,
+                        &solution,
+                        &mut result,
+                        saved.as_ref(),
+                    )?;
+                    circuit.append_passive_names(&mut result.branch_names);
+                    circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
+
+                    (result, device_op_report)
+                };
 
                 let mut point = DcSweepPointResult {
                     sweep_value: coordinate,

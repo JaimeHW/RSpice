@@ -28,9 +28,11 @@ impl PassivePins {
         };
         match element.kind {
             ElementKind::Capacitor { .. } => true,
-            ElementKind::Inductor { .. } => helpers.iter().any(|(_, role)| {
-                matches!(role, Role::ParallelResistance | Role::ParallelCapacitance)
-            }),
+            ElementKind::Inductor { .. } | ElementKind::Resistor { .. } => {
+                helpers.iter().any(|(_, role)| {
+                    matches!(role, Role::ParallelResistance | Role::ParallelCapacitance)
+                })
+            }
             _ => false,
         }
     }

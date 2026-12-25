@@ -358,6 +358,7 @@ impl Engine {
         circuit: &CircuitData,
         solver: &mut HbSolver,
     ) -> Result<(), SimulationError> {
+        circuit.resistors.validate_ac_overrides()?;
         let branch_count = circuit.num_branches();
         let mut registrations = Vec::new();
         registrations

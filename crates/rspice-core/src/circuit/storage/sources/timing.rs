@@ -1,0 +1,484 @@
+//! Native source step limits. A run resolves the rates once, after it knows
+//! the source time basis (including the original one on resume). A limit is
+//! a pure function of the accepted clock, with no cursor for a retry to undo.
+
+use super::*;
+use crate::netlist::{ExpTrain, SourceSpec};
+
+impl VoltageSources {
+    /// The elapsed duration of a bounded sine, distinct from the absolute clock
+    /// at which the phase stops. Subtracting a large delay from that clock need
+    /// not recover this duration.
+    pub(crate) fn sin_burst_duration(cycles: Option<Value>, frequency: Value) -> Option<Value> {
+        // A negative frequency reverses phase, never elapsed time.
+        let frequency = frequency.abs();
+        cycles
+            .filter(|cycles| *cycles > 0.0)
+            .filter(|_| frequency.is_finite() && frequency > 0.0)
+            .map(|cycles| cycles / frequency)
+    }
+}
+
+/// The chord error, relative to amplitude, at the peaks of a sine. This
+/// resolves a 100 kHz source every 0.247 us, independent of TSTEP.
+const SINE_CHORD_TOLERANCE: Value = 3e-3;
+
+/// One decaying term. A double exponential may have two onsets at a
+/// single breakpoint. Both curvatures matter, even when their values
+/// cancel at that clock and again at the other end of a proposed step.
+struct Decay {
+    start: Value,
+    tau: Value,
+}
+
+impl Decay {
+    #[inline]
+    fn limit(&self, time: Value, maximum: Value) -> Value {
+        let elapsed = time - self.start;
+        if elapsed < 0.0 || elapsed >= 38.0 * self.tau {
+            // The breakpoint owns the approach. After 38 time constants
+            // less than half a binary64 epsilon of the original span remains.
+            return maximum;
+        }
+        // For a step h in units of tau the chord error is bounded by
+        // exp(-x) h²/8 at age x. Grow h from 0.04 along a quadratic below
+        // 0.04 exp(x/2). This bounds the error by 0.0002 of the span
+        // without evaluating an exponential or spending tiny steps on a tail.
+        let age = elapsed / self.tau;
+        let step = self.tau * (0.04 + age * (0.02 + 0.002 * age));
+        maximum.min(step.max(time.next_up() - time))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SourceStepLimits {
+    /// The bound from tones that are present throughout the run.
+    continuous: Option<Value>,
+    timed: Vec<TimedLimit>,
+    decays: Vec<Decay>,
+    trains: Vec<ExpTrain>,
+}
+
+struct TimedLimit {
+    start: Value,
+    end: Value,
+    step: Value,
+}
+
+impl SourceStepLimits {
+    pub(crate) fn new(circuit: &crate::circuit::CircuitData) -> Self {
+        let mut limits = Self::default();
+        let voltage = &circuit.voltage_sources;
+        let current = &circuit.current_sources;
+        for (specs, context) in [
+            (&voltage.source_specs, voltage.transient_context),
+            (&current.source_specs, current.transient_context),
+        ] {
+            for spec in specs.iter().flatten() {
+                limits.include(spec, context);
+            }
+        }
+        limits
+    }
+
+    fn include(&mut self, spec: &SourceSpec, context: Option<TransientSourceContext>) {
+        match spec {
+            SourceSpec::Distortion { inner, .. } => self.include(inner, context),
+            SourceSpec::RfPort { inner, port } => {
+                self.include(inner, context);
+                if let Some((amplitude, frequency, _)) = port.drive_tone() {
+                    self.tone(amplitude, frequency.abs(), 0.0);
+                }
+            }
+            SourceSpec::DcTransient { transient, .. }
+            | SourceSpec::AcTransient { transient, .. }
+            | SourceSpec::DcAcTransient { transient, .. } => self.include(transient, context),
+            SourceSpec::Sin {
+                amplitude,
+                frequency,
+                delay,
+                damping,
+                cycles,
+                ..
+            } => {
+                let frequency = VoltageSources::resolve_sin_frequency(*frequency, context);
+                let duration = VoltageSources::sin_burst_duration(*cycles, frequency);
+                self.tone_until(*amplitude, frequency, *delay, duration);
+                if *amplitude != 0.0 {
+                    self.envelope(*delay, *damping);
+                }
+            }
+            SourceSpec::MultiTone(source) => {
+                if let Some(highest) = source.highest_frequency() {
+                    self.tone(1.0, highest, source.delay);
+                    self.envelope(source.delay, source.damping);
+                }
+            }
+            SourceSpec::Exp {
+                v1,
+                v2,
+                td1,
+                tau1,
+                td2,
+                tau2,
+            } if v1 != v2 => {
+                let (rise, rise_tau, fall, fall_tau) =
+                    VoltageSources::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
+                if rise != fall || rise_tau != fall_tau {
+                    self.decay(rise, rise_tau);
+                    self.decay(fall, fall_tau);
+                }
+            }
+            SourceSpec::ExpTrain(train) if train.v1 != train.v2 => self.trains.push(train.clone()),
+            SourceSpec::Sffm {
+                amplitude,
+                carrier_freq,
+                modulation_index,
+                signal_freq,
+                delay,
+                ..
+            } => {
+                let (carrier, signal, index) = VoltageSources::sffm_parameters(
+                    *carrier_freq,
+                    *modulation_index,
+                    *signal_freq,
+                    context,
+                );
+                // Resolve both the instantaneous deviation and the rate at
+                // which it changes. A small index can still modulate a slow
+                // carrier much faster than its own frequency.
+                let rate = if index == 0.0 {
+                    carrier.abs()
+                } else {
+                    (carrier.abs() + (index * signal).abs()).max(signal.abs())
+                };
+                let start = if VoltageSources::sffm_reads_delay(context) {
+                    *delay
+                } else {
+                    0.0
+                };
+                self.tone(*amplitude, rate, start);
+            }
+            SourceSpec::Am {
+                modulation_offset,
+                modulation_amplitude,
+                modulating_freq,
+                carrier_freq,
+                delay,
+                ..
+            } => {
+                let (signal, carrier) =
+                    VoltageSources::am_frequencies(*modulating_freq, *carrier_freq, context);
+                // The product introduces both sidebands. Their greater
+                // absolute frequency is |fc| + |fm|, and exceeds that of
+                // any unsuppressed carrier.
+                if *modulation_amplitude != 0.0 {
+                    self.tone(*modulation_amplitude, carrier.abs() + signal.abs(), *delay);
+                } else {
+                    self.tone(*modulation_offset, carrier.abs(), *delay);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn decay(&mut self, start: Value, tau: Value) {
+        // An ideal edge needs its breakpoint alone. Infinite fields mean
+        // that the source never makes that transition.
+        if start.is_finite() && tau.is_finite() && tau > 0.0 {
+            self.decays.push(Decay { start, tau });
+        }
+    }
+
+    fn tone(&mut self, amplitude: Value, frequency: Value, delay: Value) {
+        self.tone_until(amplitude, frequency, delay, None);
+    }
+
+    fn tone_until(
+        &mut self,
+        amplitude: Value,
+        frequency: Value,
+        delay: Value,
+        duration: Option<Value>,
+    ) {
+        let frequency = frequency.abs();
+        if amplitude == 0.0 || !frequency.is_finite() || frequency <= 0.0 {
+            return;
+        }
+        let step = (8.0 * SINE_CHORD_TOLERANCE).sqrt() / (std::f64::consts::TAU * frequency);
+        self.bound(delay, duration.map_or(Value::INFINITY, |d| delay + d), step);
+    }
+
+    fn envelope(&mut self, delay: Value, damping: Value) {
+        // QSPICE freezes only the phase at NCYCLES. The envelope continues
+        // from the original onset. A growing exponential cannot be retired.
+        if damping > 0.0 {
+            self.decay(delay, damping.recip());
+        } else if damping < 0.0 {
+            self.bound(delay, Value::INFINITY, 0.04 / -damping);
+        }
+    }
+
+    fn bound(&mut self, start: Value, end: Value, step: Value) {
+        if start <= 0.0 && end.is_infinite() {
+            self.continuous = Some(self.continuous.map_or(step, |old| old.min(step)));
+        } else if end > 0.0 {
+            self.timed.push(TimedLimit { start, end, step });
+        }
+    }
+
+    #[inline]
+    pub(crate) fn limit(&self, time: Value, maximum: Value) -> Value {
+        let start = self.continuous.map_or(maximum, |bound| maximum.min(bound));
+        let bound = self.timed.iter().fold(start, |bound, tone| {
+            if time >= tone.start && time < tone.end {
+                bound.min(tone.step)
+            } else {
+                bound
+            }
+        });
+        let mut bound = self
+            .decays
+            .iter()
+            .fold(bound, |bound, decay| decay.limit(time, bound));
+        for train in &self.trains {
+            let edges = train.recent_edges(time);
+            for (edge, tau) in edges.into_iter().zip([train.tau1, train.tau2]) {
+                if let Some(start) = edge
+                    && tau > 0.0
+                    && tau.is_finite()
+                {
+                    bound = Decay { start, tau }.limit(time, bound);
+                }
+            }
+        }
+        bound
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SpiceDialect;
+
+    #[test]
+    fn a_burst_only_releases_its_own_carrier_at_the_resolved_clock() {
+        let mut limits = SourceStepLimits::default();
+        let end = 0.1 + 1.25 / 1e6;
+        let burst = SourceSpec::Sin {
+            amplitude: 1.0,
+            frequency: -1e6,
+            phase: 0.0,
+            offset: 0.0,
+            delay: 0.1,
+            damping: 1e3,
+            cycles: Some(1.25),
+        };
+        limits.include(&burst, None);
+        let active = limits.limit(0.1, 1.0);
+        assert!(active < 3e-8);
+        let held = limits.limit(end, 1.0);
+        assert!((4e-5..5e-5).contains(&held));
+        assert_eq!(limits.limit(0.2, 1.0), 1.0);
+        limits.tone(1.0, 1e3, 0.0);
+        let other = limits.limit(0.0, 1.0);
+        assert_eq!(limits.limit(end, 1.0), other);
+        assert_eq!(limits.limit(end.next_down(), 1.0), active);
+        assert_eq!(limits.limit(end, 1e-6), 1e-6);
+    }
+
+    #[test]
+    fn a_signed_burst_reverses_phase_but_keeps_the_same_clock() {
+        let sine = |frequency, phase, amplitude| SourceSpec::Sin {
+            amplitude,
+            frequency,
+            phase,
+            offset: 0.0,
+            delay: 0.1,
+            damping: 0.0,
+            cycles: Some(1.25),
+        };
+        let reverse = sine(-10.0, 0.37, 1.0);
+        let forward = sine(10.0, -0.37, -1.0);
+        let mut limits = SourceStepLimits::default();
+        limits.include(&reverse, None);
+        assert!((0.0024..0.0025).contains(&limits.limit(0.1, 1.0)));
+        let end = 0.1 + 1.25 / 10.0;
+        let value =
+            |spec, time| VoltageSources::evaluate_source_at_time_with_context(spec, time, None);
+        for time in [0.05, 0.1, 0.137, end, 0.27] {
+            assert_eq!(value(&reverse, time), value(&forward, time));
+        }
+        assert_eq!(value(&reverse, 0.27), value(&reverse, end));
+        let slope = |side| {
+            VoltageSources::source_time_component_on_side::<true>(
+                &reverse,
+                end,
+                None,
+                PwlSnapshot::default(),
+                side,
+            )
+        };
+        assert!(slope(SourceTimeSide::LeftLimit).abs() > 1.0);
+        assert_eq!(slope(SourceTimeSide::RightLimit), 0.0);
+    }
+
+    #[test]
+    fn modulation_limits_follow_the_active_spectrum_and_the_dialects_delay() {
+        let limit = |spec, dialect, time| {
+            let mut limits = SourceStepLimits::default();
+            limits.include(
+                &spec,
+                Some(VoltageSources::stateless_preview_context(
+                    0.01,
+                    1.0,
+                    crate::netlist::SourceRules::from(dialect),
+                )),
+            );
+            limits.limit(time, 1.0)
+        };
+        let am = |modulation_amplitude| SourceSpec::Am {
+            offset: 0.0,
+            modulation_offset: 1.0,
+            modulation_amplitude,
+            modulating_freq: 900.0,
+            carrier_freq: 100.0,
+            delay: 0.1,
+            phase_modulation: 0.0,
+            phase_carrier: 0.0,
+        };
+        let fm = |modulation_index| SourceSpec::Sffm {
+            offset: 0.0,
+            amplitude: 1.0,
+            modulation_index,
+            signal_freq: 1000.0,
+            carrier_freq: 100.0,
+            delay: 0.1,
+            phase_modulation: 0.0,
+            phase_carrier: 0.0,
+        };
+        let native = SpiceDialect::BestAvailable;
+        let carrier = limit(am(0.0), native, 0.1);
+        let sideband = limit(am(0.5), native, 0.1);
+        assert!((carrier / sideband - 10.0).abs() < 1e-12);
+        assert_eq!(limit(am(0.5), native, 0.05), 1.0);
+        assert_eq!(limit(fm(0.0), native, 0.05), carrier);
+        assert_eq!(limit(fm(0.01), native, 0.05), sideband);
+        assert!(limit(fm(10.0), native, 0.05) < sideband / 10.0);
+        assert_eq!(limit(fm(0.01), SpiceDialect::Ngspice, 0.05), 1.0);
+        assert_eq!(limit(fm(0.01), SpiceDialect::Ngspice, 0.1), sideband);
+    }
+
+    #[test]
+    fn exponential_limits_start_at_each_resolved_edge_and_expire_locally() {
+        let context = |dialect| {
+            Some(VoltageSources::stateless_preview_context(
+                0.1,
+                100.0,
+                crate::netlist::SourceRules::from(dialect),
+            ))
+        };
+        let spec = SourceSpec::Exp {
+            v1: 1.0,
+            v2: -1.0,
+            td1: 1.0,
+            tau1: 0.0,
+            td2: 10.0,
+            tau2: 0.01,
+        };
+        for dialect in [
+            SpiceDialect::BestAvailable,
+            SpiceDialect::Ngspice,
+            SpiceDialect::Xyce,
+        ] {
+            let mut limits = SourceStepLimits::default();
+            limits.include(&spec, context(dialect));
+            assert_eq!(limits.limit(0.0, 1.0), 1.0);
+            let expected = if dialect == SpiceDialect::Ngspice {
+                0.004
+            } else {
+                1.0
+            };
+            assert_eq!(limits.limit(1.0, 1.0), expected);
+            assert_eq!(limits.limit(10.0, 1.0), 0.0004);
+            assert_eq!(limits.limit(11.0, 1.0), 1.0);
+            assert_eq!(limits.limit(10.0, 1.0), 0.0004);
+        }
+    }
+
+    #[test]
+    fn coincident_exponential_edges_keep_both_rates_and_preserve_pulse_area() {
+        let mut limits = SourceStepLimits::default();
+        let spec = SourceSpec::Exp {
+            v1: 0.0,
+            v2: 1.0,
+            td1: 3.0,
+            tau1: 0.001,
+            td2: 3.0,
+            tau2: 1.0,
+        };
+        limits.include(&spec, None);
+        let mut t = 3.0;
+        let mut area = 0.0;
+        let mut count = 0;
+        let value = |t| VoltageSources::evaluate_source_at_time_with_context(&spec, t, None);
+        while t < 41.0 {
+            let step = limits.limit(t, 1e3);
+            area += 0.5 * (value(t) + value(t + step)) * step;
+            t += step;
+            count += 1;
+            assert!(count < 400);
+        }
+        assert!((area - 0.999).abs() < 0.001, "area {area}");
+        assert_eq!(limits.limit(t, 1e3), 1e3);
+    }
+
+    #[test]
+    fn source_limits_follow_wrapped_current_and_voltage_on_retries() {
+        let mut circuit = crate::circuit::CircuitData::new();
+        let excitation = |frequency, delay| SourceExcitation {
+            dc_value: 0.0,
+            ac_magnitude: 1.0,
+            ac_phase: 0.0,
+            source_spec: Some(SourceSpec::DcAcTransient {
+                dc_value: 0.0,
+                ac_magnitude: 1.0,
+                ac_phase: 0.0,
+                transient: Box::new(SourceSpec::Sin {
+                    offset: 0.0,
+                    amplitude: 1.0,
+                    frequency,
+                    delay,
+                    damping: 0.0,
+                    phase: 0.0,
+                    cycles: None,
+                }),
+            }),
+        };
+        circuit
+            .voltage_sources
+            .add_with_ac_and_spec("V1".into(), 1, 0, 1, excitation(1.0, 0.0));
+        circuit
+            .current_sources
+            .add_with_ac_and_spec("I1".into(), 2, 0, excitation(0.0, 0.1));
+        // Only the ngspice reading turns the second source's zero into 1/TSTOP.
+        for dialect in [SpiceDialect::Ngspice, SpiceDialect::BestAvailable] {
+            circuit
+                .current_sources
+                .set_transient_context_with_dialect(0.01, 0.25, dialect);
+            let limits = SourceStepLimits::new(&circuit);
+            let step = limits.limit(0.0, 1.0);
+            assert!((0.024..0.025).contains(&step));
+            assert_eq!(
+                limits.limit(0.1, 1.0),
+                if dialect == SpiceDialect::Ngspice {
+                    step / 4.0
+                } else {
+                    step
+                }
+            );
+            assert_eq!(limits.limit(0.09, 1.0), step);
+            assert_eq!(limits.limit(0.1, 0.001), 0.001);
+        }
+    }
+}

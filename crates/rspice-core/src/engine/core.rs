@@ -2341,8 +2341,7 @@ impl Engine {
         // reconstructing ordinary DC KCL here would apply the wrong equation
         // contract.
         if !holds_initial_conditions {
-            circuit.settle_capacitive_islands(matrix, &mut solution, &[]);
-            self.ensure_solved_dc_paths_to_ground(circuit, matrix, &solution)?;
+            self.settle_and_check_dc_solution(circuit, matrix, &mut solution, abort)?;
         }
         Ok(solution)
     }
@@ -2378,6 +2377,25 @@ impl Engine {
         let floating =
             circuit.independent_dc_drive_nodes(self.current_abstol(), self.residual_reltol());
         self.ensure_named_dc_paths_to_ground(&floating)
+    }
+
+    /// Finalize a free bias before any observer consumes it. A hard IC
+    /// replaces KCL and deliberately bypasses this unconstrained contract.
+    pub(in crate::engine) fn settle_and_check_dc_solution(
+        &self,
+        circuit: &mut CircuitData,
+        matrix: &mut crate::solver::StaticMatrix,
+        solution: &mut [Value],
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<(), SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        if !circuit.dc_floating_component_nodes.is_empty() && !circuit.capacitors.is_empty() {
+            self.settle_bias_charge(circuit, matrix, solution, &[], None, abort)?;
+        }
+        self.ensure_solved_dc_paths_to_ground(circuit, matrix, solution)?;
+        circuit.verify_dc_link_currents(solution, self.current_abstol())
     }
 
     pub(in crate::engine) fn ensure_solved_dc_paths_to_ground(

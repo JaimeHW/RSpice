@@ -2414,6 +2414,7 @@ impl Engine {
         include_reduced_dynamic_stamps: bool,
         include_vbic_delay_branches: bool,
     ) -> Result<(), SimulationError> {
+        circuit.resistors.validate_ac_overrides()?;
         let has_nonlinear = circuit.has_nonlinear_devices();
         let frequency_hz = omega / (2.0 * PI);
         ac_matrix.clear_values();

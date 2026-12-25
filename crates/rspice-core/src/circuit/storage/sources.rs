@@ -12,9 +12,11 @@ use crate::config::TimestepPolicy;
 
 mod periodicity;
 mod sides;
+mod timing;
 mod waveform;
 
 pub(crate) use periodicity::SteadyDrive;
+pub(crate) use timing::SourceStepLimits;
 
 /// How a source value is selected at an exact event time. Published retains
 /// the dialect's point convention; limits describe the incoming/outgoing
@@ -734,11 +736,6 @@ macro_rules! shared_source_methods {
         }
     };
 }
-
-/// The chord error, relative to its amplitude, that a sine source's steps
-/// keep to: QSPICE's own at the waveform's peaks, where it steps a 100 kHz
-/// sine every 0.241 us whatever TSTEP is.
-const SINE_CHORD_TOLERANCE: Value = 3e-3;
 
 impl VoltageSources {
     pub fn new() -> Self {
@@ -1571,81 +1568,6 @@ impl VoltageSources {
                 .map(|frequency| 0.1 / frequency),
             _ => None,
         }
-    }
-
-    /// The longest step from `time` that resolves every sine source's
-    /// waveform, read the native way ([`Self::sine_resolution_step`]).
-    pub(crate) fn waveform_max_timestep_at(&self, time: Value) -> Option<Value> {
-        self.source_specs
-            .iter()
-            .flatten()
-            .filter_map(|spec| Self::sine_resolution_step(spec, time, self.transient_context))
-            .reduce(Value::min)
-    }
-
-    /// The longest step whose chord strays from a sine's waveform by no more
-    /// than [`SINE_CHORD_TOLERANCE`] of its amplitude, `sqrt(8 tol) / w`,
-    /// once the sine has started: QSPICE resolves a source's waveform
-    /// whatever TSTEP says. An `SFFM` source's `w` is its highest, the carrier
-    /// swung up by `MDI * FM`. A source with no sine asks for nothing; nor
-    /// does `AM`, which neither QSPICE nor LTspice reads.
-    fn sine_resolution_step(
-        spec: &crate::netlist::SourceSpec,
-        time: Value,
-        context: Option<TransientSourceContext>,
-    ) -> Option<Value> {
-        use crate::netlist::SourceSpec;
-
-        match spec {
-            SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
-                Self::sine_resolution_step(inner, time, context)
-            }
-            SourceSpec::DcTransient { transient, .. }
-            | SourceSpec::AcTransient { transient, .. }
-            | SourceSpec::DcAcTransient { transient, .. } => {
-                Self::sine_resolution_step(transient, time, context)
-            }
-            SourceSpec::Sin {
-                amplitude,
-                frequency,
-                delay,
-                ..
-            } => {
-                let frequency = Self::resolve_sin_frequency(*frequency, context);
-                Self::chord_step(*amplitude, frequency, time >= *delay)
-            }
-            SourceSpec::MultiTone(source) => source
-                .tones()
-                .iter()
-                .filter_map(|tone| {
-                    Self::chord_step(tone.amplitude, tone.frequency, time >= source.delay)
-                })
-                .reduce(Value::min),
-            SourceSpec::Sffm {
-                amplitude,
-                carrier_freq,
-                modulation_index,
-                signal_freq,
-                delay,
-                ..
-            } => {
-                let (carrier, signal, index) =
-                    Self::sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, context);
-                Self::chord_step(
-                    *amplitude,
-                    carrier.abs() + (index * signal).abs(),
-                    time >= *delay,
-                )
-            }
-            _ => None,
-        }
-    }
-
-    /// [`Self::sine_resolution_step`] for a sine of `amplitude` whose
-    /// frequency reaches `frequency`, once it has `started`.
-    fn chord_step(amplitude: Value, frequency: Value, started: bool) -> Option<Value> {
-        (amplitude != 0.0 && frequency.is_finite() && frequency > 0.0 && started)
-            .then(|| (8.0 * SINE_CHORD_TOLERANCE).sqrt() / (std::f64::consts::TAU * frequency))
     }
 
     #[inline]
@@ -2677,24 +2599,6 @@ impl CurrentRows {
 }
 
 impl CurrentSources {
-    /// The longest step from `time` that resolves every sine source's
-    /// waveform, read the native way ([`VoltageSources::waveform_max_timestep_at`]).
-    pub(crate) fn waveform_max_timestep_at(&self, time: Value) -> Option<Value> {
-        self.source_specs
-            .iter()
-            .flatten()
-            .filter_map(|spec| {
-                VoltageSources::sine_resolution_step(spec, time, self.transient_context)
-            })
-            .reduce(Value::min)
-    }
-
-    #[inline]
-    fn finite_dc_value(&self, index: usize) -> Value {
-        let value = self.dc_values[index];
-        if value.is_finite() { value } else { 0.0 }
-    }
-
     pub fn index_by_name(&self, name: &str) -> Option<usize> {
         self.names
             .iter()
@@ -2714,7 +2618,6 @@ impl CurrentSources {
         let Some(dc_value) = self.dc_values.get(index).copied() else {
             return 0.0;
         };
-        let dc_value = if dc_value.is_finite() { dc_value } else { 0.0 };
         match self.source_specs.get(index).and_then(Option::as_ref) {
             Some(spec) => VoltageSources::source_time_component_on_side::<false>(
                 spec,
@@ -2906,6 +2809,21 @@ impl CurrentSources {
             ac_phase,
             source_spec,
         } = excitation;
+        // The low-level PWL constructor permits NaN to mean no DC field.
+        // Consume that sentinel once. An overflow or a later invalid sweep
+        // value must reach the nonfinite check, never turn into zero current.
+        let dc_value = if dc_value.is_nan()
+            && matches!(
+                source_spec,
+                Some(
+                    crate::netlist::SourceSpec::Pwl { .. }
+                        | crate::netlist::SourceSpec::PwlFile { .. }
+                )
+            ) {
+            0.0
+        } else {
+            dc_value
+        };
         self.incidence.take();
         self.names.push(name);
         self.node_pos.push(node_pos);
@@ -2948,7 +2866,7 @@ impl CurrentSources {
     pub fn stamp_all_scaled(&self, rhs: &mut [Value], scale: Value) {
         self.stamp_currents(
             rhs,
-            |i| Some(self.finite_dc_value(i) * scale),
+            |i| Some(self.dc_values[i] * scale),
             crate::numerics::compensated_add,
         )
         .expect("DC excitations are always defined");
@@ -3132,8 +3050,8 @@ impl CurrentSources {
                     time,
                     context,
                     self.pwl_records[idx].snapshot(),
-                ) - self.finite_dc_value(idx))
-                .abs()
+                ) - self.dc_values[idx])
+                    .abs()
             })
             .fold(0.0, Value::max)
     }
@@ -4494,6 +4412,30 @@ mod tests {
             assert_close(source_at(&spec, 3.5, context), 3.0);
             assert_close(source_at(&spec, 5.5, context), 3.0);
             assert_close(source_at(&spec, 7.0, context), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_nonfinite_dc_current_is_not_silently_removed() {
+        let mut sources = CurrentSources::new();
+        sources.add("I1".into(), 1, 0, 0.0);
+        for value in [
+            0.0,
+            Value::MAX,
+            Value::INFINITY,
+            Value::NEG_INFINITY,
+            Value::NAN,
+        ] {
+            sources.dc_values[0] = value;
+            let mut rhs = [0.0];
+            sources.stamp_all(&mut rhs);
+            if value.is_nan() {
+                assert!(rhs[0].is_nan());
+                assert!(sources.value_at_time(0, 0.0).is_nan());
+            } else {
+                assert_eq!(rhs[0], -value);
+                assert_eq!(sources.value_at_time(0, 0.0), value);
+            }
         }
     }
 

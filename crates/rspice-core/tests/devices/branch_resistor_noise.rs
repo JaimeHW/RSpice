@@ -300,7 +300,7 @@ fn branch_form_noise_honors_quiet_dtemp_and_absolute_temp_precedence() {
         ))
         .expect("absolute TEMP deck parses")
     };
-    let expected_absolute = 4.0 * K_BOLTZMANN * (TEMPERATURE + 100.0) * 0.6;
+    let expected_absolute = 4.0 * K_BOLTZMANN * TEMPERATURE * 0.6;
     for branch_form in [false, true] {
         let netlist = make_absolute(branch_form);
         assert_relative(
@@ -764,6 +764,116 @@ fn a_promoted_switch_drives_a_current_observer_with_its_own_thermal_noise() {
                 1e-6,
                 "switch-controlled thermal PSD",
             );
+        }
+    }
+}
+
+#[test]
+fn absolute_resistor_noise_temperature_is_dialect_specific() {
+    use rspice_core::engine::SpiceDialect;
+    for (dialect, temperature) in [
+        (SpiceDialect::BestAvailable, TEMPERATURE),
+        (SpiceDialect::Ngspice, TEMPERATURE + 27.),
+        (SpiceDialect::Xyce, TEMPERATURE + 27.),
+    ] {
+        for branch in [false, true] {
+            let net = parse_resistor("0.6", "TEMP=27 DTEMP=100", branch);
+            let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+            let output = engine
+                .build_circuit(&net)
+                .unwrap()
+                .get_node_by_name("out")
+                .unwrap();
+            let point = engine
+                .run_noise_ports_with_abort(&net, output, None, &[1000.], TEMPERATURE, &NoAbort)
+                .unwrap();
+            assert_relative(
+                point[0].output_noise_density,
+                4. * K_BOLTZMANN * temperature * 0.6,
+                2e-12,
+                "absolute source temperature",
+            );
+        }
+    }
+}
+
+#[test]
+fn generated_resistors_inherit_resolved_passive_noise_controls() {
+    for (flag, q, enabled) in [
+        ("noiseless", 0, false),
+        ("noiseless=1", 0, false),
+        ("NOISE=0", 0, false),
+        ("NOISY=0", 0, false),
+        ("noisy={qflag}", 0, false),
+        ("noisy={qflag}", 1, true),
+    ] {
+        let net = Netlist::parse(&format!(
+            "helper noise\nR1 out 0 1k noiseless\nX1 out 0 cell qflag={q}\n\
+             .subckt cell p n params: qflag=1\nC1 p n 1p Rpar=1k {flag}\n.ends\n\
+             .tran 1n 32n NOISEFMAX=500meg NOISESEED=7\n.end\n"
+        ))
+        .unwrap();
+        for f in [1., 1000.] {
+            let point = ordinary(&net, f);
+            let periodic = pnoise(&net, f);
+            if enabled {
+                let expected = 4. * K_BOLTZMANN * TEMPERATURE * 1e-3
+                    / (4e-6 + (std::f64::consts::TAU * f * 1e-12).powi(2));
+                assert_relative(point.output_noise_density, expected, 1e-8, "helper noise");
+                assert_relative(
+                    periodic.output_noise[0],
+                    expected,
+                    1e-8,
+                    "periodic helper noise",
+                );
+            } else {
+                assert!(point.contributions.is_empty());
+                assert_eq!(point.output_noise_density, 0.);
+                assert_eq!(periodic.output_noise[0], 0.);
+            }
+        }
+        let transient = Engine::default().run_tran(&net, 32e-9, 1e-9).unwrap();
+        let v = transient.try_voltage_waveform_named("out").unwrap();
+        assert_eq!(v.iter().any(|x| x.abs() > 1e-15), enabled);
+    }
+}
+
+#[test]
+fn helper_noise_tracks_owner_model_precedence_and_sweeps() {
+    use rspice_core::netlist::AnalysisCommand;
+    let engine = Engine::default();
+    for (instance, card, expected) in [
+        ("NOISY=1", "noiseless={quiet}", [true, false, true]),
+        ("NOISY=1", "NOISY={quiet}", [true, true, true]),
+        ("", "NOISY={quiet}", [false, true, false]),
+        ("NOISE={quiet}", "NOISY=0", [false, true, false]),
+    ] {
+        let net = Netlist::parse(&format!(
+            "model and instance noise\n.param quiet=1\n\
+             .model cm C({card})\nC1 out 0 1p cm Rpar=1k Rser=10 {instance}\n\
+             .step param quiet list 0 1 0\n.end\n"
+        ))
+        .unwrap();
+        let step = net
+            .analyses
+            .iter()
+            .find_map(|cmd| match cmd {
+                AnalysisCommand::Step(step) => Some(step),
+                _ => None,
+            })
+            .unwrap();
+        let runs = engine
+            .step_netlists_for_command(&net, step, &[0., 1., 0.])
+            .unwrap();
+        assert_eq!(runs.len(), expected.len());
+        for ((_, run), enabled) in runs.iter().zip(expected) {
+            let circuit = engine.build_circuit(run).unwrap();
+            assert_eq!(
+                circuit.resistor_storage().noisy,
+                [enabled; 2],
+                "{instance} {card}"
+            );
+            assert_eq!(ordinary(run, 1000.).output_noise_density > 0., enabled);
         }
     }
 }

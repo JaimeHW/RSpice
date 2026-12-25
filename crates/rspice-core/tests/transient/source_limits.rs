@@ -6,6 +6,164 @@ const MAX_STEP: f64 = 100e-12;
 const STOP: f64 = 10e-9;
 
 #[test]
+fn double_exponential_delivers_its_signed_area_at_both_source_kinds() {
+    for polarity in [1.0, -1.0] {
+        let deck = Netlist::parse(&format!(
+            "* matched pulse shapes\n\
+             I1 0 a DC 0 AC 1 EXP(0 {polarity}m 100u 0.1n 100u 1.1n)\n\
+             C1 a 0 1p\nR1 a 0 100G\n\
+             V2 b 0 DC 0 AC 1 EXP(0 {polarity} 100u 0.1n 100u 1.1n)\nR2 b 0 1k\n\
+             .tran 0 1m\n.save V(a) V(b) I(I1)\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+            .unwrap();
+        let times = &result.time;
+        let v = result.try_voltage_waveform_named("a").unwrap();
+        let drive = result.try_voltage_waveform_named("b").unwrap();
+        let current = result.try_branch_current_waveform_named("I1").unwrap();
+        assert!(times.len() < 3000, "{} rows", times.len());
+        assert_eq!(times.last(), Some(&1e-3));
+        let mut charge = 0.0;
+        for n in 1..times.len() {
+            assert!((drive[n] * 1e-3 - current[n]).abs() < 1e-12);
+            charge += (times[n] - times[n - 1]) * 0.5 * (current[n] + current[n - 1]);
+        }
+        let peak = v.iter().map(|x| x * polarity).fold(0.0_f64, f64::max);
+        assert!((peak - 1.0).abs() < 0.01, "peak {peak}");
+        assert!(
+            (charge * polarity - 1e-12).abs() < 1e-14,
+            "charge {charge:e}"
+        );
+        assert!((v.last().unwrap() * polarity - 0.9910403907).abs() < 0.005);
+    }
+}
+
+#[test]
+fn repeating_exp_resolves_each_pulse_without_tiny_steps_between_them() {
+    for (dialect, td2) in [("qspice", "0"), ("ltspice", "100u")] {
+        let deck = Netlist::parse(&format!(
+            "* three short pulses\n.options rspice_exp_repeat={dialect}\n\
+             I1 0 a EXP(0 1m 100u 0.1n {td2} 1.1n 200u 3)\n\
+             C1 a 0 1p\nR1 a 0 100G\n.tran 0 1m\n.save V(a)\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+            .unwrap();
+        let v = result.try_voltage_waveform_named("a").unwrap();
+        let expected = [0.009_f64, 0.007, 0.005]
+            .map(|x| (-x).exp())
+            .iter()
+            .sum::<f64>();
+        assert!(
+            (v.last().unwrap() - expected).abs() < 0.015,
+            "{dialect}: {:?}",
+            v.last()
+        );
+        assert!(result.time.len() < 3000, "{} rows", result.time.len());
+    }
+}
+
+#[test]
+fn am_and_fm_measures_follow_nonintegral_windows() {
+    use rspice_core::analysis::evaluate_tran_measurements;
+    use std::f64::consts::TAU;
+    for (source, am) in [
+        ("AM(0 1 0.5 3.25k 80.75k)", true),
+        ("SFFM(0 1 80.75k 0.7 3.25k)", false),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "* nonintegral window\nV1 a 0 {source}\nR1 a 0 1k\n.tran 0 1m\n\
+             .meas tran avg_v AVG V(a)\n.meas tran rms_v RMS V(a)\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+            .unwrap();
+        let measurements = evaluate_tran_measurements(&deck, &result);
+        // Independent midpoint quadrature on a dense uniform grid. Neither
+        // the reference nor its window depends on any accepted step.
+        let mut avg = 0.0;
+        let mut square = 0.0;
+        for n in 0..100_000 {
+            let angle = TAU * (n as f64 + 0.5) / 100_000.0;
+            let signal = (3.25 * angle).sin();
+            let carrier = 80.75 * angle;
+            let value = if am {
+                (1.0 + 0.5 * signal) * carrier.sin()
+            } else {
+                (carrier + 0.7 * signal).sin()
+            };
+            avg += value / 100_000.0;
+            square += value * value / 100_000.0;
+        }
+        assert!((measurements[0].value.unwrap() - avg).abs() < 0.003);
+        assert!((measurements[1].value.unwrap() - square.sqrt()).abs() < 0.003);
+    }
+}
+
+#[test]
+fn finite_burst_resolves_the_active_cycle_and_releases_the_carrier() {
+    let run = |cycles| {
+        let deck = Netlist::parse(&format!(
+            "* burst\nV1 a 0 SIN(0 1 1Meg 0 0 30 {cycles})\nR1 a 0 1k\n.tran 10u 1m\n.save V(a)\n.end"
+        )).unwrap();
+        Engine::default()
+            .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+            .unwrap()
+    };
+    let burst = run(1);
+    let continuous = run(0);
+    assert!(burst.time.len() * 10 < continuous.time.len());
+    assert!(burst.time.contains(&1e-6));
+    let v = burst.try_voltage_waveform_named("a").unwrap();
+    for (i, &time) in burst.time.iter().enumerate() {
+        let phase = std::f64::consts::TAU * (1e6 * time).min(1.0);
+        assert!((v[i] - (phase + 30.0_f64.to_radians()).sin()).abs() < 1e-10);
+        if time < 1e-6 {
+            assert!(burst.time[i + 1] - time < 25e-9);
+        }
+    }
+}
+
+#[test]
+fn signed_delayed_burst_holds_phase_while_the_envelope_and_other_carrier_continue() {
+    use std::f64::consts::TAU;
+    let deck = Netlist::parse(
+        "* delayed burst and continuous tone\n\
+         I1 0 a AC 1 SIN(0 1m -1Meg 10u 10k 30 1.25)\nR1 a 0 1k\n\
+         V2 b 0 SIN(0 1 50k)\nR2 b 0 1k\n.tran 0 1m\n.save I(I1) V(b)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default()
+        .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+        .unwrap();
+    let i = result.try_branch_current_waveform_named("I1").unwrap();
+    let b = result.try_voltage_waveform_named("b").unwrap();
+    let delay = 10.0 * 1e-6;
+    let end = delay + 1.25 / 1e6;
+    assert!(result.time.iter().any(|t| (t - end).abs() < 1e-18));
+    let mut released = false;
+    for (n, &t) in result.time.iter().enumerate().skip(1) {
+        let age = (t - delay).max(0.0);
+        let phase = 30.0_f64.to_radians() - TAU * (age * 1e6).min(1.25);
+        let expected = phase.sin() * (-1e4 * age).exp();
+        assert!((1e3 * i[n] - expected).abs() < 1e-10);
+        assert!((b[n] - (TAU * 5e4 * t).sin()).abs() < 1e-10);
+        let dt = t - result.time[n - 1];
+        if t > delay + 1e-18 && t <= end + 1e-18 {
+            assert!(dt < 25e-9);
+        } else if t > end {
+            assert!(dt < 500e-9);
+            released |= dt > 250e-9;
+        }
+    }
+    assert!(released);
+}
+
+#[test]
 fn source_current_uses_the_solved_side_at_both_pwl_edges() {
     for second in ["", "I2 0 a PWL(0 0 1n 0 1n -250u 1001p -250u 1001p 0)"] {
         let deck = Netlist::parse(&format!(

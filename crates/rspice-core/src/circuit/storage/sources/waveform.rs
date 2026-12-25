@@ -141,9 +141,9 @@ impl VoltageSources {
                     return Some(0.0);
                 }
                 let frequency = Self::resolve_sin_frequency(*frequency, context);
-                if let Some(end) = sin_burst_end(*cycles, frequency)
-                    && (time - delay > end
-                        || (time - delay == end && side != SourceTimeSide::LeftLimit))
+                if let Some(end) = Self::sin_burst_duration(*cycles, frequency)
+                    && (time > delay + end
+                        || (time == delay + end && side != SourceTimeSide::LeftLimit))
                 {
                     // The phase stops; a damped envelope decays on.
                     return tone(
@@ -631,10 +631,10 @@ impl VoltageSources {
                 cycles,
             } => {
                 let frequency = Self::resolve_sin_frequency(*frequency, context);
-                let end = sin_burst_end(*cycles, frequency);
+                let end = Self::sin_burst_duration(*cycles, frequency);
                 if let Some(end) = end
-                    && (time - delay > end
-                        || (time - delay == end
+                    && (time > delay + end
+                        || (time == delay + end
                             && !(DERIVATIVE && side == SourceTimeSide::LeftLimit)))
                 {
                     // QSPICE stops the phase where the last cycle ends and
@@ -962,14 +962,6 @@ impl VoltageSources {
             }
         }
     }
-}
-
-/// How long after its delay a SIN of `cycles` cycles at `frequency` runs.
-fn sin_burst_end(cycles: Option<Value>, frequency: Value) -> Option<Value> {
-    cycles
-        .filter(|cycles| *cycles > 0.0)
-        .filter(|_| frequency.is_finite() && frequency > 0.0)
-        .map(|cycles| cycles / frequency)
 }
 
 #[cfg(test)]

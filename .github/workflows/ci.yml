@@ -64,6 +64,9 @@ jobs:
       - name: Core engine replay negative controls
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/rspice-conformance/testdata/core-engine-20261220/test_replay.py
+      - name: Core solver and waveform replay negative controls
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: python3 tools/rspice-conformance/testdata/core-engine-20261225/test_replay.py
       - name: CI configuration tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
@@ -209,8 +212,8 @@ jobs:
       - name: Core engine public API regressions
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: >-
-          python3 tools/ci/checked_tests.py --require core_engine --require core_engine_20261220=53 --
-          cargo test --locked -p rspice-conformance --test core_engine --test core_engine_20261220 --no-fail-fast
+          python3 tools/ci/checked_tests.py --require core_engine --require core_engine_20261220=53 --require core_engine_20261225=14 --
+          cargo test --locked -p rspice-conformance --test core_engine --test core_engine_20261220 --test core_engine_20261225 --no-fail-fast
       - name: Build CLI for core engine regressions
         id: engine-cli
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
@@ -225,6 +228,12 @@ jobs:
         run: >-
           python3 tools/rspice-conformance/testdata/core-engine-20261220/replay.py target/debug/rspice
           --out "$RUNNER_TEMP/core-engine-20261220"
+      - name: Core solver, waveform and device regressions
+        if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          python3 tools/rspice-conformance/testdata/core-engine-20261225/replay.py target/debug/rspice \
+            --keep "$RUNNER_TEMP/core-engine-20261225" | tee "$RUNNER_TEMP/core-engine-20261225.tsv"
       - name: Save core engine results
         if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,6 +242,8 @@ jobs:
           path: |
             ${{ runner.temp }}/core-engine-history.*
             ${{ runner.temp }}/core-engine-20261220
+            ${{ runner.temp }}/core-engine-20261225
+            ${{ runner.temp }}/core-engine-20261225.tsv
           if-no-files-found: error
 
   test-linux-release:

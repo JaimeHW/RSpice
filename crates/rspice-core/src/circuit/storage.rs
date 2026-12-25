@@ -35,5 +35,6 @@ pub(crate) use passive::{ResistorValues, SolutionDependentCompanionStep, Thermal
 pub(crate) use prescribed::{PrescribedParts, capacitor_loop_sources};
 pub use sources::{CurrentSources, PreparedSourceSpec, VoltageSources};
 pub(crate) use sources::{
-    PwlSnapshot, SourceExcitation, SourceTimeBasis, SourceTimeSide, SteadyDrive, inline_pwl_points,
+    PwlSnapshot, SourceExcitation, SourceStepLimits, SourceTimeBasis, SourceTimeSide, SteadyDrive,
+    inline_pwl_points,
 };

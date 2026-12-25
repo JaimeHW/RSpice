@@ -77,6 +77,19 @@ impl Engine {
             }
             Self::stamp_settled_node_gmin(circuit, matrix);
             Self::stamp_held_node_gmin(circuit, matrix);
+            // This protection is for a rank-deficient DC matrix. During
+            // integration the capacitors conduct and the extra shunt
+            // would drain their charge, as well as rescanning all R's.
+            if circuit.zero_dc_nodal_floor
+                && !circuit.resistors.is_empty()
+                && circuit.dc_floor_held_nodes.iter().any(|&row| {
+                    circuit
+                        .dc_floating_component_for_matrix_row(row)
+                        .is_some_and(|i| circuit.dc_floating_component_nodes[i].len() > 1)
+                })
+            {
+                circuit.stamp_resistive_island_floor(matrix, 0.);
+            }
             return;
         }
         for index in 0..circuit.num_nodes() {
@@ -844,6 +857,30 @@ mod tests {
         Engine::stamp_nodal_gmin(&circuit, &mut matrix, 0.0);
 
         assert_eq!(matrix.deficient_rows(), vec![1]);
+    }
+
+    #[test]
+    fn a_dc_rounding_shunt_does_not_leak_into_transient_integration() {
+        let deck = Netlist::parse("hold\nR1 n m 1m\nC1 n 0 1n\nC2 m 0 1n\n.end\n").unwrap();
+        let mut circuit = Engine::default().build_circuit(&deck).unwrap();
+        circuit.dc_floor_held_nodes.push(0);
+        circuit.settled_node_gmin = 1e-15;
+        let mut matrix = StaticMatrix::from_triplets(2, 2, &[(0, 0, 0.0), (1, 1, 0.0)]).unwrap();
+        for dc in [true, false] {
+            circuit.zero_dc_nodal_floor = dc;
+            matrix.clear_values();
+            Engine::stamp_nodal_gmin(&circuit, &mut matrix, 0.);
+            let diagonal = matrix
+                .stored_entries()
+                .find(|&(r, c, _)| r == 0 && c == 0)
+                .unwrap()
+                .2;
+            if dc {
+                assert!(1000. + diagonal > 1000.);
+            } else {
+                assert_eq!(diagonal, circuit.settled_node_gmin);
+            }
+        }
     }
 
     #[test]

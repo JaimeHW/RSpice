@@ -237,7 +237,7 @@ fn collect_pem_data_inputs(
     temperature: Value,
     paths: &mut BTreeSet<PathBuf>,
 ) -> Result<(), SimulationError> {
-    let model = find_model_def(netlist, model_name).ok_or_else(|| {
+    let model = netlist.exact_model(model_name).ok_or_else(|| {
         SimulationError::Circuit(format!(
             "Xyce memristor '{element_name}' references unknown model '{model_name}'"
         ))

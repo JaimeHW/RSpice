@@ -2,8 +2,8 @@
 //!
 //! A checkpoint taken mid-run, as Spectre's is, keeps the run's own window: its stop time, its
 //! maximum step and its breakpoint schedule, all of which shape the steps it takes from its first.
-//! A step already ending at the interruption keeps its own interval and order. If an attempted
-//! step would pass it, the interruption becomes a breakpoint. In both cases the run stops after
+//! A step already ending at the interruption keeps its own interval and order. If a step
+//! would pass it, the interruption becomes a breakpoint. In both cases the run stops after
 //! proposing the next step, so the checkpoint holds that proposal and the accepted histories.
 
 use super::sink_route::{SinkRunPlan, SinkTransient};
@@ -15,6 +15,22 @@ use super::{
 use crate::analysis::transient::TransientResult;
 use crate::result_sink::ResultSink;
 use crate::{AbortSignal, Engine, Netlist, SimulationError, Value};
+
+pub(super) fn insert_stop(
+    breakpoints: &mut super::BreakpointManager,
+    stop: Value,
+    proposed: Value,
+) -> Result<(), SimulationError> {
+    if !breakpoints.add(stop) {
+        // A nearby clock may already own this interval. Never commit or
+        // publish a trial past the interruption if the clocks would merge.
+        return Err(SimulationError::Circuit(format!(
+            "cannot separate transient checkpoint at {stop:.17e} s from \
+             a nearby breakpoint (proposed time {proposed:.17e} s)"
+        )));
+    }
+    Ok(())
+}
 
 /// Check that `stop` interrupts the run to `tstop` inside its window.
 fn check_interruption(tstop: Value, max_step: Value, stop: Value) -> Result<(), SimulationError> {

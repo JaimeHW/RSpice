@@ -30,7 +30,7 @@ pub(in crate::engine::builder) fn resolve_capacitor_instance_value(
     spice_dialect: SpiceDialect,
 ) -> Result<f64, SimulationError> {
     let model_def = if let Some(model_name) = model_name {
-        let model_def = find_model_def(netlist, model_name).ok_or_else(|| {
+        let model_def = netlist.exact_model(model_name).ok_or_else(|| {
             SimulationError::Circuit(format!(
                 "Capacitor '{}' references unknown model '{}'",
                 element_name, model_name

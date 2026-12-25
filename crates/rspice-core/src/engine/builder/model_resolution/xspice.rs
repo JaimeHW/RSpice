@@ -1015,7 +1015,7 @@ pub(in crate::engine::builder) fn resolve_native_xtradev_reactive_model(
         real_vector_params: instance_real_vector_params,
         real_vector_expr_params: instance_real_vector_expr_params,
     } = instance;
-    let model_def = find_model_def(netlist, model_name);
+    let model_def = netlist.exact_model(model_name);
     let model_type = model_def
         .map(|model_def| model_def.model_type.as_str())
         .unwrap_or(model_name);
@@ -1082,7 +1082,7 @@ pub(in crate::engine::builder) fn resolve_xspice_model_instance(
     model_name: &str,
     instance: XspiceInstanceParams<'_>,
 ) -> Result<ResolvedXspiceModel, SimulationError> {
-    let model_def = find_model_def(netlist, model_name);
+    let model_def = netlist.exact_model(model_name);
     let materialized = instance
         .materialize_deferred_values(&netlist.params, model_def, netlist.abort)
         .map_err(|error| {

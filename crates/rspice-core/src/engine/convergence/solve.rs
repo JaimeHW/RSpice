@@ -472,6 +472,11 @@ impl Engine {
          -> Result<(), SimulationError> {
             matrix.clear_values();
             rhs.fill(0.0);
+            if circuit.has_linear_dc_current_mix() {
+                Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
+                circuit.stamp_linear_dc_current_mix(matrix, rhs, &vec![0.; size])?;
+                return Ok(());
+            }
             self.stamp_dc_direct(circuit, matrix, rhs, gmin_floor);
             if !circuit.behavioral_sources.is_empty()
                 && !circuit.behavioral_sources.has_solution_dependent_sources()
@@ -485,7 +490,13 @@ impl Engine {
         };
         if self.tries_zero_dc_nodal_floor(circuit) {
             loop {
-                assemble(circuit, matrix, &mut rhs, 0.0)?;
+                // Mark this assembly just like the nonlinear bias attempt.
+                // Extra rounding protection for open resistive islands
+                // belongs to the bias only, never the transient companion.
+                circuit.zero_dc_nodal_floor = true;
+                let assembled = assemble(circuit, matrix, &mut rhs, 0.0);
+                circuit.zero_dc_nodal_floor = false;
+                assembled?;
                 let direct_result = matrix.solve(&rhs);
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
@@ -1863,7 +1874,8 @@ impl Engine {
     /// (`CircuitData::dc_floating_component_for_matrix_row`) whose row the
     /// system leaves empty (only capacitors reach it) or whose column it
     /// leaves empty (what reaches it is a controlled current its own voltage
-    /// does not set). Nothing fixes its voltage, so the system is singular. A
+    /// does not set), or one reference of a proven common-mode nullspace.
+    /// Nothing fixes its voltage, so the system is singular. A
     /// node with a path whose conductances cancel is not one: its system has
     /// no solution, and holding it would answer for another circuit.
     /// Spectre installs GMIN on a node with no DC path alone
@@ -1883,10 +1895,47 @@ impl Engine {
         {
             return false;
         }
-        let unconstrained: Vec<usize> = Self::nodes_proven_without_dc_path(circuit)
-            .into_iter()
-            .filter(|&row| matrix.row_is_deficient(row) || matrix.column_is_deficient(row))
-            .collect();
+        let candidates = Self::nodes_proven_without_dc_path(circuit);
+        let mut unconstrained = Vec::new();
+        let mut groups = Vec::new();
+        for row in candidates {
+            if matrix.row_is_deficient(row) || matrix.column_is_deficient(row) {
+                unconstrained.push(row);
+            } else if let Some(group) = circuit.dc_floating_component_for_matrix_row(row)
+                && circuit.dc_floating_component_nodes[group].len() > 1
+            {
+                groups.push((group, row));
+            }
+        }
+        if !groups.is_empty() {
+            // An isolated resistor or an ideal source between two floating
+            // nodes has no empty row or column. A simultaneous translation
+            // of the group's potentials must be in the nullspace, including
+            // all external equations (feedback may set its common mode).
+            // Test the grouped column sums in one pass over the CSC entries.
+            let mut products = rustc_hash::FxHashMap::default();
+            let mut free = vec![true; circuit.dc_floating_component_nodes.len()];
+            for (row, column, value) in matrix.stored_entries() {
+                if value != 0.
+                    && let Some(group) = circuit.dc_floating_component_for_matrix_row(column)
+                    && circuit.dc_floating_component_nodes[group].len() > 1
+                {
+                    *products.entry((group, row)).or_insert(0.) += value;
+                }
+            }
+            for ((group, _), value) in products {
+                if value != 0. {
+                    free[group] = false;
+                }
+            }
+            // Only one reference per null mode. A valid floating voltage
+            // source then sees no fictitious current through two shunts.
+            for (group, row) in groups {
+                if std::mem::take(&mut free[group]) {
+                    unconstrained.push(row);
+                }
+            }
+        }
         Self::hold_alone_through_gmin(circuit, unconstrained)
     }
 
@@ -1963,13 +2012,28 @@ impl Engine {
             .settled_compact_model_private_nodes
             .as_deref()
             .unwrap_or_default();
-        (0..circuit.num_nodes().min(circuit.matrix_size()))
+        if circuit.dc_floating_component_nodes.is_empty() {
+            return Vec::new();
+        }
+        let count = circuit.num_nodes().min(circuit.matrix_size());
+        // Thousands of capacitor plates can already have a local hold
+        // by the time transient startup asks for the remaining rows.
+        let mut skipped = vec![false; count];
+        for row in settled
+            .iter()
+            .filter_map(|node| node.checked_sub(1))
+            .chain(circuit.dc_floor_held_nodes.iter().copied())
+        {
+            if row < count {
+                skipped[row] = true;
+            }
+        }
+        (0..count)
             .filter(|&row| {
-                circuit.receives_nodal_gmin(row)
+                !skipped[row]
+                    && circuit.receives_nodal_gmin(row)
                     && circuit.dc_floating_component_for_matrix_row(row).is_some()
                     && circuit.event_only_net_kind(row + 1).is_none()
-                    && !settled.contains(&(row + 1))
-                    && !circuit.dc_floor_held_nodes.contains(&row)
             })
             .collect()
     }
@@ -4418,6 +4482,61 @@ mod correction_constraint_tests {
             assert!(b > 0.4, "{deck}: {point:?}");
             assert!((c - 0.5 * b).abs() <= 1e-12, "{deck}: {point:?}");
         }
+    }
+
+    #[test]
+    fn independent_and_constant_behavioral_currents_cancel_before_rounding() {
+        for (input, load, sign) in [("0 a", "a 0", 1.), ("a 0", "0 a", -1.)] {
+            for split in [false, true] {
+                let opposing = if split {
+                    format!("B1 {load} I=60\nB2 {load} I=40")
+                } else {
+                    format!("B1 {load} I=100")
+                };
+                let deck = crate::Netlist::parse(&format!(
+                    "mixed currents\nI1 {input} 100\nI2 {input} 1f\n{opposing}\nR1 a 0 1e15\n.options gmin=0 abstol=1e-18\n.op\n.end"
+                )).unwrap();
+                let engine = Engine::default().resolved_for_netlist(&deck);
+                let op = engine.run_dc_op(&deck).unwrap();
+                assert!((op.try_voltage_named("a").unwrap() - sign).abs() < 1e-10);
+                let sweep = engine
+                    .run_dc_sweep(&deck, "I2", 1e-15, 2e-15, 1e-15)
+                    .unwrap();
+                assert_eq!(sweep.len(), 2);
+                for (level, point) in sweep {
+                    let value = point.try_voltage_named("a").unwrap();
+                    assert!(
+                        (value - sign * level * 1e15).abs() < 1e-10,
+                        "{level} {value}"
+                    );
+                }
+            }
+            // A small B source must survive too. An unrelated island
+            // exercises the physical residual probe on the same circuit.
+            let point = operating_point(&format!(
+                "mixed B remainder\nI1 {load} 100\nB1 {input} I=100\nB2 {input} I=1e-15\nR1 a 0 1e15\nC1 x 0 1n\n.options abstol=1e-18\n.op\n.end\n"
+            ));
+            assert!((voltage(&point, "a") - sign).abs() < 1e-10, "{point:?}");
+        }
+    }
+
+    #[test]
+    fn floating_resistors_and_voltage_sources_leave_grounded_bias_unshunted() {
+        for extra in ["", "R2 n m 1k", "R2 n m 1m", "V2 n m 2"] {
+            let point = operating_point(&format!(
+                "local floor\nI1 0 a 10f\nR1 a 0 1e14\n{extra}\n.options abstol=1e-19 reltol=1e-7\n.op\n.end\n"
+            ));
+            assert!(
+                (voltage(&point, "a") - 1.).abs() < 1e-10,
+                "{extra}: {point:?}"
+            );
+            if extra.starts_with('V') {
+                assert!((voltage(&point, "n") - voltage(&point, "m") - 2.).abs() < 1e-10);
+            }
+        }
+        let inconsistent =
+            crate::Netlist::parse("missing return\nI1 0 a 1m\nR1 a b 1k\n.op\n.end\n").unwrap();
+        assert!(Engine::default().run_dc_op(&inconsistent).is_err());
     }
 
     /// A transistor whose base sits behind 220 Ohm on a 5 V drive, over a

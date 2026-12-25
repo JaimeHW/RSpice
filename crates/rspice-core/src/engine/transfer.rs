@@ -245,10 +245,11 @@ impl Engine {
 }
 
 /// Where one independent source enters the small-signal equations: the rows
-/// its unit excitation writes, `+1` at `positive` and `-1` at `negative`.
+/// a unit excitation writes, scaled by the authored source multiplicity.
 struct SourceRows {
     name: String,
     quantity: TransferSourceQuantity,
+    scale: Value,
     positive: Option<usize>,
     negative: Option<usize>,
 }
@@ -275,6 +276,7 @@ impl SourceRows {
             rows.push(Self {
                 name: name.clone(),
                 quantity: TransferSourceQuantity::Voltage,
+                scale: 1.0,
                 positive: Some(row),
                 negative: None,
             });
@@ -283,6 +285,14 @@ impl SourceRows {
             rows.push(Self {
                 name: name.clone(),
                 quantity: TransferSourceQuantity::Current,
+                // Match AC 1 on the authored source. Impedance and input
+                // noise still refer to the total terminal current.
+                scale: circuit
+                    .current_sources
+                    .dc_multipliers
+                    .get(&index)
+                    .copied()
+                    .unwrap_or(1.0),
                 positive: circuit.current_sources.node_neg[index].checked_sub(1),
                 negative: circuit.current_sources.node_pos[index].checked_sub(1),
             });
@@ -293,12 +303,19 @@ impl SourceRows {
     /// With `z = A^-T c` for the output selector `c`, the transfer
     /// `c^T A^-1 b` from this source's unit excitation `b` is `z^T b`: the
     /// ordinary transpose, never the conjugate.
-    fn transfer(&self, adjoint: &[Complex64]) -> Complex64 {
+    fn transfer(&self, adjoint: &[Complex64]) -> Result<Complex64, SimulationError> {
         let at = |row: Option<usize>| {
             row.and_then(|row| adjoint.get(row).copied())
                 .unwrap_or_default()
         };
-        at(self.positive) - at(self.negative)
+        let response = (at(self.positive) - at(self.negative)) * self.scale;
+        if !response.is_finite() {
+            return Err(SimulationError::Circuit(format!(
+                "Non-finite swept transfer from source '{}'",
+                self.name
+            )));
+        }
+        Ok(response)
     }
 }
 
@@ -418,10 +435,10 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            Ok(sources
+            sources
                 .iter()
                 .map(|source| source.transfer(&adjoint))
-                .collect())
+                .collect()
         };
         let mut transfers = vec![Vec::with_capacity(frequencies.len()); sources.len()];
         let accepted_per_point =

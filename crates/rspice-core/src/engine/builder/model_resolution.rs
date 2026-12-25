@@ -422,6 +422,43 @@ fn resolve_model_param(
     Ok(None)
 }
 
+/// Resolve passive noise once per owner. NOISELESS on either card is a
+/// veto. Otherwise an explicit NOISY or NOISE overrides the model default.
+pub(super) fn passive_is_noiseless(
+    netlist: &ModelResolution<'_>,
+    model: Option<&crate::netlist::ModelDef>,
+    params: &[(String, f64)],
+    temperature: f64,
+) -> Result<bool, SimulationError> {
+    if model_param(params, &["NOISELESS"]).is_some_and(|flag| flag != 0.) {
+        return Ok(true);
+    }
+    let noisy = model_param(params, &["NOISY", "NOISE"]);
+    let Some(model) = model else {
+        return Ok(noisy == Some(0.));
+    };
+    if model.expr_params.iter().any(|(key, _)| {
+        key.eq_ignore_ascii_case("NOISELESS")
+            || (noisy.is_none()
+                && (key.eq_ignore_ascii_case("NOISY") || key.eq_ignore_ascii_case("NOISE")))
+    }) {
+        let (ctx, _, _) = resolve_passive_eval_context(netlist, Some(model), params, temperature)?;
+        let veto = resolve_model_param(model, &["NOISELESS"], &ctx)?;
+        return Ok(veto.is_some_and(|flag| flag != 0.)
+            || resolve_instance_or_model_param(
+                params,
+                &["NOISY", "NOISE"],
+                Some(model),
+                &["NOISY", "NOISE"],
+                &ctx,
+            )? == Some(0.));
+    }
+    Ok(
+        model_param(&model.params, &["NOISELESS"]).is_some_and(|flag| flag != 0.)
+            || noisy.or_else(|| model_param(&model.params, &["NOISY", "NOISE"])) == Some(0.),
+    )
+}
+
 /// Evaluate a model fallback only when the instance does not override it.
 /// Invalid expressions are errors, not omitted parameters.
 fn resolve_instance_or_model_param(
@@ -726,19 +763,28 @@ impl<'a> ModelResolution<'a> {
     /// The declaration order of the first card named `name`, in any case:
     /// the card [`find_model_def`] finds.
     pub(super) fn exact_card(&self, name: &str) -> Option<usize> {
-        self.bins
-            .exact
-            .get_or_init(|| {
-                let mut exact = HashMap::with_capacity(self.netlist.models.len());
-                for (declaration_order, model) in self.netlist.models.iter().enumerate() {
-                    exact
-                        .entry(model.name.to_ascii_uppercase())
-                        .or_insert(declaration_order);
-                }
+        let exact = self.bins.exact.get_or_init(|| {
+            let mut exact = HashMap::with_capacity(self.netlist.models.len());
+            for (declaration_order, model) in self.netlist.models.iter().enumerate() {
                 exact
-            })
-            .get(&name.to_ascii_uppercase())
-            .copied()
+                    .entry(model.name.to_ascii_uppercase())
+                    .or_insert(declaration_order);
+            }
+            exact
+        });
+        if name.bytes().any(|c| c.is_ascii_lowercase()) {
+            exact.get(&name.to_ascii_uppercase()).copied()
+        } else {
+            exact.get(name).copied()
+        }
+    }
+
+    /// The active deck is immutable throughout this build. Keep the original
+    /// card (including its provenance and deferred values) and index only its
+    /// name. A rebuild with scoped or sampled cards gets a new resolution.
+    pub(super) fn exact_model(&self, name: &str) -> Option<&'a crate::netlist::ModelDef> {
+        self.exact_card(name)
+            .map(|index| &self.netlist.models[index])
     }
 
     /// The declaration order of every card the family name `family` reaches:
@@ -1177,6 +1223,11 @@ D1 a 0 dup
         )
         .expect("deck parses");
         let model = find_model_def(&netlist, "Dup").expect("the model is defined");
+        let resolution = ModelResolution::new(&netlist, &NoAbort);
+        for name in ["dup", "DUP", "Dup"] {
+            assert!(std::ptr::eq(resolution.exact_model(name).unwrap(), model));
+        }
+        assert!(resolution.exact_model("unknown").is_none());
         let saturation = model
             .params
             .iter()

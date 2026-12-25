@@ -621,9 +621,11 @@ class CiConfigurationTests(unittest.TestCase):
         jobs = dict(workflows())["ci.yml"]["jobs"]
         for job, marker, prerequisite in (
             ("quality", "core-engine-20261220/test_replay.py", "checkout"),
-            ("test-linux", "--test core_engine --test core_engine_20261220", "toolchain"),
+            ("quality", "core-engine-20261225/test_replay.py", "checkout"),
+            ("test-linux", "--test core_engine --test core_engine_20261220 --test core_engine_20261225", "toolchain"),
             ("test-linux", "core-engine/replay.py target/debug/rspice", "engine-cli"),
             ("test-linux", "core-engine-20261220/replay.py target/debug/rspice", "engine-cli"),
+            ("test-linux", "core-engine-20261225/replay.py target/debug/rspice", "engine-cli"),
         ):
             [step] = [s for s in jobs[job]["steps"] if marker in s.get("run", "")]
             self.assertIn("!cancelled()", step["if"])

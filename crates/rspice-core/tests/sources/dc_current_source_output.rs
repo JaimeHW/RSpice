@@ -213,3 +213,29 @@ fn assert_series(actual: &[f64], expected: &[f64], tolerance: f64) {
         );
     }
 }
+
+#[test]
+fn current_source_scaling_must_leave_finite_excitations() {
+    let engine = Engine::default();
+    let source = |terms| {
+        Netlist::parse(&format!(
+            "source scaling\nIprobe 0 out {terms} M=2\nR1 out 0 1\n.end\n"
+        ))
+        .unwrap()
+    };
+    for (terms, quantity) in [("1e308", "DC value"), ("DC 0 AC 1e308", "AC magnitude")] {
+        let error = engine
+            .build_circuit(&source(terms))
+            .expect_err("overflow")
+            .to_string();
+        assert!(
+            error.to_ascii_uppercase().contains("IPROBE")
+                && error.contains("non-finite")
+                && error.contains(quantity),
+            "{error}"
+        );
+    }
+    for terms in ["0", "DC 8e307 AC 8e307", "SIN(0 1)"] {
+        engine.build_circuit(&source(terms)).unwrap();
+    }
+}
