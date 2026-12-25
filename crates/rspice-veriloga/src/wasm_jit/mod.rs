@@ -569,7 +569,7 @@ pub fn qualify_model_plan(
 ) -> WasmJitResult<WasmJitPlanSummary> {
     let plan = crate::jit::cfg_plan_builder::build_default_model_plan(model, artifact)
         .map_err(|error| WasmJitError::Planning(error.to_string()))?;
-    summarize_model_plan(artifact, &plan)
+    summarize_model_plan(model, artifact, &plan)
 }
 
 /// The most browser models a worker keeps compiled. The worker script's
@@ -603,10 +603,11 @@ pub fn compile_model_value_module(
 ) -> WasmJitResult<WasmJitModelArtifact> {
     let plan = crate::jit::cfg_plan_builder::build_default_model_plan(model, artifact)
         .map_err(|error| WasmJitError::Planning(error.to_string()))?;
-    emit_model_value_module(artifact, &plan)
+    emit_model_value_module(model, artifact, &plan)
 }
 
 fn emit_model_value_module(
+    model: &CompiledModel,
     canonical_ir: &CanonicalIrArtifact,
     plan: &NativeModelPlan,
 ) -> WasmJitResult<WasmJitModelArtifact> {
@@ -1091,7 +1092,7 @@ fn emit_model_value_module(
         }
         (_, None) => WasmJitNoiseMetadata::Absent,
     };
-    let cache_key = model_cache_key(canonical_ir);
+    let cache_key = model_cache_key(model, canonical_ir);
     Ok(WasmJitModelArtifact {
         one_step_dae_split_safe: plan.one_step_dae_split_safe,
         periodic_frame_defect: plan.periodic_frame_defect,
@@ -1122,7 +1123,7 @@ fn emit_model_value_module(
     })
 }
 
-fn model_cache_key(artifact: &CanonicalIrArtifact) -> String {
+fn model_cache_key(model: &CompiledModel, artifact: &CanonicalIrArtifact) -> String {
     let mut identity = blake3::Hasher::new();
     identity.update(b"rspice-wasm-jit-model\0");
     identity.update(&WASM_JIT_ABI_VERSION.to_le_bytes());
@@ -1130,10 +1131,18 @@ fn model_cache_key(artifact: &CanonicalIrArtifact) -> String {
     identity.update(artifact.metadata.source_digest.as_bytes());
     identity.update(artifact.hir_digest.as_bytes());
     identity.update(artifact.mir_digest.as_bytes());
+    // Canonical MIR leaves the numeric order of derivative shadows and
+    // other runtime slots to the compiled model. Mirror the device cache.
+    identity.update(
+        crate::device::compiled_model_layout_identity(model)
+            .0
+            .as_bytes(),
+    );
     identity.finalize().to_hex().to_string()
 }
 
 fn summarize_model_plan(
+    model: &CompiledModel,
     artifact: &CanonicalIrArtifact,
     plan: &NativeModelPlan,
 ) -> WasmJitResult<WasmJitPlanSummary> {
@@ -1323,7 +1332,7 @@ fn summarize_model_plan(
         codegen::emit_verified_value_program_set(&emitted_programs)?.len();
 
     Ok(WasmJitPlanSummary {
-        cache_key: model_cache_key(artifact),
+        cache_key: model_cache_key(model, artifact),
         entry_programs,
         assignment_programs,
         operations,
@@ -1952,6 +1961,30 @@ endmodule
     }
 
     #[test]
+    fn worker_keys_separate_reordered_runtime_slots_even_with_identical_mir() {
+        let source = "module slots(p,n); inout p,n; electrical p,n; real v;
+                      analog begin v=V(p,n); I(p,n)<+v*v; end endmodule";
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        let mut changed = report.model.clone();
+        let slots = changed
+            .variable_names
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, name)| name.contains('@').then_some(slot))
+            .collect::<Vec<_>>();
+        assert!(slots.len() >= 2);
+        changed.variable_names.swap(slots[0], slots[1]);
+        let original = compile_model_value_module(&report.model, &report.canonical_ir).unwrap();
+        let reordered = super::model_cache_key(&changed, &report.canonical_ir);
+        let again = compile_model_value_module(&report.model, &report.canonical_ir).unwrap();
+        assert_ne!(original.cache_key(), reordered);
+        assert_eq!(original.cache_key(), again.cache_key());
+        assert_eq!(original.module().digest(), again.module().digest());
+    }
+
+    #[test]
     fn complete_resistor_model_uses_shared_canonical_plan() {
         // `$bound_step` is what gives this module an assignment pass to check.
         // The stepper reads it back out of the variable array and no entry ever
@@ -2165,7 +2198,7 @@ endmodule
                     &report.canonical_ir,
                 )
                 .expect("build postfix plan");
-                super::emit_model_value_module(&report.canonical_ir, &plan)
+                super::emit_model_value_module(&report.model, &report.canonical_ir, &plan)
             } else {
                 compile_model_value_module(&report.model, &report.canonical_ir)
             }

@@ -73,18 +73,12 @@ use smol_str::SmolStr;
 /// and several bytecode-era runtime tables are materialized only in
 /// [`CompiledModel`].  Their exact order is therefore part of the executable
 /// ABI and must participate in cross-allocation cache reuse.
-#[cfg(any(
-    feature = "native",
-    all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32")
-))]
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct CompiledModelLayoutIdentity(blake3::Hash);
+pub(crate) struct CompiledModelLayoutIdentity(pub(crate) blake3::Hash);
 
-#[cfg(any(
-    feature = "native",
-    all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32")
-))]
-fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledModelLayoutIdentity {
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledModelLayoutIdentity {
     fn usize_field(hasher: &mut blake3::Hasher, value: usize) {
         hasher.update(&(value as u64).to_le_bytes());
     }

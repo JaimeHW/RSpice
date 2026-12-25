@@ -296,6 +296,9 @@ async function installWasmJitArtifact(module, artifact) {
   }
   const cached = wasmJitModelCache.get(artifact.cacheKey);
   if (cached) {
+    if (cached.artifact.digest !== artifact.digest) {
+      throw new Error("WASM JIT model changed its module digest under the same cache identity.");
+    }
     wasmJitModelCache.delete(artifact.cacheKey);
     wasmJitModelCache.set(artifact.cacheKey, cached);
     return cached;
@@ -507,6 +510,9 @@ function installWasmJitKernelModule(bytes, cacheKey, kernels, abiVersion, emitte
   }
   const cached = wasmJitKernelCache.get(cacheKey);
   if (cached) {
+    if (cached.kernels !== kernels) {
+      throw new Error("WASM JIT kernel module changed its kernel count under the same identity.");
+    }
     wasmJitKernelCache.delete(cacheKey);
     wasmJitKernelCache.set(cacheKey, cached);
     return cached.handle;
