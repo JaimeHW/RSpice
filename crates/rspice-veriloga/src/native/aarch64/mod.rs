@@ -445,6 +445,7 @@ mod tests {
             analog_operator_origins: Vec::new(),
             periodic_derivative_slots: Some(Vec::new()),
             nested_derivatives: Some(Vec::new()),
+            one_step_proof: None,
             rate_flow: crate::codegen::RateFlow::default(),
             noise_operators: Vec::new(),
             noise_moves_at_fixed_bias: false,

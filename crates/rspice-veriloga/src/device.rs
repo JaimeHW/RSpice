@@ -3732,8 +3732,9 @@ impl VerilogADevice {
             not(feature = "native"),
             not(all(feature = "wasm-jit", target_arch = "wasm32"))
         ))]
-        let one_step_dae_split_safe =
-            canonical_artifact.is_some_and(crate::canonical_ir::charge::one_step_dae_split_safe);
+        let one_step_dae_split_safe = canonical_artifact.is_some_and(|artifact| {
+            crate::canonical_ir::charge::validated_one_step_split(&model, artifact)
+        });
 
         let num_branch_unknowns = model.branch_sources.len();
         let num_stamp_programs = model.stamp_programs.len();

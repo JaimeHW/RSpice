@@ -674,6 +674,46 @@ pub(crate) enum ChargeSplitObstacle {
     BiasScaledDerivative,
 }
 
+/// Result of checking the observed CFG during charge planning. This lives
+/// only on the in-process compiled model. Persisted models and mismatched
+/// artifact pairs must reproduce the proof from the canonical graph.
+#[derive(Debug, Clone)]
+pub struct OneStepProof {
+    hir: smol_str::SmolStr,
+    mir: smol_str::SmolStr,
+    safe: bool,
+}
+
+impl OneStepProof {
+    pub(crate) fn from_observed_graph(
+        artifact: &super::CanonicalIrArtifact,
+        graph: super::CfgModel,
+    ) -> Self {
+        Self {
+            hir: artifact.hir_digest.clone(),
+            mir: artifact.mir_digest.clone(),
+            safe: lowered_charge_split_obstacle(artifact, graph, true, MergeReading::Chosen)
+                .is_none(),
+        }
+    }
+
+    fn matches(&self, artifact: &super::CanonicalIrArtifact) -> bool {
+        self.hir == artifact.hir_digest && self.mir == artifact.mir_digest
+    }
+}
+
+/// Call only after validating the model/artifact pair. The proof depends on
+/// the HIR and MIR, including their observations, not the executable CFG.
+pub(crate) fn validated_one_step_split(
+    model: &crate::CompiledModel,
+    artifact: &super::CanonicalIrArtifact,
+) -> bool {
+    match model.one_step_proof.as_ref() {
+        Some(proof) if proof.matches(artifact) => proof.safe,
+        _ => one_step_dae_split_safe(artifact),
+    }
+}
+
 /// Prove that replacing each contributed derivative by its weighted charge
 /// difference cannot change control, effects, state inputs or public readbacks.
 /// Failure selects the ordinary companion formulation; it does not refuse the model.
@@ -1399,6 +1439,44 @@ fn holding_derivatives(
 mod tests {
     use super::one_step_dae_split_safe;
     use crate::VerilogACompiler;
+
+    #[test]
+    fn a_one_step_proof_is_local_to_its_validated_input_graphs() {
+        let compiler = VerilogACompiler::default();
+        let load = |body: &str| {
+            compiler
+                .compile_runtime(
+                    &format!(
+                        "module proof(p); inout p; electrical p; analog begin {body} end endmodule"
+                    ),
+                    None,
+                )
+                .unwrap()
+        };
+        let mut safe = load("I(p)<+ddt(V(p));");
+        let observed = load("$bound_step(abs(ddt(V(p)))+1); I(p)<+V(p);");
+        let proof = safe.model.one_step_proof.as_ref().unwrap();
+        assert!(proof.matches(&safe.canonical_ir));
+        assert!(!proof.matches(&observed.canonical_ir));
+        for report in [&safe, &observed] {
+            assert_eq!(
+                report.model.one_step_proof.as_ref().unwrap().safe,
+                one_step_dae_split_safe(&report.canonical_ir)
+            );
+        }
+        safe.model.one_step_proof = observed.model.one_step_proof;
+        assert!(super::validated_one_step_split(
+            &safe.model,
+            &safe.canonical_ir
+        ));
+        let bytes = serde_json::to_vec(&safe.model).unwrap();
+        let restored: crate::CompiledModel = serde_json::from_slice(&bytes).unwrap();
+        assert!(restored.one_step_proof.is_none());
+        assert!(super::validated_one_step_split(
+            &restored,
+            &safe.canonical_ir
+        ));
+    }
 
     #[cfg(all(feature = "native", feature = "wasm-jit"))]
     #[test]

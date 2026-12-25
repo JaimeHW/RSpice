@@ -1494,6 +1494,9 @@ impl VerilogACompiler {
             .as_ref()
             .and_then(|cfg| Self::rate_flow(model, canonical_ir, cfg))
             .unwrap_or_default();
+        // Consume the observed graph only after all other analyses have read it.
+        model.one_step_proof =
+            cfg.map(|graph| canonical_ir::OneStepProof::from_observed_graph(canonical_ir, graph));
     }
 
     /// Put `plan`'s row integration into `model`'s programs. A compiled

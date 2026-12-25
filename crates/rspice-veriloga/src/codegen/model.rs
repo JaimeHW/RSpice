@@ -156,6 +156,9 @@ pub struct CompiledModel {
     pub periodic_derivative_slots: Option<Vec<u32>>,
     /// The nested `ddt` records; `None` where the module's body did not say.
     pub nested_derivatives: Option<Vec<NestedDerivative>>,
+    /// Optional local acceleration for the one-step solver. Recompute after loading.
+    #[serde(skip)]
+    pub one_step_proof: Option<crate::canonical_ir::OneStepProof>,
     /// Where the module takes rates to and from; empty where its body did not
     /// say.
     pub rate_flow: RateFlow,
