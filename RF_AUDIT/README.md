@@ -1,5 +1,7 @@
 # RSpice advanced and RF analysis audit
 
+The audit below describes the original revision. See the [repair results](VALIDATION.md) and [qualification guide](QUALIFICATION.md) for the updated simulator.
+
 [Repair plan](REPAIR_PLAN.md) · [Work items](WORK_ITEMS.tsv) · [Regression checklist](REGRESSIONS.tsv)
 
 **Revision** `4d3ea3b38f40013a80b2f209f0773f554d704e45` on `origin/main` · Windows x64 · release profile
