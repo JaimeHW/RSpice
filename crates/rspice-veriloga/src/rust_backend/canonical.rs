@@ -1033,10 +1033,9 @@ struct ModelPlan {
     output_variables: Vec<super::outputs::OutputVariable>,
     /// The noise magnitudes, as their own body.
     ///
-    /// `None` where the canonical level cannot express them and the generator
-    /// being replaced can — which today is exactly a magnitude that reads `ddx`.
-    /// Refusing the whole device over it would trade a working noise file for no
-    /// device at all, so this one file falls back and the rest does not.
+    /// If neither the primal nor the differentiated CFG matches the source
+    /// descriptors, `None` selects HIR replay. That replay is primal only
+    /// and must refuse any live derivative readback.
     noise: Option<NoisePlan>,
     /// One history slot per `ddt` in the body, allocated from the CFG.
     ///
