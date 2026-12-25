@@ -391,3 +391,48 @@ fn reversed_resistor_preserves_dialect_specific_terminal_and_intrinsic_values() 
         assert_eq!(op.branch_current_named("R1.__INTERNAL").is_some(), native);
     }
 }
+
+#[test]
+fn an_ac_short_on_a_thermal_resistor_or_dc_open_only_blocks_small_signal_runs() {
+    let engine = Engine::default();
+    for (device, gain) in [("RMOD L=1 A=1", 0.5), ("1e308 SCALE=2", 0.)] {
+        let deck = Netlist::parse(&format!(
+            "AC short outside the scalar branch model\n\
+             V1 a 0 1 AC 1\nR1 a b {device} AC=0\nR2 b 0 1k\n\
+             .model RMOD R (LEVEL=2 RESISTIVITY=1000 HEATCAPACITY=1)\n.end\n"
+        ))
+        .unwrap();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        assert!(
+            circuit
+                .resistor_storage()
+                .small_signal_conductances
+                .iter()
+                .all(|g| g.is_finite())
+        );
+        let op = engine.run_dc_op(&deck).unwrap();
+        assert!((op.try_voltage_named("b").unwrap() - gain).abs() < 1e-9);
+        for (v, point) in engine.run_dc_sweep(&deck, "V1", 0., 1., 1.).unwrap() {
+            assert!((point.try_voltage_named("b").unwrap() - gain * v).abs() < 1e-9);
+        }
+        let ac = engine.run_ac(&deck, &[1.]).unwrap_err();
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "b",
+                None,
+                "V1",
+                &[1.],
+                300.15,
+                &rspice_core::NoAbort,
+            )
+            .unwrap_err();
+        for error in [ac, noise] {
+            let message = error.to_string();
+            assert!(
+                message.contains("R1") && message.contains("AC short"),
+                "{message}"
+            );
+        }
+    }
+}

@@ -367,6 +367,7 @@ impl CircuitData {
     pub(crate) fn linearize_as_the_transient_solves(&mut self) {
         let resistors = &mut self.resistors;
         (resistors.small_signal_conductances).clone_from(&resistors.conductances);
+        resistors.unsupported_ac_short = None;
         let branches = &mut self.resistor_branches;
         (branches.small_signal_resistances).clone_from(&branches.resistances);
         self.large_signal_shunt_conductance = 0.0;
