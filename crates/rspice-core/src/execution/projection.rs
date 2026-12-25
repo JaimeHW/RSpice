@@ -797,6 +797,9 @@ impl SignalProjection {
             ("onoise_spectrum", &output_amplitude),
             ("inoise_spectrum", &input_amplitude),
         ] {
+            if name == "inoise_spectrum" && sweep.iter().any(|p| !p.input_referral_available()) {
+                continue;
+            }
             lookup.insert(name.to_string(), values.as_slice());
             lookup.insert(format!("V({name})"), values.as_slice());
         }

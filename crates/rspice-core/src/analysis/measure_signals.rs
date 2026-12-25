@@ -6683,6 +6683,7 @@ impl NoiseSweepSeries {
                 }
             }
         }
+        let has_input = sweep.iter().all(|point| point.input_referral_available());
         let mut contributions = Vec::with_capacity(contribution_probes.len() * 2);
         for (device, mechanism) in contribution_probes {
             super::measure::continuous::poll(abort, 0)?;
@@ -6690,6 +6691,9 @@ impl NoiseSweepSeries {
                 ("DNO", NoiseContributionKind::Output),
                 ("DNI", NoiseContributionKind::Input),
             ] {
+                if kind == NoiseContributionKind::Input && !has_input {
+                    continue;
+                }
                 let probe = NoiseContributionProbe {
                     kind,
                     device: device.clone(),
@@ -6734,7 +6738,9 @@ impl NoiseSweepSeries {
             axis.push(point.frequency);
             // Preserve power spectral density; RMS conversion is opt-in.
             onoise.push(point.output_noise_density);
-            inoise.push(point.input_referred_density);
+            if has_input {
+                inoise.push(point.input_referred_density);
+            }
         }
         Ok(Some(Self {
             axis,
@@ -6759,7 +6765,9 @@ impl NoiseSweepSeries {
             insert_case_variants(&mut signals, key, self.onoise.as_slice());
         }
         for key in ["Inoise", "Inoise_Spectrum"] {
-            insert_case_variants(&mut signals, key, self.inoise.as_slice());
+            if !self.inoise.is_empty() {
+                insert_case_variants(&mut signals, key, self.inoise.as_slice());
+            }
         }
         for (name, waveform) in &self.contributions {
             insert_case_variants(&mut signals, name, waveform.as_slice());

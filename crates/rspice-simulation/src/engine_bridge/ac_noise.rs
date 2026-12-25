@@ -616,7 +616,9 @@ fn collect_noise_series(
     validate_noise_results(results)?;
     let point_count = results.len();
     let mut output_noise = Vec::with_capacity(point_count);
-    let mut input_noise = input_is_normalized.then(|| Vec::with_capacity(point_count));
+    let mut input_noise = (input_is_normalized
+        && results.iter().all(|point| point.input_referral_available()))
+    .then(|| Vec::with_capacity(point_count));
     let mut contributors: HashMap<String, Vec<f64>> = HashMap::new();
 
     for (point_index, result) in results.iter().enumerate() {

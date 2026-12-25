@@ -1205,6 +1205,14 @@ impl AnalysisResultDocument {
         for (canonical, display, unit, extract) in totals {
             super::check_abort(abort)?;
             let column = points.iter().map(extract).collect::<Vec<_>>();
+            let mut samples = finite_samples(LOCATION, canonical, &column)?;
+            if canonical == "inoise_spectrum" {
+                for (sample, point) in samples.iter_mut().zip(points) {
+                    if !point.input_referral_available() {
+                        *sample = None;
+                    }
+                }
+            }
             signals.push(ResultSignal::new(
                 analysis_descriptor(
                     LOCATION,
@@ -1216,9 +1224,7 @@ impl AnalysisResultDocument {
                 )?,
                 None,
                 SeriesAvailability::Available,
-                SeriesValues::Real {
-                    samples: finite_samples(LOCATION, canonical, &column)?,
-                },
+                SeriesValues::Real { samples },
             )?);
         }
 
@@ -1287,11 +1293,9 @@ impl AnalysisResultDocument {
                                 *sum += value;
                             }
                         }
-                        for (sum, column) in
-                            sums.into_iter().zip([&mut output, &mut input, &mut share])
-                        {
-                            column.push(Some(sum));
-                        }
+                        output.push(Some(sums[0]));
+                        input.push(point.input_referral_available().then_some(sums[1]));
+                        share.push(Some(sums[2]));
                     }
                     None => {
                         output.push(None);

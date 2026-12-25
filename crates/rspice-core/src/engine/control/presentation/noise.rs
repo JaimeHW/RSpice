@@ -70,10 +70,14 @@ impl ControlCircuit {
             ("onoise_total", output, SignalUnit::Volt),
             ("inoise_total", input, input_unit),
         ];
+        let has_input = points.iter().all(NoiseResult::input_referral_available);
         let name = self.new_plot_name("noise", line)?;
         self.vectors
             .new_analysis_plot(name, self.datasets.len(), "Integrated Noise");
         for (vector, value, unit) in totals {
+            if vector == "inoise_total" && !has_input {
+                continue;
+            }
             let value = VectorValue {
                 samples: vec![value.into()],
                 complex: false,
@@ -106,6 +110,13 @@ pub(super) fn select<'a>(
         "input_gain_squared" => (NoiseColumn::GainSquared, "input_gain_squared"),
         _ => return Ok(None),
     };
+    if matches!(
+        column,
+        NoiseColumn::InputAmplitude | NoiseColumn::InputDensity
+    ) && !points.iter().all(NoiseResult::input_referral_available)
+    {
+        return Err(unavailable(line, dataset, name));
+    }
     let first = points
         .first()
         .ok_or_else(|| unavailable(line, dataset, name))?;
@@ -160,6 +171,14 @@ pub(super) fn contribution<'a>(
             .ok_or_else(|| unavailable(line, dataset, name))?,
         mechanism: raw.get(1).cloned(),
     };
+    if probe.kind == NoiseContributionKind::Input
+        && !points.iter().all(NoiseResult::input_referral_available)
+    {
+        return Err(command_error(
+            line,
+            "Input noise undefined at a transfer null".to_string(),
+        ));
+    }
     let first = points
         .first()
         .ok_or_else(|| unavailable(line, dataset, name))?;

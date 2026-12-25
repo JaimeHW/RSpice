@@ -1681,6 +1681,16 @@ fn finish_noise_projected(
     precomputed_totals: Option<(f64, f64)>,
 ) -> Result<(), CliError> {
     use rspice_core::analysis::noise::NoiseInputQuantity;
+    let has_input = results.iter().all(|r| r.input_referral_available());
+    if !has_input {
+        crate::console::line(format_args!(
+            "  Input-referred noise unavailable at a transfer null. Exporting output noise only."
+        ))?;
+    } else if !ctx.quiet && results.iter().any(|r| r.input_referral_capped()) {
+        crate::console::line(format_args!(
+            "  Input referral uses the compatibility gain floor at one or more frequencies."
+        ))?;
+    }
     for result in results {
         if !result.output_noise_rms().is_finite() || !result.input_referred_rms().is_finite() {
             if ctx.waive_nonfinite() {
@@ -1744,38 +1754,29 @@ fn finish_noise_projected(
         }
         crate::console::line(format_args!("  Input source: {}", input_source))?;
         if let (Some(first), Some(last)) = (results.first(), results.last()) {
-            crate::console::line(format_args!(
-                "  @ {:e} Hz: output_noise={:.6e} V/sqrt(Hz)",
-                first.frequency,
-                first.output_noise_rms()
-            ))?;
-            crate::console::line(format_args!(
-                "  @ {:e} Hz: input_referred={:.6e} {}",
-                first.frequency,
-                first.input_referred_rms(),
-                first
-                    .input_quantity
-                    .unwrap_or(NoiseInputQuantity::Voltage)
-                    .amplitude_density_unit()
-            ))?;
-            crate::console::line(format_args!(
-                "  @ {:e} Hz: output_noise={:.6e} V/sqrt(Hz)",
-                last.frequency,
-                last.output_noise_rms()
-            ))?;
-            crate::console::line(format_args!(
-                "  @ {:e} Hz: input_referred={:.6e} {}",
-                last.frequency,
-                last.input_referred_rms(),
-                last.input_quantity
-                    .unwrap_or(NoiseInputQuantity::Voltage)
-                    .amplitude_density_unit()
-            ))?;
+            for point in [first, last] {
+                crate::console::line(format_args!(
+                    "  @ {:e} Hz: output_noise={:.6e} V/sqrt(Hz)",
+                    point.frequency,
+                    point.output_noise_rms()
+                ))?;
+                if point.input_referral_available() {
+                    crate::console::line(format_args!(
+                        "  @ {:e} Hz: input_referred={:.6e} {}",
+                        point.frequency,
+                        point.input_referred_rms(),
+                        point
+                            .input_quantity
+                            .unwrap_or(NoiseInputQuantity::Voltage)
+                            .amplitude_density_unit()
+                    ))?;
+                }
+            }
         }
 
-        if integrate {
+        if integrate && has_input {
             print_noise_contribution_summary(&band, ctx.verbose)?;
-        } else {
+        } else if !integrate {
             crate::console::line(format_args!(
                 "  Total-noise integration unavailable: DATA requires at least two strictly increasing frequencies with every other coordinate constant"
             ))?;
@@ -1841,10 +1842,10 @@ fn finish_noise_projected(
         };
         let output_unit = NoiseInputQuantity::Voltage.amplitude_density_unit();
         let input_unit = input_quantity.amplitude_density_unit();
-        let totals = (integrate && raw_format(ctx.format).is_some())
+        let totals = (integrate && has_input && raw_format(ctx.format).is_some())
             .then(|| precomputed_totals.unwrap_or_else(|| band.spice_band_totals()));
 
-        let table = match &printed {
+        let mut table = match &printed {
             Some(signals) => super::export::complex_table(
                 "noise",
                 "Noise Spectral Density Curves",
@@ -1876,6 +1877,9 @@ fn finish_noise_projected(
                 ],
             },
         };
+        if !has_input && printed.is_none() {
+            table.columns.truncate(1);
+        }
         let schema = table_schema(&table)?;
         super::document::publish_analysis_result(
             ctx,
@@ -1914,12 +1918,14 @@ fn finish_noise_projected(
                         Some(output_unit.into()),
                         onoise.clone(),
                     );
-                    noise.add_typed_signal(
-                        "inoise_spectrum",
-                        input_type,
-                        Some(input_unit.into()),
-                        inoise.clone(),
-                    );
+                    if has_input {
+                        noise.add_typed_signal(
+                            "inoise_spectrum",
+                            input_type,
+                            Some(input_unit.into()),
+                            inoise.clone(),
+                        );
+                    }
                     data.noise = Some(noise);
 
                     write_hdf5(path, &data).map_err(|err| map_hdf5_output_error(path, err))
