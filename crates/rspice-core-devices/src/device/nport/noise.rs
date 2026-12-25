@@ -38,6 +38,16 @@ pub struct TwoPortNoise {
 pub fn thermal(s: &[Complex64], reference_ohms: &[f64], temperature_k: f64) -> Vec<Complex64> {
     let n = reference_ohms.len();
     let passive = clip_singular_values(s, n, 1.0);
+    thermal_passive(&passive, reference_ohms, temperature_k)
+}
+
+/// Use exactly the signal matrix when the N-port has already enforced passivity.
+pub(super) fn thermal_passive(
+    passive: &[Complex64],
+    reference_ohms: &[f64],
+    temperature_k: f64,
+) -> Vec<Complex64> {
+    let n = reference_ohms.len();
     let kt = BOLTZMANN * temperature_k.max(0.0);
     let mut out = vec![Complex64::new(0.0, 0.0); n * n];
     for i in 0..n {

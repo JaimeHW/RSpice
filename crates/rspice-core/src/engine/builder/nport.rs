@@ -323,9 +323,13 @@ pub(crate) fn build_nport(
         );
     }
     let data_passivity = data.passivity(settings.pabstol);
+    if settings.enforce_data_passivity {
+        // The polar interpolant can leave the passive set even when every
+        // individual sample satisfies the diagnostic tolerance.
+        data.enforce_passivity(interpolation, settings.dcextrap);
+    }
     if let Some(found) = data_passivity {
         if settings.enforce_data_passivity {
-            data.enforce_passivity(interpolation, settings.dcextrap);
             log::warn!(
                 "{name}: '{shown}' is not passive at {} frequenc{}: its largest gain is {:.4}, at {}. Its values there were brought down to 1.",
                 found.points,
@@ -347,8 +351,9 @@ pub(crate) fn build_nport(
     // measured or rounded: they have a thermal noise, taken where they are
     // over as if they were at 1, and one DC matrix, at 1 at most, serves the
     // operating point and the rational model.
-    let has_gain = data.largest_gain() > passive_limit(settings.relerr);
-    if !has_gain {
+    let has_gain =
+        !settings.enforce_data_passivity && data.largest_gain() > passive_limit(settings.relerr);
+    if !has_gain && !settings.enforce_data_passivity {
         data.hold_dc_passive();
     }
     let file_noise: Vec<TwoPortNoise> = match network.noise_parameters() {

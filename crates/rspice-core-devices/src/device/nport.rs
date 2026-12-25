@@ -137,11 +137,17 @@ impl NPort {
     /// gives the conjugate, as a real network does.
     pub fn scattering(&self, frequency_hz: f64) -> Vec<Complex64> {
         let positive = match &self.fitted {
-            Some(model) => model.at_frequency(frequency_hz.abs()),
+            Some(model) => {
+                let matrix = model.at_frequency(frequency_hz.abs());
+                match &self.network {
+                    Network::Data(data) => data.bound_evaluation(matrix),
+                    Network::ClosedForm(_) => matrix,
+                }
+            }
             None => self.network.at(frequency_hz.abs()),
         };
         if frequency_hz < 0.0 {
-            positive.iter().map(|s| s.conj()).collect()
+            positive.into_iter().map(|s| s.conj()).collect()
         } else {
             positive
         }
@@ -164,11 +170,21 @@ impl NPort {
         }
         match &self.noise {
             NPortNoise::Off => None,
-            NPortNoise::Thermal { trise } => Some(noise::thermal(
-                &self.scattering(frequency_hz),
-                self.network.reference_ohms(),
-                temperature_k + trise,
-            )),
+            NPortNoise::Thermal { trise } => {
+                let s = self.scattering(frequency_hz);
+                let enforced =
+                    matches!(&self.network, Network::Data(data) if data.enforces_passivity());
+                let covariance = if enforced {
+                    noise::thermal_passive
+                } else {
+                    noise::thermal
+                };
+                Some(covariance(
+                    &s,
+                    self.network.reference_ohms(),
+                    temperature_k + trise,
+                ))
+            }
             NPortNoise::Parameters(table) => {
                 let parameters = noise::parameters_at(table, frequency_hz)?;
                 Some(noise::from_parameters(

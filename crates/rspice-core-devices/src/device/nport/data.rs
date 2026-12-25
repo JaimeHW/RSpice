@@ -71,6 +71,8 @@ pub struct NetworkData {
     dc: Vec<f64>,
     /// The largest imaginary part the file gives at 0 Hz.
     dc_imaginary: f64,
+    /// Bound the evaluated power-wave matrix as well as the file samples.
+    enforce: bool,
 }
 
 impl NetworkData {
@@ -86,7 +88,9 @@ impl NetworkData {
         dc_rule: DcExtrapolation,
         hf: HfExtrapolation,
     ) -> Result<Self, String> {
-        let entries = ports * ports;
+        let entries = ports
+            .checked_mul(ports)
+            .ok_or("its matrix dimensions overflow")?;
         if ports == 0 || frequencies_hz.is_empty() {
             return Err("it holds no data".into());
         }
@@ -96,7 +100,13 @@ impl NetworkData {
         {
             return Err("its matrices do not match its ports".into());
         }
-        if frequencies_hz.windows(2).any(|pair| pair[1] <= pair[0]) || frequencies_hz[0] < 0.0 {
+        if matrices.iter().flatten().any(|s| !s.norm().is_finite()) {
+            return Err("its scattering data must be finite".into());
+        }
+        if frequencies_hz.iter().any(|f| !f.is_finite())
+            || frequencies_hz.windows(2).any(|pair| pair[1] <= pair[0])
+            || frequencies_hz[0] < 0.0
+        {
             return Err("its frequencies do not ascend".into());
         }
         if reference_ohms.iter().any(|r| !(r.is_finite() && *r > 0.0)) {
@@ -114,6 +124,7 @@ impl NetworkData {
             reference_ohms,
             dc: Vec::new(),
             dc_imaginary: 0.0,
+            enforce: false,
         };
         data.prepare(interpolation, dc_rule);
         Ok(data)
@@ -229,14 +240,22 @@ impl NetworkData {
         }
         let knots = &self.knots;
         let last = knots.len() - 1;
-        (0..self.ports * self.ports)
+        // The interval and the exact-knot shortcut are shared by all N²
+        // entries. The original matrices already obey any requested bound.
+        let at = knots
+            .partition_point(|&k| k <= frequency_hz)
+            .saturating_sub(1);
+        if knots[at] == frequency_hz {
+            let offset = knots.len() - self.frequencies_hz.len();
+            return self.matrices[at - offset].clone();
+        }
+        let matrix = (0..self.ports * self.ports)
             .map(|entry| {
                 let (magnitude, phase) = if frequency_hz <= knots[0] {
                     (self.magnitude[entry][0], self.phase[entry][0])
                 } else if frequency_hz >= knots[last] {
                     self.beyond_band(entry, frequency_hz)
                 } else {
-                    let at = knots.partition_point(|&k| k <= frequency_hz).max(1) - 1;
                     match &self.spline {
                         Some((mag2, phase2)) => (
                             spline_at(
@@ -259,7 +278,20 @@ impl NetworkData {
                 };
                 Complex64::from_polar(magnitude, phase)
             })
-            .collect()
+            .collect();
+        self.bound_evaluation(matrix)
+    }
+
+    pub(super) fn bound_evaluation(&self, matrix: Vec<Complex64>) -> Vec<Complex64> {
+        if self.enforce {
+            passive_matrix(matrix, self.ports)
+        } else {
+            matrix
+        }
+    }
+
+    pub(super) fn enforces_passivity(&self) -> bool {
+        self.enforce
     }
 
     /// One entry's magnitude and phase above the highest point.
@@ -332,14 +364,33 @@ impl NetworkData {
         }
     }
 
-    /// Bring every singular value above 1 at the file's points down to 1,
-    /// so frequency-domain analyses read passive data too.
+    /// Enforce the power-wave singular-value bound after interpolation and
+    /// extrapolation too. A passive file alone does not imply a passive spline.
+    /// This frequency-domain policy does not certify a time-domain fit.
     pub fn enforce_passivity(&mut self, interpolation: Interpolation, dc_rule: DcExtrapolation) {
+        self.enforce = true;
         for matrix in &mut self.matrices {
-            *matrix = clip_singular_values(matrix, self.ports, 1.0);
+            *matrix = passive_matrix(std::mem::take(matrix), self.ports);
         }
         self.prepare(interpolation, dc_rule);
+        self.hold_dc_passive();
     }
+}
+
+/// The Frobenius norm bounds the largest singular value, so weakly
+/// coupled matrices can skip decomposition. One-port projection is radial.
+fn passive_matrix(mut matrix: Vec<Complex64>, ports: usize) -> Vec<Complex64> {
+    if ports == 1 {
+        let magnitude = matrix[0].norm();
+        if magnitude > 1.0 {
+            matrix[0] /= magnitude;
+        }
+        return matrix;
+    }
+    if matrix.iter().map(Complex64::norm_sqr).sum::<f64>() <= 1.0 {
+        return matrix;
+    }
+    clip_singular_values(&matrix, ports, 1.0)
 }
 
 /// One table per entry, entries by rows, each with a value per knot.
@@ -435,6 +486,53 @@ mod tests {
         assert!((unwrap.dc()[1] - 0.9).abs() < 1e-12);
         let exact = Complex64::from_polar(0.9, -std::f64::consts::TAU * 5e6 * 1e-9);
         assert!((unwrap.at(5e6)[1] - exact).norm() < 1e-9);
+    }
+
+    #[test]
+    fn passive_samples_can_overshoot_between_knots_and_above_the_band() {
+        let mut network = NetworkData::new(
+            1,
+            vec![1., 2., 3., 4., 5.],
+            [0., 0.99, 0.99, 0., 0.9]
+                .map(|x| vec![Complex64::new(x, 0.)])
+                .to_vec(),
+            vec![50.],
+            Interpolation::Spline,
+            DcExtrapolation::Constant,
+            HfExtrapolation::Linear,
+        )
+        .unwrap();
+        assert!(network.passivity(0.0).is_none());
+        assert!(network.at(2.5)[0].norm() > 1.);
+        assert!(network.at(6.)[0].norm() > 1.);
+        network.enforce_passivity(Interpolation::Spline, DcExtrapolation::Constant);
+        for i in 0..=600 {
+            assert!(network.at(f64::from(i) / 100.)[0].norm() <= 1.0 + 1e-14);
+        }
+        assert_eq!(network.at(3.)[0].re, 0.99);
+    }
+
+    #[test]
+    fn enforce_checks_singular_values_even_when_every_entry_is_below_one() {
+        let a = Complex64::from_polar(0.62, std::f64::consts::FRAC_PI_4);
+        let matrix = vec![a, a.conj(), a.conj(), a];
+        let mut network = NetworkData::new(
+            2,
+            vec![1., 3.],
+            vec![matrix.clone(), matrix.iter().map(Complex64::conj).collect()],
+            vec![25., 75.],
+            Interpolation::Linear,
+            DcExtrapolation::Constant,
+            HfExtrapolation::Constant,
+        )
+        .unwrap();
+        assert!(network.passivity(0.0).is_none());
+        let mid = network.at(2.);
+        assert!(mid.iter().all(|s| s.norm() < 1.));
+        assert!((largest_singular_value(&mid, 2) - 1.24).abs() < 1e-12);
+        network.enforce_passivity(Interpolation::Linear, DcExtrapolation::Constant);
+        assert_eq!(network.at(1.), matrix);
+        assert!((largest_singular_value(&network.at(2.), 2) - 1.).abs() < 1e-12);
     }
 
     #[test]
