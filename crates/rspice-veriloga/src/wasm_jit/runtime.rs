@@ -63,6 +63,31 @@ impl WasmJitRuntimeSession {
         &self.context
     }
 
+    /// Leave the caller with an empty context until synchronous dispatch
+    /// returns. A nested attempt gets separate storage, so refusing it cannot
+    /// disturb the active session. No TLS borrow crosses the dispatch.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn checkout(context: &mut VmContext) -> Self {
+        let mut session = IDLE_RUNTIME_SESSION.take().unwrap_or_else(|| Self {
+            context: VmContext::default(),
+            scratch_stack: Vec::new(),
+            last_error: None,
+            refusal: None,
+        });
+        std::mem::swap(&mut session.context, context);
+        session
+    }
+
+    /// Only an empty context and stack capacity survive between calls.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn release(mut self, context: &mut VmContext) {
+        std::mem::swap(&mut self.context, context);
+        self.scratch_stack.clear();
+        self.last_error = None;
+        self.refusal = None;
+        IDLE_RUNTIME_SESSION.set(Some(self));
+    }
+
     #[cfg(test)]
     pub fn context_mut(&mut self) -> &mut VmContext {
         &mut self.context
@@ -931,6 +956,7 @@ struct ActiveRuntimeSession {
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
+    static IDLE_RUNTIME_SESSION: Cell<Option<WasmJitRuntimeSession>> = const { Cell::new(None) };
     static ACTIVE_RUNTIME_SESSION: RefCell<Option<ActiveRuntimeSession>> = const { RefCell::new(None) };
     static NEXT_RUNTIME_GENERATION: Cell<u32> = const { Cell::new(0) };
 }

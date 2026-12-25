@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><body>pending<script type="module">
+import {initSync, prepare, construct, run, nested, reject, component} from './probe.js';
+try {
+  // Complete during script evaluation. A virtual browser clock would hide timings.
+  const request = new XMLHttpRequest();
+  request.open("GET", "./probe_bg.wasm", false);
+  request.overrideMimeType("text/plain; charset=x-user-defined");
+  request.send();
+  const wasm = initSync({module: Uint8Array.from(request.responseText, c => c.charCodeAt(0) & 255)});
+  const results = [{emptyContext: Array.from(component(false)), stack: Array.from(component(true))}];
+  for (const [model, expression] of ["V*V", "sin(V)", "ddt(V)"].entries()) {
+    let dispatched = 0, helpers = 0;
+    const traced = (fn) => (...args) => { helpers++; return fn(...args); };
+    const module = new WebAssembly.Module(prepare(model));
+    const instance = new WebAssembly.Instance(module, {rspice_jit:{
+      memory: wasm.memory, eval_op_v1: traced(wasm.scalar), eval_op_slice_v1: traced(wasm.slice),
+      math1_v1: traced(wasm.unary), math2_v1: traced(wasm.binary),
+    }});
+    let checkNested = true, fail = false;
+    globalThis.dispatch = (name, offset) => {
+      dispatched++;
+      if (checkNested) {
+        checkNested = false;
+        nested(offset);
+      }
+      const status = instance.exports[name](offset);
+      return fail ? -2 : status;
+    };
+    construct(model);
+    run(1, model);
+    fail = true;
+    reject();
+    fail = false;
+    run(100, model);
+    for(let round = 0; round < 5; round++) {
+      dispatched = 0; helpers = 0;
+      const start = performance.now();
+      const [requests, bytes] = run(1000, model);
+      const millis = performance.now() - start;
+      if (dispatched !== 1000 || (model && !helpers)) throw Error("Missing JIT dispatch or helpers");
+      results.push({expression, requests, bytes, dispatched, helpers, millis});
+    }
+  }
+  document.body.textContent = JSON.stringify(results);
+} catch (e) {document.body.textContent = String(e) + " " + e.stack;}
+</script></body>

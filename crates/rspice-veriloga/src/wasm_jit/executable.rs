@@ -477,9 +477,8 @@ impl WasmJitExecutable {
     ) -> Result<f64, String> {
         let export = self
             .export(entry)
-            .ok_or_else(|| format!("model module is missing semantic entry {entry:?}"))?
-            .to_owned();
-        self.dispatch(&export, context).map(|frame| frame.result)
+            .ok_or_else(|| format!("model module is missing semantic entry {entry:?}"))?;
+        self.dispatch(export, context).map(|frame| frame.result)
     }
 
     /// Run the module assignment pass. A module whose pass has no steps emits
@@ -520,10 +519,10 @@ impl WasmJitExecutable {
         } else {
             self.evaluation_kernel_export.as_deref()
         };
-        let Some(export) = export.map(str::to_owned) else {
+        let Some(export) = export else {
             return Ok(false);
         };
-        self.dispatch_kernel(&export, context, program_active, jacobians)
+        self.dispatch_kernel(export, context, program_active, jacobians)
             .map(|()| true)
     }
 
@@ -715,12 +714,12 @@ fn run_frame(
     let frame_offset =
         pointer_offset((&mut dispatch_frame.frame as *mut super::WasmJitEvalFrame).cast())
             .map_err(VmError::WasmJit)?;
-    let session = super::WasmJitRuntimeSession::new(std::mem::take(context));
+    let session = super::WasmJitRuntimeSession::checkout(context);
     let (dispatch, mut session) =
         super::with_runtime_session(frame_offset, session, || call(frame_offset));
     let helper_error = session.take_error().map(VmError::WasmJit);
     let refusal = session.take_refusal();
-    *context = session.into_context();
+    session.release(context);
 
     let status = dispatch.flatten().map_err(VmError::WasmJit)?;
     if let Some(error) = helper_error.or(refusal) {
