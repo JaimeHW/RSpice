@@ -176,7 +176,7 @@ impl Instance {
 		let HV=J>B;
 		let IH;
 		if HV{
-		let CW=M/U;let AI=CV-I;let AZ=I*(A-((-0.8754687373538999f64/M).va_exp()));let HW=AY*J;
+		let CW=M/U;let AI=CV-I;let AZ=I*(A-(((-0.8754687373538999f64)/M).va_exp()));let HW=AY*J;
 		let CX=J*(((CW-M)*((CV/I).va_ln())).va_exp());let CY=(AZ-H)*R;let HX=CY<D;
 		let AJ;
 		if HX{
@@ -205,7 +205,7 @@ impl Instance {
 		let IE=J>B;
 		let II;
 		if IE{
-		let DC=I*(A-((-0.8754687373538999f64/M).va_exp()));let BB=(DC-H)*R;
+		let DC=I*(A-(((-0.8754687373538999f64)/M).va_exp()));let BB=(DC-H)*R;
 		let DD=DC-(G*((BB+(((BB*BB)+S).sqrt()))*E));let DE=A-M;
 		let IF=J*(((I*(A-((((A-(DD/I)).va_ln())*DE).va_exp())))/DE)+(AY*(H-DD)));
 		II=IF;
@@ -217,7 +217,7 @@ impl Instance {
 		let DF=J>B;
 		let DM;
 		if DF{
-		let DG=I*(A-((-0.8754687373538999f64/M).va_exp()));let BC=(DG-H)*R;let DH=((BC*BC)+S).sqrt();
+		let DG=I*(A-(((-0.8754687373538999f64)/M).va_exp()));let BC=(DG-H)*R;let DH=((BC*BC)+S).sqrt();
 		let DI=(BC+DH)*E;let DJ=DI/DH;
 		let IJ=((J*(((-M)*((A-((DG-(G*DI))/I)).va_ln())).va_exp()))*DJ)+((AY*J)*(A-DJ));
 		DM=IJ;
@@ -356,7 +356,7 @@ impl Instance {
 		let KK=W+((BQ+KJ).sqrt());
 		EP=KK;
 		}else{
-		let T=-2f64*W;
+		let T=(-2f64)*W;
 		let EL;
 		if KL!=0.0{
 		EL=B;
@@ -395,7 +395,7 @@ impl Instance {
 		let KY=(KW+KX)-(T*K);
 		LF=KY;
 		}else{
-		let BV=((-AC)*E)*((-27f64/EM).sqrt());let AP=BV*BV;let KZ=BV>=B;
+		let BV=((-AC)*E)*(((-27f64)/EM).sqrt());let AP=BV*BV;let KZ=BV>=B;
 		let LC;
 		if KZ{
 		let LA=1.5707963267948966f64-(((AP/(A-AP)).sqrt()).va_atan());
@@ -404,7 +404,7 @@ impl Instance {
 		let LB=1.5707963267948966f64+(((AP/(A-AP)).sqrt()).va_atan());
 		LC=LB;
 		}
-		let LD=((((-4f64*AB)*K).sqrt())*((K*LC).va_cos()))-(T*K);
+		let LD=(((((-4f64)*AB)*K).sqrt())*((K*LC).va_cos()))-(T*K);
 		LF=LD;
 		}
 		LE=LF;
@@ -819,7 +819,7 @@ impl Instance {
 		let LS=K>B;
 		let ME;
 		if LS{
-		let GH=N/M;let BK=CT-J;let CV=J*(A-((-0.8754687373538999f64/N).va_exp()));let LT=CU*K;
+		let GH=N/M;let BK=CT-J;let CV=J*(A-(((-0.8754687373538999f64)/N).va_exp()));let LT=CU*K;
 		let GI=K*(((GH-N)*((CT/J).va_ln())).va_exp());let GJ=(CV-I)*W;let LU=GJ<E;
 		let BL;
 		if LU{
@@ -848,7 +848,7 @@ impl Instance {
 		let MB=K>B;
 		let MF;
 		if MB{
-		let GN=J*(A-((-0.8754687373538999f64/N).va_exp()));let CX=(GN-I)*W;
+		let GN=J*(A-(((-0.8754687373538999f64)/N).va_exp()));let CX=(GN-I)*W;
 		let GO=GN-(H*((CX+(((CX*CX)+X).sqrt()))*C));let GP=A-N;
 		let MC=K*(((J*(A-((((A-(GO/J)).va_ln())*GP).va_exp())))/GP)+(CU*(I-GO)));
 		MF=MC;
@@ -860,7 +860,7 @@ impl Instance {
 		let GQ=K>B;
 		let GX;
 		if GQ{
-		let GR=J*(A-((-0.8754687373538999f64/N).va_exp()));let CY=(GR-I)*W;let GS=((CY*CY)+X).sqrt();
+		let GR=J*(A-(((-0.8754687373538999f64)/N).va_exp()));let CY=(GR-I)*W;let GS=((CY*CY)+X).sqrt();
 		let GT=(CY+GS)*C;let GU=GT/GS;
 		let MG=((K*(((-N)*((A-((GR-(H*GT))/J)).va_ln())).va_exp()))*GU)+((CU*K)*(A-GU));
 		GX=MG;
@@ -1003,7 +1003,7 @@ impl Instance {
 		let OI=AD+((DM+OH).sqrt());
 		IA=OI;
 		}else{
-		let Y=-2f64*AD;let OJ=!((CE==1e6f64));
+		let Y=(-2f64)*AD;let OJ=!((CE==1e6f64));
 		let OL=if OJ{
 		B
 		}else{
@@ -1048,7 +1048,7 @@ impl Instance {
 		let OY=(OW+OX)-(Y*L);
 		PF=OY;
 		}else{
-		let DR=((-AR)*C)*((-27f64/HX).sqrt());let BR=DR*DR;let OZ=DR>=B;
+		let DR=((-AR)*C)*(((-27f64)/HX).sqrt());let BR=DR*DR;let OZ=DR>=B;
 		let PC;
 		if OZ{
 		let PA=1.5707963267948966f64-(((BR/(A-BR)).sqrt()).va_atan());
@@ -1057,7 +1057,7 @@ impl Instance {
 		let PB=1.5707963267948966f64+(((BR/(A-BR)).sqrt()).va_atan());
 		PC=PB;
 		}
-		let PD=((((-4f64*AQ)*L).sqrt())*((L*PC).va_cos()))-(Y*L);
+		let PD=(((((-4f64)*AQ)*L).sqrt())*((L*PC).va_cos()))-(Y*L);
 		PF=PD;
 		}
 		PE=PF;
@@ -1181,7 +1181,7 @@ impl Instance {
 		let IO;
 		let RJ;
 		if RE!=0.0{
-		let RF=DW/QP;let RN=1f64* -1f64;
+		let RF=DW/QP;let RN=1f64* (-1f64);
 		IN=A;IO=RF;RJ=RN;
 		}else{
 		IN=B;IO=B;RJ=RM;
@@ -1190,7 +1190,7 @@ impl Instance {
 		let IQ;
 		let RK;
 		if QZ{
-		let RG=DW/RA;let RP=1f64* -1f64;
+		let RG=DW/RA;let RP=1f64* (-1f64);
 		IP=A;IQ=RG;RK=RP;
 		}else{
 		IP=B;IQ=B;RK=RO;

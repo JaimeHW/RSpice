@@ -136,7 +136,7 @@ pub(super) fn canonical_instance_preprocess(
 	};
 	let AA=(staged[20]*Z)/B;let H=(staged[21]*W)/E;let AB=(0.25f64*D)*D;let AC=0.5f64*D;
 	let AD=0.1f64*E;let AE=AD*AD;
-	let AF=-0.5f64*D;
+	let AF=(-0.5f64)*D;
 	let AG=-H;
 	let AH=-D;let AI=staged[46]/(B-Q);
 	let AJ=R*parameters[13];
@@ -274,19 +274,27 @@ pub(super) fn canonical_temperature_preprocess(
 }
 
 
-static CANONICAL_MODEL_CACHE: OnceLock<Mutex<HashMap<Box<[u64]>, Weak<CanonicalModelValues>>>> = OnceLock::new();
+static CANONICAL_MODEL_CACHE: OnceLock<Mutex<CanonicalModelCache>> = OnceLock::new();
 
-fn canonical_model_cache() -> &'static Mutex<HashMap<Box<[u64]>, Weak<CanonicalModelValues>>> {
-    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct CanonicalModelCache {
+    entries: HashMap<Box<[u64]>, Weak<CanonicalModelValues>>,
+    inserts_until_sweep: usize,
+}
+
+fn canonical_model_cache() -> &'static Mutex<CanonicalModelCache> {
+    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(CanonicalModelCache {
+        entries: HashMap::new(),
+        inserts_until_sweep: 64,
+    }))
 }
 
 fn canonical_model_cache_lookup(key: &[u64]) -> Option<Arc<CanonicalModelValues>> {
     let mut cache = canonical_model_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let found = cache.get(key).and_then(Weak::upgrade);
+    let found = cache.entries.get(key)?.upgrade();
     if found.is_none() {
-        cache.remove(key);
+        cache.entries.remove(key);
     }
     found
 }
@@ -298,11 +306,23 @@ fn canonical_model_cache_intern(
     let mut cache = canonical_model_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(existing) = cache.get(key.as_ref()).and_then(Weak::upgrade) {
+    // Another instance may have finished the same card outside the lock.
+    if let Some(existing) = cache.entries.get(key.as_ref()).and_then(Weak::upgrade) {
         return existing;
     }
-    cache.retain(|_, values| values.strong_count() > 0);
-    cache.insert(key, Arc::downgrade(&candidate));
+    // Charge a scan to at least as many insertions as entries it kept.
+    // Count replacements too, so a burst of live cards followed by churn
+    // on just one key eventually releases dead keys and spare buckets.
+    if cache.inserts_until_sweep == 0 {
+        cache.entries.retain(|_, values| values.strong_count() > 0);
+        let interval = cache.entries.len().max(64);
+        if cache.entries.capacity() > interval.saturating_mul(4) {
+            cache.entries.shrink_to(interval);
+        }
+        cache.inserts_until_sweep = interval;
+    }
+    cache.inserts_until_sweep -= 1;
+    cache.entries.insert(key, Arc::downgrade(&candidate));
     candidate
 }
 
@@ -489,7 +509,7 @@ impl Instance {
 		let KU=BB*O;let HT=L4([0.0,DF[0],0.0,DF[1]]);let DP=(DE+(KU*O)).sqrt();
 		let KV=(HT+ (((AB* BB)* O)+ (AB* KU)))/ (F*DP);let KW=DP-(E*O);let AC=KL-(O*KW);
 		let P=HT- ((AB* KW)+ ((KV- (AB* E))* O));let KX=L4([BY[0],0.0,BY[1],BY[2]]);let V=(AC-DD)*M;
-		let AD=(P- KX)* M;let XW=V>-0.35f64;
+		let AD=(P- KX)* M;let XW=V>(-0.35f64);
 		let DS;
 		let HW;
 		if XW{
@@ -499,7 +519,7 @@ impl Instance {
 		let LF=(LB+(DR.va_ln()))/LE;let XX=((AD+ (LD/ DR))).product_sum_div(D,LD,(-LF),LE);
 		DS=LF;HW=XX;
 		}else{
-		let XY=V>-15f64;
+		let XY=V>(-15f64);
 		let YC;
 		let YD;
 		if XY{
@@ -508,7 +528,7 @@ impl Instance {
 		let MB=(LX+(EC.va_ln()))/MA;let YA=((AD+ (LZ/ EC))).product_sum_div(D,LZ,(-MB),MA);
 		YC=MB;YD=YA;
 		}else{
-		let YB=V>-23f64;
+		let YB=V>(-23f64);
 		let YH;
 		let YI;
 		if YB{
@@ -533,7 +553,7 @@ impl Instance {
 		let AU=BD-AK;let IC=CB- DZ;let LR=DZ* AK;let EA=((AK*AK)+DV).sqrt();
 		let LS=((LR+ LR)+ DW)/ (F*EA);let LT=IC* AU;let EB=((AU*AU)+DV).sqrt();
 		let LU=((LT+ LT)+ DW)/ (F*EB);let X=((((AC-BD)-DD)-EA)+EB)*M;
-		let AG=((((P- CB)- KX)- LS)+ LU)* M;let XZ=X>-0.35f64;
+		let AG=((((P- CB)- KX)- LS)+ LU)* M;let XZ=X>(-0.35f64);
 		let EF;
 		let IG;
 		if XZ{
@@ -543,7 +563,7 @@ impl Instance {
 		let MN=(MJ+(EE.va_ln()))/MM;let YJ=((AG+ (ML/ EE))).product_sum_div(D,ML,(-MN),MM);
 		EF=MN;IG=YJ;
 		}else{
-		let YK=X>-15f64;
+		let YK=X>(-15f64);
 		let YQ;
 		let YR;
 		if YK{
@@ -552,7 +572,7 @@ impl Instance {
 		let NB=(MX+(EJ.va_ln()))/NA;let YO=((AG+ (MZ/ EJ))).product_sum_div(D,MZ,(-NB),NA);
 		YQ=NB;YR=YO;
 		}else{
-		let YP=X>-23f64;
+		let YP=X>(-23f64);
 		let YV;
 		let YW;
 		if YP{
@@ -570,7 +590,7 @@ impl Instance {
 		let EG=(staged[3]-(II*(MQ.va_ln())))+((BD+IA)*BE);
 		let MR=((((MP/ IH)/ MQ)* II)* B)+ ((CB+ LP)* BE);let MS=MR* EG;
 		let EH=((EG*EG)+staged[34]).sqrt();let MT=(MS+ MS)/ (F*EH);let EI=E*(EG+EH);let MU=(MR+ MT)* E;
-		let Y=(AC-HP)*M;let AH=(P- L4([BZ[0],0.0,BZ[1],BZ[2]]))* M;let YN=Y>-0.35f64;
+		let Y=(AC-HP)*M;let AH=(P- L4([BZ[0],0.0,BZ[1],BZ[2]]))* M;let YN=Y>(-0.35f64);
 		let EM;
 		let IK;
 		if YN{
@@ -580,7 +600,7 @@ impl Instance {
 		let NN=(NJ+(EL.va_ln()))/NM;let YX=((AH+ (NL/ EL))).product_sum_div(D,NL,(-NN),NM);
 		EM=NN;IK=YX;
 		}else{
-		let YY=Y>-15f64;
+		let YY=Y>(-15f64);
 		let ZD;
 		let ZE;
 		if YY{
@@ -589,7 +609,7 @@ impl Instance {
 		let OH=(OD+(EQ.va_ln()))/OG;let ZB=((AH+ (OF/ EQ))).product_sum_div(D,OF,(-OH),OG);
 		ZD=OH;ZE=ZB;
 		}else{
-		let ZC=Y>-23f64;
+		let ZC=Y>(-23f64);
 		let ZI;
 		let ZJ;
 		if ZC{
@@ -661,7 +681,7 @@ impl Instance {
 		let PT=(LO).product_div((-CO),DY);let PU=(W*EW)+EZ;let PV=E-EW;let PW=(AT*PV)+EZ;
 		let PX=(PU*CN)-(PW*CO);
 		let PY=(((((BC* EW)+ (JB* W))+ FA)* CN)+ (PS* PU))- (((((HZ* PV)+ ((JB* B)* AT))+ FA)* CO)+ (PT* PW));
-		let PZ=(W*EX)+FB;let QA=-0.5f64-EX;let QB=(AT*QA)+FB;let QC=(PZ*CN)-(QB*CO);
+		let PZ=(W*EX)+FB;let QA=(-0.5f64)-EX;let QB=(AT*QA)+FB;let QC=(PZ*CN)-(QB*CO);
 		let QD=(((((BC* EX)+ (JC* W))+ FC)* CN)+ (PS* PZ))- (((((HZ* QA)+ ((JC* B)* AT))+ FC)* CO)+ (PT* QB));
 		let QE=Z*IB;let QF=QE*AR;let CP=(AL*(AF-1.5f64))/QF;
 		let QG=((AS* AL)).product_sum_div(D,(((LQ* Z)* AR)+ (AE* QE)),(-CP),QF);let JD=CP*AI;
@@ -669,14 +689,14 @@ impl Instance {
 		let CQ=A/EA;let QK=(LS).product_div((-CQ),EA);let CR=A/EB;let QL=(LU).product_div((-CR),EB);
 		let QM=(AK*JD)+EZ;let QN=E-JD;let QO=(AU*QN)+EZ;let QP=((R-E)-(QM*CQ))+(QO*CR);
 		let ZU=(AZ- (((((DZ* JD)+ (QH* AK))+ FA)* CQ)+ (QK* QM)))+ (((((IC* QN)+ ((QH* B)* AU))+ FA)* CR)+ (QL* QO));
-		let ZV=FD*QP;let ZW=(QJ* QP)+ (ZU* FD);let QQ=(AK*JE)+FB;let QR=-0.5f64-JE;let QS=(AU*QR)+FB;
+		let ZV=FD*QP;let ZW=(QJ* QP)+ (ZU* FD);let QQ=(AK*JE)+FB;let QR=(-0.5f64)-JE;let QS=(AU*QR)+FB;
 		let QT=((S-E)-(QQ*CQ))+(QS*CR);
 		let ZX=(BA- (((((DZ* JE)+ (QI* AK))+ FC)* CQ)+ (QK* QQ)))+ (((((IC* QR)+ ((QI* B)* AU))+ FC)* CR)+ (QL* QS));
 		let ZY=FD*QT;let ZZ=(QJ* QT)+ (ZX* FD);let QU=(IH+BD)-IA;let CS=II/QU;
-		let QV=(MP).product_div((-CS),QU);let QW=E-PX;let QX=-0.5f64-QC;let CT=A/EH;
+		let QV=(MP).product_div((-CS),QU);let QW=E-PX;let QX=(-0.5f64)-QC;let CT=A/EH;
 		let QY=(MT).product_div((-CT),EH);let QZ=(-(CS*QW))+((E+PX)*BE);let RA=CT*QZ;
 		let RB=(QY* QZ)+ (((((QV* QW)+ ((PY* B)* CS))* B)+ (PY* BE))* CT);
-		let RC=(-(CS*QX))+((-0.5f64+QC)*BE);let RD=CT*RC;
+		let RC=(-(CS*QX))+(((-0.5f64)+QC)*BE);let RD=CT*RC;
 		let RE=(QY* RC)+ (((((QV* QX)+ ((QD* B)* CS))* B)+ (QD* BE))* CT);let FE=EM*M;let RF=IK* M;
 		let RG=R-A;let RH=FE*RG;let RI=FE*S;let CU=(IQ*RJ)/BF;
 		let RK=((NV* RJ)).product_sum_div(D,IL,(-CU),BF);let RL=T+(C*U);let FF=CU*RL;
@@ -723,7 +743,7 @@ impl Instance {
 		let TC;
 		if AAY!=0.0{
 		let SY=A/FJ;let SZ=-staged[50];let TA=SZ*SY;let AAZ=((SX).product_div((-SY),FJ))* SZ;
-		let ABA=TA< -35f64;
+		let ABA=TA<(-35f64);
 		let ABH;
 		let ABI;
 		if ABA{
@@ -745,9 +765,9 @@ impl Instance {
 		let TO=TN-E;let JL=FL*TO;let JM=(TK* TO)+ (ABB* FL);let TP=6f64*AV;let TQ=Z*T;
 		let TR=(FM*((((3f64*TD)+(TP*U))+(TQ*AW))+(C*TF)))/BF;
 		let ABC=((((((TE* 3f64)+ (((AE* 6f64)* U)+ (AY* TP)))+ (((AX* Z)* AW)+ (CC* TQ)))+ (TG* C))* FM)).product_sum_div(D,IL,(-TR),BF);
-		let TS=TR-E;let JN=FL*TS;let JO=(TK* TS)+ (ABC* FL);let JP=JN+JL;let TT=JO+ JM;let TU=-0.5f64*O;
-		let TV=O+JK;let TW=(JP*O)/TV;let ABD=(-JP)-((FK*(((TU*BG)+DE)-CA))-TW);
-		let ABE=(TT* B)- (((((((AB* -0.5f64)* BG)+ (EN* TU))+ HT)- L4([0.0,DC[0],0.0,DC[1]]))* FK)- ((((TT* O)+ (AB* JP))).product_sum_div(D,(AB+ TI),(-TW),TV)));
+		let TS=TR-E;let JN=FL*TS;let JO=(TK* TS)+ (ABC* FL);let JP=JN+JL;let TT=JO+ JM;
+		let TU=(-0.5f64)*O;let TV=O+JK;let TW=(JP*O)/TV;let ABD=(-JP)-((FK*(((TU*BG)+DE)-CA))-TW);
+		let ABE=(TT* B)- (((((((AB* (-0.5f64))* BG)+ (EN* TU))+ HT)- L4([0.0,DC[0],0.0,DC[1]]))* FK)- ((((TT* O)+ (AB* JP))).product_sum_div(D,(AB+ TI),(-TW),TV)));
 		let TX=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, J, KD));
 		let FN=SV* TX;let BK=G+(TX*JH);let ABF=KD==A;
 		let BL;
@@ -774,7 +794,7 @@ impl Instance {
 		FW=Q;FX=Q;FY=ABS;FZ=ABU;
 		}
 		let GA=BN*ABD;let GB=ABE* BN;
-		let UA=-I;let UB=(UA*AA)/BO;let UC=((L* B)* AA)/ BO;let ABX=UB< -40f64;
+		let UA=-I;let UB=(UA*AA)/BO;let UC=((L* B)* AA)/ BO;let ABX=UB<(-40f64);
 		let ABZ;
 		let ACA;
 		if ABX{
@@ -801,7 +821,7 @@ impl Instance {
 		let ACG=((((((ACA* US)* B)* UT)* UG)+ (ACE* UU))+ (L* GH))+ (ACF- ((((((JS/ GG)* BS)).product_sum_div(D,(if (JV==UO){L}else{DA}),(-UP),JV))* UQ)* UR));
 		let UV=(ACG* J)* GI;
 		let BT=G+(((((UU*UG)+(I*GH))+(((GE*(UJ-A))-(UN*(UM-A)))-(UR*(UQ-A))))*J)*GI);let UW=-H;
-		let UX=(UW*AA)/BO;let UY=((K* B)* AA)/ BO;let ACH=UX< -40f64;
+		let UX=(UW*AA)/BO;let UY=((K* B)* AA)/ BO;let ACH=UX<(-40f64);
 		let ACJ;
 		let ACK;
 		if ACH{

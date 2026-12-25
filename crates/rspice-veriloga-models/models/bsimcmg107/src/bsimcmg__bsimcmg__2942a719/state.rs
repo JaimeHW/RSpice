@@ -721,7 +721,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 523];
+pub(crate) type CanonicalModelValues = [f64; 529];
 pub struct Instance {
 	pub nodes: [usize; 6],
 	pub branches: [usize; 0],
@@ -731,7 +731,7 @@ pub struct Instance {
 	model_param_given: Box<[bool; 905]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 4],
-	pub(crate) stamp_state: Box<StampState<6, 0>>,
+	pub(crate) stamp_state: Box<StampState<12, 0>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
@@ -739,9 +739,9 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 29]>,
 	pub(crate) canonical_reactive: Box<[f64; 81]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 95]>,
+	pub(crate) canonical_output_record: Box<[f64; 104]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 724]>,
+	pub(crate) canonical_staged: Box<[f64; 730]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -1696,15 +1696,15 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 905;
 	pub const VARIABLE_COUNT: usize = 1771;
-	pub const DDT_STATE_COUNT: usize = 6;
+	pub const DDT_STATE_COUNT: usize = 12;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([193, 160, 198, 112, 95, 44, 161, 157, 235, 250, 174, 195, 196, 5, 157, 121, 163, 212, 254, 33, 141, 125, 59, 50, 26, 28, 134, 240, 8, 102, 50, 170]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([25, 130, 114, 106, 22, 21, 110, 121, 133, 151, 12, 255, 208, 236, 177, 51, 108, 219, 224, 255, 119, 69, 215, 99, 176, 198, 251, 148, 89, 132, 114, 83]);
 	pub const EVENT_STATE_COUNT: usize = 29;
-	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = true;
+	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
 	pub const HB_REFUSAL: Option<&'static str> = None;
-	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
+	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
 	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "47dd92b029d4a57055ad788246167ded482e52e98a37bc18f531e408d72a65b9";
@@ -1757,7 +1757,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(183);
+		let mut values = Vec::with_capacity(222);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -1772,7 +1772,7 @@ impl Instance {
 		values.extend_from_slice(&*self.event_state_accepted);
 		values.extend_from_slice(&*self.event_state_candidate);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(12);
+		let mut flags = Vec::with_capacity(24);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -1782,8 +1782,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 183);
-		debug_assert_eq!(state.flags.len(), 12);
+		debug_assert_eq!(state.values.len(), 222);
+		debug_assert_eq!(state.flags.len(), 24);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
@@ -1838,7 +1838,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(95);
+		let (record, remaining) = rollback_values.split_at(104);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
@@ -3537,7 +3537,7 @@ impl Instance {
 	pub fn settle_solved_charges(&mut self) {
 		let scale = self.ddt_coefficients.derivative_scale;
 		let state = &mut *self.stamp_state;
-		self.charge_balance.settle_places(&[(0, 0), (0, 1), (0, 2), (0, 4), (1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 0), (2, 1), (2, 2), (2, 5), (3, 1), (3, 3), (3, 4), (3, 5), (4, 1), (4, 3), (4, 4), (4, 5), (5, 1), (5, 3), (5, 4), (5, 5)], |slot, excess| {
+		self.charge_balance.settle_places(&[(0, 1), (0, 3), (0, 4), (0, 5), (1, 1), (1, 3), (1, 4), (1, 5), (2, 3), (2, 5), (3, 3), (3, 4), (4, 1), (4, 3), (5, 1), (5, 3), (6, 1), (6, 3), (7, 0), (7, 1), (7, 2), (7, 4), (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (9, 0), (9, 1), (9, 2), (9, 5), (10, 1), (10, 3), (10, 4), (10, 5), (11, 1), (11, 3), (11, 4), (11, 5)], |slot, excess| {
 			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
 				state.ddt_current[slot] += excess;
 				state.ddt_derivative_current[slot] += scale * excess;

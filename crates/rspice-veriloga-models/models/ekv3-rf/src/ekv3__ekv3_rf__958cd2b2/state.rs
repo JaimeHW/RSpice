@@ -439,15 +439,15 @@ pub struct Instance {
 	model_param_given: Box<[bool; 262]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 4],
-	pub(crate) stamp_state: Box<StampState<6, 0>>,
+	pub(crate) stamp_state: Box<StampState<24, 0>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) canonical_reactive: Box<[f64; 108]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 134]>,
+	pub(crate) canonical_output_record: Box<[f64; 138]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 249]>,
+	pub(crate) canonical_staged: Box<[f64; 235]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -757,15 +757,15 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 262;
 	pub const VARIABLE_COUNT: usize = 748;
-	pub const DDT_STATE_COUNT: usize = 6;
+	pub const DDT_STATE_COUNT: usize = 24;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([22, 26, 40, 255, 50, 216, 36, 79, 84, 52, 150, 218, 137, 94, 155, 199, 224, 39, 43, 9, 119, 226, 255, 85, 128, 200, 52, 58, 109, 204, 221, 7]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([41, 62, 23, 145, 255, 111, 91, 199, 144, 39, 152, 94, 200, 116, 26, 188, 183, 64, 228, 62, 46, 11, 244, 240, 132, 151, 173, 9, 241, 157, 131, 180]);
 	pub const EVENT_STATE_COUNT: usize = 0;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
 	pub const HB_REFUSAL: Option<&'static str> = None;
-	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
+	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Conditional(rspice_veriloga_runtime::GroundReferenceGraph { group_count: 2, port_groups: &[1], joins: &[rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [0, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [1, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [2, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [3, 1] }], guards: &[rspice_veriloga_runtime::GroundGuardOp::PortConnected(0), rspice_veriloga_runtime::GroundGuardOp::PortConnected(1), rspice_veriloga_runtime::GroundGuardOp::PortConnected(2), rspice_veriloga_runtime::GroundGuardOp::PortConnected(3)] });
 	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "32bace6c13a9bb8c4d206c413e3420fa186326bd32ceb019ee0ceb1ad88bca67";
@@ -816,7 +816,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(164);
+		let mut values = Vec::with_capacity(258);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -829,7 +829,7 @@ impl Instance {
 		values.extend_from_slice(&self.stamp_state.idt_older);
 		values.extend_from_slice(&self.stamp_state.idt_input_previous);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(12);
+		let mut flags = Vec::with_capacity(48);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -839,8 +839,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 164);
-		debug_assert_eq!(state.flags.len(), 12);
+		debug_assert_eq!(state.values.len(), 258);
+		debug_assert_eq!(state.flags.len(), 48);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
@@ -889,7 +889,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(134);
+		let (record, remaining) = rollback_values.split_at(138);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
@@ -1389,7 +1389,7 @@ impl Instance {
 	pub fn settle_solved_charges(&mut self) {
 		let scale = self.ddt_coefficients.derivative_scale;
 		let state = &mut *self.stamp_state;
-		self.charge_balance.settle_places(&[(0, 4), (0, 5), (0, 6), (0, 7), (0, 8), (1, 4), (1, 5), (1, 6), (1, 7), (1, 9), (2, 4), (2, 5), (2, 6), (2, 7), (2, 10), (3, 4), (3, 5), (3, 6), (3, 7), (4, 4), (4, 8), (5, 5), (5, 9)], |slot, excess| {
+		self.charge_balance.settle_places(&[(0, 4), (0, 8), (1, 5), (1, 9), (2, 4), (2, 5), (2, 6), (2, 7), (3, 4), (3, 5), (3, 6), (3, 7), (4, 4), (4, 5), (4, 6), (4, 7), (5, 4), (5, 5), (5, 6), (5, 7), (6, 4), (6, 5), (6, 6), (6, 7), (7, 4), (7, 5), (7, 6), (7, 7), (8, 4), (8, 5), (8, 6), (8, 7), (9, 4), (9, 5), (9, 6), (9, 7), (10, 4), (10, 5), (10, 6), (10, 7), (11, 4), (11, 5), (11, 6), (11, 7), (12, 4), (12, 5), (12, 6), (12, 7), (13, 4), (13, 5), (13, 6), (13, 7), (14, 4), (14, 5), (14, 6), (14, 7), (15, 4), (15, 5), (15, 6), (15, 7), (16, 4), (16, 5), (16, 6), (16, 7), (17, 4), (17, 5), (17, 6), (17, 7), (18, 4), (18, 5), (18, 6), (18, 7), (19, 4), (19, 5), (19, 6), (19, 7), (20, 4), (20, 6), (21, 5), (21, 6), (22, 4), (22, 5), (22, 6), (22, 7), (22, 10), (23, 6), (23, 7)], |slot, excess| {
 			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
 				state.ddt_current[slot] += excess;
 				state.ddt_derivative_current[slot] += scale * excess;

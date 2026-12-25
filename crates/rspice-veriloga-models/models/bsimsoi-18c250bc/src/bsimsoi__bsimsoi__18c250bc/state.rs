@@ -867,7 +867,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 150];
+pub(crate) type CanonicalModelValues = [f64; 149];
 pub struct Instance {
 	pub nodes: [usize; 25],
 	pub branches: [usize; 0],
@@ -887,7 +887,7 @@ pub struct Instance {
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 79]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 875]>,
+	pub(crate) canonical_staged: Box<[f64; 871]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -2404,14 +2404,14 @@ impl Instance {
 	// Keep debug-build stack use bounded on small-stack desktop, browser, and mobile threads.
 	#[inline(never)]
 	fn finalize_parameter_vector_chunk_0(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {
-		if (if model_storage { PARAMETER_MODEL_FLAGS[28] || PARAMETER_DUAL_SCOPE_FLAGS[28] } else { !PARAMETER_MODEL_FLAGS[28] }) && !param_given[28] {
+		if !model_storage && !param_given[28] {
 			let value = {
 				params[26]
 			};
 			validate_parameter_scalar_metadata(28, value)?;
 			params.values[28] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[34] || PARAMETER_DUAL_SCOPE_FLAGS[34] } else { !PARAMETER_MODEL_FLAGS[34] }) && !param_given[34] {
+		if !model_storage && !param_given[34] {
 			let value = {
 				params[32]
 			};

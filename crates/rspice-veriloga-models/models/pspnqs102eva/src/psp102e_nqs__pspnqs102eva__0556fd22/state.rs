@@ -332,7 +332,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 1118];
+pub(crate) type CanonicalModelValues = [f64; 1143];
 pub struct Instance {
 	pub nodes: [usize; 25],
 	pub branches: [usize; 18],
@@ -350,9 +350,9 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 18]>,
 	pub(crate) canonical_reactive: Box<[f64; 186]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 179]>,
+	pub(crate) canonical_output_record: Box<[f64; 197]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 1554]>,
+	pub(crate) canonical_staged: Box<[f64; 1585]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -657,7 +657,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(304);
+		let mut values = Vec::with_capacity(322);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -682,7 +682,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 304);
+		debug_assert_eq!(state.values.len(), 322);
 		debug_assert_eq!(state.flags.len(), 32);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -738,7 +738,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(179);
+		let (record, remaining) = rollback_values.split_at(197);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());

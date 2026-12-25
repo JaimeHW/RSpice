@@ -838,7 +838,7 @@ pub struct Instance {
 	model_param_given: Box<[bool; 864]>,
 	pub(crate) multiplicity: f64,
 	pub(crate) port_connected: [bool; 6],
-	pub(crate) stamp_state: Box<StampState<21, 0>>,
+	pub(crate) stamp_state: Box<StampState<23, 0>>,
 	pub(crate) time: f64,
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
@@ -846,7 +846,7 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 12]>,
 	pub(crate) canonical_reactive: Box<[f64; 179]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 178]>,
+	pub(crate) canonical_output_record: Box<[f64; 179]>,
 }
 
 impl Clone for Instance {
@@ -1750,15 +1750,15 @@ impl Instance {
 	pub const BRANCH_COUNT: usize = 1;
 	pub const PARAMETER_COUNT: usize = 864;
 	pub const VARIABLE_COUNT: usize = 3671;
-	pub const DDT_STATE_COUNT: usize = 21;
+	pub const DDT_STATE_COUNT: usize = 23;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([7, 195, 196, 31, 172, 189, 145, 8, 170, 114, 235, 249, 77, 203, 97, 223, 166, 129, 223, 157, 51, 129, 35, 40, 252, 25, 33, 187, 117, 96, 0, 231]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([106, 47, 246, 40, 250, 121, 75, 133, 113, 63, 44, 164, 146, 145, 165, 21, 181, 40, 3, 93, 207, 155, 73, 165, 244, 89, 43, 56, 192, 7, 207, 235]);
 	pub const EVENT_STATE_COUNT: usize = 12;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
 	pub const HB_REFUSAL: Option<&'static str> = None;
-	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
+	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative, rspice_veriloga_runtime::GeneratedPeriodicKind::Derivative];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Conditional(rspice_veriloga_runtime::GroundReferenceGraph { group_count: 22, port_groups: &[21], joins: &[rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [0, 3] }, rspice_veriloga_runtime::GroundJoin { groups: [2, 3], guard: [3, 4] }, rspice_veriloga_runtime::GroundJoin { groups: [4, 0], guard: [7, 4] }, rspice_veriloga_runtime::GroundJoin { groups: [5, 0], guard: [11, 4] }, rspice_veriloga_runtime::GroundJoin { groups: [6, 3], guard: [15, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [7, 0], guard: [39, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [8, 0], guard: [63, 4] }, rspice_veriloga_runtime::GroundJoin { groups: [0, 9], guard: [67, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [10, 0], guard: [91, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [0, 11], guard: [115, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [12, 0], guard: [139, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [0, 13], guard: [163, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [14, 0], guard: [187, 24] }, rspice_veriloga_runtime::GroundJoin { groups: [0, 15], guard: [211, 6] }, rspice_veriloga_runtime::GroundJoin { groups: [16, 0], guard: [217, 6] }, rspice_veriloga_runtime::GroundJoin { groups: [0, 17], guard: [223, 6] }, rspice_veriloga_runtime::GroundJoin { groups: [18, 0], guard: [229, 6] }, rspice_veriloga_runtime::GroundJoin { groups: [0, 19], guard: [235, 6] }, rspice_veriloga_runtime::GroundJoin { groups: [20, 0], guard: [241, 6] }, rspice_veriloga_runtime::GroundJoin { groups: [21, 3], guard: [247, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [21, 6], guard: [248, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [21, 3], guard: [249, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [21, 2], guard: [250, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [21, 1], guard: [251, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [21, 0], guard: [252, 1] }], guards: &[rspice_veriloga_runtime::GroundGuardOp::Parameter("COSUBNODE"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORG"), rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("RSHG"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORG"), rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("RSHG"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORG"), rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("RSHG"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORG"), rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("RSHG"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CORBNET"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("NQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("DEPNQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("DEPNQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("DEPNQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("CORECOVERY"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("DEPNQS"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Greater, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQSOV"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQSOV"), rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQSOV"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQSOV"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQSOV"), rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQSOV"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("CONQS"), rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::PortConnected(0), rspice_veriloga_runtime::GroundGuardOp::PortConnected(1), rspice_veriloga_runtime::GroundGuardOp::PortConnected(2), rspice_veriloga_runtime::GroundGuardOp::PortConnected(3), rspice_veriloga_runtime::GroundGuardOp::PortConnected(4), rspice_veriloga_runtime::GroundGuardOp::PortConnected(5)] });
 	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "6b6951c94aab4bb43b2694a0efb6aaaad8c98d91c26232e7cb243794757e8f2b";
@@ -1805,7 +1805,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(307);
+		let mut values = Vec::with_capacity(318);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -1820,7 +1820,7 @@ impl Instance {
 		values.extend_from_slice(&*self.event_state_accepted);
 		values.extend_from_slice(&*self.event_state_candidate);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(42);
+		let mut flags = Vec::with_capacity(46);
 		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
 		flags.extend_from_slice(&self.stamp_state.idt_initialized);
 		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
@@ -1830,8 +1830,8 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 307);
-		debug_assert_eq!(state.flags.len(), 42);
+		debug_assert_eq!(state.values.len(), 318);
+		debug_assert_eq!(state.flags.len(), 46);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
 		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
@@ -1886,7 +1886,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(178);
+		let (record, remaining) = rollback_values.split_at(179);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
@@ -2174,42 +2174,42 @@ impl Instance {
 			validate_parameter_scalar_metadata(36, value)?;
 			params.values[36] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[65] || PARAMETER_DUAL_SCOPE_FLAGS[65] } else { !PARAMETER_MODEL_FLAGS[65] }) && !param_given[65] {
+		if !model_storage && !param_given[65] {
 			let value = {
 				if (params[34] != 0.0) { params[63] } else { 3e-8 }
 			};
 			validate_parameter_scalar_metadata(65, value)?;
 			params.values[65] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[66] || PARAMETER_DUAL_SCOPE_FLAGS[66] } else { !PARAMETER_MODEL_FLAGS[66] }) && !param_given[66] {
+		if !model_storage && !param_given[66] {
 			let value = {
 				if (params[34] != 0.0) { params[63] } else { params[65] }
 			};
 			validate_parameter_scalar_metadata(66, value)?;
 			params.values[66] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[69] || PARAMETER_DUAL_SCOPE_FLAGS[69] } else { !PARAMETER_MODEL_FLAGS[69] }) && !param_given[69] {
+		if !model_storage && !param_given[69] {
 			let value = {
 				if (params[34] != 0.0) { params[67] } else { 0.0 }
 			};
 			validate_parameter_scalar_metadata(69, value)?;
 			params.values[69] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[70] || PARAMETER_DUAL_SCOPE_FLAGS[70] } else { !PARAMETER_MODEL_FLAGS[70] }) && !param_given[70] {
+		if !model_storage && !param_given[70] {
 			let value = {
 				if (params[34] != 0.0) { params[68] } else { 1e-6 }
 			};
 			validate_parameter_scalar_metadata(70, value)?;
 			params.values[70] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[71] || PARAMETER_DUAL_SCOPE_FLAGS[71] } else { !PARAMETER_MODEL_FLAGS[71] }) && !param_given[71] {
+		if !model_storage && !param_given[71] {
 			let value = {
 				(params[69] + params[70])
 			};
 			validate_parameter_scalar_metadata(71, value)?;
 			params.values[71] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[75] || PARAMETER_DUAL_SCOPE_FLAGS[75] } else { !PARAMETER_MODEL_FLAGS[75] }) && !param_given[75] {
+		if !model_storage && !param_given[75] {
 			let value = {
 				if (params[34] != 0.0) { params[74] } else { 0.0 }
 			};
@@ -3409,7 +3409,7 @@ impl Instance {
 	pub fn settle_solved_charges(&mut self) {
 		let scale = self.ddt_coefficients.derivative_scale;
 		let state = &mut *self.stamp_state;
-		self.charge_balance.settle_places(&[(0, 0), (0, 2), (0, 4), (0, 5), (0, 6), (0, 7), (0, 8), (0, 9), (0, 10), (0, 16), (0, 17), (0, 18), (1, 0), (1, 2), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 11), (2, 5), (3, 0), (3, 2), (3, 4), (3, 5), (3, 6), (3, 7), (3, 8), (3, 9), (3, 10), (3, 12), (3, 14), (3, 15), (4, 0), (4, 2), (4, 4), (4, 5), (4, 6), (4, 7), (4, 8), (4, 9), (4, 12), (4, 13), (4, 14), (4, 15), (5, 0), (5, 2), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (5, 11), (5, 12), (5, 13), (5, 14), (5, 15), (6, 0), (6, 2), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (6, 10), (6, 11), (6, 12), (6, 13), (6, 14), (7, 0), (7, 5), (7, 6), (7, 9), (7, 10), (7, 16), (7, 17), (7, 18), (8, 2), (8, 5), (8, 8), (8, 9), (8, 11), (9, 12), (10, 13), (11, 14), (12, 16), (13, 17), (14, 18), (15, 16), (16, 17), (17, 18), (18, 13), (19, 14), (20, 12)], |slot, excess| {
+		self.charge_balance.settle_places(&[(0, 0), (0, 2), (0, 7), (1, 2), (1, 7), (2, 0), (2, 2), (2, 4), (2, 5), (2, 6), (2, 7), (2, 8), (2, 9), (2, 10), (2, 16), (2, 17), (2, 18), (3, 0), (3, 2), (3, 4), (3, 5), (3, 6), (3, 7), (3, 8), (3, 9), (3, 11), (4, 5), (5, 0), (5, 2), (5, 4), (5, 5), (5, 6), (5, 7), (5, 8), (5, 9), (5, 10), (5, 12), (5, 14), (5, 15), (6, 0), (6, 2), (6, 4), (6, 5), (6, 6), (6, 7), (6, 8), (6, 9), (6, 12), (6, 13), (6, 14), (6, 15), (7, 0), (7, 2), (7, 4), (7, 5), (7, 6), (7, 7), (7, 8), (7, 9), (7, 11), (7, 12), (7, 13), (7, 14), (7, 15), (8, 0), (8, 2), (8, 4), (8, 5), (8, 6), (8, 7), (8, 8), (8, 9), (8, 10), (8, 11), (8, 12), (8, 13), (8, 14), (9, 0), (9, 5), (9, 6), (9, 9), (9, 10), (9, 16), (9, 17), (9, 18), (10, 2), (10, 5), (10, 8), (10, 9), (10, 11), (11, 12), (12, 13), (13, 14), (14, 16), (15, 17), (16, 18), (17, 16), (18, 17), (19, 18), (20, 13), (21, 14), (22, 12)], |slot, excess| {
 			if state.ddt_initialized[slot] && state.ddt_candidate_valid[slot] {
 				state.ddt_current[slot] += excess;
 				state.ddt_derivative_current[slot] += scale * excess;

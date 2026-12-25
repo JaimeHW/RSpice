@@ -1438,7 +1438,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 404];
+pub(crate) type CanonicalModelValues = [f64; 418];
 pub struct Instance {
 	pub nodes: [usize; 22],
 	pub branches: [usize; 0],
@@ -1456,9 +1456,9 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 33]>,
 	pub(crate) canonical_reactive: Box<[f64; 71]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 169]>,
+	pub(crate) canonical_output_record: Box<[f64; 178]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 1188]>,
+	pub(crate) canonical_staged: Box<[f64; 1223]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -3399,7 +3399,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(290);
+		let mut values = Vec::with_capacity(299);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -3424,7 +3424,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 290);
+		debug_assert_eq!(state.values.len(), 299);
 		debug_assert_eq!(state.flags.len(), 22);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -3480,7 +3480,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(169);
+		let (record, remaining) = rollback_values.split_at(178);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
@@ -3804,14 +3804,14 @@ impl Instance {
 	// Keep debug-build stack use bounded on small-stack desktop, browser, and mobile threads.
 	#[inline(never)]
 	fn finalize_parameter_vector_chunk_0(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {
-		if (if model_storage { PARAMETER_MODEL_FLAGS[19] || PARAMETER_DUAL_SCOPE_FLAGS[19] } else { !PARAMETER_MODEL_FLAGS[19] }) && !param_given[19] {
+		if !model_storage && !param_given[19] {
 			let value = {
 				params[0]
 			};
 			validate_parameter_scalar_metadata(19, value)?;
 			params.values[19] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[33] || PARAMETER_DUAL_SCOPE_FLAGS[33] } else { !PARAMETER_MODEL_FLAGS[33] }) && !param_given[33] {
+		if !model_storage && !param_given[33] {
 			let value = {
 				params[27]
 			};
@@ -3853,7 +3853,7 @@ impl Instance {
 			validate_parameter_scalar_metadata(38, value)?;
 			params.values[38] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[45] || PARAMETER_DUAL_SCOPE_FLAGS[45] } else { !PARAMETER_MODEL_FLAGS[45] }) && !param_given[45] {
+		if !model_storage && !param_given[45] {
 			let value = {
 				params[43]
 			};
@@ -3866,56 +3866,56 @@ impl Instance {
 	// Keep debug-build stack use bounded on small-stack desktop, browser, and mobile threads.
 	#[inline(never)]
 	fn finalize_parameter_vector_chunk_1(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {
-		if (if model_storage { PARAMETER_MODEL_FLAGS[46] || PARAMETER_DUAL_SCOPE_FLAGS[46] } else { !PARAMETER_MODEL_FLAGS[46] }) && !param_given[46] {
+		if !model_storage && !param_given[46] {
 			let value = {
 				params[44]
 			};
 			validate_parameter_scalar_metadata(46, value)?;
 			params.values[46] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[47] || PARAMETER_DUAL_SCOPE_FLAGS[47] } else { !PARAMETER_MODEL_FLAGS[47] }) && !param_given[47] {
+		if !model_storage && !param_given[47] {
 			let value = {
 				params[43]
 			};
 			validate_parameter_scalar_metadata(47, value)?;
 			params.values[47] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[48] || PARAMETER_DUAL_SCOPE_FLAGS[48] } else { !PARAMETER_MODEL_FLAGS[48] }) && !param_given[48] {
+		if !model_storage && !param_given[48] {
 			let value = {
 				params[44]
 			};
 			validate_parameter_scalar_metadata(48, value)?;
 			params.values[48] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[49] || PARAMETER_DUAL_SCOPE_FLAGS[49] } else { !PARAMETER_MODEL_FLAGS[49] }) && !param_given[49] {
+		if !model_storage && !param_given[49] {
 			let value = {
 				params[43]
 			};
 			validate_parameter_scalar_metadata(49, value)?;
 			params.values[49] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[50] || PARAMETER_DUAL_SCOPE_FLAGS[50] } else { !PARAMETER_MODEL_FLAGS[50] }) && !param_given[50] {
+		if !model_storage && !param_given[50] {
 			let value = {
 				params[44]
 			};
 			validate_parameter_scalar_metadata(50, value)?;
 			params.values[50] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[51] || PARAMETER_DUAL_SCOPE_FLAGS[51] } else { !PARAMETER_MODEL_FLAGS[51] }) && !param_given[51] {
+		if !model_storage && !param_given[51] {
 			let value = {
 				params[43]
 			};
 			validate_parameter_scalar_metadata(51, value)?;
 			params.values[51] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[52] || PARAMETER_DUAL_SCOPE_FLAGS[52] } else { !PARAMETER_MODEL_FLAGS[52] }) && !param_given[52] {
+		if !model_storage && !param_given[52] {
 			let value = {
 				params[44]
 			};
 			validate_parameter_scalar_metadata(52, value)?;
 			params.values[52] = value;
 		}
-		if (if model_storage { PARAMETER_MODEL_FLAGS[53] || PARAMETER_DUAL_SCOPE_FLAGS[53] } else { !PARAMETER_MODEL_FLAGS[53] }) && !param_given[53] {
+		if !model_storage && !param_given[53] {
 			let value = {
 				params[43]
 			};
@@ -3928,7 +3928,7 @@ impl Instance {
 	// Keep debug-build stack use bounded on small-stack desktop, browser, and mobile threads.
 	#[inline(never)]
 	fn finalize_parameter_vector_chunk_2(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {
-		if (if model_storage { PARAMETER_MODEL_FLAGS[54] || PARAMETER_DUAL_SCOPE_FLAGS[54] } else { !PARAMETER_MODEL_FLAGS[54] }) && !param_given[54] {
+		if !model_storage && !param_given[54] {
 			let value = {
 				params[44]
 			};

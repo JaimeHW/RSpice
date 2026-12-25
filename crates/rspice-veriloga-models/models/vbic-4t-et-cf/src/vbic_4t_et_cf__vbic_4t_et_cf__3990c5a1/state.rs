@@ -336,7 +336,6 @@ impl<const N: usize> CanonicalLimitState<N> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 176];
 pub struct Instance {
 	pub nodes: [usize; 12],
 	pub branches: [usize; 0],
@@ -353,12 +352,6 @@ pub struct Instance {
 	pub(crate) canonical_limit: Box<CanonicalLimitState<5>>,
 	pub(crate) canonical_reactive: Box<[f64; 52]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 178]>,
-	pub(crate) canonical_instance_valid: bool,
-	pub(crate) canonical_temperature_valid: bool,
-	pub(crate) canonical_temperature: f64,
-	pub(crate) canonical_thermal_voltage: f64,
 }
 
 impl Clone for Instance {
@@ -380,12 +373,6 @@ impl Clone for Instance {
 			canonical_limit: self.canonical_limit.clone(),
 			canonical_reactive: self.canonical_reactive.clone(),
 			charge_balance: self.charge_balance.clone(),
-			canonical_model_values: self.canonical_model_values.clone(),
-			canonical_staged: self.canonical_staged.clone(),
-			canonical_instance_valid: self.canonical_instance_valid,
-			canonical_temperature_valid: self.canonical_temperature_valid,
-			canonical_temperature: self.canonical_temperature,
-			canonical_thermal_voltage: self.canonical_thermal_voltage,
 		}
 	}
 }
@@ -556,12 +543,6 @@ impl Instance {
 			canonical_limit: CanonicalLimitState::new_box(),
 			canonical_reactive: boxed_zero_f64_array(),
 			charge_balance: Default::default(),
-			canonical_model_values: None,
-			canonical_staged: boxed_zero_f64_array(),
-			canonical_instance_valid: false,
-			canonical_temperature_valid: false,
-			canonical_temperature: 0.0,
-			canonical_thermal_voltage: 0.0,
 		};
 		instance.apply_parameters(assignments)?;
 		Ok(instance)
@@ -927,22 +908,13 @@ impl Instance {
 
 	#[inline]
 	fn invalidate_parameter_caches(&mut self, index: usize) {
-		if PARAMETER_MODEL_FLAGS[index] {
-			self.canonical_model_values = None;
-		}
-		self.canonical_instance_valid = false;
-		self.canonical_temperature_valid = false;
+		let _ = index;
 	}
 
 	#[inline]
 	pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), String> {
 		if multiplicity.is_finite() && multiplicity > 0.0 {
-			let changed = self.multiplicity.to_bits() != multiplicity.to_bits();
 			self.multiplicity = multiplicity;
-			if changed {
-				self.canonical_instance_valid = false;
-				self.canonical_temperature_valid = false;
-			}
 			Ok(())
 		} else {
 			Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", multiplicity))
@@ -960,8 +932,6 @@ impl Instance {
 		}
 		if flags != self.port_connected {
 			self.port_connected = flags;
-			self.canonical_instance_valid = false;
-			self.canonical_temperature_valid = false;
 		}
 		Ok(())
 	}

@@ -359,19 +359,27 @@ pub(super) fn canonical_temperature_preprocess(
 }
 
 
-static CANONICAL_MODEL_CACHE: OnceLock<Mutex<HashMap<Box<[u64]>, Weak<CanonicalModelValues>>>> = OnceLock::new();
+static CANONICAL_MODEL_CACHE: OnceLock<Mutex<CanonicalModelCache>> = OnceLock::new();
 
-fn canonical_model_cache() -> &'static Mutex<HashMap<Box<[u64]>, Weak<CanonicalModelValues>>> {
-    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct CanonicalModelCache {
+    entries: HashMap<Box<[u64]>, Weak<CanonicalModelValues>>,
+    inserts_until_sweep: usize,
+}
+
+fn canonical_model_cache() -> &'static Mutex<CanonicalModelCache> {
+    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(CanonicalModelCache {
+        entries: HashMap::new(),
+        inserts_until_sweep: 64,
+    }))
 }
 
 fn canonical_model_cache_lookup(key: &[u64]) -> Option<Arc<CanonicalModelValues>> {
     let mut cache = canonical_model_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let found = cache.get(key).and_then(Weak::upgrade);
+    let found = cache.entries.get(key)?.upgrade();
     if found.is_none() {
-        cache.remove(key);
+        cache.entries.remove(key);
     }
     found
 }
@@ -383,11 +391,23 @@ fn canonical_model_cache_intern(
     let mut cache = canonical_model_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(existing) = cache.get(key.as_ref()).and_then(Weak::upgrade) {
+    // Another instance may have finished the same card outside the lock.
+    if let Some(existing) = cache.entries.get(key.as_ref()).and_then(Weak::upgrade) {
         return existing;
     }
-    cache.retain(|_, values| values.strong_count() > 0);
-    cache.insert(key, Arc::downgrade(&candidate));
+    // Charge a scan to at least as many insertions as entries it kept.
+    // Count replacements too, so a burst of live cards followed by churn
+    // on just one key eventually releases dead keys and spare buckets.
+    if cache.inserts_until_sweep == 0 {
+        cache.entries.retain(|_, values| values.strong_count() > 0);
+        let interval = cache.entries.len().max(64);
+        if cache.entries.capacity() > interval.saturating_mul(4) {
+            cache.entries.shrink_to(interval);
+        }
+        cache.inserts_until_sweep = interval;
+    }
+    cache.inserts_until_sweep -= 1;
+    cache.entries.insert(key, Arc::downgrade(&candidate));
     candidate
 }
 
@@ -554,16 +574,16 @@ impl Instance {
 		let IE=node_potentials[9];let SG=parameters[56];let ACS=staged[23]!=0.0;let ACV=0f64;
 		let ACW=L6([0f64;6]);let ACX=staged[24]!=0.0;let SL=parameters[55];let ADA=0f64;
 		let ADB=L2([0f64;2]);let ADC=staged[25]!=0.0;let SN=parameters[47];let SP=parameters[0];
-		let ADD=true;let SQ=L2([0f64;2]);let ADJ=0f64;let ADK=staged[26]!=0.0;let SS=parameters[45];
-		let ADN=0f64;let ADO=L2([0f64;2]);let IG=branch_unknown_flows[1];let ST=parameters[42];
-		let EL=parameters[50];let ADT=staged[27]!=0.0;let ADX=staged[28]!=0.0;let EO=0f64;
-		let SU=branch_unknown_flows[2];let AEE=L6([0f64;6]);let SW=parameters[49];let AEG=staged[30];
-		let EQ=branch_unknown_flows[4];let ER=parameters[48];let AEL=staged[31]!=0.0;
-		let AEO=staged[32]!=0.0;let IH=0f64;let AET=L6([0f64;6]);let AEU=staged[33]!=0.0;
+		let ADD=true;let SQ=L2([0f64;2]);let ADK=0f64;let ADL=staged[26]!=0.0;let SS=parameters[45];
+		let ADO=0f64;let ADP=L2([0f64;2]);let IG=branch_unknown_flows[1];let ST=parameters[42];
+		let EL=parameters[50];let ADU=staged[27]!=0.0;let ADY=staged[28]!=0.0;let EO=0f64;
+		let SU=branch_unknown_flows[2];let AEF=L6([0f64;6]);let SW=parameters[49];let AEH=staged[30];
+		let EQ=branch_unknown_flows[4];let ER=parameters[48];let AEM=staged[31]!=0.0;
+		let AEP=staged[32]!=0.0;let IH=0f64;let AEU=L6([0f64;6]);let AEV=staged[33]!=0.0;
 		let BJ=node_potentials[14];let EV=node_potentials[15];let BM=0f64;let IJ=0f64;
 		let IK=L3([0f64;3]);let IL=L2([0f64;2]);let SZ=5.5226012e-23f64;let TA=parameters[73];
-		let TC=staged[7];let EW=3.141592653589793f64;let CT=1f64;let IO=1f64;let AFX=staged[37];
-		let TJ=parameters[58];let AGG=L5([0f64;5]);let TQ=staged[38];let TR=node_potentials[16];
+		let TC=staged[7];let EW=3.141592653589793f64;let CT=1f64;let IO=1f64;let AFY=staged[37];
+		let TJ=parameters[58];let AGH=L5([0f64;5]);let TQ=staged[38];let TR=node_potentials[16];
 		let TT=staged[39];let TU=node_potentials[17];let TW=staged[40];let TX=node_potentials[18];
 		let TZ=staged[41];let UA=node_potentials[19];let C=0f64;
 		let S=CV-AN;let L=L2([0.0,1f64])- L2([AO,0.0]);let GI=BY-BZ;let CC=L2([0.0,CA])- L2([CB,0.0]);
@@ -935,91 +955,90 @@ impl Instance {
 		}else{
 		ADG=A;ADH=SQ;
 		}
-		let ADI=(ctx.checked_derivative_value(IF, ADG))+staged[6];
-		ADE=ADI;ADF=ADH;
+		let ADI=ctx.checked_derivative_value(IF, ADG);let ADJ=ADI+staged[6];
+		ADE=ADJ;ADF=ADH;
 		}else{
 		ADE=IF;ADF=SO;
 		}
 		SM=ADE;EJ=ADF;
 		}else{
-		SM=ADJ;EJ=SQ;
+		SM=ADK;EJ=SQ;
 		}
 		let SR;
 		let EK;
 		if ADC{
-		let ADL=(L2([CA,0.0])- L2([0.0,1f64]))/ SS;let ADM=0f64+((BY-CV)/SS);
-		SR=ADM;EK=ADL;
+		let ADM=(L2([CA,0.0])- L2([0.0,1f64]))/ SS;let ADN=0f64+((BY-CV)/SS);
+		SR=ADN;EK=ADM;
 		}else{
-		SR=ADN;EK=ADO;
+		SR=ADO;EK=ADP;
 		}
 		let BA;
 		let EM;
 		let EN;
-		let ADU;
 		let ADV;
 		let ADW;
-		if ADK{
-		let ADP=1f64* ST;let ADQ=A+(IG*ST);let ADR=EL*IG;let ADS=1f64* EL;
-		BA=ADQ;EM=ADR;EN=A;ADU=ADP;ADV=ADS;ADW=EO;
+		let ADX;
+		if ADL{
+		let ADQ=1f64* ST;let ADR=A+(IG*ST);let ADS=EL*IG;let ADT=1f64* EL;
+		BA=ADR;EM=ADS;EN=A;ADV=ADQ;ADW=ADT;ADX=EO;
 		}else{
-		let AEA;
 		let AEB;
-		if ADT{
-		let ADY=EL*IG;let ADZ=1f64* EL;
-		AEA=ADY;AEB=ADZ;
+		let AEC;
+		if ADU{
+		let ADZ=EL*IG;let AEA=1f64* EL;
+		AEB=ADZ;AEC=AEA;
 		}else{
-		AEA=A;AEB=EO;
+		AEB=A;AEC=EO;
 		}
-		BA=A;EM=A;EN=AEA;ADU=EO;ADV=EO;ADW=AEB;
+		BA=A;EM=A;EN=AEB;ADV=EO;ADW=EO;ADX=AEC;
 		}
 		let BB;
 		let BC;
-		if ADX{
+		if ADY{
 		let SV=AAA* SU;
-		let AEC=L6([0.0,0.0,0.0,0.0,0.0,(1f64* PF)])+ L6([SV[0],SV[1],SV[2],SV[3],SV[4],0.0]);
-		let AED=A+(SU*PF);
-		BB=AED;BC=AEC;
+		let AED=L6([0.0,0.0,0.0,0.0,0.0,(1f64* PF)])+ L6([SV[0],SV[1],SV[2],SV[3],SV[4],0.0]);
+		let AEE=A+(SU*PF);
+		BB=AEE;BC=AED;
 		}else{
-		BB=A;BC=AEE;
+		BB=A;BC=AEF;
 		}
-		let EP=SW*branch_unknown_flows[3];let AEF=1f64* SW;
+		let EP=SW*branch_unknown_flows[3];let AEG=1f64* SW;
 		let BD;
 		let ES;
 		let ET;
 		let BE;
-		let AEM;
 		let AEN;
-		if AEG!=0.0{
+		let AEO;
+		if AEH!=0.0{
 		let SX=AAB* EQ;
-		let AEH=L6([0.0,0.0,0.0,0.0,0.0,(1f64* PG)])+ L6([SX[0],SX[1],SX[2],SX[3],SX[4],0.0]);
-		let AEI=A+(EQ*PG);let AEJ=ER*EQ;let AEK=1f64* ER;
-		BD=AEI;ES=AEJ;ET=A;BE=AEH;AEM=AEK;AEN=IH;
+		let AEI=L6([0.0,0.0,0.0,0.0,0.0,(1f64* PG)])+ L6([SX[0],SX[1],SX[2],SX[3],SX[4],0.0]);
+		let AEJ=A+(EQ*PG);let AEK=ER*EQ;let AEL=1f64* ER;
+		BD=AEJ;ES=AEK;ET=A;BE=AEI;AEN=AEL;AEO=IH;
 		}else{
-		let AER;
 		let AES;
-		if AEL{
-		let AEP=ER*EQ;let AEQ=1f64* ER;
-		AER=AEP;AES=AEQ;
+		let AET;
+		if AEM{
+		let AEQ=ER*EQ;let AER=1f64* ER;
+		AES=AEQ;AET=AER;
 		}else{
-		AER=A;AES=IH;
+		AES=A;AET=IH;
 		}
-		BD=A;ES=A;ET=AER;BE=AET;AEM=IH;AEN=AES;
+		BD=A;ES=A;ET=AES;BE=AEU;AEN=IH;AEO=AET;
 		}
 		let BF;
 		let BG;
 		let BH;
 		let BI;
 		let EU;
-		let AEV;
 		let AEW;
 		let AEX;
+		let AEY;
 		let II;
 		let SY;
-		if AEO{
-		BF=A;BG=A;BH=A;BI=A;EU=A;AEV=BM;AEW=IJ;AEX=BM;
+		if AEP{
+		BF=A;BG=A;BH=A;BI=A;EU=A;AEW=BM;AEX=IJ;AEY=BM;
 		II=IK;SY=IL;
 		}else{
-		let AEY;
 		let AEZ;
 		let AFA;
 		let AFB;
@@ -1029,8 +1048,8 @@ impl Instance {
 		let AFF;
 		let AFG;
 		let AFH;
-		if AEU{
 		let AFI;
+		if AEV{
 		let AFJ;
 		let AFK;
 		let AFL;
@@ -1040,27 +1059,28 @@ impl Instance {
 		let AFP;
 		let AFQ;
 		let AFR;
+		let AFS;
 		if SP!=0.0{
 		let TB=(SZ*GL)*TA;let CS=(TB*AC)*TC;let IM=((((GM* SZ)* TA)* AC)+ (CZ* TB))* TC;let TD=IM* CS;
-		let IN=(B-(CS*CS)).sqrt();let TE=(-CS)*EW;let TF=A+BJ;let AFS=A+EV;
+		let IN=(B-(CS*CS)).sqrt();let TE=(-CS)*EW;let TF=A+BJ;let AFT=A+EV;
 		let TG=L2([(((IM* H)* EW)* BJ),0.0])+ L2([0.0,(CT* TE)]);
 		let TH=L2([((((TD+ TD)* H)/ (2f64*IN))* EV),0.0])+ L2([0.0,(IO* IN)]);
-		let AFT=L3([TG[0],TG[1],0.0])+ L3([TH[0],0.0,TH[1]]);let AFU=A+((TE*BJ)+(IN*EV));
-		let TI=-(CS*EW);let AFV=TI*BJ;let AFW=L2([(((IM* EW)* H)* BJ),0.0])+ L2([0.0,(CT* TI)]);
-		AFI=TF;AFJ=AFS;AFK=TF;AFL=AFU;AFM=AFV;AFN=CT;AFO=IO;AFP=CT;
-		AFQ=AFT;AFR=AFW;
+		let AFU=L3([TG[0],TG[1],0.0])+ L3([TH[0],0.0,TH[1]]);let AFV=A+((TE*BJ)+(IN*EV));
+		let TI=-(CS*EW);let AFW=TI*BJ;let AFX=L2([(((IM* EW)* H)* BJ),0.0])+ L2([0.0,(CT* TI)]);
+		AFJ=TF;AFK=AFT;AFL=TF;AFM=AFV;AFN=AFW;AFO=CT;AFP=IO;AFQ=CT;
+		AFR=AFU;AFS=AFX;
 		}else{
-		AFI=A;AFJ=A;AFK=A;AFL=A;AFM=A;AFN=BM;AFO=IJ;AFP=BM;
-		AFQ=IK;AFR=IL;
+		AFJ=A;AFK=A;AFL=A;AFM=A;AFN=A;AFO=BM;AFP=IJ;AFQ=BM;
+		AFR=IK;AFS=IL;
 		}
-		AEY=AFI;AEZ=AFJ;AFA=AFK;AFB=AFL;AFC=AFM;AFD=AFN;AFE=AFO;AFF=AFP;
-		AFG=AFQ;AFH=AFR;
+		AEZ=AFJ;AFA=AFK;AFB=AFL;AFC=AFM;AFD=AFN;AFE=AFO;AFF=AFP;AFG=AFQ;
+		AFH=AFR;AFI=AFS;
 		}else{
-		AEY=A;AEZ=A;AFA=A;AFB=A;AFC=A;AFD=BM;AFE=IJ;AFF=BM;
-		AFG=IK;AFH=IL;
+		AEZ=A;AFA=A;AFB=A;AFC=A;AFD=A;AFE=BM;AFF=IJ;AFG=BM;
+		AFH=IK;AFI=IL;
 		}
-		BF=AEY;BG=AEZ;BH=AFA;BI=AFB;EU=AFC;AEV=AFD;AEW=AFE;AEX=AFF;
-		II=AFG;SY=AFH;
+		BF=AEZ;BG=AFA;BH=AFB;BI=AFC;EU=AFD;AEW=AFE;AEX=AFF;AEY=AFG;
+		II=AFH;SY=AFI;
 		}
 		let BK=A+BJ;let BL=A+EV;
 		let BN;
@@ -1068,106 +1088,106 @@ impl Instance {
 		let BP;
 		let EX;
 		let CU;
-		let AGH;
 		let AGI;
 		let AGJ;
-		if AFX!=0.0{
-		let AFY=TJ*CD;let AFZ=1f64* TJ;let TK=-QM;let TL=F* TK;
+		let AGK;
+		if AFY!=0.0{
+		let AFZ=TJ*CD;let AGA=1f64* TJ;let TK=-QM;let TL=F* TK;
 		let TM=L3([0.0,0.0,((1f64* H)* D)])+ L3([TL[0],TL[1],0.0]);let TN=L* HT;
 		let TO=(DL* S)+ L3([TN[0],TN[1],0.0]);let TP=(TK*D)+(HT*S);
-		let AGA=((L5([TM[0],TM[1],0.0,0.0,TM[2]])+ L5([0.0,TO[0],TO[1],TO[2],0.0]))* ((2f64*((TP>=0f64) as u8 as f64))-E))* DJ;
-		let AGB=A+(DJ*(TP.abs()));let AGC=1f64/ CW;let AGD=A+(CD/CW);
-		BN=AGB;BO=AGD;BP=A;EX=AFY;CU=AGA;AGH=AGC;AGI=I;AGJ=AFZ;
+		let AGB=((L5([TM[0],TM[1],0.0,0.0,TM[2]])+ L5([0.0,TO[0],TO[1],TO[2],0.0]))* ((2f64*((TP>=0f64) as u8 as f64))-E))* DJ;
+		let AGC=A+(DJ*(TP.abs()));let AGD=1f64/ CW;let AGE=A+(CD/CW);
+		BN=AGC;BO=AGE;BP=A;EX=AFZ;CU=AGB;AGI=AGD;AGJ=I;AGK=AGA;
 		}else{
-		let AGE=1f64* 1e-12f64;let AGF=A+(CD*1e-12f64);
-		BN=A;BO=A;BP=AGF;EX=A;CU=AGG;AGH=I;AGI=AGE;AGJ=I;
+		let AGF=1f64* 1e-12f64;let AGG=A+(CD*1e-12f64);
+		BN=A;BO=A;BP=AGG;EX=A;CU=AGH;AGI=I;AGJ=AGF;AGK=I;
 		}
-		let AGM;
+		let AGN;
 		let IP;
 		if TQ!=0.0{
-		let AGK=L3([0.0,0.0,1f64]);
-		AGM=TR;IP=AGK;
+		let AGL=L3([0.0,0.0,1f64]);
+		AGN=TR;IP=AGL;
 		}else{
-		let AGL=L3([EI[0],EI[1],0.0]);
-		AGM=SK;IP=AGL;
+		let AGM=L3([EI[0],EI[1],0.0]);
+		AGN=SK;IP=AGM;
 		}
-		let BQ=A+AGM;
-		let AGQ;
+		let BQ=A+AGN;
 		let AGR;
+		let AGS;
 		if TQ!=0.0{
-		let AGN=IE-AN;let TS=L2([0.0,1f64])- L2([AO,0.0]);let AGO=L3([TS[0],TS[1],0.0]);
-		AGQ=AGN;AGR=AGO;
+		let AGO=IE-AN;let TS=L2([0.0,1f64])- L2([AO,0.0]);let AGP=L3([TS[0],TS[1],0.0]);
+		AGR=AGO;AGS=AGP;
 		}else{
-		let AGP=L3([0.0,0.0,1f64]);
-		AGQ=TR;AGR=AGP;
+		let AGQ=L3([0.0,0.0,1f64]);
+		AGR=TR;AGS=AGQ;
 		}
-		let IQ=AGR- L3([EI[0],EI[1],0.0]);let BR=A+(AGQ-SK);
-		let AGU;
+		let IQ=AGS- L3([EI[0],EI[1],0.0]);let BR=A+(AGR-SK);
+		let AGV;
 		let IR;
 		if TT!=0.0{
-		let AGS=L3([0.0,0.0,1f64]);
-		AGU=TU;IR=AGS;
+		let AGT=L3([0.0,0.0,1f64]);
+		AGV=TU;IR=AGT;
 		}else{
-		let AGT=L3([EJ[0],EJ[1],0.0]);
-		AGU=SM;IR=AGT;
+		let AGU=L3([EJ[0],EJ[1],0.0]);
+		AGV=SM;IR=AGU;
 		}
-		let BS=A+AGU;
-		let AGY;
+		let BS=A+AGV;
 		let AGZ;
+		let AHA;
 		if TT!=0.0{
-		let AGV=GK-BY;let TV=L2([0.0,1f64])- L2([CA,0.0]);let AGW=L3([TV[0],TV[1],0.0]);
-		AGY=AGV;AGZ=AGW;
+		let AGW=GK-BY;let TV=L2([0.0,1f64])- L2([CA,0.0]);let AGX=L3([TV[0],TV[1],0.0]);
+		AGZ=AGW;AHA=AGX;
 		}else{
-		let AGX=L3([0.0,0.0,1f64]);
-		AGY=TU;AGZ=AGX;
+		let AGY=L3([0.0,0.0,1f64]);
+		AGZ=TU;AHA=AGY;
 		}
-		let IS=AGZ- L3([EJ[0],EJ[1],0.0]);let BT=A+(AGY-SM);
-		let AHC;
+		let IS=AHA- L3([EJ[0],EJ[1],0.0]);let BT=A+(AGZ-SM);
+		let AHD;
 		let IT;
 		if TW!=0.0{
-		let AHA=L3([0.0,0.0,1f64]);
-		AHC=TX;IT=AHA;
+		let AHB=L3([0.0,0.0,1f64]);
+		AHD=TX;IT=AHB;
 		}else{
-		let AHB=L3([EK[0],EK[1],0.0]);
-		AHC=SR;IT=AHB;
+		let AHC=L3([EK[0],EK[1],0.0]);
+		AHD=SR;IT=AHC;
 		}
-		let BU=A+AHC;
-		let AHG;
+		let BU=A+AHD;
 		let AHH;
+		let AHI;
 		if TW!=0.0{
-		let AHD=BY-CV;let TY=L2([CA,0.0])- L2([0.0,1f64]);let AHE=L3([TY[0],TY[1],0.0]);
-		AHG=AHD;AHH=AHE;
+		let AHE=BY-CV;let TY=L2([CA,0.0])- L2([0.0,1f64]);let AHF=L3([TY[0],TY[1],0.0]);
+		AHH=AHE;AHI=AHF;
 		}else{
-		let AHF=L3([0.0,0.0,1f64]);
-		AHG=TX;AHH=AHF;
+		let AHG=L3([0.0,0.0,1f64]);
+		AHH=TX;AHI=AHG;
 		}
-		let IU=AHH- L3([EK[0],EK[1],0.0]);let BV=A+(AHG-SR);
-		let AHK;
+		let IU=AHI- L3([EK[0],EK[1],0.0]);let BV=A+(AHH-SR);
+		let AHL;
 		let AL;
 		if TZ!=0.0{
-		let AHI=L7([0.0,0.0,0.0,0.0,0.0,0.0,1f64]);
-		AHK=UA;AL=AHI;
+		let AHJ=L7([0.0,0.0,0.0,0.0,0.0,0.0,1f64]);
+		AHL=UA;AL=AHJ;
 		}else{
-		let AHJ=L7([EG[0],EG[1],EG[2],EG[3],EG[4],EG[5],0.0]);
-		AHK=SF;AL=AHJ;
+		let AHK=L7([EG[0],EG[1],EG[2],EG[3],EG[4],EG[5],0.0]);
+		AHL=SF;AL=AHK;
 		}
-		let BW=A+AHK;
-		let AHO;
+		let BW=A+AHL;
+		let AHP;
 		let UC;
 		if TZ!=0.0{
-		let AHL=IC-AN;let UB=L2([0.0,1f64])- L2([AO,0.0]);let AHM=L3([UB[0],UB[1],0.0]);
-		AHO=AHL;UC=AHM;
+		let AHM=IC-AN;let UB=L2([0.0,1f64])- L2([AO,0.0]);let AHN=L3([UB[0],UB[1],0.0]);
+		AHP=AHM;UC=AHN;
 		}else{
-		let AHN=L3([0.0,0.0,1f64]);
-		AHO=UA;UC=AHN;
+		let AHO=L3([0.0,0.0,1f64]);
+		AHP=UA;UC=AHO;
 		}
 		let AM=L7([0.0,0.0,UC[0],0.0,UC[1],0.0,UC[2]])- L7([EG[0],EG[1],EG[2],EG[3],EG[4],EG[5],0.0]);
-		let BX=A+(AHO-SF);let UD=CP[0];let UE=CP[1];let UF=CP[2];let UG=CP[3];let UH=CP[4];let EY=1f64;
-		let UI=DL[0];let UJ=DL[1];let UK=DL[2];let UL=HU[0];let UM=HU[1];let UN=HU[2];let UO=ADU;
+		let BX=A+(AHP-SF);let UD=CP[0];let UE=CP[1];let UF=CP[2];let UG=CP[3];let UH=CP[4];let EY=1f64;
+		let UI=DL[0];let UJ=DL[1];let UK=DL[2];let UL=HU[0];let UM=HU[1];let UN=HU[2];let UO=ADV;
 		let UP=BC[0];let UQ=BC[1];let UR=BC[2];let US=BC[3];let UT=BC[4];let UU=BC[5];let UV=BE[0];
-		let UW=BE[1];let UX=BE[2];let UY=BE[3];let UZ=BE[4];let VA=BE[5];let VB=AEV;let VC=AEW;
-		let VD=AEX;let VE=II[0];let VF=II[1];let VG=II[2];let VH=CT;let VI=IO;let VJ=CU[0];let VK=CU[1];
-		let VL=CU[2];let VM=CU[3];let VN=CU[4];let VO=AGH;let VP=AGI;let VQ=IP[0];let VR=IP[1];
+		let UW=BE[1];let UX=BE[2];let UY=BE[3];let UZ=BE[4];let VA=BE[5];let VB=AEW;let VC=AEX;
+		let VD=AEY;let VE=II[0];let VF=II[1];let VG=II[2];let VH=CT;let VI=IO;let VJ=CU[0];let VK=CU[1];
+		let VL=CU[2];let VM=CU[3];let VN=CU[4];let VO=AGI;let VP=AGJ;let VQ=IP[0];let VR=IP[1];
 		let VS=IP[2];let VT=IQ[0];let VU=IQ[1];let VV=IQ[2];let VW=IR[0];let VX=IR[1];let VY=IR[2];
 		let VZ=IS[0];let WA=IS[1];let WB=IS[2];let WC=IT[0];let WD=IT[1];let WE=IT[2];let WF=IU[0];
 		let WG=IU[1];let WH=IU[2];let WI=AL[0];let WJ=AL[1];let WK=AL[2];let WL=AL[3];let WM=AL[4];
@@ -1176,8 +1196,8 @@ impl Instance {
 		let FE=DZ[3];let FF=EA[0];let FG=EA[1];let FH=EA[2];let FI=EA[3];let FJ=EB[0];let FK=EB[1];
 		let FL=EB[2];let FM=EB[3];let FN=EC[0];let FO=EC[1];let FP=EC[2];let FQ=EC[3];let FR=SA[0];
 		let FS=SA[1];let FT=SC[0];let FU=SC[1];let FV=ID[0];let FW=ID[1];let FX=ID[2];let FY=SH[0];
-		let FZ=SH[1];let GA=ADV;let GB=ADW;let GC=AEF;let GD=AEM;let GE=AEN;let GF=SY[0];let GG=SY[1];
-		let GH=AGJ;
+		let FZ=SH[1];let GA=ADW;let GB=ADX;let GC=AEG;let GD=AEN;let GE=AEO;let GF=SY[0];let GG=SY[1];
+		let GH=AGK;
         {
             let record = &mut *self.canonical_output_record;
             record[0] = J;

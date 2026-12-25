@@ -170,19 +170,27 @@ pub(super) fn canonical_temperature_preprocess(
 }
 
 
-static CANONICAL_MODEL_CACHE: OnceLock<Mutex<HashMap<Box<[u64]>, Weak<CanonicalModelValues>>>> = OnceLock::new();
+static CANONICAL_MODEL_CACHE: OnceLock<Mutex<CanonicalModelCache>> = OnceLock::new();
 
-fn canonical_model_cache() -> &'static Mutex<HashMap<Box<[u64]>, Weak<CanonicalModelValues>>> {
-    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct CanonicalModelCache {
+    entries: HashMap<Box<[u64]>, Weak<CanonicalModelValues>>,
+    inserts_until_sweep: usize,
+}
+
+fn canonical_model_cache() -> &'static Mutex<CanonicalModelCache> {
+    CANONICAL_MODEL_CACHE.get_or_init(|| Mutex::new(CanonicalModelCache {
+        entries: HashMap::new(),
+        inserts_until_sweep: 64,
+    }))
 }
 
 fn canonical_model_cache_lookup(key: &[u64]) -> Option<Arc<CanonicalModelValues>> {
     let mut cache = canonical_model_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let found = cache.get(key).and_then(Weak::upgrade);
+    let found = cache.entries.get(key)?.upgrade();
     if found.is_none() {
-        cache.remove(key);
+        cache.entries.remove(key);
     }
     found
 }
@@ -194,11 +202,23 @@ fn canonical_model_cache_intern(
     let mut cache = canonical_model_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(existing) = cache.get(key.as_ref()).and_then(Weak::upgrade) {
+    // Another instance may have finished the same card outside the lock.
+    if let Some(existing) = cache.entries.get(key.as_ref()).and_then(Weak::upgrade) {
         return existing;
     }
-    cache.retain(|_, values| values.strong_count() > 0);
-    cache.insert(key, Arc::downgrade(&candidate));
+    // Charge a scan to at least as many insertions as entries it kept.
+    // Count replacements too, so a burst of live cards followed by churn
+    // on just one key eventually releases dead keys and spare buckets.
+    if cache.inserts_until_sweep == 0 {
+        cache.entries.retain(|_, values| values.strong_count() > 0);
+        let interval = cache.entries.len().max(64);
+        if cache.entries.capacity() > interval.saturating_mul(4) {
+            cache.entries.shrink_to(interval);
+        }
+        cache.inserts_until_sweep = interval;
+    }
+    cache.inserts_until_sweep -= 1;
+    cache.entries.insert(key, Arc::downgrade(&candidate));
     candidate
 }
 
@@ -587,7 +607,7 @@ impl Instance {
 		let AL=V/AG;let BN=BM/ AG;let AM=BO*AL;let BP=(BN* BO)* AM;let BQ=(B+(AM*AM)).sqrt();
 		let N=BR*(AL.abs());let BS=(BN* ((2f64*((AL>=0f64) as u8 as f64))-1f64))* BR;let BT=N*N;
 		let BU=BS* N;let AN=B+(BT*N);let FY=(((B-L)-M)+(L*BQ))+(M*(AN.va_powf(BV)));
-		let FZ=(((BP+ BP)/ (2f64*BQ))* L)+ (((((BU+ BU)* N)+ (BS* BT))* (BV*((AN+(((AN==0f64) as u8 as f64)*2.2250738585072014e-308f64)).va_powf(-0.6666666666666667f64))))* M);
+		let FZ=(((BP+ BP)/ (2f64*BQ))* L)+ (((((BU+ BU)* N)+ (BS* BT))* (BV*((AN+(((AN==0f64) as u8 as f64)*2.2250738585072014e-308f64)).va_powf((-0.6666666666666667f64)))))* M);
 		GB=FY;GC=FZ;
 		}else{
 		GB=B;GC=GA;

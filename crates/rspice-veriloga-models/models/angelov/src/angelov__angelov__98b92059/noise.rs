@@ -256,7 +256,7 @@ impl Instance {
 		let FN;
 		let LD;
 		if KQ{
-		let KR=rspice_limexp((AP*((-1f64*T).va_tanh())));let KS=AK-T;let KT=AX-T;
+		let KR=rspice_limexp((AP*(((-1f64)*T).va_tanh())));let KS=AK-T;let KT=AX-T;
 		LA=KS;FN=KR;LD=KT;
 		}else{
 		let KU=rspice_limexp(((-AP)*T));
@@ -910,7 +910,7 @@ impl Instance {
 		let LQ;
 		let OO;
 		if Q!=0.0{
-		let KO=(5.5226012e-23f64*D)*EL;let PZ=1f64* -1f64;
+		let KO=(5.5226012e-23f64*D)*EL;let PZ=1f64* (-1f64);
 		LP=B;LQ=KO;OO=PZ;
 		}else{
 		LP=A;LQ=A;OO=BU;
@@ -1156,7 +1156,7 @@ impl Instance {
 		}else{
 		GZ
 		};
-		let QC=GZ* -1f64;
+		let QC=GZ* (-1f64);
 		let HH=OP;let HI=OR;let HJ=OT;let HK=OV;let HL=OW;let HM=OX;let HN=OY;let HO=OZ;
 		let HP=PA;let HQ=PB;let HR=PC;let HS=PS;let HT=PT;let HU=PU;let HV=PV;let HW=PY;
 		let HX=QC;

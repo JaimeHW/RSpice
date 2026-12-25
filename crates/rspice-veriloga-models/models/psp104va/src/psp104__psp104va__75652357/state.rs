@@ -820,7 +820,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 662];
+pub(crate) type CanonicalModelValues = [f64; 666];
 pub struct Instance {
 	pub nodes: [usize; 20],
 	pub branches: [usize; 0],
@@ -838,9 +838,9 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 34]>,
 	pub(crate) canonical_reactive: Box<[f64; 96]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 136]>,
+	pub(crate) canonical_output_record: Box<[f64; 158]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 2076]>,
+	pub(crate) canonical_staged: Box<[f64; 2111]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -1876,7 +1876,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(239);
+		let mut values = Vec::with_capacity(261);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -1901,7 +1901,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 239);
+		debug_assert_eq!(state.values.len(), 261);
 		debug_assert_eq!(state.flags.len(), 14);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -1957,7 +1957,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(136);
+		let (record, remaining) = rollback_values.split_at(158);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
@@ -2217,7 +2217,7 @@ impl Instance {
 	// Keep debug-build stack use bounded on small-stack desktop, browser, and mobile threads.
 	#[inline(never)]
 	fn finalize_parameter_vector_chunk_0(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {
-		if (if model_storage { PARAMETER_MODEL_FLAGS[34] || PARAMETER_DUAL_SCOPE_FLAGS[34] } else { !PARAMETER_MODEL_FLAGS[34] }) && !param_given[34] {
+		if !model_storage && !param_given[34] {
 			let value = {
 				params[32]
 			};

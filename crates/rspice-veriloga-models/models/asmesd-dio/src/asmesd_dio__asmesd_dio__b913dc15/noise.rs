@@ -17,7 +17,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 46];
+		let mut prepared = [0.0; 53];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -45,7 +45,7 @@ impl Instance {
 		let staged = &prepared[..];
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10])];
 		let B=0f64;let Z=173.14999999999998f64;let AC=1300f64;let AE=173.14999999999998f64;let A=1f64;
-		let S=parameters[29];let C=80f64;let U=parameters[4];let BJ=-1f64;let BL=staged[37]!=0.0;
+		let S=parameters[29];let C=80f64;let U=parameters[4];let BJ=-1f64;let BL=staged[44]!=0.0;
 		let V=parameters[27];
 		let G=(temperature+node_potentials[2])+parameters[45];let Y=G>173.14999999999998f64;
 		let AA=if Y{
@@ -87,7 +87,7 @@ impl Instance {
 		if AO{
 		AW=E;
 		}else{
-		let AP=E<=-37f64;
+		let AP=E<=(-37f64);
 		let AX=if AP{
 		let AQ=E.va_exp();
 		AQ
@@ -102,7 +102,7 @@ impl Instance {
 		if AS{
 		AY=F;
 		}else{
-		let AT=F<=-37f64;
+		let AT=F<=(-37f64);
 		let AZ=if AT{
 		let AU=F.va_exp();
 		AU
@@ -120,7 +120,7 @@ impl Instance {
 		let BB=Q>B;
 		let BI;
 		if BB{
-		let K=((-1f64*D)*U)/((parameters[3]*H)*(if !((U-D)).is_nan()&&((U-D)>=1e-3f64||(1e-3f64).is_nan()){(U-D)}else{1e-3f64}));
+		let K=(((-1f64)*D)*U)/((parameters[3]*H)*(if !((U-D)).is_nan()&&((U-D)>=1e-3f64||(1e-3f64).is_nan()){(U-D)}else{1e-3f64}));
 		let BC=K>C;
 		let BE;
 		let BF;
@@ -261,7 +261,7 @@ impl Instance {
 		if BY{
 		CG=E;
 		}else{
-		let BZ=E<=-37f64;
+		let BZ=E<=(-37f64);
 		let CH=if BZ{
 		let CA=E.va_exp();
 		CA
@@ -276,7 +276,7 @@ impl Instance {
 		if CC{
 		CI=F;
 		}else{
-		let CD=F<=-37f64;
+		let CD=F<=(-37f64);
 		let CJ=if CD{
 		let CE=F.va_exp();
 		CE
@@ -294,7 +294,7 @@ impl Instance {
 		let CL=U>B;
 		let CS;
 		if CL{
-		let P=((-1f64*D)*Z)/((parameters[3]*I)*(if !((Z-D)).is_nan()&&((Z-D)>=1e-3f64||(1e-3f64).is_nan()){(Z-D)}else{1e-3f64}));
+		let P=(((-1f64)*D)*Z)/((parameters[3]*I)*(if !((Z-D)).is_nan()&&((Z-D)>=1e-3f64||(1e-3f64).is_nan()){(Z-D)}else{1e-3f64}));
 		let CM=P>C;
 		let CO;
 		let CP;
@@ -404,13 +404,13 @@ impl Instance {
 		}else{
 		AW
 		};
-		let EC=AW* -1f64;
+		let EC=AW* (-1f64);
 		let EB=if DX!=0.0{
 		AZ
 		}else{
 		AX
 		};
-		let ED=AX* -1f64;
+		let ED=AX* (-1f64);
 		let BA=1f64;let BB=1f64;let BC=EA;let BD=EC;let BE=EB;let BF=ED;
 		let process_0_active = AS != 0.0;
 		let process_0_psd = (AT).abs();

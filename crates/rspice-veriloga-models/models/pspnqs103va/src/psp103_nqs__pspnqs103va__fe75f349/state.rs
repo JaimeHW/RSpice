@@ -743,7 +743,6 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 509];
 pub struct Instance {
 	pub nodes: [usize; 29],
 	pub branches: [usize; 18],
@@ -761,13 +760,7 @@ pub struct Instance {
 	pub(crate) event_state_candidate: Box<[f64; 16]>,
 	pub(crate) canonical_reactive: Box<[f64; 186]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
-	pub(crate) canonical_output_record: Box<[f64; 195]>,
-	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 1852]>,
-	pub(crate) canonical_instance_valid: bool,
-	pub(crate) canonical_temperature_valid: bool,
-	pub(crate) canonical_temperature: f64,
-	pub(crate) canonical_thermal_voltage: f64,
+	pub(crate) canonical_output_record: Box<[f64; 367]>,
 }
 
 impl Clone for Instance {
@@ -791,12 +784,6 @@ impl Clone for Instance {
 			canonical_reactive: self.canonical_reactive.clone(),
 			charge_balance: self.charge_balance.clone(),
 			canonical_output_record: self.canonical_output_record.clone(),
-			canonical_model_values: self.canonical_model_values.clone(),
-			canonical_staged: self.canonical_staged.clone(),
-			canonical_instance_valid: self.canonical_instance_valid,
-			canonical_temperature_valid: self.canonical_temperature_valid,
-			canonical_temperature: self.canonical_temperature,
-			canonical_thermal_voltage: self.canonical_thermal_voltage,
 		}
 	}
 }
@@ -1646,12 +1633,6 @@ impl Instance {
 			canonical_reactive: boxed_zero_f64_array(),
 			charge_balance: Default::default(),
 			canonical_output_record: boxed_zero_f64_array(),
-			canonical_model_values: None,
-			canonical_staged: boxed_zero_f64_array(),
-			canonical_instance_valid: false,
-			canonical_temperature_valid: false,
-			canonical_temperature: 0.0,
-			canonical_thermal_voltage: 0.0,
 		};
 		instance.apply_parameters(assignments)?;
 		Ok(instance)
@@ -1659,7 +1640,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
-		let mut values = Vec::with_capacity(316);
+		let mut values = Vec::with_capacity(488);
 		values.extend_from_slice(&self.stamp_state.ddt_current);
 		values.extend_from_slice(&self.stamp_state.ddt_previous);
 		values.extend_from_slice(&self.stamp_state.ddt_older);
@@ -1684,7 +1665,7 @@ impl Instance {
 
 	#[doc(hidden)]
 	pub fn restore_rollback_state(&mut self, state: &GeneratedVerilogARollbackState) {
-		debug_assert_eq!(state.values.len(), 316);
+		debug_assert_eq!(state.values.len(), 488);
 		debug_assert_eq!(state.flags.len(), 32);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
@@ -1740,7 +1721,7 @@ impl Instance {
 		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
 		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
 		rollback_flags = remaining;
-		let (record, remaining) = rollback_values.split_at(195);
+		let (record, remaining) = rollback_values.split_at(367);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
 		debug_assert!(rollback_values.is_empty());
@@ -2027,22 +2008,13 @@ impl Instance {
 
 	#[inline]
 	fn invalidate_parameter_caches(&mut self, index: usize) {
-		if PARAMETER_MODEL_FLAGS[index] {
-			self.canonical_model_values = None;
-		}
-		self.canonical_instance_valid = false;
-		self.canonical_temperature_valid = false;
+		let _ = index;
 	}
 
 	#[inline]
 	pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), String> {
 		if multiplicity.is_finite() && multiplicity > 0.0 {
-			let changed = self.multiplicity.to_bits() != multiplicity.to_bits();
 			self.multiplicity = multiplicity;
-			if changed {
-				self.canonical_instance_valid = false;
-				self.canonical_temperature_valid = false;
-			}
 			Ok(())
 		} else {
 			Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", multiplicity))
@@ -2060,8 +2032,6 @@ impl Instance {
 		}
 		if flags != self.port_connected {
 			self.port_connected = flags;
-			self.canonical_instance_valid = false;
-			self.canonical_temperature_valid = false;
 		}
 		Ok(())
 	}

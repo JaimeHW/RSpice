@@ -18,7 +18,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 69];
+		let mut prepared = [0.0; 78];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -48,7 +48,7 @@ impl Instance {
 		let B=0f64;let AY=173.14999999999998f64;let BB=1300f64;let BD=173.14999999999998f64;
 		let R=parameters[29];let AD=node_potentials[5];let A=1f64;let AI=parameters[59];let C=80f64;
 		let H=37f64;let I=-37f64;let W=parameters[8];let AM=parameters[4];let AN=parameters[57];
-		let DV=-1f64;let DX=staged[58]!=0.0;let AS=parameters[27];let AU=3.2043836e-19f64;
+		let DV=-1f64;let DX=staged[67]!=0.0;let AS=parameters[27];let AU=3.2043836e-19f64;
 		let Q=(temperature+node_potentials[3])+parameters[45];let AX=Q>173.14999999999998f64;
 		let AZ=if AX{
 		Q
@@ -125,7 +125,7 @@ impl Instance {
 		let CA=AH>B;
 		let DR;
 		if CA{
-		let X=((-1f64*D)*AM)/((parameters[3]*E)*(if !((AM-D)).is_nan()&&((AM-D)>=1e-3f64||(1e-3f64).is_nan()){(AM-D)}else{1e-3f64}));
+		let X=(((-1f64)*D)*AM)/((parameters[3]*E)*(if !((AM-D)).is_nan()&&((AM-D)>=1e-3f64||(1e-3f64).is_nan()){(AM-D)}else{1e-3f64}));
 		let CB=X>C;
 		let CD;
 		let CE;
@@ -443,7 +443,7 @@ impl Instance {
 		let EL=AP>B;
 		let GC;
 		if EL{
-		let AC=((-1f64*D)*AV)/((parameters[3]*E)*(if !((AV-D)).is_nan()&&((AV-D)>=1e-3f64||(1e-3f64).is_nan()){(AV-D)}else{1e-3f64}));
+		let AC=(((-1f64)*D)*AV)/((parameters[3]*E)*(if !((AV-D)).is_nan()&&((AV-D)>=1e-3f64||(1e-3f64).is_nan()){(AV-D)}else{1e-3f64}));
 		let EM=AC>C;
 		let EO;
 		let EP;
@@ -674,19 +674,19 @@ impl Instance {
 		}else{
 		CF
 		};
-		let IA=CF* -1f64;
+		let IA=CF* (-1f64);
 		let HY=if HS!=0.0{
 		CK
 		}else{
 		CH
 		};
-		let IB=CH* -1f64;
+		let IB=CH* (-1f64);
 		let HZ=if HT!=0.0{
 		CJ
 		}else{
 		CG
 		};
-		let IC=CG* -1f64;
+		let IC=CG* (-1f64);
 		let CL=1f64;let CM=1f64;let CN=1f64;let CO=HX;let CP=IA;let CQ=HY;let CR=IB;let CS=HZ;
 		let CT=IC;
 		let process_0_active = BZ != 0.0;

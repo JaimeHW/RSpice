@@ -5,6 +5,7 @@ use super::state::Instance;
 use rspice_veriloga_runtime::GeneratedEvalContext;
 pub use rspice_veriloga_runtime::{GeneratedNoiseComplex, GeneratedNoiseDescriptor, GeneratedNoiseEndpoint, GeneratedNoiseEvaluation, GeneratedNoiseEvaluationError, GeneratedNoiseEvaluationRef, GeneratedNoiseInjectionDescriptor, GeneratedNoiseInjectionEvaluation, GeneratedNoiseKind, GeneratedNoiseProcessDescriptor, GeneratedNoiseProcessEvaluationRef, GeneratedNoiseProcessVisitor, GeneratedNoiseVisitor};
 
+use rspice_veriloga_runtime::integer;
 pub static NOISE_SOURCES: [GeneratedNoiseDescriptor; 15] = [
 	GeneratedNoiseDescriptor { mechanism: "WHITE_BI_EI_IBEI_SHOT_NOISE", label: Some("Ibei shot noise"), kind: GeneratedNoiseKind::White, equation: 31, is_current: true, branch_ordinal: None, pos: GeneratedNoiseEndpoint { local_node: Some(8), name: "bi", is_internal: true }, neg: GeneratedNoiseEndpoint { local_node: Some(9), name: "ei", is_internal: true }, table_len: 0, table_log_interp: false },
 	GeneratedNoiseDescriptor { mechanism: "FLICKER_BI_EI_IBEI_FLICKER_NOISE", label: Some("Ibei flicker noise"), kind: GeneratedNoiseKind::Flicker, equation: 32, is_current: true, branch_ordinal: None, pos: GeneratedNoiseEndpoint { local_node: Some(8), name: "bi", is_internal: true }, neg: GeneratedNoiseEndpoint { local_node: Some(9), name: "ei", is_internal: true }, table_len: 0, table_log_interp: false },
@@ -427,9 +428,9 @@ impl Instance {
 		let RD=(CX*(Q.va_powf(FZ)))*(((GB*AR)/GV).va_exp());
 		let RE=(CY*(Q.va_powf(GD)))*(((GE*AR)/GW).va_exp());let GX=A+(AY*parameters[129]);let RF=BU*GX;
 		let RG=BW*GX;let GY=D*(C/Q);let HA=(3f64*C)*(Q.va_ln());let HB=Q-A;
-		let HC=(((GY*((((((S*GZ)*Q)/C).va_exp())-((((-0.5f64*GZ)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(FP*HB);
+		let HC=(((GY*((((((S*GZ)*Q)/C).va_exp())-(((((-0.5f64)*GZ)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(FP*HB);
 		let HD=D*C;let AO=HC+(HD*((S*(A+((A+(AE*(((-HC)/C).va_exp()))).sqrt()))).va_ln()));
-		let HF=(((GY*((((((S*HE)*Q)/C).va_exp())-((((-0.5f64*HE)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(GA*HB);
+		let HF=(((GY*((((((S*HE)*Q)/C).va_exp())-(((((-0.5f64)*HE)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(GA*HB);
 		let V=HF+(HD*((S*(A+((A+(AE*(((-HF)/C).va_exp()))).sqrt()))).va_ln()));
 		let HG=(parameters[19]*(Q.va_powf(CL)))*((GR/C).va_exp());
 		let HH=parameters[18]*(Q.va_powf(parameters[112]));
@@ -2601,7 +2602,7 @@ impl Instance {
 		let BKT=BKR+BKS;
 		BLY=BKT;
 		}else{
-		let IC=(AE*DG)*DG;let ID=-0.5f64*(BD+(((BD*BD)+IC).sqrt()));let CD=A-AS;let DJ=R+BD;
+		let IC=(AE*DG)*DG;let ID=(-0.5f64)*(BD+(((BD*BD)+IC).sqrt()));let CD=A-AS;let DJ=R+BD;
 		let IE=(S*(DJ-(((DJ*DJ)+IC).sqrt())))-BD;let IF=A-BC;let IG=(R-IE)+ID;
 		let BKU=(((DF*((A-(IE/AO)).va_powf(CD)))/CD)+(((IF.va_powf((-AS)))*IG)*(A+(((S*AS)*IG)/(AO*IF)))))-((DF*((A-(ID/AO)).va_powf(CD)))/CD);
 		BLY=BKU;
@@ -2613,7 +2614,7 @@ impl Instance {
 		let BLE;
 		let BLG;
 		if BKW{
-		let CE=A-BC;let IH=CE.va_powf((-1f64-AI));let BKX=(V*(A-((IH*CE)*CE)))/(A-AI);
+		let CE=A-BC;let IH=CE.va_powf(((-1f64)-AI));let BKX=(V*(A-((IH*CE)*CE)))/(A-AI);
 		let BKY=(DL*(CE+(((S*AI)*DL)/V)))*IH;
 		BLE=BKX;BLG=BKY;
 		}else{
@@ -2653,7 +2654,7 @@ impl Instance {
 		let BLM=BLL-((V*(A-((A-(IN/V)).va_powf(CG))))/CG);
 		BLM
 		}else{
-		let IU=(AE*BS)*BS;let IV=-0.5f64*(Z+(((Z*Z)+IU).sqrt()));let CH=A-AI;let DQ=X+Z;
+		let IU=(AE*BS)*BS;let IV=(-0.5f64)*(Z+(((Z*Z)+IU).sqrt()));let CH=A-AI;let DQ=X+Z;
 		let IW=(S*(DQ-(((DQ*DQ)+IU).sqrt())))-Z;
 		let BLN=(((DK*((A-(IW/V)).va_powf(CH)))/CH)+(((A-BC).va_powf((-AI)))*((X-IW)+IV)))-((DK*((A-(IV/V)).va_powf(CH)))/CH);
 		BLN
@@ -2952,6 +2953,7 @@ impl Instance {
 		let JS=(CC+(C*((JQ-JR)-(((JQ+A)/(JR+A)).va_ln()))))*DA;
 		let JT=(HP*JS)/(DA*(A+(((S*HP)*BQF)*(((CC*CC)+0.01f64).sqrt()))));
 		let BQG=JS/((A+(JT*JT)).sqrt());
+		let BRP=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, parameters[2]));
 		let BQT=AP*(BQI+(EO*R));let BQU=AP*(BQM+(EO*Y));let BQV=AP*BML;let BQW=AP*(BQQ+(EO*AG));
 		let BQX=AP*BQG;let BQY=AP*BQR;
 		let JX;
@@ -3252,6 +3254,7 @@ impl Instance {
 		let branch_unknown_flows: [f64; 0] = [];
 		let limit = |_operator: usize, proposed: f64, _candidate: f64| proposed;
 		let limit_previous = |_operator: usize, proposed: f64| proposed;
+		use rspice_veriloga_runtime::integer;
 		let B=0f64;let LT=event_state[0];let LU=event_state[1];let LV=event_state[2];
 		let LW=event_state[3];let LX=event_state[7];let LY=event_state[8];let LZ=event_state[11];
 		let MA=event_state[12];let MB=ctx.analysis_initial_step();let A=1f64;
@@ -3647,9 +3650,9 @@ impl Instance {
 		let RS=(CX*(Q.va_powf(FZ)))*(((GB*AR)/GV).va_exp());
 		let RT=(CY*(Q.va_powf(GD)))*(((GE*AR)/GW).va_exp());let GX=A+(AY*parameters[129]);let RU=BU*GX;
 		let RV=BW*GX;let GY=D*(C/Q);let HA=(3f64*C)*(Q.va_ln());let HB=Q-A;
-		let HC=(((GY*((((((S*GZ)*Q)/C).va_exp())-((((-0.5f64*GZ)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(FP*HB);
+		let HC=(((GY*((((((S*GZ)*Q)/C).va_exp())-(((((-0.5f64)*GZ)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(FP*HB);
 		let HD=D*C;let AO=HC+(HD*((S*(A+((A+(AE*(((-HC)/C).va_exp()))).sqrt()))).va_ln()));
-		let HF=(((GY*((((((S*HE)*Q)/C).va_exp())-((((-0.5f64*HE)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(GA*HB);
+		let HF=(((GY*((((((S*HE)*Q)/C).va_exp())-(((((-0.5f64)*HE)*Q)/C).va_exp())).va_ln()))*Q)-HA)-(GA*HB);
 		let V=HF+(HD*((S*(A+((A+(AE*(((-HF)/C).va_exp()))).sqrt()))).va_ln()));
 		let HG=(parameters[19]*(Q.va_powf(CL)))*((GR/C).va_exp());
 		let HH=parameters[18]*(Q.va_powf(parameters[112]));
@@ -5821,7 +5824,7 @@ impl Instance {
 		let BLI=BLG+BLH;
 		BMN=BLI;
 		}else{
-		let IC=(AE*DG)*DG;let ID=-0.5f64*(BD+(((BD*BD)+IC).sqrt()));let CD=A-AS;let DJ=R+BD;
+		let IC=(AE*DG)*DG;let ID=(-0.5f64)*(BD+(((BD*BD)+IC).sqrt()));let CD=A-AS;let DJ=R+BD;
 		let IE=(S*(DJ-(((DJ*DJ)+IC).sqrt())))-BD;let IF=A-BC;let IG=(R-IE)+ID;
 		let BLJ=(((DF*((A-(IE/AO)).va_powf(CD)))/CD)+(((IF.va_powf((-AS)))*IG)*(A+(((S*AS)*IG)/(AO*IF)))))-((DF*((A-(ID/AO)).va_powf(CD)))/CD);
 		BMN=BLJ;
@@ -5833,7 +5836,7 @@ impl Instance {
 		let BLT;
 		let BLV;
 		if BLL{
-		let CE=A-BC;let IH=CE.va_powf((-1f64-AI));let BLM=(V*(A-((IH*CE)*CE)))/(A-AI);
+		let CE=A-BC;let IH=CE.va_powf(((-1f64)-AI));let BLM=(V*(A-((IH*CE)*CE)))/(A-AI);
 		let BLN=(DL*(CE+(((S*AI)*DL)/V)))*IH;
 		BLT=BLM;BLV=BLN;
 		}else{
@@ -5873,7 +5876,7 @@ impl Instance {
 		let BMB=BMA-((V*(A-((A-(IN/V)).va_powf(CG))))/CG);
 		BMB
 		}else{
-		let IU=(AE*BS)*BS;let IV=-0.5f64*(Z+(((Z*Z)+IU).sqrt()));let CH=A-AI;let DQ=X+Z;
+		let IU=(AE*BS)*BS;let IV=(-0.5f64)*(Z+(((Z*Z)+IU).sqrt()));let CH=A-AI;let DQ=X+Z;
 		let IW=(S*(DQ-(((DQ*DQ)+IU).sqrt())))-Z;
 		let BMC=(((DK*((A-(IW/V)).va_powf(CH)))/CH)+(((A-BC).va_powf((-AI)))*((X-IW)+IV)))-((DK*((A-(IV/V)).va_powf(CH)))/CH);
 		BMC
@@ -6172,6 +6175,7 @@ impl Instance {
 		let JS=(CC+(C*((JQ-JR)-(((JQ+A)/(JR+A)).va_ln()))))*DA;
 		let JT=(HP*JS)/(DA*(A+(((S*HP)*BQU)*(((CC*CC)+0.01f64).sqrt()))));
 		let BQV=JS/((A+(JT*JT)).sqrt());
+		let BTX=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, parameters[2]));
 		let BRI=AP*(BQX+(EO*R));let BRJ=AP*(BRB+(EO*Y));let BRK=AP*BNA;let BRL=AP*(BRF+(EO*AG));
 		let BRM=AP*BQV;let BRN=AP*BRG;
 		let JX;

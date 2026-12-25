@@ -36,7 +36,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 165];
+		let mut prepared = [0.0; 169];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -68,16 +68,16 @@ impl Instance {
 		let AX=staged[58];let AY=0.1f64;let Q=staged[25];let F=staged[23];let I=staged[24];
 		let AZ=staged[32];let R=4f64;let E=0.5f64;let BA=staged[59];let AG=staged[44];let BB=staged[43];
 		let CO=staged[45];let CP=staged[47];let J=staged[27];let CQ=staged[78];let CR=staged[76];
-		let CS=staged[70];let AH=staged[26];let HD=staged[121]!=0.0;let BC=staged[122]!=0.0;
-		let AI=staged[123]!=0.0;let AJ=node_potentials[5];let S=node_potentials[6];
+		let CS=staged[70];let AH=staged[26];let HD=staged[125]!=0.0;let BC=staged[126]!=0.0;
+		let AI=staged[127]!=0.0;let AJ=node_potentials[5];let S=node_potentials[6];
 		let CT=node_potentials[7];let CU=node_potentials[3];let BE=node_potentials[4];
 		let CW=node_potentials[1];let BF=node_potentials[9];let CY=node_potentials[8];let C=400f64;
 		let BQ=100f64;let U=parameters[30];let BU=staged[30];let BV=staged[31];let BY=staged[36];
-		let N=staged[42];let JZ=staged[124]!=0.0;let EG=0.010000000000000002f64;let KI=staged[125]!=0.0;
-		let AT=parameters[13];let EL=parameters[79];let KW=staged[126]!=0.0;let KX=staged[127]!=0.0;
-		let CG=parameters[3];let LK=staged[128]!=0.0;let LL=staged[129];let EV=0.010000000000000002f64;
+		let N=staged[42];let JZ=staged[128]!=0.0;let EG=0.010000000000000002f64;let KI=staged[129]!=0.0;
+		let AT=parameters[13];let EL=parameters[79];let KW=staged[130]!=0.0;let KX=staged[131]!=0.0;
+		let CG=parameters[3];let LK=staged[132]!=0.0;let LL=staged[133];let EV=0.010000000000000002f64;
 		let AU=parameters[20];let FG=parameters[22];let FM=staged[74];let CJ=staged[75];
-		let MR=staged[131]!=0.0;
+		let MR=staged[135]!=0.0;
 		let O=parameters[71]*(CL.va_powf((A-M)));let CM=(D*(AW-A))+(M*(D-AW));
 		let GY=parameters[72]*(CL.va_powf((A-CM)));let GZ=temperature+parameters[2];
 		let CN=GZ+B;let HA=(CN/staged[0]).va_ln();
@@ -217,7 +217,7 @@ impl Instance {
 		let IX=BS+(U*((A+((-DN).va_exp())).va_ln()));
 		IX
 		};
-		let DO=IY/(A+(U*((A+((-1f64/U).va_exp())).va_ln())));let DP=AO/DL;let DQ=A+DP;
+		let DO=IY/(A+(U*((A+(((-1f64)/U).va_exp())).va_ln())));let DP=AO/DL;let DQ=A+DP;
 		let DR=(A+((A+(((R*DO)*DP)*DQ)).sqrt()))/((D*DO)*DQ);let DS=AN*DR;let DT=((A-DR)+DS)/(A+DS);
 		let AP=(DI*DT)*F;let DU=(D*AP)+(AN*((AN+AP)+A));let AQ=E*(AP-A);let DV=(AQ*AQ)+DU;let IZ=AP>=A;
 		let DW=if IZ{
@@ -332,7 +332,7 @@ impl Instance {
 		LD
 		};
 		let X=K*AZ;let EN=P-A;
-		let EO=staged[60]*((((-X).va_powf((-2f64-P)))*((P*((A-(P*P))-((3f64*X)*EN)))-(((6f64*X)*X)*(EN+X))))*0.16666666666666666f64);
+		let EO=staged[60]*((((-X).va_powf(((-2f64)-P)))*((P*((A-(P*P))-((3f64*X)*EN)))-(((6f64*X)*X)*(EN+X))))*0.16666666666666666f64);
 		let CF=((K*AX)*BA)/EO;let LE=CF<C;
 		let LH=if LE{
 		let LF=CF.va_exp();
@@ -832,7 +832,7 @@ impl Instance {
 		let LP=BU+(N*((A+((-DZ).va_exp())).va_ln()));
 		LP
 		};
-		let EA=A-AA;let BV=(((-3f64*G)*J)+(AY*AA))+(EA*EB);let EC=(L-BV)/G;let LQ=L<BV;
+		let EA=A-AA;let BV=((((-3f64)*G)*J)+(AY*AA))+(EA*EB);let EC=(L-BV)/G;let LQ=L<BV;
 		let AB=if LQ{
 		let LR=BV+(G*((A+(EC.va_exp())).va_ln()));
 		LR
@@ -840,7 +840,7 @@ impl Instance {
 		let LS=L+(G*((A+((-EC).va_exp())).va_ln()));
 		LS
 		};
-		let BW=(((-3f64*G)*J)+(ED*AA))+(EA*EE);let EF=(L-BW)/G;let LT=L<BW;
+		let BW=((((-3f64)*G)*J)+(ED*AA))+(EA*EE);let EF=(L-BW)/G;let LT=L<BW;
 		let K=if LT{
 		let LU=BW+(G*((A+(EF.va_exp())).va_ln()));
 		LU
@@ -858,7 +858,7 @@ impl Instance {
 		let MD=(parameters[6]*((J*(((X-BA)-BB)+parameters[69])).va_exp()))*(((-EB)*AH).va_exp());
 		let ME=parameters[7]*((J*(A-BA)).va_exp());
 		let MF=(parameters[11]*((J*(6f64-(C*AF))).va_exp()))*((((-parameters[64])*AH)/AF).va_exp());
-		let MG=((parameters[17]*AA)*AA)*((((-EE)*AH)/C).va_exp());let EO=(AZ*BT).va_powf(-0.5f64);
+		let MG=((parameters[17]*AA)*AA)*((((-EE)*AH)/C).va_exp());let EO=(AZ*BT).va_powf((-0.5f64));
 		let EP=A/EG;let BC=(((((((CB*AZ)*AZ)*EO)*EP)*AY)*AI)*BT)*BT;
 		let MH=((((((EQ*EO)*AB)*AB)*DX)*DX)*EG)*((CB-BC).va_exp());let CC=(J*BB).va_exp();
 		let BD=(parameters[9]*CC)*EH;let CD=(parameters[8]*CC)*EP;let CE=T-300f64;let MI=T<525f64;
@@ -1013,7 +1013,7 @@ impl Instance {
 		let OM=CX+(AM*((A+((-FP).va_exp())).va_ln()));
 		OM
 		};
-		let FQ=ON/(A+(AM*((A+((-1f64/AM).va_exp())).va_ln())));let FR=BL/FN;let FS=A+FR;
+		let FQ=ON/(A+(AM*((A+(((-1f64)/AM).va_exp())).va_ln())));let FR=BL/FN;let FS=A+FR;
 		let FT=(A+((A+(((X*FQ)*FR)*FS)).sqrt()))/((C*FQ)*FS);let FU=BK*FT;let FV=((A-FT)+FU)/(A+FU);
 		let BM=(FK*FV)*E;let FW=(C*BM)+(BK*((BK+BM)+A));let BN=F*(BM-A);let FX=(BN*BN)+FW;let OO=BM>=A;
 		let FY=if OO{
@@ -1045,7 +1045,7 @@ impl Instance {
 		let PD=N*K;let PE=A-(H/O);
 		PI=BH;DE=PD;DF=PE;DG=OX;HJ=RS;RU=H;
 		}
-		let CZ=AB*(A-(3f64.va_powf((-1f64/R))));let DA=N*AB;let GB=(P-CZ)/DA;let PF=P<CZ;
+		let CZ=AB*(A-(3f64.va_powf(((-1f64)/R))));let DA=N*AB;let GB=(P-CZ)/DA;let PF=P<CZ;
 		let GC=if PF{
 		let PG=P-(DA*((A+(GB.va_exp())).va_ln()));
 		PG
@@ -1054,8 +1054,8 @@ impl Instance {
 		PH
 		};
 		let GD=A-R;let DB=(A-(GC*AI)).va_powf(GD);let DC=((AB/GD)*(A-DB))+(3f64*(P-GC));let BO=U+PI;
-		let GE=A-BZ;let GF=(C-BZ)/GE;let DD=K*(A-(GF.va_powf((-1f64/BY))));let GG=(BO-DD)/DE;let TL=-GG;
-		let PJ=BO<DD;
+		let GE=A-BZ;let GF=(C-BZ)/GE;let DD=K*(A-(GF.va_powf(((-1f64)/BY))));let GG=(BO-DD)/DE;
+		let TL=-GG;let PJ=BO<DD;
 		let GH=if PJ{
 		let PK=BO-(DE*((A+(GG.va_exp())).va_ln()));
 		PK
@@ -1131,7 +1131,7 @@ impl Instance {
 		QT
 		};
 		let AP=P*AI;let GT=R-A;
-		let GU=AZ*((((-AP).va_powf((-2f64-R)))*((R*((A-(R*R))-((3f64*AP)*GT)))-(((6f64*AP)*AP)*(GT+AP))))*0.16666666666666666f64);
+		let GU=AZ*((((-AP).va_powf(((-2f64)-R)))*((R*((A-(R*R))-((3f64*AP)*GT)))-(((6f64*AP)*AP)*(GT+AP))))*0.16666666666666666f64);
 		let DM=((P*AX)*BC)/GU;let QU=DM<D;
 		let QX=if QU{
 		let QV=DM.va_exp();

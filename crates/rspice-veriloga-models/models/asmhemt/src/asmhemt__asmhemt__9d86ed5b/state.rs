@@ -1167,7 +1167,7 @@ impl Instance {
 	// Keep debug-build stack use bounded on small-stack desktop, browser, and mobile threads.
 	#[inline(never)]
 	fn finalize_parameter_vector_chunk_0(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {
-		if (if model_storage { PARAMETER_MODEL_FLAGS[8] || PARAMETER_DUAL_SCOPE_FLAGS[8] } else { !PARAMETER_MODEL_FLAGS[8] }) && !param_given[8] {
+		if !model_storage && !param_given[8] {
 			let value = {
 				params[6]
 			};
