@@ -36,6 +36,15 @@ class AuditTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay.series("bad", "H", [10, 20])
 
+    def test_input_noise_has_voltage_amplitude_units(self):
+        import csv
+        import json
+        with (replay.root / "bad.csv").open("w", newline="") as out:
+            csv.writer(out).writerow(["# RSpiceTableLayoutV2", json.dumps(
+                {"columns": [{"name": "inoise_spectrum", "unit": "V^2/Hz"}]})])
+        with self.assertRaises(ValueError):
+            replay.require_units("bad", {"inoise_spectrum": "V/sqrt(Hz)"})
+
     def test_manifest_drift_and_duplicate_results(self):
         with self.assertRaises(ValueError):
             replay.check("rc pole (rad/s)", -1, -1)

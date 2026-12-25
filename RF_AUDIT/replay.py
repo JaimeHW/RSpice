@@ -86,6 +86,16 @@ def value(stem, column, index=0):
     return finite(rows(stem)[index][column])
 
 
+def require_units(stem, expected):
+    with (root / (stem + ".csv")).open(encoding="utf-8-sig", newline="") as source:
+        metadata, = [json.loads(row[1]) for row in csv.reader(source)
+                     if row and row[0] == "# RSpiceTableLayoutV2"]
+    units = {column["name"]: column["unit"] for column in metadata["columns"]}
+    for name, unit in expected.items():
+        if units.get(name) != unit:
+            raise ValueError(f"{stem}: wrong or missing unit for {name}")
+
+
 def data(pattern):
     path, = root.glob(pattern)
     return json.loads(path.read_text(encoding="utf-8-sig"))
@@ -171,6 +181,16 @@ def run_checks():
     simulate("tiny")
     check("tiny NOISE input ASD (V/sqrt(Hz))", series("tiny", "inoise_spectrum", [1e3, 2e3]), math.sqrt(kt4*500)/5e-13)
 
+    require_units("tiny", {k: "V/sqrt(Hz)" for k in ("inoise_spectrum", "onoise_spectrum")})
+    # A null at every frequency has an output spectrum but no finite referral.
+    (root / "null.cir").write_text(
+        "Disconnected source\nV1 in 0 AC 1\nR1 in 0 1k\nR2 out 0 1k\n"
+        ".noise V(out) V1 LIN 2 1k 2k\n.end\n")
+    simulate("null")
+    if ("inoise_spectrum" in rows("null")[0] or not all(
+            math.isclose(x**2, kt4*1e3, rel_tol=1e-6)
+            for x in series("null", "onoise_spectrum", [1e3, 2e3]))):
+        raise ValueError("transfer null: lost output or fabricated input")
     for dialect in ("ngspice", "xyce"):
         name = "tiny_" + dialect
         shutil.copyfile(root / "tiny.cir", root / (name + ".cir"))

@@ -623,6 +623,7 @@ class CiConfigurationTests(unittest.TestCase):
             ("quality", "core-engine-20261220/test_replay.py", "checkout"),
             ("test-linux", "--test core_engine --test core_engine_20261220", "toolchain"),
             ("test-linux", "core-engine/replay.py target/debug/rspice", "engine-cli"),
+            ("test-linux", "RF_AUDIT/replay.py target/debug/rspice", "engine-cli"),
             ("test-linux", "core-engine-20261220/replay.py target/debug/rspice", "engine-cli"),
         ):
             [step] = [s for s in jobs[job]["steps"] if marker in s.get("run", "")]

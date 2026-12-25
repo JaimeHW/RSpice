@@ -225,6 +225,11 @@ jobs:
         run: >-
           python3 tools/rspice-conformance/testdata/core-engine-20261220/replay.py target/debug/rspice
           --out "$RUNNER_TEMP/core-engine-20261220"
+      - name: RF regression harness mutation tests
+        run: python3 RF_AUDIT/test_replay.py
+      - name: Advanced and RF solver regressions
+        if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
+        run: python3 RF_AUDIT/replay.py target/debug/rspice --out "$RUNNER_TEMP/rf-audit"
       - name: Save core engine results
         if: ${{ !cancelled() && steps.engine-cli.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,6 +238,7 @@ jobs:
           path: |
             ${{ runner.temp }}/core-engine-history.*
             ${{ runner.temp }}/core-engine-20261220
+            ${{ runner.temp }}/rf-audit
           if-no-files-found: error
 
   test-linux-release:
