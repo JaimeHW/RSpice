@@ -2599,12 +2599,6 @@ impl CurrentRows {
 }
 
 impl CurrentSources {
-    #[inline]
-    fn finite_dc_value(&self, index: usize) -> Value {
-        let value = self.dc_values[index];
-        if value.is_finite() { value } else { 0.0 }
-    }
-
     pub fn index_by_name(&self, name: &str) -> Option<usize> {
         self.names
             .iter()
@@ -2624,7 +2618,6 @@ impl CurrentSources {
         let Some(dc_value) = self.dc_values.get(index).copied() else {
             return 0.0;
         };
-        let dc_value = if dc_value.is_finite() { dc_value } else { 0.0 };
         match self.source_specs.get(index).and_then(Option::as_ref) {
             Some(spec) => VoltageSources::source_time_component_on_side::<false>(
                 spec,
@@ -2816,6 +2809,21 @@ impl CurrentSources {
             ac_phase,
             source_spec,
         } = excitation;
+        // The low-level PWL constructor permits NaN to mean no DC field.
+        // Consume that sentinel once. An overflow or a later invalid sweep
+        // value must reach the nonfinite check, never turn into zero current.
+        let dc_value = if dc_value.is_nan()
+            && matches!(
+                source_spec,
+                Some(
+                    crate::netlist::SourceSpec::Pwl { .. }
+                        | crate::netlist::SourceSpec::PwlFile { .. }
+                )
+            ) {
+            0.0
+        } else {
+            dc_value
+        };
         self.incidence.take();
         self.names.push(name);
         self.node_pos.push(node_pos);
@@ -2858,7 +2866,7 @@ impl CurrentSources {
     pub fn stamp_all_scaled(&self, rhs: &mut [Value], scale: Value) {
         self.stamp_currents(
             rhs,
-            |i| Some(self.finite_dc_value(i) * scale),
+            |i| Some(self.dc_values[i] * scale),
             crate::numerics::compensated_add,
         )
         .expect("DC excitations are always defined");
@@ -3042,8 +3050,8 @@ impl CurrentSources {
                     time,
                     context,
                     self.pwl_records[idx].snapshot(),
-                ) - self.finite_dc_value(idx))
-                .abs()
+                ) - self.dc_values[idx])
+                    .abs()
             })
             .fold(0.0, Value::max)
     }
@@ -4404,6 +4412,30 @@ mod tests {
             assert_close(source_at(&spec, 3.5, context), 3.0);
             assert_close(source_at(&spec, 5.5, context), 3.0);
             assert_close(source_at(&spec, 7.0, context), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_nonfinite_dc_current_is_not_silently_removed() {
+        let mut sources = CurrentSources::new();
+        sources.add("I1".into(), 1, 0, 0.0);
+        for value in [
+            0.0,
+            Value::MAX,
+            Value::INFINITY,
+            Value::NEG_INFINITY,
+            Value::NAN,
+        ] {
+            sources.dc_values[0] = value;
+            let mut rhs = [0.0];
+            sources.stamp_all(&mut rhs);
+            if value.is_nan() {
+                assert!(rhs[0].is_nan());
+                assert!(sources.value_at_time(0, 0.0).is_nan());
+            } else {
+                assert_eq!(rhs[0], -value);
+                assert_eq!(sources.value_at_time(0, 0.0), value);
+            }
         }
     }
 
