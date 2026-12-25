@@ -2016,6 +2016,10 @@ impl PssCircuit {
         })
     }
 
+    pub(super) fn has_prescribed_winding(&self) -> bool {
+        !self.current_source_rates.is_empty()
+    }
+
     pub(super) fn initialize_prescribed_currents(&mut self) -> Result<(), SimulationError> {
         if !self.current_source_rates.is_empty() || self.basis.descriptor.is_some() {
             self.set_state(&self.extract_state())?;

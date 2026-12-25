@@ -3691,6 +3691,57 @@ impl Engine {
             {
                 continue;
             }
+            // A prescribed winding current can give the terminal voltage a
+            // step (L di/dt) at the end of a linear ramp. The published value
+            // there is the outgoing limit. A Fourier tail from that known
+            // step does not establish an unresolved interior feature. Only
+            // exempt a channel if *every* new clock lies on the sampled
+            // line or its incoming one-sided continuation to roundoff.
+            if circuit.has_prescribed_winding()
+                && matches!(samples, PssSampleMap::Doubled | PssSampleMap::Retained(_))
+            {
+                let roundoff = RefinementTolerance::from_peak(
+                    peak,
+                    512.0 * Value::EPSILON,
+                    Value::from_bits(1),
+                );
+                let mut resolved = true;
+                for (i, ends) in coarse_values.windows(2).enumerate() {
+                    if i & 0x3ff == 0 && abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    let a = samples.index(i);
+                    let b = samples.index(i + 1);
+                    if b == a + 1 {
+                        continue;
+                    }
+                    let dt = fine.time[a + 1] - fine.time[a];
+                    let weight = dt / (fine.time[b] - fine.time[a]);
+                    if roundoff.deviation_from_line((ends[0], ends[1]), weight, fine_values[a + 1])
+                        <= 1.0
+                    {
+                        continue;
+                    }
+                    if i > 0 {
+                        let previous = fine.time[a] - fine.time[samples.index(i - 1)];
+                        let ratio = dt / previous;
+                        if ratio <= 1.0
+                            && roundoff.deviation_from_line(
+                                (ends[0], coarse_values[i - 1]),
+                                -ratio,
+                                fine_values[a + 1],
+                            ) <= 1.0
+                        {
+                            continue;
+                        }
+                    }
+                    resolved = false;
+                    break;
+                }
+                if resolved {
+                    continue;
+                }
+            }
             if matches!(samples, PssSampleMap::Doubled) {
                 let count = fine.time.len() - 1;
                 let (fft, data, scratch) = spectral.get_or_insert_with(|| {
