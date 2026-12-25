@@ -5983,7 +5983,14 @@ impl Engine {
                 let held_rows = Self::initial_condition_rows(
                     &self.collect_initial_condition_hints(netlist, &circuit),
                 );
-                circuit.settle_capacitive_islands(&matrix, &mut solution, &held_rows);
+                self.settle_transient_charge(
+                    &mut circuit,
+                    &mut matrix,
+                    &mut solution,
+                    &held_rows,
+                    contract,
+                    abort,
+                )?;
                 (solution, mode, contract)
             };
         let mut origin_model_finish = None;
@@ -6032,6 +6039,14 @@ impl Engine {
                     )?;
                     solution = finalized.values;
                     accepted_transient_op = finalized.accepted_contract;
+                    self.settle_transient_charge(
+                        &mut circuit,
+                        &mut matrix,
+                        &mut solution,
+                        &Self::initial_condition_rows(&constraints),
+                        accepted_transient_op,
+                        abort,
+                    )?;
                 }
             }
         }

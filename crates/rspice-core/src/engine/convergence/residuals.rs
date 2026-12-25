@@ -104,6 +104,33 @@ impl Engine {
         result
     }
 
+    /// Both a normal bias and a final-step re-solve seed transient
+    /// capacitor history. A constrained seed may only shift islands
+    /// independent of the held initial conditions.
+    pub(in crate::engine) fn settle_transient_charge(
+        &self,
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        solution: &mut [Value],
+        held: &[usize],
+        contract: Option<AcceptedTransientOperatingPointContract>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        if circuit.dc_floating_component_nodes.is_empty() || circuit.capacitors.is_empty() {
+            return Ok(());
+        }
+        circuit.settle_capacitive_islands(matrix, solution, held);
+        if let Some(contract) = contract {
+            self.ensure_solved_transient_operating_point_paths_to_ground(
+                circuit, matrix, solution, 0., contract,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Audit the exact t=0 transient operating-point equation family that
     /// accepted `solution`. Recovery seeds have no accepted contract and are
     /// intentionally never routed here.
