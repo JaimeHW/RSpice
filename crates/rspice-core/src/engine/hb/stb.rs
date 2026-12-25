@@ -441,8 +441,9 @@ impl PeriodicLoop<'_> {
             )
             .map_err(solve_error)?;
         let [voltage, current] = solutions;
-        let active = active_edges(&self.edges, &voltage, count, self.reltol)
-            || active_edges(&self.edges, &current, count, self.reltol);
+        let threshold = self.reltol.min(1e-8);
+        let active = active_edges(&self.edges, &voltage, count, threshold)
+            || active_edges(&self.edges, &current, count, threshold);
 
         let first = rows(&self.first);
         let first_row = self

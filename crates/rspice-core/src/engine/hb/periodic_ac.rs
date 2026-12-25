@@ -502,7 +502,16 @@ impl ConversionPass<'_> {
     /// including intermediate branch equations and the adjoint's rows.
     pub fn inspect(&mut self, solution: &[Complex64]) {
         if !self.active {
-            self.active = active_edges(self.edges, solution, self.count, self.config.reltol);
+            // On the first window we have no reference. On a wider window
+            // every published value must also agree with its previous value.
+            // Avoid chasing an edge five decades below the requested RELTOL
+            // in that case, particularly for smooth rectifier tails.
+            let threshold = if self.compare {
+                self.config.reltol.min(1e-3)
+            } else {
+                self.config.reltol.min(1e-8)
+            };
+            self.active = active_edges(self.edges, solution, self.count, threshold);
         }
     }
 
@@ -517,20 +526,20 @@ impl ConversionPass<'_> {
 }
 
 /// If an edge can pump across the boundary, even equal observations on two
-/// grids can be premature. Use a stricter test here than on the observed
-/// value, relative to each unknown's own scale to keep weak paths visible.
+/// grids can be premature. Scale the boundary relative to each unknown's
+/// own amplitude to keep weak paths visible.
 pub(super) fn active_edges(
     edges: &[(usize, usize)],
     solution: &[Complex64],
     count: usize,
-    reltol: Value,
+    threshold: Value,
 ) -> bool {
     edges.iter().any(|&(unknown, reach)| {
         let row = &solution[unknown * count..(unknown + 1) * count];
         let width = reach.min(count);
         let peak = |values: &[Complex64]| values.iter().map(|v| v.norm()).fold(0.0, Value::max);
         let boundary = peak(&row[..width]).max(peak(&row[count - width..]));
-        boundary > 0.0 && boundary > reltol.min(1e-8) * peak(row)
+        boundary > 0.0 && boundary > threshold * peak(row)
     })
 }
 
@@ -730,6 +739,47 @@ fn sideband_capacity_refusal(
 #[cfg(test)]
 mod tests {
     use super::conversion_window;
+
+    #[test]
+    fn conversion_convergence_requires_quiet_edges_and_agreement_at_each_observation() {
+        use super::{ConversionStop, ConversionSweep, Engine, PacConfig};
+        use crate::Complex64;
+
+        let config = PacConfig::new()
+            .with_sidebands(0, 0)
+            .with_tolerances(1e-3, 1e-12);
+        let sweep = ConversionSweep {
+            analysis: "PAC",
+            base: (0, 0),
+            periodic_unknowns: 1,
+            reach: 1,
+            harmonics: 32,
+            edges: vec![(0, 1)],
+        };
+        for (tail, expected, windows) in [
+            (1e-5, ConversionStop::Converged, 3),
+            (1e-2, ConversionStop::CarrierLimit, 5),
+        ] {
+            let result = sweep
+                .run(&Engine::default(), &config, |pass| {
+                    let mut row = vec![Complex64::default(); pass.count];
+                    row[pass.count / 2].re = 1.0;
+                    row[0].re = tail;
+                    pass.inspect(&row);
+                    // A small absolute change near cancellation must still
+                    // require another comparison after the boundary settles.
+                    if pass.count == 5 {
+                        pass.observe(Complex64::default(), Complex64::new(1e-9, 0.0));
+                    } else {
+                        pass.observe(Complex64::default(), Complex64::new(1e-14, 0.0));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!((result.stop, result.windows), (expected, windows));
+            result.validate(0, 0).unwrap();
+        }
+    }
 
     /// A periodic small-signal run linearizes about one steady state, so it
     /// evaluates the devices over the period for their conductance and
