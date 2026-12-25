@@ -1003,9 +1003,11 @@ fn bind_passive_copy_counts(
         | ElementKind::Inductor {
             instance_params, ..
         } = &element.kind
-            && let Some(m) = instance_param(instance_params, &["M", "MULT"])
         {
-            copies.insert(element.name.to_ascii_uppercase(), m);
+            let m = instance_param(instance_params, &["M", "MULT"]);
+            if m.is_some() || instance_param(instance_params, &["NOISY"]).is_some() {
+                copies.insert(element.name.to_ascii_uppercase(), m);
+            }
         }
     }
     for index in helpers {
@@ -1022,7 +1024,13 @@ fn bind_passive_copy_counts(
                 instance_params, ..
             } = &mut helper.kind
         {
-            upsert_numeric_parameter(instance_params, "M".to_owned(), m);
+            // Discard the parser's NOISY hint on R/C/L helpers. Only
+            // the final owner controls noise after a sweep. RF ports
+            // aren't passive owners; retain their zero-K NOISY flag.
+            instance_params.retain(|(key, _)| !key.eq_ignore_ascii_case("NOISY"));
+            if let Some(m) = m {
+                upsert_numeric_parameter(instance_params, "M".to_owned(), m);
+            }
         }
     }
     Ok(true)
@@ -8438,7 +8446,8 @@ impl Engine {
                                 .resistor_branches
                                 .set_last_noise_temperature_offset(noise.temperature_offset);
                         }
-                        circuit.resistor_branches.set_last_noisy(noise.enabled);
+                        let enabled = noise.enabled && !circuit.device_is_noiseless(&element.name);
+                        circuit.resistor_branches.set_last_noisy(enabled);
                         if let Some(flicker) = noise.flicker {
                             circuit.resistor_branches.set_last_flicker_noise(flicker);
                         }
@@ -8471,7 +8480,8 @@ impl Engine {
                         circuit
                             .set_last_resistor_noise_temperature_offset(noise.temperature_offset);
                     }
-                    circuit.resistors.set_last_noisy(noise.enabled);
+                    let enabled = noise.enabled && !circuit.device_is_noiseless(&element.name);
+                    circuit.resistors.set_last_noisy(enabled);
                     if let Some(flicker) = noise.flicker {
                         circuit.resistors.set_last_flicker_noise(flicker);
                     }

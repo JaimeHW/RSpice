@@ -837,3 +837,43 @@ fn generated_resistors_inherit_resolved_passive_noise_controls() {
         assert_eq!(v.iter().any(|x| x.abs() > 1e-15), enabled);
     }
 }
+
+#[test]
+fn helper_noise_tracks_owner_model_precedence_and_sweeps() {
+    use rspice_core::netlist::AnalysisCommand;
+    let engine = Engine::default();
+    for (instance, card, expected) in [
+        ("NOISY=1", "noiseless={quiet}", [true, false, true]),
+        ("NOISY=1", "NOISY={quiet}", [true, true, true]),
+        ("", "NOISY={quiet}", [false, true, false]),
+        ("NOISE={quiet}", "NOISY=0", [false, true, false]),
+    ] {
+        let net = Netlist::parse(&format!(
+            "model and instance noise\n.param quiet=1\n\
+             .model cm C({card})\nC1 out 0 1p cm Rpar=1k Rser=10 {instance}\n\
+             .step param quiet list 0 1 0\n.end\n"
+        ))
+        .unwrap();
+        let step = net
+            .analyses
+            .iter()
+            .find_map(|cmd| match cmd {
+                AnalysisCommand::Step(step) => Some(step),
+                _ => None,
+            })
+            .unwrap();
+        let runs = engine
+            .step_netlists_for_command(&net, step, &[0., 1., 0.])
+            .unwrap();
+        assert_eq!(runs.len(), expected.len());
+        for ((_, run), enabled) in runs.iter().zip(expected) {
+            let circuit = engine.build_circuit(run).unwrap();
+            assert_eq!(
+                circuit.resistor_storage().noisy,
+                [enabled; 2],
+                "{instance} {card}"
+            );
+            assert_eq!(ordinary(run, 1000.).output_noise_density > 0., enabled);
+        }
+    }
+}
