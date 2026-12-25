@@ -238,3 +238,50 @@ fn integer_power_defaults_match_stamps_and_noise_bit_for_bit() {
     );
     runtime_host::run_both("power-defaults", &code);
 }
+
+#[test]
+fn model_defaults_follow_effective_geometry_atomically() {
+    let code = host(
+        &[(
+            "geometry",
+            r#"parameter real pitch=2.0;
+            (* type="instance" *) parameter real width=pitch*2.0;
+            parameter real g=1.0/width;
+            parameter real twice=2.0*g;
+            analog I(y)<+0.5*twice*V(x);"#,
+        )],
+        r#"
+        use GeneratedParameterAssignment as Set;
+        use GeneratedParameterOrigin::{Instance, ModelCard};
+        let mut a = geometry::Instance::new(&[1,2]);
+        let mut b = geometry::Instance::try_new_with_parameters(&[1,2],
+            &[Set::new("pitch",2.,ModelCard), Set::new("width",8.,Instance)]).unwrap();
+        let load = |i: &mut geometry::Instance| {
+            i.finalize_parameters().unwrap();
+            point(1., |ctx, s, _| i.stamp(ctx,s)).1
+        };
+        assert_eq!(load(&mut a), 0.25);
+        assert_eq!(load(&mut b), 0.125);
+        a.apply_parameters(&[Set::new("pitch",4.,ModelCard)]).unwrap();
+        assert_eq!(load(&mut a), 0.125);
+        a.apply_parameters(&[Set::new("width",2.,Instance)]).unwrap();
+        assert_eq!(load(&mut a), 0.5);
+        assert!(a.apply_parameters(&[Set::new("width",0.,Instance),
+                                      Set::new("pitch",5.,ModelCard)]).is_err());
+        assert_eq!(a.parameter_state("pitch"), Some((4.,true)));
+        assert_eq!(a.parameter_state("width"), Some((2.,true)));
+        assert_eq!(load(&mut a), 0.5);
+        a.apply_parameters(&[Set::new("g",4.,ModelCard),Set::new("width",0.,Instance)]).unwrap();
+        assert_eq!(load(&mut a), 4.0);
+        assert_eq!(load(&mut b), 0.125);
+        "#,
+    );
+    runtime_host::run("effective-geometry", &code);
+    let error = super::VerilogACompiler::default()
+        .compile_canonical_ir(
+            "module cycle(x); inout x; electrical x;
+             parameter real a=b+1; parameter real b=a+1; analog I(x)<+b*V(x); endmodule",
+        )
+        .expect_err("cyclic defaults must be rejected before code generation");
+    assert!(format!("{error:?}").contains("declared later"), "{error:?}");
+}

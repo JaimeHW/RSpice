@@ -164,7 +164,7 @@ pub(super) fn generate_state_file_with_extensions(
     extensions: &StateFileExtensions,
 ) -> Result<String, RustBackendError> {
     let idtmod_state_count = extensions.idtmod_state_count;
-    validate_canonical_parameter_default_order(artifact)?;
+    let per_instance = parameter_default_dependencies(artifact)?;
     let parameter_fields = &ParameterBindings {
         fields: parameter_fields,
         simparams: parameter_simparam_queries(artifact),
@@ -1316,7 +1316,7 @@ pub(super) fn generate_state_file_with_extensions(
     emit_parameter_finalization(artifact, &mut out);
     out.push_str("        Ok(())\n");
     out.push_str("    }\n\n");
-    emit_parameter_finalization_helpers(artifact, parameter_fields, &mut out)?;
+    emit_parameter_finalization_helpers(artifact, parameter_fields, &per_instance, &mut out)?;
     emit_equation_abstols(artifact, parameter_fields, &mut out)?;
     out.push_str("    fn commit_parameter_state(&mut self, params: Box<Parameters>, model_params: Box<Parameters>, param_given: Box<[bool; Self::PARAMETER_COUNT]>, model_param_given: Box<[bool; Self::PARAMETER_COUNT]>) {\n");
     out.push_str(
@@ -1816,9 +1816,12 @@ fn emit_public_parameter_descriptors(artifact: &CanonicalIrArtifact, out: &mut S
     out.push_str("    ];\n");
 }
 
-fn validate_canonical_parameter_default_order(
+/// Check declaration order and propagate dependencies in that same order.
+/// Instance-only inputs and their transitive dependents are unavailable in
+/// model storage. Dual-scope inputs normally have a model fallback.
+fn parameter_default_dependencies(
     artifact: &CanonicalIrArtifact,
-) -> Result<(), RustBackendError> {
+) -> Result<Vec<bool>, RustBackendError> {
     let canonical_indices = artifact
         .mir
         .parameters
@@ -1834,7 +1837,10 @@ fn validate_canonical_parameter_default_order(
         }
     }
 
+    let mut per_instance = vec![false; artifact.mir.parameters.len()];
     for (parameter_index, parameter) in artifact.mir.parameters.iter().enumerate() {
+        per_instance[parameter_index] =
+            parameter.scope == crate::semantic::ParameterScope::Instance && !parameter.also_model;
         let Some(default) = &parameter.default_expr else {
             continue;
         };
@@ -1864,9 +1870,15 @@ fn validate_canonical_parameter_default_order(
                     ),
                 ));
             }
+            if parameter.default.is_none()
+                && parameter.dimensions.is_empty()
+                && per_instance[referenced_index]
+            {
+                per_instance[parameter_index] = true;
+            }
         }
     }
-    Ok(())
+    Ok(per_instance)
 }
 
 fn collect_canonical_parameter_default_references(
@@ -1962,10 +1974,18 @@ fn collect_canonical_parameter_default_references(
                 visit(*argument)?;
             }
         }
-        HirExprKind::ArrayAccess { index, packed, .. } => {
+        HirExprKind::ArrayAccess {
+            array,
+            index,
+            packed,
+            ..
+        } => {
             visit(*index)?;
             if let Some(packed) = packed {
                 visit(packed.bit)?;
+            }
+            if let Some(index) = canonical_indices.get(array) {
+                references.push(*index);
             }
         }
         HirExprKind::ArrayLiteral { elements, .. } => {
@@ -2198,105 +2218,12 @@ fn dependent_parameter_defaults(artifact: &CanonicalIrArtifact) -> Vec<(usize, &
         .collect()
 }
 
-/// Model-scope parameters whose default reads a value that varies per
-/// instance: an instance-only parameter, directly or through another such
-/// default (BSIM-CMG's `LSP = 0.2 * (L + XL)`). Model storage holds no
-/// instance geometry, so each instance recomputes them when its card leaves
-/// them unset.
-fn per_instance_model_defaults(artifact: &CanonicalIrArtifact) -> Vec<bool> {
-    let parameters = &artifact.mir.parameters;
-    let index_of = |name: &str| {
-        parameters.iter().position(|parameter| {
-            parameter.name.eq_ignore_ascii_case(name)
-                || parameter
-                    .aliases
-                    .iter()
-                    .any(|alias| alias.eq_ignore_ascii_case(name))
-        })
-    };
-    let mut varies = parameters
-        .iter()
-        .map(|parameter| {
-            parameter.scope == crate::semantic::ParameterScope::Instance && !parameter.also_model
-        })
-        .collect::<Vec<_>>();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (index, parameter) in parameters.iter().enumerate() {
-            let Some(default) = parameter.default_expr.as_ref() else {
-                continue;
-            };
-            if varies[index] || parameter.default.is_some() || !parameter.dimensions.is_empty() {
-                continue;
-            }
-            let mut reads = Vec::new();
-            collect_default_identifiers(artifact, default.id, &mut reads);
-            if reads
-                .iter()
-                .any(|name| index_of(name.as_str()).is_some_and(|read| varies[read]))
-            {
-                varies[index] = true;
-                changed = true;
-            }
-        }
-    }
-    parameters
-        .iter()
-        .zip(varies)
-        .map(|(parameter, varies)| {
-            varies && parameter.scope == crate::semantic::ParameterScope::Model
-        })
-        .collect()
-}
-
-/// Every identifier a parameter default expression names, including the
-/// argument of `$param_given`.
-fn collect_default_identifiers(
-    artifact: &CanonicalIrArtifact,
-    expr: ExprId,
-    reads: &mut Vec<SmolStr>,
-) {
-    let Some(expression) = artifact.mir.expressions.get(usize::from(expr)) else {
-        return;
-    };
-    let mut visit = |child: &ExprId| collect_default_identifiers(artifact, *child, reads);
-    match &expression.kind {
-        HirExprKind::Identifier { name } => reads.push(name.clone()),
-        HirExprKind::SystemFunction { args, .. } | HirExprKind::Call { args, .. } => {
-            args.iter().for_each(visit);
-        }
-        HirExprKind::Binary { left, right, .. } => {
-            visit(left);
-            visit(right);
-        }
-        HirExprKind::Unary { operand, .. } | HirExprKind::ArrayIndex { operand, .. } => {
-            visit(operand);
-        }
-        HirExprKind::Conditional {
-            condition,
-            then_expr,
-            else_expr,
-        } => {
-            visit(condition);
-            visit(then_expr);
-            visit(else_expr);
-        }
-        HirExprKind::ArrayAccess { array, index, .. } => {
-            reads.push(array.clone());
-            collect_default_identifiers(artifact, *index, reads);
-        }
-        HirExprKind::ArrayLiteral { elements, .. } => elements.iter().for_each(visit),
-        _ => {}
-    }
-}
-
 fn emit_parameter_finalization_helpers(
     artifact: &CanonicalIrArtifact,
     parameter_fields: &ParameterBindings<'_>,
+    per_instance: &[bool],
     out: &mut String,
 ) -> Result<(), RustBackendError> {
-    let per_instance = per_instance_model_defaults(artifact);
     let dependent_defaults = dependent_parameter_defaults(artifact);
     for (chunk_index, chunk) in dependent_defaults
         .chunks(PARAMETER_FINALIZATION_CHUNK_SIZE)
@@ -2307,9 +2234,6 @@ fn emit_parameter_finalization_helpers(
         out.push_str(&format!(
             "    fn finalize_parameter_vector_chunk_{chunk_index}(params: &mut Parameters, param_given: &[bool; Self::PARAMETER_COUNT], model_storage: bool) -> Result<(), String> {{\n"
         ));
-        if chunk.iter().all(|&(index, _)| per_instance[index]) {
-            out.push_str("        let _ = model_storage;\n");
-        }
         for &(index, parameter) in chunk {
             let default = parameter_default_rust_expr(
                 artifact,
@@ -2318,9 +2242,10 @@ fn emit_parameter_finalization_helpers(
                 ParameterGivenLowering::Slice("param_given"),
             )?;
             if per_instance[index] {
-                // Both passes: model storage keeps the card's fallback, and
-                // each instance recomputes it from its own geometry.
-                out.push_str(&format!("        if !param_given[{index}] {{\n"));
+                // Wait for effective geometry, even for a model parameter.
+                out.push_str(&format!(
+                    "        if !model_storage && !param_given[{index}] {{\n"
+                ));
             } else {
                 out.push_str(&format!(
                     "        if (if model_storage {{ PARAMETER_MODEL_FLAGS[{index}] || PARAMETER_DUAL_SCOPE_FLAGS[{index}] }} else {{ !PARAMETER_MODEL_FLAGS[{index}] }}) && !param_given[{index}] {{\n"
