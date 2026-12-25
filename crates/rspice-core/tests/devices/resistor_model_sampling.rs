@@ -267,12 +267,15 @@ fn shunted_resistor_lead_is_the_sum_of_its_physical_currents() {
         close(op.branch_current_named("R1.__INTERNAL").unwrap(), 1e-3);
         close(op.try_dc_observable_named("I(R1)").unwrap(), 2e-3);
         close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+        close(op.try_dc_observable_named("W(R1)").unwrap(), 1e-3);
+        close(op.try_dc_observable_named("R1:R").unwrap(), 1000.);
         if !reader.is_empty() {
             close(op.try_voltage_named("monitor").unwrap(), 2.);
         }
         for (v, point) in engine.run_dc_sweep(&deck, "V1", -1., 1., 1.).unwrap() {
-            close(point.branch_current_named("R1").unwrap(), v * 2e-3);
-            close(point.try_dc_observable_named("I(R1)").unwrap(), v * 2e-3);
+            assert!((point.branch_current_named("R1").unwrap() - v * 2e-3).abs() < 1e-12);
+            assert!((point.try_dc_observable_named("I(R1)").unwrap() - v * 2e-3).abs() < 1e-12);
+            assert!((point.try_dc_observable_named("P(R1)").unwrap() - v * v * 1e-3).abs() < 1e-12);
         }
         for point in engine.run_ac(&deck, &[1000.]).unwrap() {
             let branch = |name| {
@@ -283,6 +286,14 @@ fn shunted_resistor_lead_is_the_sum_of_its_physical_currents() {
             close(i.im, std::f64::consts::TAU * 1e-3);
             assert!((i + branch("V1")).norm() < 1e-12);
             close(branch("R1.__INTERNAL").re, 1e-3);
+            if !reader.is_empty() {
+                let monitor = point
+                    .node_names
+                    .iter()
+                    .position(|n| n == "MONITOR")
+                    .unwrap();
+                assert!((point.voltages[monitor] - i * 1000.).norm() < 1e-9);
+            }
         }
     }
 }
@@ -354,4 +365,29 @@ fn resistor_sweep_and_sampled_multipliers_bind_all_helpers_once() {
     assert_ne!(first, second);
     close(pair.branch_current_named("V1").unwrap(), 2. * first);
     close(pair.branch_current_named("V2").unwrap(), second);
+}
+
+#[test]
+fn reversed_resistor_preserves_dialect_specific_terminal_and_intrinsic_values() {
+    use rspice_core::engine::{SimulationConfig, SpiceDialect};
+    let deck = Netlist::parse("reversed resistor\nV1 a 0 1\nR1 0 a 1k Rpar=1k\n.end\n").unwrap();
+    for spice_dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        let engine = Engine::new(SimulationConfig {
+            spice_dialect,
+            ..SimulationConfig::default()
+        });
+        let op = engine.run_dc_op(&deck).unwrap();
+        let native = spice_dialect == SpiceDialect::BestAvailable;
+        close(op.branch_current_named("V1").unwrap(), -2e-3);
+        close(
+            op.try_dc_observable_named("I(R1)").unwrap(),
+            if native { -2e-3 } else { -1e-3 },
+        );
+        close(op.try_dc_observable_named("P(R1)").unwrap(), 1e-3);
+        assert_eq!(op.branch_current_named("R1.__INTERNAL").is_some(), native);
+    }
 }
