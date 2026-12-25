@@ -2101,6 +2101,8 @@ impl AnalysisResultDocument {
             success: result.success,
             warnings: result.warnings.clone(),
             nyquist,
+            margin_refinement: result.margin_refinement.clone(),
+            loop_transmission: result.loop_transmission,
         };
         let builder = Self::builder(analysis, wrap(payload), point_count).scalars(scalars);
         Ok(if point_count == 0 {

@@ -474,6 +474,8 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
             ResultAxisKind::Frequency,
             axis_values.clone(),
             ResultPayload::Stb(StabilityPayload {
+                margin_refinement: vec![],
+                loop_transmission: false,
                 circuit_poles: Default::default(),
                 success: true,
                 warnings: vec!["probe orientation assumed".to_owned()],
@@ -704,6 +706,8 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
             ResultAxisKind::Frequency,
             axis_values.clone(),
             ResultPayload::Pstb(StabilityPayload {
+                margin_refinement: vec![],
+                loop_transmission: false,
                 circuit_poles: Default::default(),
                 success: true,
                 warnings: Vec::new(),

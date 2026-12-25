@@ -58,7 +58,11 @@ pub(super) fn validate(
     payload: &StabilityPayload,
     abort: &dyn AbortSignal,
 ) -> Result<(), ResultDocumentError> {
-    if document.point_count == 0 && document.axes.is_empty() && payload.nyquist.is_empty() {
+    if document.point_count == 0
+        && document.axes.is_empty()
+        && payload.nyquist.is_empty()
+        && payload.margin_refinement.is_empty()
+    {
         return Ok(());
     }
     let [axis] = document.axes.as_slice() else {
@@ -189,10 +193,15 @@ pub(super) fn validate(
             anchored_phase = true;
         }
     }
+    if !complete && !payload.margin_refinement.is_empty() {
+        return Err(invalid(
+            "STB refinement requires the complete authored sweep",
+        ));
+    }
     if complete {
         let mut previous_phase = None;
-        let points = retained_samples(frequencies, raw, &payload.nyquist).filter_map(
-            |(_, frequency, raw, nyquist)| {
+        let points: Vec<_> = retained_samples(frequencies, raw, &payload.nyquist)
+            .filter_map(|(_, frequency, raw, nyquist)| {
                 let gain = raw.or_else(|| {
                     nyquist.map(|point| ComplexSample::new(point.real, point.imaginary))
                 })?;
@@ -200,13 +209,18 @@ pub(super) fn validate(
                 point.unwrap_after(previous_phase);
                 previous_phase = point.phase_deg;
                 Some(point)
-            },
-        );
-        let expected =
-            StbAnalyzer::extract_margins(points, abort).map_err(|error| match error {
-                crate::analysis::stb::StbAnalysisError::Aborted => ResultDocumentError::Aborted,
-                _ => invalid("cannot reconstruct the retained STB crossings"),
-            })?;
+            })
+            .collect();
+        let expected = StbAnalyzer::extract_margins(
+            &points,
+            &payload.margin_refinement,
+            payload.loop_transmission,
+            abort,
+        )
+        .map_err(|error| match error {
+            crate::analysis::stb::StbAnalysisError::Aborted => ResultDocumentError::Aborted,
+            _ => invalid("cannot reconstruct the retained STB crossings"),
+        })?;
         for (name, expected, scale) in [
             (
                 "gain_margin_db",

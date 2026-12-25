@@ -524,3 +524,61 @@ fn stb_observes_cancellation_from_work_and_completion_callbacks() {
         );
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn stb_sparse_linear_crossover_survives_result_and_document_reopen() {
+    use rspice_core::analysis::stb::StbSweepType;
+    use rspice_core::execution::{AnalysisInstanceId, AnalysisKind, AnalysisResultDocument};
+    use rspice_core::netlist::StbLoopGain;
+    use rspice_core::{NoAbort, ResourceLimits};
+
+    let engine = Engine::new(SimulationConfig::default());
+    let netlist = Netlist::parse(&SINGLE_POLE.replace("-1000", "-2")).unwrap();
+    let config = StbConfig::new()
+        .with_sweep(1.0, 1_000_001.0, 501)
+        .with_sweep_type(StbSweepType::Linear)
+        .with_probe("vprobe")
+        .with_nyquist(true);
+    for form in [StbLoopGain::ReturnRatio, StbLoopGain::Transmission] {
+        let mut config = config.clone();
+        config.loop_gain = form;
+        let analysis = engine.run_stb(&netlist, config).unwrap();
+        assert_eq!(analysis.frequencies.len(), 501);
+        assert_eq!(analysis.frequencies[1], 2001.0);
+        let mut result = analysis.result;
+        assert_eq!(result.bode_points.len(), 501);
+        assert_eq!(result.nyquist_points.len(), 501);
+        assert_eq!(result.margin_refinement.len(), 10);
+        let margin = result.margins.phase_margin.unwrap();
+        assert!((margin.value - 120.0).abs() < 0.1, "{margin:?}");
+        assert!(
+            (margin.frequency / (FP * 3f64.sqrt()) - 1.0).abs() < 1e-3,
+            "{margin:?}"
+        );
+        assert_eq!(result.margins.num_crossovers, 1);
+        assert_eq!(result.margins.gain_margin, None);
+
+        let document = AnalysisResultDocument::from_stability(
+            AnalysisInstanceId::new(AnalysisKind::Stb, 0),
+            &result,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let json = document.to_json().unwrap();
+        assert_eq!(AnalysisResultDocument::from_json(&json).unwrap(), document);
+        let mut wire: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let evidence = wire["payload"]["marginRefinement"].as_array_mut().unwrap();
+        assert_eq!(evidence.len(), result.margin_refinement.len());
+        evidence.pop();
+        assert!(AnalysisResultDocument::from_json(&wire.to_string()).is_err());
+
+        let limits = ResourceLimits::default();
+        result.validate_with_abort(&limits, &NoAbort).unwrap();
+        result.margin_refinement[0].frequency += 1.0;
+        assert!(result.validate_with_abort(&limits, &NoAbort).is_err());
+        result.margin_refinement.clear();
+        assert!(result.validate_with_abort(&limits, &NoAbort).is_err());
+    }
+}

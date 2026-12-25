@@ -29,6 +29,7 @@
 
 mod circuit_poles;
 mod interpolation;
+pub(crate) mod refinement;
 pub use circuit_poles::{CircuitPoleEvidence, CircuitPoleFailure};
 
 use crate::Value;
@@ -456,22 +457,6 @@ impl StbResult {
         self.margins.dc_loop_gain = self.margins.dc_loop_gain.map(|gain| -gain);
         self.loop_transmission = true;
     }
-
-    /// The return ratio's Bode points, which the margins are read off:
-    /// the reported ones, or theirs negated when the loop transmission is
-    /// reported.
-    fn return_ratio_points(&self) -> impl Iterator<Item = BodePoint> + '_ {
-        let mut previous = None;
-        self.bode_points.iter().map(move |point| {
-            if !self.loop_transmission {
-                return point.clone();
-            }
-            let mut ratio = BodePoint::from_loop_gain(point.frequency, -point.loop_gain);
-            ratio.unwrap_after(previous);
-            previous = ratio.phase_deg;
-            ratio
-        })
-    }
 }
 
 impl NyquistPoint {
@@ -510,6 +495,11 @@ pub struct StbResult {
     /// Nyquist contour points
     pub nyquist_points: Vec<NyquistPoint>,
 
+    /// Extra complex return ratios in bracket-bisection order, always T,
+    /// independent of the sign convention on the authored sweep.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub margin_refinement: Vec<NyquistPoint>,
+
     /// Extracted stability margins
     pub margins: StabilityMargins,
 
@@ -532,6 +522,7 @@ impl StbResult {
             .len()
             .saturating_mul(6)
             .saturating_add(self.nyquist_points.len().saturating_mul(3))
+            .saturating_add(self.margin_refinement.len().saturating_mul(3))
             .saturating_add(6)
             .saturating_add(self.circuit_poles.retained_value_count())
     }
@@ -626,7 +617,12 @@ impl StbResult {
                 ));
             }
         }
-        let expected = StbAnalyzer::extract_margins(self.return_ratio_points(), abort)?;
+        let expected = StbAnalyzer::extract_margins(
+            &self.bode_points,
+            &self.margin_refinement,
+            self.loop_transmission,
+            abort,
+        )?;
         for (actual, expected) in [
             (self.margins.gain_margin, expected.gain_margin),
             (self.margins.phase_margin, expected.phase_margin),
@@ -661,6 +657,7 @@ impl StbResult {
             circuit_poles: CircuitPoleEvidence::NotComputed,
             bode_points: Vec::new(),
             nyquist_points: Vec::new(),
+            margin_refinement: Vec::new(),
             margins: StabilityMargins::default(),
             success: true,
             warnings: Vec::new(),
@@ -982,7 +979,8 @@ impl StbAnalyzer {
         }
 
         // Extract margins
-        result.margins = Self::extract_margins(result.bode_points.iter().cloned(), abort)?;
+        result.margins =
+            Self::extract_margins(&result.bode_points, &result.margin_refinement, false, abort)?;
 
         // Report multiple observed unity crossings without a stability claim
         if result.margins.num_crossovers > 1 {
@@ -1001,11 +999,19 @@ impl StbAnalyzer {
     /// ordinate is read there: the Results sheets read a loop's margins the
     /// same way, so the measured and the drawn margins are one number.
     pub(crate) fn extract_margins(
-        points: impl IntoIterator<Item = BodePoint>,
+        points: &[BodePoint],
+        refinement: &[NyquistPoint],
+        transmission: bool,
         abort: &dyn AbortSignal,
     ) -> Result<StabilityMargins, StbAnalysisError> {
         ensure_not_aborted(abort)?;
-        let points: Vec<BodePoint> = points.into_iter().collect();
+        let merged;
+        let points = if refinement.is_empty() && !transmission {
+            points
+        } else {
+            merged = refinement::replay(points, refinement, transmission, abort)?;
+            &merged
+        };
         let bracket = |step| {
             interpolation::Bracket::new(step, points.len(), |i| {
                 let p = &points[i];

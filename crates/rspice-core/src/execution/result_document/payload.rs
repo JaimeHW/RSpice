@@ -168,6 +168,7 @@ impl ResultPayload {
             Self::Stb(payload) | Self::Pstb(payload) => payload
                 .nyquist
                 .len()
+                .saturating_add(payload.margin_refinement.len())
                 .saturating_mul(3)
                 .saturating_add(payload.circuit_poles.retained_value_count()),
             Self::Sensitivity(payload) => payload.ac_entries.iter().fold(
@@ -1872,6 +1873,12 @@ pub struct StabilityPayload {
     /// its own frequency for each sample. Retained samples form an ordered
     /// subset of the Bode grid and agree with any retained complex loop gain.
     pub nyquist: Vec<NyquistSample>,
+    /// Return ratios in bisection order for resolving sparse crossed steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub margin_refinement: Vec<crate::analysis::stb::NyquistPoint>,
+    /// Authored signals report -T. Margin evidence is always measured on T.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loop_transmission: bool,
 }
 
 impl StabilityPayload {

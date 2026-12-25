@@ -177,7 +177,7 @@ impl Engine {
             probe_name,
             frequencies,
             mut loop_gains,
-            prepared_result,
+            mut prepared_result,
             retained_result_values,
         } = self.prepare_stb_sweep(&config, abort)?;
 
@@ -348,6 +348,15 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
 
+        let retained_result_values = engine.refine_stb(
+            &frequencies,
+            &loop_gains,
+            &mut prepared_result,
+            retained_result_values,
+            evaluate,
+            abort,
+        )?;
+
         let pole_stage = progress.stage(0.95, 0.975);
         let mut pole_limits = engine.config.resource_limits;
         // The sweep and its reserved Bode/Nyquist copies remain live throughout
@@ -473,6 +482,45 @@ impl Engine {
             prepared_result,
             retained_result_values,
         })
+    }
+
+    /// Reuse the route's prepared linearization for extra measurements.
+    /// Charge each retained frequency and complex ratio before solving.
+    pub(super) fn refine_stb(
+        &self,
+        frequencies: &[Value],
+        gains: &[Complex64],
+        result: &mut StbResult,
+        mut retained: usize,
+        mut evaluate: impl FnMut(Value) -> Result<Complex64, SimulationError>,
+        abort: &dyn AbortSignal,
+    ) -> Result<usize, SimulationError> {
+        use crate::analysis::stb::{NyquistPoint, refinement};
+        let evidence = &mut result.margin_refinement;
+        refinement::walk(
+            frequencies.len(),
+            |i| (frequencies[i], gains[i]),
+            |frequency| {
+                retained = retained
+                    .checked_add(STB_NYQUIST_VALUES_PER_POINT)
+                    .ok_or_else(|| {
+                        map_stb_analysis_error(StbAnalysisError::CapacityOverflow {
+                            object: "STB margin refinement",
+                        })
+                    })?;
+                self.ensure_result_values(retained)?;
+                evidence.try_reserve(1).map_err(|source| {
+                    SimulationError::reserve_failed(evidence, 1, "STB margin refinement", source)
+                })?;
+                let gain = evaluate(frequency)?;
+                evidence.push(NyquistPoint::from_loop_gain(gain, frequency));
+                Ok(gain)
+            },
+            |_| {},
+            map_stb_analysis_error,
+            abort,
+        )?;
+        Ok(retained)
     }
 
     /// Bode, Nyquist and margins from a filled sweep, with the evidence the

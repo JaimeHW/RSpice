@@ -79,7 +79,7 @@ impl Engine {
             probe_name,
             frequencies,
             mut loop_gains,
-            prepared_result,
+            mut prepared_result,
             retained_result_values,
         } = self.prepare_stb_sweep(&config, &setup)?;
         let pss_config = operating_point.config();
@@ -220,6 +220,14 @@ impl Engine {
             Err(error) => return Err(error),
         };
         loop_gains.extend(system.loop_gains(&fine, &frequencies, &sweep)?);
+        let retained_result_values = self.refine_stb(
+            &frequencies,
+            &loop_gains,
+            &mut prepared_result,
+            retained_result_values,
+            |frequency| Ok(system.loop_gains(&fine, &[frequency], &sweep)?[0]),
+            &sweep,
+        )?;
 
         progress.report(0.95)?;
         let projection = progress.stage(0.95, 0.99);

@@ -134,7 +134,7 @@ impl Engine {
             probe_name,
             frequencies,
             mut loop_gains,
-            prepared_result,
+            mut prepared_result,
             retained_result_values,
         } = self.prepare_stb_sweep(&config, &setup)?;
 
@@ -244,6 +244,19 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
 
+        let retained_result_values = self.refine_stb(
+            &frequencies,
+            &loop_gains,
+            &mut prepared_result,
+            retained_result_values,
+            |frequency| {
+                let reading = system.settled_loop_gain(frequency, &sweep)?;
+                note(&reading);
+                Ok(reading.gain)
+            },
+            &sweep,
+        )?;
+
         if widest_solved != (0, 0) {
             log::info!(
                 "STB solved sidebands {} to {} of the {:e} Hz steady state, the widest any \
@@ -254,7 +267,9 @@ impl Engine {
             );
         }
         if unsettled > 0 {
-            let total = frequencies.len() + usize::from(dc_loop_gain.is_some());
+            let total = frequencies.len()
+                + prepared_result.margin_refinement.len()
+                + usize::from(dc_loop_gain.is_some());
             let warning = format!(
                 "At {unsettled} of {total} frequencies the loop gain still moved by more than \
                  RELTOL when the solve reached sidebands {} to {}, the most the steady state's \
