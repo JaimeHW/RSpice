@@ -21,6 +21,7 @@ The replay evaluates the 44 original checks and two additional cases. R44 runs e
 ## Independent references
 
 ```text
+python RF_AUDIT/lt_conversion.py target/release/rspice.exe --out target/rf-lt-conversion.json
 python RF_AUDIT/lt_reference.py target/release/rspice.exe --out target/rf-lt.json
 python RF_AUDIT/loaded_amp.py target/release/rspice.exe PATH_TO_SCIKIT_RF_WHEEL --out target/rf-load.json
 python RF_AUDIT/ring.py target/release/rspice.exe --out target/rf-ring.json
@@ -29,6 +30,7 @@ python RF_AUDIT/sampler.py target/release/rspice.exe --out target/rf-sampler.jso
 python RF_AUDIT/veriloga.py target/release/rspice.exe --out target/rf-jit.json
 ```
 
+* **Mixers**. [The coherent probe](lt_conversion.py) projects LTspice output over 100 LO periods at offsets of one and two percent of the carrier. All paths are linear in the probe amplitude. Its negative-frequency image misses the measured bin. The two maximum steps are 1/512 and 1/1024 of the carrier period. Require agreement within 1e-6 between LTspice resolutions, with the analytical transfer and between simulators. Require RSpice error under 1e-8 against the same analytical transfer. The four-stage chain needs tight transient tolerances to distinguish integration error from solution error.
 * **JFET**. The [LTspice driver](lt_reference.py) accepts `--lt PATH`. It runs the installed simulator in batch mode and integrates the uncompressed transient current over four settled periods. It compares two-sided complex coefficients using the negative exponential convention. HB peak phasors are divided by two. DC is unscaled. The absolute error bound is 10 nA for DC and H1. The off-nominal temperature cases use shooting.
 * **Loaded amplifier**. Supply the [scikit-rf 2.3.0 wheel](https://pypi.org/project/scikit-rf/2.3.0/#files) as a ZIP-compatible file. [The script](loaded_amp.py) reads only the measured ring-slot one-port and checks its SHA-256. No installation or redistribution of the measurement is required. The input shunt has normalized admittance `y = (1-S11)/(1+S11) + jωCpad·50`. An ideal active input match adds unit conductance without thermal noise. The output has a thermal 50 Ω load. Matched gain is `-50gm/(2+y)`. Matched noise factor at the swept reference temperature is `1 + Re(y) + 1/|gain|²`. The short-circuit current covariance is checked separately in units of 4kT/50. Limits are 1e-8 absolute in each normalized quantity. Frequency rounding of the original file is bounded by 0.5 Hz.
 * **Rings**. [Three exact RC cases](ring.py) have angular frequency √3/(RC). Radial feedback fixes the amplitude. Check both autonomous frequency and absolute phase diffusion against the equations. Also compare against settled transient periods, including a fourth saturating-inverter ring. Only the three exact cases have a noise reference.
