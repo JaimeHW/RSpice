@@ -601,3 +601,48 @@ fn compound_float_receivers_are_typed_before_method_lookup() {
         .collect::<Vec<_>>();
     runtime_host::run_both("compound-float-receivers", &host(&modules, &main));
 }
+
+#[test]
+fn generated_noise_derivatives_keep_the_source_axis_and_definition() {
+    let code = host(
+        &[
+            (
+                "direct_noise",
+                r#"real t; analog begin
+           t=V(x)*V(x);
+           I(y)<+white_noise(ddx(t,V(x)),"first");
+           t=5.0*V(x);
+           I(y)<+white_noise(ddx(t,V(x)),"second");
+           I(y)<+white_noise(4.0+ddx(ddx(V(x)*V(x),V(x)),V(x)),"nested");
+        end"#,
+            ),
+            (
+                "flicker",
+                r#"analog I(y)<+flicker_noise(ddx(V(x)*V(x),V(x)),ddx(2.0*V(x),V(x)),"slope");"#,
+            ),
+        ],
+        r#"
+        let ctx=GeneratedEvalContext::with_analysis(&[1.,0.],300.15,2,GeneratedAnalysisKind::Noise);
+        let i=direct_noise::Instance::new(&[1,2]);
+        let mut psds=Vec::new();
+        i.evaluate_noise_processes_at_frequency(&ctx,1.0,&mut |_, p: GeneratedNoiseProcessEvaluationRef<'_>|{
+            if p.active { psds.push(p.psd); }
+            true
+        }).unwrap();
+        assert_eq!(psds,[2.,5.,6.]);
+        let i=flicker::Instance::new(&[1,2]);
+        for f in [1.0,2.0,4.0] {
+            psds.clear();
+            i.evaluate_noise_processes_at_frequency(&ctx,f,&mut |_, p: GeneratedNoiseProcessEvaluationRef<'_>|{
+                if p.active {
+                    assert_eq!(p.exponent, Some(2.0));
+                    psds.push(p.psd / f.powf(p.exponent.unwrap()));
+                }
+                true
+            }).unwrap();
+            assert_eq!(psds,[2.0/(f*f)]);
+        }
+    "#,
+    );
+    runtime_host::run_both("noise-derivative-readbacks", &code);
+}

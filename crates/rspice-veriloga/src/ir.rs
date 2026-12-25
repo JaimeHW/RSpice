@@ -633,6 +633,19 @@ pub struct NoiseSourceDef {
     pub injections: Vec<NoiseInjectionDef>,
 }
 
+impl NoiseSourceDef {
+    /// The noise operator is a leaf in the ordinary expression walk. Its
+    /// metadata has its own programs, with the same reaching reads as the
+    /// source site and no derivative of the noise sample itself.
+    fn resolve_metadata_ddx(&mut self, arena: &mut ExprArena, shadows: &autodiff::ShadowContext) {
+        for operand in std::iter::once(&mut self.psd).chain(self.exponent.iter_mut()) {
+            if autodiff::contains_ddx(arena, *operand) {
+                *operand = autodiff::resolve_ddx(arena, *operand, shadows);
+            }
+        }
+    }
+}
+
 impl DeviceIR {
     /// Create a new device IR from an analyzed module
     ///
@@ -1142,6 +1155,11 @@ impl DeviceIR {
 
         let span = crate::metrics::FineSpan::new("ir.noise_collect");
         Self::collect_noise_processes_in_items(&items, &mut ir.exprs, &mut ir.noise_sources)?;
+        let statement_noise = ir
+            .noise_sources
+            .iter()
+            .map(|s| s.process_id)
+            .collect::<Vec<_>>();
         for expr in &converted_contribs {
             Self::collect_noise_processes(*expr, &mut ir.exprs, &mut ir.noise_sources)?;
         }
@@ -1253,6 +1271,11 @@ impl DeviceIR {
         let mut noise_assignments = std::mem::take(&mut ir.noise_assignments);
         autodiff::resolve_ddx_in_items(&mut ir.exprs, &mut noise_assignments, &shadows, control)?;
         ir.noise_assignments = noise_assignments;
+        // Sorted and checked as dense above. A statement may read a
+        // derivative that a later write removes from the final mask.
+        for id in statement_noise {
+            ir.noise_sources[id].resolve_metadata_ddx(&mut ir.exprs, &shadows);
+        }
         span.finish(&format!(
             "module={} assignments={}",
             module.name,
@@ -1263,6 +1286,11 @@ impl DeviceIR {
         // contribution pass, including its explicit ddx readbacks, sees
         // only the last definitions and the snapshots spliced above.
         shadows.use_final_reads();
+        // Equation snapshot insertion also redirects reads inside noise
+        // operands. Statement readbacks were resolved above and are skipped.
+        for source in &mut ir.noise_sources {
+            source.resolve_metadata_ddx(&mut ir.exprs, &shadows);
+        }
         for expr in &mut converted_contribs {
             *expr = autodiff::resolve_ddx(&mut ir.exprs, *expr, &shadows);
         }

@@ -674,6 +674,12 @@ impl CodeGenerator {
         // point during noise analysis)
         let phase_start = web_time::Instant::now();
         for source in std::mem::take(&mut ir.noise_sources) {
+            debug_assert!(!crate::ir::autodiff::contains_ddx(&arena, source.psd));
+            debug_assert!(
+                source
+                    .exponent
+                    .is_none_or(|exponent| !crate::ir::autodiff::contains_ddx(&arena, exponent))
+            );
             let psd_program = self.compile_expr(&arena, source.psd, &emit_ctx)?;
             let exponent_program = source
                 .exponent
