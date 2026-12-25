@@ -646,3 +646,86 @@ fn generated_noise_derivatives_keep_the_source_axis_and_definition() {
     );
     runtime_host::run_both("noise-derivative-readbacks", &code);
 }
+
+#[test]
+fn rejected_stamps_do_not_reach_a_retry() {
+    let code = host(
+        &[
+            (
+                "checked",
+                "integer k; analog begin
+                I(x)<+3.0*V(x)+1.0;
+                k=1/$rtoi(V(x)-1.0); k=2;
+                I(y)<+k*V(x);
+            end",
+            ),
+            (
+                "root",
+                "analog begin
+                I(x)<+3.0*V(x)+1.0;
+                if (V(x)>2.0) I(y)<+2.0*V(x); else I(y)<+sqrt(V(x)-2.0);
+            end",
+            ),
+            (
+                "overflow",
+                "analog begin
+                if (V(x)>2.0) I(y)<+2.0*V(x); else I(y)<+exp(1000.0*V(x));
+                I(x)<+3.0*V(x)+1.0;
+            end",
+            ),
+        ],
+        r#"
+        macro_rules! retry {
+            ($module:ident, $checked:expr, $physical:expr) => {{
+                let mut instance = $module::Instance::new(&[1,2]);
+                let mut fresh = $module::Instance::new(&[1,2]);
+                let mut a = StaticMatrix::from_triplets(2,2,&[(0,0,0.),(1,0,0.),(1,1,0.)]).unwrap();
+                let mut cache = GeneratedStaticStampCache::default();
+                cache.link(&a,&[1,2],&[],2);
+                let mut rhs = [0.;2];
+                let mut currents = [0.;2];
+                let mut run = |device:&mut $module::Instance, x:f64, reject:bool| {
+                    // Retry the entire assembly, including a contribution
+                    // from another device that precedes this one.
+                    a.clear_values();
+                    a.values_mut().fill(7.0);
+                    rhs.fill(-3.0);
+                    currents.fill(0.0);
+                    device.begin_stateful_evaluation();
+                    let v = [x,0.0];
+                    let ctx = GeneratedEvalContext::with_analysis(&v,300.15,2,GeneratedAnalysisKind::Dc);
+                    let mut s = GeneratedStamper::new_with_static_cache_and_terminal_currents(
+                        &mut a,&mut rhs,&v,&cache,&mut currents
+                    );
+                    if $physical { s = s.with_physical_rhs(None); }
+                    device.stamp(&ctx,&mut s);
+                    let sink = s.non_finite_contribution();
+                    let fault = ctx.take_evaluation_error();
+                    assert_eq!(fault.is_some() || sink.is_some(), reject, "{fault:?}, {sink:?}");
+                    if reject && $checked {
+                        assert!(fault.is_some() && sink.is_none());
+                        assert_eq!(a.values_mut(), &[7.;3]);
+                        assert_eq!(rhs, [-3.;2]);
+                        assert_eq!(currents, [0.;2]);
+                    }
+                    if !reject {
+                        assert_eq!(currents,[10.,6.]);
+                        assert_eq!(rhs, if $physical { [-13.,-9.] } else { [-4.,-3.] });
+                        assert_eq!(a.values_mut(), &[10.,9.,7.]);
+                        device.validate_advance_state().unwrap();
+                    }
+                    (a.values_mut().to_vec(),rhs,currents)
+                };
+                run(&mut instance,1.0,true);
+                assert_eq!(run(&mut instance,3.0,false),run(&mut fresh,3.0,false));
+            }}
+        }
+        for physical in [false,true] {
+            retry!(checked,true,physical);
+            retry!(root,false,physical);
+            retry!(overflow,false,physical);
+        }
+        "#,
+    );
+    runtime_host::run_both("rejected-generated-stamps", &code);
+}

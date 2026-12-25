@@ -3942,6 +3942,10 @@ fn canonical_model_cache_intern(
             );
         }
         out.push_str(&indent(&body, 2));
+        // Checked operations can report a fault and still return a placeholder.
+        // A later assignment can even overwrite that placeholder. Refuse the
+        // whole evaluation before publishing any row or output in either case.
+        out.push_str("        if ctx.evaluation_failed() { return; }\n");
         let outputs_method = self.emit_operating_point_outputs(artifact, newton, &values, out)?;
 
         if let Some(position) = self.timestep_bound_position {

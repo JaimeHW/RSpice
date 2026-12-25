@@ -2209,18 +2209,44 @@ fn a_generated_device_refuses_a_non_finite_contribution_as_a_rejectable_trial() 
             "the refusal must come from the generated route and say what went wrong: {}",
             trial.detail
         );
-        // The assembly is completed rather than abandoned half-written — the
-        // caller is about to clear this matrix and offer another point, and an
-        // early exit would make the diagnostic depend on emission order — so
-        // the infinities are still here. What has changed is that the solver
-        // is told.
-        assert!(
-            rhs.iter().any(|value| !value.is_finite()),
-            "the audit must observe rather than suppress the contribution on {name}: {rhs:?}"
-        );
+        // A checked fault can stop the module before any stamp. The sink
+        // still detects overflow while forming the equivalent source.
         if trial.detail.contains("stamped a non-finite") {
+            assert!(
+                rhs.iter().any(|value| !value.is_finite()),
+                "the audit must observe the non-finite contribution on {name}: {rhs:?}"
+            );
             audited.push((name.clone(), trial.detail.clone()));
         }
+
+        // Reuse both failed buffers exactly as a Newton retry does. No
+        // candidate was accepted, and the entire system is assembled anew.
+        matrix.clear_values();
+        rhs.fill(0.0);
+        voltages.fill(0.0);
+        let mut fresh = Engine::default().build_circuit(&netlist).unwrap();
+        let mut clean = StaticMatrix::from_triplets(size, size, &entries).unwrap();
+        let mut clean_rhs = vec![0.0; size];
+        for (device, a, b) in [
+            (&mut circuit, &mut matrix, &mut rhs),
+            (&mut fresh, &mut clean, &mut clean_rhs),
+        ] {
+            device
+                .stamp_behavioral(
+                    a,
+                    b,
+                    &voltages,
+                    0.0,
+                    rspice_core::xspice::AnalysisType::DcOp,
+                )
+                .expect("a finite retry must succeed");
+        }
+        assert_eq!(
+            matrix.values_mut(),
+            clean.values_mut(),
+            "retry after {name}"
+        );
+        assert_eq!(rhs, clean_rhs, "retry after {name}");
     }
 
     // A typed refusal the module raised for itself wins where it exists (the
