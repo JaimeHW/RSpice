@@ -1103,53 +1103,29 @@ impl NonlinearDeviceInstance {
         let v_g = self.get_terminal_voltage(node_voltages, 1);
         let v_s = self.get_terminal_voltage(node_voltages, 2);
 
-        let vgs = v_g - v_s;
-        let vds = v_d - v_s;
-        let vgs_int = polarity * vgs;
-        let vds_int = polarity * vds;
-        let vto = self.params.vth;
+        // Cutoff depends on the acting source. The drawn source can be
+        // pinched off while a reverse-biased channel is in saturation.
+        let signed_vds = polarity * (v_d - v_s);
+        let reverse = signed_vds < 0.0;
+        let source = if reverse { v_d } else { v_s };
+        let overdrive = polarity * (v_g - source) - self.params.vth;
+        if overdrive <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        let vds = signed_vds.abs();
         let beta = self.params.kp;
         let lambda = self.params.lambda;
-        let vgst = vgs_int - vto;
-
-        let (ids_int, gm, gds) = if vgst <= 0.0 {
-            (0.0, 0.0, 0.0)
-        } else if vds_int < 0.0 {
-            // Reverse operation: swap effective drain/source orientation.
-            let vds_rev = -vds_int;
-            let vgs_rev = vgs_int - vds_int;
-            let vgst_rev = vgs_rev - vto;
-
-            if vgst_rev <= 0.0 {
-                (0.0, 0.0, 0.0)
-            } else if vds_rev <= vgst_rev {
-                let ids_fwd = beta
-                    * (2.0 * vgst_rev * vds_rev - vds_rev * vds_rev)
-                    * (1.0 + lambda * vds_rev);
-                let gm_fwd = 2.0 * beta * vds_rev * (1.0 + lambda * vds_rev);
-                let gds_fwd = beta * 2.0 * (vgst_rev - vds_rev) * (1.0 + lambda * vds_rev)
-                    + beta * (2.0 * vgst_rev * vds_rev - vds_rev * vds_rev) * lambda;
-                (-ids_fwd, -gm_fwd, gm_fwd + gds_fwd)
-            } else {
-                let ids_fwd = beta * vgst_rev * vgst_rev * (1.0 + lambda * vds_rev);
-                let gm_fwd = 2.0 * beta * vgst_rev * (1.0 + lambda * vds_rev);
-                let gds_fwd = beta * vgst_rev * vgst_rev * lambda;
-                (-ids_fwd, -gm_fwd, gm_fwd + gds_fwd)
-            }
-        } else if vds_int <= vgst {
-            let ids = beta * (2.0 * vgst * vds_int - vds_int * vds_int) * (1.0 + lambda * vds_int);
-            let gm = 2.0 * beta * vds_int * (1.0 + lambda * vds_int);
-            let gds = beta * 2.0 * (vgst - vds_int) * (1.0 + lambda * vds_int)
-                + beta * (2.0 * vgst * vds_int - vds_int * vds_int) * lambda;
-            (ids, gm, gds)
+        let factor = 1.0 + lambda * vds;
+        let channel = vds.min(overdrive);
+        let base = beta * channel * (overdrive + (overdrive - channel));
+        let gm = 2.0 * beta * channel * factor;
+        let gds = 2.0 * beta * (overdrive - channel) * factor + lambda * base;
+        let ids = polarity * base * factor;
+        if reverse {
+            (-ids, -gm, gm + gds)
         } else {
-            let ids = beta * vgst * vgst * (1.0 + lambda * vds_int);
-            let gm = 2.0 * beta * vgst * (1.0 + lambda * vds_int);
-            let gds = beta * vgst * vgst * lambda;
             (ids, gm, gds)
-        };
-
-        (polarity * ids_int, gm, gds)
+        }
     }
 
     /// Gate junction currents `(igs, ggs, igd, ggd)` in the polarity frame.
@@ -2499,6 +2475,26 @@ mod tests {
             (into_source - expected).abs() < 1e-9 * expected,
             "saturation current must follow the shifted threshold: got {into_source:.6e}, want {expected:.6e}"
         );
+    }
+
+    #[test]
+    fn jfet_reverse_saturation_uses_the_acting_source_before_cutoff() {
+        for (device, p) in [
+            (
+                NonlinearDeviceInstance::njfet(0, 1, 2, -2.0, 1e-3, 0.0, 0.0),
+                1.0,
+            ),
+            (
+                NonlinearDeviceInstance::pjfet(0, 1, 2, -2.0, 1e-3, 0.0, 0.0),
+                -1.0,
+            ),
+        ] {
+            let eval = |d, g, s| device.jfet_ids_gm_gds(&[d * p, g * p, s * p], p);
+            assert_eq!(eval(-2.0, -3.0, 0.0), (-p * 1e-3, -2e-3, 2e-3));
+            assert_eq!(eval(0.0, -3.0, -2.0), (p * 1e-3, 2e-3, 0.0));
+            assert_eq!(eval(-2.0, -4.0, 0.0), (0.0, 0.0, 0.0));
+            assert_eq!(eval(0.0, -1.0, 0.0), (0.0, 0.0, 2e-3));
+        }
     }
 
     #[test]
