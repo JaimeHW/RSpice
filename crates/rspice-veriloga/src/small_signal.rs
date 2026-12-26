@@ -801,15 +801,17 @@ pub(crate) struct Run {
     pub(crate) tape: SmallSignalTape,
 }
 
-/// The usual power-of-two seed, 2^64. Scaling by it is exact.
-pub(crate) const SEED: f64 = 18_446_744_073_709_551_616.0;
-
 impl Run {
-    /// A small dynamic term must survive addition to the static Jacobian
-    /// before differencing. Scale the seed by the largest base magnitude's
-    /// power of two, also covering a nested cut added to a large input.
-    /// Keep the usual and unit seeds as fallbacks for overflowing products.
+    /// A feed into a nested operator has to survive addition to its input
+    /// *before* an outer gain can amplify it. Losing it here also makes the
+    /// flatness test incorrectly discard the entire higher-order response.
+    /// Give the first probe a quarter of the binary64 exponent range, with
+    /// headroom for products of seeds on nested paths. All scales are exact
+    /// powers of two. Back off on overflow without adding runs to the usual
+    /// single-class measurement.
     fn seed_scales(&self) -> impl Iterator<Item = f64> + Clone + use<> {
+        const WIDE: f64 = f64::from_bits((1023 + 256) << 52);
+        const NARROW: f64 = f64::from_bits((1023 + 64) << 52);
         let largest = self
             .entries
             .iter()
@@ -817,13 +819,16 @@ impl Run {
             .chain(self.tape.cuts.iter().map(|&(_, input)| input))
             .map(f64::abs)
             .fold(1.0, f64::max)
-            .min(f64::MAX / SEED);
+            .min(f64::MAX / NARROW);
         const FRACTION: u32 = f64::MANTISSA_DIGITS - 1;
         let magnitude = f64::from_bits(largest.to_bits() >> FRACTION << FRACTION);
-        (magnitude > 1.0)
-            .then_some(magnitude * SEED)
-            .into_iter()
-            .chain([SEED, 1.0])
+        let wide = (magnitude * WIDE).min(f64::from_bits(2046 << 52));
+        let fallback = magnitude * NARROW;
+        std::iter::once(wide)
+            .chain((fallback > WIDE && fallback < wide).then_some(fallback))
+            .chain((wide > WIDE).then_some(WIDE))
+            .chain((fallback > NARROW && fallback < WIDE).then_some(fallback))
+            .chain([NARROW, 1.0])
     }
 }
 
@@ -975,9 +980,14 @@ impl SmallSignalDynamics {
         scales: impl Iterator<Item = f64>,
         seed: impl Fn(f64) -> Seed,
     ) -> Result<(Run, f64), VmError> {
-        let mut last = None;
-        for scale in scales {
-            let seeded = run(seed(scale))?;
+        let mut scales = scales.peekable();
+        while let Some(scale) = scales.next() {
+            let seeded = match run(seed(scale)) {
+                // Some backends reject an overflow before publishing the
+                // tape. Retry those in the same way as a non-finite entry.
+                Err(VmError::InvalidNumericResult(_)) if scales.peek().is_some() => continue,
+                result => result?,
+            };
             if seeded.tape.cuts.len() != base.tape.cuts.len()
                 || seeded.entries.len() != base.entries.len()
                 || seeded
@@ -997,9 +1007,7 @@ impl SmallSignalDynamics {
             if finite {
                 return Ok((seeded, scale));
             }
-            last = Some(seeded);
         }
-        drop(last);
         Err(VmError::InvalidNumericResult(
             "a small-signal operator term is not representable".into(),
         ))

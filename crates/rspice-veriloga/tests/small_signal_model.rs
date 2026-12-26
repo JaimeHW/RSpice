@@ -395,6 +395,31 @@ fn jw(frequency: f64) -> Complex64 {
 }
 
 #[test]
+fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
+    let frequencies = [1e9 / TAU, 2e9 / TAU];
+    for (gain, coupling) in [("1e18", "1e-36"), ("1e17", "1e-35"), ("1e42", "1e-60")] {
+        let body = format!("I(a,b)<+{gain}*(ddt(V(a,b)+{coupling}*ddt(V(a,b)))-ddt(V(a,b)));");
+        let fixture = Fixture::two_terminal(&body);
+        for (f, y) in frequencies.into_iter().zip(fixture.measured(&frequencies)) {
+            assert_close(
+                &body,
+                f,
+                &y,
+                &branch_admittance(1e-18 * jw(f) * jw(f)),
+                1e-12,
+            );
+        }
+    }
+}
+
+#[test]
+fn overflowing_probe_retries_a_representable_transfer() {
+    let body = "I(a,b)<+1e280*ddt(V(a,b));";
+    let y = Fixture::two_terminal(body).measured(&[1.0]);
+    assert_close(body, 1.0, &y[0], &branch_admittance(1e280 * jw(1.0)), 1e-12);
+}
+
+#[test]
 fn each_operator_meets_its_closed_form() {
     let rational = |numerator: &[f64], denominator: &[f64], s: Complex64| {
         let polynomial = |coefficients: &[f64]| {
