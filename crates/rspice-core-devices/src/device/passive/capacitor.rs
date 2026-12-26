@@ -514,8 +514,8 @@ pub struct Capacitor {
     pub capacitance: Value,
     /// Voltage across capacitor at previous time step
     voltage_prev: Value,
-    /// Companion model equivalent current source
-    ieq: Value,
+    /// Accepted current from the positive terminal to the negative terminal.
+    current_prev: Value,
 }
 
 impl Capacitor {
@@ -526,7 +526,7 @@ impl Capacitor {
             node_neg,
             capacitance,
             voltage_prev: 0.0,
-            ieq: 0.0,
+            current_prev: 0.0,
         }
     }
 
@@ -544,10 +544,8 @@ impl DynamicDevice for Capacitor {
         matrix: &mut impl MatrixStamper,
         _rhs: &mut [Value],
     ) {
-        // Trapezoidal companion model:
-        // i = geq * v + ieq
-        // where geq = 2C/dt and ieq = 2C/dt * v_prev + i_prev
-
+        // i = (2C/dt) * (v - v_prev) - i_prev. A retry may have a
+        // different dt, so form the source from the accepted state here.
         let geq = self.geq(dt);
 
         // Stamp conductance
@@ -556,9 +554,9 @@ impl DynamicDevice for Capacitor {
         matrix.stamp(self.node_neg, self.node_pos, -geq);
         matrix.stamp(self.node_neg, self.node_neg, geq);
 
-        // Stamp current source (ieq)
-        matrix.stamp_rhs(self.node_pos, -self.ieq);
-        matrix.stamp_rhs(self.node_neg, self.ieq);
+        let history = geq * self.voltage_prev + self.current_prev;
+        matrix.stamp_rhs(self.node_pos, history);
+        matrix.stamp_rhs(self.node_neg, -history);
     }
 
     fn step(&mut self, voltages: &[Value], dt: Value) {
@@ -574,11 +572,7 @@ impl DynamicDevice for Capacitor {
         };
         let v = v_pos - v_neg;
 
-        // Update companion model current source for next step
-        // For trapezoidal: ieq = 2C/dt * v + i_prev = 2C/dt * v + 2C/dt * v_prev + ieq_prev
-        let geq = self.geq(dt);
-        self.ieq += geq * v + geq * self.voltage_prev;
-
+        self.current_prev = self.geq(dt) * (v - self.voltage_prev) - self.current_prev;
         self.voltage_prev = v;
     }
 }
@@ -586,6 +580,36 @@ impl DynamicDevice for Capacitor {
 #[cfg(test)]
 mod solution_dependent_capacitor_tests {
     use super::*;
+
+    #[test]
+    fn capacitor_companion_preserves_current_across_retries_and_step_sizes() {
+        #[derive(Default)]
+        struct Rows([[Value; 3]; 3], [Value; 3]);
+        impl MatrixStamper for Rows {
+            fn stamp(&mut self, r: NodeId, c: NodeId, x: Value) {
+                self.0[r][c] += x;
+            }
+            fn stamp_rhs(&mut self, r: NodeId, x: Value) {
+                self.1[r] += x;
+            }
+        }
+        // V(t) = t²/2 has a linear current, exact under trapezoidal integration.
+        for sign in [1., -1.] {
+            let mut c = Capacitor::new("C".into(), 1, 2, 1.);
+            let mut t = 0.;
+            for dt in [1., 1., 1., 0.25, 0.5] {
+                t += dt;
+                let v = [1. + sign * t * t / 2., 1.];
+                c.stamp_transient(&v, dt * 2., &mut Rows::default(), &mut []);
+                let mut stamp = Rows::default();
+                c.stamp_transient(&v, dt, &mut stamp, &mut []);
+                let current = |r: usize| stamp.0[r][1] * v[0] + stamp.0[r][2] * v[1] - stamp.1[r];
+                assert_eq!(current(1), sign * t);
+                assert_eq!(current(2), -sign * t);
+                c.step(&v, dt);
+            }
+        }
+    }
 
     #[test]
     fn binds_and_evaluates_voltage_and_branch_references() {

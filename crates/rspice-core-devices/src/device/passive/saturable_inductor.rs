@@ -8,15 +8,11 @@
 //! - Power transformer saturation
 //!
 //! # Model
-//! The saturation is modeled using a smooth hyperbolic tangent curve:
+//! Flux linkage is the product of current and a current-dependent inductance:
 //! ```text
-//! L(Φ) = L0 / (1 + (Φ/Φsat)^n)
+//! L(i) = Lmin + (L0 - Lmin) / (1 + |i/Isat|^n)
+//! Φ(i) = i L(i)
 //! ```
-//! where:
-//! - L0 is the unsaturated inductance
-//! - Φ is the magnetic flux (integral of voltage)
-//! - Φsat is the saturation flux level
-//! - n controls the sharpness of the saturation knee
 //!
 //! # Parameters
 //! | Parameter | Description | Default |
@@ -68,10 +64,6 @@ pub struct SaturableInductor {
     flux: Value,
     /// Current through inductor
     current: Value,
-    /// Previous current (for trapezoidal integration)
-    current_prev: Value,
-    /// Previous flux (for integration)
-    flux_prev: Value,
     /// Previous voltage
     voltage_prev: Value,
     /// Current effective inductance
@@ -94,8 +86,6 @@ impl SaturableInductor {
 
             flux: 0.0,
             current: 0.0,
-            current_prev: 0.0,
-            flux_prev: 0.0,
             voltage_prev: 0.0,
             l_eff: l0,
         }
@@ -123,20 +113,16 @@ impl SaturableInductor {
         if let Some(&v) = params.get("N") {
             self.n_sat = v;
         } // Alias
-        if let Some(&v) = params.get("IC") {
-            self.current_prev = v;
-            self.current = v;
-        }
+        self.set_initial_current(params.get("IC").copied().unwrap_or(self.current));
         self
     }
 
     /// Set initial current
     pub fn set_initial_current(&mut self, current: Value) {
-        self.current_prev = current;
         self.current = current;
-        // Update flux to match initial current
-        self.flux = self.l0 * current;
-        self.flux_prev = self.flux;
+        self.voltage_prev = 0.0;
+        self.l_eff = self.inductance_at_current(current);
+        self.flux = self.l_eff * current;
     }
 
     /// Set branch index for MNA
@@ -235,8 +221,10 @@ impl SaturableInductor {
         matrix.stamp(self.node_pos, branch, 1.0);
         matrix.stamp(self.node_neg, branch, -1.0);
 
-        // Equivalent voltage source for trapezoidal rule
-        let veq = req * self.current_prev + self.voltage_prev;
+        // Linearize Φ(i) at the trial current. The accepted flux and voltage
+        // stay fixed during Newton iterations, including a retried step.
+        let trial_flux = self.inductance_at_current(self.current) * self.current;
+        let veq = 2.0 * (trial_flux - self.flux) / dt - req * self.current - self.voltage_prev;
         matrix.stamp_rhs(branch, veq);
         Ok(())
     }
@@ -268,20 +256,22 @@ impl DynamicDevice for SaturableInductor {
         };
         let v = v_pos - v_neg;
 
-        // Update flux: Φ = ∫v dt (using trapezoidal rule)
-        self.flux = self.flux_prev + (dt / 2.0) * (v + self.voltage_prev);
-
-        // Update effective inductance based on current
+        self.flux += (dt / 2.0) * (v + self.voltage_prev);
+        // A full MNA solution already contains the accepted current. For
+        // node-only callers recover it from the same linearized equation.
+        self.current = match self
+            .branch_index
+            .and_then(|b| b.checked_sub(1))
+            .and_then(|i| voltages.get(i))
+        {
+            Some(&solved) => solved,
+            None => {
+                let trial_flux = self.inductance_at_current(self.current) * self.current;
+                let slope = self.incremental_inductance(self.current).max(self.l_min);
+                self.current + (self.flux - trial_flux) / slope
+            }
+        };
         self.l_eff = self.inductance_at_current(self.current);
-
-        // Update current for next step using trapezoidal rule
-        // Using current effective inductance
-        let l_inc = self.incremental_inductance(self.current).max(self.l_min);
-        self.current = self.current_prev + (dt / (2.0 * l_inc)) * (v + self.voltage_prev);
-
-        // Store for next iteration
-        self.current_prev = self.current;
-        self.flux_prev = self.flux;
         self.voltage_prev = v;
     }
 }
@@ -317,6 +307,54 @@ impl NonlinearDevice for SaturableInductor {
     }
 }
 
-//=============================================================================
-// Tests
-//=============================================================================
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Branch {
+        slope: Value,
+        rhs: Value,
+    }
+
+    impl MatrixStamper for Branch {
+        fn stamp(&mut self, r: NodeId, c: NodeId, x: Value) {
+            if (r, c) == (2, 2) {
+                self.slope += x;
+            }
+        }
+        fn stamp_rhs(&mut self, row: NodeId, x: Value) {
+            assert_eq!(row, 2);
+            self.rhs += x;
+        }
+    }
+
+    #[test]
+    fn saturable_branch_preserves_initial_current_and_integrates_flux() {
+        for l_min in [1., 0.5] {
+            for initial in [1., -1.] {
+                let mut l = SaturableInductor::new("L1".into(), 1, 0, 1.)
+                    .with_params(&[("IC".into(), initial), ("LMIN".into(), l_min)].into());
+                l.set_branch_index(2);
+                let phi = |i: Value| i * (l_min + (1. - l_min) / (1. + i * i));
+                let mut previous_v = 0.;
+                let mut previous_flux = phi(initial);
+                for (dt, target) in [(1., initial), (0.5, 0.25), (0.25, -0.5)] {
+                    let v = 2. * (phi(target) - previous_flux) / dt - previous_v;
+                    // An abandoned Newton candidate cannot change accepted history.
+                    l.update(&[v, 3.]);
+                    l.update(&[v, target]);
+                    let mut row = Branch::default();
+                    l.try_stamp_transient(&[], dt, &mut row, &mut []).unwrap();
+                    let i = (row.rhs - v) / row.slope;
+                    assert!((i - target).abs() < 1e-12);
+                    l.step(&[v, i], dt);
+                    assert!((l.flux() - phi(target)).abs() < 1e-12);
+                    assert!((l.current() - target).abs() < 1e-12);
+                    previous_flux = phi(target);
+                    previous_v = v;
+                }
+            }
+        }
+    }
+}
