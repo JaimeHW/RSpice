@@ -317,3 +317,54 @@ fn strict_syntax_portability_diagnostics_point_to_the_first_incompatibility() {
         assert!(error.contains(message), "{source}: {error}");
     }
 }
+
+#[path = "support/nonlinear_branch.rs"]
+mod nonlinear_branch;
+
+#[test]
+fn nonlinear_branch_conserves_current_and_charge_across_source_forms() {
+    use nonlinear_branch::{FORMS, POINTS, check, expected};
+    for &(form, body) in FORMS {
+        let fixture = DeviceFixture::compile(&format!(
+            "module dut(x,y); inout x,y; electrical x,y; {body} endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        assert_eq!(device.is_using_native(), cfg!(feature = "native"));
+        for point @ [x, y, kelvin] in POINTS {
+            let bias = [x, y];
+            let [i, g, q, c] = expected(point);
+            device.try_set_temperature(kelvin).unwrap();
+            device.try_update_voltages(&bias).unwrap();
+            check(form, point, device.try_evaluate().unwrap()[0], i);
+            let mut matrix = [[0.0; 2]; 2];
+            let mut rhs = [0.0; 2];
+            let mut capacitance = [[0.0; 2]; 2];
+            device
+                .try_stamp(&bias, |r, k, a| matrix[r][k] += a, |r, a| rhs[r] += a)
+                .unwrap();
+            device
+                .try_stamp_reactive(&bias, |r, k, a| capacitance[r][k] += a)
+                .unwrap();
+            for (r, sign) in [(0, 1.0), (1, -1.0)] {
+                check(form, point, rhs[r], sign * (g * (x - y) - i));
+                for (k, column) in [(0, 1.0), (1, -1.0)] {
+                    check(form, point, matrix[r][k], sign * column * g);
+                    check(form, point, capacitance[r][k], sign * column * c);
+                }
+            }
+            // Start from an accepted zero-bias point. The first backward
+            // Euler step then carries exactly the branch charge Q=dt*(It-I).
+            let mut trial = fixture.device("Xt", &[1, 2]);
+            trial.try_set_temperature(kelvin).unwrap();
+            trial.try_set_analysis_type(2).unwrap();
+            let dt = 1e-9;
+            trial.try_set_timestep(dt).unwrap();
+            trial.try_update_voltages(&[0.0; 2]).unwrap();
+            trial.try_evaluate().unwrap();
+            trial.try_advance_state().unwrap();
+            trial.try_set_time(dt).unwrap();
+            trial.try_update_voltages(&bias).unwrap();
+            check(form, point, (trial.try_evaluate().unwrap()[0] - i) * dt, q);
+        }
+    }
+}
