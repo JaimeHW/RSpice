@@ -1295,7 +1295,17 @@ impl NetworkLoad {
                     let own = load.terms.row(row);
                     let fixed =
                         subtract_products(load.sources[row], load.fixed.row(row), &load.solution);
-                    let sum = add_currents(fixed, own, &load.currents);
+                    // Behavioral terms are appended last in the incidence plan.
+                    // Preserve the linear tail until those terms have cancelled.
+                    let sum = if !load.behavioral.is_empty()
+                        && own
+                            .last()
+                            .is_some_and(|term| (term & !LEAVES) as usize >= load.first_behavioral)
+                    {
+                        with_behavioral_currents(fixed, own, &load.currents)
+                    } else {
+                        add_currents(fixed.0 + fixed.1, own, &load.currents)
+                    };
                     *residual = sum;
                     let found = tolerance.judge(row, sum, || load.assembled_products(row, own));
                     *balance = (*balance).max(found);
@@ -1818,11 +1828,11 @@ fn exact_rows(
     Rows::of(rows)
 }
 
-/// `value` less the products of a row's `entries` and `solution`, rounded
-/// once. The two large products of a high gain that all but cancel leave the
+/// `value` less the products of a row's `entries` and `solution`, with
+/// its rounding tail. The two large products of a high gain that all but cancel leave the
 /// difference they really have.
 #[inline]
-fn subtract_products(value: Value, entries: &[(u32, Value)], solution: &[Value]) -> Value {
+fn subtract_products(value: Value, entries: &[(u32, Value)], solution: &[Value]) -> (Value, Value) {
     let (mut sum, mut tail) = (value, 0.0);
     for &(column, factor) in entries {
         let product = -(factor * solution[column as usize]);
@@ -1834,6 +1844,26 @@ fn subtract_products(value: Value, entries: &[(u32, Value)], solution: &[Value])
             tail += (-factor).mul_add(solution[column as usize], -product);
         }
     }
+    (sum, tail)
+}
+
+#[inline]
+fn with_behavioral_currents(
+    (mut sum, mut tail): (Value, Value),
+    terms: &[u32],
+    currents: &[Value],
+) -> Value {
+    for &term in terms {
+        let current = currents[(term & !LEAVES) as usize];
+        let signed = if term & LEAVES == 0 {
+            current
+        } else {
+            -current
+        };
+        let (total, remainder) = two_sum(sum, signed);
+        sum = total;
+        tail += remainder;
+    }
     sum + tail
 }
 
@@ -1843,6 +1873,20 @@ mod tests {
     use super::*;
     use crate::Netlist;
     use crate::device::veriloga_builtins::GeneratedEvaluationMode;
+
+    #[test]
+    fn behavioral_residual_keeps_the_linear_tail_across_large_opposing_currents() {
+        let fixed = subtract_products(10., &[(0, 1e-14)], &[1.]);
+        assert_eq!(
+            with_behavioral_currents(fixed, &[0, 1 | LEAVES], &[1e-14, 10.]),
+            0.
+        );
+        let fixed = subtract_products(0., &[(0, 1e-14)], &[1.]);
+        assert_eq!(
+            with_behavioral_currents(fixed, &[0, 1, 2 | LEAVES], &[10., 1e-14, 10.]),
+            0.
+        );
+    }
 
     /// Diodes that store charge and break down, a link whose conductance
     /// rounds theirs away, and controlled sources.
