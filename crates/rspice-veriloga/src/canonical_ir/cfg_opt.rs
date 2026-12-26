@@ -439,10 +439,29 @@ impl Optimizer {
     /// input including signed zero, NaN and infinity.
     fn identity(&self, value: ValueId) -> Option<ValueId> {
         let (op, left, right) = match self.values[usize::from(value)].kind {
-            // Select reads all three already evaluated operands. Even equal
-            // arms must retain a predicate carrying a checked ddx dependency;
-            // replacing it with one arm would erase that check during DCE.
-            CfgValueKind::Select { .. } => return None,
+            // Select reads all three operands. A literal gate can drop an
+            // unused literal, but never a checked ddx, index or conversion.
+            // An unknown predicate can carry a check even on identical arms.
+            CfgValueKind::Select {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                let (keep, discard) = match self.values[usize::from(condition)].kind {
+                    CfgValueKind::BooleanConstant(true) => (then_value, else_value),
+                    CfgValueKind::BooleanConstant(false) => (else_value, then_value),
+                    _ => return None,
+                };
+                return (self.values[usize::from(keep)].value_type
+                    == self.values[usize::from(value)].value_type
+                    && matches!(
+                        self.values[usize::from(discard)].kind,
+                        CfgValueKind::RealConstant(_)
+                            | CfgValueKind::LaneSplat(_)
+                            | CfgValueKind::BooleanConstant(_)
+                    ))
+                .then_some(keep);
+            }
             CfgValueKind::Binary { op, left, right } => (op, left, right),
             // A widen that changes nothing, which replacements can produce even
             // though the derivative pass never emits one.

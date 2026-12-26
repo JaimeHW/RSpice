@@ -117,6 +117,92 @@ fn extrema_preserve_numeric_operands_nan_and_signed_zero_order() {
 }
 
 #[test]
+fn a_constant_select_can_discard_a_literal_but_must_keep_a_checked_arm() {
+    use rspice_veriloga::canonical_ir::cfg::{CfgInstruction, CfgValue, CfgValueType};
+
+    let artifact = artifact(
+        "module checked_arm(p,q); inout p,q; electrical p,q; analog I(p)<+ddx(0.0/V(q),V(p)); endmodule",
+    );
+    let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+    let ad = differentiate(&cfg.function, &[AdSeed::NodePotential(0usize.into())]).unwrap();
+    for discard_literal in [true, false] {
+        let mut f = ad.function.clone();
+        let gate = f.values.len().into();
+        f.values.push(CfgValue {
+            id: gate,
+            value_type: CfgValueType::Boolean,
+            kind: CfgValueKind::BooleanConstant(discard_literal),
+        });
+        let negative_zero = f.values.len().into();
+        f.values.push(CfgValue {
+            id: negative_zero,
+            value_type: CfgValueType::Real,
+            kind: CfgValueKind::RealConstant(-0.0),
+        });
+        let result = f.values.len().into();
+        f.values.push(CfgValue {
+            id: result,
+            value_type: CfgValueType::Real,
+            kind: CfgValueKind::Select {
+                condition: gate,
+                then_value: cfg.residuals[0],
+                else_value: negative_zero,
+            },
+        });
+        assert_eq!(f.blocks.len(), 1);
+        f.blocks[0].instructions.push(CfgInstruction { result });
+        let (optimized, outputs) = optimize_cfg(&f, &[result]);
+        assert_eq!(
+            matches!(
+                optimized.value(outputs[0]).kind,
+                CfgValueKind::Select { .. }
+            ),
+            !discard_literal,
+        );
+        let mut point = inputs(&artifact);
+        point.node_potentials[..2].copy_from_slice(&[1.0, 0.0]);
+        assert!(evaluate_cfg(&optimized, &point).is_err());
+        point.node_potentials[1] = 1.0;
+        let expected = evaluate_cfg(&f, &point).unwrap().value(result).unwrap();
+        let actual = evaluate_cfg(&optimized, &point)
+            .unwrap()
+            .value(outputs[0])
+            .unwrap();
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+}
+
+#[test]
+fn guarded_sqrt_derivative_reuses_the_primal_root() {
+    let artifact = artifact(
+        "module root(p); inout p; electrical p; analog I(p)<+sqrt(max(V(p),0.0)); endmodule",
+    );
+    let cfg = CfgModel::from_hir(&artifact.hir, &artifact.mir).unwrap();
+    let mut ad = differentiate(&cfg.function, &[AdSeed::NodePotential(0usize.into())]).unwrap();
+    let slope = ad.derivative(cfg.residuals[0], 0).unwrap();
+    let (f, outputs) = optimize_cfg(&ad.function, &[cfg.residuals[0], slope]);
+    assert_eq!(
+        f.values
+            .iter()
+            .filter(|v| matches!(
+                v.kind,
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Sqrt,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    for (x, expected) in [(-1.0, 0.0), (4.0, 0.25)] {
+        let mut point = inputs(&artifact);
+        point.node_potentials[0] = x;
+        let evaluated = evaluate_cfg(&f, &point).unwrap();
+        assert_eq!(evaluated.value(outputs[1]).unwrap(), expected);
+    }
+}
+
+#[test]
 fn extrema_derivative_only_optimization_retains_checked_predicates() {
     let artifact = artifact(
         "module checked_extrema(p,q); inout p,q; electrical p,q; analog I(p)<+min(ddx(0.0/V(q),V(p))+V(p),V(p)); endmodule",

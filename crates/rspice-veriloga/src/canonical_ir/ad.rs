@@ -1592,7 +1592,14 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let argument = if let Some(safe) = activity::regular_argument(*op) {
                     let flat = self.flat_path(*input, lane);
                     let safe = self.constant(safe);
-                    activity::protect(*input, safe, flat, |ty, kind| self.push(ty, kind))
+                    // sqrt(1) is 1. Gate its existing result instead of
+                    // computing a second root of a guarded argument.
+                    let operand = if *op == CfgUnaryOp::Sqrt {
+                        result
+                    } else {
+                        *input
+                    };
+                    activity::protect(operand, safe, flat, |ty, kind| self.push(ty, kind))
                 } else {
                     *input
                 };
@@ -2282,7 +2289,7 @@ impl<'a> ScalarDdxBuilder<'a> {
             // can overflow despite the final ratio being finite.
             CfgUnaryOp::Ln | CfgUnaryOp::Log10 => return (CfgBinaryOp::Div, input),
             CfgUnaryOp::Sqrt => {
-                let root = self.push_unary(CfgUnaryOp::Sqrt, input);
+                let root = input;
                 let two = self.constant(2.0);
                 let denominator = self.push_binary(CfgBinaryOp::Mul, two, root);
                 return (CfgBinaryOp::Div, denominator);
@@ -3108,7 +3115,14 @@ impl<'a> AdBuilder<'a> {
                 let argument = if let Some(safe) = activity::regular_argument(*op) {
                     let flat = self.flat_path(*input);
                     let safe = self.constant(safe);
-                    activity::protect(*input, safe, flat, |ty, kind| self.push(ty, kind))
+                    // sqrt(1) is 1. Gate its existing result instead of
+                    // computing a second root of a guarded argument.
+                    let operand = if *op == CfgUnaryOp::Sqrt {
+                        result
+                    } else {
+                        *input
+                    };
+                    activity::protect(operand, safe, flat, |ty, kind| self.push(ty, kind))
                 } else {
                     *input
                 };
@@ -3810,7 +3824,7 @@ impl<'a> AdBuilder<'a> {
             // can overflow despite the final ratio being finite.
             CfgUnaryOp::Ln | CfgUnaryOp::Log10 => return (CfgBinaryOp::Div, input),
             CfgUnaryOp::Sqrt => {
-                let root = self.push_unary(CfgUnaryOp::Sqrt, input);
+                let root = input;
                 let two = self.constant(2.0);
                 let denominator = self.push_binary(CfgBinaryOp::Mul, two, root);
                 return (CfgBinaryOp::Div, denominator);
