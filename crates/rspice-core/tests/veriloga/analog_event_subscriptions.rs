@@ -62,9 +62,14 @@ fn retry_divider(label: &str, text: &str, initial: f64, expected: f64) {
     use rspice_veriloga::vm::IntegrationCoefficients;
     let mut reference = None;
     for retry in [false, true] {
-        let mut host =
-            MixedSignalHost::compile(text, None, "sample", &[1], SchedulerLimits::default())
-                .unwrap();
+        let mut host = MixedSignalHost::compile(
+            text,
+            Some("sample"),
+            "sample",
+            &[1],
+            SchedulerLimits::default(),
+        )
+        .unwrap();
         let mut accepted = Vec::new();
         let mut previous = 0.0;
         let mut voltage = 0.0;
@@ -299,6 +304,134 @@ fn explicit_returns_chain_and_settle_across_multiple_instances() {
         // Both assignments wake a subscribed process before d<=1.
         let actual = voltage(&result, node, 1.7e-9);
         assert!((actual - 5.5).abs() < 1e-7, "{node} = {actual}");
+    }
+}
+
+#[test]
+fn active_assignments_agree_with_subscribers_before_coincident_timers() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg clk;
+    real q=0, prior=0;
+    integer data=0;
+    initial begin clk=0; #1 clk<=1; end
+    always @(q) begin data=q; $display("D=%g",q); end
+    analog begin
+        @(timer(1n)) prior=5.0;
+        @(posedge clk) begin q=1.0+prior; $display("A=%g",q); end
+        I(p)<+(V(p)-(q-data))/1000.0;
+    end
+endmodule"#;
+    let guarded = text.replace("clk) begin", "clk) if (prior==0) begin");
+    let wrapped = format!(
+        "{}\nmodule sample(p); inout p; electrical p; child inst(p); endmodule",
+        text.replace("module sample", "module child")
+    );
+    for (label, source, trace) in [
+        ("coincident", text.to_owned(), "D=1|A=1"),
+        ("guard", guarded.clone(), "D=1|A=1"),
+        (
+            "guard-earlier",
+            guarded.replace("timer(1n)", "timer(0.9n)"),
+            "",
+        ),
+        (
+            "guard-later",
+            guarded.replace("timer(1n)", "timer(1.1n)"),
+            "D=1|A=1",
+        ),
+        ("hierarchy", wrapped, "D=1|A=1"),
+        (
+            "silent",
+            text.replace(" $display(\"D=%g\",q);", "")
+                .replace(" $display(\"A=%g\",q);", ""),
+            "",
+        ),
+        (
+            "reverse",
+            text.replace("@(timer(1n)) prior=5.0;", "")
+                .replace("I(p)<+", "@(timer(1n)) prior=5.0; I(p)<+"),
+            "D=1|A=1",
+        ),
+    ] {
+        event_divider(label, &source, 0.0, 0.0);
+        assert_eq!(divider_trace(&source).1, trace, "{label}");
+    }
+}
+
+fn divider_trace(text: &str) -> (f64, String) {
+    use rspice_core::config::{HdlOutputCollector, HdlStream};
+    let source = Source::new(text);
+    let deck = Netlist::parse(&format!(
+        "* event trace\nX1 p sample\nRp p 0 1k\n.va \"{}\" sample module=sample\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let collector = std::sync::Arc::new(HdlOutputCollector::new());
+    let mut config = rspice_core::SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    let result = Engine::new(config).run_tran(&deck, 2e-9, 25e-12).unwrap();
+    let messages = collector
+        .take()
+        .into_iter()
+        .filter(|r| r.stream == HdlStream::Stdout)
+        .map(|r| r.text.trim().to_owned())
+        .collect::<Vec<_>>();
+    (voltage(&result, "p", 1.9e-9), messages.join("|"))
+}
+
+#[test]
+fn combined_timer_and_edge_fire_once_regardless_of_unrelated_active_rounds() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg a,b,d;
+    real q=0, unused=0;
+    integer data=0;
+    initial begin a=0; b=0; d=0; #1 a=1; d<=1; b<=1; end
+    analog @(posedge a) unused=5;
+    always @(q) begin data=data+1; $display("D=%g",q); end
+    analog begin
+        @(posedge b or timer(1n)) begin q=q+1.0; $display("A=%g",q); end
+        I(p)<+(V(p)-q)/1000.0;
+    end
+endmodule"#;
+    for (label, source, expected, trace) in [
+        ("combined", text.to_owned(), 0.5, "D=1|A=1"),
+        (
+            "single",
+            text.replace("analog @(posedge a) unused=5;", ""),
+            0.5,
+            "D=1|A=1",
+        ),
+        (
+            "reverse",
+            text.replace("posedge b or timer(1n)", "timer(1n) or posedge b"),
+            0.5,
+            "D=1|A=1",
+        ),
+        (
+            "sample",
+            text.replace("q=q+1.0", "q=q+1.0+d"),
+            1.0,
+            "D=2|A=2",
+        ),
+        (
+            "two-edges",
+            text.replace("timer(1n)", "posedge a"),
+            1.0,
+            "D=1|D=2|A=1|A=2",
+        ),
+        (
+            "separate",
+            text.replace("b<=1;", "#0.25 b<=1;"),
+            1.0,
+            "D=1|A=1|D=2|A=2",
+        ),
+    ] {
+        event_divider(label, &source, 0.0, expected);
+        assert_eq!(divider_trace(&source).1, trace, "{label}");
     }
 }
 

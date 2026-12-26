@@ -900,6 +900,9 @@ enum EventPass {
     Explicit,
     Deferred,
     Continuation,
+    /// The digital rounds have run. Deliver independent analog detectors
+    /// against the settled bank, appending to the same candidate journals.
+    Settled,
 }
 
 /// Accepted, trajectory-affecting VM state. Solver proposals, integration
@@ -2481,7 +2484,10 @@ impl VmContext {
             .clone_from(&self.accepted_event_variables);
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
-        let continuing = self.event_pass == EventPass::Continuation;
+        let continuing = matches!(
+            self.event_pass,
+            EventPass::Continuation | EventPass::Settled
+        );
         self.event_deferral = if matches!(
             self.event_pass,
             EventPass::Ordinary | EventPass::ActivePreview
@@ -2502,14 +2508,12 @@ impl VmContext {
                 *flag = gate_analog_event(&mut self.event_deferral, *flag);
             }
         }
-        if continuing
-            || matches!(
-                self.event_pass,
-                EventPass::ActivePreview | EventPass::Explicit
-            )
-        {
-            // The first event pass already handled coincident crossings
-            // and timers. Later rounds fire only the new digital flags.
+        if matches!(
+            self.event_pass,
+            EventPass::ActivePreview | EventPass::Explicit | EventPass::Continuation
+        ) {
+            // A detector must not influence an assignment that was already
+            // published in Active, even if it precedes it in source order.
             self.event_deferral |= EVENT_DEFER;
         }
         self.apply_transition_input_step_origin();
@@ -2906,6 +2910,38 @@ impl VmContext {
         } else {
             EventPass::Deferred
         };
+    }
+
+    pub(crate) fn begin_explicit_rounds(&mut self) -> bool {
+        let preview = matches!(
+            self.event_pass,
+            EventPass::ActivePreview | EventPass::Explicit
+        );
+        self.event_pass = EventPass::Explicit;
+        preview
+    }
+
+    /// Preserve the cumulative flag bank before the first Active sample
+    /// replaces it. A consumed edge inhibits just its own OR controls when
+    /// a coincident analog detector fires.
+    pub(crate) fn consumed_digital_edges(&self) -> Vec<usize> {
+        self.event_slots
+            .digital
+            .iter()
+            .copied()
+            .filter(|&slot| self.accepted_event_variables[slot] != 0.0)
+            .collect()
+    }
+
+    pub(crate) fn settle_event_pass(&mut self, consumed: &[usize]) {
+        self.continue_event_pass();
+        self.event_pass = EventPass::Settled;
+        for &slot in &self.event_slots.digital {
+            self.accepted_event_variables[slot] = 0.0;
+        }
+        for &slot in consumed {
+            self.accepted_event_variables[slot] = -1.0;
+        }
     }
 
     /// Only on the isolated event image: carry forward the procedural

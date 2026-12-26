@@ -4538,7 +4538,42 @@ impl SemanticAnalyzer {
                 self.assignment_events.operand_depth += operand;
                 let guard = self.event_guard(&event_ctrl.event, module, sink);
                 self.assignment_events.operand_depth -= operand;
-                let EventLowering::Guard(guard) = guard?;
+                let EventLowering::Guard(mut guard) = guard?;
+                // A negative edge flag is internal to the settled pass. Its
+                // Active round has already executed this control. Keep the
+                // detector in the predicate so it can still schedule its next
+                // breakpoint, but don't run the same OR body a second time.
+                let mut flags = Vec::new();
+                if !self.digital_edges.is_empty() {
+                    visit_expression(&guard, &mut |expression| {
+                        if let Expression::Identifier(id) = expression
+                            && self
+                                .digital_edges
+                                .iter()
+                                .any(|(name, _, _)| *name == id.name)
+                            && !flags.contains(&id.name)
+                        {
+                            flags.push(id.name.clone());
+                        }
+                    });
+                    for name in &flags {
+                        let span = event_ctrl.span;
+                        let flag = Expression::Identifier(Identifier {
+                            name: name.clone(),
+                            span,
+                        });
+                        let zero = Self::number_expr(0.0, span);
+                        guard = if matches!(guard, Expression::Identifier(_)) {
+                            Self::binary_expr(BinaryOp::Gt, flag, zero)
+                        } else {
+                            Self::binary_expr(
+                                BinaryOp::And,
+                                guard,
+                                Self::binary_expr(BinaryOp::Ge, flag, zero),
+                            )
+                        };
+                    }
+                }
                 // The canonical HIR must retain the event predicate as
                 // structured control flow. The snapshot below exists only for
                 // the legacy flattened assignment stream; recording event-body
@@ -4569,18 +4604,10 @@ impl SemanticAnalyzer {
                 // Keep this identity through lowering even when another
                 // clock, timer or crossing reads the same discrete signal.
                 let depth = self.assignment_events.event_flags.len();
-                if !self.digital_edges.is_empty() {
-                    visit_expression(&unsnapshotted, &mut |expression| {
-                        if let Expression::Identifier(id) = expression
-                            && self
-                                .digital_edges
-                                .iter()
-                                .any(|(name, _, _)| *name == id.name)
-                            && !self.assignment_events.event_flags.contains(&id.name)
-                        {
-                            self.assignment_events.event_flags.push(id.name.clone());
-                        }
-                    });
+                for name in flags {
+                    if !self.assignment_events.event_flags.contains(&name) {
+                        self.assignment_events.event_flags.push(name);
+                    }
                 }
                 self.assignment_events.event_depth += 1;
                 let body_result = self.analyze_statement(&event_ctrl.statement, module, sink);

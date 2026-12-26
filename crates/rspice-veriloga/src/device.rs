@@ -4377,22 +4377,39 @@ impl VerilogADevice {
     fn evaluate_rounds<T>(
         &mut self,
         rounds: &DigitalEventRounds,
-        mut evaluate: impl FnMut(&mut Self, bool) -> Result<T, VmError>,
+        mut evaluate: impl FnMut(&mut Self) -> Result<T, VmError>,
     ) -> Result<T, VmError> {
         let mut flags = 0;
         let mut bound = f64::INFINITY;
         let mut timer = f64::INFINITY;
         let mut last = None;
-        for (round, samples) in rounds.iter().enumerate() {
+        let preview = self.context.begin_explicit_rounds();
+        let consumed = (!preview).then(|| self.context.consumed_digital_edges());
+        let mut pending = false;
+        // Active previews and the numerical candidate must execute the
+        // identical sequence up to each return to the digital scheduler.
+        // A coincident detector is a separate, settled-region operation.
+        for round in 0..=rounds.len() {
+            let settle = round == rounds.len();
+            if settle && (preview || !pending) {
+                break;
+            }
             if round != 0 {
-                self.context.continue_event_pass();
+                if settle {
+                    self.context.settle_event_pass(consumed.as_deref().unwrap());
+                } else {
+                    self.context.continue_event_pass();
+                }
                 self.context.analysis_initial_step = false;
                 self.context.analysis_final_step = false;
             }
-            for &(slot, value) in samples {
-                self.sample_discrete_state(slot, value)?;
+            if let Some(samples) = rounds.get(round) {
+                for &(slot, value) in samples {
+                    self.sample_discrete_state(slot, value)?;
+                }
             }
-            last = Some(evaluate(self, round + 1 == rounds.len())?);
+            last = Some(evaluate(self)?);
+            pending |= self.context.deferred_an_event();
             self.validate_discontinuity_state()?;
             flags |= self.discontinuity_flags().unwrap_or_default() as u8;
             if let Some(slot) = self.facts.bound_step_slot {
@@ -4418,7 +4435,7 @@ impl VerilogADevice {
     /// a fictitious positive integration interval.
     fn evaluate_initial_rounds<T>(
         &mut self,
-        evaluate: impl FnMut(&mut Self, bool) -> Result<T, VmError>,
+        evaluate: impl FnMut(&mut Self) -> Result<T, VmError>,
     ) -> Result<T, VmError> {
         let rounds = self
             .digital_event_rounds
@@ -4475,7 +4492,7 @@ impl VerilogADevice {
             let Some(rounds) = pass.digital_event_rounds.take() else {
                 return evaluate(pass);
             };
-            pass.evaluate_rounds(&rounds, |round, _| evaluate(round))
+            pass.evaluate_rounds(&rounds, evaluate)
         })?;
         // Operand samples are inputs local to the event pass. Keep the
         // settled input lanes in accepted state and in checkpoint images.
@@ -9054,7 +9071,7 @@ impl VerilogADevice {
         }
         let result = if self.digital_event_rounds.is_some() && !self.takes_time_step() {
             self.try_initialize_analysis().and_then(|()| {
-                self.evaluate_initial_rounds(|pass, _| {
+                self.evaluate_initial_rounds(|pass| {
                     pass.try_evaluate_with_task_recording(mode, true)
                 })
             })
@@ -10555,13 +10572,10 @@ impl VerilogADevice {
             {
                 let matrix = scratch.matrix.len();
                 let sources = scratch.sources.len();
-                self.evaluate_initial_rounds(|pass, last| {
-                    pass.try_stamp_dispatch(scratch, circuit_voltages, mode)?;
-                    if !last {
-                        scratch.matrix.truncate(matrix);
-                        scratch.sources.truncate(sources);
-                    }
-                    Ok(())
+                self.evaluate_initial_rounds(|pass| {
+                    scratch.matrix.truncate(matrix);
+                    scratch.sources.truncate(sources);
+                    pass.try_stamp_dispatch(scratch, circuit_voltages, mode)
                 })?;
                 self.finish_charge_load();
                 scratch.publish(matrix_add, rhs_add);
