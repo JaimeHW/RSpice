@@ -131,8 +131,8 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 219](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 27, emitter 84](src/wasm_jit/mod.rs). For a particular run, record the
+[canonical IR 220](src/canonical_ir/metadata.rs) and
+[browser JIT ABI 27, emitter 85](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |
@@ -648,6 +648,9 @@ the short with a zero-current source. The terminal order does not change
 the identity of the unnamed branch. During a noise analysis the flow
 source injects noise into the now open branch. To preserve the short,
 declare `branch(di,d) rd_noise;` and write `I(rd_noise)<+white_noise(power,"Rd");`.
+The compiler reports `VA-SEM-NOISE-REPLACES-POTENTIAL` with both source
+locations when an unconditional noise current replaces a voltage on an
+unnamed branch.
 See [Verilog-AMS 2023 §§4.6.4, 5.4.1 and 5.6.1.3](https://accellera.org/images/downloads/standards/v-ams/VAMS-LRM-2023.pdf)
 and the [DC, AC and noise checks](../rspice-core/tests/veriloga/branch_sources.rs).
 
