@@ -39,6 +39,27 @@ pub struct DeviceRecord {
     pub also_sold_as: Vec<String>,
 }
 
+impl DeviceRecord {
+    /// The maker, with its own name for the family the device is sold in.
+    #[must_use]
+    pub fn made_by(&self) -> String {
+        match &self.line {
+            Some(line) => format!("{}, {line}", self.maker),
+            None => self.maker.clone(),
+        }
+    }
+
+    /// What a buyer orders, as a sentence says it.
+    #[must_use]
+    pub fn sold_as(&self) -> String {
+        let codes = match self.order_codes.as_slice() {
+            [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            codes => codes.concat(),
+        };
+        format!("{} sells it as {codes}.", self.maker)
+    }
+}
+
 /// The data sheet a device's model is fitted to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

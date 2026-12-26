@@ -417,6 +417,25 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             fact.problem(Problem::Warning)
         });
     }
+    let made_by = part.record.map(|record| {
+        let sheet = &record.sheet;
+        [
+            ("Maker", record.made_by()),
+            ("Order codes", record.order_codes.join(", ")),
+            ("Also sold as", record.also_sold_as.join(", ")),
+            (
+                "Datasheet",
+                format!("{}, {}, {}", sheet.number, sheet.revision, sheet.date),
+            ),
+        ]
+    });
+    for (label, said) in made_by
+        .iter()
+        .flatten()
+        .filter(|(_, said)| !said.is_empty())
+    {
+        facts.push(Fact::new(label, said));
+    }
     if !part.description.is_empty() && part.form == PartForm::Subcircuit {
         facts.push(Fact::new("Description", &part.description));
     }

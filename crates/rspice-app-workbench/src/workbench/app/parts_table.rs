@@ -79,6 +79,8 @@ pub struct PartsList {
     /// The rating columns some row fills, each with its longest value: a
     /// foundry's MOSFETs state no power ratings.
     ratings: Vec<(&'static str, String)>,
+    /// Whether some row is a named device, whose maker a column says.
+    makers: bool,
     /// Whether some row is written in a section.
     sections: bool,
     /// Whether the design uses some row.
@@ -129,6 +131,7 @@ impl PartsList {
         Self {
             widest: widest_rows(rows()),
             keys: rows().map(|part| RowKey::Text(part.key.clone())).collect(),
+            makers: rows().any(|part| part.record.is_some()),
             sections: rows().any(|part| part.section.is_some()),
             used: rows().any(|part| !part.used_by.is_empty()),
             groups,
@@ -260,9 +263,13 @@ impl PartsList {
 
     /// What the table's columns hold, in order: a column with nothing in any
     /// row shown is not drawn, and a narrow table draws its parts' names and
-    /// what they are, and where they come from where that varies.
+    /// what they are, who makes them, and where they come from where that
+    /// varies.
     fn shows(&self, narrow: bool) -> Vec<Shows> {
         let mut shows = vec![Shows::Name, Shows::Kind];
+        if self.makers {
+            shows.push(Shows::Maker);
+        }
         if self.sources {
             shows.push(Shows::Source);
         }
@@ -282,6 +289,7 @@ impl PartsList {
         match shows {
             Shows::Name => "Name",
             Shows::Kind => "What it is",
+            Shows::Maker => "Maker",
             Shows::Source => "Source",
             Shows::Section => "Section",
             Shows::Rating(at) => self.ratings[at].0,
@@ -295,6 +303,7 @@ impl PartsList {
         match shows {
             Shows::Name => 120.0,
             Shows::Kind => 160.0,
+            Shows::Maker => 90.0,
             Shows::Source => 90.0,
             Shows::Section => 70.0,
             Shows::Rating(at) => {
@@ -308,7 +317,9 @@ impl PartsList {
     fn column(&self, ui: &Ui, shows: Shows) -> Column {
         let (head, least) = (self.head(shows), self.least(ui, shows));
         match shows {
-            Shows::Name | Shows::Source | Shows::Section => Column::name(head, least),
+            Shows::Name | Shows::Maker | Shows::Source | Shows::Section => {
+                Column::name(head, least)
+            }
             Shows::Kind => Column::reading(head, least),
             Shows::Rating(_) => Column::number(head, least),
             Shows::Used => {
@@ -359,6 +370,9 @@ impl PartsList {
                 };
                 kind.sort_by(words(&part.kind))
             }
+            Shows::Maker => part.record.map_or_else(Cell::absent, |record| {
+                Cell::text(&record.maker).secondary().hint(record.sold_as())
+            }),
             Shows::Source => {
                 let source = Cell::text(&part.source_name).secondary();
                 if part.in_folder.is_some() {
@@ -396,6 +410,8 @@ impl PartsList {
 enum Shows {
     Name,
     Kind,
+    /// Who makes the named device the row is.
+    Maker,
     Source,
     Section,
     /// The rating at this place among the list's.
@@ -445,6 +461,9 @@ fn widest_rows<'p>(rows: impl Iterator<Item = &'p PartRow>) -> Vec<usize> {
         words.entry((2, source)).or_insert(row);
         if let Some(section) = &part.section {
             keep_code(3, part.runs, section, row);
+        }
+        if let Some(record) = part.record {
+            words.entry((4, record.maker.clone())).or_insert(row);
         }
     }
     let mut rows = longest_code

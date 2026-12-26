@@ -62,12 +62,12 @@ pub struct LibraryPartRow {
     /// the project has no copy of.
     pub library: String,
     /// The meta column: what the part is, as the Models page says it, its
-    /// key ratings, and the file holding it where another file defines a
-    /// part of the same name.
+    /// key ratings, and the maker of a named device, or the file holding the
+    /// part where another file defines one of the same name.
     pub meta: String,
     /// The key ratings `meta` states, each as it reads there.
     pub ratings: Vec<String>,
-    /// The file `meta` ends with, where it names one.
+    /// The maker or the file `meta` ends with, where it names one.
     pub file: Option<String>,
     pub action: LibraryPartAction,
 }
@@ -440,6 +440,8 @@ fn device_row(
     part: &PartRow,
 ) -> Option<LibraryPartRow> {
     let mut row = library_part_row(manager, part)?;
+    row.file = part.record.map(|record| record.maker.clone());
+    row.meta = meta_of(&part.kind, &row.ratings, row.file.as_deref());
     if let Some(read) = index.part_read(&part.name).filter(|_| !part.runs) {
         row.action = LibraryPartAction::Refused(format!(
             "A run reads the copy in {}, so place that one.",
