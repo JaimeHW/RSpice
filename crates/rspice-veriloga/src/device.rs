@@ -8765,11 +8765,14 @@ impl VerilogADevice {
     where
         M: FnMut(usize, usize, f64),
     {
-        // Direct charge entries only see operators in the contribution.
-        // For an assigned ddt, recover the whole linear s coefficient once
-        // from the ordered Jacobians, including any direct terms on the row.
-        // This API also serves callers outside AC analysis.
-        if self.has_assigned_ddt {
+        // The direct dQ/dx entries cover only a proven charge split with no
+        // derivatives carried through assignments. A nonlinear use such as
+        // sin(ddt(V(p))) has no Q, but its linearization still has an s term.
+        // Measure the entire row once, including any direct terms. This API
+        // also serves callers outside AC analysis and models without a proof.
+        if self.has_assigned_ddt
+            || (!self.one_step_dae_split_safe && !self.dynamic_charge_slots.is_empty())
+        {
             return self.measure_small_signal(circuit_voltages, |layout, base, run, _| {
                 for (entry, value) in crate::small_signal::SmallSignalDynamics::reactive(base, run)?
                 {

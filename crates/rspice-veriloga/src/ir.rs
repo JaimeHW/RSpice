@@ -1543,8 +1543,9 @@ impl DeviceIR {
     }
 
     /// Extract the reactive operand of a contribution: for
-    /// expr ~ resistive + ddt(Q), returns Q. Returns None when no ddt()
-    /// is present.
+    /// expr ~ resistive + ddt(Q), returns Q. This is the direct charge
+    /// fast path. Where no exact split is proven, reactive stamping instead
+    /// measures the coefficient of s from the full small-signal Jacobian.
     ///
     /// ddt() results must combine linearly per the LRM; sums, differences,
     /// negation, guards, and ddt-free multiplicative factors fold into Q
@@ -1800,10 +1801,7 @@ impl DeviceIR {
                         Some(arena.push(Node::Binary(BinaryOp::Mul, charge, right)))
                     }
                     (true, true) => {
-                        log::warn!(
-                            "ddt() on both sides of a product; reactive AC \
-                             contribution omitted"
-                        );
+                        log::debug!("ddt() product requires small-signal linearization");
                         None
                     }
                 }
@@ -1845,10 +1843,7 @@ impl DeviceIR {
             }
             _ => {
                 if contains_ddt(arena, expr) {
-                    log::warn!(
-                        "ddt() inside an unsupported expression shape; its \
-                         reactive contribution is omitted from AC analysis"
-                    );
+                    log::debug!("nested ddt() requires small-signal linearization");
                 }
                 None
             }

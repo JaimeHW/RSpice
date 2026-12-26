@@ -2265,6 +2265,40 @@ fn assigned_ddt_uses_the_ordered_tangent_without_an_ac_mode_prerequisite() {
 }
 
 #[test]
+fn nonlinear_ddt_reactive_stamps_follow_the_complex_linearization() {
+    for (body, expected) in [
+        ("I(p)<+sin(ddt(V(p)));", 1.0),
+        ("x=ddt(V(p)); I(p)<+sin(x);", 1.0),
+        ("I(p)<+ddt(2*V(p))+sin(ddt(V(p)));", 3.0),
+        ("I(p)<+exp(ddt(2*V(p)));", 2.0),
+        ("I(p)<+1/(2.0+ddt(V(p)));", -0.25),
+        ("I(p)<+ddt(V(p))*ddt(V(p));", 0.0),
+    ] {
+        let fixture = compile(&format!(
+            "module nonlinear(p); inout p; electrical p; real x;
+             analog begin {body} end endmodule"
+        ));
+        let mut device = fixture.device("X", &[1]);
+        for analysis in [0, 1] {
+            device.try_set_analysis_type(analysis).unwrap();
+            let mut charge = 0.0;
+            device
+                .try_stamp_reactive(&[1.0], |_, _, value| charge += value)
+                .unwrap();
+            assert!((charge - expected).abs() < 1e-12, "{body}: {charge}");
+        }
+        for hz in [1.0, 10.0] {
+            let mut im = 0.0;
+            device
+                .try_stamp_small_signal_complex(&[1.0], hz, |_, _, _, b| im += b)
+                .unwrap();
+            let charge = im / (std::f64::consts::TAU * hz);
+            assert!((charge - expected).abs() < 1e-12, "{body}: AC {charge}");
+        }
+    }
+}
+
+#[test]
 fn reactive_and_complex_stamps_keep_small_charge_slopes_and_retry_overflow() {
     for (body, expected) in [
         ("x=ddt(1p*V(p)); I(p)<+1e30*V(p)+x;", 1e-12),
