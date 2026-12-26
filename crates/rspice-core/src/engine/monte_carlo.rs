@@ -432,9 +432,19 @@ impl Engine {
                 .all_params()
                 .into_iter()
                 .filter(|(name, value)| {
-                    // An explicit environment fixes these physical coordinates.
-                    !(environment.is_some() && ["TEMP", "TEMPER", "VT"].contains(&name.as_str()))
-                        && value.is_finite()
+                    // A run temperature installs TEMP, TEMPER and VT together.
+                    // Only an explicit TEMP draw may move that coordinate.
+                    // An ordinary .param VT (or TNOM) still owns its own draw.
+                    if matches!(name.as_str(), "TEMP" | "TEMPER" | "VT" | "TNOM")
+                        && netlist.params.is_temperature_default(name)
+                    {
+                        let selectable =
+                            name == "TNOM" || (name == "TEMP" && environment.is_none());
+                        if !selectable || normalized_filter.is_none() {
+                            return false;
+                        }
+                    }
+                    value.is_finite()
                         && value.abs() > 0.0
                         && netlist
                             .params

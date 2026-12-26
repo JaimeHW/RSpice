@@ -2,6 +2,55 @@
 use super::*;
 
 #[test]
+fn automatic_temperature_bindings_do_not_draw_random_samples() {
+    let engine = Engine::default();
+    let deck = Netlist::parse(
+        "fixed run temperature\n.options temp=85 tnom=27\n.param gain=1\n\
+         Va a 0 {temp}\nVb b 0 {temper}\nVt t 0 {vt}\nVn n 0 {tnom}\n\
+         Vx x 0 {gain}\nI1 0 c 1m\nR1 c 0 1k TC=.01\n.op\n.end",
+    )
+    .unwrap();
+    let run = |filter: Option<&[String]>| {
+        engine
+            .run_monte_carlo_with_options(
+                &deck,
+                4,
+                37,
+                Distribution::Uniform { tolerance: 0.1 },
+                filter,
+            )
+            .unwrap()
+            .variables
+    };
+    let all = run(None);
+    let only_gain = run(Some(&["gain".into()]));
+    assert_eq!(all["V(X)"].samples, only_gain["V(X)"].samples);
+    assert!(all["V(X)"].samples.windows(2).any(|w| w[0] != w[1]));
+    for (name, reference) in [
+        ("V(A)", 85.),
+        ("V(B)", 85.),
+        ("V(T)", crate::constants::thermal_voltage(358.15)),
+        ("V(N)", 27.),
+        ("V(C)", 1.58),
+    ] {
+        assert_eq!(all[name].samples.len(), 4);
+        for sample in &all[name].samples {
+            assert!((sample - reference).abs() < 1e-10, "{name} = {sample}");
+        }
+    }
+
+    let varied = run(Some(&["TEMP".into()]));
+    let temps = &varied["V(A)"].samples;
+    assert!(temps.windows(2).any(|w| w[0] != w[1]));
+    for (i, &celsius) in temps.iter().enumerate() {
+        assert_eq!(varied["V(B)"].samples[i], celsius);
+        let vt = crate::constants::thermal_voltage(celsius + 273.15);
+        assert!((varied["V(T)"].samples[i] - vt).abs() < 1e-12);
+        assert!((varied["V(C)"].samples[i] - (1. + (celsius - 27.) * 0.01)).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn monte_carlo_temperature_precedes_replay_and_preserves_trial_state() {
     let engine = Engine::default();
     for variation in [
