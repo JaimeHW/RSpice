@@ -613,6 +613,25 @@ impl CircuitData {
         self.reserve_resistive_links(promote, max_unknowns)
     }
 
+    /// Bridges and machine internals can add nodes after link conditioning.
+    /// Keep each physical switch's branch ordinal even when its public name
+    /// has since been assigned to a series meter.
+    pub(crate) fn rebase_switch_current_rows(&mut self, original_nodes: usize) {
+        let nodes = self.num_nodes();
+        if nodes == original_nodes {
+            return;
+        }
+        let rows = self
+            .vswitches
+            .iter_mut()
+            .map(|sw| &mut sw.current_row)
+            .chain(self.iswitches.iter_mut().map(|sw| &mut sw.current_row));
+        for row in rows.flatten() {
+            let ordinal = *row - original_nodes;
+            *row = nodes + ordinal;
+        }
+    }
+
     fn reserve_resistive_links(
         &mut self,
         mut promote: Vec<usize>,

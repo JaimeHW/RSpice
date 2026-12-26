@@ -12382,6 +12382,7 @@ impl Engine {
 
         // Determine the resistor representation before resolving branch
         // references or freezing any topology, matrix layout or stamp tokens.
+        let switch_row_base = circuit.num_nodes();
         circuit.condition_resistors(
             &flat_elements,
             match request {
@@ -12805,6 +12806,7 @@ impl Engine {
 
         // Resolve all pending control element references after final node count
         // is established (required for current-controlled switch branch indexing).
+        circuit.rebase_switch_current_rows(switch_row_base);
         circuit
             .resolve_control_elements()
             .map_err(|e| SimulationError::Circuit(e.to_string()))?;

@@ -88,6 +88,45 @@ fn branchless_meter_nodes_are_exempt_from_global_shunts() {
 }
 
 #[test]
+fn promoted_switches_keep_their_physical_rows_when_metered() {
+    let engine = Engine::new(SimulationConfig::default());
+    for (name, switch) in [
+        ("S1", "S1 a x a 0 sm\n.model sm SW(ron=10m roff=1T vt=0.5)"),
+        (
+            "W1",
+            "W1 a x Vgate sm\nVgate ctrl 0 0\nIgate 0 ctrl 1m\n.model sm CSW(ron=10m roff=1T it=0.5m)",
+        ),
+    ] {
+        for observe in [false, true] {
+            let observer = if observe {
+                format!("Bobserver z 0 V=I({name})\nRz z 0 1k\n")
+            } else {
+                String::new()
+            };
+            let deck = Netlist::parse(&format!(
+                "High contrast switch\nV1 a 0 1\n{switch}\nR1 x 0 100meg\n{observer}.end\n"
+            ))
+            .unwrap();
+            let dc = engine.run_dc_op(&deck).unwrap();
+            let output = dc.try_voltage_named("x").unwrap();
+            assert!(
+                (output - 1e8 / (1e8 + 0.01)).abs() < 1e-9,
+                "{name}: {output}"
+            );
+            let current = dc.branch_current_named("V1").unwrap();
+            assert!((current + output / 1e8).abs() < 1e-12, "{name}: {current}");
+            if observe {
+                let measured = dc.try_voltage_named("z").unwrap();
+                assert!(
+                    (measured.abs() - output / 1e8).abs() < 1e-12,
+                    "{name}: {measured}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn terminal_current_probes_preserve_hierarchy_replay_and_checkpoint_identity() {
     let original = Netlist::parse("Terminal meter\n.param RR=1k\nV1 in 0 PWL(0 0 1n 0 5n 1)\nX1 in out CELL\nC1 out 0 1p\n.subckt CELL a b\nR1 a b {RR}\n.ends CELL\n.options RSHUNT=10k CSHUNT=1p\n.end\n").unwrap();
     let flat = rspice_core::netlist::flatten_netlist_with_models(&original).unwrap();
