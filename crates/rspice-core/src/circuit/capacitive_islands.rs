@@ -26,6 +26,76 @@ struct IslandCoupling {
 }
 
 impl CircuitData {
+    /// Each floating stack's authored voltages fix differences only. Its
+    /// internal charges cancel, so across the remaining, initially uncharged
+    /// plates the net charge of each stack is zero. This gives every omitted
+    /// IC zero volts when possible, and charge balance when the defaults
+    /// conflict. Neither an explicit voltage nor a non-stack node moves.
+    pub(crate) fn settle_uic_stacks(
+        &self,
+        stacks: &[(usize, Vec<usize>)],
+        solution: &mut [Value],
+        limit: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        use super::resistor_conditioning::root;
+        check_storage::<ChargeRow>(stacks.len(), limit)?;
+        let mut rows = Vec::with_capacity(stacks.len());
+        let mut owner = vec![0; self.num_nodes() + 1];
+        for (i, (_, members)) in stacks.iter().enumerate() {
+            rows.push(ChargeRow::default());
+            for &node in members {
+                owner[node] = i + 1;
+            }
+        }
+        let mut parents: Vec<_> = (0..=stacks.len()).collect();
+        let voltage = |node: usize| if node == 0 { 0. } else { solution[node - 1] };
+        let caps = &self.capacitors;
+        for (i, stamp) in caps.stamps.iter().enumerate() {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            let c = caps.capacitances[i];
+            if owner[p] == owner[n] || caps.value_expressions[i].is_some() || c <= 0. {
+                continue;
+            }
+            let a = root(&mut parents, owner[p]);
+            let b = root(&mut parents, owner[n]);
+            parents[a.max(b)] = a.min(b);
+            for (near, far) in [(p, n), (n, p)] {
+                if owner[near] != 0 {
+                    let row = &mut rows[owner[near] - 1];
+                    row.rhs -= c * (voltage(near) - voltage(far));
+                    if owner[far] == 0 {
+                        row.boundary += c;
+                    } else {
+                        *row.edges.entry(owner[far] - 1).or_default() += c;
+                    }
+                }
+            }
+        }
+        // Index zero is the fixed boundary. Each group that cannot reach it
+        // retains the first stack's existing reference, in node-name order.
+        for i in 0..rows.len() {
+            if parents[i + 1] == i + 1 {
+                for (other, c) in std::mem::take(&mut rows[i].edges) {
+                    rows[other].edges.remove(&i);
+                    rows[other].boundary += c;
+                }
+                rows[i].rhs = 0.;
+                rows[i].boundary = 1.;
+            }
+        }
+        let offsets = solve_charge_graph(rows, limit, abort)?;
+        for ((_, members), offset) in stacks.iter().zip(offsets) {
+            for &node in members {
+                solution[node - 1] += offset;
+            }
+        }
+        Ok(())
+    }
+
     /// Raise the nodal floor `gmin` on a floating group its own resistors
     /// would round it away on.
     ///

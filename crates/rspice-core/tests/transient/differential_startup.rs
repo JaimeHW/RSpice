@@ -78,6 +78,64 @@ fn uic_capacitor_stack_keeps_its_charge_in_either_order_and_polarity() {
 }
 
 #[test]
+fn uic_omitted_capacitor_starts_uncharged_regardless_of_stack_labels_and_order() {
+    let engine = Engine::default();
+    for (top, cards) in [
+        ("a", "C1 a b 1u IC=1\nC2 b 0 1u"),
+        ("z", "C1 z b 1u IC=1\nC2 b 0 1u"),
+        ("a", "C2 0 b 1u\nC1 b a 1u IC=-1"),
+        ("a", "C1 a b 1u IC=1\nC2 b 0 1u IC=0"),
+        (
+            "a",
+            "X1 a b stack\n.subckt stack p n\nC1 p n 1u IC=1\n.ends\nC2 b 0 1u",
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "series RC sections\n{cards}\nR1 {top} b 1k\nR2 b 0 1k\n.tran 1u 1m UIC\n.end"
+        ))
+        .unwrap();
+        let (first, checkpoint) = engine
+            .run_tran_checkpointed_with_abort(&deck, 0.5e-3, 1e-6, &rspice_core::NoAbort)
+            .unwrap();
+        let (last, _) = engine
+            .run_tran_resume_with_abort(
+                &deck,
+                &checkpoint.into_checkpoint().unwrap(),
+                1e-3,
+                1e-6,
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+        for run in [&first, &last] {
+            let upper = run.try_voltage_waveform_named(top).unwrap();
+            let lower = run.try_voltage_waveform_named("b").unwrap();
+            for (i, &t) in run.time.iter().enumerate() {
+                assert!(lower[i].abs() < 1e-10, "{cards} at {t}: {}", lower[i]);
+                assert!(
+                    (upper[i] - (-t / 1e-3).exp()).abs() < 1e-5,
+                    "{cards} at {t}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn uic_balances_conflicting_zero_defaults_without_moving_authored_voltages() {
+    for (extra, expected) in [("", -0.25), (".ic v(b)=2", 2.)] {
+        // With no explicit anchor, 1u * V(a) + 3u * V(b) = 0.
+        let deck = Netlist::parse(&format!(
+            "floating plates\nC1 a b 1u IC=1\nC2 a 0 1u\nC3 b 0 3u\n\
+             R1 a 0 1k\nR2 b 0 1k\n{extra}\n.tran 1u 2u UIC\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 2e-6, 1e-6).unwrap();
+        assert!((waveform_at_zero(&result, "a") - expected - 1.).abs() < 1e-12);
+        assert!((waveform_at_zero(&result, "b") - expected).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn uic_floating_capacitor_stack_has_a_stable_reference_and_honors_an_anchor() {
     for stack in [
         "C1 a b 1u IC=1\nC2 b c 1u IC=2",

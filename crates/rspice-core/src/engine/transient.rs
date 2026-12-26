@@ -6103,7 +6103,7 @@ impl Engine {
         // there would overwrite the node an ideal source legitimately
         // outvoted -- ngspice reports the source's voltage on such a node.
         let applied_ic = if !resumed && uic_requested {
-            self.apply_uic_voltages(netlist, &circuit, &mut solution)?
+            self.apply_uic_voltages(netlist, &circuit, &mut solution, abort)?
         } else {
             0
         };

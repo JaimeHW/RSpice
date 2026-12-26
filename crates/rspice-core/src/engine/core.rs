@@ -2039,6 +2039,7 @@ impl Engine {
         netlist: &Netlist,
         circuit: &crate::CircuitData,
         solution: &mut [Value],
+        abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<usize, SimulationError> {
         let mut constraints = self.collect_initial_condition_hints(netlist, circuit);
         let node_hints = constraints.len();
@@ -2054,6 +2055,7 @@ impl Engine {
             }
         }
         let mut floating_nodes = None;
+        let mut stacks = Vec::new();
         Self::visit_startup_components(&constraints, |component| {
             // Ground owns the common mode when present. For an unanchored
             // stack choose the first node by name, independent of which
@@ -2074,6 +2076,10 @@ impl Engine {
                             (root, offset) = (node, value);
                         }
                     }
+                    stacks.push((
+                        root,
+                        component.iter().map(|&(node, _)| node).collect::<Vec<_>>(),
+                    ));
                 }
             }
             let common = if root == 0 { 0.0 } else { solution[root - 1] };
@@ -2083,6 +2089,20 @@ impl Engine {
                 }
             }
         });
+        // The named reference is a gauge only if no other capacitor
+        // stores its common mode. Settle those plates before seeding Q.
+        if let Some((names, _)) = floating_nodes
+            && !stacks.is_empty()
+            && circuit.capacitors.ic.iter().any(Option::is_none)
+        {
+            stacks.sort_unstable_by_key(|(root, _)| names.get(*root - 1));
+            circuit.settle_uic_stacks(
+                &stacks,
+                solution,
+                self.config.resource_limits.max_result_values,
+                abort,
+            )?;
+        }
         // A spanning tree assigns every potential, but every omitted cycle
         // edge must agree with that assignment before it can become history.
         let voltage = |node: usize| if node == 0 { 0.0 } else { solution[node - 1] };
