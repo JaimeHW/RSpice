@@ -286,6 +286,21 @@ impl Engine {
         dt
     }
 
+    /// The widest step in which no source moves as far as `delta`, so that
+    /// [`Self::source_biased_step`] has nothing to shorten. Half of what the
+    /// sources' steepest slope allows: rounding is far less than the rest.
+    pub(super) fn step_sources_leave_alone(
+        circuit: &crate::circuit::CircuitData,
+        delta: Value,
+    ) -> Value {
+        let voltages = circuit.voltage_sources.steepest_slope();
+        let currents = circuit.current_sources.steepest_slope();
+        match voltages.zip(currents) {
+            Some((voltage, current)) if delta > 0.0 => 0.5 * delta / voltage.max(current),
+            _ => 0.0,
+        }
+    }
+
     /// The step `dt` across `(time, end)`, shortened where a cap of `floors`
     /// is on and the sources move further in the step than it lets them.
     pub(super) fn source_biased_step(

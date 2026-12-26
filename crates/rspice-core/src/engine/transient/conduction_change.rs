@@ -90,13 +90,41 @@ struct Sample {
     voltages: Vec<Value>,
 }
 
+/// A chargeless junction the search watches. It keeps what every step asks for:
+/// its diode's own record is large, and spread over the memory.
+struct Watched {
+    /// The index of its diode in the circuit.
+    diode: usize,
+    anode: usize,
+    cathode: usize,
+    /// It is no idealized diode, and so carries no forward current against its
+    /// voltage. An idealized one may carry none below its knee either.
+    junction: bool,
+}
+
+impl Watched {
+    /// Its voltage at `solution`.
+    #[inline]
+    fn voltage(&self, solution: &[Value]) -> Value {
+        let of = |node: usize| node.checked_sub(1).map_or(0.0, |row| solution[row]);
+        of(self.anode) - of(self.cathode)
+    }
+
+    /// Whether its voltages alone, `before` and `after` a step, say that it
+    /// does not stop conducting in it.
+    #[inline]
+    fn clearly_holds(&self, before: Value, after: Value) -> bool {
+        self.junction && (before <= 0.0 || after >= CLEARLY_FORWARD)
+    }
+}
+
 /// The search across the run: the chargeless diodes and ideal switches it
 /// watches, and the junctions' voltages at the last three accepted points it
 /// saw. A junction's current follows from its voltage alone, and is taken
 /// only where it matters.
 pub(super) struct ConductionChanges {
-    /// Indices into the circuit's diodes of those with no stored charge.
-    diodes: Vec<usize>,
+    /// The diodes with no stored charge.
+    diodes: Vec<Watched>,
     /// The accepted points, oldest first, the last one the point the step
     /// being tried leaves from.
     samples: Vec<Sample>,
@@ -145,7 +173,7 @@ fn extrapolated_zero(points: &[(Value, Value)]) -> Option<Value> {
 impl ConductionChanges {
     /// The search for `circuit`, or `None` when it has nothing to watch.
     pub(super) fn new(circuit: &CircuitData) -> Option<Self> {
-        let diodes: Vec<usize> = circuit
+        let diodes: Vec<Watched> = circuit
             .diodes
             .devices
             .iter()
@@ -153,7 +181,12 @@ impl ConductionChanges {
             .filter(|(_, diode)| {
                 !diode.has_charge_storage() && diode.node_anode != diode.node_cathode
             })
-            .map(|(index, _)| index)
+            .map(|(index, diode)| Watched {
+                diode: index,
+                anode: diode.node_anode,
+                cathode: diode.node_cathode,
+                junction: !diode.is_idealized(),
+            })
             .collect();
         let switches = switch_count(circuit);
         (!diodes.is_empty() || switches > 0).then(|| Self {
@@ -166,22 +199,18 @@ impl ConductionChanges {
         })
     }
 
-    /// The voltage of the `k`th watched junction at `solution`.
-    fn voltage(&self, circuit: &CircuitData, k: usize, solution: &[Value]) -> Value {
-        circuit.diodes.devices[self.diodes[k]].terminal_voltage(solution)
-    }
-
     /// The current of the `k`th watched junction at `voltage`.
     fn current(&self, circuit: &CircuitData, k: usize, voltage: Value) -> Value {
-        circuit.diodes.devices[self.diodes[k]].stamped_conduction_current(voltage)
+        circuit.diodes.devices[self.diodes[k].diode].stamped_conduction_current(voltage)
     }
 
     /// Whether the `k`th watched junction conducts forward before a step and
     /// not after it.
     fn turns_off(&self, circuit: &CircuitData, k: usize, before: Value, after: Value) -> bool {
-        // A junction carries no forward current against its voltage. An
-        // idealized one may carry none below its knee either.
-        let junction = !circuit.diodes.devices[self.diodes[k]].is_idealized();
+        if self.diodes[k].clearly_holds(before, after) {
+            return false;
+        }
+        let junction = self.diodes[k].junction;
         let conducts = |voltage: Value| {
             if junction && voltage <= 0.0 {
                 false
@@ -205,8 +234,9 @@ impl ConductionChanges {
         let Some(last) = self.samples.last() else {
             return false;
         };
-        (last.voltages.iter().enumerate()).all(|(k, &before)| {
-            !self.turns_off(circuit, k, before, self.voltage(circuit, k, candidate))
+        let watched = self.diodes.iter().zip(&last.voltages);
+        watched.enumerate().all(|(k, (watched, &before))| {
+            !self.turns_off(circuit, k, before, watched.voltage(candidate))
         })
     }
 
@@ -214,29 +244,34 @@ impl ConductionChanges {
     /// one recorded last. A point earlier than the last one is a rollback, so
     /// the samples restart from it.
     fn observe(&mut self, circuit: &CircuitData, time: Value, solution: &[Value]) {
-        let mut voltages = Vec::new();
         match self.samples.last() {
             Some(last) if last.time == time => return,
-            Some(last) if last.time < time => {
-                if self.samples.len() == 3 {
-                    voltages = self.samples.remove(0).voltages;
-                }
-            }
+            Some(last) if last.time < time => {}
             _ => self.samples.clear(),
         }
-        voltages.clear();
-        voltages.extend((0..self.diodes.len()).map(|k| self.voltage(circuit, k, solution)));
+        if self.samples.len() == 3 {
+            self.samples.rotate_left(1);
+        } else {
+            let voltages = Vec::with_capacity(self.diodes.len());
+            self.samples.push(Sample { time, voltages });
+        }
+        let Some(sample) = self.samples.last_mut() else {
+            return;
+        };
+        sample.time = time;
+        sample.voltages.clear();
+        (sample.voltages).extend(self.diodes.iter().map(|watched| watched.voltage(solution)));
         // An approach ends where its junction stops conducting, or where it
         // conducts more than it did when the approach began.
-        for (k, &voltage) in voltages.iter().enumerate() {
+        for k in 0..self.approach.len() {
             if let Some(from) = self.approach[k] {
+                let voltage = self.samples[self.samples.len() - 1].voltages[k];
                 let current = self.current(circuit, k, voltage);
                 if current <= 0.0 || current > from {
                     self.approach[k] = None;
                 }
             }
         }
-        self.samples.push(Sample { time, voltages });
         self.cuts = 0;
         self.reordered = false;
     }
@@ -279,7 +314,7 @@ impl ConductionChanges {
         let mut points = Vec::with_capacity(3);
         for k in 0..self.diodes.len() {
             let before = self.samples.last()?.voltages[k];
-            let after = self.voltage(circuit, k, candidate_solution);
+            let after = self.diodes[k].voltage(candidate_solution);
             if !self.turns_off(circuit, k, before, after) {
                 continue;
             }

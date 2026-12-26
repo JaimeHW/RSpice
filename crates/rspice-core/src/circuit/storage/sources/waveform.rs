@@ -410,6 +410,37 @@ impl VoltageSources {
         )
     }
 
+    /// A slope `spec` never exceeds in a transient: that of a constant or of a
+    /// sine, which has no jumps. None of any other source.
+    pub(super) fn steepest_slope_of(
+        spec: &crate::netlist::SourceSpec,
+        context: Option<TransientSourceContext>,
+    ) -> Option<Value> {
+        use crate::netlist::SourceSpec;
+
+        let slope = match spec {
+            SourceSpec::Dc(_) | SourceSpec::Ac { .. } | SourceSpec::DcAc { .. } => 0.0,
+            SourceSpec::Distortion { inner, .. } => Self::steepest_slope_of(inner, context)?,
+            SourceSpec::DcTransient { transient, .. }
+            | SourceSpec::AcTransient { transient, .. }
+            | SourceSpec::DcAcTransient { transient, .. } => {
+                Self::steepest_slope_of(transient, context)?
+            }
+            SourceSpec::Sin {
+                amplitude,
+                frequency,
+                damping,
+                ..
+            } if *damping >= 0.0 => {
+                let omega =
+                    std::f64::consts::TAU * Self::resolve_sin_frequency(*frequency, context);
+                amplitude.abs() * (omega.abs() + damping)
+            }
+            _ => return None,
+        };
+        slope.is_finite().then_some(slope)
+    }
+
     #[inline]
     pub(super) fn source_time_component<const DERIVATIVE: bool>(
         spec: &crate::netlist::SourceSpec,
@@ -1187,5 +1218,50 @@ mod tests {
                 .abs()
                 < 1e-14
         );
+    }
+
+    #[test]
+    fn no_sine_outruns_its_steepest_slope() {
+        let sine = |delay, damping, phase, cycles| crate::netlist::SourceSpec::Sin {
+            offset: 1.0,
+            amplitude: -2.0,
+            frequency: 50.0,
+            delay,
+            damping,
+            phase,
+            cycles,
+        };
+        for spec in [
+            sine(0.0, 0.0, 0.0, None),
+            sine(7.3e-3, 40.0, 1.1, None),
+            sine(3e-3, 15.0, 0.4, Some(1.3)),
+        ] {
+            let slope = VoltageSources::steepest_slope_of(&spec, None).expect("a sine has one");
+            let value = |time: Value| {
+                VoltageSources::source_time_component::<false>(
+                    &spec,
+                    time,
+                    None,
+                    PwlSnapshot::default(),
+                )
+            };
+            let mut steepest: Value = 0.0;
+            for step in 0..60_000 {
+                let time = 1e-6 * Value::from(step);
+                steepest = steepest.max((value(time + 1e-6) - value(time)).abs() / 1e-6);
+            }
+            assert!(
+                steepest <= slope * (1.0 + 1e-6),
+                "{steepest} against {slope}"
+            );
+            assert!(steepest > 0.5 * slope, "{steepest} against {slope}");
+        }
+        let constant = crate::netlist::SourceSpec::Dc(3.0);
+        assert_eq!(
+            VoltageSources::steepest_slope_of(&constant, None),
+            Some(0.0)
+        );
+        let growing = sine(0.0, -1.0, 0.0, None);
+        assert_eq!(VoltageSources::steepest_slope_of(&growing, None), None);
     }
 }

@@ -1518,6 +1518,15 @@ impl VoltageSources {
         })
     }
 
+    /// The steepest slope any of the sources has over a transient, where all of
+    /// them have a known one.
+    pub(crate) fn steepest_slope(&self) -> Option<Value> {
+        let context = self.transient_context;
+        (self.source_specs.iter().flatten())
+            .map(|spec| Self::steepest_slope_of(spec, context))
+            .try_fold(0.0, |steepest, slope| Some(slope?.max(steepest)))
+    }
+
     /// Maximum absolute change expected from time-varying sources over [t0, t1].
     #[inline]
     pub fn max_expected_delta(&self, t0: Value, t1: Value) -> Value {
@@ -3128,6 +3137,15 @@ impl CurrentSources {
             finish(row, &mut rhs[row], error);
         }
         Some(())
+    }
+
+    /// The steepest slope any of the sources has over a transient, where all of
+    /// them have a known one.
+    pub(crate) fn steepest_slope(&self) -> Option<Value> {
+        let context = self.transient_context;
+        (self.source_specs.iter().flatten())
+            .map(|spec| VoltageSources::steepest_slope_of(spec, context))
+            .try_fold(0.0, |steepest, slope| Some(slope?.max(steepest)))
     }
 
     /// Maximum absolute change expected from time-varying current sources over [t0, t1].

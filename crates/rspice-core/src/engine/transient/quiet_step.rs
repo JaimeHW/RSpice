@@ -171,6 +171,8 @@ pub(super) struct QuietSteps {
     run: QuietRun,
     activity: std::rc::Rc<ActivityTerminals>,
     criteria: NonlinearConvergenceCriteria,
+    /// The widest step no source shortens, whatever the time.
+    unbiased_dt: Value,
     /// The iterations the first try at a step has, where it may be cut, and
     /// those of any other.
     budgets: (Option<usize>, usize),
@@ -204,6 +206,7 @@ impl QuietSteps {
             run,
             activity,
             criteria: engine.transient_device_convergence_criteria(),
+            unbiased_dt: Engine::step_sources_leave_alone(circuit, run.source_ramp_tracking_delta),
             budgets: (
                 engine.first_try_budget(),
                 engine.transient_newton_iteration_budget(false),
@@ -387,21 +390,23 @@ impl QuietSteps {
         {
             return Ok(Attempt::NotQuiet);
         }
-        let biased = Engine::source_biased_step(
-            circuit,
-            (from, time),
-            dt,
-            stop_time - from,
-            false,
-            self.run.source_ramp_tracking_delta,
-            StepBiasFloors {
-                practical_min_dt: self.run.practical_min_dt,
-                preferred_min_dt: state.timestep.preferred_min_dt(),
-                recovery_cap_enabled: false,
-                nonlinear_source_ramp_cap_enabled: self.run.nonlinear_source_ramp_cap_enabled,
-            },
-        );
-        if biased != dt {
+        let biased = || {
+            Engine::source_biased_step(
+                circuit,
+                (from, time),
+                dt,
+                stop_time - from,
+                false,
+                self.run.source_ramp_tracking_delta,
+                StepBiasFloors {
+                    practical_min_dt: self.run.practical_min_dt,
+                    preferred_min_dt: state.timestep.preferred_min_dt(),
+                    recovery_cap_enabled: false,
+                    nonlinear_source_ramp_cap_enabled: self.run.nonlinear_source_ramp_cap_enabled,
+                },
+            )
+        };
+        if dt > self.unbiased_dt && biased() != dt {
             return Ok(Attempt::NotQuiet);
         }
         let (previous_dt, before_dt) = (
