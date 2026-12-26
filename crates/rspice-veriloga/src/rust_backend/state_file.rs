@@ -2596,17 +2596,20 @@ fn validate_parameter_metadata(
     validate_parameter_scalar_metadata(index, value)?;
     let name = PARAMETER_DISPLAY_NAMES[index];
     let flags = PARAMETER_RANGE_FLAGS[index];
-    validate_parameter_bound_indices(
-        name,
-        value,
-        flags,
-        &PARAMETER_BOUND_POOL,
-        PARAMETER_MIN_BOUNDS[index],
-        PARAMETER_MAX_BOUNDS[index],
-        PARAMETER_EXCLUDED_BOUNDS[index],
-    )?;
     let static_min = resolve_parameter_bound(&PARAMETER_BOUND_POOL, PARAMETER_MIN_BOUNDS[index]);
     let static_max = resolve_parameter_bound(&PARAMETER_BOUND_POOL, PARAMETER_MAX_BOUNDS[index]);
+    let excluded = PARAMETER_EXCLUDED_BOUNDS[index];
+    if static_min.is_some() || static_max.is_some() || !excluded.is_empty() {
+        validate_parameter_bound_indices(
+            name,
+            value,
+            flags,
+            &PARAMETER_BOUND_POOL,
+            PARAMETER_MIN_BOUNDS[index],
+            PARAMETER_MAX_BOUNDS[index],
+            excluded,
+        )?;
+    }
     let computed_min = parameter_computed_min_bound(parameters, index)?;
     let lower_source_count = usize::from(static_min.is_some())
         + usize::from(PARAMETER_MIN_REFERENCES[index].is_some())
@@ -2638,7 +2641,11 @@ fn validate_parameter_metadata(
             ));
         }
     }
-    validate_parameter_bounds(name, value, flags, min, max, &[])?;
+    // The pool pass already checked both static bounds. Recheck a mixed
+    // range in full to retain its two-sided diagnostic.
+    if (min.is_some() && static_min.is_none()) || (max.is_some() && static_max.is_none()) {
+        validate_parameter_bounds(name, value, flags, min, max, &[])?;
+    }
     for &reference in PARAMETER_EXCLUDED_REFERENCES[index] {
         let excluded = parameter_bound_from_reference(parameters, reference)?;
         if value == excluded.value {

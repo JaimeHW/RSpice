@@ -3591,6 +3591,11 @@ let error = instance.apply_parameters(&[
 ]).unwrap_err();
 assert!(error.contains("overlap"), "{error}");
 assert_eq!(instance.params.values, before, "failed cross-scope validation must roll back atomically");
+let error = instance.set_parameter("overlap", -1.0).unwrap_err();
+assert!(error.contains("overlap"), "{error}");
+assert_eq!(instance.params.values, before);
+instance.set_parameter("overlap", 3.0).unwrap();
+assert_eq!(instance.params.values, [3.0, 2.0, 3.0, 1.0]);
 "#;
     run_generated_main("cross scope parameter range", &state, &stamp, &noise, body)
         .unwrap_or_else(|report| panic!("cross-scope range probe failed:\n{report}"));
