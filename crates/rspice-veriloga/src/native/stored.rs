@@ -427,15 +427,18 @@ endmodule
     }
 
     #[test]
-    fn ceiling_survives_image_reload_and_pre_fix_images_are_recompiled() {
+    fn ceiling_and_remainder_survive_reload_and_stale_images_are_recompiled() {
         let source = "module phase(p,q); inout p,q; electrical p,q;
-                   analog I(p) <+ V(p)*atan2(ceil(V(q)), -1.0); endmodule";
+                   analog begin
+                       I(p) <+ V(p)*atan2(ceil(V(q)), -1.0);
+                       I(q) <+ ddx(V(p) % V(q), V(q));
+                   end endmodule";
         let compiler = VerilogACompiler::new(CompilerOptions::default());
         let model = compiler.compile(source).unwrap();
         let artifact = compiler.compile_canonical_ir(source).unwrap();
         let store = MemoryStore::default();
         let key = key(NativeCompileRole::Evaluation, &model, &artifact);
-        for (attempt, should_emit) in [true, false, true].into_iter().enumerate() {
+        for (attempt, should_emit) in [true, false, true, false].into_iter().enumerate() {
             if attempt == 2 {
                 // Even an old image returned under the new key must be refused.
                 let image_key = NativeImageKey::for_compilation(&key).unwrap();
@@ -445,7 +448,7 @@ endmodule
                     .unwrap()
                     .get_mut(&image_key)
                     .unwrap()
-                    .format = 17;
+                    .format = super::STORED_IMAGE_FORMAT - 1;
             }
             let mut emitted = false;
             let image = install_through_store(Some(&store), &key, &model, || {
@@ -456,14 +459,21 @@ endmodule
             assert_eq!(emitted, should_emit);
             let mut vm = crate::vm::VmContext::new(2);
             vm.voltages.copy_from_slice(&[1.0, -0.25]);
+            vm.variables.resize(model.num_variables, 0.0);
             vm.prelude_slots
                 .resize(image.required_storage().prelude_slots, 0.0);
             let ctx = crate::native::abi::EvalContext::from_vm_context(&mut vm);
-            let vars = std::ptr::null();
+            let vars = vm.variables.evaluation_ptr();
             image.run_prelude(&ctx, vars);
             let phase = Some(-std::f64::consts::PI);
             assert_eq!(image.run_stamp_value(0, &ctx, vars), phase);
             assert_eq!(image.run_jacobian(0, 0, &ctx, vars), phase);
+            vm.voltages.copy_from_slice(&[1.0, 0.1]);
+            let ctx = crate::native::abi::EvalContext::from_vm_context(&mut vm);
+            image.run_prelude(&ctx, vars);
+            // Truncating the exact ratio gives 9 even though 1/0.1
+            // rounds to 10 in ordinary floating-point division.
+            assert_eq!(image.run_stamp_value(1, &ctx, vars), Some(-9.0));
         }
     }
 

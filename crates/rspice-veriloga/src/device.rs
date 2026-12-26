@@ -605,7 +605,8 @@ mod runtime_checkpoint_codec_tests {
     #[test]
     fn prior_event_histories_require_a_restart_even_with_the_same_shape() {
         let mut old = checkpoint_with_slew_entries();
-        old.state_version = 19;
+        let prior = RUNTIME_CHECKPOINT_STATE_VERSION - 1;
+        old.state_version = prior;
         let words = old.to_words();
         let err = VerilogADeviceCheckpoint::from_words(
             old.instance_name,
@@ -615,7 +616,9 @@ mod runtime_checkpoint_codec_tests {
             &words,
         )
         .unwrap_err();
-        assert!(err.contains("unsupported runtime Verilog-A state version 19"));
+        assert!(err.contains(&format!(
+            "unsupported runtime Verilog-A state version {prior}"
+        )));
     }
 
     #[test]
