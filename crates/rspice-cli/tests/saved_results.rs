@@ -31,6 +31,88 @@ fn circuit(dir: &Path) -> Value {
 }
 
 #[test]
+fn picosecond_measurements_agree_live_and_from_the_saved_record() {
+    let dir = test_dir("picosecond");
+    let deck = dir.join("triangle.cir");
+    let probes = [
+        ("early FIND V(in) AT=0.5p", 0.05),
+        ("mid FIND V(in) AT=5p", 0.5),
+        ("tip FIND V(in) AT=10p", 1.),
+        ("control FIND V(in) AT=5p MINVAL=1e-18", 0.5),
+        ("slope DERIV V(in) AT=5p", 1e11),
+        ("found FIND V(in) WHEN V(in)=0.5", 0.5),
+        ("up WHEN V(in)=0.5 RISE=1", 5e-12),
+        ("down WHEN V(in)=0.5 FALL=1", 15e-12),
+        ("second WHEN V(in)=0.5 CROSS=2", 15e-12),
+        (
+            "width TRIG V(in) VAL=0.5 RISE=1 TARG V(in) VAL=0.5 FALL=1",
+            10e-12,
+        ),
+        ("mean AVG V(in) FROM=2p TO=8p", 0.5),
+        ("area INTEG V(in) FROM=2p TO=8p", 3e-12),
+        ("root RMS V(in) FROM=2p TO=8p", 0.28_f64.sqrt()),
+        ("low MIN V(in) FROM=2p TO=8p", 0.2),
+        ("high MAX V(in) FROM=2p TO=8p", 0.8),
+    ];
+    let mut source = String::from(
+        "* triangle\nV1 in 0 PWL(0 0 10p 1 20p 0)\nR1 in 0 1k\n.tran 0.1p 20p 0 0.1p\n",
+    );
+    let store = dir.join("wave.rsr");
+    let input = store.to_str().unwrap();
+    let mut args = vec!["results", "measure", input, "--json"];
+    for (probe, _) in probes {
+        source.push_str(&format!(".meas tran {probe}\n"));
+        args.extend(["--meas", probe]);
+    }
+    source.push_str(".end\n");
+    std::fs::write(&deck, source).unwrap();
+    let summary = document(invoke(&[
+        "run",
+        deck.to_str().unwrap(),
+        "-o",
+        dir.join("wave.csv").to_str().unwrap(),
+        "-f",
+        "csv",
+        "--summary",
+        "-",
+    ]));
+    std::fs::remove_file(deck).unwrap();
+    let reply = document(invoke(&args));
+    for (i, (probe, expected)) in probes.into_iter().enumerate() {
+        let live = &summary["runs"][0]["measurements"][i]["value"];
+        assert_eq!(*live, reply["measurements"][i]["value"], "{probe}");
+        // The trapezoidal integral of a squared ramp has O(dt^2) error.
+        let rel = if probe.starts_with("root ") {
+            5e-5
+        } else {
+            1e-9
+        };
+        assert!(
+            (live.as_f64().unwrap() - expected).abs() <= rel * expected,
+            "{probe}: {live}"
+        );
+    }
+    let past = invoke(&[
+        "results",
+        "measure",
+        input,
+        "--json",
+        "--meas",
+        "past FIND V(in) AT=20.25p",
+    ]);
+    assert_eq!(past.status.code(), Some(3), "{past:?}");
+    let error = common::stderr_document(&past);
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside the saved interval"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn remeasure_is_identical_to_live_values_and_reports_failed_contracts() {
     let dir = test_dir("measure");
     let summary = circuit(&dir);
