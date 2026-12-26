@@ -5231,12 +5231,13 @@ impl CircuitData {
 
     /// Say whether the transient point about to be accepted lies on a corner
     /// of the circuit's sources, which an input an `absdelay` reads may
-    /// share: the delay then lands a time point on its arrival.
+    /// share: the delay then lands a time point on its arrival. Return
+    /// whether this point is itself such an arrival.
     pub(crate) fn set_veriloga_source_corner(
         &mut self,
         time: Value,
         at_corner: bool,
-    ) -> Result<(), crate::SimulationError> {
+    ) -> Result<bool, crate::SimulationError> {
         #[cfg(feature = "veriloga")]
         {
             let mut arrival = false;
@@ -5249,10 +5250,13 @@ impl CircuitData {
                 })?;
             }
             self.veriloga_devices.set_source_corner(at_corner, arrival);
+            Ok(arrival)
         }
         #[cfg(not(feature = "veriloga"))]
-        let _ = (time, at_corner);
-        Ok(())
+        {
+            let _ = (time, at_corner);
+            Ok(false)
+        }
     }
 
     /// An independent voltage source to ground fixes its node regardless of

@@ -14785,9 +14785,8 @@ impl Engine {
                 .map_or(trial_phase_context, |event| event.phase_context());
             // A source corner here reaches an `absdelay` output one delay
             // later; the delay lands a point on it.
-            if veriloga_source_corners.is_some() {
-                circuit.set_veriloga_source_corner(t, at_source_corner(t))?;
-            }
+            let delayed_corner = veriloga_source_corners.is_some()
+                && circuit.set_veriloga_source_corner(t, at_source_corner(t))?;
             let (model_discontinuity, static_history) = self.accept_transient_models(
                 abort,
                 &mut circuit,
@@ -15245,7 +15244,21 @@ impl Engine {
                     .chain(edge_completion_resume)
                     .reduce(Value::max)
                     .map_or(landing_dt, |step| step.max(landing_dt));
-                let restart = restart_dt.min(controller_dt).min(restarted_max_step);
+                let mut restart = restart_dt.min(controller_dt).min(restarted_max_step);
+                // The first step after a delayed corner uses backward Euler.
+                // On a linear ramp the excess area is (h / span)^2 of the
+                // ramp's area. The next runtime arrival bounds this span,
+                // but is absent from the source breakpoint manager.
+                if delayed_corner
+                    && adaptive_storage
+                    && native_storage
+                    && !physical_event
+                    && !model_discontinuity.restarts_integration()
+                    && let Some(next) = pending_veriloga_event_time
+                    && next > t
+                {
+                    restart = restart.min(transient_lte_reltol.sqrt() * (next - t));
+                }
                 // A landing that resolved its root restarts as above. One that
                 // fired nothing resumes inside the bracket its chase measured.
                 let unresolved_bracket = veriloga_chase_root_bound

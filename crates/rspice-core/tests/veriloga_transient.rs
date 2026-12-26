@@ -313,6 +313,53 @@ endmodule
     let _ = std::fs::remove_file(model);
 }
 
+#[test]
+fn continuous_delay_corners_preserve_the_charge_delivered_to_an_rc_load() {
+    // The RC impulse response is exp(-t/tau)/tau. The triangular pulse
+    // is the convolution of two 5 ps rectangles divided by their width.
+    let expected = (-0.565_f64).exp() * (-0.005_f64).exp_m1().powi(2) / 0.005;
+    let check = |drive: &str| {
+        for method in ["trap", "gear"] {
+            for (ceiling, tolerance) in [(1e-9, 0.01), (2e-12, 0.003)] {
+                let deck = Netlist::parse(&format!(
+                    "* delayed triangle\n{drive}\nR1 q out 1k\nC1 out 0 1p\n\
+                     .options method={method}\n.tran 1n 2n 0 {ceiling:e}\n.end"
+                ))
+                .unwrap();
+                let result = Engine::default().run_tran(&deck, 2e-9, ceiling).unwrap();
+                let input = result.try_voltage_waveform_named("q").unwrap();
+                let output = result.try_voltage_waveform_named("out").unwrap();
+                let actual = *output.last().unwrap();
+                let mut charge = 0.0;
+                for n in 1..input.len() {
+                    let dt = result.time[n] - result.time[n - 1];
+                    charge +=
+                        0.5 * dt * (input[n - 1] + input[n] - output[n - 1] - output[n]) / 1000.0;
+                }
+                let trace = format!("{method} {ceiling:e} {drive}: {actual:e} V, {charge:e} C");
+                assert!((actual / expected - 1.0).abs() < tolerance, "{trace}");
+                assert!((charge / (1e-12 * actual) - 1.0).abs() < 0.01, "{trace}");
+            }
+        }
+    };
+    check("Vq q 0 PWL(0 0 1.425n 0 1.430n 1 1.435n 0 2n 0)");
+    for (name, input) in [("rc_delay", "V(p)"), ("rc_guarded", "V(en)>0.5 ? V(p) : 0")] {
+        let model = write_model(
+            name,
+            &format!(
+                "module {name}(q,p,en); inout q,p,en; electrical q,p,en;\n\
+             analog V(q) <+ absdelay({input},300p); endmodule\n"
+            ),
+        );
+        check(&format!(
+            ".va \"{}\" {name}\nX1 q p en {name}\nVen en 0 1\n\
+             Vp p 0 PWL(0 0 1.125n 0 1.130n 1 1.135n 0 2n 0)",
+            deck_path(&model)
+        ));
+        let _ = std::fs::remove_file(model);
+    }
+}
+
 /// DC voltage divider: native 1k on top, Verilog-A 2k resistor on the
 /// bottom. v(out) = 1 V * 2/(1+2) = 2/3 V.
 #[test]
