@@ -924,6 +924,26 @@ impl BehavioralVoltageSource {
         self.invalidate_cached_exact_constraint();
         self.refresh_expression_inputs(solution);
         let compiled = self.linearize_compiled(time);
+        if let Some(Linearized {
+            value,
+            partials: Partials::Computed,
+        }) = compiled
+            && !self.constant_partials.eligible
+            && let Some(affine) = affine_of_compiled(
+                value,
+                [
+                    (&self.node_bindings, &mut self.node_partials),
+                    (&self.branch_bindings, &mut self.branch_partials),
+                ],
+                self.expression_dialect,
+                solution,
+            )
+        {
+            self.cached_exact_constraint = Some((time, value));
+            self.linearized_affine = affine;
+            self.linearized_value = value;
+            return Ok(affine);
+        }
         let f0 = match compiled {
             Some(linearized) => linearized.value,
             None => self.evaluate_with_cached_inputs(time),
@@ -1573,6 +1593,31 @@ pub(crate) fn expression_depends_on_frequency(expr: &Expr) -> bool {
         | Expr::Gmin => false,
         Expr::LookupTable { input, .. } => expression_depends_on_frequency(input),
     }
+}
+
+/// Normalize the partial of every bound reference, and take the products with
+/// `solution` from the expression's `value`: what is left is the constant part
+/// of its linearization. None where any of it is not finite, which the general
+/// path then reports by name: a sum that once is not finite stays so.
+#[inline]
+fn affine_of_compiled(
+    value: Value,
+    references: [(&[Option<usize>], &mut [Value]); 2],
+    dialect: ExpressionDialect,
+    solution: &[Value],
+) -> Option<Value> {
+    let mut affine = value;
+    for (bindings, partials) in references {
+        for (binding, partial) in bindings.iter().zip(partials) {
+            let Some(index) = *binding else {
+                *partial = 0.0;
+                continue;
+            };
+            *partial = normalize_expression_boundary(*partial, dialect);
+            affine -= *partial * solution[index];
+        }
+    }
+    affine.is_finite().then_some(affine)
 }
 
 /// The analytic partial a compiled kernel's `partials` give for an input
@@ -2400,6 +2445,26 @@ impl BehavioralCurrentSource {
     ) -> Result<Value, BehavioralEvaluationError> {
         self.refresh_expression_inputs(solution);
         let compiled = self.linearize_compiled(time);
+        if let Some(Linearized {
+            value,
+            partials: Partials::Computed,
+        }) = compiled
+            && !self.constant_partials.eligible
+            && let Some(affine) = affine_of_compiled(
+                value,
+                [
+                    (&self.node_bindings, &mut self.node_partials),
+                    (&self.branch_bindings, &mut self.branch_partials),
+                ],
+                self.expression_dialect,
+                solution,
+            )
+        {
+            self.linearized_at = (self.program.sdt_count == 0).then_some(time);
+            self.linearized_affine = affine;
+            self.linearized_value = value;
+            return Ok(affine);
+        }
         let f0 = match compiled {
             Some(linearized) => linearized.value,
             None => self.evaluate_with_cached_inputs(time),
