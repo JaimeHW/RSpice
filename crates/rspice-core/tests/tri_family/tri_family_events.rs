@@ -101,8 +101,8 @@ const DECK_E_OUT_LATE: f64 = 1.828464;
 /// over the run is 1.99e-4 V, from 1.94e-4 V.
 const DECK_E_FINGERPRINT: Fingerprint = Fingerprint {
     points: 278,
-    grid_hash: 0x4c7a_528a_0624_fb9b,
-    volt_hash: 0x60b4_fd58_2059_bca0,
+    grid_hash: 0xd26a_e8b4_c905_5a53,
+    volt_hash: 0x0979_8151_4772_eb7e,
 };
 
 /// First transition of the flop output in deck E3, and the delay every one of
@@ -295,6 +295,25 @@ fn deck_e_bare_hdl_event_net_divides_the_clock_and_drives_an_rc() {
     );
     pin_f64("deck_e_out_early", early, DECK_E_OUT_EARLY, 1e-3);
     pin_f64("deck_e_out_late", late, DECK_E_OUT_LATE, 1e-3);
+    // Use the authored clock, independent of the simulated edge times.
+    // The divider drives alternating 3.3 V steps at 5, 15, ... 95 ns.
+    let out = waveform(&result, "out");
+    assert_eq!(result.time.len(), out.len());
+    for (&t, &v) in result.time.iter().zip(out) {
+        let mut exact = 0.0;
+        for i in 0..10 {
+            let edge = f64::from(5 + 10 * i) / 1e9;
+            if edge >= t {
+                break;
+            }
+            let step = if i % 2 == 0 { 3.3 } else { -3.3 };
+            exact -= step * ((edge - t) / 10.2e-9).exp_m1();
+        }
+        assert!(
+            (v - exact).abs() < 2e-4,
+            "OUT at {t:e} s: {v} V vs {exact} V"
+        );
+    }
     pin_fingerprint("deck_e", fingerprint(&result), DECK_E_FINGERPRINT);
 }
 
