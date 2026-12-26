@@ -15,6 +15,29 @@ use support::DeviceFixture;
 const FREQUENCIES: [f64; 5] = [0.01, 0.3, 1.0, 3.0, 50.0];
 
 #[test]
+fn first_ac_seed_includes_declaration_initializers() {
+    let fixture = DeviceFixture::compile(&module(
+        "p,q",
+        "parameter real a[0:1]='{2.0,3.0};",
+        "I(p)<+a[V(q)]*V(p);",
+    ));
+    let mut d = fixture.device("X", &[1, 2]);
+    for analysis in [1, 3, 1] {
+        d.set_analysis_type(analysis);
+        for (q, expected) in [(1., 3.), (0., 2.)] {
+            let mut g = 0.;
+            d.try_stamp_small_signal_complex(&[1., q], 1000., |r, c, re, _| {
+                if (r, c) == (0, 0) {
+                    g += re;
+                }
+            })
+            .unwrap();
+            assert_eq!(g, expected);
+        }
+    }
+}
+
+#[test]
 fn nonfinite_static_entry_refuses_the_entire_stamp_and_allows_retry() {
     for (analysis, name) in [(1, "ac"), (3, "noise")] {
         for expr in ["sqrt(V(q))", "-sqrt(V(q))", "sqrt(V(q)*V(q))"] {

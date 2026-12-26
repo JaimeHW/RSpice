@@ -8655,6 +8655,9 @@ impl VerilogADevice {
         use crate::small_signal::{Run, Seed, SmallSignalTape, Transfer};
 
         self.try_update_all_voltages(circuit_voltages)?;
+        // Declarations (including parameter arrays) belong to every seed,
+        // even if this is the first evaluation after changing analysis.
+        self.try_initialize_analysis()?;
         // Every run starts from the pre-pass image, as one evaluation of the
         // operating point would: a self-referential or event-state assignment
         // runs once per run, never twice.
@@ -12305,6 +12308,9 @@ impl VerilogADevice {
         analysis: SourceAnalysis,
     ) -> Result<NoisePlan, VmError> {
         self.require_compiled_noise()?;
+        // Both plans can replay gains from a saved variable image. Take
+        // that image after declaration and analog initialization.
+        self.try_initialize_analysis()?;
         if self.canonical_noise_plan.is_required() {
             self.try_grouped_noise_processes_from_canonical_cfg(circuit_voltages, analysis)
         } else {
