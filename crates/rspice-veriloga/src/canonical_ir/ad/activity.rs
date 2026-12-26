@@ -114,7 +114,7 @@ impl Proof<'_> {
         // SSA expressions can share operands. Bound the search even on
         // deep or very wide DAGs, including traversal across merges.
         let mut budget = crate::derivative_rules::PROOF_BUDGET;
-        self.visit(input, &live, &mut budget, None)
+        self.visit(input, Some(&live), &mut budget, None)
     }
 
     fn value(&mut self, kind: CfgValueKind) -> ValueId {
@@ -213,11 +213,25 @@ impl Proof<'_> {
     fn visit(
         &mut self,
         id: ValueId,
-        live: &impl Fn(ValueId) -> bool,
+        live: Option<&dyn Fn(ValueId) -> bool>,
         budget: &mut usize,
         at: Option<BlockId>,
     ) -> Flat<ValueId> {
-        if !live(id) {
+        // For a zero factor require a proof across all axes, even in
+        // scalar AD. A coordinate held fixed on this lane is insufficient.
+        if live.map_or_else(
+            || {
+                matches!(
+                    self.source.value(id).kind,
+                    CfgValueKind::RealConstant(_)
+                        | CfgValueKind::BooleanConstant(_)
+                        | CfgValueKind::IntegerConstant(_)
+                        | CfgValueKind::Parameter(_)
+                        | CfgValueKind::Temperature
+                )
+            },
+            |active| !active(id),
+        ) {
             return Flat::Always;
         }
         if *budget == 0 {
@@ -267,8 +281,8 @@ impl Proof<'_> {
                 return Flat::product(
                     left,
                     right,
-                    self.visit(left, live, budget, at),
-                    self.visit(right, live, budget, at),
+                    self.visit(left, None, budget, at),
+                    self.visit(right, None, budget, at),
                 );
             }
             CfgValueKind::Binary {
@@ -349,7 +363,12 @@ impl Proof<'_> {
             return taken.either(Flat::Predicate(skipped).both(no));
         }
         let stable = Flat::Unequal(left, right);
-        if let Some(&gate) = self.choices.gates.get(&(id, self.lane)) {
+        let lane = if live.is_some() {
+            self.lane
+        } else {
+            usize::MAX
+        };
+        if let Some(&gate) = self.choices.gates.get(&(id, lane)) {
             return stable.both(Flat::Predicate(gate));
         }
         let yes = self.visit(a, live, budget, diamond.map(|d| d.arms[0].0).or(at));
@@ -360,7 +379,7 @@ impl Proof<'_> {
         if let Some(d) = diamond {
             let proof = self.join(d, yes, no);
             if let Flat::Predicate(gate) = proof {
-                self.choices.gates.insert((id, self.lane), gate);
+                self.choices.gates.insert((id, lane), gate);
             }
             stable.both(proof)
         } else {

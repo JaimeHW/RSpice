@@ -1142,6 +1142,22 @@ mod derivative_domains {
     }
 
     #[test]
+    fn a_zero_coordinate_held_fixed_on_one_axis_is_not_a_flat_factor() {
+        for expr in [
+            "sqrt(V(a)*V(y))",
+            "sqrt(max(0,V(a))*V(y))",
+            "sqrt(max(0,V(a))*max(0,V(y)))",
+        ] {
+            let mut dev = model(expr);
+            dev.set_analysis_type(0);
+            assert!(
+                dev.try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {}).is_err(),
+                "masked a joint singularity: {expr}"
+            );
+        }
+    }
+
+    #[test]
     fn a_flat_zero_factor_protects_the_product_but_not_a_cusp() {
         for (body, slope) in [
             ("t=max(0,V(a))*V(a);", 1.),

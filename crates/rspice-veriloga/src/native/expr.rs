@@ -4990,7 +4990,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
     fn flat_path(&self, id: ExprId, axis: CanonicalDerivativeAxis) -> JitResult<Flat<ExprId>> {
         let mut budget = crate::derivative_rules::PROOF_BUDGET;
-        self.visit_flat_path(id, axis, &mut budget)
+        self.visit_flat_path(id, Some(axis), &mut budget)
     }
 
     fn stable_selector(&self, id: ExprId, budget: &mut usize) -> JitResult<bool> {
@@ -5028,7 +5028,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     fn visit_flat_path(
         &self,
         id: ExprId,
-        axis: CanonicalDerivativeAxis,
+        axis: Option<CanonicalDerivativeAxis>,
         budget: &mut usize,
     ) -> JitResult<Flat<ExprId>> {
         if *budget == 0 {
@@ -5072,9 +5072,12 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             HirExprKind::Binary { op, left, right } if matches!(op.as_str(), "And" | "Or") => {
                 Ok(visit(*left)?.both(visit(*right)?))
             }
-            HirExprKind::Binary { op, left, right } if op == "Mul" => {
-                Ok(Flat::product(*left, *right, visit(*left)?, visit(*right)?))
-            }
+            HirExprKind::Binary { op, left, right } if op == "Mul" => Ok(Flat::product(
+                *left,
+                *right,
+                self.visit_flat_path(*left, None, budget)?,
+                self.visit_flat_path(*right, None, budget)?,
+            )),
             HirExprKind::Binary { op, left, right }
                 if matches!(op.as_str(), "Lt" | "Le" | "Gt" | "Ge" | "Eq" | "Ne") =>
             {
@@ -5092,11 +5095,20 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             HirExprKind::Unary { op, operand } if matches!(op.as_str(), "Not" | "Neg" | "Pos") => {
                 visit(*operand)
             }
-            HirExprKind::Number { .. }
-            | HirExprKind::Identifier { .. }
+            HirExprKind::Number { .. } => Ok(Flat::Always),
+            HirExprKind::Identifier { name }
+                if matches!(
+                    self.limits.identifier_slot(self.mir, name),
+                    Some(NativeIdentifierSlot::Parameter(_))
+                ) =>
+            {
+                Ok(Flat::Always)
+            }
+            HirExprKind::Identifier { .. }
             | HirExprKind::BranchAccess { .. }
             | HirExprKind::NamedBranchAccess { .. }
-                if !matches!(&self.expression(id)?.kind, HirExprKind::Identifier { name } if guard_snapshot(name))
+                if let Some(axis) = axis
+                    && !matches!(&self.expression(id)?.kind, HirExprKind::Identifier { name } if guard_snapshot(name))
                     && self.expr_derivative_is_zero(id, axis)? =>
             {
                 Ok(Flat::Always)
@@ -5168,7 +5180,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     fn selection_path(
         &self,
         slot: usize,
-        axis: CanonicalDerivativeAxis,
+        axis: Option<CanonicalDerivativeAxis>,
         budget: &mut usize,
     ) -> JitResult<Flat<ExprId>> {
         let Some(&selected) = self.limits.selections.and_then(|s| s.get(&slot)) else {
@@ -5181,6 +5193,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         {
             return Ok(Flat::Never);
         }
+        let axis = if matches!(selected, Selection::Product(..)) {
+            None
+        } else {
+            axis
+        };
         let mut visit = |id| {
             if self.stable_selector(id, budget)? {
                 self.visit_flat_path(id, axis, budget)

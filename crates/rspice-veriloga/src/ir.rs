@@ -5101,13 +5101,13 @@ pub mod autodiff {
             return Flat::Never;
         }
         let mut budget = crate::derivative_rules::PROOF_BUDGET;
-        visit_flat_path(arena, expr, wrt, shadows, &mut budget)
+        visit_flat_path(arena, expr, Some(wrt), shadows, &mut budget)
     }
 
     fn selection_path(
         arena: &ExprArena,
         selection: Selection<NodeId>,
-        wrt: &DerivativeWrt,
+        wrt: Option<&DerivativeWrt>,
         shadows: &ShadowContext,
         budget: &mut usize,
     ) -> Flat<NodeId> {
@@ -5118,6 +5118,11 @@ pub mod autodiff {
         {
             return Flat::Never;
         }
+        let wrt = if matches!(selection, Selection::Product(..)) {
+            None
+        } else {
+            wrt
+        };
         let mut visit = |id| {
             if stable_selector(arena, id, budget) {
                 visit_flat_path(arena, id, wrt, shadows, budget)
@@ -5156,7 +5161,7 @@ pub mod autodiff {
     fn visit_flat_path(
         arena: &ExprArena,
         expr: NodeId,
-        wrt: &DerivativeWrt,
+        wrt: Option<&DerivativeWrt>,
         shadows: &ShadowContext,
         budget: &mut usize,
     ) -> Flat<NodeId> {
@@ -5164,6 +5169,13 @@ pub mod autodiff {
             return Flat::Never;
         }
         *budget -= 1;
+        // A zero multiplier must be flat across all directions. Holding y
+        // fixed in sqrt(x*y) at (0,0) would otherwise hide the singularity.
+        let wrt = if matches!(arena.node(expr), Node::Binary(BinaryOp::Mul, ..)) {
+            None
+        } else {
+            wrt
+        };
         let mut visit = |x| visit_flat_path(arena, x, wrt, shadows, budget);
         match *arena.node(expr) {
             Node::Call {
@@ -5208,7 +5220,9 @@ pub mod autodiff {
             ) => visit(arg),
             Node::Var(name) => {
                 let name = arena.name(name);
-                if !guard_snapshot(name) && !shadows.is_shadowed_on(name, wrt) {
+                if !guard_snapshot(name)
+                    && wrt.is_some_and(|wrt| !shadows.is_shadowed_on(name, wrt))
+                {
                     Flat::Always
                 } else if let Some(&selection) = shadows.selections.get(name) {
                     selection_path(arena, selection, wrt, shadows, budget)
@@ -5252,11 +5266,12 @@ pub mod autodiff {
                 flat
             }
             Node::Voltage(..) | Node::BranchCurrent(_)
-                if !mask_contains_axis(
-                    derivative_axes(arena, expr, &shadows.shadowed, shadows.num_nodes),
-                    wrt,
-                    shadows.num_nodes,
-                ) =>
+                if let Some(wrt) = wrt
+                    && !mask_contains_axis(
+                        derivative_axes(arena, expr, &shadows.shadowed, shadows.num_nodes),
+                        wrt,
+                        shadows.num_nodes,
+                    ) =>
             {
                 Flat::Always
             }
