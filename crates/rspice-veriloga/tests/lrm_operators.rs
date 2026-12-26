@@ -80,6 +80,52 @@ fn integer_bitwise_operators_follow_ieee_1364() {
     }
 }
 
+#[test]
+fn packed_operators_agree_at_real_conversions_and_in_guards() {
+    for (expr, expected) in [
+        ("8'h55 ~^ 8'h55", 255.0),
+        ("8'sh55 ^~ 8'sh55", -1.0),
+        ("&8'hff", 1.0),
+        ("~&8'hff", 0.0),
+        ("^7'sh7f", 1.0),
+        ("8'h80 >>> 1", 64.0),
+        ("8'sh80 >>> 1", -64.0),
+    ] {
+        for (decl, body) in [
+            ("real g;".to_string(), format!("g={expr}; I(o)<+g*V(a);")),
+            (
+                format!("parameter real g={expr};"),
+                "I(o)<+g*V(a);".to_string(),
+            ),
+            (String::new(), format!("I(o)<+({expr})*V(a);")),
+        ] {
+            assert_eq!(current(&decl, &body, 2.0), 2.0 * expected, "{decl} {body}");
+        }
+    }
+    assert_eq!(
+        current("real g;", "if (&8'hff) g=1; else g=-1; I(o)<+g;", 0.0),
+        1.0
+    );
+    assert_eq!(current("integer i;", "i=&8'hff; I(o)<+i;", 0.0), 1.0);
+    for (expr, expected) in [
+        ("32'h80000000 >>> n", 1073741824.0),
+        ("32'sh80000000 >>> n", -1073741824.0),
+        ("&(n ? 8'hff : 8'h00)", 1.0),
+        ("^(n ? 7'sh7f : 7'sh00)", 1.0),
+    ] {
+        let body = format!("g={expr}; I(o)<+g;");
+        assert_eq!(
+            current("parameter integer n=1; real g;", &body, 0.0),
+            expected,
+            "{expr}"
+        );
+    }
+    assert_eq!(
+        current("integer i;", "i=8'h55 ~^ 8'h55; I(o)<+i;", 0.0),
+        -1.0
+    );
+}
+
 /// The lowering of `^`, `~^` and `>>>` reads its operand several times; a
 /// draw or a call in it still happens once, and operators nest.
 #[test]

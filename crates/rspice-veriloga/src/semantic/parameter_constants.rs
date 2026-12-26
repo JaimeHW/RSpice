@@ -109,7 +109,12 @@ impl SemanticAnalyzer {
     ) -> Option<Expression> {
         self.size_real_operands(
             expression,
-            parameter.param_type == ParamType::Real && parameter.type_is_explicit,
+            parameter
+                .type_is_explicit
+                .then_some(match parameter.param_type {
+                    ParamType::Real => REAL,
+                    _ => integral((32, true)),
+                }),
             Some(module),
         )
     }
@@ -119,7 +124,12 @@ impl SemanticAnalyzer {
         expression: &Expression,
         target: ValueType,
     ) -> Option<Expression> {
-        self.size_real_operands(expression, target == ValueType::Real, None)
+        let context = match target {
+            ValueType::Real => Some(REAL),
+            ValueType::Integer => Some(integral((32, true))),
+            _ => None,
+        };
+        self.size_real_operands(expression, context, None)
     }
 
     /// A packed sum in an integer assignment inherits the destination width.
@@ -128,7 +138,7 @@ impl SemanticAnalyzer {
     fn size_real_operands(
         &self,
         expression: &Expression,
-        real_target: bool,
+        target: Option<Shape>,
         module: Option<&Module>,
     ) -> Option<Expression> {
         if !matches!(
@@ -138,6 +148,11 @@ impl SemanticAnalyzer {
                 | Expression::Conditional(_)
                 | Expression::Call(_)
                 | Expression::SystemFunction(_)
+                | Expression::Digital(
+                    DigitalExpr::Xnor(_)
+                        | DigitalExpr::ArithmeticShiftRight(_)
+                        | DigitalExpr::Reduction(_)
+                )
         ) {
             return None;
         }
@@ -146,7 +161,7 @@ impl SemanticAnalyzer {
         }
         let mut rewritten = expression.clone();
         let shapes = self.analog_shapes([&rewritten], module);
-        self.apply_operand_sizes(&mut rewritten, real_target.then_some(REAL), &shapes)
+        self.apply_operand_sizes(&mut rewritten, target, &shapes)
             .then_some(rewritten)
     }
 
@@ -272,10 +287,14 @@ impl SemanticAnalyzer {
         let get = |value: &Expression| shapes[&key(value)];
         let mut changed = false;
         let mut pending = vec![(root, target, None)];
-        while let Some((node, context, unsigned_width)) = pending.pop() {
+        while let Some((node, context, reinterpret)) = pending.pop() {
             let shape = get(node);
             let boundary = context.is_some_and(|c| c.real) && !shape.real;
-            if boundary && self.fold_closed_real_operand(node) {
+            // A reduction always reads the operand at its own width. Folding
+            // before the signed i32 rewrite keeps its sign extension out of
+            // the bit count, including in guards and integer assignments.
+            let reduction = matches!(node, Expression::Digital(DigitalExpr::Reduction(_)));
+            if (boundary || reduction) && self.fold_closed_operand(node, boundary) {
                 changed = true;
                 continue;
             }
@@ -283,26 +302,35 @@ impl SemanticAnalyzer {
             // A live condition, variable or packed signal keeps the expression
             // executable. Propagate its enclosing integral context down through
             // every arithmetic operation, including both arms of a conditional.
+            let digital = matches!(
+                node,
+                Expression::Digital(DigitalExpr::Xnor(_) | DigitalExpr::ArithmeticShiftRight(_))
+            );
             let sized = context
+                .or_else(|| digital.then_some(shape))
                 .filter(|_| !shape.real)
                 .map(|parent| {
                     integral((shape.width.max(parent.width), shape.signed && parent.signed))
                 })
                 .filter(|context| (1..=32).contains(&context.width));
             let narrow = sized.filter(|bits| bits.width < 32);
-            let node = if unsigned_width == Some(32)
+            let node = if reinterpret.is_some_and(unsigned_word)
                 || (boundary
                     && shape.width == 32
                     && !shape.signed
-                    && matches!(
-                        node,
-                        Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
-                    )) {
+                    && (digital
+                        || matches!(
+                            node,
+                            Expression::Binary(_)
+                                | Expression::Unary(_)
+                                | Expression::Conditional(_)
+                        )))
+            {
                 changed = true;
                 unsigned_to_real(node)
-            } else if let Some(width) = unsigned_width {
+            } else if let Some(bits) = reinterpret {
                 changed = true;
-                narrow_integer(node, integral((width, false)))
+                narrow_integer(node, bits)
             } else {
                 node
             };
@@ -330,13 +358,14 @@ impl SemanticAnalyzer {
                 changed = true;
                 narrow_integer(node, integral((shape.width, false)))
             } else if let Some(bits) = narrow
-                && matches!(
-                    node,
-                    Expression::Binary(_)
-                        | Expression::Unary(_)
-                        | Expression::Number(_)
-                        | Expression::Identifier(_)
-                )
+                && (digital
+                    || matches!(
+                        node,
+                        Expression::Binary(_)
+                            | Expression::Unary(_)
+                            | Expression::Number(_)
+                            | Expression::Identifier(_)
+                    ))
             {
                 changed = true;
                 narrow_integer(node, bits)
@@ -351,7 +380,46 @@ impl SemanticAnalyzer {
             } else {
                 node
             };
+            // Unsigned >>> is logical even when bit 31 is set in the
+            // signed runtime lane. Keep the original boxed operands.
+            if sized.is_some_and(unsigned_word)
+                && matches!(
+                    node,
+                    Expression::Digital(DigitalExpr::ArithmeticShiftRight(_))
+                )
+            {
+                let Expression::Digital(DigitalExpr::ArithmeticShiftRight(shift)) =
+                    std::mem::replace(node, exact_integer_expression(0, node.span()))
+                else {
+                    unreachable!()
+                };
+                *node = Expression::Binary(BinaryExpr {
+                    op: BinaryOp::Shr,
+                    left: shift.left,
+                    right: shift.right,
+                    span: shift.span,
+                });
+                changed = true;
+            }
             match node {
+                Expression::Digital(DigitalExpr::Reduction(value)) => {
+                    // AND tests for -1, parity counts bits. Extend a narrow
+                    // operand with its sign bit for the former and zeros for
+                    // the latter, without changing how the operand is sized.
+                    let bits = get(&value.operand);
+                    let signed = matches!(value.op, ReductionOp::And | ReductionOp::Nand);
+                    let extend = (!bits.real && (1..32).contains(&bits.width))
+                        .then_some(integral((bits.width, signed)));
+                    pending.push((&mut *value.operand, Some(bits), extend));
+                }
+                Expression::Digital(DigitalExpr::Xnor(value)) => {
+                    pending.push((&mut *value.left, sized, None));
+                    pending.push((&mut *value.right, sized, None));
+                }
+                Expression::Digital(DigitalExpr::ArithmeticShiftRight(value)) => {
+                    pending.push((&mut *value.left, sized, None));
+                    pending.push((&mut *value.right, None, None));
+                }
                 Expression::Binary(binary) => {
                     let left = get(&binary.left);
                     let right = get(&binary.right);
@@ -384,9 +452,11 @@ impl SemanticAnalyzer {
                     // Logical right shift discards sign extension outside
                     // the operand's effective width, even for signed inputs.
                     let lhs_width = if binary.op == BinaryOp::Shr {
-                        narrow.filter(|bits| bits.signed).map(|bits| bits.width)
+                        narrow
+                            .filter(|bits| bits.signed)
+                            .map(|bits| integral((bits.width, false)))
                     } else {
-                        magnitude.then_some(32)
+                        magnitude.then_some(integral((32, false)))
                     };
                     pending.push((&mut *binary.left, c, lhs_width));
                     pending.push((
@@ -396,7 +466,7 @@ impl SemanticAnalyzer {
                         } else {
                             c
                         },
-                        magnitude.then_some(32),
+                        magnitude.then_some(integral((32, false))),
                     ));
                 }
                 Expression::Unary(unary) => {
@@ -440,7 +510,7 @@ impl SemanticAnalyzer {
         }
     }
 
-    fn fold_closed_real_operand(&self, operand: &mut Expression) -> bool {
+    fn fold_closed_operand(&self, operand: &mut Expression, real: bool) -> bool {
         if !self.parameter_operand_is_closed(operand) {
             return false;
         }
@@ -471,6 +541,10 @@ impl SemanticAnalyzer {
         else {
             return false;
         };
+        if !real {
+            *operand = exact_integer_expression(value, operand.span());
+            return true;
+        }
         let Some(value) = crate::numeric_literal::exact_integer_as_f64(value) else {
             return false;
         };

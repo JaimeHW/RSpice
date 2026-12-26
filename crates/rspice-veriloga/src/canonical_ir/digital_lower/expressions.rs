@@ -166,6 +166,24 @@ pub(crate) fn operator_shape(
     get: impl Fn(&Expression) -> Shape,
 ) -> Option<Shape> {
     Some(match expression {
+        Expression::Digital(DigitalExpr::Xnor(value)) => {
+            let left: Shape = get(&value.left);
+            let right: Shape = get(&value.right);
+            Shape {
+                width: left.width.max(right.width),
+                signed: left.signed && right.signed,
+                real: false,
+            }
+        }
+        Expression::Digital(DigitalExpr::ArithmeticShiftRight(value)) => Shape {
+            real: false,
+            ..get(&value.left)
+        },
+        Expression::Digital(DigitalExpr::CaseEquality(_) | DigitalExpr::Reduction(_)) => Shape {
+            width: 1,
+            signed: false,
+            real: false,
+        },
         Expression::Binary(value) => {
             let left: Shape = get(&value.left);
             let right: Shape = get(&value.right);
@@ -279,26 +297,6 @@ fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
             continue;
         }
         let shape = match expression {
-            Expression::Digital(DigitalExpr::Xnor(value)) => {
-                let left: Shape = get(&value.left);
-                let right: Shape = get(&value.right);
-                Shape {
-                    width: left.width.max(right.width),
-                    signed: left.signed && right.signed,
-                    real: false,
-                }
-            }
-            Expression::Digital(DigitalExpr::ArithmeticShiftRight(value)) => Shape {
-                real: false,
-                ..get(&value.left)
-            },
-            Expression::Digital(DigitalExpr::CaseEquality(_) | DigitalExpr::Reduction(_)) => {
-                Shape {
-                    width: 1,
-                    signed: false,
-                    real: false,
-                }
-            }
             Expression::ArrayLiteral(value) => Shape {
                 width: result
                     .group_width(&value.elements)
