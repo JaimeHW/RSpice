@@ -1143,7 +1143,7 @@ impl DeviceIR {
             &mut ir.exprs,
             &mut items,
             &mut ir.variables,
-            &ir.arrays,
+            &mut ir.arrays,
             &statement_sites,
             &mut converted_contribs,
             &equation_sites,

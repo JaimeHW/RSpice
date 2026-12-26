@@ -3385,6 +3385,7 @@ struct ReachingSnapshotCopies {
 impl ReachingSnapshotCopies {
     fn for_model(model: &CompiledModel) -> JitResult<Self> {
         let mut groups: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+        let mut definitions = HashMap::with_capacity(model.reaching_snapshots.copies.len());
         for copy in &model.reaching_snapshots.copies {
             let name = model
                 .variable_names
@@ -3396,18 +3397,22 @@ impl ReachingSnapshotCopies {
                         copy.slot
                     )
                     .into(),
-                })?
-                .clone();
-            let group = groups.entry(copy.definition_statement).or_default();
-            group.push(copy.slot);
-            // The copy's own derivative shadows are copies too — the shadow
-            // build differentiated the spliced statement like any other — and
-            // they belong at the same point, so the Jacobian reads the
-            // definition the residual does.
-            let prefix = format!("{name}@");
+                })?;
+            definitions.insert(name.as_str(), copy.definition_statement);
+            groups
+                .entry(copy.definition_statement)
+                .or_default()
+                .push(copy.slot);
+        }
+        // Derivative shadows run with the copy they differentiate. Scan the
+        // slot table once even when an entire array has to be captured.
+        if !definitions.is_empty() {
             for (slot, shadow) in model.variable_names.iter().enumerate() {
-                if shadow.starts_with(prefix.as_str()) {
-                    group.push(slot);
+                for (end, _) in shadow.match_indices('@') {
+                    if let Some(&site) = definitions.get(&shadow[..end]) {
+                        groups.entry(site).or_default().push(slot);
+                        break;
+                    }
                 }
             }
         }
@@ -5318,6 +5323,37 @@ endmodule
             targets[copy + 1..].contains(&tmp),
             "and before the statement that overwrites it: {targets:?}"
         );
+    }
+
+    #[test]
+    fn postfix_equation_selects_the_snapshot_run_and_its_derivatives() {
+        let (model, plan) = plan(
+            "module saved(p,q); inout p,q; electrical p,q;
+             real a[2:3];
+             analog begin
+                a[2]=V(p); a[3]=2*V(p);
+                I(p)<+a[V(q)];
+                a[2]=0;
+             end endmodule",
+            "saved",
+        );
+        let base = model.reaching_snapshots.copies[0].slot;
+        let shadow = slot_of(&model, &format!("{}@d0", model.variable_names[base]));
+        for (entry, expected) in [
+            (&plan.stamp_values[0], base),
+            (&plan.jacobians[0][0], shadow),
+        ] {
+            let PlanProgram::Postfix(program) = entry else {
+                panic!("expected a postfix plan")
+            };
+            assert!(
+                program.ops().iter().any(|op| matches!(op,
+                    NativeOp::LoadVariableDyn { base, len: 2, lower: 2 } if *base == expected
+                )),
+                "{:?}",
+                program.ops()
+            );
+        }
     }
 
     #[test]

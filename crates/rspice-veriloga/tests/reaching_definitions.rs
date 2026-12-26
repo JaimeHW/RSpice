@@ -46,6 +46,35 @@ const OVERWRITTEN: f64 = 1.25;
 /// The bias every stamp below is taken at.
 const BIAS: f64 = 4.0;
 
+#[test]
+fn runtime_reads_keep_array_contents_and_index_at_each_contribution() {
+    let fixture = DeviceFixture::compile(
+        r#"module captured(p,q,r);
+           inout p,q,r; electrical p,q,r;
+           real a[2:3]; integer i;
+           analog begin
+              a[2]=2.0*V(p); a[3]=3.0*V(p);
+              i=V(q)>0 ? 2 : 3;
+              I(p)<+a[i];
+              a[i]=7.0*V(p);
+              I(q)<+a[i];
+              a[2]=11.0*V(p); i=2;
+              I(r)<+a[i];
+           end
+           endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1, 2, 3]);
+    for (bias, first) in [(1., 2.), (-1., 3.)] {
+        let point = [4., bias, 0.];
+        device.update_voltages(&point);
+        assert_eq!(device.try_evaluate().unwrap(), &[4. * first, 28., 44.]);
+        let (matrix, _) = collect_stamps(&mut device, &point);
+        assert_eq!(matrix[&(0, 0)], first);
+        assert_eq!(matrix[&(1, 0)], 7.);
+        assert_eq!(matrix[&(2, 0)], 11.);
+    }
+}
+
 /// The shape `ekv3_302.00` has, at its smallest: a scratch variable a
 /// contribution reads and a later statement reassigns.
 const REUSED_AFTER_READ: &str = r#"

@@ -577,6 +577,9 @@ enum NativeIdentifierSlot {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NativeIdentifierIndex {
     slots: HashMap<SmolStr, NativeIdentifierSlot>,
+    // A dynamic selector addresses an entire run, separate from redirected
+    // scalar reads of individual cells on the same equation.
+    array_snapshots: Vec<(SmolStr, SmolStr)>,
 }
 
 impl NativeIdentifierIndex {
@@ -591,7 +594,10 @@ impl NativeIdentifierIndex {
                 NativeIdentifierSlot::Parameter(usize::from(parameter.id)),
             );
         }
-        Self { slots }
+        Self {
+            slots,
+            array_snapshots: Vec::new(),
+        }
     }
 
     /// The same index with one equation's reads answered by the snapshots that
@@ -608,7 +614,12 @@ impl NativeIdentifierIndex {
     /// derivative, which is what the absence means.
     pub(crate) fn with_snapshot_reads(&self, reads: &[(SmolStr, SmolStr)]) -> Self {
         let mut slots = self.slots.clone();
+        let mut array_snapshots = Vec::new();
         for (read, snapshot) in reads {
+            if !self.slots.contains_key(read) {
+                array_snapshots.push((read.clone(), snapshot.clone()));
+                continue;
+            }
             for name in self.slots.keys() {
                 let Some(suffix) = name.as_str().strip_prefix(read.as_str()) else {
                     continue;
@@ -623,7 +634,10 @@ impl NativeIdentifierIndex {
                 };
             }
         }
-        Self { slots }
+        Self {
+            slots,
+            array_snapshots,
+        }
     }
 
     fn get(&self, name: &str) -> Option<NativeIdentifierSlot> {
@@ -8300,6 +8314,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 .layout()
                 .ok_or_else(|| self.unsupported("invalid array coordinate layout"))?;
             let suffix = suffix.strip_prefix(']').expect("array name suffix");
+            let array = self
+                .limits
+                .identifier_index()
+                .and_then(|index| index.array_snapshots.iter().find(|(name, _)| name == array))
+                .map_or(array, |(_, snapshot)| snapshot.as_str());
             let name = |offset| {
                 format!(
                     "{}{}",
@@ -8308,6 +8327,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 )
             };
             let first = name(0);
+            // Use the original slot table to locate the run. The equation's
+            // scalar index can separately redirect a literal first element.
             let Some(base) = self
                 .limits
                 .variable_names

@@ -77,6 +77,12 @@ use std::collections::HashMap;
 /// the slot in each.
 pub(crate) const SNAPSHOT_MARKER: &str = "@snap";
 
+#[derive(Clone)]
+struct Snapshot {
+    name: SmolStr,
+    base: usize,
+}
+
 /// Redirect every equation read of a later-reassigned variable to a snapshot.
 ///
 /// `assignments` and `statement_sites` are index-aligned over the module's
@@ -101,7 +107,7 @@ pub(crate) fn insert_equation_snapshots(
     arena: &mut ExprArena,
     assignments: &mut Vec<IrAssignmentItem>,
     variables: &mut Vec<VarDef>,
-    arrays: &[ArrayDef],
+    arrays: &mut Vec<ArrayDef>,
     statement_sites: &[AnalogSiteId],
     equations: &mut [NodeId],
     equation_sites: &[AnalogSiteId],
@@ -148,16 +154,17 @@ pub(crate) fn insert_equation_snapshots(
     for (slot, variable) in variables.iter().enumerate() {
         slot_of_name.insert(variable.name.clone(), slot);
     }
-    let array_runs: HashMap<SmolStr, (usize, usize)> = arrays
+    let array_runs: HashMap<SmolStr, usize> = arrays
         .iter()
-        .map(|array| (array.name.clone(), (array.base, array.len)))
+        .enumerate()
+        .map(|(id, array)| (array.name.clone(), id))
         .collect();
 
     // Keyed by the definition being captured, not by the equation reading it:
     // contributions that read one variable between the same pair of writes
     // share a slot, so a model with many equations over one scratch variable
     // pays for the values it snapshots rather than the reads it makes.
-    let mut snapshots: HashMap<(usize, Option<usize>), SmolStr> = HashMap::new();
+    let mut snapshots: HashMap<(SmolStr, Option<usize>), Snapshot> = HashMap::new();
     let mut splices: Vec<(usize, VarAssignment)> = Vec::new();
     let mut plan = ReachingSnapshotPlan::default();
     // The definition each variable a statement of a several-statement
@@ -199,73 +206,85 @@ pub(crate) fn insert_equation_snapshots(
         reads.sort_unstable();
         reads.dedup();
 
-        let mut renames: HashMap<SmolStr, SmolStr> = HashMap::new();
+        let mut renames = HashMap::new();
         for name in reads {
-            // A runtime-indexed read addresses a whole contiguous run, so a
-            // later write to any element of it reaches the read. Redirecting
-            // one would mean copying the run and re-basing the read, which no
-            // shipped model or estate fixture needs; the compiler refuses
-            // rather than stamping the wrong element.
-            if let Some(&(base, len)) = array_runs.get(&name) {
-                if (base..base + len).any(|slot| reassigned_after(&writes, slot, point)) {
-                    return Err(internal(format!(
-                        "equation {equation} reads array '{name}' through a runtime index and a \
-                         later statement reassigns an element of it; the reaching-definition \
-                         snapshot does not cover runtime-indexed reads"
-                    )));
-                }
-                continue;
-            }
-            let Some(&slot) = slot_of_name.get(&name) else {
+            // A runtime index needs a contiguous run, including the unchanged
+            // cells. Capture it after its most recent write, leaving selector
+            // evaluation (and bounds checking) on the guarded read itself.
+            let array = array_runs.get(&name).copied();
+            let slots = if let Some(id) = array {
+                let a = &arrays[id];
+                a.base..a.base + a.len
+            } else if let Some(&slot) = slot_of_name.get(&name) {
+                slot..slot + 1
+            } else {
                 continue;
             };
-            if !reassigned_after(&writes, slot, point) {
+            if !slots
+                .clone()
+                .any(|slot| reassigned_after(&writes, slot, point))
+            {
                 read_at(equation, &name, None)?;
                 continue;
             }
 
-            let reaching = reaching_write(&writes, slot, point);
+            let reaching = slots
+                .clone()
+                .filter_map(|slot| reaching_write(&writes, slot, point))
+                .max();
             let snapshot = snapshots
-                .entry((slot, reaching))
+                .entry((name.clone(), reaching))
                 .or_insert_with(|| {
-                    let snapshot: SmolStr =
-                        format!("{name}{SNAPSHOT_MARKER}{}", variables.len()).into();
-                    plan.copies.push(ReachingSnapshotCopy {
-                        definition_statement: reaching,
-                        slot: variables.len(),
-                    });
-                    variables.push(VarDef {
-                        name: snapshot.clone(),
-                        is_state: false,
-                        evaluation_input: None,
-                    });
-                    // Immediately after the reaching definition: no write to
-                    // the slot separates that point from the read, so it is
-                    // the earliest point every equation sharing this
-                    // definition can read.
-                    splices.push((
-                        reaching.map_or(0, |index| index + 1),
-                        VarAssignment {
-                            occurrence_source: None,
-                            var_index: variables.len() - 1,
-                            index: None,
-                            expr: {
-                                let name = arena.intern(&name);
-                                arena.push(Node::Var(name))
+                    let base = variables.len();
+                    let snapshot: SmolStr = format!("{name}{SNAPSHOT_MARKER}{base}").into();
+                    if let Some(id) = array {
+                        arrays.push(ArrayDef {
+                            name: snapshot.clone(),
+                            base,
+                            ..arrays[id].clone()
+                        });
+                    }
+                    for slot in slots {
+                        let source = &variables[slot].name;
+                        let target = if array.is_some() {
+                            format!("{snapshot}{}", &source[name.len()..]).into()
+                        } else {
+                            snapshot.clone()
+                        };
+                        let source = arena.intern(source);
+                        plan.copies.push(ReachingSnapshotCopy {
+                            definition_statement: reaching,
+                            slot: variables.len(),
+                        });
+                        splices.push((
+                            reaching.map_or(0, |index| index + 1),
+                            VarAssignment {
+                                occurrence_source: None,
+                                var_index: variables.len(),
+                                index: None,
+                                expr: arena.push(Node::Var(source)),
                             },
-                        },
-                    ));
-                    snapshot
+                        ));
+                        variables.push(VarDef {
+                            name: target,
+                            is_state: false,
+                            evaluation_input: None,
+                        });
+                    }
+                    Snapshot {
+                        name: snapshot,
+                        base,
+                    }
                 })
                 .clone();
-            read_at(equation, &name, Some(&snapshot))?;
+            read_at(equation, &name, Some(&snapshot.name))?;
             renames.insert(name, snapshot);
         }
 
         if !renames.is_empty() {
             let mut reads = renames
                 .iter()
-                .map(|(name, snapshot)| (name.clone(), snapshot.clone()))
+                .map(|(name, snapshot)| (name.clone(), snapshot.name.clone()))
                 .collect::<Vec<_>>();
             // Ordered so the plan an equation carries is a function of the
             // module and not of a hash iteration.
@@ -289,13 +308,18 @@ pub(crate) fn insert_equation_snapshots(
         return Ok(ReachingSnapshotPlan::default());
     }
 
-    // Splice back to front so the untouched prefix keeps the indices the plan
-    // was built against. Equal points retain the order they were planned in,
-    // which is the order their reading equations appear.
+    // Merge once, so copying an array doesn't shift the entire tail per cell.
     splices.sort_by_key(|(point, _)| *point);
-    for (point, assignment) in splices.into_iter().rev() {
-        assignments.insert(point, IrAssignmentItem::Assign(assignment));
+    let mut items = Vec::with_capacity(assignments.len() + splices.len());
+    let mut original = assignments.drain(..);
+    let mut consumed = 0;
+    for (point, assignment) in splices {
+        items.extend(original.by_ref().take(point - consumed));
+        consumed = point;
+        items.push(IrAssignmentItem::Assign(assignment));
     }
+    items.extend(original);
+    *assignments = items;
     Ok(plan)
 }
 
@@ -391,21 +415,39 @@ fn variable_reads(arena: &ExprArena, expr: NodeId) -> Vec<SmolStr> {
 fn rename_variable_reads(
     arena: &mut ExprArena,
     expr: NodeId,
-    renames: &HashMap<SmolStr, SmolStr>,
+    renames: &HashMap<SmolStr, Snapshot>,
 ) -> NodeId {
     fn rename_optional(
         arena: &mut ExprArena,
         operand: Option<NodeId>,
-        renames: &HashMap<SmolStr, SmolStr>,
+        renames: &HashMap<SmolStr, Snapshot>,
     ) -> Option<NodeId> {
         operand.map(|operand| rename_variable_reads(arena, operand, renames))
     }
 
     arena::rewrite(arena, expr, &mut |arena, node| match node {
         Node::Var(name) => {
-            let snapshot = renames.get(arena.name(name))?.clone();
-            let snapshot = arena.intern(&snapshot);
+            let snapshot = renames.get(arena.name(name))?;
+            let snapshot = arena.intern(&snapshot.name);
             Some(Node::Var(snapshot))
+        }
+        Node::VarIndexed { payload, index } | Node::VarPackedIndexed { payload, index, .. } => {
+            let mut read = *arena.indexed(payload);
+            let snapshot = renames.get(arena.name(read.array))?;
+            read.array = arena.intern(&snapshot.name);
+            read.base = snapshot.base;
+            let payload = arena.push_indexed(read);
+            let index = rename_variable_reads(arena, index, renames);
+            Some(if let Node::VarPackedIndexed { bit, .. } = node {
+                let bit = rename_variable_reads(arena, bit, renames);
+                Node::VarPackedIndexed {
+                    payload,
+                    index,
+                    bit,
+                }
+            } else {
+                Node::VarIndexed { payload, index }
+            })
         }
         Node::LastCrossing { expr, direction } => {
             let expr = rename_variable_reads(arena, expr, renames);
@@ -696,7 +738,7 @@ endmodule
             arena,
             &mut assignments,
             &mut variables,
-            &[],
+            &mut Vec::new(),
             &[AnalogSiteId(4), AnalogSiteId(1)],
             &mut equations,
             &[AnalogSiteId(2)],
