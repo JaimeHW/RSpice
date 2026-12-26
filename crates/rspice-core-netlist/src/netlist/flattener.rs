@@ -408,6 +408,16 @@ impl FlattenerLibrary {
             Self::Given { models, .. } => models,
         }
     }
+
+    /// The starting voltages the body `holder` of one of its subcircuits
+    /// gives.
+    fn startup_entries(&self, holder: &str) -> Option<&'static UnownedEntries> {
+        match self {
+            Self::Builtin => super::builtin_startup_entries().get(holder),
+            #[cfg(test)]
+            Self::Given { .. } => None,
+        }
+    }
 }
 
 /// Flattens a hierarchical netlist into a flat element list
@@ -805,7 +815,8 @@ impl<'a> Flattener<'a> {
                 cards.or_default().push(card);
             }
         }
-        self.unowned_startup_entries = unowned_scoped_entries(netlist);
+        self.unowned_startup_entries =
+            unowned_scoped_entries(&netlist.subcircuits, &netlist.startup_directives);
         self.scoped_startup_directives.clear();
         self.scoped_startup_cards.clear();
         self.xspice_auto_bridge_node_hints.clear();
@@ -2302,10 +2313,15 @@ impl<'a> Flattener<'a> {
         scope: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
-        if self.startup_cards_of.is_empty() && self.unowned_startup_entries.is_empty() {
+        let holders = holders.map(str::to_ascii_uppercase).collect::<Vec<_>>();
+        // A subcircuit of the deck stands in for the library's of its name.
+        let of_library = !self.subcircuits.contains_key(&holders[0]);
+        if !of_library
+            && self.startup_cards_of.is_empty()
+            && self.unowned_startup_entries.is_empty()
+        {
             return Ok(());
         }
-        let holders = holders.map(str::to_ascii_uppercase).collect::<Vec<_>>();
         let of_holders = holders
             .iter()
             .filter_map(|holder| self.startup_cards_of.get(holder));
@@ -2329,7 +2345,10 @@ impl<'a> Flattener<'a> {
                 });
             let added = holders
                 .iter()
-                .filter_map(|holder| self.unowned_startup_entries.get(holder))
+                .filter_map(|holder| match of_library {
+                    true => self.library.startup_entries(holder),
+                    false => self.unowned_startup_entries.get(holder),
+                })
                 .flat_map(|entries| entries.of(kind));
             for (index, target) in authored.chain(added).enumerate() {
                 poll_parse_abort(abort, index)?;

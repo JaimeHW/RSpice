@@ -1803,21 +1803,8 @@ impl Engine {
         Vec<crate::netlist::NodeSet>,
     ) {
         // Only a subcircuit's own `.IC` and `.NODESET` cards are scoped, so a
-        // deck whose definitions hold none has nothing to expand for.
-        let mut definitions: Vec<_> = netlist.subcircuits.iter().collect();
-        let mut scoped = false;
-        while let Some(definition) = definitions.pop() {
-            if definition
-                .body
-                .cards()
-                .any(|cards| !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty())
-            {
-                scoped = true;
-                break;
-            }
-            definitions.extend(&definition.nested_subcircuits);
-        }
-        if !scoped {
+        // deck that instances none with one has nothing to expand for.
+        if !netlist.has_scoped_startup_entries() {
             return (Vec::new(), Vec::new());
         }
 

@@ -671,15 +671,17 @@ fn extract_unowned_startup_state(netlist: &Netlist) -> UnownedStartupState {
     }
     UnownedStartupState {
         top_level: owned.others(&netlist.initial_conditions, &netlist.node_sets),
-        scoped: unowned_scoped_entries(netlist),
+        scoped: unowned_scoped_entries(&netlist.subcircuits, &netlist.startup_directives),
     }
 }
 
-/// The starting voltages in the bodies of the deck's subcircuits that no card
+/// The starting voltages in the bodies of `subcircuits` that none of `cards`
 /// wrote, by the name they are filed under in upper case.
-pub(super) fn unowned_scoped_entries(netlist: &Netlist) -> HashMap<String, UnownedEntries> {
-    let filed = netlist
-        .subcircuits
+pub(super) fn unowned_scoped_entries(
+    subcircuits: &[SubcircuitDef],
+    cards: &[StartupDirectiveRecord],
+) -> HashMap<String, UnownedEntries> {
+    let filed = subcircuits
         .iter()
         .flat_map(SubcircuitDef::scoped_cards)
         .filter(|(_, cards)| !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty())
@@ -688,7 +690,7 @@ pub(super) fn unowned_scoped_entries(netlist: &Netlist) -> HashMap<String, Unown
         return HashMap::new();
     }
     let mut owned = HashMap::<String, OwnedEntries>::new();
-    for record in &netlist.startup_directives {
+    for record in cards {
         if let StartupDirectiveScope::Subcircuit {
             qualified_definition,
             ..

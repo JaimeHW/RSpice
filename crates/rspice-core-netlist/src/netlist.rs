@@ -275,6 +275,14 @@ pub(crate) fn builtin_subcircuit(name: &str) -> Option<&'static SubcircuitDef> {
         .copied()
 }
 
+/// The starting voltages the embedded library's subcircuits give their own
+/// nodes, by subcircuit in upper case.
+fn builtin_startup_entries() -> &'static HashMap<String, startup::UnownedEntries> {
+    static ENTRIES: std::sync::OnceLock<HashMap<String, startup::UnownedEntries>> =
+        std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| startup::unowned_scoped_entries(&builtin_libraries().0, &[]))
+}
+
 /// The model cards the embedded library's subcircuits hold, each named by
 /// its subcircuit's scope as a deck-local `.model` inside a `.subckt` is.
 pub(crate) fn builtin_models() -> &'static [ModelDef] {
@@ -2096,6 +2104,46 @@ impl Netlist {
     #[doc(hidden)]
     pub fn has_startup_directives(&self) -> bool {
         !self.startup_directives.is_empty()
+    }
+
+    /// Whether an instance of the deck may start with voltages its own
+    /// subcircuit gives: one the deck defines with an `.IC` or `.NODESET`
+    /// card, or a part of the embedded library that has one.
+    #[doc(hidden)]
+    pub fn has_scoped_startup_entries(&self) -> bool {
+        fn gives_voltages(definition: &SubcircuitDef) -> bool {
+            let mut cards = definition.body.cards();
+            cards.any(|cards| !cards.initial_conditions.is_empty() || !cards.node_sets.is_empty())
+                || definition.nested_subcircuits.iter().any(gives_voltages)
+        }
+        fn bodies(definition: &SubcircuitDef) -> Vec<&Element> {
+            let own = definition.body.cards().flat_map(|cards| &cards.elements);
+            let nested = definition.nested_subcircuits.iter().flat_map(bodies);
+            own.chain(nested).collect()
+        }
+
+        if self.subcircuits.iter().any(gives_voltages) {
+            return true;
+        }
+        let mut pending = self.elements.iter().collect::<Vec<_>>();
+        pending.extend(self.subcircuits.iter().flat_map(bodies));
+        let mut reached = HashSet::new();
+        while let Some(element) = pending.pop() {
+            let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
+                continue;
+            };
+            let name = subckt_name.to_ascii_uppercase();
+            let Some(part) = builtin_subcircuit(&name) else {
+                continue;
+            };
+            if gives_voltages(part) {
+                return true;
+            }
+            if reached.insert(name) {
+                pending.extend(bodies(part));
+            }
+        }
+        false
     }
 
     fn retain_included_source_paths(
@@ -5121,6 +5169,24 @@ mod tests {
     /// The one parse lists every functional part with the block the library
     /// writes for it and the comment that heads it, a part written straight
     /// after another under that run's comment.
+    #[test]
+    fn a_library_part_starts_with_the_voltages_it_gives_its_own_nodes() {
+        let fuse = "X1 a 0 HOLDER\n.subckt HOLDER p n\nX2 p n RSPICE_FN_FUSE\n.ends\n";
+        let own = "X1 a 0 RSPICE_FN_FUSE\n.subckt RSPICE_FN_FUSE p n\nR1 p n 1\n.ends\n";
+        for (cards, expected) in [(fuse, vec![("X1.X2.NTH", 0.0)]), (own, vec![])] {
+            let netlist = Netlist::parse(&format!("* fuse\nV1 a 0 1\n{cards}.end\n")).unwrap();
+            let flattened = flatten_netlist_with_models(&netlist).unwrap();
+            let given = flattened
+                .scoped_initial_conditions
+                .iter()
+                .map(|entry| (entry.node.to_ascii_uppercase(), entry.voltage))
+                .collect::<Vec<_>>();
+            let given = given.iter().map(|(node, v)| (node.as_str(), *v));
+            assert_eq!(given.collect::<Vec<_>>(), expected, "{cards}");
+            assert!(expected.is_empty() || netlist.has_scoped_startup_entries());
+        }
+    }
+
     #[test]
     fn the_functional_library_lists_each_part_with_its_text() {
         let parts = functional_library();
