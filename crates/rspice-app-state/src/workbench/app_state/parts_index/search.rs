@@ -13,7 +13,9 @@
 //! Of several words each must be answered, by anything the part says of
 //! itself, and the weakest answer ranks the part. What answers, best first:
 //! the whole name; a word of the name, or what kind of part it is; a piece
-//! of the name; its description; the name of its file.
+//! of the name; its description; the name of its file. A named device also
+//! answers to the codes it is ordered by, to the other numbers it is sold
+//! under and to its maker's name.
 //!
 //! A number with its unit (`40V`, `40 V`, `200mA`) is one word, read by the
 //! engine's own number reader. It finds the parts that state that value as a
@@ -21,6 +23,8 @@
 //! number: `40V` does not find a 140 V part.
 
 use std::collections::HashMap;
+
+use rspice_model_library::shipped::DeviceRecord;
 
 use super::{Catalog, DeviceClass, PartForm, PartRow, Rating, SourceKey, Unit};
 
@@ -416,6 +420,40 @@ struct PartTerms {
     file: usize,
     /// Its description, and the values it states.
     description: Option<Box<Described>>,
+    /// Who makes the named device it is, and the numbers it is sold under.
+    sold: Option<Box<Sold>>,
+}
+
+/// How a named device is sold, as a search reads it.
+#[derive(Debug, Clone)]
+struct Sold {
+    maker: Folded,
+    /// The codes it is ordered by, and the other numbers it is sold under.
+    numbers: Box<[Folded]>,
+}
+
+impl Sold {
+    fn of(record: &DeviceRecord) -> Self {
+        Self {
+            maker: Folded::new(&record.maker),
+            numbers: (record.order_codes.iter())
+                .chain(&record.also_sold_as)
+                .map(|number| Folded::new(number))
+                .collect(),
+        }
+    }
+
+    /// How `word` finds the device: by a whole number it is sold under, by
+    /// the start of one, or by its maker.
+    fn tier(&self, word: &Word) -> Option<MatchTier> {
+        if self.numbers.iter().any(|number| number.text == word.text) {
+            return Some(MatchTier::Exact);
+        }
+        if (self.numbers.iter()).any(|number| number.text.starts_with(&word.text)) {
+            return Some(MatchTier::PartNumberPrefix);
+        }
+        worded_tier(&word.text, &self.maker).map(|_| MatchTier::Description)
+    }
 }
 
 impl PartsSearch {
@@ -447,6 +485,7 @@ impl PartsSearch {
                 kind,
                 file,
                 description,
+                sold: part.record.map(|record| Box::new(Sold::of(record))),
             });
         }
         search
@@ -534,7 +573,8 @@ impl Asked<'_> {
                 .filter(|(text, values)| describes(text, values, word))
                 .map(|_| MatchTier::Description);
             let filed = self.files[of][terms.file].then_some(MatchTier::File);
-            [rated, described, filed]
+            let sold = terms.sold.as_deref().and_then(|sold| sold.tier(word));
+            [rated, described, filed, sold]
                 .into_iter()
                 .flatten()
                 .min()
@@ -546,9 +586,16 @@ impl Asked<'_> {
         if self.query.joined.is_none() {
             return word_rank(0, self.query.words.first()?).map(WordRank::alone);
         }
-        let whole = self
-            .query
-            .as_one(|word| terms.rank_of_name(self.joined[terms.kind], word));
+        let whole = self.query.as_one(|word| {
+            let sold = (terms.sold.as_deref())
+                .and_then(|sold| sold.tier(word))
+                .map(|tier| WordRank::new(tier, true, true));
+            terms
+                .rank_of_name(self.joined[terms.kind], word)
+                .into_iter()
+                .chain(sold)
+                .min()
+        });
         whole
             .into_iter()
             .chain(self.query.each_word(word_rank))
@@ -815,6 +862,17 @@ mod tests {
         }
         assert_eq!(devices("1n4"), ["1N4148", "1N4733A"]);
         assert_eq!(devices("zener 5.1V"), ["1N4733A"]);
+    }
+
+    /// A device is found by a code it is ordered by and by its maker, whose
+    /// name narrows a search and never widens a number to another device.
+    #[test]
+    fn a_named_device_is_found_by_what_it_is_ordered_by_and_by_its_maker() {
+        for typed in ["1N4148TR", "1n4148-t50r", "onsemi 1N4148"] {
+            assert_eq!(devices(typed), ["1N4148"], "{typed}");
+        }
+        assert_eq!(devices("central semiconductor"), ["1N4733A"]);
+        assert_eq!(devices("central 1N4148"), [""; 0]);
     }
 
     /// A search never guesses: a number the library has no device of lists
