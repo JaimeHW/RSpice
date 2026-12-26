@@ -47,6 +47,64 @@ c1 out 0 1u
 ";
 
 #[test]
+fn femtofarad_storage_has_no_numerical_leakage_including_after_resume() {
+    use TransientStartupMode::{OperatingPoint, Uic};
+    let engine = Engine::new(SimulationConfig::default());
+    for (elements, startup, initial, slope) in [
+        ("C1 out 0 1f IC=1", Uic, 1., 0.),
+        ("C1 out 0 1f IC=1\nI1 0 out 1f", Uic, 1., 1.),
+        (
+            "V1 in 0 1\nC1 in out 1f\nC2 out 0 1f",
+            OperatingPoint,
+            0.5,
+            0.,
+        ),
+        (
+            "V1 in 0 3\nC1 in a 1f\nC2 a out 1f\nC3 out 0 1f",
+            OperatingPoint,
+            1.,
+            0.,
+        ),
+    ] {
+        let deck = Netlist::parse(&format!("Charge storage\n{elements}\n.end\n")).unwrap();
+        let (full, scheduled) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &deck,
+                1.,
+                0.01,
+                startup,
+                &[0.5],
+                &NoAbort,
+            )
+            .unwrap();
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &scheduled[0].checkpoint, 1., 0.01, &NoAbort)
+            .unwrap();
+        for run in [&full, &resumed] {
+            assert_eq!(run.time.last(), Some(&1.));
+            let out = run.try_voltage_waveform_named("out").unwrap();
+            for (&t, &v) in run.time.iter().zip(out.iter()) {
+                assert!(
+                    (v - (initial + slope * t)).abs() < 1e-7,
+                    "{elements}, {t}: {v}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_shunt_still_discharges_storage() {
+    let deck =
+        Netlist::parse("Physical leakage\nC1 out 0 1f IC=1\n.options RSHUNT=1e15\n.end\n").unwrap();
+    let result = Engine::new(SimulationConfig::default())
+        .run_tran_with_startup_mode_and_abort(&deck, 1., 0.001, TransientStartupMode::Uic, &NoAbort)
+        .unwrap();
+    let out = result.try_voltage_waveform_named("out").unwrap();
+    assert!((out.last().unwrap() - (-1.0_f64).exp()).abs() < 1e-4);
+}
+
+#[test]
 fn uic_keyword_parses() {
     let netlist = Netlist::parse(RC_DECK_UIC).expect("deck parses");
     assert!(

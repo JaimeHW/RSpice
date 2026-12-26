@@ -1966,17 +1966,60 @@ impl Engine {
         Self::hold_alone_through_gmin(circuit, unconstrained)
     }
 
-    /// Hold through GMIN, alone, every node the DC ground-path walk proves
-    /// has no DC path, for a transient, which carries no floor: the same
-    /// nodes whether the run solved its operating point, skipped it (UIC) or
-    /// resumed past it, so a node only a current reaches still has an
-    /// equation, and a resumed run integrates the system the uninterrupted
-    /// one did.
-    pub(in crate::engine) fn hold_every_node_without_dc_path(circuit: &mut CircuitData) {
-        if circuit.settled_node_gmin == 0.0 {
+    /// Rebuild the transient references for OP, UIC and resumed runs alike.
+    /// A finite positive linear companion adds a conductance between the DC
+    /// components at its plates for every positive timestep. Its magnitude
+    /// need never be compared with GMIN. A connected set needs at most one
+    /// common-mode reference, and none if a plate reaches a grounded path.
+    pub(in crate::engine) fn settle_transient_references(circuit: &mut CircuitData) {
+        let count = circuit.dc_floating_component_nodes.len();
+        if count == 0 || circuit.settled_node_gmin == 0.0 {
             return;
         }
-        let floating = Self::nodes_proven_without_dc_path(circuit);
+        circuit.dc_floor_held_nodes.clear();
+        let mut floating = Self::nodes_proven_without_dc_path(circuit);
+        if !floating.is_empty() && !circuit.capacitors.is_empty() {
+            // Component zero in this forest represents all DC-grounded paths.
+            fn root(parent: &mut [usize], mut i: usize) -> usize {
+                while parent[i] != i {
+                    parent[i] = parent[parent[i]];
+                    i = parent[i];
+                }
+                i
+            }
+            let plate = |node: usize| match circuit.dc_floating_component_by_node.get(node)? {
+                None => Some(0),
+                Some(i) if circuit.dc_floating_component_is_certain[*i] => Some(i + 1),
+                Some(_) => None,
+            };
+            let mut parent: Vec<_> = (0..=count).collect();
+            let mut coupled = vec![false; count + 1];
+            let caps = &circuit.capacitors;
+            for (index, stamp) in caps.stamps.iter().enumerate() {
+                let c = caps.capacitances[index];
+                if c <= 0. || !c.is_finite() || caps.value_expressions[index].is_some() {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (plate(stamp.pp.row), plate(stamp.nn.row)) else {
+                    continue;
+                };
+                if a != b {
+                    coupled[a] = true;
+                    coupled[b] = true;
+                    let a = root(&mut parent, a);
+                    let b = root(&mut parent, b);
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+            let mut held = vec![false; count + 1];
+            held[0] = true;
+            floating.retain(|row| {
+                let Some(group) = plate(row + 1) else {
+                    return true;
+                };
+                !coupled[group] || !std::mem::replace(&mut held[root(&mut parent, group)], true)
+            });
+        }
         Self::hold_alone_through_gmin(circuit, floating);
     }
 

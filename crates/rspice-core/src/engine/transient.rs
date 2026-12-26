@@ -6204,14 +6204,11 @@ impl Engine {
         // RSHUNT: a 1e12/1e12 Ohm divider reads 0.5 V at every point of its
         // transient. A floor changes even an ideal resistor's KCL by a
         // low-bit amount and pulls every node only leakage holds. Outside the
-        // Xyce nonlinear policy each node the ground-path walk proves has no DC path
-        // takes GMIN alone instead, as the operating point holds it, whether
-        // this run solved that operating point, skipped it (UIC) or resumed
-        // past it: a node only a current reaches, with no capacitor either,
-        // has no equation without it. Pure event rows are pinned by the
-        // assembly itself.
+        // Xyce nonlinear policy, rebuild local references after accounting
+        // for the transient companion paths. Pure event rows are pinned
+        // by the assembly itself.
         if numerical.nonlinear != NonlinearPolicy::Xyce {
-            Self::hold_every_node_without_dc_path(&mut circuit);
+            Self::settle_transient_references(&mut circuit);
         }
         // A compact model's unconnected nodes take GMIN as the operating
         // point settles them, whether this run solved that operating point
