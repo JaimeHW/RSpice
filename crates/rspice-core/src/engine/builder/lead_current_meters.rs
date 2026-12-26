@@ -15,8 +15,8 @@ pub(super) fn materialize(
     elements: &mut Vec<Element>,
     known_device_names: &mut terminal_probes::KnownDeviceNames,
     max_elements: usize,
+    operands: &HashSet<String>,
 ) -> Result<Vec<(String, String)>, SimulationError> {
-    let operands = resistor_currents::current_reads(elements);
     if operands.is_empty() {
         return Ok(Vec::new());
     }
@@ -84,17 +84,16 @@ pub(super) fn meter_loads_and_passives(
     elements: &mut Vec<Element>,
     known_device_names: &mut terminal_probes::KnownDeviceNames,
     max_elements: usize,
-    has_passive_helpers: bool,
+    passive_reads: Option<&HashSet<String>>,
     native_resistor_leads: bool,
     terminal_current: Option<&str>,
 ) -> Result<Vec<LoadMeter>, SimulationError> {
-    let mut reads = HashSet::new();
-    if has_passive_helpers {
-        reads = resistor_currents::current_reads(elements);
+    let mut controls = HashSet::new();
+    if passive_reads.is_some() {
         // A transfer probe needs an equation both to read its response
         // and to drive a unit excitation for the output impedance.
         if let Some(name) = terminal_current {
-            reads.insert(name.to_ascii_uppercase());
+            controls.insert(name.to_ascii_uppercase());
         }
         for element in elements.iter() {
             if let ElementKind::Cccs {
@@ -107,11 +106,12 @@ pub(super) fn meter_loads_and_passives(
                 control_element, ..
             } = &element.kind
             {
-                reads.insert(control_element.to_ascii_uppercase());
+                controls.insert(control_element.to_ascii_uppercase());
             }
         }
     }
-    let pins = if has_passive_helpers && (native_resistor_leads || !reads.is_empty()) {
+    let has_reads = !controls.is_empty() || passive_reads.is_some_and(|reads| !reads.is_empty());
+    let pins = if passive_reads.is_some() && (native_resistor_leads || has_reads) {
         terminal_probes::PassivePins::new(elements)
     } else {
         terminal_probes::PassivePins::default()
@@ -121,7 +121,7 @@ pub(super) fn meter_loads_and_passives(
             && matches!(element.kind, ElementKind::Resistor { .. })
             && pins.needs_meter(element)
     };
-    if reads.is_empty()
+    if !has_reads
         && !elements.iter().any(|element| {
             matches!(element.kind, ElementKind::ElectronicLoad { .. }) || shunted_resistor(element)
         })
@@ -143,7 +143,10 @@ pub(super) fn meter_loads_and_passives(
             || shunted_resistor
             || (!matches!(element.kind, ElementKind::Resistor { .. })
                 && pins.needs_meter(element)
-                && reads.contains(&element.name.to_ascii_uppercase())))
+                && passive_reads.is_some_and(|reads| {
+                    let name = element.name.to_ascii_uppercase();
+                    reads.contains(&name) || controls.contains(&name)
+                })))
         {
             continue;
         }

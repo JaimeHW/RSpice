@@ -7681,13 +7681,21 @@ impl Engine {
                 .iter()
                 .map(|probe| probe.source_name.to_ascii_uppercase()),
         );
-        let mut lead_meters = if self.config.spice_dialect == SpiceDialect::Xyce {
+        // Discover solution-dependent reads once, before inserting lead meters.
+        let xyce = self.config.spice_dialect == SpiceDialect::Xyce;
+        let current_reads = if !xyce || has_passive_helpers {
+            resistor_currents::current_reads(&flat_elements)
+        } else {
+            HashSet::new()
+        };
+        let mut lead_meters = if xyce {
             Vec::new()
         } else {
             lead_current_meters::materialize(
                 &mut flat_elements,
                 &mut known_device_names,
                 self.config.resource_limits.max_flattened_elements,
+                &current_reads,
             )?
         };
         let mut metered_resistors = HashSet::new();
@@ -7695,7 +7703,7 @@ impl Engine {
             &mut flat_elements,
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
-            has_passive_helpers,
+            has_passive_helpers.then_some(&current_reads),
             self.config.spice_dialect == SpiceDialect::BestAvailable,
             match request {
                 Some(BranchRequest::TerminalCurrent(name)) => Some(name),
@@ -8135,11 +8143,7 @@ impl Engine {
             }
         }
 
-        let mut resistors_read_as_currents = if self.config.spice_dialect == SpiceDialect::Xyce {
-            HashSet::new()
-        } else {
-            resistor_currents::read_as_currents(&flat_elements)
-        };
+        let mut resistors_read_as_currents = if xyce { HashSet::new() } else { current_reads };
 
         // Keep the intrinsic resistor branch as I(R.__INTERNAL), even
         // when no expression reads the public current. Adding a reader

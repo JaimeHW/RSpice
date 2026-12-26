@@ -12,6 +12,49 @@ fn probe(device: &str, terminal: usize) -> TerminalCurrentProbe {
 }
 
 #[test]
+fn passive_value_expressions_read_the_total_winding_current() {
+    let engine = Engine::new(SimulationConfig::default());
+    for observer in ["", "Bobserver z 0 V=I(L1)\nRz z 0 1k\n"] {
+        // At 1 V the winding and its parallel resistor each draw 1 mA.
+        let deck = format!("Passive current reader\nL1 a 0 1m rser=1k rpar=1k\n{observer}");
+        let resistor = Netlist::parse(&format!(
+            "{deck}V1 a 0 1\nV2 out 0 DC 1 AC 1\nR1 out 0 R={{1k*(1+1000*I(L1))}}\n.end\n"
+        ))
+        .unwrap();
+        let dc = engine.run_dc_op(&resistor).unwrap();
+        let current = dc.branch_current_named("V2").unwrap();
+        assert!((current + 1.0 / 3000.0).abs() < 1e-10, "{current}");
+
+        let capacitor = Netlist::parse(&format!(
+            "{deck}V1 a 0 1\nV2 out 0 DC 1 AC 1\nC1 out 0 C={{1u*(1+1000*I(L1))}}\n.end\n"
+        ))
+        .unwrap();
+        let result = engine.run_ac(&capacitor, &[1000.0]).unwrap();
+        let point = &result[0];
+        let index = point.branch_names.iter().position(|s| s == "V2").unwrap();
+        let current = point.currents[index].im;
+        assert!(
+            (current + std::f64::consts::TAU * 1000.0 * 3e-6).abs() < 1e-10,
+            "{current}"
+        );
+
+        let ac_resistor = Netlist::parse(&format!(
+            "{deck}V1 a 0 DC 1 AC 1\nI2 0 out 1m\nR1 out 0 R={{1k*(1+1000*I(L1))}}\n.end\n"
+        ))
+        .unwrap();
+        let result = engine.run_ac(&ac_resistor, &[1.0]).unwrap();
+        let point = &result[0];
+        let index = point
+            .node_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("out"))
+            .unwrap();
+        let output = point.voltages[index].re;
+        assert!((output - 2.0).abs() < 1e-8, "{output}");
+    }
+}
+
+#[test]
 fn terminal_current_probes_preserve_hierarchy_replay_and_checkpoint_identity() {
     let original = Netlist::parse("Terminal meter\n.param RR=1k\nV1 in 0 PWL(0 0 1n 0 5n 1)\nX1 in out CELL\nC1 out 0 1p\n.subckt CELL a b\nR1 a b {RR}\n.ends CELL\n.options RSHUNT=10k CSHUNT=1p\n.end\n").unwrap();
     let flat = rspice_core::netlist::flatten_netlist_with_models(&original).unwrap();
