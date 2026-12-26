@@ -803,10 +803,7 @@ jobs:
           --bin rspice-worker --features generated-veriloga-catalog
           --target wasm32-unknown-unknown
       - name: Generate browser worker bindings
-        run: >-
-          wasm-bindgen --target web --out-name rspice-ui-worker
-          --out-dir crates/rspice-app/web/pkg
-          target/wasm32-unknown-unknown/web-release/rspice-worker.wasm
+        uses: ./.github/actions/wasm-worker
       - name: Upload the browser worker image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

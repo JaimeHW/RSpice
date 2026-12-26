@@ -62,12 +62,23 @@ loads this image, calls these exports:
 
 ## Building and testing
 
+For the production catalog, use Binaryen 130 after generating the bindings.
+Sharing repeated device functions keeps the compressed worker within the 25 MiB
+hosting limit. The packaged worker needs typed function references and tail calls.
+CI uses the same passes in `.github/actions/wasm-worker`.
+
 ```bash
 cargo check --locked -p rspice-worker --bin rspice-worker --target wasm32-unknown-unknown
 cargo build --locked --profile web-release -p rspice-worker --bin rspice-worker \
   --features generated-veriloga-catalog --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-name rspice-ui-worker --out-dir crates/rspice-app/web/pkg \
   target/wasm32-unknown-unknown/web-release/rspice-worker.wasm
+wasm=crates/rspice-app/web/pkg/rspice-ui-worker_bg.wasm
+BINARYEN_CORES=1 wasm-opt "$wasm" -o "$wasm" \
+  --enable-mutable-globals --enable-sign-ext --enable-bulk-memory --enable-nontrapping-float-to-int \
+  --enable-simd --enable-multivalue --enable-reference-types --enable-gc --enable-tail-call --strip-debug \
+  --duplicate-function-elimination --merge-similar-functions --dce --remove-unused-module-elements
+python3 tools/ci/check_wasm_artifact_size.py "$wasm" --label rspice-ui-worker --max-gzip 26214400
 ```
 
 A `web-release` build links with `--compress-relocations`, matching the

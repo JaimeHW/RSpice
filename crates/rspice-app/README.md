@@ -134,6 +134,9 @@ wasm-bindgen --target web --out-name rspice-ui-worker --out-dir crates/rspice-ap
 python3 tools/ci/check_wasm_jit_browser.py
 ```
 
+For production delivery, apply the [worker packaging steps](../rspice-worker/README.md#building-and-testing)
+after binding the worker and before running the JIT check.
+
 Functional browser qualification swaps the application bindings for an image
 built with `browser-qualification` and drives it through WebDriver. It needs a
 WebGPU-capable Chrome and a matching ChromeDriver (`--browser`, `--driver` and

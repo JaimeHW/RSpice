@@ -1170,11 +1170,7 @@ jobs:
       - name: Generate production browser worker bindings
         if: ${{ !cancelled() && steps.worker.outcome == 'success' }}
         id: worker-js
-        run: >-
-          wasm-bindgen --target web
-          --out-name rspice-ui-worker
-          --out-dir crates/rspice-app/web/pkg
-          target/wasm32-unknown-unknown/web-release/rspice-worker.wasm
+        uses: ./.github/actions/wasm-worker
       - name: Report browser worker image size
         if: ${{ !cancelled() && steps.worker-js.outcome == 'success' }}
         run: >-
