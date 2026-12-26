@@ -3,6 +3,7 @@
 //! a pure function of the accepted clock, with no cursor for a retry to undo.
 
 use super::*;
+use crate::expr::{CompiledExpr, Context, Vm};
 use crate::netlist::{ExpTrain, SourceSpec};
 
 impl VoltageSources {
@@ -57,6 +58,56 @@ pub(crate) struct SourceStepLimits {
     timed: Vec<TimedLimit>,
     decays: Vec<Decay>,
     trains: Vec<ExpTrain>,
+    probes: Option<Box<Probes>>,
+}
+
+enum Waveform {
+    Voltage(usize),
+    Current(usize),
+}
+
+/// A private evaluator never advances a device's integration history. The
+/// predictor and accept paths can request the same ceiling at the same time.
+struct Probes {
+    sources: Vec<Waveform>,
+    vm: Vm,
+    cached: Option<(Value, Value, Value)>,
+}
+
+fn interpolation_limit(
+    vm: &mut Vm,
+    (program, mut context): (&CompiledExpr, Context<'_>),
+    time: Value,
+    mut width: Value,
+) -> Value {
+    let mut sample = |t| {
+        context.time = t;
+        vm.execute(program, &context)
+    };
+    let first = sample(time);
+    for _ in 0..16 {
+        let end = time + width;
+        if end <= time.next_up() {
+            break;
+        }
+        let last = sample(end);
+        let mut scale = first.abs().max(last.abs());
+        let mut error = 0.0_f64;
+        // The midpoint and both endpoints of an even number of periods
+        // can agree exactly. Include a non-dyadic point on either side.
+        for fraction in [0.21132486540518713, 0.5, 0.7886751345948129] {
+            let value = sample(time + fraction * width);
+            let line = first + fraction * (last - first);
+            scale = scale.max(value.abs());
+            error = error.max((value - line).abs());
+        }
+        let tolerance = 1e-12 + SINE_CHORD_TOLERANCE * scale;
+        if !error.is_finite() || error <= tolerance {
+            break;
+        }
+        width *= (tolerance / error).sqrt().clamp(0.125, 0.8);
+    }
+    width.max(time.next_up() - time)
 }
 
 struct TimedLimit {
@@ -77,6 +128,39 @@ impl SourceStepLimits {
             for spec in specs.iter().flatten() {
                 limits.include(spec, context);
             }
+        }
+        let mut sources = Vec::new();
+        let mut tone = |start, end, hz: Value| {
+            if hz.is_finite() && hz > 0.0 {
+                limits.bound(start, end, Self::tone_step(hz));
+            }
+        };
+        for (n, source) in circuit
+            .behavioral_sources
+            .voltage_sources
+            .iter()
+            .enumerate()
+        {
+            if source.transient_tones(&mut tone) {
+                sources.push(Waveform::Voltage(n));
+            }
+        }
+        for (n, source) in circuit
+            .behavioral_sources
+            .current_sources
+            .iter()
+            .enumerate()
+        {
+            if source.transient_tones(&mut tone) {
+                sources.push(Waveform::Current(n));
+            }
+        }
+        if !sources.is_empty() {
+            limits.probes = Some(Box::new(Probes {
+                sources,
+                vm: Vm::new(),
+                cached: None,
+            }));
         }
         limits
     }
@@ -205,8 +289,12 @@ impl SourceStepLimits {
         if amplitude == 0.0 || !frequency.is_finite() || frequency <= 0.0 {
             return;
         }
-        let step = (8.0 * SINE_CHORD_TOLERANCE).sqrt() / (std::f64::consts::TAU * frequency);
+        let step = Self::tone_step(frequency);
         self.bound(delay, duration.map_or(Value::INFINITY, |d| delay + d), step);
+    }
+
+    fn tone_step(frequency: Value) -> Value {
+        (8.0 * SINE_CHORD_TOLERANCE).sqrt() / (std::f64::consts::TAU * frequency)
     }
 
     fn envelope(&mut self, delay: Value, damping: Value) {
@@ -225,6 +313,43 @@ impl SourceStepLimits {
         } else if end > 0.0 {
             self.timed.push(TimedLimit { start, end, step });
         }
+    }
+
+    #[inline]
+    pub(crate) fn for_step(
+        &mut self,
+        circuit: &crate::circuit::CircuitData,
+        time: Value,
+        maximum: Value,
+    ) -> Value {
+        let maximum = self.limit(time, maximum);
+        let Some(probes) = self.probes.as_deref_mut() else {
+            return maximum;
+        };
+        let Probes {
+            sources,
+            vm,
+            cached,
+        } = probes;
+        if let Some((t, width, bound)) = *cached
+            && t == time
+            && width == maximum
+        {
+            return bound;
+        }
+        let behavioral = &circuit.behavioral_sources;
+        let mut bound = maximum;
+        for source in sources {
+            let waveform = match *source {
+                Waveform::Voltage(n) => behavioral.voltage_sources[n].prescribed_time_program(),
+                Waveform::Current(n) => behavioral.current_sources[n].prescribed_time_program(),
+            };
+            if let Some(waveform) = waveform {
+                bound = bound.min(interpolation_limit(vm, waveform, time, bound));
+            }
+        }
+        *cached = Some((time, maximum, bound));
+        bound
     }
 
     #[inline]

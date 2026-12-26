@@ -49,6 +49,19 @@ impl BehavioralVoltageSource {
             .then(|| (&*self.program, self.periodicity_context()))
     }
 
+    /// Report (start, end, Hz) intervals. Return true for a prescribed
+    /// waveform whose curvature still needs checking during the transient.
+    #[doc(hidden)]
+    pub fn transient_tones(&self, mut include: impl FnMut(Value, Value, Value)) -> bool {
+        transient_tones(
+            &self.ast,
+            &self.periodicity_context(),
+            0.0,
+            Value::INFINITY,
+            &mut include,
+        ) && self.prescribed_time_program().is_some()
+    }
+
     #[doc(hidden)]
     pub fn minimum_pss_interval(&self, events_resolved: bool) -> Option<Value> {
         minimum_pss_interval(&self.ast, &self.periodicity_context(), events_resolved)
@@ -109,6 +122,18 @@ impl BehavioralCurrentSource {
     pub fn prescribed_time_program(&self) -> Option<(&CompiledExpr, Context<'_>)> {
         (!self.is_solution_dependent() && self.program.sdt_count == 0)
             .then(|| (&*self.program, self.periodicity_context()))
+    }
+
+    /// As for [`BehavioralVoltageSource::transient_tones`].
+    #[doc(hidden)]
+    pub fn transient_tones(&self, mut include: impl FnMut(Value, Value, Value)) -> bool {
+        transient_tones(
+            &self.ast,
+            &self.periodicity_context(),
+            0.0,
+            Value::INFINITY,
+            &mut include,
+        ) && self.prescribed_time_program().is_some()
     }
 
     #[doc(hidden)]
@@ -231,6 +256,97 @@ fn time_coordinate_rate(expr: &Expr, context: &Context<'_>) -> Option<Value> {
         },
         _ => None,
     }
+}
+
+/// Work in Hz directly. A one-second phase increment need not be a whole
+/// number of cycles. Conditional boundaries are already in the source event
+/// schedule, so the fast branch's ceiling can end at the same boundary.
+fn transient_tones(
+    expr: &Expr,
+    context: &Context<'_>,
+    start: Value,
+    end: Value,
+    include: &mut impl FnMut(Value, Value, Value),
+) -> bool {
+    if start >= end
+        || memoryless_equation(expr)
+        || affine_time_increment(expr, 1.0, context).is_some()
+    {
+        return false;
+    }
+    if let Some(hz) = finite_fourier_degree(expr, 1.0, context) {
+        include(start, end, hz);
+        return false;
+    }
+    if let Expr::Function {
+        func: Function::If,
+        args,
+    } = expr
+        && let [condition, yes, no] = args.as_slice()
+        && let Expr::Binary { op, left, right } = condition
+        && matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+        )
+        && let Some((a, b)) = affine_time_coordinate(left, context)
+        && let Some((c, d)) = affine_time_coordinate(right, context)
+        && a != c
+        && let boundary = (d - b) / (a - c)
+        && boundary.is_finite()
+    {
+        let before = (a > c) == matches!(op, BinaryOp::Lt | BinaryOp::Le);
+        let (first, last) = if before { (yes, no) } else { (no, yes) };
+        let first = transient_tones(first, context, start, end.min(boundary), include);
+        let last = transient_tones(last, context, start.max(boundary), end, include);
+        return first || last;
+    }
+    // Keep even the known *inner* clocks of a general expression. When a
+    // carrier is phase-modulated, |d phase/dt| also bounds its instantaneous
+    // angular frequency between events, independent of the modulation index.
+    let hz = max_authored_tone_cycles(expr, 1.0, context);
+    if let Expr::Function {
+        func: Function::Sin | Function::Cos,
+        args,
+    } = expr
+        && let [phase] = args.as_slice()
+        && let Some(rate) = time_coordinate_rate(phase, context)
+    {
+        include(start, end, hz.max(rate / std::f64::consts::TAU));
+        return false;
+    }
+    include(start, end, hz);
+    // The event scheduler owns jumps, table corners and digital clocks.
+    // Probing through one would converge to an arbitrarily short step.
+    !matches!(
+        expr,
+        Expr::LookupTable { .. }
+            | Expr::Binary {
+                op: BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::And
+                    | BinaryOp::Or
+                    | BinaryOp::Mod,
+                ..
+            }
+            | Expr::Function {
+                func: Function::Table
+                    | Function::Pwl
+                    | Function::SpicePulse
+                    | Function::Floor
+                    | Function::Ceil
+                    | Function::Round
+                    | Function::Trunc
+                    | Function::Sign
+                    | Function::Stp
+                    | Function::Ustep
+                    | Function::Mod,
+                ..
+            }
+    )
 }
 
 pub(crate) fn minimum_pss_interval(

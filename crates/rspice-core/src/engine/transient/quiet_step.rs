@@ -46,7 +46,7 @@ pub(super) struct QuietRun {
 
 /// The loop's own state, which quiet steps advance.
 pub(super) struct QuietState<'a, 'h> {
-    pub(super) device_steps: &'a DeviceStepLimits,
+    pub(super) device_steps: &'a mut DeviceStepLimits,
     pub(super) phase_groups: Option<&'a phase_step::Groups>,
     pub(super) circuit: &'a mut CircuitData,
     pub(super) matrix: &'a mut crate::solver::StaticMatrix,

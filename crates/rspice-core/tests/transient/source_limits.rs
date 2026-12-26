@@ -6,6 +6,95 @@ const MAX_STEP: f64 = 100e-12;
 const STOP: f64 = 10e-9;
 
 #[test]
+fn behavioral_sines_resolve_even_exact_aliases_of_the_initial_step() {
+    use rspice_core::analysis::evaluate_tran_measurements;
+    for cycles in [100, 256, 512, 1000, 1024, 2048, 4096] {
+        let hz = cycles * 1000;
+        let deck = Netlist::parse(&format!(
+            "* behavioral sine\nB1 a 0 V=sin(2*pi*{hz}*time)\nR1 a 0 1k\n.tran 0 1m\n\
+             .meas tran avg_v AVG V(a)\n.meas tran rms_v RMS V(a)\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&deck, 1e-3, 1e-3 / 1024.0)
+            .unwrap();
+        let values = result.try_voltage_waveform_named("a").unwrap();
+        let crossings = values
+            .windows(2)
+            .filter(|pair| pair[0] > 0.0 && pair[1] <= 0.0)
+            .count();
+        let peak = values.iter().copied().fold(0.0_f64, f64::max);
+        let measures = evaluate_tran_measurements(&deck, &result);
+        let avg = measures[0].value.unwrap();
+        let rms = measures[1].value.unwrap();
+        assert_eq!(crossings, cycles);
+        assert!((1.0 - peak).abs() < 1e-3, "{cycles} cycles, peak {peak}");
+        assert!(avg.abs() < 1e-3, "{cycles} cycles, avg {avg}");
+        assert!(
+            (rms - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-3,
+            "{cycles} cycles, rms {rms}"
+        );
+        assert!(
+            values.len() < 80 * cycles,
+            "{} samples for {cycles} cycles",
+            values.len()
+        );
+    }
+}
+
+#[test]
+fn behavioral_timing_tracks_signed_carriers_products_and_modulation() {
+    let run = |drive: &str| {
+        let deck =
+            Netlist::parse(&format!("* carrier\n{drive}\nR1 a 0 1k\n.tran 0 10u\n.end")).unwrap();
+        Engine::default().run_tran(&deck, 1e-5, 1e-6).unwrap()
+    };
+    let widest = |drive| {
+        run(drive)
+            .time
+            .windows(2)
+            .map(|t| t[1] - t[0])
+            .fold(0.0_f64, f64::max)
+    };
+    let reference = widest("V1 a 0 SIN(0 1 1meg)");
+    assert!(reference > 20e-9 && reference < 25e-9);
+    for drive in [
+        "B1 0 a I=1m*cos(-2*pi*1meg*(time-1u))",
+        "B1 a 0 V=sin(2*pi*250k*time)*cos(2*pi*750k*time)",
+        "B1 a 0 V=sin(2*pi*500k*time+2*sin(2*pi*250k*time))",
+    ] {
+        let step = widest(drive);
+        assert!(step <= reference * 1.00001, "{drive} uses {step:e}");
+    }
+    // A short high-frequency burst must release its limit outside its gate.
+    let burst = run("B1 a 0 V=if(time<1u,sin(2*pi*10meg*time),0)");
+    assert!(burst.time.len() < 800, "{} samples", burst.time.len());
+    let values = burst.try_voltage_waveform_named("a").unwrap();
+    assert_eq!(
+        values
+            .windows(2)
+            .filter(|p| p[0] > 0.0 && p[1] <= 0.0)
+            .count(),
+        10
+    );
+}
+
+#[test]
+fn behavioral_chirp_probes_inside_steps_even_when_endpoints_and_midpoint_agree() {
+    let deck =
+        Netlist::parse("* chirp\nB1 a 0 V=sin(2*pi*64*(time/1u)^2)\nR1 a 0 1k\n.tran 0 1u\n.end")
+            .unwrap();
+    let result = Engine::default().run_tran(&deck, 1e-6, 1e-6).unwrap();
+    let values = result.try_voltage_waveform_named("a").unwrap();
+    let crossings = values
+        .windows(2)
+        .filter(|p| p[0] > 0.0 && p[1] <= 0.0)
+        .count();
+    assert_eq!(crossings, 64);
+    assert!(result.time.len() < 12_000, "{} samples", result.time.len());
+}
+
+#[test]
 fn double_exponential_delivers_its_signed_area_at_both_source_kinds() {
     for polarity in [1.0, -1.0] {
         let deck = Netlist::parse(&format!(

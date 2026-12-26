@@ -2428,9 +2428,14 @@ impl DeviceStepLimits {
     }
 
     #[inline]
-    fn limit(&self, circuit: &crate::circuit::CircuitData, time: Value, maximum: Value) -> Value {
+    fn limit(
+        &mut self,
+        circuit: &crate::circuit::CircuitData,
+        time: Value,
+        maximum: Value,
+    ) -> Value {
         match self {
-            Self::Native(limits) => limits.limit(time, maximum),
+            Self::Native(limits) => limits.for_step(circuit, time, maximum),
             Self::Xyce => circuit
                 .voltage_sources
                 .xyce_max_timestep_at(TimestepPolicy::Xyce, time)
@@ -6624,7 +6629,7 @@ impl Engine {
                 tstop,
             )
         };
-        let device_steps = DeviceStepLimits::new(self, &circuit);
+        let mut device_steps = DeviceStepLimits::new(self, &circuit);
         let startup_raw_max_dt = if numerical.timestep == TimestepPolicy::Xyce {
             device_steps
                 .limit(&circuit, resume_time, hinted_max_step)
@@ -9361,7 +9366,7 @@ impl Engine {
                 let taken = quiet.take(
                     self,
                     QuietState {
-                        device_steps: &device_steps,
+                        device_steps: &mut device_steps,
                         phase_groups: phase_groups.as_ref(),
                         circuit: &mut circuit,
                         matrix: &mut matrix,
