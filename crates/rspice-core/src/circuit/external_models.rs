@@ -4915,6 +4915,16 @@ impl CircuitData {
             initial_step,
             final_step,
         )?;
+        #[cfg(feature = "veriloga")]
+        for host in &mut self.mixed_signal_hosts {
+            host.set_analysis_point(analysis, phase, time, initial_step, final_step)
+                .map_err(|error| {
+                    format!(
+                        "mixed Verilog-AMS instance '{}' analysis point setup failed: {error}",
+                        host.instance_name()
+                    )
+                })?;
+        }
 
         #[cfg(feature = "veriloga-builtins-base")]
         {

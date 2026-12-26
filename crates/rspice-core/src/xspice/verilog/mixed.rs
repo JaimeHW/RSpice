@@ -1197,6 +1197,7 @@ pub struct EventPort {
 pub struct HostEquilibriumImage {
     instance: String,
     topology: [u8; 32],
+    analog: Option<Box<VerilogADeviceCheckpoint>>,
     adc_voltages: Vec<f64>,
     adc_decisions: Vec<Option<FourStateBit>>,
     adc_transition_times: Vec<Option<f64>>,
@@ -1261,7 +1262,7 @@ pub struct BoundaryBus {
 /// to be `Copy`, which is what makes a trial able to carry the previous set
 /// without allocating: putting these five back is the whole of what a rejected
 /// trial owes the analog device — see [`MixedSignalHost::analog`].
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct AnalogSolverInputs {
     analysis: u8,
     phase: rspice_veriloga_runtime::AnalogAnalysisPhase,
@@ -3058,6 +3059,31 @@ impl MixedSignalHost {
         )
     }
 
+    /// Carry the same frozen point into equilibrium trials and the held
+    /// linearization. Repeated frequency points must keep the measured model.
+    pub(crate) fn set_analysis_point(
+        &mut self,
+        analysis: u8,
+        phase: rspice_veriloga_runtime::AnalogAnalysisPhase,
+        time_seconds: f64,
+        initial_step: bool,
+        final_step: bool,
+    ) -> Result<(), MixedSignalError> {
+        self.require_idle("configure analysis point")?;
+        let inputs = AnalogSolverInputs {
+            phase,
+            time_seconds,
+            initial_step,
+            final_step,
+            ..AnalogSolverInputs::analysis_start(analysis)
+        };
+        if self.analog_inputs != inputs {
+            self.apply_analog_inputs(inputs)?;
+            self.analog_inputs = inputs;
+        }
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn set_analysis_step(
         &mut self,
@@ -3995,7 +4021,7 @@ impl MixedSignalHost {
         self.analog
             .capture_evaluation_state(&mut self.scratch.trial.analog_evaluation);
         let inputs = AnalogSolverInputs {
-            analysis: 2,
+            analysis: self.analog_inputs.analysis,
             phase: self.analog_inputs.phase,
             initial_step,
             final_step,
@@ -5204,10 +5230,8 @@ impl MixedSignalHost {
         self.lower_digital_edges();
     }
 
-    /// This instance's half of a held-equilibrium image: its boundary
-    /// structure and the accepted decision bank its time-zero settle kept.
-    /// The discrete state itself is the coordinator's; the analog half is
-    /// rebuilt with the circuit and is not part of the image.
+    /// Keep accepted analog state alongside the boundary decisions when a
+    /// sweep rebuilds the circuit. The coordinator carries the discrete state.
     #[doc(hidden)]
     pub fn equilibrium_image(&self) -> Result<HostEquilibriumImage, String> {
         self.require_idle("capture a held equilibrium")
@@ -5221,6 +5245,13 @@ impl MixedSignalHost {
         Ok(HostEquilibriumImage {
             instance: self.instance.clone(),
             topology: self.participant_topology()?,
+            analog: if self.analog_idle {
+                None
+            } else {
+                Some(Box::new(
+                    self.analog.checkpoint_state().map_err(|e| e.to_string())?,
+                ))
+            },
             adc_voltages: self.state.accepted_adc_voltages.clone(),
             adc_decisions: self.state.accepted_adc_decisions.clone(),
             adc_transition_times: self.state.accepted_adc_transition_times.clone(),
@@ -5244,6 +5275,18 @@ impl MixedSignalHost {
             || image.probe_values.len() != self.state.accepted_probe_values.len()
         {
             return Ok(false);
+        }
+        if let Some(checkpoint) = &image.analog {
+            let continued = self
+                .analog
+                .prepare_analysis_continuation(checkpoint)
+                .map_err(|error| {
+                    format!(
+                        "mixed Verilog-AMS instance '{}' DC continuation failed: {error}",
+                        self.instance
+                    )
+                })?;
+            self.analog = MixedCell::new(continued);
         }
         self.prepared_analog.invalidate();
         self.state.initial_digital = None;

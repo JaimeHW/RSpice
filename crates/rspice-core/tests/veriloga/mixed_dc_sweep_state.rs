@@ -151,6 +151,33 @@ fn sweep_of(netlist: &Netlist, node: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
+#[test]
+fn mixed_analog_event_state_survives_a_rebuilt_dc_point() {
+    let source = SourceFile::new(
+        "vams",
+        r#"`timescale 1ns/1ps
+module held(p);
+    output p; electrical p;
+    real count; integer step;
+    initial step = 1;
+    analog begin
+        @(initial_step("dc")) count = count + step;
+        @(final_step("dc")) count = count + 10;
+        V(p) <+ count;
+    end
+endmodule"#,
+    );
+    let deck = parse(&format!(
+        "* rebuilt mixed dc\n.param r=1k\nx1 p held\nr1 p 0 {{r}}\n.hdl \"{}\"\n.dc r list 1000 2000 3000\n.end\n",
+        source.path()
+    ));
+    let levels = sweep_of(&deck, "p");
+    assert_eq!(levels.len(), 3);
+    for ((_, v), expected) in levels.iter().zip([1.0, 1.0, 11.0]) {
+        assert!((v - expected).abs() < 1e-9, "{levels:?}");
+    }
+}
+
 fn is_high(level: f64) -> bool {
     assert!(
         !(0.1..=3.2).contains(&level),

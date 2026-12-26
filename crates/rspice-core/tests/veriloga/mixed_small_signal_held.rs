@@ -231,6 +231,33 @@ fn assert_phasor_close(what: &str, actual: Complex64, expected: Complex64) {
 
 const FREQUENCIES: [f64; 3] = [1.0e3, 1.0e5, 1.0e7];
 
+#[test]
+fn mixed_initial_step_runs_in_the_requested_equilibrium_analysis() {
+    let source = SourceFile::new(
+        "vams",
+        r#"`timescale 1ns/1ps
+module held_gain(p,a);
+    inout p,a; electrical p,a;
+    real x, gain = 0;
+    initial x = 0.5;
+    analog begin
+        @(initial_step) gain = analysis("tran") ? -1.0 : x;
+        I(p) <+ -gain * V(a) / 1000.0;
+    end
+endmodule"#,
+    );
+    let deck = parse(&format!(
+        "* mixed initial_step\n.va \"{}\" held_gain\nX1 p a held_gain\nRp p 0 1k\nVa a 0 dc 1 ac 1\n.end\n",
+        source.path()
+    ));
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&deck).unwrap();
+    assert_close("op", op.try_voltage_named("p").unwrap(), 0.5, 1e-8, 0.0);
+    for point in engine.run_ac(&deck, &FREQUENCIES).unwrap() {
+        assert_close("ac", ac_voltage(&point, "p").re, 0.5, 1e-8, 0.0);
+    }
+}
+
 /// Every small-signal analysis of `mixed` equals the same analysis of `twin`.
 fn assert_held_equivalence(mixed: &Netlist, twin: &Netlist, noise_tolerance: f64) {
     let engine = Engine::default();
