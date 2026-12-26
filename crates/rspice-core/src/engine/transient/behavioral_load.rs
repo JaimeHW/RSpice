@@ -12,6 +12,91 @@ use crate::circuit::CircuitData;
 use crate::device::behavioral::LinearizationTolerances;
 use crate::solver::StaticMatrix;
 
+/// A behavioral voltage with at least one bound input inherits its inputs'
+/// voltage LTE exclusion once they are all excluded. Reverse edges visit each
+/// binding once, even when a chain is declared from its end to its start.
+/// Unseeded cycles retain their original (monitored) status.
+pub(super) fn propagate_exclusions<I: Iterator<Item = usize>>(
+    mask: &mut [bool],
+    sources: impl ExactSizeIterator<Item = ([usize; 2], I)>,
+) {
+    if sources.len() == 0 {
+        return;
+    }
+    let mut heads = vec![None; mask.len()];
+    let mut edges = Vec::with_capacity(sources.len());
+    let mut waiting = Vec::with_capacity(sources.len());
+    let mut ready = Vec::new();
+    for (nodes, inputs) in sources {
+        let mut bound = false;
+        let mut missing = 0;
+        for input in inputs {
+            bound = true;
+            if mask.get(input) == Some(&true) {
+                continue;
+            }
+            missing += 1;
+            if let Some(head) = heads.get_mut(input) {
+                edges.push((waiting.len(), head.replace(edges.len())));
+            }
+        }
+        if missing > 0 {
+            waiting.push((nodes, missing));
+        } else if bound {
+            ready.push(nodes);
+        }
+    }
+    while let Some(nodes) = ready.pop() {
+        for index in nodes.into_iter().filter_map(|node| node.checked_sub(1)) {
+            let Some(mark) = mask.get_mut(index) else {
+                continue;
+            };
+            if std::mem::replace(mark, true) {
+                continue;
+            }
+            let mut edge = heads[index];
+            while let Some(id) = edge {
+                let (source, next) = edges[id];
+                let (outputs, missing) = &mut waiting[source];
+                *missing -= 1;
+                if *missing == 0 {
+                    ready.push(*outputs);
+                }
+                edge = next;
+            }
+        }
+    }
+}
+
+#[test]
+fn exclusions_reach_the_same_fixed_point_in_either_order() {
+    // Input indices are zero-based matrix rows, outputs are one-based nodes.
+    let mut sources: [([usize; 2], &[usize]); 7] = [
+        ([2, 0], &[0]),
+        ([3, 4], &[0, 1, 1]),
+        ([5, 0], &[2, 3]),
+        ([6, 0], &[4, 6]),
+        ([7, 0], &[5]),
+        ([8, 0], &[]),
+        ([9, 0], &[8, 9]),
+    ];
+    for _ in 0..2 {
+        let mut mask = [false; 9];
+        mask[0] = true;
+        propagate_exclusions(
+            &mut mask,
+            sources
+                .iter()
+                .map(|&(nodes, reads)| (nodes, reads.iter().copied())),
+        );
+        assert_eq!(
+            mask,
+            [true, true, true, true, true, false, false, false, false]
+        );
+        sources.reverse();
+    }
+}
+
 /// Where a source is connected.
 struct Place {
     /// The row its value enters and the row it leaves. The equation of a

@@ -7467,32 +7467,19 @@ impl Engine {
                 mark_voltage_lte_excluded(&mut solution_lte_excluded, node);
             }
         }
-        let mut propagated_behavioral_exclusion = true;
-        while propagated_behavioral_exclusion {
-            propagated_behavioral_exclusion = false;
-            for source in &circuit.behavioral_sources.voltage_sources {
-                let bound_indices: Vec<usize> = source.bound_solution_indices().collect();
-                if bound_indices.is_empty()
-                    || !bound_indices
-                        .iter()
-                        .all(|idx| solution_lte_excluded.get(*idx).copied().unwrap_or(false))
-                {
-                    continue;
-                }
-
-                for node in [source.node_pos, source.node_neg] {
-                    let Some(idx) = node.checked_sub(1) else {
-                        continue;
-                    };
-                    if let Some(slot) = solution_lte_excluded.get_mut(idx)
-                        && !*slot
-                    {
-                        *slot = true;
-                        propagated_behavioral_exclusion = true;
-                    }
-                }
-            }
-        }
+        behavioral_load::propagate_exclusions(
+            &mut solution_lte_excluded,
+            circuit
+                .behavioral_sources
+                .voltage_sources
+                .iter()
+                .map(|source| {
+                    (
+                        [source.node_pos, source.node_neg],
+                        source.bound_solution_indices(),
+                    )
+                }),
+        );
         voltage_lte_excluded_nodes.extend(
             solution_lte_excluded
                 .iter()
