@@ -3855,7 +3855,7 @@ impl ModelPlan {
                 produced.len().max(1)
             );
             self.emit_prologue(artifact, &stage.function, 3, out, false)?;
-            out.push_str(&indent(&body, 3));
+            out.push_str(&indent(&body, 2));
             if produced.is_empty() {
                 out.push_str("            [0.0]\n");
             } else {
@@ -4107,7 +4107,7 @@ fn canonical_model_cache_intern(
                 kept.site_places
             );
         }
-        out.push_str(&indent(&body, 2));
+        out.push_str(&indent(&body, 1));
         // Checked operations can report a fault and still return a placeholder.
         // A later assignment can even overwrite that placeholder. Refuse the
         // whole evaluation before publishing any row or output in either case.
@@ -4279,7 +4279,7 @@ fn canonical_model_cache_intern(
             self.emit_prologue(artifact, &plan.function, 2, out, true)?;
             let (body, values) = emit_body(&plan.function, &plan.outputs, &self.emit_bindings())
                 .map_err(|error| unsupported(artifact, format!("initialization body: {error}")))?;
-            out.push_str(&indent(&body, 2));
+            out.push_str(&indent(&body, 1));
             let values = numeric_output_names(&plan.function, &plan.outputs, &values);
             for (slot, value) in values.iter().take(plan.state_count).enumerate() {
                 let _ = writeln!(
@@ -4572,7 +4572,7 @@ fn canonical_model_cache_intern(
         }
         self.emit_noise_prologue(artifact, function, &mut out);
         super::noise::emit_frozen_event_bindings(&mut out, function, options);
-        out.push_str(&indent(&body, 2));
+        out.push_str(&indent(&body, 1));
         if uses_checked_operations(function)
             || shared_stages
                 .iter()
@@ -4978,7 +4978,7 @@ fn canonical_model_cache_intern(
         };
         let (body, names) = emit_body(&tail.function, &tail.outputs, &bindings)
             .map_err(|error| unsupported(artifact, format!("operating-point outputs: {error}")))?;
-        method.push_str(&indent(&body, 2));
+        method.push_str(&indent(&body, 1));
         let reported = tail
             .outputs
             .iter()
@@ -7315,6 +7315,8 @@ fn reported_output(function: &CfgFunction, value: ValueId, name: String) -> Stri
     }
 }
 
+// Keep one tab for the generated block inside a method. The enclosing
+// impl does not need another tab on every line of the generated kernels.
 fn indent(body: &str, levels: usize) -> String {
     let pad = "\t".repeat(levels);
     let mut out = String::with_capacity(body.len() + body.len() / 8);

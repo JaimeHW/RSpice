@@ -2064,7 +2064,18 @@ impl<'a> Emitter<'a> {
         }
         matches!(
             self.function.value(value).kind,
-            CfgValueKind::BooleanConstant(_)
+            CfgValueKind::Unary {
+                op: CfgUnaryOp::Sqrt
+                    | CfgUnaryOp::Abs
+                    | CfgUnaryOp::Exp
+                    | CfgUnaryOp::Ln
+                    | CfgUnaryOp::Floor
+                    | CfgUnaryOp::Ceil,
+                ..
+            } | CfgValueKind::Binary {
+                op: CfgBinaryOp::Pow | CfgBinaryOp::Hypot | CfgBinaryOp::Atan2,
+                ..
+            } | CfgValueKind::BooleanConstant(_)
                 | CfgValueKind::Parameter(_)
                 | CfgValueKind::ParameterGiven(_)
                 | CfgValueKind::EventState(_)
@@ -3065,24 +3076,10 @@ impl<'a> Emitter<'a> {
                 }
             }
             CfgValueKind::LaneBinary { op, left, right } => {
-                let symbol = if matches!(op, CfgBinaryOp::Sub) {
-                    "-"
-                } else {
-                    "+"
-                };
-                format!("{}{symbol} {}", self.operand(*left), self.operand(*right))
+                binary(*op, &self.operand(*left), &self.operand(*right))
             }
             CfgValueKind::LaneScalar { op, input, scalar } => {
-                let symbol = if matches!(op, CfgBinaryOp::Div) {
-                    "/"
-                } else {
-                    "*"
-                };
-                format!(
-                    "{}{symbol} {}",
-                    self.operand(*input),
-                    self.numeric_operand(*scalar)
-                )
+                binary(*op, &self.operand(*input), &self.numeric_operand(*scalar))
             }
             CfgValueKind::LaneExtract { input, lane } => {
                 let position = self.function.lane_position(*input, *lane).unwrap_or(0);
