@@ -43,6 +43,89 @@ fn check_loop(bound: &str, expected: f64) {
     );
 }
 
+// Independent DC controls from OpenVAF-Reloaded 1b6858d4, OSDI 0.5,
+// integration_tests/EKV_LONGCHANNEL at default geometry and 300.15 K.
+// Each point gives Id and its d,g,s,b derivatives. Exercise the same
+// long-channel equations without requiring OSDI on each CI architecture.
+#[test]
+fn long_channel_current_and_terminal_slopes_match_openvaf() {
+    let model = DeviceFixture::compile(
+        "module channel(d,g,s,b);
+         inout d,g,s,b; electrical d,g,s,b;
+         real h, pinch, slope, fwd, rev;
+         analog begin
+           h = V(g,b) + 0.7*sqrt(0.5) + 0.1225;
+           pinch = h - 0.6225 - 0.7*(sqrt(h)-0.35);
+           slope = 1.0 + 0.35/sqrt(0.5+pinch+4*$vt);
+           fwd = ln(1+exp((pinch-V(s,b))/(2*$vt)));
+           rev = ln(1+exp((pinch-V(d,b))/(2*$vt)));
+           I(d,s) <+ 4e-5 * slope * $vt*$vt * (fwd*fwd-rev*rev)/(1+0.05*pinch);
+         end endmodule",
+    );
+    let mut dev = model.device("M", &[1, 2, 3, 4]);
+    dev.try_set_temperature(300.15).unwrap();
+    dev.try_set_thermal_voltage_per_kelvin(1.3806488e-23 / 1.602176565e-19)
+        .unwrap();
+    dev.begin_analysis(0);
+    let points = [
+        (
+            [1., 1., 0., 0.],
+            1.6334520185091523e-6,
+            [
+                1.6651273110745535e-17,
+                6.539740675785314e-6,
+                -9.329211155795377e-6,
+                2.789470479993411e-6,
+            ],
+        ),
+        (
+            [0., 0.7, 0., -0.3],
+            0.,
+            [1.283865260560471e-6, 0., -1.283865260560471e-6, 0.],
+        ),
+        (
+            [0.05, 0.3, 0., 0.],
+            2.0524217672048943e-10,
+            [
+                1.3983330007960635e-9,
+                4.772799759198249e-9,
+                -9.00282989452679e-9,
+                2.831697134532478e-9,
+            ],
+        ),
+        (
+            [-0.1, 1.2, 0.15, -0.3],
+            -2.492667565527027e-6,
+            [
+                1.3124197625543934e-5,
+                -4.5433796348282585e-6,
+                -6.8022840524931505e-6,
+                -1.778533938222524e-6,
+            ],
+        ),
+    ];
+    for (bias, id, slopes) in points {
+        let mut matrix = [[0.; 4]; 4];
+        let mut rhs = [0.; 4];
+        dev.try_stamp(&bias, |r, c, v| matrix[r][c] += v, |r, v| rhs[r] += v)
+            .unwrap();
+        let check = |got: f64, want: f64| {
+            assert!(
+                (got - want).abs() <= 1e-21 + 1e-9 * want.abs(),
+                "{bias:?}: {got} vs {want}"
+            );
+        };
+        for (row, sign) in [1., 0., -1., 0.].into_iter().enumerate() {
+            let mut current = -rhs[row];
+            for col in 0..4 {
+                current += matrix[row][col] * bias[col];
+                check(matrix[row][col], sign * slopes[col]);
+            }
+            check(current, sign * id);
+        }
+    }
+}
+
 #[test]
 fn separate_integer_and_real_bounds_have_different_trip_counts() {
     check_loop("3/2", 1.0);
