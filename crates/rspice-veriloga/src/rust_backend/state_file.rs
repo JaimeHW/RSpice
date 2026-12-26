@@ -164,10 +164,11 @@ pub(super) fn generate_state_file_with_extensions(
     extensions: &StateFileExtensions,
 ) -> Result<String, RustBackendError> {
     let idtmod_state_count = extensions.idtmod_state_count;
+    let (simparams, needs_context) = parameter_setup_inputs(artifact);
     let parameter_fields = &ParameterBindings {
         fields: parameter_fields,
         external_indices: external_parameter_indices(artifact),
-        simparams: parameter_simparam_queries(artifact),
+        simparams,
     };
     let per_instance =
         parameter_default_dependencies(artifact, &parameter_fields.external_indices)?;
@@ -209,6 +210,39 @@ pub(super) fn generate_state_file_with_extensions(
         ));
     }
     out.push('\n');
+    if needs_context {
+        out.push_str(
+            r#"/// Instance inputs captured before resolving non-given parameter defaults.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct ParameterContext {
+    pub temperature: f64,
+    pub thermal_voltage_per_kelvin: f64,
+    pub multiplicity: f64,
+    pub connected_terminals: usize,
+}
+
+impl ParameterContext {
+    fn validate(self) -> Result<(), String> {
+        for (name, value) in [("temperature", self.temperature), ("k/q", self.thermal_voltage_per_kelvin), ("multiplicity", self.multiplicity)] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("{} must be finite and greater than zero, got {}", name, value));
+            }
+        }
+        if self.connected_terminals > Instance::TERMINAL_COUNT {
+            return Err(format!("a card connects {} terminals, but the module declares {}", self.connected_terminals, Instance::TERMINAL_COUNT));
+        }
+        Ok(())
+    }
+}
+
+impl Default for ParameterContext {
+    fn default() -> Self {
+"#,
+        );
+        writeln!(out, "        Self {{ temperature: 300.15, thermal_voltage_per_kelvin: {:?}, multiplicity: 1.0, connected_terminals: Instance::TERMINAL_COUNT }}", rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K).unwrap();
+        out.push_str("    }\n}\n\n");
+    }
     out.push_str("#[repr(C)]\n");
     out.push_str("#[derive(Copy, Clone)]\n");
     out.push_str("pub struct Parameters {\n");
@@ -221,6 +255,9 @@ pub(super) fn generate_state_file_with_extensions(
             "    __simparam_values: [f64; {}],\n    __simparam_available: u64,\n",
             parameter_fields.simparams.len()
         ));
+    }
+    if needs_context {
+        out.push_str("    __context: ParameterContext,\n");
     }
     out.push_str("}\n\n");
 
@@ -242,11 +279,14 @@ pub(super) fn generate_state_file_with_extensions(
     if artifact.mir.parameters.is_empty() {
         out.push_str("        Box::new(Self { values: [] })\n");
     } else {
-        out.push_str("        // SAFETY: all fields are f64 or u64, so zero bytes are valid; defaults and captured simulator queries initialize the complete allocation.\n");
+        out.push_str("        // SAFETY: all fields are numeric, so zero bytes are valid; defaults and captured simulator queries initialize the complete allocation.\n");
         out.push_str("        let mut boxed = Box::<Self>::new_uninit();\n");
         out.push_str("        unsafe {\n");
         out.push_str("            let ptr = boxed.as_mut_ptr();\n");
         out.push_str("            std::ptr::write_bytes(ptr, 0, 1);\n");
+        if needs_context {
+            out.push_str("            (*ptr).__context = ParameterContext::default();\n");
+        }
         emit_parameter_defaults(artifact, parameter_fields, &mut out)?;
         for (index, parameter) in parameter_fields.simparams.iter().enumerate() {
             out.push_str(&format!("            if let Some(value) = simulation_parameters.get({:?}) {{\n                (*ptr).__simparam_values[{index}] = value;\n                (*ptr).__simparam_available |= {};\n            }}\n", parameter.name(), 1u64 << index));
@@ -566,12 +606,31 @@ pub(super) fn generate_state_file_with_extensions(
         }
 "#);
     }
+    if needs_context {
+        let pass_name = if needs_name { "instance_name, " } else { "" };
+        let take_name = if needs_name {
+            "instance_name: &str, "
+        } else {
+            ""
+        };
+        writeln!(out, "        Self::try_new_with_parameter_context({pass_name}nodes, assignments, simulation_parameters, ParameterContext::default())\n    }}\n").unwrap();
+        writeln!(out, "    pub fn try_new_with_parameter_context({take_name}nodes: &[usize], assignments: &[GeneratedParameterAssignment<'_>], simulation_parameters: &GeneratedSimulationParameters, context: ParameterContext) -> Result<Self, String> {{").unwrap();
+        if needs_name {
+            out.push_str("        if instance_name.is_empty() { return Err(\"a nonempty instance name is required\".into()); }\n");
+        }
+        out.push_str("        context.validate()?;\n");
+    }
     out.push_str("        if nodes.len() != Self::NODE_COUNT { return Err(format!(\"generated Verilog-A node count mismatch: expected {}, got {}\", Self::NODE_COUNT, nodes.len())); }\n");
     out.push_str("        let mut mapped = [0usize; Self::NODE_COUNT];\n");
     out.push_str("        mapped.copy_from_slice(nodes);\n");
     out.push_str("        let params = Parameters::new_box_with_simulation_parameters(simulation_parameters);\n");
-    if needs_name {
+    if needs_name || needs_context {
         out.push_str("        let mut params = params;\n");
+    }
+    if needs_context {
+        out.push_str("        params.__context = context;\n");
+    }
+    if needs_name {
         for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
             if let Some(input) = &parameter.instance_string {
                 let texts = input
@@ -599,8 +658,12 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str(
         "            model_param_given: boxed_zero_bool_array::<{ Self::PARAMETER_COUNT }>(),\n",
     );
-    out.push_str("            multiplicity: 1.0,\n");
-    out.push_str("            port_connected: [true; Self::TERMINAL_COUNT],\n");
+    if needs_context {
+        out.push_str("            multiplicity: context.multiplicity,\n            port_connected: std::array::from_fn(|i| i < context.connected_terminals),\n");
+    } else {
+        out.push_str("            multiplicity: 1.0,\n");
+        out.push_str("            port_connected: [true; Self::TERMINAL_COUNT],\n");
+    }
     out.push_str("            stamp_state: StampState::new_box(),\n");
     if idtmod_state_count > 0 {
         writeln!(out, "            idtmod_state: vec![GeneratedIdtModState::default(); {idtmod_state_count}].into_boxed_slice().try_into().expect(\"generated idtmod state shape\"),").unwrap();
@@ -1322,65 +1385,7 @@ pub(super) fn generate_state_file_with_extensions(
         }
     }
     out.push_str("    }\n\n");
-    out.push_str("    #[inline]\n");
-    out.push_str(
-        "    pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), String> {\n",
-    );
-    out.push_str("        if multiplicity.is_finite() && multiplicity > 0.0 {\n");
-    if !extensions.set_multiplicity_hook.is_empty() {
-        out.push_str(
-            "            let changed = self.multiplicity.to_bits() != multiplicity.to_bits();\n",
-        );
-    }
-    out.push_str("            self.multiplicity = multiplicity;\n");
-    if !extensions.set_multiplicity_hook.is_empty() {
-        out.push_str("            if changed {\n");
-        for line in extensions.set_multiplicity_hook.lines() {
-            if !line.trim().is_empty() {
-                out.push_str("                ");
-                out.push_str(line.trim_end());
-                out.push('\n');
-            }
-        }
-        out.push_str("            }\n");
-    }
-    out.push_str("            Ok(())\n");
-    out.push_str("        } else {\n");
-    out.push_str(
-        "            Err(format!(\"instance multiplicity 'm' must be finite and > 0.0, got {}\", multiplicity))\n",
-    );
-    out.push_str("        }\n");
-    out.push_str("    }\n\n");
-    // `$port_connected` reads these flags. A card may leave trailing
-    // terminals out; the instance still has every terminal, the omitted ones
-    // on node 0, and reads them unconnected, as the `.va` route does.
-    out.push_str(
-        "    /// Mark the first `connected` external terminals as the ones the card connects.\n",
-    );
-    out.push_str(
-        "    pub fn set_connected_terminals(&mut self, connected: usize) -> Result<(), String> {\n",
-    );
-    out.push_str("        if connected > Self::TERMINAL_COUNT {\n");
-    out.push_str(
-        "            return Err(format!(\"a card connects {} terminals, but the module declares {}\", connected, Self::TERMINAL_COUNT));\n",
-    );
-    out.push_str("        }\n");
-    out.push_str("        let mut flags = [false; Self::TERMINAL_COUNT];\n");
-    out.push_str("        for (index, flag) in flags.iter_mut().enumerate() {\n");
-    out.push_str("            *flag = index < connected;\n");
-    out.push_str("        }\n");
-    out.push_str("        if flags != self.port_connected {\n");
-    out.push_str("            self.port_connected = flags;\n");
-    for line in extensions.set_multiplicity_hook.lines() {
-        if !line.trim().is_empty() {
-            out.push_str("            ");
-            out.push_str(line.trim_end());
-            out.push('\n');
-        }
-    }
-    out.push_str("        }\n");
-    out.push_str("        Ok(())\n");
-    out.push_str("    }\n\n");
+    emit_context_setters(&mut out, extensions, needs_context);
     out.push_str("    /// Whether the card connects external terminal `terminal`.\n");
     out.push_str("    pub fn port_connected(&self, terminal: usize) -> Option<bool> {\n");
     out.push_str("        self.port_connected.get(terminal).copied()\n");
@@ -1583,6 +1588,103 @@ pub(super) fn generate_state_file_with_extensions(
         writeln!(out, "use {}::rspice_limexp;", options.runtime_path).unwrap();
     }
     Ok(compact_generated_indentation(&out))
+}
+
+fn emit_context_setters(out: &mut String, extensions: &StateFileExtensions, needs_context: bool) {
+    if needs_context {
+        out.push_str(
+            r#"    /// Re-evaluate dependent defaults atomically for a new instance environment.
+    pub fn set_parameter_context(&mut self, context: ParameterContext) -> Result<(), String> {
+        context.validate()?;
+        let previous = self.params.__context;
+        if context == previous { return Ok(()); }
+        self.params.__context = context;
+        self.model_params.__context = context;
+        if let Err(error) = self.finalize_parameters() {
+            self.params.__context = previous;
+            self.model_params.__context = previous;
+            return Err(error);
+        }
+        self.port_connected = std::array::from_fn(|i| i < context.connected_terminals);
+        self.multiplicity = context.multiplicity;
+"#,
+        );
+        for line in extensions.set_multiplicity_hook.lines() {
+            writeln!(out, "        {line}").unwrap();
+        }
+        out.push_str(r#"        Ok(())
+    }
+
+    pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), String> {
+        self.set_parameter_context(ParameterContext { multiplicity, ..self.params.__context })
+    }
+
+    pub fn set_connected_terminals(&mut self, connected_terminals: usize) -> Result<(), String> {
+        self.set_parameter_context(ParameterContext { connected_terminals, ..self.params.__context })
+    }
+
+"#);
+        return;
+    }
+    out.push_str("    #[inline]\n");
+    out.push_str(
+        "    pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), String> {\n",
+    );
+    out.push_str("        if multiplicity.is_finite() && multiplicity > 0.0 {\n");
+    if !extensions.set_multiplicity_hook.is_empty() {
+        out.push_str(
+            "            let changed = self.multiplicity.to_bits() != multiplicity.to_bits();\n",
+        );
+    }
+    out.push_str("            self.multiplicity = multiplicity;\n");
+    if !extensions.set_multiplicity_hook.is_empty() {
+        out.push_str("            if changed {\n");
+        for line in extensions.set_multiplicity_hook.lines() {
+            if !line.trim().is_empty() {
+                out.push_str("                ");
+                out.push_str(line.trim_end());
+                out.push('\n');
+            }
+        }
+        out.push_str("            }\n");
+    }
+    out.push_str("            Ok(())\n");
+    out.push_str("        } else {\n");
+    out.push_str(
+        "            Err(format!(\"instance multiplicity 'm' must be finite and > 0.0, got {}\", multiplicity))\n",
+    );
+    out.push_str("        }\n");
+    out.push_str("    }\n\n");
+    // `$port_connected` reads these flags. A card may leave trailing
+    // terminals out; the instance still has every terminal, the omitted ones
+    // on node 0, and reads them unconnected, as the `.va` route does.
+    out.push_str(
+        "    /// Mark the first `connected` external terminals as the ones the card connects.\n",
+    );
+    out.push_str(
+        "    pub fn set_connected_terminals(&mut self, connected: usize) -> Result<(), String> {\n",
+    );
+    out.push_str("        if connected > Self::TERMINAL_COUNT {\n");
+    out.push_str(
+        "            return Err(format!(\"a card connects {} terminals, but the module declares {}\", connected, Self::TERMINAL_COUNT));\n",
+    );
+    out.push_str("        }\n");
+    out.push_str("        let mut flags = [false; Self::TERMINAL_COUNT];\n");
+    out.push_str("        for (index, flag) in flags.iter_mut().enumerate() {\n");
+    out.push_str("            *flag = index < connected;\n");
+    out.push_str("        }\n");
+    out.push_str("        if flags != self.port_connected {\n");
+    out.push_str("            self.port_connected = flags;\n");
+    for line in extensions.set_multiplicity_hook.lines() {
+        if !line.trim().is_empty() {
+            out.push_str("            ");
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+    out.push_str("        }\n");
+    out.push_str("        Ok(())\n");
+    out.push_str("    }\n\n");
 }
 
 /// The module's [`crate::canonical_ir::ground_reference`] as a constant of the
@@ -2073,9 +2175,10 @@ struct ParameterBindings<'a> {
     simparams: Vec<rspice_veriloga_runtime::SimulationParameter>,
 }
 
-fn parameter_simparam_queries(
+fn parameter_setup_inputs(
     artifact: &CanonicalIrArtifact,
-) -> Vec<rspice_veriloga_runtime::SimulationParameter> {
+) -> (Vec<rspice_veriloga_runtime::SimulationParameter>, bool) {
+    let mut needs_context = false;
     let mut pending = Vec::new();
     for parameter in &artifact.mir.parameters {
         if let Some(default) = &parameter.default_expr {
@@ -2110,6 +2213,10 @@ fn parameter_simparam_queries(
         }
         match &artifact.mir.expressions[index].kind {
             HirExprKind::SystemFunction { name, args } | HirExprKind::Call { name, args } => {
+                needs_context |= matches!(
+                    name.as_str(),
+                    "$temperature" | "$vt" | "$thermal_vt" | "$mfactor" | "$port_connected"
+                );
                 if name
                     .trim_start_matches('$')
                     .eq_ignore_ascii_case("simparam")
@@ -2145,7 +2252,7 @@ fn parameter_simparam_queries(
         }
     }
     queries.sort_by_key(|parameter| *parameter as u8);
-    queries
+    (queries, needs_context)
 }
 
 // Only invariant defaults are installed here. Symbolic defaults run once,
@@ -3138,6 +3245,46 @@ fn lower_parameter_default_expr(
 
     match &expression.kind {
         HirExprKind::Number { value, .. } => Ok(format_f64(*value)),
+        HirExprKind::SystemFunction { name, args } if name == "$temperature" && args.is_empty() => {
+            Ok("params.__context.temperature".into())
+        }
+        HirExprKind::SystemFunction { name, args } if name == "$mfactor" && args.is_empty() => {
+            Ok("params.__context.multiplicity".into())
+        }
+        HirExprKind::SystemFunction { name, args }
+            if matches!(name.as_str(), "$vt" | "$thermal_vt") =>
+        {
+            let temperature = match args.as_slice() {
+                [] => "params.__context.temperature".to_owned(),
+                [arg] => {
+                    lower_parameter_default_expr(artifact, *arg, parameter_fields, parameter_given)?
+                }
+                _ => return Err(unsupported(artifact, "$vt expects zero or one argument")),
+            };
+            Ok(format!(
+                "(({temperature}) * params.__context.thermal_voltage_per_kelvin)"
+            ))
+        }
+        HirExprKind::SystemFunction { name, args } if name == "$port_connected" => {
+            if let [port] = args.as_slice()
+                && let HirExprKind::Identifier { name } =
+                    &artifact.mir.expressions[usize::from(*port)].kind
+                && let Some(index) = artifact
+                    .hir
+                    .ports
+                    .iter()
+                    .position(|port| port.name == *name)
+            {
+                Ok(format!(
+                    "if params.__context.connected_terminals > {index} {{ 1.0 }} else {{ 0.0 }}"
+                ))
+            } else {
+                Err(unsupported(
+                    artifact,
+                    "$port_connected expects a module port",
+                ))
+            }
+        }
         HirExprKind::ArrayIndex {
             operand,
             lower,

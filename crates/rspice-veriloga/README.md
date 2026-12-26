@@ -223,6 +223,14 @@ unsupported.
 
 ### Embedding generated models
 
+When defaults read temperature, thermal voltage, multiplicity or port
+connectivity, the generated state module exposes `ParameterContext`. Pass
+the run's values to `Instance::try_new_with_parameter_context` before range
+validation. The ordinary constructor assumes 300.15 K, the runtime's default
+k/q, unit multiplicity and all ports connected. Use `set_parameter_context`
+to refresh dependent defaults atomically when these settings change.
+Bounds and equation tolerances can use a parameter that captures a query.
+
 Use the [generated filter and timing checks](tests/canonical_device/filter_host.rs)
 as a host example. Schedule the time returned by `next_filter_event_time`.
 For a known `transition` input step, pass its time to
@@ -472,6 +480,7 @@ forms use dedicated kernels in analog and digital expressions. Use them
 when subtracting one from an exponential or adding a small value to one
 would lose precision. The derivative of `expm1(x)` uses `exp(x)` even when
 the function value rounds to −1. The logarithm uses the spelling `ln1p`.
+For a base-two exponential, use `pow(2.0, x)`. The `exp2` extension is unsupported.
 
 Use digits on both sides of a decimal point in HDL, for example `0.5` and
 `12.0`. The [lexer](src/lexer.rs) rejects `.5` and `12.`. Deeply nested

@@ -2063,6 +2063,51 @@ for v in [-0.75_f64,0.0,1.25] {
 }
 
 #[test]
+fn generated_defaults_capture_context_and_roll_back_invalid_changes() {
+    let (state, stamp, noise) = generated_parts(
+        "module setup(p,n); inout p,n; electrical p,n;
+         parameter real g=2;
+         parameter real a=$temperature+g;
+         parameter real b=$vt(g);
+         parameter real c=$vt;
+         parameter real d=$mfactor+g from [0:10];
+         parameter real e=$port_connected(n)?g:1;
+         analog I(p,n)<+(a+b+c+d+e)*V(p,n); endmodule",
+        "instance defaults",
+    );
+    run_generated_main(
+        "instance defaults",
+        &state,
+        &stamp,
+        &noise,
+        r#"
+use device::state::{Instance,ParameterContext};
+let mut instance=Instance::new(&[1,0]);
+assert_eq!(instance.parameter_state("d"),Some((3.0,false)));
+assert_eq!(instance.parameter_state("e"),Some((2.0,false)));
+let context=ParameterContext {
+    temperature:360.0, thermal_voltage_per_kelvin:0.125,
+    multiplicity:5.0, connected_terminals:1,
+};
+let other=Instance::try_new_with_parameter_context(&[1,0],&[],&Default::default(),context).unwrap();
+instance.set_parameter_context(context).unwrap();
+assert_eq!(instance.params.values,other.params.values);
+instance.set_parameter("g",3.0).unwrap();
+assert_eq!(instance.params.values,[3.0,363.0,0.375,45.0,8.0,1.0]);
+assert!(instance.set_multiplicity(8.0).is_err());
+assert!(instance.set_connected_terminals(3).is_err());
+instance.finalize_parameters().unwrap();
+assert_eq!(instance.params.values,[3.0,363.0,0.375,45.0,8.0,1.0]);
+assert_eq!(instance.port_connected(1),Some(false));
+instance.set_connected_terminals(2).unwrap();
+instance.set_multiplicity(7.0).unwrap();
+assert_eq!(instance.params.values,[3.0,363.0,0.375,45.0,10.0,3.0]);
+"#,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+}
+
+#[test]
 fn generated_setup_checks_array_selectors_and_limexp_bounds_after_overrides() {
     let (state, stamp, noise) = generated_parts(
         "module setup(p); inout p; electrical p;
