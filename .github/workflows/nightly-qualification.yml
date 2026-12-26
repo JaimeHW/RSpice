@@ -414,7 +414,8 @@ jobs:
         env:
           RUST_MIN_STACK: "67108864"
         run: >-
-          python3 tools/ci/checked_tests.py --require rspice-veriloga-golden=9
+          python3 tools/ci/checked_tests.py --require rspice-veriloga-golden=10
+          --require rspice-veriloga-golden=report_keeps_every_mismatch_and_distinguishes_a_gap
           --require veriloga_golden=every_builtin_evaluates_finitely_at_its_probe_points --
           cargo test --locked --release -p rspice-conformance --features veriloga-builtins
           --bin rspice-veriloga-golden --test veriloga_golden --no-fail-fast -- --test-threads=1
