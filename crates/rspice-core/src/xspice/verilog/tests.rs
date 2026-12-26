@@ -1643,6 +1643,55 @@ fn bench(source: &str, plusargs: &[&str]) -> HdlTestbenchReport {
     )
 }
 
+/// Section 11. A #0 sees the old values before both nonblocking swaps.
+/// The delayed enable samples the old a and wakes the expression once.
+/// Icarus 13 and Verilator 5.048 (--timing) agree on this event order.
+#[test]
+fn inactive_swaps_and_delayed_enables_preserve_expression_edges() {
+    let trace = both_orders(
+        r#"module top;
+  reg a, b, clk, en;
+  reg [7:0] state;
+  always @(posedge clk) begin
+    a <= b;
+    b <= a;
+    state <= {state[6:0], a ^ b};
+    en <= #2 a;
+    $display("sample %b%b%b %b", a, b, en, state);
+  end
+  always @(posedge (en && b)) $display("gate %b%b%b %b", a, b, en, state);
+  initial begin
+    a = 0; b = 1; clk = 0; en = 0; state = 8'h55;
+    repeat (3) begin
+      #5 clk = 1;
+      #0 $display("inactive %b%b%b %b", a, b, en, state);
+      #1 $display("commit %b%b%b %b", a, b, en, state);
+      #2 $display("delay %b%b%b %b", a, b, en, state);
+      #2 clk = 0;
+    end
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        trace,
+        "sample 010 01010101\n\
+         inactive 010 01010101\n\
+         commit 100 10101011\n\
+         delay 100 10101011\n\
+         sample 100 10101011\n\
+         inactive 100 10101011\n\
+         commit 010 01010111\n\
+         gate 011 01010111\n\
+         delay 011 01010111\n\
+         sample 011 01010111\n\
+         inactive 011 01010111\n\
+         commit 101 10101111\n\
+         delay 100 10101111\n"
+    );
+}
+
 /// What one testbench prints under the source start order, after checking
 /// that the reverse start order prints the same.
 fn both_orders(source: &str) -> String {
