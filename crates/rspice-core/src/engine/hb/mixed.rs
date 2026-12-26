@@ -80,15 +80,20 @@ impl Forcing {
                 "a high-impedance transition changes the D/A conductance during the period",
             ));
         }
-        let controls = host.settled_digital_inputs().collect::<Vec<_>>();
-        if self
-            .steps
-            .last()
-            .is_none_or(|step| step.controls != controls || step.rhs != rhs)
-        {
+        // A signed-zero change can move atan2 across its branch cut.
+        let bits = |(slot, value): (usize, f64)| (slot, value.to_bits());
+        if self.steps.last().is_none_or(|step| {
+            step.rhs != rhs
+                || !step
+                    .controls
+                    .iter()
+                    .copied()
+                    .map(bits)
+                    .eq(host.settled_digital_inputs().map(bits))
+        }) {
             self.steps.push(HbForcingStep {
                 phase,
-                controls,
+                controls: host.settled_digital_inputs().collect(),
                 rhs,
             });
         }

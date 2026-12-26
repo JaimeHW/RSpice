@@ -284,6 +284,31 @@ fn harmonic_balance_integrates_the_actual_edges_before_the_rc() {
     }
 }
 
+#[test]
+fn harmonic_balance_preserves_signed_zero_edges_in_real_controls() {
+    use rspice_core::Complex64;
+    use rspice_core::analysis::HbConfig;
+    let wave = driver(
+        "real x; initial x=0.0;
+         always begin #5 x=-0.0; #5 x=0.0; end
+         analog I(y)<+(V(y)-atan2(x,-1.0))/1000.0;",
+        false,
+    );
+    let hb = Engine::default()
+        .run_hb(&wave.deck, HbConfig::new(100e6).with_harmonics(5))
+        .unwrap();
+    let y = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|v| v.node_name.eq_ignore_ascii_case("y"))
+        .unwrap();
+    // The +/- pi square wave has a 4 V sine fundamental before the 5 ns RC.
+    let expected = Complex64::new(0., -4.) / Complex64::new(1., std::f64::consts::PI);
+    assert!(y.dc().abs() < 2e-6, "dc {}", y.dc());
+    assert!((y.coefficients[1] - expected).norm() < 2e-6);
+}
+
 /// A held charge creates impulses at both edges, including the period seam.
 /// Check their phase and magnitude independently of the collocation grid.
 #[test]
