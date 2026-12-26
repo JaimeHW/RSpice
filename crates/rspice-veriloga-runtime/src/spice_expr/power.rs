@@ -40,6 +40,11 @@ pub fn normalize_expression_boundary(value: Value, dialect: ExpressionDialect) -
 /// fractional exponent: `(-8)^(2/3)` and `(-2)^2.5` are 0.
 #[inline]
 pub fn real_pow(base: Value, exponent: Value) -> Value {
+    // The square is by far the most common power. Its product is the nearest
+    // double to it, and takes a fraction of a library call.
+    if exponent == 2.0 {
+        return base * base;
+    }
     if base.is_nan() || base >= 0.0 || !exponent.is_finite() || exponent.fract() == 0.0 {
         return base.powf(exponent);
     }
@@ -165,6 +170,9 @@ pub fn real_pow_with_derivative(
     if !base.is_finite() || !exponent.is_finite() {
         return derivative_pair(value, Value::NAN);
     }
+    if exponent == 2.0 && d_exponent == 0.0 {
+        return derivative_pair(value, d_base * exponent * base);
+    }
 
     if base > 0.0 {
         let mut derivative = Derivative::from(0.0);
@@ -280,6 +288,22 @@ fn power_base_direction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A square is its product to the last bit, and its slope twice the base
+    /// where the square itself leaves the doubles.
+    #[test]
+    fn a_square_is_a_product() {
+        for base in [0.0, -0.0, 0.1, -0.3, 1.0e-200, -7.0e180, 3.0f64.sqrt()] {
+            assert_eq!(real_pow(base, 2.0).to_bits(), (base * base).to_bits());
+            for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {
+                let (value, slope) =
+                    real_pow_with_derivative(base, 3.0.into(), 2.0, 0.0.into(), dialect)
+                        .expect("a power is differentiable");
+                assert_eq!(value.to_bits(), (base * base).to_bits());
+                assert!(slope == Derivative::from(6.0 * base), "{base}");
+            }
+        }
+    }
 
     /// QSPICE's power at a negative base: `.op` B-sources, the same through
     /// `**`, `^` and `pow()`.
