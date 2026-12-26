@@ -240,7 +240,9 @@ mod tests {
     use crate::xspice::event_scheduler::SchedulerLimits;
     use crate::xspice::verilog::MixedSignalHost;
     use rspice_veriloga::vm::IntegrationCoefficients;
-    use rspice_veriloga::{VerilogACompiler, device::VerilogADevice};
+    use rspice_veriloga::{
+        CompiledModel, CompilerOptions, VerilogACompiler, device::VerilogADevice,
+    };
     use rspice_veriloga_runtime::{AnalogTaskArgument, AnalogTaskKind};
 
     fn calls(circuit: &mut CircuitData) -> Vec<(String, String, u32, f64, i64)> {
@@ -265,6 +267,19 @@ mod tests {
 
     #[test]
     fn delivery_preserves_identity_order_and_acceptance_across_runtime_and_mixed_hosts() {
+        // Other analog statements share the site's number space. Match the
+        // authored calls by source position, including the two on one line.
+        fn finish_sites(model: &CompiledModel) -> [u32; 3] {
+            let mut sites = model.analog_task_origins.iter().collect::<Vec<_>>();
+            sites.sort_by_key(|origin| model.analog_task(origin.site).unwrap().span.start);
+            let [initial, first, second] = sites.as_slice() else {
+                panic!("expected three distinct finish sites");
+            };
+            assert_eq!([initial.line, first.line, second.line], [3, 5, 5]);
+            assert_ne!(first.site, second.site);
+            [initial.site, first.site, second.site]
+        }
+
         let source = r#"module task_source(p,n);
 inout p,n; electrical p,n;
 analog initial $finish(0);
@@ -275,6 +290,7 @@ end
 endmodule"#;
         let compiler = VerilogACompiler::default();
         let runtime = compiler.compile_runtime(source, None).unwrap();
+        let [runtime_initial, _, _] = finish_sites(&runtime.model);
         let device = VerilogADevice::try_new_with_canonical_ir(
             "xruntime",
             runtime.model,
@@ -293,6 +309,13 @@ endmodule"#;
                 "analog initial",
                 "reg started; initial started=1; analog initial",
             );
+        let mixed = VerilogACompiler::new(CompilerOptions {
+            enable_ams: true,
+            ..CompilerOptions::default()
+        })
+        .compile_runtime(&mixed_source, None)
+        .unwrap();
+        let [mixed_initial, first, second] = finish_sites(&mixed.model);
         let mut host = MixedSignalHost::compile(
             &mixed_source,
             None,
@@ -306,6 +329,7 @@ endmodule"#;
             .unwrap();
         assert_eq!(initial_calls.len(), 1);
         assert_eq!(initial_calls[0].kind, AnalogTaskKind::Finish);
+        assert_eq!(initial_calls[0].site, mixed_initial);
         // This transport-level test deliberately resumes after consuming the
         // initial call. The engine instead returns a normal finish outcome.
         host.start_digital_execution().unwrap();
@@ -326,7 +350,13 @@ endmodule"#;
         circuit.mixed_signal_hosts[0].reject_trial().unwrap();
         assert_eq!(
             calls(&mut circuit),
-            vec![("xruntime".into(), "task_source".into(), 2, 0.0, 0)]
+            vec![(
+                "xruntime".into(),
+                "task_source".into(),
+                runtime_initial,
+                0.0,
+                0
+            )]
         );
         assert!(calls(&mut circuit).is_empty());
 
@@ -355,8 +385,8 @@ endmodule"#;
         assert_eq!(
             calls(&mut circuit),
             vec![
-                ("xmixed".into(), "mixed_tasks".into(), 4, 1e-9, 1),
-                ("xmixed".into(), "mixed_tasks".into(), 5, 1e-9, 2),
+                ("xmixed".into(), "mixed_tasks".into(), first, 1e-9, 1),
+                ("xmixed".into(), "mixed_tasks".into(), second, 1e-9, 2),
             ]
         );
         let device = circuit.veriloga_devices.get_mut(0).unwrap();
