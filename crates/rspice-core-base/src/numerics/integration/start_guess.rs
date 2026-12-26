@@ -129,7 +129,11 @@ impl StartGuess {
         let Some((nodes, relative, absolute)) = self.judged else {
             return;
         };
-        if self.held == 0 || self.differences.len() != solution.len() || !(dt > 0.0) {
+        if self.held == 0
+            || self.differences.len() != solution.len()
+            || dt <= 0.0
+            || !dt.is_finite()
+        {
             self.differences.clear();
             (self.differences).extend(solution.iter().map(|&value| {
                 let mut differences = [0.0; POINTS];
