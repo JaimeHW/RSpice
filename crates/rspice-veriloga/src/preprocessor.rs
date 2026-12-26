@@ -603,6 +603,8 @@ struct Substitution {
 
 /// Compile once per definition, including definitions supplied by the host.
 struct DefinedMacro {
+    // Source F() requires parentheses even though its parameter list is empty.
+    function_like: bool,
     site: Option<std::sync::Arc<origins::Definition>>,
     def: MacroDef,
     substitutions: Box<[Substitution]>,
@@ -747,6 +749,7 @@ impl Preprocessor {
         self.macros.insert(
             name.into(),
             DefinedMacro {
+                function_like: !def.params.is_empty(),
                 def,
                 substitutions,
                 site: None,
@@ -2122,11 +2125,7 @@ impl Preprocessor {
     fn invocation_needs_more_input(&self, text: &str) -> bool {
         let mut chars = TextCursor { text, at: 0 };
         while let Some((_, name)) = chars.invocation() {
-            if self
-                .macros
-                .get(name)
-                .is_some_and(|m| !m.def.params.is_empty())
-            {
+            if self.macros.get(name).is_some_and(|m| m.function_like) {
                 let Some(end) = invocation_end(text, chars.at) else {
                     return true;
                 };
@@ -2313,20 +2312,22 @@ impl Preprocessor {
                 ));
             };
 
-            let params_str = &after_paren[..close_paren];
+            let params_str = after_paren[..close_paren].trim();
             let params: Vec<String> = params_str
                 .split(',')
                 .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
+                .filter(|_| !params_str.is_empty())
                 .collect();
 
+            let mut seen = HashSet::new();
             for param in &params {
                 let valid = !param.is_empty()
                     && param
                         .chars()
                         .next()
                         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                    && macro_name(param) == param;
+                    && macro_name(param) == param
+                    && seen.insert(param);
                 if !valid {
                     return Err(PreprocessorError::new(
                         format!("Invalid macro parameter '{}' for `{}", param, name),
@@ -2343,6 +2344,7 @@ impl Preprocessor {
             self.define(name, MacroDef::simple(body));
         }
         if let Some(definition) = self.macros.get_mut(name) {
+            definition.function_like = after_name.starts_with('(');
             definition.site = Some(std::sync::Arc::new(origins::Definition {
                 path: self
                     .current_file
@@ -2555,7 +2557,7 @@ impl Preprocessor {
                 {
                     continue;
                 }
-                if !definition.def.params.is_empty() {
+                if definition.function_like {
                     cursor.at = invocation_end(cursor.text, cursor.at)?;
                 }
             }
@@ -2624,7 +2626,7 @@ impl Preprocessor {
             let before = result.len();
             if let Some(definition) = self.macros.get(name) {
                 let arity = definition.def.params.len();
-                let args = if arity == 0 {
+                let args = if !definition.function_like {
                     Vec::new()
                 } else {
                     chars.skip_whitespace();
@@ -2637,13 +2639,16 @@ impl Preprocessor {
                             line_num,
                         ));
                     }
-                    let args = Self::parse_macro_args(&mut chars).map_err(|error| {
+                    let mut args = Self::parse_macro_args(&mut chars).map_err(|error| {
                         PreprocessorError::new(
                             format!("Malformed arguments for macro `{name}: {error}"),
                             self.current_file.clone(),
                             line_num,
                         )
                     })?;
+                    if arity == 0 && args.as_slice() == [""] {
+                        args.clear();
+                    }
                     if args.len() != arity {
                         return Err(PreprocessorError::new(
                             format!(
@@ -3094,6 +3099,28 @@ mod tests {
         // "(1e-12)", not a function-like macro with a bogus parameter.
         let out = pp("`define GMIN (1e-12)\ng = `GMIN;\n");
         assert!(out.contains("g = (1e-12);"), "got: {out}");
+    }
+
+    #[test]
+    fn empty_formals_require_and_consume_empty_parentheses() {
+        let out = pp("`define F() 3\n`define OBJ f\n`F() `F (/*empty*/) `OBJ()\n");
+        assert_eq!(out.trim(), "3 3 f()");
+        assert_eq!(pp("`define F() 3\n`F(\n)\n").trim(), "3");
+        assert_eq!(pp("`define F(x) (x)\n`F()\n").trim(), "()");
+        for call in ["`F", "`F(1)", "`F(,)"] {
+            let source = format!("`define F() 3\n{call}\n");
+            assert!(
+                Preprocessor::new().preprocess_source(&source).is_err(),
+                "{call}"
+            );
+        }
+        for formals in ["x,x", "x,,y", ",x", "x,"] {
+            let source = format!("`define F({formals}) 3\n");
+            assert!(
+                Preprocessor::new().preprocess_source(&source).is_err(),
+                "{formals}"
+            );
+        }
     }
 
     #[test]
