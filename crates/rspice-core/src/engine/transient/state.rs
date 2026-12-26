@@ -2423,6 +2423,8 @@ mod tests {
             let mut rhs = vec![0.0; circuit.matrix_size()];
             voltage[pos] = vd;
             matrix.clear_values();
+            // Probe the authored voltage. A Newton trial with no previous
+            // junction voltage would linearize at Vcrit on its first call.
             circuit.diodes.stamp_charge_companions(
                 &mut matrix,
                 &mut rhs,
@@ -2430,7 +2432,7 @@ mod tests {
                 &coeff,
                 0.25,
                 &history,
-                false,
+                true,
             );
             let charge = vd - 0.5 * vd * vd;
             let current = (charge - 0.375) / 0.25;
