@@ -122,6 +122,36 @@ fn the_lrm_connect_module_pulls_its_node_by_each_drivers_state() {
     }
 }
 
+#[test]
+fn driver_state_accepts_wide_indices_and_rejects_negative_unknown_or_missing_drivers() {
+    let with_index = |index: &str| {
+        LRM_EXAMPLE.replace("$driver_state(d, i)", &format!("$driver_state(d, {index})"))
+    };
+    // 33 zero bits and the integer loop variable give a 65-bit index.
+    let source = Source::new(&with_index("{33'd0, i}"));
+    let netlist = Netlist::parse(&lrm_deck(&source)).unwrap();
+    let result = Engine::default().run_tran(&netlist, 40e-9, 0.1e-9).unwrap();
+    for (time, ones) in [(5e-9, 0.0), (15e-9, 1.0), (25e-9, 2.0), (35e-9, 3.0)] {
+        let node = voltage(&result, "n1", time);
+        assert!((node - lrm_node(ones, 3.0 - ones)).abs() < 1e-6);
+    }
+
+    for index in [
+        "1'sb1",
+        "-1",
+        "3",
+        "65'h1_0000_0000_0000_0000",
+        "{1'bx,64'd0}",
+        "{1'bz,64'd1}",
+    ] {
+        let error = refusal(&with_index(index), lrm_deck);
+        assert!(
+            error.contains("$driver_state") && error.contains("names no driver"),
+            "{index}: {error}"
+        );
+    }
+}
+
 /// A checkpoint between two driver updates resumes onto the unbroken run's
 /// accepted points exactly: the connect module's view of its drivers, and
 /// the update count it waits on, are part of the state.

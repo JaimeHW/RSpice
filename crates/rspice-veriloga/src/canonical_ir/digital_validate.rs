@@ -1130,18 +1130,19 @@ impl CanonicalDigitalPlan {
                                 "digital time query has the wrong value domain or width",
                             ));
                         }
-                        CfgValueKind::DigitalDriverQuery { query, port, index }
-                            if value.value_type
-                                != (CfgValueType::FourState {
-                                    width: query.bit_width(),
-                                })
-                                || !matches!(
-                                    function.value(*index).value_type,
-                                    CfgValueType::FourState { .. } | CfgValueType::Integer
-                                )
-                                || self
-                                    .signal(*port)
-                                    .is_none_or(|signal| signal.kind.is_real()) =>
+                        CfgValueKind::DigitalDriverQuery {
+                            query, port, index, ..
+                        } if value.value_type
+                            != (CfgValueType::FourState {
+                                width: query.bit_width(),
+                            })
+                            || !matches!(
+                                function.value(*index).value_type,
+                                CfgValueType::FourState { .. } | CfgValueType::Integer
+                            )
+                            || self
+                                .signal(*port)
+                                .is_none_or(|signal| signal.kind.is_real()) =>
                         {
                             return Err(error(
                                 "driver access query has the wrong value domain or names no \

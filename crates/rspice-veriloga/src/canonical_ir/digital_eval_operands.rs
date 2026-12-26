@@ -573,17 +573,11 @@ pub(crate) fn driver_query<O: DigitalOperands + ?Sized, E: DigitalEnvironment + 
     query: super::super::digital::DigitalDriverQuery,
     port: DigitalSignalId,
     index: ValueId,
+    signed: bool,
 ) -> Result<DigitalScalar, DigitalEvalError> {
     let index = if query.takes_index() {
-        match ops.operand(index)? {
-            OperandRef::Integer(value) => u64::try_from(value).ok(),
-            // A negative `integer` reads as a large index, past every driver.
-            OperandRef::FourState(value) => value.to_u64(),
-            OperandRef::Real(_) => None,
-            OperandRef::Effect => {
-                return Err(DigitalEvalError::EffectValueRead(index));
-            }
-        }
+        ops.selection_index(index, signed)?
+            .and_then(|i| u64::try_from(i).ok())
     } else {
         Some(0)
     };
@@ -620,15 +614,11 @@ pub(crate) fn resolver_driver<O: DigitalOperands + ?Sized, E: DigitalEnvironment
     ops: &O,
     environment: &E,
     index: ValueId,
+    signed: bool,
 ) -> Result<DigitalScalar, DigitalEvalError> {
-    let offset = match ops.operand(index)? {
-        OperandRef::Integer(value) => usize::try_from(value).ok(),
-        OperandRef::FourState(value) => {
-            value.to_u64().and_then(|value| usize::try_from(value).ok())
-        }
-        OperandRef::Real(_) => None,
-        OperandRef::Effect => return Err(DigitalEvalError::EffectValueRead(index)),
-    };
+    let offset = ops
+        .selection_index(index, signed)?
+        .and_then(|i| usize::try_from(i).ok());
     // Section 7.4.6: a read outside an unpacked array's bounds answers the
     // element type's default, which for `real` is 0.0. A negative index, an
     // `x` one and one past the last driver all read as out of bounds.

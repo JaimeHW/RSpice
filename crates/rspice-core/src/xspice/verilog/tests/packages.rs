@@ -241,6 +241,32 @@ endmodule
     assert_eq!(stdout(&report), "n=1.750000\n");
 }
 
+#[test]
+fn resolver_driver_selection_honors_the_entire_signed_or_unsigned_index() {
+    // The valid indices select 3.5 and 8.5. Every other read contributes
+    // the real default. A truncated index would alias one of those two.
+    let source = r#"`begin_keywords "1800-2017"
+package pk;
+  function real choose(input real drivers[]);
+    begin
+      choose = 100.0 * drivers[65'd0] + 10.0 * drivers[128'd1] + drivers[1'b1]
+             + drivers[1'sb1] + drivers[-1] + drivers[2] + drivers[65'h1_0000_0000_0000_0000]
+             + drivers[65'bx] + drivers[128'bz] + drivers[{1'bx,64'd1}] + drivers[{1'bz,64'd0}];
+    end
+  endfunction
+  nettype real rnet with choose;
+endpackage
+module top;
+  pk::rnet n;
+  assign n = 3.5;
+  assign n = 8.5;
+  initial #1 $display("n=%f", n);
+endmodule
+`end_keywords
+"#;
+    assert_eq!(stdout(&bench(source, &[])), "n=443.500000\n");
+}
+
 /// A net's resolution reaches its function through the nettype's own scope:
 /// the module declares a net of a package's nettype without importing the
 /// function, which section 6.6.7 binds where the nettype is declared.

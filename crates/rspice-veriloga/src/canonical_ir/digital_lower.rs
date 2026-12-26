@@ -6766,7 +6766,9 @@ impl ProcessLowerer<'_> {
                     );
                     return self.unknown(query.bit_width());
                 };
-                let index = match function.args.get(1).filter(|_| query.takes_index()) {
+                let operand = function.args.get(1).filter(|_| query.takes_index());
+                let signed = operand.is_some_and(|index| self.self_signed(index));
+                let index = match operand {
                     Some(index) => self.expression(block, index),
                     None => self.builder.push(
                         block,
@@ -6779,7 +6781,12 @@ impl ProcessLowerer<'_> {
                     CfgValueType::FourState {
                         width: query.bit_width(),
                     },
-                    CfgValueKind::DigitalDriverQuery { query, port, index },
+                    CfgValueKind::DigitalDriverQuery {
+                        query,
+                        port,
+                        index,
+                        signed,
+                    },
                 )
             }
             Expression::SystemFunction(function)

@@ -506,7 +506,7 @@ enum Work<'a> {
     ArrayRead(BlockId, &'a SmolStr, Span, bool),
     /// `drivers[i]` of a nettype resolution function's driver array, with
     /// the index already lowered (IEEE 1800-2017 section 6.6.7).
-    ResolverDriver(BlockId),
+    ResolverDriver(BlockId, bool),
     ArrayOffset(BlockId, Vec<(i64, i64)>, Vec<bool>),
     BitSelect(BlockId, ValueId, VectorBounds, bool),
     ArraySelect(BlockId, &'a crate::ast::ArraySelectExpr, VectorBounds),
@@ -648,12 +648,12 @@ pub(super) fn lower_prepared(
                 });
                 continue;
             }
-            Work::ResolverDriver(block) => {
+            Work::ResolverDriver(block, signed) => {
                 let index = values.pop().expect("driver index");
                 values.push(lowerer.builder.push(
                     block,
                     CfgValueType::Real,
-                    CfgValueKind::DigitalResolverDriver { index },
+                    CfgValueKind::DigitalResolverDriver { index, signed },
                 ));
                 continue;
             }
@@ -841,7 +841,10 @@ pub(super) fn lower_prepared(
             // value of one driver of the net being resolved, which the
             // kernel answers at the index asked for (section 6.6.7).
             Expression::ArrayAccess(access) if lowerer.is_driver_array(&access.array) => {
-                pending.push(Work::ResolverDriver(block));
+                pending.push(Work::ResolverDriver(
+                    block,
+                    shapes.get(&access.index).signed,
+                ));
                 pending.push(Work::Expression(
                     block,
                     &access.index,

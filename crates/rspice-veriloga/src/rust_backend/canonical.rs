@@ -595,13 +595,13 @@ fn kernel_region_metrics(
                 write!(out, "digital-delay-ticks:{input:?}:{signed}")
             }
             CfgValueKind::DigitalTime { query } => write!(out, "digital-time:{query:?}"),
-            CfgValueKind::DigitalDriverQuery { query, port, .. } => {
-                write!(out, "digital-driver-query:{query:?}:{}", usize::from(*port))
+            CfgValueKind::DigitalDriverQuery { query, port, signed, .. } => {
+                write!(out, "digital-driver-query:{query:?}:{}:{signed}", usize::from(*port))
             }
             CfgValueKind::DigitalResolverDriverCount => {
                 write!(out, "digital-resolver-driver-count")
             }
-            CfgValueKind::DigitalResolverDriver { .. } => write!(out, "digital-resolver-driver"),
+            CfgValueKind::DigitalResolverDriver { signed, .. } => write!(out, "digital-resolver-driver:{signed}"),
             CfgValueKind::DigitalAnalogVariable { probe, array_index } => {
                 write!(out, "digital-analog-variable:{probe}:{array_index:?}")
             }

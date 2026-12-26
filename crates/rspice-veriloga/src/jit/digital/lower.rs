@@ -1616,14 +1616,19 @@ impl<'p> Lowering<'p> {
                     cx.plan.timing.precision_exponent,
                 )
             }),
-            CfgValueKind::DigitalDriverQuery { query, port, index } => self.node(id, move |cx| {
-                operands::driver_query(&cx.ops(), &*cx.environment, id, query, port, index)
+            CfgValueKind::DigitalDriverQuery {
+                query,
+                port,
+                index,
+                signed,
+            } => self.node(id, move |cx| {
+                operands::driver_query(&cx.ops(), &*cx.environment, id, query, port, index, signed)
             }),
             CfgValueKind::DigitalResolverDriverCount => self.node(id, move |cx| {
                 Ok(operands::resolver_driver_count(&*cx.environment))
             }),
-            CfgValueKind::DigitalResolverDriver { index } => self.node(id, move |cx| {
-                operands::resolver_driver(&cx.ops(), &*cx.environment, index)
+            CfgValueKind::DigitalResolverDriver { index, signed } => self.node(id, move |cx| {
+                operands::resolver_driver(&cx.ops(), &*cx.environment, index, signed)
             }),
             CfgValueKind::DigitalTime { query } => self.node(id, move |cx| {
                 operands::time_query(&*cx.environment, cx.plan, cx.time_scale, query)

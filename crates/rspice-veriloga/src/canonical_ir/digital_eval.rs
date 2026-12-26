@@ -3394,9 +3394,20 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 self.time_scale,
                 self.plan.timing.precision_exponent,
             ),
-            CfgValueKind::DigitalDriverQuery { query, port, index } => {
-                operands::driver_query(&self.ops(), &*self.environment, id, *query, *port, *index)
-            }
+            CfgValueKind::DigitalDriverQuery {
+                query,
+                port,
+                index,
+                signed,
+            } => operands::driver_query(
+                &self.ops(),
+                &*self.environment,
+                id,
+                *query,
+                *port,
+                *index,
+                *signed,
+            ),
             // The drivers of the net a resolution function is resolving
             // (IEEE 1800-2017 section 6.6.7). The array belongs to the
             // kernel, not to the function's frame, so both of these ask the
@@ -3404,8 +3415,8 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             CfgValueKind::DigitalResolverDriverCount => {
                 Ok(operands::resolver_driver_count(&*self.environment))
             }
-            CfgValueKind::DigitalResolverDriver { index } => {
-                operands::resolver_driver(&self.ops(), &*self.environment, *index)
+            CfgValueKind::DigitalResolverDriver { index, signed } => {
+                operands::resolver_driver(&self.ops(), &*self.environment, *index, *signed)
             }
             CfgValueKind::DigitalTime { query } => {
                 operands::time_query(&*self.environment, self.plan, self.time_scale, *query)

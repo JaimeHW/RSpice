@@ -990,6 +990,7 @@ pub enum CfgValueKind {
         query: super::digital::DigitalDriverQuery,
         port: DigitalSignalId,
         index: ValueId,
+        signed: bool,
     },
     /// How many drivers the net being resolved has, inside a nettype's
     /// resolution function (IEEE 1800-2017 section 6.6.7): `drivers.size()`
@@ -1007,6 +1008,7 @@ pub enum CfgValueKind {
     /// make 0.0 for a `real`.
     DigitalResolverDriver {
         index: ValueId,
+        signed: bool,
     },
     /// Normalize a repeat count: X/Z and signed nonpositive values become zero.
     /// Integral operands retain their width; real operands convert to integer.
@@ -1964,7 +1966,7 @@ impl CfgValueKind {
             }
             Self::DigitalArrayRead { index, .. } => vec![*index],
             Self::DigitalResolverDriverCount => Vec::new(),
-            Self::DigitalResolverDriver { index } => vec![*index],
+            Self::DigitalResolverDriver { index, .. } => vec![*index],
             Self::DigitalPackedBlockingWrite { select, value, .. } => {
                 select.operand().into_iter().chain([*value]).collect()
             }
@@ -2388,7 +2390,7 @@ impl CfgValueKind {
             }
             Self::DigitalArrayRead { index, .. } => *index = map(*index),
             Self::DigitalResolverDriverCount => {}
-            Self::DigitalResolverDriver { index } => *index = map(*index),
+            Self::DigitalResolverDriver { index, .. } => *index = map(*index),
             Self::DigitalPackedBlockingWrite { select, value, .. } => {
                 select.map_operands(&mut map);
                 *value = map(*value);
