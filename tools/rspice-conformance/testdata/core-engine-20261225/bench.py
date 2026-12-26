@@ -43,9 +43,17 @@ def peak_mib(proc):
     return info.peak / 2**20 if ok else 0
 
 
-def trial(exe, root, name, lines, index):
+def prepare_deck(root, name, lines):
     deck = root / f"{name}.cir"
     deck.write_text("\n".join([f"* {name}", *lines, ".end", ""]), encoding="ascii")
+
+
+def trial(exe, root, name, lines, index, *, prepared=False):
+    deck = root / f"{name}.cir"
+    # The caller owns one temporary directory per fixed set of fixtures.
+    # Rewriting a deck before launch can delay its first read on Windows.
+    if not prepared:
+        prepare_deck(root, name, lines)
     out = root / f"{name}-{index}.csv"
     cmd = [exe, "--isolated", "--shipped-limits", "--log-level", "error", "-q",
            "run", deck, "-f", "csv", "-o", out, "--no-store"]
@@ -98,14 +106,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rspice", type=Path)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--fresh-inputs", action="store_true",
+                        help="rewrite each deck immediately before every launch, as in the original audit")
     args = parser.parse_args()
     exe = args.rspice.resolve(strict=True)
     circuits = list(decks())
     results = {name: [] for name, _ in circuits}
     with tempfile.TemporaryDirectory() as tmp:
+        if not args.fresh_inputs:
+            for name, lines in circuits:
+                prepare_deck(Path(tmp), name, lines)
         for i in range(args.runs + 1):
             for name, lines in (circuits if i % 2 else circuits[::-1]):
-                row = trial(exe, Path(tmp), name, lines, i)
+                row = trial(exe, Path(tmp), name, lines, i, prepared=not args.fresh_inputs)
                 if i:
                     results[name].append(row)
     table = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
