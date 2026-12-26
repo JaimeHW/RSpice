@@ -112,7 +112,11 @@ fn assert_ekv3_dc_id_matches_ngspice_osdi_ekv3_rf(vg: Value, vd: Value, expected
 fn ekv3_level301_vanoise_totals_match_xyce710_selected_rows() {
     let deck = ekv3_vanoise_deck();
     let netlist = Netlist::parse(&deck).expect("EKV3 VANOISE deck parses");
-    let engine = engine();
+    // Xyce 7.10 refers output noise through a minimum squared gain of
+    // 1e-20. This deck's 1 mF shunt drives the gain below it at 100 MHz.
+    let engine = Engine::new(
+        SimulationConfig::default().with_spice_dialect(rspice_core::SpiceDialect::Xyce),
+    );
     let circuit = engine
         .build_circuit(&netlist)
         .unwrap_or_else(|err| panic!("EKV3 LEVEL=301 circuit should build: {err}"));
@@ -123,6 +127,31 @@ fn ekv3_level301_vanoise_totals_match_xyce710_selected_rows() {
     let results = engine
         .run_noise_with_input_source(&netlist, output, None, "vg", &frequencies, 298.15)
         .unwrap_or_else(|err| panic!("EKV3 LEVEL=301 noise should run: {err}"));
+
+    let native = Engine::new(SimulationConfig::default())
+        .run_noise_with_input_source(&netlist, output, None, "vg", &frequencies, 298.15)
+        .expect("native EKV3 input referral");
+    assert_eq!(native.len(), frequencies.len());
+    assert_eq!(results.len(), frequencies.len());
+    for (xyce, physical) in results.iter().zip(&native) {
+        assert_eq!(xyce.input_referral_capped(), xyce.frequency >= 1e8);
+        assert!(!physical.input_referral_capped());
+        assert!(physical.input_gain_magnitude > 0.0);
+        assert_abs_or_rel_close(
+            "native EKV3 output noise",
+            physical.output_noise_density,
+            xyce.output_noise_density,
+            1e-10,
+            0.0,
+        );
+        assert_abs_or_rel_close(
+            "native EKV3 referred noise times physical gain",
+            physical.input_referred_rms() * physical.input_gain_magnitude,
+            physical.output_noise_density.sqrt(),
+            1e-12,
+            0.0,
+        );
+    }
 
     // The full model sits 0.9e-3 to 1.4e-3 from Xyce up to 1 GHz, and 2.2e-3
     // (input) and 1.5e-3 (output) at 100 GHz. Xyce's EKV3 is not 302.00: it
