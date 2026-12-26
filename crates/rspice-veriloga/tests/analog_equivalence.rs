@@ -268,6 +268,20 @@ fn reversed_ground_is_subtraction_even_for_signed_zero() {
 #[test]
 fn strict_syntax_portability_diagnostics_point_to_the_first_incompatibility() {
     let compiler = rspice_veriloga::VerilogACompiler::default();
+    for source in [
+        "module p; parameter real x=1.0, y=0.2; endmodule",
+        "module p(x); input x; endmodule",
+        "module p(x,y,z); input x,y; output z; and #(17) g(z,x,y); endmodule",
+        "module capacitor(x,y); inout x,y; electrical x,y; analog I(x,y)<+ddt(V(x,y)); endmodule
+         module p(x,y); inout x,y; electrical x,y; capacitor c(x,y); endmodule",
+        "module p; parameter real roffset=1; localparam real r=roffset; endmodule",
+        "primitive myand(y,a,b); output y; input a,b; table 1 1:1; endtable endprimitive
+         module p(x,y,z); input x,y; output z; myand g(z,x,y); endmodule",
+    ] {
+        compiler
+            .compile_canonical_ir_module(source, Some("p"))
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
     for (source, message) in [
         (
             "module p; parameter real x=1.; endmodule",
