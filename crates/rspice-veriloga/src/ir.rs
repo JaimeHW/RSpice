@@ -5288,6 +5288,23 @@ pub mod autodiff {
         }
     }
 
+    pub(crate) fn factor_op(
+        arena: &mut ExprArena,
+        op: crate::derivative_rules::Factor<NodeId>,
+    ) -> NodeId {
+        use crate::derivative_rules::Factor::*;
+        match op {
+            Constant(x) => arena.push(Node::Const(x)),
+            Abs(x) => arena.push_call(IrFunction::Abs, &[x]),
+            Exp(x) => arena.push_call(IrFunction::Exp, &[x]),
+            Add(a, b) => arena.push(Node::Binary(BinaryOp::Add, a, b)),
+            Mul(a, b) => arena.push(Node::Binary(BinaryOp::Mul, a, b)),
+            Div(a, b) => arena.push(Node::Binary(BinaryOp::Div, a, b)),
+            Lt(a, b) => arena.push(Node::Binary(BinaryOp::Lt, a, b)),
+            Select(c, y, n) => arena.push(Node::Conditional(c, y, n)),
+        }
+    }
+
     fn differentiate_raw(
         arena: &mut ExprArena,
         expr: NodeId,
@@ -5423,7 +5440,15 @@ pub mod autodiff {
                         binary!(BinaryOp::Add, from_left, from_right)
                     }
                     BinaryOp::Div => {
-                        let quotient = binary!(BinaryOp::Div, left, right);
+                        let dr = simplify_from(arena, dr, Some(primal_len));
+                        if matches!(arena.node(dr), Node::Const(0.0)) {
+                            return binary!(BinaryOp::Div, dl, right);
+                        }
+                        let (scale, quotient) =
+                            crate::derivative_rules::quotient_factors(left, right, |op| {
+                                factor_op(arena, op)
+                            });
+                        let dr = binary!(BinaryOp::Mul, dr, scale);
                         let negative = arena.push(Node::Unary(IrUnaryOp::Neg, quotient));
                         let one = constant!(1.0);
                         arena.push_call(IrFunction::SumProductsDiv, &[dl, one, negative, dr, right])
@@ -5599,8 +5624,14 @@ pub mod autodiff {
                         let minus_one = constant!(-1.0);
                         arena.push(Node::Conditional(positive, one, minus_one))
                     }
-                    IrFunction::Exp | IrFunction::ExpM1 => {
+                    IrFunction::Exp | IrFunction::ExpM1 if matches!(arena.node(di), Node::Const(x) if x.abs() == 1.0) => {
                         arena.push_call(IrFunction::Exp, &[inner])
+                    }
+                    IrFunction::Exp | IrFunction::ExpM1 => {
+                        let (scale, factor) =
+                            crate::derivative_rules::exp_factors(inner, |op| factor_op(arena, op));
+                        let scaled = binary!(BinaryOp::Mul, di, scale);
+                        return binary!(BinaryOp::Mul, scaled, factor);
                     }
                     IrFunction::Ln1p => {
                         let one = constant!(1.0);

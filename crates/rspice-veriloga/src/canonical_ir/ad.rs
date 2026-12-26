@@ -934,6 +934,27 @@ fn scaled_pair(
     Some((left, right, sign, doubled))
 }
 
+fn factor_op(op: crate::derivative_rules::Factor<ValueId>) -> (CfgValueType, CfgValueKind) {
+    use crate::derivative_rules::Factor::*;
+    let binary = |op, left, right| CfgValueKind::Binary { op, left, right };
+    let unary = |op, input| CfgValueKind::Unary { op, input };
+    let value = match op {
+        Constant(x) => CfgValueKind::RealConstant(x),
+        Abs(x) => unary(CfgUnaryOp::Abs, x),
+        Exp(x) => unary(CfgUnaryOp::Exp, x),
+        Add(a, b) => binary(CfgBinaryOp::Add, a, b),
+        Mul(a, b) => binary(CfgBinaryOp::Mul, a, b),
+        Div(a, b) => binary(CfgBinaryOp::Div, a, b),
+        Lt(a, b) => return (CfgValueType::Boolean, binary(CfgBinaryOp::Lt, a, b)),
+        Select(condition, then_value, else_value) => CfgValueKind::Select {
+            condition,
+            then_value,
+            else_value,
+        },
+    };
+    (CfgValueType::Real, value)
+}
+
 /// Normalize homogeneous functions without squaring or summing raw operands.
 /// The positive scale is arbitrary: holding it fixed under differentiation
 /// preserves every derivative order and avoids cancelling abs/max derivatives.
@@ -1438,6 +1459,17 @@ impl<'a> ScalarDdxBuilder<'a> {
         match kind {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivative(*input, lane)?;
+                if matches!(op, CfgUnaryOp::Exp | CfgUnaryOp::ExpM1)
+                    && !matches!(self.values[usize::from(derivative)].kind,
+                        CfgValueKind::RealConstant(x) | CfgValueKind::LaneSplat(x) if x.abs() == 1.0)
+                {
+                    let (scale, factor) = crate::derivative_rules::exp_factors(*input, |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    });
+                    let scaled = self.push_binary(CfgBinaryOp::Mul, derivative, scale);
+                    return Some(self.push_binary(CfgBinaryOp::Mul, scaled, factor));
+                }
                 let argument = if let Some(safe) = activity::regular_argument(*op) {
                     let flat = self.flat_path(*input, lane);
                     let safe = self.constant(safe);
@@ -1869,7 +1901,12 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let Some(d_right) = d_right else {
                     return d_left.map(|d_left| self.push_binary(CfgBinaryOp::Div, d_left, right));
                 };
-                let quotient = self.push_binary(CfgBinaryOp::Div, left, right);
+                let (scale, quotient) =
+                    crate::derivative_rules::quotient_factors(left, right, |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    });
+                let d_right = self.push_binary(CfgBinaryOp::Mul, d_right, scale);
                 let negative = self.push_unary(CfgUnaryOp::Neg, quotient);
                 let mut terms = Vec::with_capacity(2);
                 if let Some(d_left) = d_left {
@@ -2879,6 +2916,17 @@ impl<'a> AdBuilder<'a> {
         match kind {
             CfgValueKind::Unary { op, input } => {
                 let derivative = self.derivatives[usize::from(*input)]?;
+                if matches!(op, CfgUnaryOp::Exp | CfgUnaryOp::ExpM1)
+                    && !matches!(self.values[usize::from(derivative)].kind,
+                        CfgValueKind::RealConstant(x) | CfgValueKind::LaneSplat(x) if x.abs() == 1.0)
+                {
+                    let (scale, factor) = crate::derivative_rules::exp_factors(*input, |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    });
+                    let scaled = self.scale(derivative, scale);
+                    return Some(self.scale(scaled, factor));
+                }
                 let argument = if let Some(safe) = activity::regular_argument(*op) {
                     let flat = self.flat_path(*input);
                     let safe = self.constant(safe);
@@ -3342,7 +3390,12 @@ impl<'a> AdBuilder<'a> {
                 let Some(d_right) = d_right else {
                     return d_left.map(|d_left| self.lane_scalar(CfgBinaryOp::Div, d_left, right));
                 };
-                let quotient = self.push_binary(CfgBinaryOp::Div, left, right);
+                let (scale, quotient) =
+                    crate::derivative_rules::quotient_factors(left, right, |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    });
+                let d_right = self.scale(d_right, scale);
                 let negative = self.push_unary(CfgUnaryOp::Neg, quotient);
                 let mut terms = Vec::with_capacity(2);
                 if let Some(d_left) = d_left {

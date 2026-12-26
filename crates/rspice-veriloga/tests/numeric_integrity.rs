@@ -845,7 +845,14 @@ mod derivative_domains {
             |_, _| {},
         )
         .unwrap();
-        close(slope, gain, label);
+        let check_gain = |actual| {
+            if gain == 0.0 {
+                close(actual, 0., label);
+            } else {
+                close(actual / gain, 1., label);
+            }
+        };
+        check_gain(slope);
         dev.set_analysis_type(1);
         for hz in [1.0, 10.0] {
             let mut ac = [0.0; 2];
@@ -856,7 +863,7 @@ mod derivative_domains {
                 }
             })
             .unwrap();
-            close(ac[0], gain, label);
+            check_gain(ac[0]);
             close(ac[1], 0.0, label);
         }
     }
@@ -1211,6 +1218,26 @@ mod derivative_domains {
             let mut dev = model(expr);
             dev.update_voltages(&[0.0, 0.0]);
             assert!(dev.try_evaluate().is_err(), "{expr}");
+        }
+    }
+
+    #[test]
+    fn exponential_and_quotient_tangents_survive_rounded_zero_primals() {
+        // Reference values calculated before rounding the primal to f64.
+        let exp = "exp(1e200*(V(a)-1.0)-750.0)";
+        let ratio = "(1e-200/(1e150+1e300*(V(a)-1.0)))";
+        for (rhs, value, gain) in [
+            (format!("1e126*{exp}"), 0., 1.9016849634750064),
+            (
+                format!("1e126*ddx({exp},V(a))"),
+                1.9016849634750064,
+                1.9016849634750064e200,
+            ),
+            (format!("1e200*{ratio}"), 0., -1.),
+            (format!("1e200*ddx({ratio},V(a))"), -1., 2e150),
+            (format!("(ddx({ratio},V(a))<0.0 ? 1.0:2.0)*V(a)"), 1., 1.),
+        ] {
+            check(&mut model(&rhs), 1., value, gain, &rhs);
         }
     }
 

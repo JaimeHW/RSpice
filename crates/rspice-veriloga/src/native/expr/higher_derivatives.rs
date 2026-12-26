@@ -510,6 +510,27 @@ impl MirEquationLowerer<'_, '_> {
         algebra.emit(self, derivative)
     }
 
+    /// Emit the two operands of -q * dr, with the same scale as CFG AD.
+    /// Preserve the direct second-order formula's single rounded quotient.
+    pub(super) fn lower_quotient_term(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        derivative: impl FnOnce(&mut Self) -> JitResult<()>,
+    ) -> JitResult<()> {
+        let mut algebra = Algebra::default();
+        let a = algebra.leaf(self, left, &[])?;
+        let b = algebra.leaf(self, right, &[])?;
+        let (scale, quotient) = crate::derivative_rules::quotient_factors(a, b, |op| {
+            crate::ir::autodiff::factor_op(&mut algebra.arena, op)
+        });
+        algebra.emit(self, quotient)?;
+        self.append_unary(NativeOp::Neg)?;
+        derivative(self)?;
+        algebra.emit(self, scale)?;
+        self.append_arithmetic("Mul")
+    }
+
     pub(super) fn lower_mixed_derivative(
         &mut self,
         expression: ExprId,

@@ -202,3 +202,58 @@ pub(crate) fn power_uses_ratio(b: f64) -> bool {
 pub(crate) fn split_sum_scale(scale: f64) -> Option<f64> {
     (scale != 0.0 && scale.abs() < f64::EPSILON / 4.0).then_some(2.0 * scale)
 }
+
+/// Scalar operations shared by the expression IR and the two CFG AD builders.
+/// Split factors are returned in multiplication order: apply the first to
+/// the incoming tangent before forming a potentially unrepresentable product.
+pub(crate) enum Factor<T> {
+    Constant(f64),
+    Abs(T),
+    Exp(T),
+    Add(T, T),
+    Mul(T, T),
+    Div(T, T),
+    Lt(T, T),
+    Select(T, T, T),
+}
+
+/// Return factors for dx*exp(x). Shift only the tail. In particular, never
+/// multiply a large dx by exp(+shift) or evaluate a positive shifted exponent
+/// on an inactive path. Keeping the shift constant also preserves curvature.
+pub(crate) fn exp_factors<T: Copy>(x: T, mut emit: impl FnMut(Factor<T>) -> T) -> (T, T) {
+    use Factor::*;
+    let threshold = emit(Constant(-709.0));
+    let tiny = emit(Lt(x, threshold));
+    let shift = emit(Constant(709.0));
+    let zero = emit(Constant(0.0));
+    let delta = emit(Select(tiny, shift, zero));
+    let argument = emit(Add(x, delta));
+    let one = emit(Constant(1.0));
+    let decay = emit(Constant(1.216780750623423e-308)); // exp(-709)
+    let scale = emit(Select(tiny, decay, one));
+    (scale, emit(Exp(argument)))
+}
+
+/// In (dl - (l/r)*dr)/r the coefficient l/r may already be zero. Shift
+/// 768 exponent bits from dr into l before division when the quotient is
+/// subnormal. A still smaller quotient cannot give a representable contribution
+/// after the final division by r. Normal quotients retain their rounding.
+pub(crate) fn quotient_factors<T: Copy>(
+    left: T,
+    right: T,
+    mut emit: impl FnMut(Factor<T>) -> T,
+) -> (T, T) {
+    use Factor::*;
+    let min = emit(Constant(f64::MIN_POSITIVE));
+    let a = emit(Abs(left));
+    let b = emit(Abs(right));
+    let bound = emit(Mul(min, b));
+    let tiny = emit(Lt(a, bound));
+    let up = emit(Constant(f64::from_bits((1023 + 768) << 52)));
+    let down = emit(Constant(f64::from_bits((1023 - 768) << 52)));
+    let one = emit(Constant(1.0));
+    let scale = emit(Select(tiny, up, one));
+    let inverse = emit(Select(tiny, down, one));
+    let numerator = emit(Mul(left, scale));
+    (inverse, emit(Div(numerator, right)))
+}

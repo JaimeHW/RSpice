@@ -4283,11 +4283,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     self.lower_derivative(left, wrt)?;
                     self.push(NativeOp::Const(1.0))?;
                 }
-                self.lower(left)?;
-                self.lower(right)?;
-                self.append_arithmetic("Div")?;
-                self.append_unary(NativeOp::Neg)?;
-                self.lower_derivative(right, wrt)?;
+                self.lower_quotient_term(left, right, |this| this.lower_derivative(right, wrt))?;
                 self.lower(right)?;
                 self.append_sum_products_div(terms)
             }
@@ -4465,11 +4461,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             terms += 1;
         }
         if !right_ab_zero {
-            self.lower(left)?;
-            self.lower(right)?;
-            self.append_arithmetic("Div")?;
-            self.append_unary(NativeOp::Neg)?;
-            self.lower_second_derivative(right, first, second)?;
+            self.lower_quotient_term(left, right, |this| {
+                this.lower_second_derivative(right, first, second)
+            })?;
             terms += 1;
         }
         for (quotient_axis, denominator_axis, zero) in [
@@ -5335,7 +5329,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower_root_derivative(args[0], None, wrt, None)
             }
-            "exp" | "expm1" => self.lower_unary_chain_derivative(name, args, wrt, UnaryMathOp::Exp),
+            "exp" | "expm1" => self.lower_algebra_derivative(expr_id, &[wrt]),
             // LRM 2.4 section 4.3.2: `ln` is natural, `log` decimal.
             "ln" | "ln1p" => {
                 self.require_intrinsic_arity(name, args, 1)?;
@@ -5558,20 +5552,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower_root_derivative(args[0], None, first, Some(second))
             }
-            "exp" | "expm1" => self.lower_unary_function_second_derivative(
-                name,
-                args,
-                first,
-                second,
-                |lowerer, arg| {
-                    lowerer.lower(arg)?;
-                    lowerer.append_unary(NativeOp::UnaryMath(UnaryMathOp::Exp))
-                },
-                |lowerer, arg| {
-                    lowerer.lower(arg)?;
-                    lowerer.append_unary(NativeOp::UnaryMath(UnaryMathOp::Exp))
-                },
-            ),
+            "exp" | "expm1" => self.lower_algebra_derivative(expr_id, &[first, second]),
             // Past their thresholds both bounded exponentials are straight
             // lines (or, below the limited one's floor, a constant), so their
             // curvature there is zero and their slope is held.
