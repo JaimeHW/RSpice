@@ -8630,11 +8630,11 @@ impl VerilogADevice {
         }
         self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
             let dynamics = crate::small_signal::SmallSignalDynamics::measure(base, run, transfer)?;
-            Ok(crate::small_signal::SmallSignalModel::assemble(
+            crate::small_signal::SmallSignalModel::assemble(
                 layout.positions.clone(),
                 base.entries.clone(),
                 dynamics,
-            ))
+            )
         })
     }
 
@@ -12237,17 +12237,17 @@ impl VerilogADevice {
     ) -> Result<(Vec<Option<usize>>, crate::small_signal::SmallSignalModel), VmError> {
         let (programs, entries) = plan.gain_entries();
         let gains = if programs.is_empty() {
-            crate::small_signal::SmallSignalModel::fixed(Vec::new(), Vec::new())
+            crate::small_signal::SmallSignalModel::empty()
         } else {
             let positions = (0..programs.len()).map(|entry| (entry, 0)).collect();
             self.measure_noise_gains(&plan.variable_seed, &programs, |base, run, transfer| {
                 let dynamics =
                     crate::small_signal::SmallSignalDynamics::measure(base, run, transfer)?;
-                Ok(crate::small_signal::SmallSignalModel::assemble(
+                crate::small_signal::SmallSignalModel::assemble(
                     positions,
                     base.entries.clone(),
                     dynamics,
-                ))
+                )
             })?
         };
         Ok((entries, gains))

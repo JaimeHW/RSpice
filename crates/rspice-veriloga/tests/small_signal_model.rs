@@ -15,6 +15,35 @@ use support::DeviceFixture;
 const FREQUENCIES: [f64; 5] = [0.01, 0.3, 1.0, 3.0, 50.0];
 
 #[test]
+fn nonfinite_static_entry_refuses_the_entire_stamp_and_allows_retry() {
+    for (analysis, name) in [(1, "ac"), (3, "noise")] {
+        for expr in ["sqrt(V(q))", "-sqrt(V(q))", "sqrt(V(q)*V(q))"] {
+            let body = format!(r#"I(p)<+V(p); I(q)<+analysis("{name}") ? {expr} : V(q);"#);
+            let fixture = DeviceFixture::compile(&module("p,q", "", &body));
+            let mut d = fixture.device("X", &[1, 2]);
+            d.try_stamp(&[1., 0.], |_, _, _| {}, |_, _| {}).unwrap();
+            d.set_analysis_type(analysis);
+            let mut entries = Vec::new();
+            let mut add = |r, c, re, im| entries.push((r, c, re, im));
+            let error = d
+                .try_stamp_small_signal_complex(&[1., 0.], 1000., &mut add)
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                rspice_veriloga::vm::VmError::InvalidNumericResult(_)
+            ));
+            assert!(entries.is_empty(), "{body}");
+            d.try_stamp_small_signal_complex(&[1., 1.], 1000., |r, c, re, im| {
+                entries.push((r, c, re, im));
+            })
+            .unwrap();
+            assert!(entries.contains(&(0, 0, 1., 0.)));
+            assert!(entries.iter().all(|e| e.2.is_finite() && e.3.is_finite()));
+        }
+    }
+}
+
+#[test]
 fn noise_labels_cannot_create_or_redirect_ac_stimuli() {
     for label in ["plain", "$rspice$ac_stim$re$abc", "$rspice$ac_stim$im$0"] {
         for mixed in [false, true] {

@@ -506,19 +506,27 @@ impl SmallSignalModel {
         positions: Vec<(usize, usize)>,
         statics: Vec<f64>,
         dynamics: SmallSignalDynamics,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, VmError> {
+        // A static model publishes these entries directly at every frequency.
+        // Check once, before either a caller or the sweep cache can observe it.
+        if matches!(dynamics.0, Dynamics::Static)
+            && let Some(entry) = statics.iter().position(|value| !value.is_finite())
+        {
+            return Err(VmError::InvalidNumericResult(format!(
+                "static small-signal entry {entry} is non-finite"
+            )));
+        }
+        Ok(Self {
             positions,
             statics,
             dynamics: dynamics.0,
-        }
+        })
     }
 
-    /// A linearization no operator reaches.
-    pub(crate) fn fixed(positions: Vec<(usize, usize)>, statics: Vec<f64>) -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
-            positions,
-            statics,
+            positions: Vec::new(),
+            statics: Vec::new(),
             dynamics: Dynamics::Static,
         }
     }
