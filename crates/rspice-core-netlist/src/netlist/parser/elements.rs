@@ -863,13 +863,11 @@ fn noiseless_flag() -> (String, Value) {
     ("NOISY".to_owned(), 0.0)
 }
 
-/// One parasitic's value: a positive number, or an expression a subcircuit
-/// instance resolves.
+/// Keep invalid values for the same check as expressions resolved at
+/// flattening. A literal zero needs no extra element or internal node.
 fn take_parasitic(params: &mut ElementParamSink<'_>, key: &str) -> Option<(Value, Option<String>)> {
-    if let Some(value) =
-        extract_instance_param(params.instance_params, key).filter(|v| v.is_finite() && *v > 0.0)
-    {
-        return Some((value, None));
+    if let Some(value) = extract_instance_param(params.instance_params, key) {
+        return (value != 0.0).then_some((value, None));
     }
     let index = params
         .deferred_params
@@ -2145,7 +2143,7 @@ fn take_load_card<'a>(
                     DeferrableValue::Resolved(value) => (value, None),
                     DeferrableValue::Deferred(text) => (Value::NAN, Some(text)),
                 };
-                if value_expr.is_some() || value.is_finite() && value > 0.0 {
+                if value != 0.0 {
                     card.parallel.push((key == "RPAR", value, value_expr));
                 }
             }
@@ -10891,7 +10889,7 @@ pub(super) fn parse_behavioral(
                 DeferrableValue::Resolved(value) => (value, None),
                 DeferrableValue::Deferred(expression) => (Value::NAN, Some(expression)),
             };
-            if value_expr.is_some() || value.is_finite() && value > 0.0 {
+            if value != 0.0 {
                 parallel.push((param_name.eq_ignore_ascii_case("RPAR"), value, value_expr));
             }
             continue;

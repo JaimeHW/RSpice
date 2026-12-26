@@ -1001,25 +1001,17 @@ fn bind_passive_copy_counts(
     elements: &mut [Element],
     abort: &dyn AbortSignal,
 ) -> Result<bool, SimulationError> {
-    use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole};
+    use crate::netlist::ElementProvenance;
     let mut helpers = Vec::new();
     for (index, element) in elements.iter().enumerate() {
         if index.is_multiple_of(256) {
             check_build_abort(abort)?;
         }
         if let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance {
-            if *role == GeneratedPassiveHelperRole::SeriesInductance
-                && let ElementKind::Inductor {
-                    value,
-                    value_expr: None,
-                    ..
-                } = &element.kind
-                && (!value.is_finite() || *value < 0.)
-            {
-                return Err(SimulationError::ParameterDomain(format!(
-                    "Capacitor '{owner}' requires finite nonnegative Lser"
-                )));
-            }
+            // Statistical values and sweep overrides can be assigned after
+            // flattening. Check the final number before applying copy counts.
+            role.is_present(owner, &element.kind)
+                .map_err(SimulationError::ParameterDomain)?;
             helpers.push(index);
         }
     }

@@ -942,7 +942,31 @@ impl<'a> Flattener<'a> {
         output: &mut Vec<Element>,
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
-        let bound = match self.bind_root_forward_instance_params(element, scope, abort) {
+        // A forward reference on a parasitic is the generated device's
+        // primary value, not an entry in its instance parameter list.
+        let binding = match &element.kind {
+            ElementKind::Resistor {
+                value_expr: Some(expr),
+                ..
+            }
+            | ElementKind::Capacitor {
+                value_expr: Some(expr),
+                ..
+            }
+            | ElementKind::Inductor {
+                value_expr: Some(expr),
+                ..
+            } if matches!(
+                element.provenance,
+                super::ElementProvenance::GeneratedPassiveHelper { .. }
+            ) && !scope.expression_references_spectre_statistics(expr) =>
+            {
+                self.substitute_params(element, scope, &element.name, "", abort)
+                    .map(Some)
+            }
+            _ => self.bind_root_forward_instance_params(element, scope, abort),
+        };
+        let bound = match binding {
             Ok(bound) => bound,
             Err(error) => {
                 return self
@@ -1168,8 +1192,9 @@ impl<'a> Flattener<'a> {
             _ => {
                 if let super::ElementProvenance::GeneratedPassiveHelper { owner, role } =
                     &element.provenance
-                    && !parasitic_is_built(&element.kind, owner, *role)
-                        .map_err(|error| in_instance(prefix, error.into()))?
+                    && !role.is_present(owner, &element.kind).map_err(|message| {
+                        in_instance(prefix, ParseError::Syntax { line: 0, message }.into())
+                    })?
                 {
                     return Ok(());
                 }
@@ -6481,36 +6506,6 @@ fn in_instance_value(
         .into(),
         (error, _) => error,
     }
-}
-
-/// Whether the parasitic of `owner` that `kind` carries is there, once its
-/// value is known. A parallel resistance of zero says there is none, as it
-/// does when the card gives the number; a voltage source takes no negative
-/// series resistance or parallel capacitance.
-fn parasitic_is_built(
-    kind: &ElementKind,
-    owner: &str,
-    role: super::GeneratedPassiveHelperRole,
-) -> Result<bool, ParseError> {
-    use super::GeneratedPassiveHelperRole as Role;
-    let (ElementKind::Resistor { value, .. } | ElementKind::Capacitor { value, .. }) = kind else {
-        return Ok(true);
-    };
-    let key = match role {
-        Role::ParallelResistance => return Ok(value.is_nan() || *value > 0.0),
-        Role::SeriesResistance => "RSER",
-        Role::ParallelCapacitance => "CPAR",
-        Role::SeriesInductance => return Ok(true),
-    };
-    if *value < 0.0 && owner.starts_with(['V', 'v']) {
-        return Err(ParseError::Syntax {
-            line: 0,
-            message: format!(
-                "Voltage source '{owner}' {key}={value} must be finite and non-negative"
-            ),
-        });
-    }
-    Ok(true)
 }
 
 /// Fold a multiplicity factor into an instance-parameter list, composing

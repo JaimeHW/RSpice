@@ -100,6 +100,39 @@ fn a_negative_series_resistance_is_refused_for_the_instance_that_gives_it() {
     }
 }
 
+#[test]
+fn negative_parasitics_are_refused_on_the_card_that_supplies_them() {
+    for (card, key) in [
+        ("R1 p q 1k", "RSER"),
+        ("R1 p q 1k", "RPAR"),
+        ("C1 p q 1u", "LSER"),
+        ("L1 p q 1m", "CPAR"),
+        ("B1 p q I=1m", "RPAR"),
+    ] {
+        for (value, parameter) in [("-1", ""), ("{bad}", ".param bad=-1\n")] {
+            let deck = format!(
+                "* literal or forward parameter\nV1 p 0 1\n{card} {key}={value}\nR2 q 0 1k\n{parameter}.op\n.end\n"
+            );
+            let error = refusal(&deck);
+            assert!(error.contains("line 3"), "{deck}{error}");
+            assert!(error.to_ascii_uppercase().contains(key), "{deck}{error}");
+        }
+        let deck = loaded(
+            &["bad=1", "bad=-1"],
+            &format!(".subckt cell p q bad=1\n{card} {key}={{bad}}\n.ends\n"),
+        );
+        let error = refusal(&deck);
+        for part in [
+            "line 8",
+            "in subcircuit instance 'X2'",
+            key,
+            "finite and non-negative",
+        ] {
+            assert!(error.contains(part), "{deck}{error}");
+        }
+    }
+}
+
 /// `Rpar=0` says there is no parallel resistance, so the 2 V input reaches
 /// the load through 1 kohm; `Rpar=1k` takes half of the current again.
 #[test]

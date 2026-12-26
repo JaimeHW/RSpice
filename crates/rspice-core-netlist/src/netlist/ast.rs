@@ -494,6 +494,47 @@ pub enum GeneratedPassiveHelperRole {
     ParallelCapacitance,
 }
 
+impl GeneratedPassiveHelperRole {
+    /// Check the parasitic once its value is known. Standalone R, L and C
+    /// elements can be signed. A zero shunt is absent, while a series helper
+    /// still connects its owner's private node at zero.
+    #[doc(hidden)]
+    pub fn is_present(self, owner: &str, kind: &ElementKind) -> Result<bool, String> {
+        let value = match kind {
+            ElementKind::Resistor {
+                value,
+                value_expr: None,
+                ..
+            }
+            | ElementKind::Capacitor {
+                value,
+                value_expr: None,
+                ..
+            }
+            | ElementKind::Inductor {
+                value,
+                value_expr: None,
+                ..
+            } => *value,
+            _ => return Ok(true),
+        };
+        if value.is_finite() && value >= 0.0 {
+            return Ok(
+                value != 0.0 || matches!(self, Self::SeriesResistance | Self::SeriesInductance)
+            );
+        }
+        let key = match self {
+            Self::SeriesResistance => "RSER",
+            Self::SeriesInductance => "LSER",
+            Self::ParallelResistance => "RPAR",
+            Self::ParallelCapacitance => "CPAR",
+        };
+        Err(format!(
+            "Device '{owner}' {key}={value} must be finite and non-negative"
+        ))
+    }
+}
+
 /// PSpice Type-I Chebyshev controlled-source filter family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PspiceChebyshevKind {
