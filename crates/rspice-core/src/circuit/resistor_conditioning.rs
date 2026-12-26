@@ -47,7 +47,9 @@ enum Excitation<'a> {
         sweep: Option<(&'a str, &'a [Value])>,
         current_abstol: Value,
     },
-    Ac,
+    Ac {
+        current_abstol: Value,
+    },
 }
 
 // Append switch edges after the ordinary resistor indices in the
@@ -165,6 +167,28 @@ impl CircuitData {
                 .all(|x| x.is_finite() && x.recip().is_finite())
     }
 
+    // A G source sensing its own two terminals stamps exactly the same
+    // mutual entries as a noiseless conductance, including reversed sense.
+    fn local_conductance(&self, i: usize) -> Option<(NodeId, NodeId, Value)> {
+        let g = &self.vccs;
+        // A lead-current meter inserts a zero-volt source between the
+        // physical terminal and the node named by the control.
+        let external = |n| self.terminal_probe_nodes.get(&n).copied().unwrap_or(n);
+        let (p, n) = (external(g.node_pos[i]), external(g.node_neg[i]));
+        let sense = (g.ctrl_pos[i], g.ctrl_neg[i]);
+        let gm = g.transconductances[i];
+        if p == n || !gm.is_finite() || !gm.recip().is_finite() {
+            return None;
+        }
+        if (p, n) == sense {
+            Some((p, n, gm))
+        } else if (n, p) == sense {
+            Some((p, n, -gm))
+        } else {
+            None
+        }
+    }
+
     /// Nodes an ideal voltage element holds to ground, directly or through
     /// other ideal voltage elements. Such an element carries whatever current
     /// the circuit asks of it, so a weak conductance at one of these nodes
@@ -220,13 +244,16 @@ impl CircuitData {
         let loads = &self.current_sources;
         let controlled = self.has_controlled_loads();
         if !controlled
-            && (drives.is_empty() || (loads.is_empty() && matches!(excitation, Excitation::Ac)))
+            && (drives.is_empty()
+                || (loads.is_empty()
+                    && self.capacitors.is_empty()
+                    && matches!(excitation, Excitation::Ac { .. })))
         {
             return Ok(());
         }
         let (voltages, currents) = match excitation {
             Excitation::Dc { .. } => (&drives.dc_values, &loads.dc_values),
-            Excitation::Ac => (&drives.ac_magnitudes, &loads.ac_magnitudes),
+            Excitation::Ac { .. } => (&drives.ac_magnitudes, &loads.ac_magnitudes),
         };
         let mut voltage = 0.0_f64;
         scan_magnitudes(voltages, abort, |v| voltage = voltage.max(v))?;
@@ -273,7 +300,7 @@ impl CircuitData {
                 Excitation::Dc { current_abstol, .. } => {
                     load_scale(0., current_abstol) / voltage.max(1.)
                 }
-                Excitation::Ac => Value::INFINITY,
+                Excitation::Ac { .. } => Value::INFINITY,
             };
             let mut record = |p: usize, n: usize, weak: Value| {
                 if p != n && at_risk(max, weak) {
@@ -286,7 +313,11 @@ impl CircuitData {
             let g = &self.vccs;
             for (i, &gm) in g.transconductances.iter().enumerate() {
                 if gm != 0. && gm.is_finite() {
-                    record(g.node_pos[i], g.node_neg[i], gm.abs().min(floor));
+                    if let Some((p, n, g)) = self.local_conductance(i) {
+                        record(p, n, g.abs());
+                    } else {
+                        record(g.node_pos[i], g.node_neg[i], gm.abs().min(floor));
+                    }
                 }
             }
             for source in &self.behavioral_sources.current_sources {
@@ -298,6 +329,25 @@ impl CircuitData {
         }
         if voltage == 0.0 {
             return Ok(());
+        }
+        // At low frequency a capacitor can be the only AC load, however
+        // small its current. Protect the real component against cancellation
+        // at the AC drive level independently of the source's DC bias.
+        if let Excitation::Ac { current_abstol } = excitation
+            && !self.capacitors.is_empty()
+            && at_risk(max, load_scale(0., current_abstol) / voltage)
+        {
+            let weak = load_scale(0., current_abstol) / voltage;
+            weakest.resize(self.num_nodes() + 1, Value::INFINITY);
+            *min = min.min(weak);
+            for (i, cap) in self.capacitors.stamps.iter().enumerate() {
+                if i.is_multiple_of(4096) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                for node in [cap.pp.row, cap.nn.row] {
+                    weakest[node] = weakest[node].min(weak);
+                }
+            }
         }
         // Even an open terminal can draw a spurious current when the two
         // ends of a link round to adjacent voltages. Count connections only
@@ -415,7 +465,7 @@ impl CircuitData {
         // GSHUNT belongs only to the large-signal equations, while
         // RSHUNT also appears on the AC diagonal.
         let r = &self.resistors;
-        let (conductances, shunt) = if matches!(excitation, Excitation::Ac) {
+        let (conductances, shunt) = if matches!(excitation, Excitation::Ac { .. }) {
             (
                 &r.small_signal_conductances,
                 self.global_shunt_conductance - self.large_signal_shunt_conductance,
@@ -429,6 +479,15 @@ impl CircuitData {
             min = min.min(g);
             max = max.max(g);
         })?;
+        for i in 0..self.vccs.len() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if let Some((_, _, g)) = self.local_conductance(i) {
+                min = min.min(g.abs());
+                max = max.max(g.abs());
+            }
+        }
         for link in switches {
             if link.strong.is_finite() {
                 max = max.max(link.strong);
@@ -474,6 +533,17 @@ impl CircuitData {
                 let index = r.len() + i;
                 links.entry(p).or_default().push(index);
                 links.entry(n).or_default().push(index);
+            }
+        }
+        let first_source = r.len() + switches.len();
+        for i in 0..self.vccs.len() {
+            if let Some((p, n, g)) = self.local_conductance(i)
+                && p != 0
+                && n != 0
+                && at_risk(g.abs(), min)
+            {
+                links.entry(p).or_default().push(first_source + i);
+                links.entry(n).or_default().push(first_source + i);
             }
         }
 
@@ -527,9 +597,14 @@ impl CircuitData {
                     let (p, n, g) = if index < r.len() {
                         let stamp = r.stamps[index];
                         (stamp.pp.row, stamp.nn.row, conductances[index].abs())
-                    } else {
+                    } else if index < first_source {
                         let switch = switches[index - r.len()];
                         (switch.p, switch.n, switch.strong)
+                    } else {
+                        let (p, n, g) = self
+                            .local_conductance(index - first_source)
+                            .expect("self-sensing source");
+                        (p, n, g.abs())
                     };
                     if at_risk(g, weak) {
                         let other = if p == node { n } else { p };
@@ -567,12 +642,13 @@ impl CircuitData {
                     .map(|sw| SwitchLink::new(sw.node_pos, sw.node_neg, sw.ron, sw.roff)),
             )
             .collect::<Vec<_>>();
-        if switches.is_empty() && r.is_empty() {
+        if switches.is_empty() && r.is_empty() && self.vccs.is_empty() {
             return Ok(());
         }
         // A grounded resistor has no mutual stamp. With just one resistor
         // we can exclude it before inspecting any source or sweep columns.
         if switches.is_empty()
+            && self.vccs.is_empty()
             && let [stamp] = r.stamps.as_slice()
         {
             let (p, n) = (stamp.pp.row, stamp.nn.row);
@@ -600,15 +676,21 @@ impl CircuitData {
             &mut promote,
             abort,
         )?;
-        // The open-terminal check uses the DC voltage. A lone link has
-        // no AC comparison left without a current drive or an AC shunt.
+        // A lone link may still carry a small AC capacitive current.
         if r.len() > 1
             || !switches.is_empty()
             || !self.current_sources.is_empty()
+            || !self.capacitors.is_empty()
             || self.has_controlled_loads()
             || self.global_shunt_conductance != self.large_signal_shunt_conductance
         {
-            self.vulnerable_links(Excitation::Ac, &switches, &mut held, &mut promote, abort)?;
+            self.vulnerable_links(
+                Excitation::Ac { current_abstol },
+                &switches,
+                &mut held,
+                &mut promote,
+                abort,
+            )?;
         }
         self.reserve_resistive_links(promote, max_unknowns)
     }
@@ -653,6 +735,38 @@ impl CircuitData {
             promote.len()
         );
         let count = r.len();
+        let first_source = count + self.vswitches.len() + self.iswitches.len();
+        let split = promote.partition_point(|&i| i < first_source);
+        if split < promote.len() {
+            let sources = &mut promote[split..];
+            let start = self.resistor_branches.len();
+            for index in sources.iter_mut() {
+                *index -= first_source;
+                let i = *index;
+                let (_, _, g) = self.local_conductance(i).expect("self-sensing source");
+                let r = g.recip();
+                let name = std::mem::take(&mut self.vccs.names[i]);
+                let branch = self.allocate_branch_named(&name);
+                self.resistor_branches.add(
+                    name,
+                    self.vccs.node_pos[i],
+                    self.vccs.node_neg[i],
+                    branch,
+                    r,
+                    r,
+                );
+                self.resistor_branches.set_last_noisy(false);
+            }
+            self.resistor_branches.conditioned_vccs = start..self.resistor_branches.len();
+            let g = &mut self.vccs;
+            remove(&mut g.names, sources);
+            remove(&mut g.node_pos, sources);
+            remove(&mut g.node_neg, sources);
+            remove(&mut g.ctrl_pos, sources);
+            remove(&mut g.ctrl_neg, sources);
+            remove(&mut g.transconductances, sources);
+            promote.truncate(split);
+        }
         let first_switch = promote.partition_point(|&i| i < count);
         for &index in &promote[first_switch..] {
             let index = index - count;

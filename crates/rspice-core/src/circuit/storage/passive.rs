@@ -644,6 +644,9 @@ impl Resistors {
 #[derive(Debug, Default, Clone)]
 pub struct ResistorBranches {
     pub names: Vec<String>,
+    /// Self-sensing G sources promoted together during link conditioning.
+    /// Their branch ordinals increase in storage order.
+    pub(crate) conditioned_vccs: std::ops::Range<usize>,
     pub node_pos: Vec<NodeId>,
     pub node_neg: Vec<NodeId>,
     pub branch_indices: Vec<NodeId>,

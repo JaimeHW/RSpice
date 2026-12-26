@@ -1,6 +1,123 @@
 use rspice_core::{Engine, Netlist};
 
 #[test]
+fn self_sensing_g_keeps_weak_divider_arms_in_dc_and_ac() {
+    let engine = Engine::default();
+    for (link, sign) in [
+        ("G1 a b a b 8Meg", 1.),
+        ("G1 a b a b 3Meg", 1.),
+        ("G1 b a a b -4Meg M=2", -1.),
+        ("G1 a b a b 10", 1.),
+    ] {
+        for reverse in [false, true] {
+            let mut parts = ["V1 in 0 12 AC 12", "R1 in a 1G", link, "R2 b 0 1G"];
+            if reverse {
+                parts.reverse();
+            }
+            let deck = Netlist::parse(&format!(
+                "self-controlled link\n{}\n.op\n.ac lin 1 1k 1k\n.end",
+                parts.join("\n")
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&deck).unwrap();
+            let vb = op.try_voltage_named("b").unwrap();
+            let ig = op.branch_current_named("G1").unwrap();
+            assert!((vb - 6.).abs() < 1e-7, "{link} V(b)={vb}");
+            assert!((ig - sign * 6e-9).abs() < 1e-15, "{link} I(G1)={ig}");
+            assert!((op.branch_current_named("V1").unwrap() + sign * ig).abs() < 1e-15);
+            let ac = engine.run_ac(&deck, &[1e3]).unwrap().pop().unwrap();
+            let b = ac
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("b"))
+                .unwrap();
+            let g = ac
+                .branch_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("G1"))
+                .unwrap();
+            assert!((ac.voltages[b].re - 6.).abs() < 1e-7 && ac.voltages[b].im.abs() < 1e-12);
+            assert!((ac.currents[g].re - sign * 6e-9).abs() < 1e-15);
+        }
+    }
+}
+
+#[test]
+fn metered_self_sensing_g_does_not_move_zero_or_external_controlled_sources() {
+    let deck = Netlist::parse(
+        "metered G link\nV1 in 0 12 AC 12\nR1 in a 1G\nR2 b 0 1G\n\
+         Gzero a b a b 0\nG1 a b a b 8Meg\nB1 read 0 V={1G*I(G1)}\n\
+         Vctrl c 0 1u\nG2 x 0 c 0 3Meg\nR4 x 0 1\n.op\n.end",
+    )
+    .unwrap();
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    assert!((op.try_voltage_named("b").unwrap() - 6.).abs() < 1e-7);
+    assert!((op.try_voltage_named("read").unwrap() - 6.).abs() < 1e-7);
+    assert!((op.try_voltage_named("x").unwrap() + 3.).abs() < 1e-9);
+}
+
+#[test]
+fn promoted_g_retains_its_derivative_and_has_no_thermal_noise() {
+    let engine = Engine::default();
+    for (sense, gain) in [("a b", "{gm}"), ("b a", "{-gm}")] {
+        let deck = Netlist::parse(&format!(
+            "noiseless gain\n.param gm=4e6\nV1 in 0 12 AC 12\nR1 in a 1G\n\
+             G1 a b {sense} {gain} M=2\nR2 b 0 1G\n.end"
+        ))
+        .unwrap();
+        let b = engine
+            .build_circuit(&deck)
+            .unwrap()
+            .get_node_by_name("b")
+            .unwrap();
+        let noise = engine
+            .run_noise_ports_with_abort(&deck, b, None, &[1e3], 300., &rspice_core::NoAbort)
+            .unwrap();
+        assert!(
+            !noise[0]
+                .contributions
+                .iter()
+                .any(|part| part.identity.device.eq_ignore_ascii_case("G1"))
+        );
+        let derivative = engine.run_sensitivity(&deck, b, "gm", 4e6, None).unwrap();
+        // V(b) = 12 * 1G / (2G + 1/(2*gm)).
+        let expected = 12e9 * 2. / (1.0 + 4e9 * 4e6_f64).powi(2);
+        assert!(
+            (derivative / expected - 1.).abs() < 1e-6,
+            "{sense}: {derivative:e}"
+        );
+    }
+}
+
+#[test]
+fn ac_series_rc_current_is_independent_of_dc_bias() {
+    let engine = Engine::default();
+    for bias in [0., 1., -1.] {
+        let deck = Netlist::parse(&format!(
+            "small AC current\nV1 a 0 {bias} AC 1\nR1 a b 3u\nC1 b 0 1p\n.ac lin 1 14 14\n.end"
+        ))
+        .unwrap();
+        let ac = engine.run_ac(&deck, &[14.]).unwrap().pop().unwrap();
+        let current = |name: &str| {
+            ac.currents[ac
+                .branch_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(name))
+                .unwrap()]
+        };
+        let wc = std::f64::consts::TAU * 14e-12;
+        let x = wc * 3e-6;
+        for i in [-current("V1"), current("R1")] {
+            assert!(
+                (i.re - x * wc / (1. + x * x)).abs() < 1e-18,
+                "bias {bias} current {i}"
+            );
+            assert!((i.im - wc / (1. + x * x)).abs() < 1e-18);
+        }
+    }
+}
+
+#[test]
 fn switch_dividers_preserve_weak_loads_in_dc_and_ac() {
     for ratio in [1e6, 4.4e9, 4.6e9, 1e12, 1e15, 1e16, 1e18] {
         for sign in [1., -1.] {

@@ -261,6 +261,19 @@ fn add_element_direction(
             if matches!(element.kind, ElementKind::Vcvs { .. }) {
                 let row = branch_row(circuit, &element.name)?;
                 add(row, effect);
+            } else if let Some((row, r)) = passive_row().and_then(|row| {
+                let links = &circuit.resistor_branches;
+                let sources = &links.conditioned_vccs;
+                let i = links.branch_indices[sources.clone()]
+                    .binary_search_by_key(&row, |&b| circuit.get_branch_matrix_index(b) - 1)
+                    .ok()?;
+                Some((row, links.resistances[sources.start + i]))
+            }) {
+                // A high-contrast self-sensing G uses V - R I = 0.
+                // Differentiate R = +/- 1/g using the solved current
+                // even when the controlling voltage rounds to zero.
+                let sign = if control == terminals { -1. } else { 1. };
+                add(row, times_phasor(direction * sign * r * r, solution[row]));
             } else {
                 inject(effect);
             }

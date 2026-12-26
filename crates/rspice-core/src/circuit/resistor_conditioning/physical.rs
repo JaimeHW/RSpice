@@ -45,7 +45,11 @@ impl CircuitData {
         abstol: Value,
     ) -> Result<(), SimulationError> {
         let rb = &self.resistor_branches;
-        if rb.names.is_empty() || (self.diodes.devices.is_empty() && self.capacitors.is_empty()) {
+        if rb.names.is_empty()
+            || (rb.conditioned_vccs.is_empty()
+                && self.diodes.devices.is_empty()
+                && self.capacitors.is_empty())
+        {
             return Ok(());
         }
         let links = rb
@@ -291,6 +295,22 @@ mod tests {
     use crate::engine::SimulationConfig;
     use crate::{Engine, Netlist};
     use std::sync::Arc;
+
+    #[test]
+    fn conditioned_vccs_rejects_a_spurious_common_mode_by_external_kcl() {
+        let netlist =
+            Netlist::parse("G link\nV1 in 0 12\nR1 in a 1G\nG1 a b a b 8Meg\nR2 b 0 1G\n.end")
+                .unwrap();
+        let c = Engine::default().build_circuit(&netlist).unwrap();
+        let mut x = vec![0.; c.matrix_size()];
+        let row = |name| c.get_node_by_name(name).unwrap() - 1;
+        x[row("in")] = 12.;
+        for v in [6., 15.] {
+            x[row("a")] = v;
+            x[row("b")] = v;
+            assert_eq!(c.verify_dc_link_currents(&x, 1e-12).is_ok(), v == 6.);
+        }
+    }
 
     #[test]
     fn strong_links_keep_open_caps_and_reverse_junctions_at_their_dc_current() {
