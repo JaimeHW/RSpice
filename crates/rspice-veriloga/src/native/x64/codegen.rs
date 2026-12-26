@@ -3436,10 +3436,15 @@ impl FunctionCompiler {
         let non_negative = self
             .encoder
             .jcc_rel32_placeholder(ConditionCode::NotNegative);
-        self.emit_literal_binary_op(index, 0.5, BinaryOp::Sub);
+        // With nearest-even addition, (0.5 - 2^-54) + 0.5 rounds
+        // prematurely to 1. Bias by the predecessor instead. At an
+        // exact half this rounds to the integer (a tie at 1, nearer
+        // above 1), while the preceding input stays below it.
+        const BIAS: f64 = 0.5_f64.next_down();
+        self.emit_literal_binary_op(index, BIAS, BinaryOp::Sub);
         let rounded = self.encoder.jmp_rel32_placeholder();
         self.patch_rel32_to_current(non_negative)?;
-        self.emit_literal_binary_op(index, 0.5, BinaryOp::Add);
+        self.emit_literal_binary_op(index, BIAS, BinaryOp::Add);
         self.patch_rel32_to_current(rounded)?;
 
         self.encoder.cvttsd2si_r64_xmm(Gpr::R10, index);

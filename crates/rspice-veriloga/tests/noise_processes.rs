@@ -1,5 +1,45 @@
 use rspice_veriloga::{CompilerOptions, VerilogACompiler};
 
+#[test]
+fn noise_gain_rounds_array_indices_once_at_half_integers() {
+    use rspice_veriloga::device::VerilogADevice;
+
+    for (declaration, setup) in [
+        ("real a[-2:2];", "a[-2]=1; a[-1]=2; a[0]=3; a[1]=5; a[2]=7;"),
+        ("parameter real a[-2:2]='{1,2,3,5,7};", ""),
+    ] {
+        let source = format!(
+            r#"module probe(p,q); inout p,q; electrical p,q;
+            {declaration}
+            analog begin
+                {setup}
+                I(p)<+V(p)+a[V(q)]*white_noise(1.0,"index");
+            end endmodule"#
+        );
+        let report = VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap();
+        let mut d = VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1, 2],
+        )
+        .unwrap();
+        d.set_analysis_type(3);
+        for half in [-1.5_f64, -0.5, 0.5, 1.5] {
+            for q in [half.next_down(), half, half.next_up()] {
+                let noise = d.try_noise_processes_at_frequency(&[1., q], 1e3).unwrap();
+                let expected = [1., 2., 3., 5., 7.][(q.round() + 2.) as usize];
+                assert_eq!(
+                    noise[0].injections[0].gain.re, -expected,
+                    "{declaration} {q}"
+                );
+            }
+        }
+    }
+}
+
 fn compile(source: &str) -> rspice_veriloga::CompiledModel {
     VerilogACompiler::new(CompilerOptions::default())
         .compile(source)

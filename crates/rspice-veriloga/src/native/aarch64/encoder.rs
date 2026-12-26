@@ -615,9 +615,9 @@ impl A64Encoder {
         Ok(())
     }
 
-    pub(crate) fn fcvtzs_x_d(&mut self, destination: XReg, source: DReg) -> JitResult<()> {
-        require_general_register(destination, "FCVTZS destination")?;
-        self.emit(0x9E78_0000 | (dreg(source) << 5) | reg(destination));
+    pub(crate) fn fcvtas_x_d(&mut self, destination: XReg, source: DReg) -> JitResult<()> {
+        require_general_register(destination, "FCVTAS destination")?;
+        self.emit(0x9E64_0000 | (dreg(source) << 5) | reg(destination));
         Ok(())
     }
 
@@ -1043,8 +1043,8 @@ mod tests {
             .lslv_x(XReg::X9, XReg::X10, XReg::X11)
             .expect("encode LSLV");
         encoder
-            .fcvtzs_x_d(XReg::X15, DReg::D16)
-            .expect("encode FCVTZS");
+            .fcvtas_x_d(XReg::X15, DReg::D16)
+            .expect("encode FCVTAS");
 
         assert_eq!(
             words(&encoder.into_bytes()),
@@ -1063,7 +1063,7 @@ mod tests {
                 0xAA05_0083,
                 0xCA08_00E6,
                 0x9ACB_2149,
-                0x9E78_020F,
+                0x9E64_020F,
             ]
         );
     }

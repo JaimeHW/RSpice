@@ -2525,20 +2525,8 @@ impl FunctionCompiler {
         self.encoder.fcmp_d(DReg::D30, DReg::D31);
         let unsafe_numeric = self.encoder.b_cond_placeholder(Condition::CarrySet);
 
-        self.emit_literal(DReg::D31, 0.0)?;
-        self.encoder.fcmp_d(DReg::D29, DReg::D31);
-        let negative = self.encoder.b_cond_placeholder(Condition::Minus);
-        self.emit_literal(DReg::D31, 0.5)?;
-        self.encoder.fadd_d(prepared.result, DReg::D29, DReg::D31);
-        let rounded = self.encoder.b_placeholder();
-        let negative_target = self.encoder.position();
-        self.encoder.patch_branch(negative, negative_target)?;
-        self.emit_literal(DReg::D31, 0.5)?;
-        self.encoder.fsub_d(prepared.result, DReg::D29, DReg::D31);
-        let rounded_target = self.encoder.position();
-        self.encoder.patch_branch(rounded, rounded_target)?;
-
-        self.encoder.fcvtzs_x_d(XReg::X9, prepared.result)?;
+        // Convert directly with nearest rounding and ties away from zero.
+        self.encoder.fcvtas_x_d(XReg::X9, DReg::D29)?;
         self.encoder.mov_u64(XReg::X10, lower as u64)?;
         self.encoder.sub_x(XReg::X9, XReg::X9, XReg::X10)?;
         self.encoder.cmp_x_imm(XReg::X9, 0)?;
