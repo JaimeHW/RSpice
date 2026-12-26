@@ -199,6 +199,41 @@ fn each_fourier_card_is_named_and_parented_by_the_canonical_plan() {
     );
 }
 
+/// Integrate the inverter's exported linear segments over the last 50 ns.
+/// Simpson quadrature is independent of the engine's exact Fourier integral.
+fn inverter_thd(path: &std::path::Path) -> f64 {
+    let (headers, rows) = common::read_numeric_csv(path);
+    assert_eq!(&headers[..2], ["time", "V(2)"]);
+    let power = |harmonic: i32| {
+        let omega = std::f64::consts::TAU * f64::from(harmonic);
+        let (mut re, mut im) = (0., 0.);
+        for [left, right] in rows.array_windows() {
+            let (a, b) = (left[0].unwrap() / 50e-9, right[0].unwrap() / 50e-9);
+            let (u, v) = (left[1].unwrap(), right[1].unwrap());
+            let start = a.max(1.);
+            if b <= start {
+                continue;
+            }
+            let dt = (b - start) / 32.;
+            for i in 0..=32 {
+                let t = start + f64::from(i) * dt;
+                let y = u + (v - u) * ((t - a) / (b - a));
+                let weight = match i {
+                    0 | 32 => 1.,
+                    _ if i % 2 == 0 => 2.,
+                    _ => 4.,
+                };
+                let (sin, cos) = (omega * t).sin_cos();
+                re += weight * dt * y * cos;
+                im += weight * dt * y * sin;
+            }
+        }
+        // Common quadrature and amplitude factors cancel in the ratio.
+        re * re + im * im
+    };
+    100. * ((2..=9).map(power).sum::<f64>() / power(1)).sqrt()
+}
+
 /// Each dialect reads `.FOUR` by its own simulator's rule, and none refuses
 /// steps that are coarse next to the ninth harmonic (1 ns against its 5.6 ns
 /// period). On this inverter the oracles print THD 33.2195 % (Xyce 7.10: a
@@ -207,10 +242,9 @@ fn each_fourier_card_is_named_and_parented_by_the_canonical_plan() {
 /// DFT) and 33.2106 % (QSPICE: the Fourier integral of the piecewise-linear
 /// waveform, which on LTspice's own waveform gives LTspice's nine-harmonic
 /// 33.1254 %). Each rule applied to its oracle's own waveform reproduces that
-/// oracle. The native controller steps at QSPICE's TSTOP/1024 (514 steps a
-/// period, as QSPICE takes) and reads 33.2148 %; held to 1 ns by an explicit
-/// TMAX it reads the coarse window by the same rule (71 steps a period; the
-/// integral worked out from its own waveform table gives the same 33.0732 %).
+/// oracle. The native controller uses QSPICE's TSTOP/1024 ceiling and
+/// reads 33.2148 %. With an explicit 1 ns TMAX the same rule on the
+/// coarser grid gives 33.0788 %.
 #[test]
 fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
     let directory = test_dir("four_dialects");
@@ -235,7 +269,7 @@ fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
     // Each THD reference uses the accepted grid of its own solver.
     for (dialect, solver, deck, expected) in [
         ("best", "rspice", &deck, 33.2148),
-        ("best", "rspice", &coarse, 33.0732),
+        ("best", "rspice", &coarse, 33.0788),
         ("ngspice", "ngspice", &deck, 32.8118),
         ("xyce", "xyce", &deck, 33.2192),
     ] {
@@ -273,5 +307,13 @@ fn each_dialect_reads_a_coarse_four_window_by_its_own_simulator_s_rule() {
             (thd - expected).abs() < 2e-3,
             "{dialect_stem}: THD {thd} %, expected {expected} %"
         );
+        if solver == "rspice" {
+            let path = directory.join(format!("{dialect_stem}.tran-001.csv"));
+            let integrated = inverter_thd(&path);
+            assert!(
+                (thd - integrated).abs() < 1e-6,
+                "{dialect_stem}: THD {thd} %, integrated waveform {integrated} %"
+            );
+        }
     }
 }
