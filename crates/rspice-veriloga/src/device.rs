@@ -1164,6 +1164,7 @@ fn pure_parameter_arity(op: &Instruction) -> Option<usize> {
         | Instruction::Pow
         | Instruction::Mod
         | Instruction::RemainderQuotient
+        | Instruction::ExpTail
         | Instruction::Min
         | Instruction::Max
         | Instruction::Atan2

@@ -2630,6 +2630,7 @@ fn binary_math_code(op: BinaryMathOp) -> i32 {
         BinaryMathOp::Hypot => 2,
         BinaryMathOp::Mod => 3,
         BinaryMathOp::RemainderQuotient => 4,
+        BinaryMathOp::ExpTail => 5,
     }
 }
 
@@ -4504,6 +4505,7 @@ endmodule
             BinaryMathOp::Hypot,
             BinaryMathOp::Mod,
             BinaryMathOp::RemainderQuotient,
+            BinaryMathOp::ExpTail,
         ] {
             ops.push(NativeOp::BinaryMath(binary));
         }

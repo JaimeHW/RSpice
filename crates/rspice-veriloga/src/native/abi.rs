@@ -1954,6 +1954,10 @@ pub(crate) extern "C" fn rspice_remainder_quotient(left: f64, right: f64) -> f64
     rspice_veriloga_runtime::arithmetic::remainder_quotient(left, right)
 }
 
+pub(crate) extern "C" fn rspice_exp_tail(left: f64, right: f64) -> f64 {
+    crate::derivative_rules::exp_tail(left, right)
+}
+
 /// Evaluate the shared signed-32-bit Verilog-AMS integer contract for native
 /// code. The descriptor selects a cast, a two-operand operation, or one of the
 /// bounded constant forms used by the native optimizer.
@@ -4534,6 +4538,7 @@ call_helpers!(
     rspice_sum_products_div_native,
     rspice_mod,
     rspice_remainder_quotient,
+    rspice_exp_tail,
     rspice_integer_operation_native,
     rspice_laplace_step_native,
     rspice_laplace_derivative_native,

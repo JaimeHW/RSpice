@@ -492,6 +492,7 @@ pub(crate) enum BinaryMathOp {
     Hypot,
     Mod,
     RemainderQuotient,
+    ExpTail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1772,7 +1773,8 @@ impl NativeProgram {
                 Instruction::Atan2
                 | Instruction::Hypot
                 | Instruction::Mod
-                | Instruction::RemainderQuotient => {
+                | Instruction::RemainderQuotient
+                | Instruction::ExpTail => {
                     pop_binary_stack(
                         model.clone(),
                         entry_kind,
@@ -9292,6 +9294,7 @@ fn is_parameter_default_instruction(instruction: &Instruction) -> bool {
             | Instruction::SumProductsDiv(_)
             | Instruction::Mod
             | Instruction::RemainderQuotient
+            | Instruction::ExpTail
             | Instruction::Shl
             | Instruction::Shr
             | Instruction::BitAnd
@@ -9360,6 +9363,7 @@ fn is_static_condition_instruction(instruction: &Instruction) -> bool {
             | Instruction::Pow
             | Instruction::Mod
             | Instruction::RemainderQuotient
+            | Instruction::ExpTail
             | Instruction::Shl
             | Instruction::Shr
             | Instruction::BitAnd
@@ -10067,6 +10071,7 @@ pub(crate) fn constant_binary_math(op: BinaryMathOp, left: f64, right: f64) -> f
         BinaryMathOp::Atan2 => left.va_atan2(right),
         BinaryMathOp::Hypot => left.va_hypot(right),
         BinaryMathOp::Mod => left % right,
+        BinaryMathOp::ExpTail => crate::derivative_rules::exp_tail(left, right),
         BinaryMathOp::RemainderQuotient => {
             rspice_veriloga_runtime::arithmetic::remainder_quotient(left, right)
         }
@@ -10436,6 +10441,7 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::Pow => "Pow",
         Instruction::Mod => "Mod",
         Instruction::RemainderQuotient => "RemainderQuotient",
+        Instruction::ExpTail => "ExpTail",
         Instruction::Shl => "Shl",
         Instruction::Shr => "Shr",
         Instruction::BitAnd => "BitAnd",
@@ -10601,6 +10607,7 @@ fn binary_math_op(instruction: &Instruction) -> BinaryMathOp {
         Instruction::Hypot => BinaryMathOp::Hypot,
         Instruction::Mod => BinaryMathOp::Mod,
         Instruction::RemainderQuotient => BinaryMathOp::RemainderQuotient,
+        Instruction::ExpTail => BinaryMathOp::ExpTail,
         _ => unreachable!("binary math lowering only accepts supported binary math instructions"),
     }
 }

@@ -5454,7 +5454,7 @@ pub mod autodiff {
                             return binary!(BinaryOp::Div, dl, right);
                         }
                         let (scale, quotient) =
-                            crate::derivative_rules::quotient_factors(left, right, |op| {
+                            crate::derivative_rules::quotient_factors(left, right, None, |op| {
                                 factor_op(arena, op)
                             });
                         let dr = binary!(BinaryOp::Mul, dr, scale);

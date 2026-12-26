@@ -187,6 +187,8 @@ pub enum CfgBinaryOp {
     DiscreteValue,
     /// Locally constant integer quotient for the derivative of real remainder.
     RemainderQuotient,
+    /// Use exp(x + 709) below -709 and the cached exp(x) otherwise.
+    ExpTail,
 }
 
 impl CfgBinaryOp {

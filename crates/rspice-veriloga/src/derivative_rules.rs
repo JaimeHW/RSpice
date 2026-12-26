@@ -219,6 +219,18 @@ pub(crate) enum Factor<T> {
     Select(T, T, T),
 }
 
+/// Packed rows share a primal exp(x) across every direction. Keep the
+/// extra transcendental off the ordinary path even on eager back ends.
+#[inline]
+pub(crate) fn exp_tail(x: f64, primal: f64) -> f64 {
+    use rspice_veriloga_runtime::PortableMath;
+    if x < -709.0 {
+        (x + 709.).va_exp()
+    } else {
+        primal
+    }
+}
+
 /// Return factors for dx*exp(x). Shift only the tail. In particular, never
 /// multiply a large dx by exp(+shift) or evaluate a positive shifted exponent
 /// on an inactive path. Keeping the shift constant also preserves curvature.
@@ -243,21 +255,36 @@ pub(crate) fn exp_factors<T: Copy>(x: T, mut emit: impl FnMut(Factor<T>) -> T) -
 pub(crate) fn quotient_factors<T: Copy>(
     left: T,
     right: T,
+    cached: Option<T>,
     mut emit: impl FnMut(Factor<T>) -> T,
 ) -> (T, T) {
     use Factor::*;
     let min = emit(Constant(f64::MIN_POSITIVE));
-    let a = emit(Abs(left));
-    let b = emit(Abs(right));
-    let bound = emit(Mul(min, b));
-    let tiny = emit(Lt(a, bound));
+    let tiny = if let Some(q) = cached {
+        let magnitude = emit(Abs(q));
+        emit(Lt(magnitude, min))
+    } else {
+        let a = emit(Abs(left));
+        let b = emit(Abs(right));
+        let bound = emit(Mul(min, b));
+        emit(Lt(a, bound))
+    };
     let up = emit(Constant(f64::from_bits((1023 + 768) << 52)));
     let down = emit(Constant(f64::from_bits((1023 - 768) << 52)));
     let one = emit(Constant(1.0));
     let scale = emit(Select(tiny, up, one));
     let inverse = emit(Select(tiny, down, one));
     let numerator = emit(Mul(left, scale));
-    (inverse, emit(Div(numerator, right)))
+    let scaled = emit(Div(numerator, right));
+    // Rust can inline the one-use correction into the tiny arm. Eager
+    // back ends instead emit only the scaled quotient, with no extra divide.
+    (
+        inverse,
+        match cached {
+            Some(q) => emit(Select(tiny, scaled, q)),
+            None => scaled,
+        },
+    )
 }
 
 /// Split a^r where r is the exponent of the base term (usually b-1).

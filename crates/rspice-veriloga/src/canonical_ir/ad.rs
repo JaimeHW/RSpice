@@ -1936,7 +1936,7 @@ impl<'a> ScalarDdxBuilder<'a> {
                     return d_left.map(|d_left| self.push_binary(CfgBinaryOp::Div, d_left, right));
                 };
                 let (scale, quotient) =
-                    crate::derivative_rules::quotient_factors(left, right, |op| {
+                    crate::derivative_rules::quotient_factors(left, right, None, |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)
                     });
@@ -2035,6 +2035,10 @@ impl<'a> ScalarDdxBuilder<'a> {
                     (None, None) => None,
                 }
             }
+            CfgBinaryOp::ExpTail => d_left.map(|dx| {
+                let factor = self.push_binary(op, left, right);
+                self.push_binary(CfgBinaryOp::Mul, dx, factor)
+            }),
             CfgBinaryOp::RemainderQuotient => None,
             CfgBinaryOp::Mod => {
                 let Some(d_right) = d_right else {
@@ -2519,6 +2523,8 @@ fn differentiate_with_control_for_optional_roots(
         .map(|roots| derivative_ancestors(&resolved, roots));
     let mut builder = AdBuilder::new(&resolved, lanes, &live, needed.as_deref(), control)
         .map_err(DifferentiationError::Cancelled)?;
+    // Only generated Rust stamps consume the roots-specific entry point.
+    builder.lazy_select = roots.is_some();
     builder
         .add_block_parameters(control)
         .map_err(DifferentiationError::Cancelled)?;
@@ -2562,6 +2568,8 @@ fn check_cancelled(control: &dyn PipelineControl) -> Result<(), PipelineCancelle
 }
 
 struct AdBuilder<'a> {
+    /// One-use select operands are lazy in emitted Rust.
+    lazy_select: bool,
     choices: activity::Choices,
     source: &'a CfgFunction,
     lanes: Vec<AdSeed>,
@@ -2613,6 +2621,7 @@ impl<'a> AdBuilder<'a> {
             choices: activity::Choices::default(),
             source,
             lanes: lanes.to_vec(),
+            lazy_select: false,
             target: vec![None; source.values.len()],
             derivatives: vec![None; values.len()],
             values,
@@ -2975,10 +2984,24 @@ impl<'a> AdBuilder<'a> {
                     && !matches!(self.values[usize::from(derivative)].kind,
                         CfgValueKind::RealConstant(x) | CfgValueKind::LaneSplat(x) if x.abs() == 1.0)
                 {
-                    let (scale, factor) = crate::derivative_rules::exp_factors(*input, |op| {
-                        let (ty, kind) = factor_op(op);
-                        self.push(ty, kind)
-                    });
+                    let primal = if *op == CfgUnaryOp::Exp {
+                        result
+                    } else {
+                        self.push_unary(CfgUnaryOp::Exp, *input)
+                    };
+                    let threshold = self.constant(-709.0);
+                    let tiny =
+                        self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Lt, *input, threshold);
+                    let decay = self.constant(1.216780750623423e-308);
+                    let scale = self.push(
+                        CfgValueType::Real,
+                        CfgValueKind::Select {
+                            condition: tiny,
+                            then_value: decay,
+                            else_value: self.one,
+                        },
+                    );
+                    let factor = self.push_binary(CfgBinaryOp::ExpTail, *input, primal);
                     let scaled = self.scale(derivative, scale);
                     return Some(self.scale(scaled, factor));
                 }
@@ -3006,7 +3029,7 @@ impl<'a> AdBuilder<'a> {
                 }
             }
             CfgValueKind::Binary { op, left, right } => {
-                self.binary_rule(*op, *left, *right, target)
+                self.binary_rule(result, *op, *left, *right, target)
             }
             CfgValueKind::SumProductsDiv { terms, divisor } => {
                 let mut differentiated = Vec::new();
@@ -3407,6 +3430,7 @@ impl<'a> AdBuilder<'a> {
     #[allow(clippy::too_many_lines)]
     fn binary_rule(
         &mut self,
+        result: ValueId,
         op: CfgBinaryOp,
         left: ValueId,
         right: ValueId,
@@ -3460,11 +3484,15 @@ impl<'a> AdBuilder<'a> {
                 let Some(d_right) = d_right else {
                     return d_left.map(|d_left| self.lane_scalar(CfgBinaryOp::Div, d_left, right));
                 };
-                let (scale, quotient) =
-                    crate::derivative_rules::quotient_factors(left, right, |op| {
+                let (scale, quotient) = crate::derivative_rules::quotient_factors(
+                    left,
+                    right,
+                    self.lazy_select.then_some(result),
+                    |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)
-                    });
+                    },
+                );
                 let d_right = self.scale(d_right, scale);
                 let negative = self.push_unary(CfgUnaryOp::Neg, quotient);
                 let mut terms = Vec::with_capacity(2);
@@ -3537,6 +3565,10 @@ impl<'a> AdBuilder<'a> {
                     (None, None) => None,
                 }
             }
+            CfgBinaryOp::ExpTail => d_left.map(|dx| {
+                let factor = self.push_binary(op, left, right);
+                self.scale(dx, factor)
+            }),
             CfgBinaryOp::RemainderQuotient => None,
             CfgBinaryOp::Mod => {
                 let Some(d_right) = d_right else {

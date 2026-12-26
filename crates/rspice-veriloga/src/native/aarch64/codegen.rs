@@ -3548,6 +3548,7 @@ fn binary_math_helper(op: BinaryMathOp) -> BinaryHelper {
         BinaryMathOp::Hypot => rspice_hypot,
         BinaryMathOp::Mod => rspice_mod,
         BinaryMathOp::RemainderQuotient => crate::native::abi::rspice_remainder_quotient,
+        BinaryMathOp::ExpTail => crate::native::abi::rspice_exp_tail,
     }
 }
 

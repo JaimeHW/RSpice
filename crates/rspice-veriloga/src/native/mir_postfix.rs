@@ -897,6 +897,13 @@ fn binary_math<S: CfgScalar>(op: BinaryMathOp, left: S, right: S) -> S {
         BinaryMathOp::Atan2 => left.atan2(right),
         BinaryMathOp::Hypot => left.hypot(right),
         BinaryMathOp::Mod => left.rem(right),
+        BinaryMathOp::ExpTail => {
+            if left.real() < -709.0 {
+                left.add(S::from_f64(709.)).exp()
+            } else {
+                right
+            }
+        }
         BinaryMathOp::RemainderQuotient => S::from_f64(
             rspice_veriloga_runtime::arithmetic::remainder_quotient(left.real(), right.real()),
         ),

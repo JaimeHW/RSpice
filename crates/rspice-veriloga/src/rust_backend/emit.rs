@@ -3376,6 +3376,9 @@ fn binary(op: CfgBinaryOp, left: &str, right: &str) -> String {
         CfgBinaryOp::Mul => format!("{left}*{right}"),
         CfgBinaryOp::Div => format!("{left}/{right}"),
         CfgBinaryOp::Mod => format!("{left}%{right}"),
+        CfgBinaryOp::ExpTail => {
+            format!("if {left}< -709.0{{({left}+709.0).va_exp()}}else{{{right}}}")
+        }
         CfgBinaryOp::RemainderQuotient => format!("remainder_quotient({left},{right})"),
         CfgBinaryOp::Pow => format!("{left}.va_powf({right})"),
         CfgBinaryOp::Hypot => format!("{left}.va_hypot({right})"),

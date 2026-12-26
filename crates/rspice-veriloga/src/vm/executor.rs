@@ -649,6 +649,7 @@ impl<'a> Vm<'a> {
             Instruction::Div => self.binary_op(|a, b| a / b)?,
             Instruction::Pow => self.binary_op(|a, b| a.va_powf(b))?,
             Instruction::Mod => self.binary_op(|a, b| a % b)?,
+            Instruction::ExpTail => self.binary_op(crate::derivative_rules::exp_tail)?,
             Instruction::RemainderQuotient => {
                 self.binary_op(rspice_veriloga_runtime::arithmetic::remainder_quotient)?
             }
