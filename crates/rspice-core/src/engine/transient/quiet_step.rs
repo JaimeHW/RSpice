@@ -610,6 +610,11 @@ impl QuietSteps {
                 return Ok(Attempt::NotQuiet);
             }
         }
+        // The step is accepted from these states: without one for every
+        // capacitor it is the general loop's.
+        if state.capacitor_states.len() != circuit.capacitors.len() {
+            return Ok(Attempt::NotQuiet);
+        }
         let has_inductors = !circuit.inductors.is_empty();
         if has_inductors
             && !hold_to(Engine::inductor_flux_truncation_limit(

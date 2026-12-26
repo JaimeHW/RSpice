@@ -894,7 +894,7 @@ impl Engine {
             // captrunc.c walks every capacitor's charge; CKTterr's
             // tolerances take magnitudes, so a negative C is walked too.
             let capacitance = circuit.capacitors.capacitances[idx];
-            if !capacitance.is_finite() || capacitance == 0.0 {
+            if !capacitance.is_finite() {
                 accepted_states_complete = false;
                 continue;
             }
@@ -924,6 +924,11 @@ impl Engine {
                     voltage,
                     current: accepted_current,
                 });
+            }
+            // One of zero farads has a state like any other, but no charge
+            // to hold the step to.
+            if capacitance == 0.0 {
+                continue;
             }
 
             least.note_storage(
@@ -4744,11 +4749,13 @@ M1 n g 0 0 vtrunc W=1 L=1u
         let (serial, shared) = run(&circuit);
         assert_eq!(shared, serial);
 
-        // A capacitor of zero farads sets no limit and carries no current.
+        // A capacitor of zero farads sets no limit and carries no current,
+        // but has a state like any other.
         let without = 700;
         circuit.capacitors.capacitances[without] = 0.0;
         circuit.capacitors.i_prev[without] = 0.0;
-        let (_, mut shared) = run(&circuit);
+        let (serial_without, mut shared) = run(&circuit);
+        assert_eq!(shared, serial_without);
         let (voltage, current) = shared[without];
         assert_eq!(voltage, 0.8_f64.to_bits());
         assert_eq!(Value::from_bits(current), 0.0);

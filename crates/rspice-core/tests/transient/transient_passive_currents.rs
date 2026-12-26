@@ -1473,3 +1473,40 @@ fn a_linear_step_is_not_accepted_from_rounded_sums() {
         );
     }
 }
+
+/// A capacitor of zero farads is no capacitor: the run takes the same points
+/// with it as without, and every point has the same voltage to rounding.
+#[test]
+fn a_capacitor_of_zero_farads_leaves_the_others_as_they_are() {
+    for circuit in [
+        "v1 in 0 pulse(0 1 1u 10n 10n 5u 20u)\nr1 in out 1k\nc1 out 0 1n",
+        "v1 in 0 pulse(0 1 1u 10n 10n 5u 20u)\nr1 in a 10\nl1 a out 10u\nc1 out 0 1n\nr2 out 0 1k",
+        "v1 in 0 sin(0 10 100k)\nd1 in out d1\n.model d1 d(is=1n cjo=10p)\nc1 out 0 10n\nr2 out 0 1k",
+        "v1 in 0 sin(0 1 100k)\nb1 0 out i=1m*tanh(10*v(in))\nc1 out 0 1n\nr2 out 0 1k",
+        "v1 in 0 sin(0.65 0.02 100k)\nv2 cc 0 10\nr1 cc out 1k\nq1 out in 0 qn\n\
+         .model qn npn(is=1e-15 bf=100 cje=1p cjc=1p tf=0.1n)\nc1 out 0 1n",
+        "v1 in 0 pulse(0 5 1u 10n 10n 5u 20u)\nv2 cc 0 5\nr1 cc out 1k\nm1 out in 0 0 mn w=10u l=1u\n\
+         .model mn nmos(vto=1 kp=100u)\nc1 out 0 1n",
+    ] {
+        let [with, without] = ["c2 out 0 0\n", ""].map(|zero| {
+            let netlist = Netlist::parse(&format!("* zero farads\n{circuit}\n{zero}.end\n"))
+                .expect("deck parses");
+            let result = Engine::default()
+                .run_tran(&netlist, 10.0e-6, 10.0e-9)
+                .unwrap_or_else(|error| panic!("{circuit}\n{zero}: {error}"));
+            let out = result
+                .node_names
+                .iter()
+                .position(|node| node.eq_ignore_ascii_case("out"))
+                .expect("out is a node");
+            (result.time, result.voltages[out].clone())
+        });
+        assert_eq!(with.0, without.0, "{circuit}");
+        for (time, (with, without)) in with.0.iter().zip(with.1.iter().zip(&without.1)) {
+            assert!(
+                (with - without).abs() <= 1e-9,
+                "{circuit}\nat {time:e} s: {with:e} against {without:e}"
+            );
+        }
+    }
+}
