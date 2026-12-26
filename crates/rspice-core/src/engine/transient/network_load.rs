@@ -196,6 +196,7 @@ pub(super) struct NetworkLoad {
     time: Value,
     source_voltages: Vec<Value>,
     sources: Vec<Value>,
+    source_tails: rustc_hash::FxHashMap<usize, Value>,
     /// The matrix without the devices, and the capacitor gain it holds.
     base: ExactValues,
     base_gain: Option<Value>,
@@ -606,6 +607,7 @@ impl NetworkLoad {
             time: 0.0,
             source_voltages: Vec::with_capacity(circuit.voltage_sources.len()),
             sources: vec![0.0; size],
+            source_tails: Default::default(),
             base_gain: None,
             solution: Vec::with_capacity(size),
             previous: Vec::with_capacity(size),
@@ -671,11 +673,14 @@ impl NetworkLoad {
             (circuit.voltage_sources.branch_indices.iter())
                 .map(|&ordinal| self.sources[num_nodes + ordinal - 1]),
         );
-        circuit.current_sources.stamp_transient_rhs_on_side(
-            &mut self.sources,
-            time,
-            source_time_side,
-        );
+        self.source_tails.clear();
+        self.source_tails
+            .extend(circuit.current_sources.transient_rhs_with_tails(
+                &mut self.sources,
+                time,
+                source_time_side,
+                !self.behavioral.is_empty(),
+            ));
         circuit.stamp_transient_injections(&mut self.sources, time);
 
         let gain = coeff.capacitor_geq(1.0, dt);
@@ -1302,6 +1307,12 @@ impl NetworkLoad {
                             .last()
                             .is_some_and(|term| (term & !LEAVES) as usize >= load.first_behavioral)
                     {
+                        let mut fixed = fixed;
+                        if !load.source_tails.is_empty()
+                            && let Some(tail) = load.source_tails.get(&row)
+                        {
+                            fixed.1 += tail;
+                        }
                         with_behavioral_currents(fixed, own, &load.currents)
                     } else {
                         add_currents(fixed.0 + fixed.1, own, &load.currents)

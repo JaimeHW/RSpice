@@ -2941,6 +2941,42 @@ impl CurrentSources {
         .expect("transient excitations are always defined");
     }
 
+    /// Keep the last rounding error on a shared row until a behavioral
+    /// current has had a chance to cancel the high part. The common case
+    /// of zero or one nonzero remainder needs no allocation.
+    pub(crate) fn transient_rhs_with_tails(
+        &self,
+        rhs: &mut [Value],
+        time: Value,
+        side: SourceTimeSide,
+        mixed: bool,
+    ) -> impl Iterator<Item = (usize, Value)> + use<> {
+        let mut first = None;
+        let mut more = Vec::new();
+        if !mixed || self.len() < 2 {
+            self.stamp_transient_rhs_on_side(rhs, time, side);
+        } else {
+            self.stamp_currents_with(
+                rhs,
+                |i| Some(self.value_at_time_on_side(i, time, side)),
+                crate::numerics::compensated_add,
+                |row, sum, error| {
+                    let mut tail = 0.;
+                    crate::numerics::compensated_add(sum, &mut tail, error);
+                    if tail != 0. {
+                        if first.is_none() {
+                            first = Some((row, tail));
+                        } else {
+                            more.push((row, tail));
+                        }
+                    }
+                },
+            )
+            .expect("transient excitations are always defined");
+        }
+        first.into_iter().chain(more)
+    }
+
     /// Assemble the rate of the current-source incidence on one side of
     /// `time`; `None` where a source has no finite slope.
     pub(crate) fn stamp_transient_rhs_rate_on_side(
@@ -2986,6 +3022,20 @@ impl CurrentSources {
     where
         T: Copy + Default + PartialEq + std::ops::Neg<Output = T> + std::ops::AddAssign,
     {
+        self.stamp_currents_with(rhs, current, add, |_, sum, error| *sum += error)
+    }
+
+    #[inline]
+    fn stamp_currents_with<T>(
+        &self,
+        rhs: &mut [T],
+        current: impl Fn(usize) -> Option<T>,
+        add: impl Fn(&mut T, &mut T, T),
+        finish: impl FnMut(usize, &mut T, T),
+    ) -> Option<()>
+    where
+        T: Copy + Default + PartialEq + std::ops::Neg<Output = T> + std::ops::AddAssign,
+    {
         if self.names.len() > 1 {
             let rows = self
                 .incidence
@@ -2998,7 +3048,7 @@ impl CurrentSources {
                 &fresh
             };
             if !plan.shared.is_empty() {
-                return self.stamp_shared(rhs, current, add, plan);
+                return self.stamp_shared(rhs, current, add, plan, finish);
             }
         }
         for i in 0..self.names.len() {
@@ -3025,6 +3075,7 @@ impl CurrentSources {
         current: impl Fn(usize) -> Option<T>,
         add: impl Fn(&mut T, &mut T, T),
         plan: &CurrentRows,
+        mut finish: impl FnMut(usize, &mut T, T),
     ) -> Option<()>
     where
         T: Copy + Default + PartialEq + std::ops::Neg<Output = T> + std::ops::AddAssign,
@@ -3059,7 +3110,7 @@ impl CurrentSources {
             }
         }
         for (&row, &error) in plan.shared.iter().zip(errors.iter()) {
-            rhs[row] += error;
+            finish(row, &mut rhs[row], error);
         }
         Some(())
     }

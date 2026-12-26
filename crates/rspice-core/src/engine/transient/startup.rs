@@ -206,7 +206,12 @@ impl Engine {
             circuit
                 .voltage_sources
                 .update_transient_rhs(&mut rhs, time, |br_ordinal| num_nodes + br_ordinal);
-            circuit.current_sources.stamp_transient_rhs(&mut rhs, time);
+            let current_tails = circuit.current_sources.transient_rhs_with_tails(
+                &mut rhs,
+                time,
+                super::SourceTimeSide::Published,
+                !circuit.behavioral_sources.current_sources.is_empty(),
+            );
             circuit.stamp_generic_switches_with_solution(matrix, &mut rhs, &solution, time);
 
             if circuit.has_nonlinear_devices() {
@@ -225,6 +230,9 @@ impl Engine {
                         crate::xspice::AnalysisType::Transient,
                     )
                     .map_err(SimulationError::from)?;
+            }
+            for (row, tail) in current_tails {
+                rhs[row] += tail;
             }
             if circuit.has_xspice_devices() {
                 circuit

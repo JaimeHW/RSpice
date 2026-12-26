@@ -382,9 +382,12 @@ impl Engine {
             |br_ordinal| num_nodes + br_ordinal,
             ctx.source_time_side,
         );
-        circuit
-            .current_sources
-            .stamp_transient_rhs_on_side(rhs, time, ctx.source_time_side);
+        let current_tails = circuit.current_sources.transient_rhs_with_tails(
+            rhs,
+            time,
+            ctx.source_time_side,
+            !circuit.behavioral_sources.current_sources.is_empty(),
+        );
         circuit.stamp_transient_injections(rhs, time);
 
         // Xyce's OneStep order-2 residual scales the complete static DAE
@@ -731,6 +734,14 @@ impl Engine {
             }
         }
 
+        for (row, tail) in current_tails {
+            rhs[row] += if ctx.xyce_one_step_order2 {
+                0.5 * tail
+            } else {
+                tail
+            };
+        }
+
         if circuit.has_xspice_devices() {
             circuit
                 .stamp_xspice_transient_trial_with_coefficients(
@@ -894,9 +905,9 @@ impl Engine {
                 |br_ordinal| num_nodes + br_ordinal,
                 side,
             );
-            circuit
-                .current_sources
-                .stamp_transient_rhs_on_side(probe_rhs, time, side);
+            let current_tails = circuit.current_sources.transient_rhs_with_tails(
+                probe_rhs, time, side, !circuit.behavioral_sources.current_sources.is_empty(),
+            );
             circuit.stamp_transient_injections(probe_rhs, time);
             circuit.stamp_generic_switches_with_solution(probe, probe_rhs, solution, time);
             circuit.stamp_xyce_core_static_residual(probe, solution);
@@ -923,6 +934,9 @@ impl Engine {
                 circuit
                     .stamp_behavioral_sources(probe, probe_rhs, solution, time)
                     .map_err(SimulationError::from)?;
+            }
+            for (row, tail) in current_tails {
+                probe_rhs[row] += tail;
             }
             if circuit.has_xspice_devices() {
                 // OneStep's order-2 history term applies to the complete

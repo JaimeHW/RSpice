@@ -4651,6 +4651,28 @@ mod correction_constraint_tests {
     }
 
     #[test]
+    fn transient_mixed_currents_keep_the_remainder_of_the_independent_sum() {
+        for (input, load, sign) in [("0 a", "a 0", 1.), ("a 0", "0 a", -1.)] {
+            for extra in ["", "D1 aux 0 junction\nR2 aux 0 1k\n.model junction D"] {
+                let deck = crate::Netlist::parse(&format!(
+                    "mixed current waveforms\nI1 {input} 10\nI2 {input} PWL(0 10f 1n 20f 2n 0)\nB1 {load} I=10\nR1 a 0 1e14\n{extra}\n.options abstol=1e-19 reltol=1e-7\n.tran 0.1n 2n uic\n.end"
+                )).unwrap();
+                let engine = Engine::default().resolved_for_netlist(&deck);
+                let result = engine.run_tran(&deck, 2e-9, 1e-10).unwrap();
+                for (index, &time) in result.time.iter().enumerate().skip(1) {
+                    let ns = time * 1e9;
+                    let expected = sign * if ns <= 1. { 1. + ns } else { 4. - 2. * ns };
+                    let actual = result.try_voltage_at_named("a", index).unwrap();
+                    assert!(
+                        (actual - expected).abs() < 1e-9,
+                        "{time} {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn transient_startup_closes_a_zero_tangent_without_sinking_an_unbalanced_current() {
         let engine = Engine::default();
         for (bias, law, valid) in [("0", "V(out)^3", true), ("1", "0*V(out)", false)] {
