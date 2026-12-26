@@ -2858,7 +2858,7 @@ fn trace_at(times: &[f64], values: &[f64], time: f64) -> f64 {
 /// A 10 ps pulse would fit between accepted points without the delayed
 /// breakpoints. Isolate each expression so a correct site cannot supply
 /// missing breakpoints for another one.
-fn assert_absdelay_pulse(name: &str, expression: &str) {
+fn assert_absdelay_pulse(name: &str, expression: &str) -> rspice_core::engine::TransientResult {
     let model = write_model(
         name,
         &format!(
@@ -2894,6 +2894,20 @@ fn assert_absdelay_pulse(name: &str, expression: &str) {
         );
     }
     let _ = std::fs::remove_file(model);
+    result
+}
+
+#[test]
+fn absdelay_feedback_keeps_the_echo_of_a_real_input_corner() {
+    let result = assert_absdelay_pulse("delay_feedback", "absdelay(V(p)+0.5*V(q),300p)");
+    let q = node_series(&result.node_names, &result.voltages, "q");
+    for (time, expected) in [(1.725e-9, 0.), (1.730e-9, 0.5), (1.735e-9, 0.)] {
+        let actual = trace_at(&result.time, q, time);
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "feedback at {time:e}: {actual}"
+        );
+    }
 }
 
 #[test]
@@ -2920,6 +2934,61 @@ fn absdelay_selects_the_duration_from_the_dc_guard() {
         "delay_dc_nested",
         "absdelay(V(p), V(en)==1 ? (V(en)>0 ? 300p : 200p) : 100p, 500p)",
     );
+}
+
+#[test]
+fn absdelay_siblings_do_not_reschedule_each_other_on_a_plateau() {
+    for (name, expression, between) in [
+        ("delay_pair", "absdelay(y,100p)+absdelay(y,107p)", 1.),
+        (
+            "delay_guarded_pair",
+            "absdelay(y>0 ? 1 : 0,100p)+absdelay(y,107p)",
+            1.,
+        ),
+        (
+            "delay_coincident",
+            "absdelay(absdelay(y,100p),7p)+absdelay(y,107p)",
+            0.,
+        ),
+    ] {
+        let model = write_model(
+            name,
+            &format!(
+                "module {name}(q);
+                 inout q; electrical q; integer y;
+                 analog begin
+                   @(timer(1n)) y=1;
+                   V(q) <+ {expression};
+                 end
+                 endmodule"
+            ),
+        );
+        let netlist = Netlist::parse(&format!(
+            "* two transports of the same event\nX1 q {name}\nR1 q 0 1k\n.va \"{}\" {name}\n.end\n",
+            deck_path(&model)
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&netlist, 15e-9, 1e-9).unwrap();
+        let q = node_series(&result.node_names, &result.voltages, "q");
+        for (time, expected) in [
+            (1.099e-9, 0.),
+            (1.104e-9, between),
+            (1.110e-9, 2.),
+            (15e-9, 2.),
+        ] {
+            let actual = trace_at(&result.time, q, time);
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "{name} at {time:e}: {actual}"
+            );
+        }
+        assert!(
+            result.time.len() < 200,
+            "{name} scheduled {} points",
+            result.time.len()
+        );
+        let _ = std::fs::remove_file(model);
+    }
 }
 
 const EVENT_STEP_MODEL: &str = r#"

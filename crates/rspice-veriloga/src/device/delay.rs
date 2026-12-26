@@ -151,7 +151,8 @@ fn clock<'a>(
 pub(super) enum Input {
     /// Only parameters, literals and DC-clamped terminals.
     Static,
-    /// A direct read of the discrete lane, explicitly staged at the barrier.
+    /// A held event variable or a discrete lane read. The settled event
+    /// pass stages changes directly, without replaying unrelated corners.
     Discrete,
     /// An independent voltage source, possibly through static arithmetic.
     Source,
@@ -288,17 +289,34 @@ impl VerilogADevice {
                         DiscreteValue if direct => Some(Input::Discrete),
                         _ => {
                             let [part] = trailing_operands(signal, parts.merges, |op| {
-                                matches!(op, PushVoltage(..))
+                                matches!(op, PushVoltage(..) | PushVariable(_))
                             })?;
                             let mut input = Input::Static;
+                            let mut held = false;
                             for op in part {
-                                if let PushVoltage(p, n) = op {
-                                    for node in [*p, *n] {
-                                        input = input.with_terminal(driver(node))?;
+                                match op {
+                                    PushVoltage(p, n) => {
+                                        for node in [*p, *n] {
+                                            input = input.with_terminal(driver(node))?;
+                                        }
                                     }
+                                    PushVariable(slot) => {
+                                        self.facts
+                                            .held_event_variables(&self.model)
+                                            .binary_search(slot)
+                                            .ok()?;
+                                        held = true;
+                                    }
+                                    _ => {}
                                 }
                             }
-                            Some(input)
+                            if held {
+                                // Mixed discrete and changing analog signals
+                                // still need both scheduling paths.
+                                matches!(input, Input::Static).then_some(Input::Discrete)
+                            } else {
+                                Some(input)
+                            }
                         }
                     }
                 })

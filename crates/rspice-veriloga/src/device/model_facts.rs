@@ -34,7 +34,7 @@ pub(super) struct ModelFacts {
     named_limiter_slots: OnceLock<Box<[usize]>>,
     limits_output_rate: OnceLock<bool>,
     final_step_feeds_equations: OnceLock<bool>,
-    in_place_steps: OnceLock<InPlaceSteps>,
+    in_place_steps: OnceLock<(InPlaceSteps, Box<[usize]>)>,
     plain_evaluation: OnceLock<bool>,
     linear_equations: OnceLock<Option<super::LinearEquations>>,
     /// Required noise-gain variables.
@@ -179,7 +179,17 @@ impl ModelFacts {
 
     /// What the module can step in the solve that lands on one of its events.
     pub(super) fn in_place_steps(&self, model: &CompiledModel) -> InPlaceSteps {
-        *self.in_place_steps.get_or_init(|| InPlaceSteps::of(model))
+        self.in_place_steps
+            .get_or_init(|| InPlaceSteps::of(model))
+            .0
+    }
+
+    /// Event variables that hold their values until the settled pass.
+    pub(super) fn held_event_variables(&self, model: &CompiledModel) -> &[usize] {
+        &self
+            .in_place_steps
+            .get_or_init(|| InPlaceSteps::of(model))
+            .1
     }
 
     /// Whether an evaluation is a function of the unknowns, of what the host

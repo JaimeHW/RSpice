@@ -207,10 +207,11 @@ struct Scan<'m> {
     variables: Vec<Option<Value>>,
     changed: bool,
     found: InPlaceSteps,
+    has_delays: bool,
 }
 
 impl InPlaceSteps {
-    pub(super) fn of(model: &CompiledModel) -> Self {
+    pub(super) fn of(model: &CompiledModel) -> (Self, Box<[usize]>) {
         let mut variables = vec![None; model.num_variables.max(model.variable_names.len())];
         for &slot in &model.event_state_variables {
             if let Some(variable) = variables.get_mut(slot) {
@@ -222,6 +223,7 @@ impl InPlaceSteps {
             variables,
             changed: true,
             found: Self::default(),
+            has_delays: false,
         };
         // Assignments are followed without their order, to a fixed point, so
         // every definition of a variable reaches every read of it.
@@ -237,7 +239,26 @@ impl InPlaceSteps {
             equations |= scan.program(&stamp.value_program).motion == Motion::Stepped;
         }
         scan.found.equations = equations;
-        scan.found
+        // Delay planning needs the same fixed point. Event slots may also
+        // have ordinary assignments, so their storage class alone is not
+        // evidence that an input holds between deferred events.
+        let held = if scan.has_delays {
+            model
+                .event_state_variables
+                .iter()
+                .copied()
+                .filter(|slot| {
+                    scan.variable(*slot).motion == Motion::Held
+                        && model
+                            .evaluation_input_variables
+                            .binary_search(slot)
+                            .is_err()
+                })
+                .collect()
+        } else {
+            Box::default()
+        };
+        (scan.found, held)
     }
 }
 
@@ -488,8 +509,19 @@ impl Scan<'_> {
                 });
             }
             LaplaceState(_) | LaplaceStateDerivative(_) => (1, Rule::Continuous),
-            IdtState(_) | AbsDelayState(_) => (2, Rule::Continuous),
-            IdtDerivativeState(_) | AbsDelayStateMax(_) | SlewState(_) => (3, Rule::Continuous),
+            AbsDelayState(_) | AbsDelayStateMax(_) => {
+                self.has_delays = true;
+                (
+                    if matches!(instruction, AbsDelayState(_)) {
+                        2
+                    } else {
+                        3
+                    },
+                    Rule::Continuous,
+                )
+            }
+            IdtState(_) => (2, Rule::Continuous),
+            IdtDerivativeState(_) | SlewState(_) => (3, Rule::Continuous),
             AbsDelayStateDerivative(_) | AbsDelayStateMixedDerivative(_) => (4, Rule::Continuous),
             AbsDelayStateDerivativeMax(_) | AbsDelayStateMixedDerivativeMax(_) => {
                 (5, Rule::Continuous)
@@ -622,7 +654,7 @@ mod tests {
             .compile_runtime(&source, None)
             .unwrap_or_else(|error| panic!("{body}: {error}"))
             .model;
-        InPlaceSteps::of(&model)
+        InPlaceSteps::of(&model).0
     }
 
     fn equations(body: &str) -> bool {
