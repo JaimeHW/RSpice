@@ -80,13 +80,8 @@ pub trait RunHost: ViewerHost {
     /// already describes it.
     fn ensure_design_check(&mut self, subject: CellViewRef) -> Result<(), String>;
     /// A run's refusal for going past one of the engine's limits, in the
-    /// reader's words; `device` names the device that went past it, where
-    /// one did.
-    fn resource_refusal(
-        &self,
-        refusal: &rspice_core::ResourceLimitError,
-        device: Option<&str>,
-    ) -> String;
+    /// reader's words.
+    fn resource_refusal(&self, refusal: &rspice_core::ResourceLimitError) -> String;
 }
 
 /// A deck a manual run reads: its name, its text as the editor holds it,

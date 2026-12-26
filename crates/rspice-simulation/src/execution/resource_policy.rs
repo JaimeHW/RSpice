@@ -84,9 +84,6 @@ pub fn execution_resource_policy_blocker(
     limits.max_shared_cache_bytes = limits
         .max_shared_cache_bytes
         .min(defaults.max_shared_cache_bytes);
-    limits.max_transport_history_bytes = limits
-        .max_transport_history_bytes
-        .min(defaults.max_transport_history_bytes);
     (limits != defaults).then_some(
         "this analysis does not yet enforce custom execution resource limits; use default execution limits",
     )

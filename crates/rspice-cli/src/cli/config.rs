@@ -143,10 +143,6 @@ pub struct ResourceConfig {
     pub max_result_values: usize,
     pub max_parallel_workers: usize,
     pub max_batch_runs: usize,
-    /// The machine the limits were sized to, which sizes the limits no key
-    /// names, such as the delay lines' histories, too.
-    #[serde(skip)]
-    machine: Option<rspice_simulation::execution::run_memory::MachineMemory>,
 }
 
 /// The values one batch result held in memory may hold. A run here writes its
@@ -172,7 +168,6 @@ impl ResourceConfig {
         let limits = rspice_simulation::execution::run_memory::deck_limits(machine);
         Self {
             shipped_limits: machine.is_none(),
-            machine,
             max_netlist_bytes: limits.max_netlist_bytes,
             max_netlist_lines: limits.max_netlist_lines,
             max_expanded_source_bytes: limits.max_expanded_source_bytes,
@@ -192,7 +187,7 @@ impl ResourceConfig {
     }
 
     pub fn limits(&self) -> rspice_core::ResourceLimits {
-        let mut limits = rspice_simulation::execution::run_memory::deck_limits(self.machine);
+        let mut limits = rspice_core::ResourceLimits::default();
         limits.max_netlist_bytes = self.max_netlist_bytes;
         limits.max_netlist_lines = self.max_netlist_lines;
         limits.max_expanded_source_bytes = self.max_expanded_source_bytes;

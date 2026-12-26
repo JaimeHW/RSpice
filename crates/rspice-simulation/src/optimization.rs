@@ -908,35 +908,26 @@ mod configured_search_limits {
     use rspice_core::abort_signal::NoAbort;
 
     #[test]
-    fn contextual_resource_failures_stop_optimization_without_another_candidate() {
+    fn an_allocation_failure_stops_optimization_without_another_candidate() {
         use rspice_simulation_contract::resource_failure::ResourceFailure;
-        for failure in [
-            ResourceFailure::DeviceLimit {
-                instance: "X1:Q2".into(),
-                resource: "transport_history_records".into(),
-                requested: 11,
-                limit: 10,
+        let failure = ResourceFailure::Allocation {
+            object: "transfer buffer".into(),
+            bytes: 4096,
+            detail: "allocator refused storage".into(),
+        };
+        let calls = Cell::new(0);
+        let error = run_optimization_with_evaluator(
+            &OptimizationRunConfig::default(),
+            rspice_core::ResourceLimits::default(),
+            &NoAbort,
+            |_| {
+                calls.set(calls.get() + 1);
+                Err(ServiceRunError::ResourceFailure(failure.clone()))
             },
-            ResourceFailure::Allocation {
-                object: "BJT phase-history growth".into(),
-                bytes: 4096,
-                detail: "allocator refused storage".into(),
-            },
-        ] {
-            let calls = Cell::new(0);
-            let error = run_optimization_with_evaluator(
-                &OptimizationRunConfig::default(),
-                rspice_core::ResourceLimits::default(),
-                &NoAbort,
-                |_| {
-                    calls.set(calls.get() + 1);
-                    Err(ServiceRunError::ResourceFailure(failure.clone()))
-                },
-            )
-            .unwrap_err();
-            assert_eq!(error, ServiceRunError::ResourceFailure(failure));
-            assert_eq!(calls.get(), 1);
-        }
+        )
+        .unwrap_err();
+        assert_eq!(error, ServiceRunError::ResourceFailure(failure));
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]

@@ -84,8 +84,8 @@ let wasmJitCapability = {
   available: false,
   reason: "WASM JIT architecture qualification has not run.",
 };
-const WORKER_PROTOCOL_VERSION = 41;
-const WORKER_REQUEST_PROTOCOL_VERSION = 52;
+const WORKER_PROTOCOL_VERSION = 42;
+const WORKER_REQUEST_PROTOCOL_VERSION = 53;
 const HARDCOPY_PROTOCOL_VERSION = 1;
 
 function asErrorMessage(error) {

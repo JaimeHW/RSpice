@@ -33,10 +33,6 @@ const fn said_as(resource: ResourceKind) -> (MessageId, Measure) {
         ResourceKind::CircuitNodes => (MessageId::ResourceCircuitNodes, Count),
         ResourceKind::MatrixUnknowns => (MessageId::ResourceMatrixUnknowns, Count),
         ResourceKind::ResultValues => (MessageId::ResourceResultValues, Count),
-        ResourceKind::TransportHistoryBytes => (MessageId::ResourceTransportHistoryBytes, Bytes),
-        ResourceKind::TransportHistoryRecords => {
-            (MessageId::ResourceTransportHistoryRecords, Count)
-        }
         ResourceKind::MixedIntervalEvents => (MessageId::ResourceMixedIntervalEvents, Count),
         ResourceKind::ParallelWorkers => (MessageId::ResourceParallelWorkers, Count),
         ResourceKind::BatchRuns => (MessageId::ResourceBatchRuns, Count),
@@ -63,19 +59,6 @@ impl MessageCatalog {
                 requested
             };
         self.format(sentence, &[("requested", &requested), ("limit", &limit)])
-    }
-
-    /// [`Self::resource_refusal`] for a limit one device went past, the
-    /// device named first.
-    #[must_use]
-    pub fn device_resource_refusal(self, device: &str, refusal: &ResourceLimitError) -> String {
-        self.format(
-            MessageId::ResourceOfDevice,
-            &[
-                ("device", device),
-                ("refusal", &self.resource_refusal(refusal)),
-            ],
-        )
     }
 
     fn amount(self, amount: usize, measure: Measure) -> String {
@@ -122,7 +105,7 @@ mod tests {
 
     #[test]
     fn every_limit_reads_as_its_catalogue_sentence() {
-        let table: [(ResourceKind, usize, usize, &str); 18] = [
+        let table: [(ResourceKind, usize, usize, &str); 16] = [
             (
                 ResourceKind::NetlistBytes,
                 100_000_091,
@@ -209,19 +192,6 @@ mod tests {
                  25,000,000.",
             ),
             (
-                ResourceKind::TransportHistoryBytes,
-                300 * MIB,
-                256 * MIB,
-                "The delay lines' histories need 300 MB; they can take at most 256 MB.",
-            ),
-            (
-                ResourceKind::TransportHistoryRecords,
-                2_000_000,
-                1_000_000,
-                "A delay line's history holds 2,000,000 points; it can hold at most \
-                 1,000,000.",
-            ),
-            (
                 ResourceKind::MixedIntervalEvents,
                 1_000_001,
                 1_000_000,
@@ -265,17 +235,6 @@ mod tests {
         assert_eq!(
             messages.resource_refusal(&refusal),
             "This deck is more than 64 MB; a deck can be at most 64 MB."
-        );
-        assert_eq!(
-            messages.device_resource_refusal(
-                "T1",
-                &ResourceLimitError {
-                    resource: ResourceKind::TransportHistoryBytes,
-                    requested: 2048,
-                    limit: 1000,
-                },
-            ),
-            "T1: The delay lines' histories need 2 KB; they can take at most 1,000 bytes."
         );
     }
 }

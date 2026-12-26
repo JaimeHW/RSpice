@@ -38,7 +38,9 @@ pub struct AnalysisExecutionEnvironment {
 ///     base, custom statistics or Monte Carlo checkpoint.
 /// 52: a periodic operating point an analysis runs on carries the time mesh
 ///     its orbit was certified on.
-pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 52;
+/// 53: the execution resource policy has no limit on delay histories; no
+///     device keeps one any more.
+pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 53;
 
 /// Browser response protocol revisions.
 /// 18: transient-source convergence evidence survives result transport.
@@ -71,4 +73,6 @@ pub const WORKER_REQUEST_TRANSPORT_PROTOCOL: u8 = 52;
 /// 40: a failure of the store a run writes its results to is its own error
 ///     (`ResultStorage`), not a circuit error.
 /// 41: a PSS result carries the time mesh its orbit was certified on.
-pub const WORKER_RESPONSE_TRANSPORT_PROTOCOL: u8 = 41;
+/// 42: no failure names a device that went past a limit; only the delay
+///     histories had one.
+pub const WORKER_RESPONSE_TRANSPORT_PROTOCOL: u8 = 42;

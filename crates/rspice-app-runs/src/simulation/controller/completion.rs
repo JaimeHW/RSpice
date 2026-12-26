@@ -751,20 +751,12 @@ impl SimulationController {
     /// run when the limit was one sized to it; `None` for every other
     /// failure.
     pub(super) fn limit_refusal(state: &impl RunHost, error: &SimulationError) -> Option<String> {
-        let (device, resource, requested, limit) = match error {
+        let (resource, requested, limit) = match error {
             SimulationError::ResourceLimit {
                 resource,
                 requested,
                 limit,
-            } => (None, resource, *requested, *limit),
-            SimulationError::ResourceFailure(
-                rspice_simulation_contract::resource_failure::ResourceFailure::DeviceLimit {
-                    instance,
-                    resource,
-                    requested,
-                    limit,
-                },
-            ) => (Some(instance.as_str()), resource, *requested, *limit),
+            } => (resource, *requested, *limit),
             _ => return None,
         };
         let refusal = rspice_core::ResourceLimitError {
@@ -773,12 +765,10 @@ impl SimulationController {
             limit,
         };
         let machine = rspice_simulation::execution::run_memory::machine_memory();
-        match rspice_simulation::execution::run_memory::sized_refusal(&refusal, machine) {
-            Some(words) => {
-                Some(device.map_or_else(|| words.clone(), |at| format!("{at}: {words}")))
-            }
-            None => Some(state.resource_refusal(&refusal, device)),
-        }
+        Some(
+            rspice_simulation::execution::run_memory::sized_refusal(&refusal, machine)
+                .unwrap_or_else(|| state.resource_refusal(&refusal)),
+        )
     }
 
     /// The console line for a deliberate refusal: the analysis the author

@@ -144,7 +144,7 @@ pub enum FieldPolicy {
 
 /// Every field of [`ResourceLimits`], by the resource it limits, and how the
 /// reader's own deck is bounded in it, with why.
-pub const POLICY: [(ResourceKind, FieldPolicy); 17] = {
+pub const POLICY: [(ResourceKind, FieldPolicy); 16] = {
     use FieldPolicy::{Kept, Sized};
     [
         // The root deck's text. Post-layout decks run to hundreds of MB and
@@ -230,10 +230,6 @@ pub const POLICY: [(ResourceKind, FieldPolicy); 17] = {
                 bytes_each: RUN_BYTES_PER_RESULT_VALUE,
             },
         ),
-        // The histories the deck's delay lines keep: bytes the budget counts
-        // as the memory they take, spare capacity included, so one byte
-        // each.
-        (ResourceKind::TransportHistoryBytes, Sized { bytes_each: 1 }),
         // How many events one step of a mixed-signal run has: a runaway
         // guard. A zero-delay loop between an observer and the circuit has
         // no end, whatever the machine.
@@ -248,10 +244,9 @@ pub const POLICY: [(ResourceKind, FieldPolicy); 17] = {
     ]
 };
 
-/// The field of `limits` that limits `kind`; `None` for a resource no field
-/// limits on its own.
-fn field(limits: &mut ResourceLimits, kind: ResourceKind) -> Option<&mut usize> {
-    Some(match kind {
+/// The field of `limits` that limits `kind`.
+fn field(limits: &mut ResourceLimits, kind: ResourceKind) -> &mut usize {
+    match kind {
         ResourceKind::NetlistBytes => &mut limits.max_netlist_bytes,
         ResourceKind::NetlistLines => &mut limits.max_netlist_lines,
         ResourceKind::ExpandedSourceBytes => &mut limits.max_expanded_source_bytes,
@@ -265,19 +260,15 @@ fn field(limits: &mut ResourceLimits, kind: ResourceKind) -> Option<&mut usize> 
         ResourceKind::CircuitNodes => &mut limits.max_circuit_nodes,
         ResourceKind::MatrixUnknowns => &mut limits.max_matrix_unknowns,
         ResourceKind::ResultValues => &mut limits.max_result_values,
-        ResourceKind::TransportHistoryBytes => &mut limits.max_transport_history_bytes,
         ResourceKind::MixedIntervalEvents => &mut limits.max_mixed_interval_events,
         ResourceKind::ParallelWorkers => &mut limits.max_parallel_workers,
         ResourceKind::BatchRuns => &mut limits.max_batch_runs,
-        // Each delay line's own history is bounded by the bytes they all
-        // keep together.
-        ResourceKind::TransportHistoryRecords => return None,
-    })
+    }
 }
 
 /// `field` of `limits`, read.
-fn value(mut limits: ResourceLimits, kind: ResourceKind) -> Option<usize> {
-    field(&mut limits, kind).map(|value| *value)
+fn value(mut limits: ResourceLimits, kind: ResourceKind) -> usize {
+    *field(&mut limits, kind)
 }
 
 /// The limits the reader's own deck is checked and run under where it is:
@@ -299,10 +290,10 @@ pub fn deck_limits(memory: Option<MachineMemory>) -> ResourceLimits {
 /// is refused, if at all, by [`check_fits`], which says why.
 pub(crate) fn sized_to(mut limits: ResourceLimits, installed: u64) -> ResourceLimits {
     for (kind, policy) in POLICY {
-        let (FieldPolicy::Sized { bytes_each }, Some(limit)) = (policy, field(&mut limits, kind))
-        else {
+        let FieldPolicy::Sized { bytes_each } = policy else {
             continue;
         };
+        let limit = field(&mut limits, kind);
         let fits = usize::try_from(installed / bytes_each).unwrap_or(usize::MAX);
         *limit = (*limit).max(fits);
     }
@@ -575,8 +566,8 @@ fn said_where(
     } else {
         deck_limits(memory)
     };
-    let sized = value(limits, refusal.resource)?;
-    let shipped = value(ResourceLimits::default(), refusal.resource)?;
+    let sized = value(limits, refusal.resource);
+    let shipped = value(ResourceLimits::default(), refusal.resource);
     // A limit the deck's place left as shipped, or one a caller set itself,
     // is a fixed cap, which its catalogue sentence says.
     if refusal.limit != sized || (!browser && sized == shipped) {
@@ -630,12 +621,8 @@ fn subject(refusal: &ResourceLimitError) -> Option<String> {
             format!("This design has {requested} unknowns to solve for")
         }
         ResourceKind::ResultValues => format!("This result would hold {requested} values"),
-        ResourceKind::TransportHistoryBytes => {
-            format!("The delay lines' histories need {requested}")
-        }
         ResourceKind::IncludeDepth
         | ResourceKind::HierarchyDepth
-        | ResourceKind::TransportHistoryRecords
         | ResourceKind::MixedIntervalEvents
         | ResourceKind::ParallelWorkers
         | ResourceKind::BatchRuns => return None,
@@ -664,8 +651,7 @@ fn amount(resource: ResourceKind, count: usize) -> String {
         | ResourceKind::ExpandedSourceBytes
         | ResourceKind::DependencySourceBytes
         | ResourceKind::ExternalDataBytes
-        | ResourceKind::SharedCacheBytes
-        | ResourceKind::TransportHistoryBytes => memory_words(count as u64),
+        | ResourceKind::SharedCacheBytes => memory_words(count as u64),
         _ => grouped(count),
     }
 }
@@ -718,7 +704,7 @@ mod tests {
         // keeps the value it had.
         let mut reached = ResourceLimits::unlimited();
         for kind in &named {
-            *field(&mut reached, *kind).expect("a field") = 0;
+            *field(&mut reached, *kind) = 0;
         }
         let fields = serde_json::to_value(reached).expect("the limits serialize");
         let fields = fields.as_object().expect("a table of fields");
@@ -730,7 +716,7 @@ mod tests {
 
         let sized = sized_to(shipped, 64 * GB);
         for (kind, policy) in POLICY {
-            let (was, now) = (value(shipped, kind).unwrap(), value(sized, kind).unwrap());
+            let (was, now) = (value(shipped, kind), value(sized, kind));
             match policy {
                 FieldPolicy::Sized { bytes_each } => {
                     assert_eq!(now as u64, (64 * GB / bytes_each).max(was as u64), "{kind}");

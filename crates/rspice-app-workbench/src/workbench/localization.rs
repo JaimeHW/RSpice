@@ -1408,8 +1408,6 @@ define_messages! {
     ResourceCircuitNodes => "This circuit has {requested} nodes; a circuit can have at most {limit}.",
     ResourceMatrixUnknowns => "This circuit has {requested} unknowns to solve for; a circuit can have at most {limit}.",
     ResourceResultValues => "This result would hold {requested} values; a result can hold at most {limit}.",
-    ResourceTransportHistoryBytes => "The delay lines' histories need {requested}; they can take at most {limit}.",
-    ResourceTransportHistoryRecords => "A delay line's history holds {requested} points; it can hold at most {limit}.",
     ResourceMixedIntervalEvents => "One step of the mixed-signal run has {requested} events; a step can have at most {limit}.",
     ResourceParallelWorkers => "This run asks for {requested} threads; a run can use at most {limit}.",
     ResourceBatchRuns => "This analysis asks for {requested} runs; an analysis can make at most {limit}.",
@@ -1418,7 +1416,6 @@ define_messages! {
     ResourceKilobytes => "{amount} KB",
     ResourceMegabytes => "{amount} MB",
     ResourceGigabytes => "{amount} GB",
-    ResourceOfDevice => "{device}: {refusal}",
     // A deck's check or run refused on a card a file it includes wrote: the
     // deck, then that file and its own line.
     NetlistDeckDidNotRunInFile => "{name} did not run: {file}, line {line}: {error}",

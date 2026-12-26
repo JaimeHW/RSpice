@@ -77,14 +77,6 @@ const fn said_as(resource: ResourceKind) -> (&'static str, Measure) {
             "This result would hold {requested} values; a result can hold at most {limit}.",
             Count,
         ),
-        ResourceKind::TransportHistoryBytes => (
-            "The delay lines' histories need {requested}; they can take at most {limit}.",
-            Bytes,
-        ),
-        ResourceKind::TransportHistoryRecords => (
-            "A delay line's history holds {requested} points; it can hold at most {limit}.",
-            Count,
-        ),
         ResourceKind::MixedIntervalEvents => (
             "One step of the mixed-signal run has {requested} events; a step can have at most \
              {limit}.",
@@ -129,9 +121,6 @@ pub(crate) fn said(refusal: &ResourceLimitError) -> String {
 pub(crate) fn simulation_words(error: &rspice_core::SimulationError) -> String {
     match error {
         rspice_core::SimulationError::ResourceLimit(refusal) => said(refusal),
-        rspice_core::SimulationError::DeviceResourceLimit { instance, source } => {
-            format!("Device '{instance}': {}", said(source))
-        }
         other => other.sentence(),
     }
 }

@@ -53,10 +53,6 @@ pub enum ResourceKind {
     MatrixUnknowns,
     /// Scalar values retained by one result object or inline numeric dataset.
     ResultValues,
-    /// Backing storage for native GP transport histories and engine-owned copies.
-    TransportHistoryBytes,
-    /// Accepted records retained by one transport-delay site after pruning.
-    TransportHistoryRecords,
     /// Publications and queued time slots processed in an interpolated mixed interval.
     MixedIntervalEvents,
     /// Concurrent worker threads used by one engine or frontend workload.
@@ -83,8 +79,6 @@ impl ResourceKind {
             "circuit_nodes" => Some(Self::CircuitNodes),
             "matrix_unknowns" => Some(Self::MatrixUnknowns),
             "result_values" => Some(Self::ResultValues),
-            "transport_history_bytes" => Some(Self::TransportHistoryBytes),
-            "transport_history_records" => Some(Self::TransportHistoryRecords),
             "mixed_interval_events" => Some(Self::MixedIntervalEvents),
             "parallel_workers" => Some(Self::ParallelWorkers),
             "batch_runs" => Some(Self::BatchRuns),
@@ -108,8 +102,6 @@ impl ResourceKind {
             Self::CircuitNodes => "circuit_nodes",
             Self::MatrixUnknowns => "matrix_unknowns",
             Self::ResultValues => "result_values",
-            Self::TransportHistoryBytes => "transport_history_bytes",
-            Self::TransportHistoryRecords => "transport_history_records",
             Self::MixedIntervalEvents => "mixed_interval_events",
             Self::ParallelWorkers => "parallel_workers",
             Self::BatchRuns => "batch_runs",
@@ -601,12 +593,6 @@ pub struct ResourceLimits {
     pub max_matrix_unknowns: usize,
     /// Maximum scalar values materialized, retained, or emitted by one result or waveform dataset.
     pub max_result_values: usize,
-    /// Maximum aggregate backing bytes for native GP exact-delay records,
-    /// including spare capacity, event sides/order records, and simultaneous
-    /// engine-owned checkpoint copies. This is separate from waveform storage
-    /// and fixed-size device state. Caller-owned input checkpoints are excluded;
-    /// their restored copies must fit the new analysis's budget.
-    pub max_transport_history_bytes: usize,
     /// Maximum work in one interpolated mixed observer trial interval. Each
     /// observer/ADC publication and each queued HDL/external time slot counts;
     /// simultaneous independent observers count separately. Inner slot work
@@ -637,7 +623,6 @@ impl Default for ResourceLimits {
             max_circuit_nodes: 250_000,
             max_matrix_unknowns: 250_000,
             max_result_values: 25_000_000,
-            max_transport_history_bytes: 256 * 1024 * 1024,
             max_mixed_interval_events: 1_000_000,
             max_parallel_workers: 64,
             // A count hardware shared between readers can schedule; a
@@ -664,7 +649,6 @@ impl ResourceLimits {
             max_circuit_nodes: usize::MAX,
             max_matrix_unknowns: usize::MAX,
             max_result_values: usize::MAX,
-            max_transport_history_bytes: usize::MAX,
             max_mixed_interval_events: usize::MAX,
             max_parallel_workers: usize::MAX,
             max_batch_runs: usize::MAX,
@@ -711,10 +695,6 @@ mod tests {
             "shared_cache_bytes"
         );
         assert_eq!(ResourceKind::ParallelWorkers.as_str(), "parallel_workers");
-        assert_eq!(
-            ResourceKind::TransportHistoryBytes.as_str(),
-            "transport_history_bytes"
-        );
         assert_eq!(ResourceKind::MatrixUnknowns.to_string(), "matrix_unknowns");
     }
 
@@ -734,8 +714,6 @@ mod tests {
             ResourceKind::CircuitNodes,
             ResourceKind::MatrixUnknowns,
             ResourceKind::ResultValues,
-            ResourceKind::TransportHistoryBytes,
-            ResourceKind::TransportHistoryRecords,
             ResourceKind::MixedIntervalEvents,
             ResourceKind::ParallelWorkers,
             ResourceKind::BatchRuns,

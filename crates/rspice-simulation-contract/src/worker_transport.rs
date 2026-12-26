@@ -481,9 +481,7 @@ mod tests {
         );
         let len = usize::MAX / 4;
         let failure = try_f64_buffer(len, "transfer buffer 7").expect_err("cannot be had");
-        let ResourceFailure::Allocation { object, bytes, .. } = &failure else {
-            panic!("an allocation failure, not {failure:?}")
-        };
+        let ResourceFailure::Allocation { object, bytes, .. } = &failure;
         assert_eq!(object, "transfer buffer 7");
         assert_eq!(*bytes, u64::try_from(usize::MAX).unwrap());
         assert!(

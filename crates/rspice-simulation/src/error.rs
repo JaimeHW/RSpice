@@ -343,8 +343,7 @@ fn refusal_in_sentences<'a>(capability: &str, message: &'a str) -> Option<&'a st
 impl From<rspice_core::SimulationError> for SimulationError {
     fn from(err: rspice_core::SimulationError) -> Self {
         match err {
-            error @ (rspice_core::SimulationError::DeviceResourceLimit { .. }
-            | rspice_core::SimulationError::Allocation { .. }) => {
+            error @ rspice_core::SimulationError::Allocation { .. } => {
                 ServiceRunError::from(error).into()
             }
             // Result-only entry points cannot represent completion before a
@@ -823,14 +822,6 @@ impl ServiceRunError {
 impl From<rspice_core::SimulationError> for ServiceRunError {
     fn from(error: rspice_core::SimulationError) -> Self {
         match error {
-            rspice_core::SimulationError::DeviceResourceLimit { instance, source } => {
-                Self::ResourceFailure(ResourceFailure::DeviceLimit {
-                    instance,
-                    resource: source.resource.as_str().into(),
-                    requested: source.requested,
-                    limit: source.limit,
-                })
-            }
             rspice_core::SimulationError::Allocation {
                 object,
                 bytes,
@@ -948,57 +939,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn contextual_resource_failures_survive_service_and_worker_round_trips() {
+    fn an_allocation_failure_survives_service_and_worker_round_trips() {
         for route in 0..3 {
-            for error in [
-                rspice_core::SimulationError::DeviceResourceLimit {
-                    instance: "X1:Q2".into(),
-                    source: rspice_core::ResourceLimitError {
-                        resource: rspice_core::ResourceKind::TransportHistoryRecords,
-                        requested: 11,
-                        limit: 10,
-                    },
-                },
-                rspice_core::SimulationError::Allocation {
-                    object: "BJT phase-history growth",
-                    bytes: 4096,
-                    source: Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err(),
-                },
-            ] {
-                let message = error.to_string();
-                let descriptor = error.descriptor();
-                let converted = match route {
-                    0 => SimulationError::from(error),
-                    1 => SimulationError::from(ServiceRunError::from(error)),
-                    _ => SimulationError::from(ServiceRunError::from_core(
-                        "it could not run its transient",
-                        error,
-                    )),
-                };
-                let SimulationError::ResourceFailure(ref failure) = converted else {
-                    panic!("resource classification lost");
-                };
-                assert_eq!(failure.code(), descriptor.code.as_str());
-                assert_eq!(converted.to_string(), message);
-                if let ResourceFailure::DeviceLimit {
-                    instance,
-                    resource,
-                    requested,
-                    limit,
-                } = failure
-                {
-                    assert_eq!(instance, "X1:Q2");
-                    assert_eq!(resource, "transport_history_records");
-                    assert_eq!((*requested, *limit), (11, 10));
-                }
-                if let ResourceFailure::Allocation { bytes, .. } = failure {
-                    assert_eq!(*bytes, 4096);
-                }
-                let wire = WorkerSimulationError::from(converted.clone());
-                let json = serde_json::to_string(&wire).unwrap();
-                let restored: WorkerSimulationError = serde_json::from_str(&json).unwrap();
-                assert_eq!(SimulationError::from(restored), converted);
-            }
+            let error = rspice_core::SimulationError::Allocation {
+                object: "transfer buffer",
+                bytes: 4096,
+                source: Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err(),
+            };
+            let message = error.to_string();
+            let descriptor = error.descriptor();
+            let converted = match route {
+                0 => SimulationError::from(error),
+                1 => SimulationError::from(ServiceRunError::from(error)),
+                _ => SimulationError::from(ServiceRunError::from_core(
+                    "it could not run its transient",
+                    error,
+                )),
+            };
+            let SimulationError::ResourceFailure(ref failure) = converted else {
+                panic!("resource classification lost");
+            };
+            let ResourceFailure::Allocation { bytes, .. } = failure;
+            assert_eq!(*bytes, 4096);
+            assert_eq!(failure.code(), descriptor.code.as_str());
+            assert_eq!(converted.to_string(), message);
+            let wire = WorkerSimulationError::from(converted.clone());
+            let json = serde_json::to_string(&wire).unwrap();
+            let restored: WorkerSimulationError = serde_json::from_str(&json).unwrap();
+            assert_eq!(SimulationError::from(restored), converted);
         }
     }
 

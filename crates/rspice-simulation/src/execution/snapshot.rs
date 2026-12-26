@@ -2784,7 +2784,7 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
     let touchstone_export = &parts.touchstone_export;
     let measurement_references = &parts.measurement_references;
     let executable_netlist = parts.executable_netlist.as_str();
-    let mut writer = CanonicalWriter::new("rspice.prepared-run-snapshot/v11");
+    let mut writer = CanonicalWriter::new("rspice.prepared-run-snapshot/v12");
     writer.domain("execution-resource-limits");
     writer.u64(parts.execution_limits.max_netlist_bytes as u64);
     writer.u64(parts.execution_limits.max_netlist_lines as u64);
@@ -2799,7 +2799,6 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
     writer.u64(parts.execution_limits.max_circuit_nodes as u64);
     writer.u64(parts.execution_limits.max_matrix_unknowns as u64);
     writer.u64(parts.execution_limits.max_result_values as u64);
-    writer.u64(parts.execution_limits.max_transport_history_bytes as u64);
     writer.u64(parts.execution_limits.max_mixed_interval_events as u64);
     writer.u64(parts.execution_limits.max_parallel_workers as u64);
     writer.u64(parts.execution_limits.max_batch_runs as u64);

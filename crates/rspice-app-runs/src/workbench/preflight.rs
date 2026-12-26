@@ -446,7 +446,7 @@ fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> Prefligh
         check: check.to_owned(),
         headline: None,
         observed: match (error.catalogued_limit(), error.unrepeated_source()) {
-            (Some(refusal), _) => state.resource_refusal(refusal, None),
+            (Some(refusal), _) => state.resource_refusal(refusal),
             // A source that does not repeat over a periodic analysis's
             // period is said in the project's words, not the engine's.
             (None, Some(unrepeated)) => {
