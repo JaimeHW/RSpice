@@ -165,6 +165,92 @@ fn call(memory: &ExecutableMemory, context: &EvalContext, variables: &[f64]) -> 
 }
 
 #[test]
+fn a_shared_prelude_advances_limiter_history_only_on_active_newton_steps() {
+    use crate::jit::cfg_plan_builder::CfgPlanEntry;
+
+    let source = r#"
+        module stepping(p, n);
+          inout p, n; electrical p, n;
+          analog function real step_limit;
+            input proposed, previous;
+            real proposed, previous;
+            step_limit = previous + 0.125;
+          endfunction
+          real v;
+          analog begin
+            if (V(p,n) > 0) v = $limit(V(p,n), step_limit);
+            else v = 0;
+            I(p,n) <+ v;
+          end
+        endmodule"#;
+    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    let model = compiler.compile(source).unwrap();
+    let artifact = compiler.compile_canonical_ir(source).unwrap();
+    let inputs = prelude_inputs("stepping", &model, &artifact).unwrap();
+    let prelude = CfgPrelude::build(
+        "stepping",
+        &inputs.function,
+        &inputs.entries,
+        &inputs.state,
+        &inputs.bindings,
+        &inputs.slots,
+    )
+    .unwrap();
+    let residual = prelude.slot(CfgPlanEntry::StampValue(0)).unwrap();
+    let slope = prelude.slot(CfgPlanEntry::Jacobian(0, 0)).unwrap();
+    let (memory, _) = publish(prelude.program().ssa(), "limiter prelude");
+    let mut storage = Storage::new(&model, 0.5, prelude.slot_count());
+    let mut context = storage.context(model.num_terminals);
+    let mut active = 0u8;
+    context.limiter_active = &mut active;
+    context.limiting_enabled = 1;
+    let run = |context: &EvalContext, storage: &Storage| {
+        context.clear_runtime_error();
+        call(&memory, context, &storage.variables);
+        assert!(context.take_runtime_error().is_none());
+        (
+            storage.prelude_slots[residual],
+            storage.prelude_slots[slope],
+        )
+    };
+    // The first read uses the proposal. Re-evaluations within this same
+    // iteration must not use the candidate just published as their anchor.
+    for _ in 0..2 {
+        assert_eq!(run(&context, &storage), (0.625, 1.0));
+        assert_eq!(active, 1);
+        assert_eq!(storage.states[0], 0.625);
+        assert_eq!(
+            storage.candidate_valid[0],
+            crate::vm::LIMITER_HISTORY_UNINITIALIZED
+        );
+    }
+
+    // Release the pinned history for the next iteration. A skipped branch
+    // and a small-signal read must both leave that history untouched.
+    storage.candidate_valid[0] = 0;
+    active = 0;
+    storage.voltages[0] = -0.5;
+    assert_eq!(run(&context, &storage), (0.0, 0.0));
+    assert_eq!(storage.states[0], 0.625);
+    assert_eq!(active, 0);
+    storage.voltages[0] = 1.0;
+    context.limiting_enabled = 0;
+    assert_eq!(run(&context, &storage), (1.0, 1.0));
+    assert_eq!(storage.states[0], 0.625);
+    assert_eq!(storage.candidate_valid[0], 0);
+    assert_eq!(active, 0);
+
+    context.limiting_enabled = 1;
+    for _ in 0..2 {
+        assert_eq!(run(&context, &storage), (0.75, 1.0));
+        assert_eq!(active, 1);
+        assert_eq!(storage.candidate_valid[0], crate::vm::LIMITER_HISTORY_VALID);
+        assert_eq!(storage.states_older_candidate[0], 0.625);
+        assert_eq!(storage.states[0], 0.75);
+    }
+}
+
+#[test]
 fn a_prelude_slot_read_agrees_with_the_entry_cone_bit_for_bit() {
     let compiler = VerilogACompiler::new(CompilerOptions::default());
     let model = compiler.compile(SOURCE).expect("compile the fixture");

@@ -140,10 +140,8 @@ impl BlockProgram {
 /// instructions through — so a block program is checked against the mapping in
 /// the mapping's own terms.
 ///
-/// Only operations with a named bytecode counterpart are classified.
-/// The named-limiter pair `LimiterPrevious` / `LimiterStore` is emitted once
-/// per implicit-argument read rather than once per site, so classifying it
-/// here would risk refusing a module over a slot the mapping never counted.
+/// Named limiter reads and the corresponding store share their bytecode
+/// site's allocation, even if the candidate reads its history several times.
 fn state_slot(op: NativeOp) -> Option<(CanonicalStateFamily, usize)> {
     let (operator, slot) = match op {
         NativeOp::DdtState(slot) | NativeOp::DdtDerivativeState(slot) => {
@@ -192,7 +190,9 @@ fn state_slot(op: NativeOp) -> Option<(CanonicalStateFamily, usize)> {
         }
         NativeOp::AboveState(slot) => (CanonicalStateOperator::Above, slot),
         NativeOp::TimerState(slot) => (CanonicalStateOperator::Timer, slot),
-        NativeOp::LimitState(slot) => (CanonicalStateOperator::Limit, slot),
+        NativeOp::LimitState(slot)
+        | NativeOp::LimiterPrevious(slot)
+        | NativeOp::LimiterStore(slot) => (CanonicalStateOperator::Limit, slot),
         NativeOp::TableLookup(slot)
         | NativeOp::TableDerivativeApply(slot, _)
         | NativeOp::TableGrid { slot, .. } => (CanonicalStateOperator::TableLookup, slot),

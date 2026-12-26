@@ -463,6 +463,7 @@ fn lower_cfg_outputs(
         bindings,
         missing_event_bindings,
         columns,
+        limiter_prelude: matches!(outputs, CfgOutputs::Published { prelude, .. } if !prelude.is_empty()),
     }
     .run(outputs)
 }
@@ -473,6 +474,10 @@ struct Lowerer<'a> {
     bindings: &'a CfgRuntimeBindings,
     missing_event_bindings: Vec<usize>,
     columns: &'a PeriodicColumns,
+    // A Newton candidate belongs to one shared evaluation. Never publish it
+    // from individual entry cones or a variables-only observation. Models
+    // needing affine corrections still use the production postfix plan.
+    limiter_prelude: bool,
 }
 
 impl Lowerer<'_> {
@@ -712,7 +717,14 @@ impl Lowerer<'_> {
             }
             for instruction in &self.function.block(*block).instructions {
                 let value = self.function.value(instruction.result);
-                if value.kind.state_site().is_none() {
+                // Unlike a time integrator, a limiter must not advance Newton
+                // history on an inactive path. Keep the read and store together.
+                if value.kind.state_site().is_none()
+                    || matches!(
+                        value.kind,
+                        CfgValueKind::LimitPrevious { .. } | CfgValueKind::Limit { .. }
+                    )
+                {
                     continue;
                 }
                 // The destination is a property of the operator's position
@@ -1503,6 +1515,24 @@ impl Lowerer<'_> {
                     .map(&operand)
                     .collect::<JitResult<Vec<_>>>()?;
                 push(NativeOp::ZiState(layout), &operands)
+            }
+            CfgValueKind::LimitPrevious { operator, proposed } if self.limiter_prelude => {
+                let slot = self.state_slot(*operator, CanonicalStateOperator::Limit)?;
+                // CFG lowering supplies the oriented first proposal (zero
+                // for limexp), not necessarily the value the store receives.
+                push(NativeOp::LimiterPrevious(slot), &[operand(*proposed)?])
+            }
+            CfgValueKind::Limit {
+                operator,
+                proposed,
+                candidate,
+                ..
+            } if self.limiter_prelude => {
+                let slot = self.state_slot(*operator, CanonicalStateOperator::Limit)?;
+                push(
+                    NativeOp::LimiterStore(slot),
+                    &[operand(*proposed)?, operand(*candidate)?],
+                )
             }
             CfgValueKind::Idt {
                 operator,

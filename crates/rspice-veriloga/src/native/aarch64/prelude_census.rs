@@ -126,7 +126,6 @@ fn the_aarch64_prelude_encoding_census() {
     let filter = std::env::var("RSPICE_CFG_CENSUS_FILTER").ok();
     let mut models = 0_usize;
     let mut encoded = 0_usize;
-    let mut limiter_refusals = 0_usize;
     let mut refused = Vec::new();
     let mut postfix_islands = Vec::new();
 
@@ -170,10 +169,7 @@ fn the_aarch64_prelude_encoding_census() {
 
         let inputs = prelude_inputs(&module, &shipped.model, &shipped.canonical_ir)
             .unwrap_or_else(|| panic!("{module}: missing prelude inputs"));
-        let Some((prelude, slots)) = census_prelude(&module, &inputs, integrated) else {
-            limiter_refusals += 1;
-            continue;
-        };
+        let (prelude, slots) = census_prelude(&module, &inputs, integrated);
 
         let started = Instant::now();
         let bytes = match compile_value_function_from_ssa(prelude.ssa()) {
@@ -221,7 +217,7 @@ fn the_aarch64_prelude_encoding_census() {
     }
 
     println!(
-        "a64-prelude models={models} encoded={encoded} limiter_refusals={limiter_refusals} refused={}",
+        "a64-prelude models={models} encoded={encoded} refused={}",
         refused.len()
     );
     assert!(models > 0, "the filter matched no shipped module");
@@ -237,5 +233,5 @@ fn the_aarch64_prelude_encoding_census() {
         refused.is_empty(),
         "these modules' entries or preludes do not encode on AArch64: {refused:?}"
     );
-    assert_eq!(encoded + limiter_refusals, models);
+    assert_eq!(encoded, models);
 }

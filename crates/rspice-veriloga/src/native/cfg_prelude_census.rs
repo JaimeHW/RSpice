@@ -50,7 +50,7 @@ use crate::canonical_ir::{
 use crate::codegen::state_renumbering::StateSlotMapping;
 use crate::jit::cfg_lanes::scalarize_lanes;
 use crate::jit::cfg_plan_builder::{
-    CfgPlanEntry, CfgPlanRefusal, ShippedColumnLanes, derivative_seeds, noise_magnitude_plans,
+    CfgPlanEntry, ShippedColumnLanes, derivative_seeds, noise_magnitude_plans,
 };
 use crate::jit::cfg_prelude::{CfgPrelude, LiveCurrentTaint};
 use crate::jit::cfg_program::CfgRuntimeBindings;
@@ -248,42 +248,28 @@ pub(super) fn prelude_inputs(
 
 /// Only the production CFG builder can integrate charges. For these models
 /// measure its actual prelude, with the authored union as a size reference.
-/// The standalone builder cannot lower VBIC's previous-limiter reads.
 pub(super) fn census_prelude(
     module: &str,
     inputs: &PreludeInputs,
     integrated: Option<NativePrelude>,
-) -> Option<(BlockProgram, usize)> {
+) -> (BlockProgram, usize) {
     if let Some(prelude) = integrated {
         let PlanProgram::Blocks(program) = prelude.program else {
             panic!("{module}: integrated prelude is not a block program")
         };
-        return Some((program, prelude.slot_count));
+        return (program, prelude.slot_count);
     }
-    match CfgPrelude::build(
+    let prelude = CfgPrelude::build(
         module,
         &inputs.function,
         &inputs.entries,
         &inputs.state,
         &inputs.bindings,
         &inputs.slots,
-    ) {
-        Ok(prelude) => {
-            let slots = prelude.slot_count();
-            Some((prelude.into_program(), slots))
-        }
-        Err(refused)
-            if matches!(
-                module,
-                "vbic13" | "vbic13_4t" | "vbic13_3t_et" | "vbic_4T_et_cf"
-            ) && refused.class == CfgPlanRefusal::Lowering
-                && refused.detail.contains("LimitPrevious") =>
-        {
-            println!("prelude model={module} refused={refused}");
-            None
-        }
-        Err(refused) => panic!("{module}: unexpected prelude refusal: {refused}"),
-    }
+    )
+    .unwrap_or_else(|refused| panic!("{module}: unexpected prelude refusal: {refused}"));
+    let slots = prelude.slot_count();
+    (prelude.into_program(), slots)
 }
 
 /// Measure, per shipped module, whether one prelude fits one frame.
@@ -308,9 +294,7 @@ fn the_cfg_prelude_frame_census() {
         drop(union_function);
 
         let started = Instant::now();
-        let Some((prelude, slots)) = census_prelude(&module, &inputs, integrated) else {
-            continue;
-        };
+        let (prelude, slots) = census_prelude(&module, &inputs, integrated);
         let build_seconds = started.elapsed().as_secs_f64();
         let ssa = prelude.ssa();
         let block_instructions = ssa.instructions().len();
