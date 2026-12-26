@@ -274,29 +274,7 @@ pub(crate) fn prune_with_tracking(
     outputs: &[ValueId],
     tracked: &[ValueId],
 ) -> (CfgFunction, Vec<ValueId>, Vec<Option<ValueId>>) {
-    let mut optimizer = Optimizer {
-        entry: function.entry,
-        values: function.values.clone(),
-        blocks: function.blocks.clone(),
-        shapes: function.shapes.clone(),
-        outputs: outputs.to_vec(),
-        tracked: tracked.iter().copied().map(Some).collect(),
-        replacement: vec![None; function.values.len()],
-    };
-    optimizer.eliminate_dead_code();
-    let blocks = std::mem::take(&mut optimizer.blocks);
-    (optimizer.blocks, optimizer.entry) = super::schedule::prune_blocks(blocks, optimizer.entry);
-    optimizer.eliminate_dead_code();
-    (
-        CfgFunction {
-            entry: optimizer.entry,
-            blocks: optimizer.blocks,
-            values: optimizer.values,
-            shapes: optimizer.shapes,
-        },
-        optimizer.outputs,
-        optimizer.tracked,
-    )
+    prune_tracking(function, outputs, tracked, must_execute)
 }
 
 fn check_cancelled(control: &dyn PipelineControl) -> Result<(), PipelineCancelled> {
@@ -873,6 +851,12 @@ impl Optimizer {
             }
         }
 
+        // The second pass after block pruning often changes no values.
+        // In that case all IDs, merge arguments and tracked IDs are intact.
+        if live.iter().all(|&used| used) {
+            return;
+        }
+
         // A merge and the edges into it are one thing: dropping the parameter
         // means dropping the argument at the same position on every edge, and
         // they are dropped together or not at all. Keeping them instead — which
@@ -916,24 +900,23 @@ impl Optimizer {
                 .retain(|instruction| live[usize::from(instruction.result)]);
         }
 
+        // Move survivors in place. Some values own large operand vectors
+        // that otherwise have to be cloned on every derivative slice.
         let mut remap = vec![None; self.values.len()];
-        let mut compacted = Vec::with_capacity(self.values.len());
-        for (index, value) in self.values.iter().enumerate() {
-            if !live[index] {
-                continue;
+        let mut next = 0usize;
+        self.values.retain_mut(|value| {
+            let index = usize::from(value.id);
+            if live[index] {
+                value.id = ValueId::from(next);
+                remap[index] = Some(value.id);
+                next += 1;
             }
-            let id = ValueId::from(compacted.len());
-            remap[index] = Some(id);
-            compacted.push(CfgValue {
-                id,
-                value_type: value.value_type,
-                kind: value.kind.clone(),
-            });
-        }
+            live[index]
+        });
         let translate =
             |id: ValueId| remap[usize::from(id)].expect("a live value must survive compaction");
 
-        for value in &mut compacted {
+        for value in &mut self.values {
             value.kind.map_operands(translate);
         }
         for output in &mut self.outputs {
@@ -969,7 +952,6 @@ impl Optimizer {
                 CfgTerminator::Return | CfgTerminator::Wait { .. } | CfgTerminator::Unset => {}
             }
         }
-        self.values = compacted;
     }
 
     fn real_constant(&mut self, constant: f64) -> ValueId {
