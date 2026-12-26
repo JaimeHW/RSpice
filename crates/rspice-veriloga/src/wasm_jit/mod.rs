@@ -1764,6 +1764,10 @@ fn binary_error(error: wasmparser::BinaryReaderError) -> WasmJitError {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/nonlinear_branch.rs"]
+mod nonlinear_branch;
+
+#[cfg(test)]
 #[path = "../../tests/support/portable_vectors.rs"]
 mod portable_vectors;
 
@@ -5699,6 +5703,63 @@ endmodule
                             2.0 * limited,
                             "{body}; postfix={postfix}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nonlinear_branch_reaches_both_wasm_plans() {
+        use super::abi::{FRAME_RESULT_OFFSET, FRAME_TEMPERATURE_OFFSET};
+        use super::nonlinear_branch::{FORMS, POINTS, check, expected};
+        use crate::codegen::{ColumnAxis, StampIndex};
+        for &(form, body) in FORMS {
+            let source = format!("module dut(x,y); inout x,y; electrical x,y; {body} endmodule");
+            let report = VerilogACompiler::default()
+                .compile_runtime(&source, None)
+                .unwrap();
+            let stamp = &report.model.stamp_programs[0];
+            for postfix in [false, true] {
+                let mut h = FusedKernelHarness::for_source_with_plan(&source, "dut", postfix);
+                for point @ [x, y, kelvin] in POINTS {
+                    let [i, g, _, c] = expected(point);
+                    h.reset();
+                    h.write_f64(FRAME_TEMPERATURE_OFFSET as usize, kelvin);
+                    h.write_f64(FusedKernelHarness::VOLTAGES as usize, x);
+                    h.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, y);
+                    h.store.data_mut().context_mut().begin_stateful_evaluation();
+                    h.call_assignments();
+                    h.call_prelude();
+                    let mut value = |role| {
+                        let export = h.executable.export(role).unwrap().to_owned();
+                        assert_eq!(h.call(&export), 0, "{form}, postfix={postfix}");
+                        h.read_f64(FRAME_RESULT_OFFSET as usize)
+                    };
+                    check(form, point, value(WasmJitExecutableEntry::StampValue(0)), i);
+                    for (reactive, entries, slope) in [
+                        (false, &stamp.jacobian_programs, g),
+                        (true, &stamp.reactive_jacobians, c),
+                    ] {
+                        let mut matrix = [[0.0; 2]; 2];
+                        for (entry, derivative) in entries.iter().enumerate() {
+                            let ColumnAxis::Node(column) = derivative.col_axis else {
+                                panic!("expected voltage axis")
+                            };
+                            let StampIndex::Terminal(row) = derivative.row else {
+                                panic!("expected terminal row")
+                            };
+                            matrix[row][column] += derivative.sign
+                                * value(if reactive {
+                                    WasmJitExecutableEntry::ReactiveJacobian { stamp: 0, entry }
+                                } else {
+                                    WasmJitExecutableEntry::Jacobian { stamp: 0, entry }
+                                });
+                        }
+                        for (row, sign) in matrix.into_iter().zip([1.0, -1.0]) {
+                            check(form, point, row[0], sign * slope);
+                            check(form, point, row[1], -sign * slope);
+                        }
                     }
                 }
             }
