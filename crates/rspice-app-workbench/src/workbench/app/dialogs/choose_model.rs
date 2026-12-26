@@ -239,7 +239,10 @@ pub fn render_choose_model(
         None => footer(&target, picked, any, index, manager),
     };
     let mut dialog = Dialog::new(format!("Choose a model for {}", target.named), "Choose")
-        .description("Choose the model the part runs with from the project's model files")
+        .description(
+            "Choose the model the part runs with from the project's model files and the RSpice \
+             library",
+        )
         .size(DialogSize::StimulusLink)
         .flush_body()
         .manual_body_scroll()
@@ -374,7 +377,10 @@ fn footer(
             false,
         );
     }
-    let from = &part.source_name;
+    let from = match part.source {
+        SourceKey::RSpiceLibrary => format!("the {}", part.source_name),
+        _ => part.source_name.clone(),
+    };
     let hint = match &target.current {
         Some((current, _)) => format!("Replaces {current} with {name} from {from} on {named}."),
         None => format!("Gives {named} the model {name} from {from}."),

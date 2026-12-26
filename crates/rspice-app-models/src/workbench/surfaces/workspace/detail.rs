@@ -971,9 +971,8 @@ fn no_model_files(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog
                 ui,
                 WorkbenchIcon::Models,
                 "No model files yet",
-                "The parts listed come with RSpice and run at SPICE's defaults. Add a \
-                 vendor's or a foundry's model files to use their parts; they are read \
-                 before RSpice's own.",
+                "The parts listed come with RSpice. Add a vendor's or a foundry's model \
+                 files to use their parts; they are read before RSpice's own.",
                 |ui| {
                     add = Button::new("Add model file\u{2026}")
                         .accent()
