@@ -24,7 +24,8 @@ use super::bipolar_load::{self, BipolarCharges, BipolarPiece, BipolarPlace};
 use super::channel_load::{self, Channels, FamilyPiece, Lead};
 use super::load_rows::{
     BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows,
-    add_branch_terms, add_currents, row_products, share, stored_columns, take, vectorized,
+    add_branch_terms, add_currents, in_rounds, negated_where_marked, row_products, share,
+    stored_columns, take, vectorized,
 };
 use super::solve_bound::RowSums;
 use super::transistor_load::{
@@ -137,6 +138,82 @@ struct ExactValues {
     remainders: Vec<Value>,
 }
 
+/// The sums of a circuit whose work is not shared among threads, each kind in
+/// one pass over its entries, [`in_rounds`].
+struct Passes {
+    /// The row, the column and the value of the fixed matrix entries.
+    fixed: Vec<(u32, (u32, Value))>,
+    /// The row of each term, and the term, in the rows without a behavioral
+    /// source.
+    terms: Vec<(u32, u32)>,
+    /// The other rows, and their terms.
+    behavioral_rows: Vec<u32>,
+    behavioral_terms: Vec<(u32, u32)>,
+    /// The offset of the matrix value and the source of what a device adds.
+    entries: Vec<(u32, u32)>,
+    /// What the fixed products of each row lost to rounding, and that of each
+    /// of the behavioral ones.
+    tails: Vec<Value>,
+    behavioral_tails: Vec<Value>,
+}
+
+impl Passes {
+    /// Sum the residual of every row, as [`subtract_products`] and
+    /// [`NetworkLoad::add_currents_to`] do.
+    fn sum_residual(
+        &mut self,
+        (sources, source_tails): (&[Value], &rustc_hash::FxHashMap<usize, Value>),
+        solution: &[Value],
+        currents: &[Value],
+        residual: &mut [Value],
+    ) {
+        residual.copy_from_slice(sources);
+        let tails = &mut self.tails[..residual.len()];
+        tails.fill(0.0);
+        for &(row, (column, factor)) in &self.fixed {
+            let value = solution[column as usize];
+            let product = -(factor * value);
+            let (total, mut remainder) = two_sum(residual[row as usize], product);
+            residual[row as usize] = total;
+            // An incidence of one multiplies exactly.
+            if factor.abs() != 1.0 {
+                tails[row as usize] += remainder;
+                remainder = (-factor).mul_add(value, -product);
+            }
+            tails[row as usize] += remainder;
+        }
+        self.behavioral_tails.clear();
+        for &row in &self.behavioral_rows {
+            let tail = std::mem::take(&mut tails[row as usize]);
+            let of_sources = source_tails.get(&(row as usize)).copied();
+            (self.behavioral_tails).push(tail + of_sources.unwrap_or_default());
+        }
+        for (residual, tail) in residual.iter_mut().zip(&*tails) {
+            *residual += *tail;
+        }
+        for &(row, term) in &self.terms {
+            let current = currents[(term & !LEAVES) as usize];
+            residual[row as usize] += negated_where_marked(current, term);
+        }
+        if self.behavioral_rows.is_empty() {
+            return;
+        }
+        for (&row, &tail) in self.behavioral_rows.iter().zip(&self.behavioral_tails) {
+            tails[row as usize] = tail;
+        }
+        for &(row, term) in &self.behavioral_terms {
+            let current = currents[(term & !LEAVES) as usize];
+            let current = negated_where_marked(current, term);
+            let (total, remainder) = two_sum(residual[row as usize], current);
+            residual[row as usize] = total;
+            tails[row as usize] += remainder;
+        }
+        for &row in &self.behavioral_rows {
+            residual[row as usize] += tails[row as usize];
+        }
+    }
+}
+
 /// The branches of a circuit other than its devices, over a step and at an
 /// iterate.
 struct Branches<'a> {
@@ -219,6 +296,8 @@ pub(super) struct NetworkLoad {
     /// induced voltages, which the rows of the windings sum, the leads and the
     /// switches.
     terms: Rows<u32>,
+    /// Where one thread sums the rows and the matrix.
+    passes: Option<Passes>,
     inductions: Vec<Induction>,
     /// The constant conductances within the transistors that are channels.
     leads: Vec<Lead>,
@@ -642,15 +721,31 @@ impl NetworkLoad {
             let inductions = inductions.map(|winding| (winding.row, winding.inductance));
             RowSums::of(circuit, &fixed, size, inductions)
         });
+        let terms = Rows::of(row_terms);
+        let entries = DeviceEntries::of(entries, fixed_values.values.len());
+        let passes = (!shares).then(|| {
+            let (of_behavioral, others): (Vec<_>, Vec<_>) =
+                (terms.iter()).partition(|(_, own)| ends_behavioral(own, first_behavioral));
+            Passes {
+                fixed: in_rounds(fixed.iter()),
+                terms: in_rounds(others.into_iter()),
+                behavioral_rows: of_behavioral.iter().map(|&(row, _)| row).collect(),
+                behavioral_terms: in_rounds(of_behavioral.into_iter()),
+                entries: entries.in_rounds(),
+                tails: vec![0.0; size],
+                behavioral_tails: Vec::new(),
+            }
+        });
         Some(Self {
             team: shares.then(|| matrix.team().clone()),
             fixed,
+            passes,
             base: fixed_values.clone(),
-            entries: DeviceEntries::of(entries, fixed_values.values.len()),
+            entries,
             fixed_values,
             fixed_rhs: rhs.to_vec(),
             layout: stored_columns(size, &stored),
-            terms: Rows::of(row_terms),
+            terms,
             inductions,
             leads,
             switches,
@@ -1327,7 +1422,15 @@ impl NetworkLoad {
                 }
             });
         } else {
+            if let Some(passes) = &self.passes {
+                values.copy_from_slice(&base.values);
+                for &(at, source) in &passes.entries {
+                    let conductance = conductances[(source & !NEGATED) as usize];
+                    values[at as usize] += negated_where_marked(conductance, source);
+                }
+            }
             let ranges = (entries.ranges().iter())
+                .filter(|_| self.passes.is_none())
                 .map(|range| (range, take(&mut values, range.values.len())));
             share(team, ranges, |(range, values)| {
                 values.copy_from_slice(&base.values[range.values.clone()]);
@@ -1355,10 +1458,7 @@ impl NetworkLoad {
     /// keeps its rounding until they have canceled.
     #[inline]
     fn add_currents_to(&self, row: usize, fixed: (Value, Value), own: &[u32]) -> Value {
-        let behavioral = !self.behavioral.is_empty()
-            && (own.last())
-                .is_some_and(|term| (term & !LEAVES) as usize >= self.first_behavioral);
-        if !behavioral {
+        if !ends_behavioral(own, self.first_behavioral) {
             return add_currents(fixed.0 + fixed.1, own, &self.currents);
         }
         let tail = self.source_tails.get(&row).copied().unwrap_or_default();
@@ -1369,31 +1469,36 @@ impl NetworkLoad {
     /// worst by `tolerance`.
     fn form_residual(&mut self, tolerance: RowTolerance) -> Balance {
         let mut residual = std::mem::take(&mut self.residual);
+        if let Some(passes) = &mut self.passes {
+            let sources = (self.sources.as_slice(), &self.source_tails);
+            passes.sum_residual(sources, &self.solution, &self.currents, &mut residual);
+        }
         let load = &*self;
-        let of_rows = |first: usize, residual: &mut [Value]| {
-            let mut worst = Balance::Within;
-            for ((row, residual), &source) in (first..).zip(residual).zip(&load.sources[first..]) {
-                let own = load.terms.row(row);
-                let fixed = subtract_products(source, load.fixed.row(row), &load.solution);
-                let sum = load.add_currents_to(row, fixed, own);
-                *residual = sum;
-                let found = tolerance.judge(row, sum, || load.assembled_products(row, own));
-                worst = worst.max(found);
-            }
-            worst
-        };
-        let worst = if let Some(team) = &load.team {
+        let mut worst = Balance::Within;
+        if load.passes.is_none() {
+            let team = load.team.as_ref();
             let mut balances = vec![Balance::Within; residual.len().div_ceil(ROWS_PER_BATCH)];
             let batches = (residual.chunks_mut(ROWS_PER_BATCH))
                 .zip(&mut balances)
                 .enumerate();
-            share(Some(team), batches, |(batch, (residual, balance))| {
-                *balance = of_rows(batch * ROWS_PER_BATCH, residual);
+            share(team, batches, |(batch, (residual, balance))| {
+                for (row, residual) in (batch * ROWS_PER_BATCH..).zip(residual) {
+                    let own = load.terms.row(row);
+                    let fixed =
+                        subtract_products(load.sources[row], load.fixed.row(row), &load.solution);
+                    let sum = load.add_currents_to(row, fixed, own);
+                    *residual = sum;
+                    let found = tolerance.judge(row, sum, || load.assembled_products(row, own));
+                    *balance = (*balance).max(found);
+                }
             });
-            balances.into_iter().max().unwrap_or(Balance::Within)
-        } else {
-            of_rows(0, &mut residual)
-        };
+            worst = balances.into_iter().max().unwrap_or(worst);
+        } else if !tolerance.accepts_all() {
+            for (row, &sum) in residual.iter().enumerate() {
+                let products = || load.assembled_products(row, load.terms.row(row));
+                worst = worst.max(tolerance.judge(row, sum, products));
+            }
+        }
         self.residual = residual;
         self.residual_formed = true;
         self.left_size = None;
@@ -1965,6 +2070,13 @@ fn subtract_products(value: Value, entries: &[(u32, Value)], solution: &[Value])
         }
     }
     (sum, tail)
+}
+
+/// Whether the last of a row's `terms`, where such stand, is the current of a
+/// behavioral source, which `first_behavioral` is the first of.
+#[inline]
+fn ends_behavioral(terms: &[u32], first_behavioral: usize) -> bool {
+    (terms.last()).is_some_and(|term| (term & !LEAVES) as usize >= first_behavioral)
 }
 
 #[inline]

@@ -9261,6 +9261,7 @@ impl Engine {
             .map(|method| {
                 let trapezoidal = method == IntegrationMethod::Trapezoidal;
                 QuietSteps::new(
+                    self,
                     QuietRun {
                         method,
                         trapezoidal: modified_trapezoidal_coefficients,

@@ -248,6 +248,15 @@ struct HeldNode {
     sign: Value,
 }
 
+impl HeldNode {
+    /// The node's voltage where its source has `value`. A negative zero
+    /// becomes a positive one, as in the sum from ground.
+    #[inline]
+    fn projected(self, value: Value) -> Value {
+        0.0 + self.sign * value
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct VoltageConstraintTopology {
     node_pos: NodeId,
@@ -2217,26 +2226,32 @@ impl VoltageSources {
         };
         let held = projection.held_nodes.as_deref()?;
         let sources = self.node_pos.iter().zip(&self.node_neg);
+        let mut stands = true;
         if held.len() != self.names.len()
             || values.len() != held.len()
             || sources.len() != held.len()
             || !held.iter().zip(sources).zip(values).all(
                 |((held, (&node_pos, &node_neg)), value)| {
+                    let Some(before) = solution.get(held.node - 1) else {
+                        return false;
+                    };
+                    stands &= before.to_bits() == held.projected(*value).to_bits();
                     node_pos + node_neg == held.node
                         && (if held.sign > 0.0 { node_neg } else { node_pos }) == 0
                         && value.is_finite()
-                        && (solution.get(held.node - 1)).is_some_and(|before| before.is_finite())
+                        && before.is_finite()
                 },
             )
         {
             return None;
         }
+        if stands {
+            return Some(false);
+        }
         let mut changed = false;
         for (held, value) in held.iter().zip(values) {
             let node = &mut solution[held.node - 1];
-            // A negative zero becomes a positive one, as in the sum from
-            // ground.
-            let projected = 0.0 + held.sign * value;
+            let projected = held.projected(*value);
             changed |= projection_changed(*node, projected);
             *node = projected;
         }

@@ -21,6 +21,8 @@ pub(super) const BRANCHES_PER_BATCH: usize = 1024;
 pub(super) const ROWS_PER_BATCH: usize = 512;
 /// Matrix values assembled as one piece of work.
 const VALUES_PER_BATCH: usize = 4096;
+/// Lists summed side by side; see [`in_rounds`].
+const LISTS_PER_ROUND: usize = 64;
 
 /// Relative to a row's summed products, twice the rounding floor the
 /// assembled system's residual test grants it: beyond this, that test would
@@ -76,6 +78,11 @@ impl RowTolerance {
         rounding: 0.0,
     };
 
+    /// Whether this is [`Self::NONE`].
+    pub(super) fn accepts_all(&self) -> bool {
+        self.current == Value::INFINITY && self.voltage == Value::INFINITY
+    }
+
     /// Judge a `row` whose currents add up to `sum`. It is to be within its
     /// absolute tolerance plus the relative one of the row's own currents,
     /// the scale the assembled system would give it, and is left open while
@@ -129,10 +136,45 @@ impl<T> Rows<T> {
         Self { start, entries }
     }
 
+    /// Every row's number and entries.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (u32, &[T])> {
+        (0..self.start.len() - 1).map(|row| (row as u32, self.row(row)))
+    }
+
     #[inline]
     pub(super) fn row(&self, row: usize) -> &[T] {
         &self.entries[self.start[row] as usize..self.start[row + 1] as usize]
     }
+}
+
+/// The entries of lists, each with its list, in rounds: the first of every
+/// list, then the second of every list that has one, and so on.
+///
+/// One loop goes through them all. It is not left and entered again at every
+/// list's end, which a processor cannot foretell, and a sum does not wait for
+/// the one just before it, which is another list's. Each list's own entries
+/// stay in their order, and so their sum stays the same to the last bit.
+pub(super) fn in_rounds<'a, T: Copy + 'a>(
+    lists: impl Iterator<Item = (u32, &'a [T])>,
+) -> Vec<(u32, T)> {
+    let lists: Vec<_> = lists.collect();
+    let mut entries = Vec::new();
+    // What a round goes through is to stay in the first cache.
+    for lists in lists.chunks(LISTS_PER_ROUND) {
+        let rounds = lists.iter().map(|(_, list)| list.len()).max().unwrap_or(0);
+        for round in 0..rounds {
+            let entry = |&(list, of): &(u32, &[T])| Some((list, *of.get(round)?));
+            entries.extend(lists.iter().filter_map(entry));
+        }
+    }
+    entries
+}
+
+/// `value`, negated where `mark` has the bit of [`LEAVES`] set. A branch would
+/// be foretold wrongly half the time.
+#[inline]
+pub(super) fn negated_where_marked(value: Value, mark: u32) -> Value {
+    Value::from_bits(value.to_bits() ^ (u64::from(mark & LEAVES) << 32))
 }
 
 /// The columns and offsets of the values a matrix stores in each row.
@@ -186,9 +228,7 @@ pub(super) fn add_branch_terms(
 pub(super) fn add_currents(mut sum: Value, terms: &[u32], currents: &[Value]) -> Value {
     for &term in terms {
         let current = currents[(term & !LEAVES) as usize];
-        // The mark of a current that leaves becomes its sign: a branch here
-        // would be foretold wrongly half the time.
-        sum += Value::from_bits(current.to_bits() ^ (u64::from(term & LEAVES) << 32));
+        sum += negated_where_marked(current, term);
     }
     sum
 }
@@ -306,6 +346,14 @@ impl DeviceEntries {
         &self.ranges
     }
 
+    /// Each value devices add to, by its offset, with each source of what they
+    /// add, as [`in_rounds`] orders them.
+    pub(super) fn in_rounds(&self) -> Vec<(u32, u32)> {
+        let sources =
+            |at: usize| &self.sources[self.start[at] as usize..self.start[at + 1] as usize];
+        in_rounds((self.touched.iter().enumerate()).map(|(at, &offset)| (offset, sources(at))))
+    }
+
     /// Each place within `range`'s values devices add to, with the sources
     /// of what they add.
     #[inline]
@@ -318,5 +366,32 @@ impl DeviceEntries {
             let sources = self.start[entry] as usize..self.start[entry + 1] as usize;
             (self.touched[entry] as usize - first, &self.sources[sources])
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_keep_the_order_within_each_list() {
+        let lists: Vec<Vec<u32>> = (0..2 * LISTS_PER_ROUND as u32 + 3)
+            .map(|list| (0..list % 5).collect())
+            .collect();
+        let numbered = (0..).zip(lists.iter().map(Vec::as_slice));
+        let mut found = vec![Vec::new(); lists.len()];
+        for (list, entry) in in_rounds(numbered) {
+            found[list as usize].push(entry);
+        }
+        assert_eq!(found, lists);
+    }
+
+    #[test]
+    fn a_mark_negates_every_value() {
+        for value in [1.5, -2.0, 0.0, -0.0, Value::INFINITY, 5e-324] {
+            assert_eq!(negated_where_marked(value, 7).to_bits(), value.to_bits());
+            let negated = negated_where_marked(value, LEAVES | 7);
+            assert_eq!(negated.to_bits(), (-value).to_bits());
+        }
     }
 }

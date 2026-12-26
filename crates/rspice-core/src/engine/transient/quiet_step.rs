@@ -14,9 +14,9 @@ use super::load_rows::Balance;
 use super::truncation::KeptTruncation;
 use super::*;
 use crate::circuit::{CircuitData, SourceTimeSide};
-use crate::device::SwitchNonlinearState;
 use crate::device::mosfet::{JfetStand, VdmosStand};
 use crate::device::semiconductor::{DiodeNonlinearState, JunctionStand};
+use crate::device::{NonlinearConvergenceCriteria, SwitchNonlinearState};
 use rspice_matrix::{SolverMark, StaticMatrixSolverCheckpoint};
 
 /// What a run settled before its first step.
@@ -170,6 +170,10 @@ struct Families {
 pub(super) struct QuietSteps {
     run: QuietRun,
     activity: std::rc::Rc<ActivityTerminals>,
+    criteria: NonlinearConvergenceCriteria,
+    /// The iterations the first try at a step has, where it may be cut, and
+    /// those of any other.
+    budgets: (Option<usize>, usize),
     families: Families,
     /// Whether the truncation errors of the circuit's charges and fluxes
     /// answer for those of its voltages, where each family's could be formed.
@@ -190,6 +194,7 @@ pub(super) struct QuietSteps {
 
 impl QuietSteps {
     pub(super) fn new(
+        engine: &Engine,
         run: QuietRun,
         activity: std::rc::Rc<ActivityTerminals>,
         circuit: &CircuitData,
@@ -198,6 +203,11 @@ impl QuietSteps {
         Self {
             run,
             activity,
+            criteria: engine.transient_device_convergence_criteria(),
+            budgets: (
+                engine.first_try_budget(),
+                engine.transient_newton_iteration_budget(false),
+            ),
             families: Families {
                 diodes: !circuit.diodes.is_empty(),
                 bipolars: !circuit.bjts.is_empty(),
@@ -448,7 +458,7 @@ impl QuietSteps {
             circuit.switch_states_into(&mut self.switches);
         }
 
-        let criteria = engine.transient_device_convergence_criteria();
+        let criteria = self.criteria;
         let history = DeviceHistories {
             bjt: &*state.histories.bjt,
             diode: &*state.histories.diode,
@@ -456,8 +466,9 @@ impl QuietSteps {
             vdmos: &*state.histories.vdmos,
             jfet: &*state.histories.jfet,
         };
-        let first_try = engine.first_try_iterations(*state.retries, state.timestep);
-        let budget = first_try.unwrap_or_else(|| engine.transient_newton_iteration_budget(false));
+        let (first_try, full) = self.budgets;
+        let first_try = first_try.filter(|_| Engine::is_first_try(*state.retries, state.timestep));
+        let budget = first_try.unwrap_or(full);
         loop {
             if *iterations == budget {
                 return Ok(if first_try.is_some() {
@@ -510,14 +521,14 @@ impl QuietSteps {
             // The system a linear circuit solved is the one its answer is held
             // to. An iterate solved over factors of another is judged by its
             // distance alone.
+            let nodes = circuit.num_nodes();
             let settled = !kept_factors
                 && (linear
-                    || engine.transient_newton_update_convergence_met(
-                        candidate,
-                        solved,
-                        circuit.num_nodes(),
-                        None,
-                        *iterations,
+                    || Engine::check_voltage_convergence_with_tolerances(
+                        &candidate[..nodes],
+                        &solved[..nodes],
+                        engine.voltage_abstol(),
+                        engine.voltage_reltol(),
                     ));
             std::mem::swap(candidate, solved);
             let judged = self.run.enforce_device_convergence;

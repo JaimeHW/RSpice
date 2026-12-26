@@ -203,9 +203,20 @@ impl Engine {
         retries: usize,
         timestep: &TimestepController,
     ) -> Option<usize> {
+        self.first_try_budget()
+            .filter(|_| Self::is_first_try(retries, timestep))
+    }
+
+    /// [`Self::first_try_iterations`] of a step that may be cut.
+    pub(super) fn first_try_budget(&self) -> Option<usize> {
         let policy = self.config.resolved_transient_numerical_policy();
-        (policy.nonlinear == NonlinearPolicy::Native && retries == 0 && !timestep.is_at_minimum())
+        (policy.nonlinear == NonlinearPolicy::Native)
             .then(|| FIRST_TRY_ITERATIONS.min(self.transient_newton_iteration_budget(false)))
+    }
+
+    /// Whether a step has not been retried yet and may be cut.
+    pub(super) fn is_first_try(retries: usize, timestep: &TimestepController) -> bool {
+        retries == 0 && !timestep.is_at_minimum()
     }
 
     #[inline]
