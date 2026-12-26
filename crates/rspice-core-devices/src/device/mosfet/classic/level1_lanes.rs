@@ -486,6 +486,7 @@ mod tests {
     #[test]
     fn four_level1_transistors_update_as_each_does_alone() {
         if !std::arch::is_x86_feature_detected!("avx2") {
+            eprintln!("Skipping MOSFET lane comparison because the host lacks AVX2");
             return;
         }
         let mut seed = 1_u64;

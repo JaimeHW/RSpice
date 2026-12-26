@@ -445,6 +445,7 @@ mod tests {
     #[test]
     fn four_lanes_work_out_what_each_number_does_alone() {
         if !std::arch::is_x86_feature_detected!("avx2") {
+            eprintln!("Skipping MOSFET lane comparison because the host lacks AVX2");
             return;
         }
         let special = [
