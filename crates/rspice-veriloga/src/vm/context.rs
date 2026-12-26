@@ -40,6 +40,8 @@ struct EventSlots {
     /// owns the settled samples. Only a deferred event pass sees a raised
     /// flag on a nonzero transient step.
     digital: Vec<usize>,
+    /// Evaluation-local predicates guarding effects outside event bodies.
+    continuation: Vec<usize>,
     /// Compact accepted-state slots owned by ordinary procedural entry inputs.
     inputs: Vec<usize>,
     /// Compiler-owned AD descendants of immutable procedural entry inputs.
@@ -1394,6 +1396,7 @@ impl VmContext {
     pub(crate) fn configure_digital_events(
         &mut self,
         indices: impl Iterator<Item = usize>,
+        names: &[smol_str::SmolStr],
     ) -> Result<(), VmError> {
         for index in indices {
             let slot = self.event_slots.state.binary_search(&index).map_err(|_| {
@@ -1402,6 +1405,20 @@ impl VmContext {
                 ))
             })?;
             self.event_slots.digital.push(slot);
+        }
+        if !self.event_slots.digital.is_empty() {
+            self.event_slots.continuation = self
+                .event_slots
+                .state
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, &index)| {
+                    names
+                        .get(index)?
+                        .ends_with(crate::semantic::EVENT_CONTINUATION)
+                        .then_some(slot)
+                })
+                .collect();
         }
         Ok(())
     }
@@ -2488,6 +2505,11 @@ impl VmContext {
             self.event_pass,
             EventPass::Continuation | EventPass::Settled
         );
+        if continuing {
+            for &slot in &self.event_slots.continuation {
+                self.evaluation_state_inputs[slot] = 1.0;
+            }
+        }
         self.event_deferral = if matches!(
             self.event_pass,
             EventPass::Ordinary | EventPass::ActivePreview
@@ -2948,13 +2970,26 @@ impl VmContext {
     /// assignments and journals, never rotate the integrator histories.
     pub(crate) fn continue_event_pass(&mut self) {
         self.event_pass = EventPass::Continuation;
-        for (&slot, value) in self
+        for (position, (&slot, value)) in self
             .event_slots
             .state
             .iter()
             .zip(&mut self.accepted_event_variables)
+            .enumerate()
         {
-            *value = self.variables[slot];
+            // Ordinary read-before-write variables begin every evaluation
+            // of the same point from the same history. Only event-owned
+            // variables carry writes across Active rounds.
+            if self.event_slots.inputs.binary_search(&position).is_err() {
+                *value = self.variables[slot];
+            }
+        }
+    }
+
+    pub(crate) fn clear_event_continuation(&mut self) {
+        for &slot in &self.event_slots.continuation {
+            self.variables
+                .write_evaluated(self.event_slots.state[slot], 0.0);
         }
     }
 

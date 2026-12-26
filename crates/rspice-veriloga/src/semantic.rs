@@ -631,6 +631,7 @@ pub(crate) mod parameter_given;
 mod parameter_only_values;
 mod resettable_integral;
 mod retained_inputs;
+pub(crate) const EVENT_CONTINUATION: &str = "$rspice$event_continuation";
 pub(crate) mod source_references;
 mod string_parameters;
 mod string_values;
@@ -3881,6 +3882,76 @@ impl SemanticAnalyzer {
             || self.symbols.lookup(name).is_some()
     }
 
+    /// A second Active round recomputes the continuous equations so they
+    /// see changed event variables. A task, random draw or file operation
+    /// outside an event belongs to the evaluation of the point as a whole.
+    /// Guard it in both executable representations and retain the result
+    /// and output arguments for later rounds.
+    fn ordinary_effect<T>(
+        &mut self,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+        effect: impl FnOnce(
+            &mut Self,
+            &mut AnalyzedModule,
+            &mut Vec<AnalyzedStatement>,
+        ) -> CompileResult<T>,
+    ) -> CompileResult<T> {
+        if self.in_analog_initial
+            || self.assignment_events.event_depth != 0
+            || module.discrete_inputs.is_empty()
+        {
+            return effect(self, module, sink);
+        }
+        if self.symbols.lookup(EVENT_CONTINUATION).is_none() {
+            if !module
+                .variables
+                .iter()
+                .any(|v| v.name == EVENT_CONTINUATION)
+            {
+                module.event_state_variables.push(module.variables.len());
+                module.variables.push(AnalyzedVariable {
+                    name: EVENT_CONTINUATION.into(),
+                    var_type: VarType::Integer,
+                    value_type: ValueType::Integer,
+                    is_state: true,
+                    retains_input: false,
+                    is_event_controlled: true,
+                    output: None,
+                });
+            }
+            self.define_symbol(Symbol {
+                name: EVENT_CONTINUATION.into(),
+                kind: SymbolKind::Variable,
+                value_type: ValueType::Integer,
+                span,
+                attrs: Default::default(),
+            })?;
+        }
+        let condition = Self::not_expr(Expression::Identifier(Identifier {
+            name: EVENT_CONTINUATION.into(),
+            span,
+        }));
+        let (guard, condition_site) =
+            self.snapshot_guard_with_site(condition.clone(), span, module, sink)?;
+        let start = sink.len();
+        self.guard_stack.push(guard);
+        self.open_region();
+        let result = effect(self, module, sink);
+        let then_body = self.close_region();
+        self.guard_stack.pop();
+        Self::record_transactional_variables(&sink[start..], module, true);
+        self.record_region(AnalyzedRegion::Conditional {
+            condition,
+            condition_site,
+            then_body,
+            else_body: Vec::new(),
+            span,
+        });
+        result
+    }
+
     fn analyze_statement(
         &mut self,
         stmt: &AnalogStatement,
@@ -4641,7 +4712,11 @@ impl SemanticAnalyzer {
                 self.analyze_statement(&AnalogStatement::Assignment(assignment), module, sink)?;
             }
             AnalogStatement::Call(call) => match call.name.as_str() {
-                "$finish" | "$stop" => self.analyze_control_task(call, module, sink)?,
+                "$finish" | "$stop" => {
+                    self.ordinary_effect(call.span, module, sink, |this, module, sink| {
+                        this.analyze_control_task(call, module, sink)
+                    })?
+                }
                 "$monitoroff" | "$monitoron" => {
                     self.validate_system_task_arity(call, 0, Some(0))?;
                     self.control_monitor(call, module, sink);
@@ -4663,7 +4738,9 @@ impl SemanticAnalyzer {
                     || Self::is_descriptor_task(name)
                     || matches!(name, "$debug" | "$fatal") =>
                 {
-                    self.analyze_output_task(call, module, sink)?;
+                    self.ordinary_effect(call.span, module, sink, |this, module, sink| {
+                        this.analyze_output_task(call, module, sink)
+                    })?;
                 }
                 _ => return Err(Self::unknown_system_task_error(call)),
             },
@@ -7966,7 +8043,12 @@ impl SemanticAnalyzer {
                         span,
                     }));
                 }
-                if let Some(value) = self.materialize_system_value_call(function, module, sink)? {
+                if self.is_system_value_call(function)
+                    && let Some(value) =
+                        self.ordinary_effect(function.span, module, sink, |this, module, sink| {
+                            this.materialize_system_value_call(function, module, sink)
+                        })?
+                {
                     return Ok(value);
                 }
                 if function.name == "$table_model" {

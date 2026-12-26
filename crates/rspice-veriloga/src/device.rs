@@ -3869,6 +3869,7 @@ impl VerilogADevice {
                     .discrete_edges
                     .iter()
                     .map(|edge| usize::from(edge.value)),
+                &model.variable_names,
             )?;
             let slots = crate::analog_occurrences::counter_slots(&model, artifact)?;
             if !slots.is_empty() {
@@ -4417,6 +4418,7 @@ impl VerilogADevice {
             }
             timer = timer.min(self.context.timer_event_bound);
         }
+        self.context.clear_event_continuation();
         if let Some(slot) = self.facts.discontinuity_slot {
             self.context
                 .variables

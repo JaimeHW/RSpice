@@ -436,6 +436,42 @@ endmodule"#;
 }
 
 #[test]
+fn unrelated_rounds_preserve_ordinary_memory_tasks_and_random_stream() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg a,b;
+    real mem=0, q=0, unused=0;
+    integer seed=77;
+    initial begin a=0; b=0; #1 a=1; b<=1; end
+    analog @(posedge a) unused=5;
+    analog begin
+        if ($abstime==1n) begin
+            mem=mem+1.0;
+            $display("mem=%g",mem);
+        end
+        @(posedge b) q=1.0;
+        I(p)<+(V(p)-mem)/1000.0;
+    end
+endmodule"#;
+    let single = text.replace("analog @(posedge a) unused=5;", "");
+    for (label, source) in [("one", single.as_str()), ("two", text)] {
+        let (value, trace) = divider_trace(source);
+        assert!((value - 0.5).abs() < 1e-7, "{label} = {value}");
+        assert_eq!(trace, "mem=1");
+        event_divider(label, source, 0.0, 0.5);
+    }
+    let draw = |source: &str| source.replace("mem+1.0", "$rdist_uniform(seed,0.0,1.0)");
+    let reference = divider_trace(&draw(&single));
+    assert!(reference.0 > 0.0 && reference.0 < 0.5);
+    assert_eq!(divider_trace(&draw(text)), reference);
+    event_divider("seed", &draw(text), 0.0, reference.0);
+    let twice = text.replace("if ($abstime==1n)", "@(posedge a or posedge b)");
+    assert_eq!(divider_trace(&twice).1, "mem=1|mem=2");
+    event_divider("two genuine events", &twice, 0.0, 1.0);
+}
+
+#[test]
 fn explicit_returns_do_not_override_independent_timer_or_crossing_reads() {
     let timer = include_str!("fixtures/timer.va");
     let edge = "analog @(posedge clk) q=5.0;";
