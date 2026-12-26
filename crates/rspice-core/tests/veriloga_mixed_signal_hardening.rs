@@ -4834,10 +4834,9 @@ fn a_carried_crossing_wakes_its_process_after_the_write_that_caused_it() {
 /// equations read before it was found, and by nothing else. This deck moves
 /// nothing, so both edges keep their own instants.
 ///
-/// `clk` comes from a behavioral source. Read the native way, a SIN source is
-/// resolved every 24.7 ps whatever TSTEP says: the trial from 0.3215 ns then
-/// ends at 0.3461 ns, its chord dates `clk` at 0.33361 ns, before `ca`, and no
-/// trial lands on the later crossing.
+/// Drive phase with a linear voltage ramp. Both SIN and a prescribed cosine
+/// of time now limit steps to 24.7 ps. Their chord dates the clock at
+/// 0.33361 ns, before the straight edge, so they no longer exercise the race.
 #[test]
 fn two_unfed_crossings_keep_their_own_instants_when_a_trial_lands_on_the_later_one() {
     /// `clk` rises through half the supply here: `-cos(2π·10⁹·t) = 0.5`.
@@ -4861,8 +4860,9 @@ endmodule
     let deck = format!(
         "* a curved clock and a straight ramp crossing 0.67 ps apart\n\
          .param vcc=1\n\
-         Bclk clk 0 V=-cos(2*pi*1e9*time)\n\
+         Bclk clk 0 V=-cos(2*pi*v(phase))\n\
          Vramp ca 0 pwl(0 0 0.668n 1)\n\
+         Vphase phase 0 pwl(0 0 2n 2)\n\
          X1 clk ca qa qb two_input_sampler\n\
          Rqa qa 0 1k\n\
          Rqb qb 0 1k\n\
@@ -4870,8 +4870,17 @@ endmodule
          .end\n",
         model.deck_path()
     );
-    let result = run(&deck, 1.0e-9, 75.0e-12);
+    const MAX_STEP: f64 = 75.0e-12;
+    let result = run(&deck, 1.0e-9, MAX_STEP);
     pin_points(TWO_CROSSINGS_PIN.1, &result, TWO_CROSSINGS_PIN.2);
+
+    // Verify the geometry of the race on the actual approach interval.
+    let start = result.time[result.time.partition_point(|&t| t < CURVED - 2.0e-20) - 1];
+    let clock = |t: f64| -(std::f64::consts::TAU * 1.0e9 * t).cos();
+    let chord =
+        |end: f64| start + (0.5 - clock(start)) * (end - start) / (clock(end) - clock(start));
+    assert!(chord(start + MAX_STEP) > STRAIGHT);
+    assert!(chord(STRAIGHT) < STRAIGHT);
 
     let rising = |net: &str| -> f64 {
         let points = digital_points(&result, net);
@@ -4934,6 +4943,7 @@ endmodule
                 8.0 * f64::EPSILON,
             ),
             "CA" => ((time / 0.668e-9).min(1.0), 4.0 * f64::EPSILON),
+            "PHASE" => (time / 1.0e-9, 4.0 * f64::EPSILON),
             "QA" => (if time > qa_edge { high } else { 0.0 }, 1.0e-12),
             "QB" => (if time > qb_edge { high } else { 0.0 }, 1.0e-12),
             other => panic!("node {other} has no analytic form; add one"),
@@ -4954,7 +4964,7 @@ endmodule
         }
         checked.push(name.to_ascii_uppercase());
     }
-    assert_eq!(checked, ["CLK", "CA", "QA", "QB"]);
+    assert_eq!(checked, ["CLK", "CA", "PHASE", "QA", "QB"]);
 }
 
 /// A five-nanosecond HDL clock, declared in nanoseconds.
