@@ -197,6 +197,10 @@ impl VoltageSources {
         } else if fall != 0.0 {
             if DERIVATIVE {
                 slope(high, low, fall)
+            } else if phase == end {
+                // Subtracting the plateau from its rounded end clock need
+                // not recover the fall time. The endpoint is exactly low.
+                low
             } else {
                 interpolate(high, low, (phase - plateau_end) / fall)
             }

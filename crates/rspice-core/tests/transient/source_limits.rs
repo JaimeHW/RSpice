@@ -294,6 +294,20 @@ fn source_current_uses_the_solved_side_at_both_pwl_edges() {
     }
 }
 
+#[test]
+fn measuring_a_pulse_across_series_inductors_keeps_the_finite_fall_continuous() {
+    let deck = Netlist::parse(
+        "inductive divider\nV1 in 0 PULSE(0 1 0.1u 20n 20n 3.105u 6.25u)\n\
+         L1 in out 10u\nL2 out 0 100u\n.tran 10n 3.3u 0 10n\n.meas tran avg_v AVG V(out)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 3.3e-6, 10e-9).unwrap();
+    let measures = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+    // L2 sees 10/11 of the source, whose two ramps add 20 ns of area.
+    let expected = (10. / 11.) * (3.125 / 3.3);
+    assert!((measures[0].value.unwrap() - expected).abs() < 1e-9);
+}
+
 /// One picosecond of 1 mA is exactly 1 fC. The 100 ps step ceiling is
 /// intentionally much wider than the pulse. A trapezoid across either
 /// discontinuity makes the result depend on the controller's next step.

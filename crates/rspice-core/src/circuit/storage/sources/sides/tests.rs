@@ -95,6 +95,29 @@ fn physical_source_sides_stamp_pulse_edges_without_changing_published_values() {
 }
 
 #[test]
+fn physical_source_sides_agree_at_a_rounded_pulse_fall_endpoint() {
+    let [delay, rise, fall, width, period] = [1e-7, 2e-8, 2e-8, 3.105e-6, 6.25e-6_f64];
+    let pair = sources(
+        pulse([delay, rise, fall, width, period], 0.),
+        SpiceDialect::BestAvailable,
+    );
+    for cycle in [0., 1., 3.] {
+        let time = period.mul_add(cycle, delay) + (rise + width + fall);
+        check(&pair, time, [0., 0.]);
+        assert_eq!(
+            pair.0
+                .time_derivative_at_on_side(0, time, 1, SourceTimeSide::LeftLimit),
+            Some(-1. / fall)
+        );
+        assert_eq!(
+            pair.0
+                .time_derivative_at_on_side(0, time, 1, SourceTimeSide::RightLimit),
+            Some(0.)
+        );
+    }
+}
+
+#[test]
 fn physical_source_sides_preserve_corners_and_truncated_pulse_cycles() {
     for scale in [2.0_f64.powi(-900), 1.0, 2.0_f64.powi(900)] {
         let pair = sources(
