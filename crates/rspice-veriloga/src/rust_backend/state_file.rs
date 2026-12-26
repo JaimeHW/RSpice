@@ -1244,9 +1244,7 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("                params.values[index] = model_params.values[index];\n");
     out.push_str("            }\n");
     out.push_str("        }\n");
-    out.push_str(
-        "        Self::finalize_parameter_vector(params, param_given, false)?;\n",
-    );
+    out.push_str("        Self::finalize_parameter_vector(params, param_given, false)?;\n");
     out.push_str("        Self::validate_parameter_vector(params)?;\n");
     for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
         if let Some(given) = parameter.elaboration_given {
@@ -1299,7 +1297,9 @@ pub(super) fn generate_state_file_with_extensions(
     emit_equation_abstols(artifact, parameter_fields, &mut out)?;
     out.push_str("    fn commit_parameter_state(&mut self, params: Box<Parameters>, model_params: Box<Parameters>, param_given: Box<[bool; Self::PARAMETER_COUNT]>, model_param_given: Box<[bool; Self::PARAMETER_COUNT]>) {\n");
     out.push_str("        let old_params = std::mem::replace(&mut self.params, params);\n");
-    out.push_str("        let old_given = std::mem::replace(&mut self.param_given, param_given);\n");
+    out.push_str(
+        "        let old_given = std::mem::replace(&mut self.param_given, param_given);\n",
+    );
     out.push_str("        self.model_params = model_params;\n");
     out.push_str("        self.model_param_given = model_param_given;\n");
     out.push_str("        for index in 0..Self::PARAMETER_COUNT {\n");
@@ -1575,6 +1575,12 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("}\n");
     if out.contains("integer::") {
         out.push_str(&format!("use {}::integer;\n", options.runtime_path));
+    }
+    if out.contains("array_index::") {
+        writeln!(out, "use {}::array_index;", options.runtime_path).unwrap();
+    }
+    if out.contains("rspice_limexp(") {
+        writeln!(out, "use {}::rspice_limexp;", options.runtime_path).unwrap();
     }
     Ok(compact_generated_indentation(&out))
 }
@@ -3131,6 +3137,21 @@ fn lower_parameter_default_expr(
 
     match &expression.kind {
         HirExprKind::Number { value, .. } => Ok(format_f64(*value)),
+        HirExprKind::ArrayIndex {
+            operand,
+            lower,
+            len,
+        } => {
+            let index = lower_parameter_default_expr(
+                artifact,
+                *operand,
+                parameter_fields,
+                parameter_given,
+            )?;
+            Ok(format!(
+                "(array_index::checked_array_slot({index}, 0, {len}, {lower}).map_err(|error| format!(\"invalid parameter array index: {{error:?}}\"))? as f64)"
+            ))
+        }
         HirExprKind::Identifier { name } => parameter_fields
             .fields
             .get(name.as_str())
@@ -3422,6 +3443,7 @@ fn lower_parameter_default_expr(
                 .collect::<Result<Vec<_>, _>>()?;
             let intrinsic = name.to_ascii_lowercase();
             let value = match operands.as_slice() {
+                [arg] if intrinsic == "limexp" => Some(format!("rspice_limexp({arg})")),
                 [left] => super::expr::pure_intrinsic_value(&intrinsic, left, None),
                 [left, right] if matches!(intrinsic.as_str(), "min" | "max") => {
                     // Budget one copy of each subtree. The NaN and tie checks

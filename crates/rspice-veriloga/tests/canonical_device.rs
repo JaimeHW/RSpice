@@ -2063,6 +2063,44 @@ for v in [-0.75_f64,0.0,1.25] {
 }
 
 #[test]
+fn generated_setup_checks_array_selectors_and_limexp_bounds_after_overrides() {
+    let (state, stamp, noise) = generated_parts(
+        "module setup(p); inout p; electrical p;
+         parameter real gain=2;
+         parameter real taps[1:2]={gain,4};
+         parameter integer k=2;
+         parameter real selected=taps[k]+1;
+         parameter real scaled=limexp(gain);
+         parameter real y=2.0 from [0:limexp(gain)];
+         analog I(p)<+(scaled+selected+y)*V(p); endmodule",
+        "array and limexp defaults",
+    );
+    run_generated_main(
+        "array and limexp defaults",
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance = device::state::Instance::new(&[0]);
+assert_eq!(instance.parameter_state("selected"), Some((5.0,false)));
+assert_eq!(instance.parameter_state("scaled"), Some((runtime::rspice_limexp(2.0),false)));
+instance.set_parameter("k",1.0).unwrap();
+instance.set_parameter("gain",85.0).unwrap();
+assert_eq!(instance.parameter_state("scaled"), Some((runtime::rspice_limexp(85.0),false)));
+assert_eq!(instance.parameter_state("selected"), Some((86.0,false)));
+let before=instance.params.values;
+assert!(instance.set_parameter("gain",0.0).unwrap_err().contains("y"));
+assert_eq!(instance.params.values,before);
+assert!(instance.set_parameter("k",3.0).unwrap_err().contains("array index"));
+assert_eq!(instance.params.values,before);
+instance.set_parameter("k",2.0).unwrap();
+assert_eq!(instance.parameter_state("selected"), Some((5.0,false)));
+"#,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+}
+
+#[test]
 fn generated_parameter_array_values_preserve_initialization_jacobians_and_atomic_updates() {
     let (state, stamp, noise) = generated_parts(
         r#"
