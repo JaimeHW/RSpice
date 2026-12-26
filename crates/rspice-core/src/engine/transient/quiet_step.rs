@@ -507,24 +507,24 @@ impl QuietSteps {
                 break;
             }
             // The system a linear circuit solved is the one its answer is held
-            // to.
-            let settled = linear
-                || engine.transient_newton_update_convergence_met(
-                    candidate,
-                    solved,
-                    circuit.num_nodes(),
-                    None,
-                    *iterations,
-                );
+            // to. An iterate solved over factors of another is judged by its
+            // distance alone.
+            let settled = !kept_factors
+                && (linear
+                    || engine.transient_newton_update_convergence_met(
+                        candidate,
+                        solved,
+                        circuit.num_nodes(),
+                        None,
+                        *iterations,
+                    ));
             std::mem::swap(candidate, solved);
             let judged = self.run.enforce_device_convergence;
             let evaluated = load.evaluate(circuit, history, judged.then_some(criteria), candidate);
             if evaluated.is_err() {
                 return Ok(Attempt::NotQuiet);
             }
-            // An iterate solved over factors of another is judged by its
-            // distance alone.
-            let settled = settled && !kept_factors && (!judged || load.devices_converged());
+            let settled = settled && (!judged || load.devices_converged());
             if !load.behavioral_converged()
                 || !(settled || (judged && load.is_solved(engine, circuit, state.matrix)))
             {
