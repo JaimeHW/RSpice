@@ -7029,12 +7029,23 @@ impl Engine {
             &physical_options,
             abort,
         )?;
+        let has_exact_transient_history =
+            charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit);
+        let physical_sources = if has_exact_transient_history || has_linear_events {
+            Some(Self::collect_physical_source_events(
+                &circuit,
+                tstop,
+                &self.config.resource_limits,
+                abort,
+            )?)
+        } else {
+            Self::nonlinear_charge_events(&circuit, tstop, &self.config.resource_limits, abort)?
+        };
         // The published side of a source jump, its measured outgoing limit,
         // and the checkpoint seam must all describe the same source values.
         // Keep them fixed when comparing integration algorithms.
         let incoming_source_limits = source_rules.dialect == SpiceDialect::BestAvailable;
-        let mut current_limits = if has_linear_events
-            || charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
+        let mut current_limits = if physical_sources.is_some()
             || (incoming_source_limits
                 && !netlist.measurements.is_empty()
                 && source_events::may_jump(&circuit, abort)?)
@@ -8055,18 +8066,6 @@ impl Engine {
             vbic_snapshot_cache = restored.vbic_snapshot_cache;
         }
 
-        let has_exact_transient_history =
-            charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit);
-        let physical_sources = if has_exact_transient_history || has_linear_events {
-            Some(Self::collect_physical_source_events(
-                &circuit,
-                tstop,
-                &self.config.resource_limits,
-                abort,
-            )?)
-        } else {
-            None
-        };
         // A resume observes newly accepted actions only, not the past impulse
         // at its already accepted checkpoint seam.
         let physical_impulse_plan = if physical_sources.is_some() {

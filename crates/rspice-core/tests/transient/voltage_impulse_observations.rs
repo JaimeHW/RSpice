@@ -491,6 +491,96 @@ fn action_close(actual: f64, expected: f64) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn forced_capacitor_jump_owns_charge_once_with_other_devices_and_after_resume() {
+    use rspice_core::engine::TransientStartupMode;
+    use rspice_core::numerics::integration::IntegrationMethod;
+    for extra in ["", "B1 a 0 I=0", "V2 b 0 0\nD1 b 0 dm\n.model dm D(Is=1p)"] {
+        let deck = Netlist::parse(&format!(
+            "forced charge\nV1 a 0 PWL(0 0 1n 0 1n 1)\nC1 a 0 1p\nR1 a 0 1k\n{extra}\n\
+             .tran 100p 3n\n.meas tran peak MAX I(C1) FROM=1.5n TO=2.5n\n\
+             .meas tran q INTEG I(C1) FROM=0 TO=3n\n.end"
+        ))
+        .unwrap();
+        for integration_method in [IntegrationMethod::Trapezoidal, IntegrationMethod::Gear2] {
+            let engine = Engine::new(rspice_core::SimulationConfig {
+                integration_method,
+                ..Default::default()
+            });
+            let (run, schedule) = engine
+                .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                    &deck,
+                    3e-9,
+                    100e-12,
+                    TransientStartupMode::OperatingPoint,
+                    &[0.5e-9, 1e-9],
+                    &NoAbort,
+                )
+                .unwrap();
+            let measurements = evaluate_tran_measurements(&deck, &run);
+            assert!(measurements[0].value.unwrap().abs() < 1e-10, "{extra}");
+            assert!(
+                (measurements[1].value.unwrap() - 1e-12).abs() < 1e-20,
+                "{extra}"
+            );
+            let verify = |result: &TransientResult, count| {
+                for (branch, charge) in [("C1", 1e-12), ("V1", -1e-12)] {
+                    let actions = action_current(result, branch);
+                    assert!(actions.complete);
+                    assert_eq!(actions.points.len(), count, "{extra}, {branch}");
+                    for action in &actions.points {
+                        assert_eq!(action.time, 1e-9);
+                        action_close(action.charge_coulombs, charge);
+                    }
+                }
+                let current = result.try_branch_current_waveform_named("C1").unwrap();
+                assert!(current.iter().all(|i| i.abs() < 1e-10), "{extra}");
+            };
+            verify(&run, 1);
+            assert_eq!(schedule.len(), 2);
+            for (saved, count) in schedule.iter().zip([1, 0]) {
+                let (resumed, _) = engine
+                    .run_tran_resume_with_abort(&deck, &saved.checkpoint, 3e-9, 100e-12, &NoAbort)
+                    .unwrap();
+                verify(&resumed, count);
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_series_resistor_prevents_a_forced_capacitor_jump() {
+    let deck = Netlist::parse(
+        "finite charging current\nV1 in 0 PWL(0 0 1n 0 1n 1)\nR1 in a 1k\nC1 a 0 1p\n\
+         B1 other 0 V=if(V(in)>0.5,1,0)\nR2 other 0 1k\n.tran 10p 3n\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 3e-9, 10e-12).unwrap();
+    let v = result.try_voltage_waveform_named("a").unwrap();
+    assert!((v.last().unwrap() - (1. - (-2_f64).exp())).abs() < 1e-3);
+    assert!(result.current_impulses.is_none());
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn unsupported_forced_capacitor_jump_does_not_become_a_finite_step_current() {
+    let deck = Netlist::parse(
+        "unavailable charge equations\nV1 a 0 PWL(0 0 1n 0 1n 1)\nC1 a 0 1p\n\
+         R1 a 0 1k\nB1 a 0 I=if(V(a)>0.5,1m,0)\n.tran 100p 3n\n.end",
+    )
+    .unwrap();
+    let message = Engine::default()
+        .run_tran(&deck, 3e-9, 100e-12)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("V1") && message.contains("capacitor charge jump"),
+        "{message}"
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn ccvs_cascade_preserves_second_derivatives_and_controlled_observations() {
     let deck=Netlist::parse("Cascaded CCVS actions\nV1 in 0 PWL(0 0 1n 0 1n 1 2n 1)\nC1 in 0 2p\nH1 out 0 V1 3\nC2 out 0 5p\nR2 out 0 10\nH2 next 0 H1 7\nC3 next 0 11p\nR3 next 0 100\nG1 g 0 out 0 2\nRG g 0 1\nF1 f 0 H1 -2\nRF f 0 1\nE1 e 0 out 0 -2\nRE e 0 1\n.options GMIN=0 RELTOL=1e-7 ABSTOL=1e-16 VNTOL=1e-10 CHGTOL=1e-27\n.save all\n.end\n").unwrap();
     let result = ccvs_engine().run_tran(&deck, 2e-9, 5e-12).unwrap();

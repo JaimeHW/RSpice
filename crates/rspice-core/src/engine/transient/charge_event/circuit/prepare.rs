@@ -380,6 +380,85 @@ impl<'a> PreparedEventCircuit<'a> {
             .is_some_and(|descriptor| descriptor.has_impulses()))
     }
 
+    /// Finite voltage jumps can force charge even when a diode or an
+    /// expression rules out the constant linear descriptor. A path through
+    /// capacitors and fixed voltage differences makes the jump unavoidable.
+    /// A controlled voltage can also relay a jump to a different loop.
+    /// Before scheduling, None tests for any such loop. Diagnose missing
+    /// equations only after confirming the actual jumping sources.
+    pub(in crate::engine::transient) fn needs_charge_events(
+        circuit: &crate::CircuitData,
+        jumps: Option<&[bool]>,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool> {
+        let mut sets = NodeSets::new(circuit.num_nodes() + 1);
+        for (i, cap) in circuit.capacitors.stamps.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                check_abort(abort)?;
+            }
+            if circuit.capacitors.capacitances[i] > 0. {
+                sets.join(cap.pp.row, cap.nn.row);
+            }
+        }
+        let vs = &circuit.voltage_sources;
+        if let Some(jumps) = jumps {
+            for (i, &jump) in jumps.iter().enumerate() {
+                if i.is_multiple_of(1024) {
+                    check_abort(abort)?;
+                }
+                if !jump {
+                    sets.join(vs.node_pos[i], vs.node_neg[i]);
+                }
+            }
+            if !Self::has_event_equations(circuit) {
+                for (i, &jump) in jumps.iter().enumerate() {
+                    if jump && sets.joined(vs.node_pos[i], vs.node_neg[i]) == Some(true) {
+                        return Err(error(format!(
+                            "voltage source '{}' forces a capacitor charge jump, but this circuit lacks physical event equations for all devices. Use a finite rise or fall time",
+                            vs.names[i]
+                        )));
+                    }
+                }
+                return Ok(false);
+            }
+        }
+        let e = &circuit.vcvs;
+        let controlled = e
+            .node_pos
+            .iter()
+            .copied()
+            .zip(e.node_neg.iter().copied())
+            .chain(
+                circuit
+                    .ccvs
+                    .node_pos
+                    .iter()
+                    .copied()
+                    .zip(circuit.ccvs.node_neg.iter().copied()),
+            )
+            .chain(
+                circuit
+                    .behavioral_sources
+                    .voltage_sources
+                    .iter()
+                    .map(|b| (b.node_pos, b.node_neg)),
+            );
+        for (i, (p, n)) in (0..vs.len())
+            .filter(|&i| jumps.is_none_or(|jumps| jumps[i]))
+            .map(|i| (vs.node_pos[i], vs.node_neg[i]))
+            .chain(controlled)
+            .enumerate()
+        {
+            if i.is_multiple_of(1024) {
+                check_abort(abort)?;
+            }
+            if sets.join(p, n) == Some(false) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Positive R and C and a positive definite inductance matrix with
     /// independent sources form an MNA descriptor whose storage no source
     /// event can force, unless capacitors and voltage sources close a loop

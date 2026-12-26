@@ -305,6 +305,62 @@ pub(super) fn may_jump(
 }
 
 impl Engine {
+    /// Only an actual source jump can force a capacitor impulse after
+    /// startup. Leave ordinary nonlinear RC runs on the adaptive path.
+    pub(super) fn nonlinear_charge_events(
+        circuit: &crate::CircuitData,
+        stop: Value,
+        limits: &crate::resource::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<PhysicalSourceEvents>, SimulationError> {
+        use charge_event::circuit::PreparedEventCircuit;
+        let vs = &circuit.voltage_sources;
+        if circuit.capacitors.is_empty()
+            || vs.is_empty()
+            || PreparedEventCircuit::supports_linear_events(circuit)
+        {
+            return Ok(None);
+        }
+        let (basis, rules) = circuit.independent_source_event_basis().map_err(failure)?;
+        for (i, spec) in vs.source_specs.iter().enumerate() {
+            let Some(spec) = spec else { continue };
+            if continuous(spec, basis, rules, abort)? {
+                let time = activation(spec, basis, rules);
+                let value = |side| vs.transient_value_at_on_side(i, time, side);
+                if time > stop
+                    || (time == 0. && !pwl_jumps_at_activation(spec, rules))
+                    || value(SourceTimeSide::LeftLimit) == value(SourceTimeSide::RightLimit)
+                {
+                    continue;
+                }
+            }
+            // Without a C/V loop even a long discontinuous waveform needs
+            // no extra exact event storage or second set of source clocks.
+            if !PreparedEventCircuit::needs_charge_events(circuit, None, abort)? {
+                return Ok(None);
+            }
+            let roots = Self::collect_physical_source_events(circuit, stop, limits, abort)?;
+            let mut jumps = vec![false; vs.len()];
+            for (index, event) in roots.events.iter().enumerate() {
+                if index.is_multiple_of(1024) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if let PhysicalSourceOwner::Voltage(i) = event.owner
+                    && !jumps[i]
+                    && event.order == DelayEventOrder::AtLeast(0)
+                {
+                    let value = |side| vs.transient_value_at_on_side(i, event.time, side);
+                    jumps[i] =
+                        value(SourceTimeSide::LeftLimit) != value(SourceTimeSide::RightLimit);
+                }
+            }
+            return Ok((jumps.contains(&true)
+                && PreparedEventCircuit::needs_charge_events(circuit, Some(&jumps), abort)?)
+            .then_some(roots));
+        }
+        Ok(None)
+    }
+
     pub(super) fn collect_physical_source_events(
         circuit: &crate::CircuitData,
         stop: Value,
