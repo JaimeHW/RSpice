@@ -38,6 +38,29 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn shunted_resistor_differentiates_the_intrinsic_current_not_the_meter() {
+    // Vout = (1/R + 1/Rpar) / (1/R + 1/Rpar + 1/Rload).
+    // The public current includes Rpar, but only R changes.
+    let body = "Shunted divider\nV1 in 0 DC 1 AC 1\nR1 in out 1k Rpar=1k\nR2 out 0 1k\n";
+    for (probe, scale) in [("V(out)", 1.), ("I(V1)", -0.001), ("I(R1)", 0.001)] {
+        let slope = (-scale / 9000.).into();
+        for sweep in ["", " AC LIN 2 1 1000"] {
+            match run(body, probe, "R1", sweep) {
+                SensitivityCardResult::Dc(result) => {
+                    close(result.get("R1").unwrap().absolute.into(), slope);
+                }
+                SensitivityCardResult::Ac(result) => {
+                    for &derivative in &result.get("R1").unwrap().absolute {
+                        close(derivative, slope);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_reference_resistor_has_zero_differential_sensitivity() {
     let body = "Floating divider\nV1 20 10 DC 1 AC 1\nR0 10 0 1k\nR1 20 30 1k\nR2 30 10 1k\n";
     for sweep in ["", " AC LIN 2 1 1000"] {

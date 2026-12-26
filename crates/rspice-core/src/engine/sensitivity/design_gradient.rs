@@ -442,6 +442,7 @@ impl Engine {
         if sensitivity_trial(add_parameter_forcing(
             &mut forcing,
             &built,
+            &super::parameter::MeteredRows::new(&built),
             &capture,
             directed.options.rshunt,
             &at,

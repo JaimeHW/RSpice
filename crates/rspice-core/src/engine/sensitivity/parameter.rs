@@ -117,22 +117,91 @@ fn voltage(solution: &[Complex64], pair: [Option<usize>; 2]) -> Complex64 {
         - pair[1].map_or(Complex64::new(0.0, 0.0), |index| solution[index])
 }
 
+/// A lead meter takes the device's public name and can split a terminal.
+/// Keep public indices for observations and controls, but differentiate the
+/// physical stamp. Resolve only moved rows, once for the entire sweep.
+#[derive(Default)]
+pub(super) struct MeteredRows {
+    branches: HashMap<String, usize>,
+    nodes: HashMap<String, [Option<usize>; 2]>,
+}
+
+impl MeteredRows {
+    pub(super) fn new(circuit: &CircuitData) -> Self {
+        let mut rows = Self::default();
+        if circuit.terminal_probe_nodes.is_empty() {
+            return rows;
+        }
+        for (name, &branch) in circuit
+            .resistor_branches
+            .names
+            .iter()
+            .zip(&circuit.resistor_branches.branch_indices)
+            .chain(
+                circuit
+                    .inductors
+                    .names
+                    .iter()
+                    .zip(&circuit.inductors.branch_indices),
+            )
+        {
+            if circuit.get_branch_by_name(name) != Some(branch) {
+                rows.branches
+                    .insert(name.clone(), circuit.get_branch_matrix_index(branch) - 1);
+            }
+        }
+        for (name, stamp) in circuit
+            .resistors
+            .names
+            .iter()
+            .zip(&circuit.resistors.stamps)
+            .chain(
+                circuit
+                    .capacitors
+                    .names
+                    .iter()
+                    .zip(&circuit.capacitors.stamps),
+            )
+        {
+            let nodes = [stamp.pp.row, stamp.nn.row];
+            if nodes
+                .iter()
+                .any(|n| circuit.terminal_probe_nodes.contains_key(n))
+            {
+                rows.nodes
+                    .insert(name.clone(), nodes.map(|n| n.checked_sub(1)));
+            }
+        }
+        rows
+    }
+}
+
 /// Assemble db - dA*x without narrowing a field derivative before its owning
 /// physical factors have been applied. The adjoint also remains outside this
 /// conversion, so a very large forcing can yield a representable output.
 fn add_element_direction(
     mut add: impl FnMut(usize, ComplexDirection),
     circuit: &CircuitData,
+    meters: &MeteredRows,
     element: &Element,
     direction: ElementParameterDirection,
     solution: &[Complex64],
-    ac: bool,
-    frequency: Value,
+    frequency: Option<Value>,
 ) -> Result<(), SimulationError> {
-    let terminals = [
-        node_index(circuit, &element.nodes[0])?,
-        node_index(circuit, &element.nodes[1])?,
-    ];
+    let terminals = match meters.nodes.get(&element.name) {
+        Some(&nodes) => nodes,
+        None => [
+            node_index(circuit, &element.nodes[0])?,
+            node_index(circuit, &element.nodes[1])?,
+        ],
+    };
+    let passive_row = || {
+        meters.branches.get(&element.name).copied().or_else(|| {
+            circuit
+                .get_branch_by_name(&element.name)
+                .map(|b| circuit.get_branch_matrix_index(b) - 1)
+        })
+    };
     let mut inject = |current: ComplexDirection| {
         if let Some(index) = terminals[0] {
             add(index, -current);
@@ -144,8 +213,7 @@ fn add_element_direction(
     match (&element.kind, direction) {
         (ElementKind::Resistor { .. }, ElementParameterDirection::Passive { value, direction }) => {
             // R*x is the voltage equation when this resistor owns a current unknown.
-            if circuit.get_branch_by_name(&element.name).is_some() {
-                let row = branch_row(circuit, &element.name)?;
+            if let Some(row) = passive_row() {
                 add(row, times_phasor(direction, solution[row]));
             } else {
                 inject(times_phasor(
@@ -155,7 +223,7 @@ fn add_element_direction(
             }
         }
         (ElementKind::Capacitor { .. }, ElementParameterDirection::Passive { direction, .. }) => {
-            if ac {
+            if let Some(frequency) = frequency {
                 let value = voltage(solution, terminals);
                 inject(times_phasor(
                     direction * (2.0 * std::f64::consts::PI) * frequency,
@@ -164,8 +232,13 @@ fn add_element_direction(
             }
         }
         (ElementKind::Inductor { .. }, ElementParameterDirection::Passive { direction, .. }) => {
-            if ac {
-                let row = branch_row(circuit, &element.name)?;
+            if let Some(frequency) = frequency {
+                let row = passive_row().ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "Sensitivity branch '{}' was not found",
+                        element.name
+                    ))
+                })?;
                 let value = solution[row];
                 add(
                     row,
@@ -217,7 +290,7 @@ fn add_element_direction(
                 phase,
             },
         ) => {
-            let effect = if ac {
+            let effect = if frequency.is_some() {
                 let (amplitude, angle) = match spec {
                     SourceSpec::Ac { magnitude, phase }
                     | SourceSpec::DcAc {
@@ -268,9 +341,11 @@ fn add_element_direction(
 /// conductances and, at a frequency, the CSHUNT capacitors the builder
 /// generated from a parameter-dependent option. `frequency` is `None` for the
 /// operating-point equations.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn add_parameter_forcing(
     rhs: &mut [ComplexDirection],
     circuit: &CircuitData,
+    meters: &MeteredRows,
     capture: &crate::netlist::ParameterDirectionCapture,
     rshunt: Option<Value>,
     solution: &[Complex64],
@@ -284,11 +359,11 @@ pub(super) fn add_parameter_forcing(
         add_element_direction(
             |row, term| rhs[row] = rhs[row] + term,
             circuit,
+            meters,
             element,
             capture.elements[&element.name],
             solution,
-            frequency.is_some(),
-            frequency.unwrap_or(0.0),
+            frequency,
         )?;
     }
     if let (Some(direction), Some(resistance)) = (capture.rshunt, rshunt)
@@ -578,6 +653,7 @@ impl Engine {
             .collect::<Vec<_>>();
         let mut adjoint = Vec::with_capacity(size);
         let mut rhs = Vec::new();
+        let meters = MeteredRows::new(circuit);
         for (point, &frequency) in points.iter().enumerate() {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -624,6 +700,7 @@ impl Engine {
                         add_parameter_forcing(
                             &mut rhs,
                             &prepared.circuit,
+                            &meters,
                             capture,
                             netlist.options.rshunt,
                             &solution,
@@ -644,14 +721,14 @@ impl Engine {
                                 derivative = derivative + weighted(forcing, adjoint[row])
                             },
                             &prepared.circuit,
+                            &meters,
                             element,
                             ElementParameterDirection::Passive {
                                 value: target.nominal_value,
                                 direction: Derivative::from(1.),
                             },
                             &solution,
-                            frequencies.is_some(),
-                            frequency,
+                            frequencies.map(|_| frequency),
                         )?;
                         &target.vector_name
                     }
