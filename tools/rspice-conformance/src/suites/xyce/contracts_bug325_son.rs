@@ -8,11 +8,11 @@ const GENERATED_MODEL: &str = "vbic13";
 const GENERATED_SOURCE_DIGEST: &str = "9e2915958aff0441";
 // Qualified with the built-in VBIC compiled under `__NGSPICE__`, so its
 // SPICE junction limiting runs (0b4a5360f4), and with an internal node no
-// contribution reaches tied to ground (b7f8dc59ee). The shared noise evaluator
-// (9e63b1309a) changed the checkpoint identity without changing the source.
+// contribution reaches tied to ground (b7f8dc59ee). Regenerating the model
+// can change its checkpoint identity even when the source digest is stable.
 // Qualify each replacement with the complete pair/M=2/single-device oracle.
 const GENERATED_CHECKPOINT_IDENTITY: &str =
-    "231db019e43e0710ba42bb347a5359aaf9e0dfaf1c0064ccc6b5abe557c08012";
+    "431361f3d37260d0c147ef565ec3df21f60612175a2d3f6a5a195c359bb2bbcd";
 
 const OWNER_PATH: &str = "Netlists/Certification_Tests/BUG_325_SON/vbic_3T_et_cf.cir";
 const CONTROL_PATH: &str = "Netlists/Certification_Tests/BUG_325_SON/vbic_3T_et_cf_m2.cir";
