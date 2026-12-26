@@ -8,7 +8,9 @@
 //! backend puts `c·q` into the charge vector for `c·ddt(q)`, so a coefficient
 //! that switches across a step moves the charge, not only its rate.
 //!
-//! A runtime model gets the same at compile time. Every `ddt` site outside
+//! A compact model opts into this convention at compile time. Ordinary
+//! Verilog-A keeps the written derivatives, so switching a gain outside
+//! `ddt` cannot differentiate the gain. Every `ddt` site outside
 //! the ones that keep their own history leaves the residuals, and each
 //! contribution that carried a share of their charges gains one `ddt` of its
 //! whole charge, as a model written with one `ddt` per contribution does
@@ -23,8 +25,8 @@
 //! The rewrite is one function of the canonical CFG. The compiled backends
 //! lower the CFG they rewrite with it; the bytecode, lowered from the device
 //! IR, takes each contribution's charge and its derivatives from the same
-//! rewrite (`codegen::cfg_bytecode`), and its own copies of the moved sites
-//! add nothing.
+//! rewrite (`codegen::cfg_bytecode`). A site needed for a report retains
+//! its original history through a separate conduction projection.
 //!
 //! The charges are read off the canonical body. Only a body whose row
 //! charges are pure functions of the parameters, the node potentials and
@@ -51,6 +53,9 @@ pub struct RowChargePlan {
     /// The `ddt` operators that keep their own history; every other site's
     /// charge moves to the contributions it reaches.
     held: BTreeSet<ExprId>,
+    /// Sites with separate display and row histories.
+    observed: BTreeSet<ExprId>,
+    observed_slots: BTreeSet<usize>,
     /// The stamp program of each lane: a contribution that integrates its
     /// charge, in stamp-program order.
     programs: Vec<usize>,
@@ -75,6 +80,92 @@ pub(crate) struct RowIntegrationCode {
     /// Each lane's charge and its derivative along each node column its
     /// stamp program has, as code that leaves both on the stack.
     derivatives: Vec<BTreeMap<usize, Vec<Instruction>>>,
+    /// Direct aliases only need their loads removed in the stamps.
+    aliases: BTreeSet<usize>,
+    /// A reported rate still runs in the assignment pass. These equations
+    /// therefore need their independent conduction terms from the CFG.
+    conduction: BTreeMap<usize, Conduction>,
+}
+
+struct Conduction {
+    value: Vec<Instruction>,
+    columns: BTreeMap<usize, Vec<Instruction>>,
+}
+
+/// If each reported rate is assigned directly to its own scalar, its
+/// conduction value and every partial derivative are zero. Keep the
+/// original bytecode of the surrounding equation: e.g. EKV's substrate
+/// current also reads retained state, which is not a pure charge input.
+/// More general expressions use the independent CFG projection below.
+fn direct_rate_aliases(
+    model: &CompiledModel,
+    observed: &BTreeSet<usize>,
+) -> Option<BTreeSet<usize>> {
+    use crate::codegen::AssignmentStep;
+    use crate::codegen::assignment_liveness::{
+        AssignmentEffects, assignment_step_is_live, mark_program_variable_reads,
+        propagate_live_assignment_slots,
+    };
+
+    let mut aliases = BTreeSet::new();
+    let mut sites = BTreeSet::new();
+    let mut other_uses = vec![false; model.num_variables];
+    let rate = |op: &Instruction| match *op {
+        Instruction::DdtState(slot) | Instruction::DdtDerivativeState(slot)
+            if observed.contains(&slot) =>
+        {
+            Some(slot)
+        }
+        _ => None,
+    };
+    // A saved copy or a task reading a rate does not change its equation.
+    let mut live = vec![false; model.num_variables];
+    for stamp in &model.stamp_programs {
+        let programs = std::iter::once(&stamp.value_program)
+            .chain(stamp.jacobian_programs.iter().map(|entry| &entry.program));
+        for program in programs {
+            mark_program_variable_reads(program, &mut live);
+            if program.instructions.iter().any(|op| {
+                rate(op).is_some()
+                    || matches!(
+                        op,
+                        Instruction::PushVariableDyn { .. }
+                            | Instruction::PushDiscreteVariableDyn { .. }
+                            | Instruction::PushPackedVariableDyn { .. }
+                    )
+            }) {
+                return None;
+            }
+        }
+    }
+    let effects = AssignmentEffects::SkipTasks;
+    propagate_live_assignment_slots(&model.assignment_steps, &mut live, effects);
+    for step in &model.assignment_steps {
+        if !assignment_step_is_live(step, &live, effects) {
+            continue;
+        }
+        let AssignmentStep::Assign(assignment) = step else {
+            return None;
+        };
+        mark_program_variable_reads(&assignment.program, &mut other_uses);
+        let code = &assignment.program.instructions;
+        let index = assignment.var_index;
+        if !code.iter().any(|op| rate(op).is_some()) {
+            other_uses[index] = true;
+            continue;
+        }
+        if code.iter().any(|op| {
+            matches!(
+                op,
+                Instruction::Jump(_) | Instruction::JumpIfFalse(_) | Instruction::JumpBack(_)
+            )
+        }) {
+            return None;
+        }
+        sites.insert(rate(code.last()?)?);
+        aliases.insert(index);
+    }
+    (&sites == observed && aliases.iter().all(|&index| !other_uses[index])).then_some(aliases)
 }
 
 impl RowChargePlan {
@@ -112,11 +203,8 @@ impl RowChargePlan {
         {
             return None;
         }
-        let readbacks: Vec<ValueId> = charge::reported_variables(artifact)
-            .into_iter()
-            .map(|index| cfg.observation_roots[index])
-            .collect();
-        let held = charge::per_site_derivative_operators(artifact, cfg, carried, &readbacks)?;
+        let charge::DerivativeHistories { held, observed } =
+            charge::per_site_derivative_operators(artifact, cfg, carried, &cfg.observation_roots)?;
         let integrated: BTreeSet<ExprId> = cfg
             .function
             .values
@@ -145,10 +233,27 @@ impl RowChargePlan {
         // proof. Only a candidate with integrable sites needs a private copy.
         let mut function = cfg.function.clone();
         let mut residuals = cfg.residuals.clone();
-        let recovered =
-            charge::integrate_row_charges(&mut function, &mut residuals, &held, |lane| {
-                ExprId::from(first_operator + lane)
-            })?;
+        let recovered = charge::row_charges_holding(&mut function, &residuals, &held)?;
+        let hir = &artifact.hir;
+        let slot = |&operator: &ExprId| {
+            let site = layout.site(hir.executed_correspondence.executed(operator)?)?;
+            (site.kind == CanonicalStateOperator::Ddt).then_some(site.slot as usize)
+        };
+        let moved_slots = integrated
+            .difference(&observed)
+            .map(slot)
+            .collect::<Option<BTreeSet<_>>>()?;
+        let observed_slots = observed.iter().map(slot).collect::<Option<BTreeSet<_>>>()?;
+        let aliases = if observed.is_empty() {
+            BTreeSet::new()
+        } else {
+            direct_rate_aliases(model, &observed_slots).unwrap_or_default()
+        };
+        let projected = if observed.is_empty() || !aliases.is_empty() {
+            Vec::new()
+        } else {
+            charge::project_conduction(&mut function, &mut residuals, &held, &observed)
+        };
 
         let mut charges: Vec<ValueId> = Vec::new();
         let mut programs: Vec<usize> = Vec::new();
@@ -179,10 +284,20 @@ impl RowChargePlan {
             return None;
         }
 
-        // The removal leaves every charge's cone as it was, and every
-        // operand: neither reads a `ddt`.
+        let watched: Vec<ValueId> = charges.iter().chain(&operands).copied().collect();
+        let (routing, watched) =
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&function, &watched);
+        let (routed_charges, routed_operands) = watched.split_at(charges.len());
+        if !routes_by_bias(&routing, routed_charges, routed_operands) {
+            return None;
+        }
+
+        // Append conduction only for equations sharing a reported rate.
+        // All other stamps keep the bytecode already generated for them.
+        let mut terms = charges;
+        terms.extend(projected.iter().map(|&program| residuals[program]));
         let (mut slice, slice_charges) =
-            crate::canonical_ir::cfg_opt::prune_to_outputs(&function, &charges);
+            crate::canonical_ir::cfg_opt::prune_to_outputs(&function, &terms);
         let pure = slice.values.iter().all(|value| match value.kind {
             CfgValueKind::Parameter(parameter) => model
                 .parameters
@@ -193,22 +308,6 @@ impl RowChargePlan {
         if !pure {
             return None;
         }
-        let watched: Vec<ValueId> = charges.iter().chain(&operands).copied().collect();
-        let (routing, watched) =
-            crate::canonical_ir::cfg_opt::prune_to_outputs(&function, &watched);
-        let (routed_charges, routed_operands) = watched.split_at(charges.len());
-        if !routes_by_bias(&routing, routed_charges, routed_operands) {
-            return None;
-        }
-
-        let hir = &artifact.hir;
-        let moved_slots = integrated
-            .into_iter()
-            .map(|operator| {
-                let site = layout.site(hir.executed_correspondence.executed(operator)?)?;
-                (site.kind == CanonicalStateOperator::Ddt).then_some(site.slot as usize)
-            })
-            .collect::<Option<BTreeSet<usize>>>()?;
 
         // Each lane's charge, and its derivative along each node it moves
         // with. A charge that moves with a node its contribution has no
@@ -218,7 +317,7 @@ impl RowChargePlan {
             .iter()
             .position(|block| matches!(block.terminator, CfgTerminator::Return))?;
         let mut readouts: Vec<BTreeMap<usize, ValueId>> = Vec::with_capacity(programs.len());
-        for (&program, &charge) in programs.iter().zip(&slice_charges) {
+        for (&program, &charge) in programs.iter().chain(&projected).zip(&slice_charges) {
             let columns: BTreeSet<usize> = model.stamp_programs[program]
                 .jacobian_programs
                 .iter()
@@ -256,17 +355,38 @@ impl RowChargePlan {
         let differentiated = crate::canonical_ir::ad::resolve_ddx_readbacks(&slice).ok()?;
         let mut code_charges = Vec::with_capacity(programs.len());
         let mut code_derivatives = Vec::with_capacity(programs.len());
-        for (&charge, readouts) in slice_charges.iter().zip(&readouts) {
-            code_charges.push(lower(&differentiated, &[charge])?);
+        let mut conduction = BTreeMap::new();
+        for (index, (&charge, readouts)) in slice_charges.iter().zip(&readouts).enumerate() {
+            let value = lower(&differentiated, &[charge])?;
+            let static_term = index >= programs.len();
             let derivatives = readouts
                 .iter()
-                .map(|(&node, &readout)| Some((node, lower(&differentiated, &[charge, readout])?)))
+                .map(|(&node, &readout)| {
+                    let outputs = [charge, readout];
+                    Some((
+                        node,
+                        lower(&differentiated, &outputs[usize::from(static_term)..])?,
+                    ))
+                })
                 .collect::<Option<BTreeMap<usize, Vec<Instruction>>>>()?;
-            code_derivatives.push(derivatives);
+            if static_term {
+                conduction.insert(
+                    projected[index - programs.len()],
+                    Conduction {
+                        value,
+                        columns: derivatives,
+                    },
+                );
+            } else {
+                code_charges.push(value);
+                code_derivatives.push(derivatives);
+            }
         }
 
         let plan = Self {
             held,
+            observed,
+            observed_slots,
             programs,
             rows: rows.into_values().collect(),
             first_slot: layout.family_len(CanonicalStateFamily::Integration),
@@ -276,6 +396,8 @@ impl RowChargePlan {
             moved_slots,
             charges: code_charges,
             derivatives: code_derivatives,
+            aliases,
+            conduction,
         };
         Some((plan, code))
     }
@@ -289,6 +411,15 @@ impl RowChargePlan {
     #[cfg(any(feature = "native", feature = "wasm-jit"))]
     pub(crate) fn held(&self) -> &BTreeSet<ExprId> {
         &self.held
+    }
+
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn observed(&self) -> &BTreeSet<ExprId> {
+        &self.observed
+    }
+
+    pub(crate) fn observation_only(&self, slot: usize) -> bool {
+        self.observed_slots.contains(&slot)
     }
 
     /// The stamp program each lane integrates the charge of.
@@ -327,6 +458,8 @@ impl RowChargePlan {
             moved_slots,
             charges,
             derivatives,
+            aliases,
+            conduction,
         } = code;
         let mut first_slot = self.first_slot;
         crate::codegen::state_renumbering::for_each_program_mut(model, &mut |program| {
@@ -341,6 +474,37 @@ impl RowChargePlan {
             }
         });
         self.first_slot = first_slot;
+        if !aliases.is_empty() {
+            for &index in &self.programs {
+                let stamp = &mut model.stamp_programs[index];
+                let programs = std::iter::once(&mut stamp.value_program).chain(
+                    stamp
+                        .jacobian_programs
+                        .iter_mut()
+                        .map(|entry| &mut entry.program),
+                );
+                for program in programs {
+                    for op in &mut program.instructions {
+                        if matches!(op, Instruction::PushVariable(index) if aliases.contains(index))
+                        {
+                            *op = Instruction::PushConst(0.0);
+                        }
+                    }
+                }
+            }
+        }
+        for (program, Conduction { value, columns }) in conduction {
+            let stamp = &mut model.stamp_programs[program];
+            stamp.value_program.instructions = value;
+            for entry in &mut stamp.jacobian_programs {
+                if let ColumnAxis::Node(node) = entry.col_axis {
+                    entry.program.instructions = columns
+                        .get(&node)
+                        .cloned()
+                        .unwrap_or_else(|| vec![Instruction::PushConst(0.0)]);
+                }
+            }
+        }
         crate::codegen::state_renumbering::for_each_program_mut(model, &mut |program| {
             for instruction in &mut program.instructions {
                 match *instruction {

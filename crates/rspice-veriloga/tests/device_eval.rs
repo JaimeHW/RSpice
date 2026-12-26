@@ -2390,6 +2390,153 @@ fn reactive_stamping_holds_external_derivative_coefficients_at_the_bias_point() 
 }
 
 #[test]
+fn switched_gain_preserves_the_written_derivative_with_and_without_observation() {
+    for (attribute, task) in [
+        ("", ""),
+        ("", r#"@(final_step) $display("%g", rate);"#),
+        (r#"(* units="A" *)"#, ""),
+    ] {
+        let source = format!(
+            "module switched(p,n,c); inout p,n,c; electrical p,n,c;
+             {attribute} real rate;
+             analog begin
+               rate=ddt(7.0+V(p,n));
+               I(p,n)<+((V(c,n)>0)?2.0:4.0)*rate;
+               {task}
+             end endmodule"
+        );
+        let fixture = compile(&source);
+        let mut device = fixture.device("X", &[1, 0, 2]);
+        device.try_set_analysis_type(0).unwrap();
+        device.update_voltages(&[1.0, 1.0]);
+        assert_eq!(device.try_evaluate().unwrap(), vec![0.0]);
+        device.advance_state();
+        device.try_set_analysis_type(2).unwrap();
+        device.set_timestep(0.5);
+        // A gain change cannot differentiate a DC offset. Change the
+        // signal and gain together too, then switch back at constant input.
+        for (bias, gain, rate) in [
+            ([1.0, -1.0], 4.0, 0.0),
+            ([3.0, 1.0], 2.0, 4.0),
+            ([3.0, -1.0], 4.0, 0.0),
+            ([1.0, 1.0], 2.0, -4.0),
+        ] {
+            device.update_voltages(&bias);
+            let current = gain * rate;
+            assert_eq!(device.try_evaluate().unwrap(), vec![current], "{source}");
+            let (matrix, rhs) = collect_stamps(&mut device, &bias);
+            let slope = gain / 0.5;
+            assert_eq!(matrix[&(0, 0)], slope);
+            assert_eq!(matrix.get(&(0, 1)).copied().unwrap_or(0.0), 0.0);
+            assert_eq!(rhs[&0], slope * bias[0] - current);
+            fixture.observe(&mut device);
+            assert_eq!(device.variable("rate"), Some(rate));
+            device.advance_state();
+        }
+    }
+}
+
+#[test]
+fn switched_gain_profile_survives_same_source_recompilation() {
+    let source = "module shared(p,n,c); inout p,n,c; electrical p,n,c;
+                  analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule";
+    for terminal_charges in [false, true, false] {
+        let options = rspice_veriloga::CompilerOptions {
+            terminal_charges,
+            ..Default::default()
+        };
+        let standalone = rspice_veriloga::VerilogACompiler::new(options.clone())
+            .compile(source)
+            .unwrap();
+        assert_eq!(standalone.row_charges.is_some(), terminal_charges);
+        let fixture = DeviceFixture::compile_with(source, options);
+        assert_eq!(fixture.row_charges.is_some(), terminal_charges);
+        let mut device = fixture.device("X", &[1, 0, 2]);
+        device.try_set_analysis_type(0).unwrap();
+        device.update_voltages(&[1.0, 1.0]);
+        device.try_evaluate().unwrap();
+        device.advance_state();
+        device.try_set_analysis_type(2).unwrap();
+        device.set_timestep(0.5);
+        device.update_voltages(&[3.0, -1.0]);
+        let current = if terminal_charges { 20.0 } else { 16.0 };
+        assert_eq!(device.try_evaluate().unwrap(), vec![current]);
+    }
+}
+
+#[test]
+fn a_routed_charge_retains_the_reported_site_history_separately() {
+    for (attribute, task) in [
+        ("", ""),
+        ("", r#"@(final_step) $display("%g", rate);"#),
+        (r#"(* units="A" *)"#, ""),
+    ] {
+        let source = format!(
+            "(* rspice_terminal_charges *) module routed(p,n,c); inout p,n,c; electrical p,n,c;
+             {attribute} real rate;
+             analog begin
+               rate=ddt(V(p,n));
+               I(p,n)<+V(p,n)+((V(c,n)>0)?2.0:4.0)*rate;
+               {task}
+             end endmodule"
+        );
+        let fixture = compile(&source);
+        let mut device = fixture.device("X", &[1, 0, 2]);
+        // Two KCL rows share a single lane. The diagnostic is not a third
+        // charge for timestep control.
+        assert_eq!(device.dynamic_charge_count(), 2, "{source}");
+        assert_eq!(device.charge_ddt_slots(0), device.charge_ddt_slots(1));
+        device.try_set_analysis_type(0).unwrap();
+        device.update_voltages(&[1.0, 1.0]);
+        assert_eq!(device.try_evaluate().unwrap(), vec![1.0]);
+        device.advance_state();
+        device.try_set_analysis_type(2).unwrap();
+        device.set_timestep(0.5);
+        for (bias, current, slope, rate) in [
+            ([3.0, -1.0], 23.0, 9.0, 4.0),
+            ([3.0, 1.0], -9.0, 5.0, 0.0),
+            ([1.0, -1.0], -3.0, 9.0, -4.0),
+        ] {
+            device.update_voltages(&bias);
+            assert_eq!(device.try_evaluate().unwrap(), vec![current], "{source}");
+            let (matrix, rhs) = collect_stamps(&mut device, &bias);
+            assert_eq!(matrix[&(0, 0)], slope);
+            assert_eq!(rhs[&0], slope * bias[0] - current);
+            fixture.observe(&mut device);
+            assert_eq!(device.variable("rate"), Some(rate), "{source}");
+            device.advance_state();
+        }
+    }
+}
+
+#[test]
+fn a_routed_charge_with_retained_conduction_allows_a_saved_rate() {
+    // The retained current and the rate share a branch, as in EKV 2.6.
+    let fixture = compile(
+        "(* rspice_terminal_charges *) module routed(p,n,c); inout p,n,c; electrical p,n,c;
+         real rate, saved, held;
+         analog begin
+           rate=ddt(V(p,n));
+           if (V(p,n)>0.0) held=V(p,n);
+           I(p,n)<+held+((V(c,n)>0)?2.0:4.0)*rate;
+           saved=rate;
+         end endmodule",
+    );
+    assert!(fixture.row_charges.is_some());
+    let mut device = fixture.device("X", &[1, 0, 2]);
+    device.try_set_analysis_type(0).unwrap();
+    device.update_voltages(&[1.0, 1.0]);
+    assert_eq!(device.try_evaluate().unwrap(), vec![1.0]);
+    device.advance_state();
+    device.try_set_analysis_type(2).unwrap();
+    device.set_timestep(0.5);
+    device.update_voltages(&[3.0, -1.0]);
+    assert_eq!(device.try_evaluate().unwrap(), vec![23.0]);
+    fixture.observe(&mut device);
+    assert_eq!(device.variable("saved"), Some(4.0));
+}
+
+#[test]
 fn a_weight_chosen_by_bias_integrates_the_weighted_charge_across_its_switch() {
     // Xyce's Verilog-A backend puts the argument of `ddt` into its charge
     // vector, so it integrates `c*ddt(q)` as d(c*q)/dt. A weight a bias
@@ -2398,7 +2545,7 @@ fn a_weight_chosen_by_bias_integrates_the_weighted_charge_across_its_switch() {
     // 2*1 at the operating point to 4*3 here, (12 - 2)/0.5 = 20, where the
     // per-site c*dq/dt would give 4*(3 - 1)/0.5 = 16.
     let fixture = compile(
-        "module weighted_derivative(p,n,c); inout p,n,c; electrical p,n,c; analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule",
+        "(* rspice_terminal_charges *) module weighted_derivative(p,n,c); inout p,n,c; electrical p,n,c; analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule",
     );
     let mut device = fixture.device("X", &[1, 0, 2]);
     device.try_set_analysis_type(0).unwrap();
@@ -2498,7 +2645,7 @@ fn a_routed_charge_its_model_scales_in_a_loop_integrates_as_the_weighted_charge_
     // stress factors are: the contribution integrates its whole charge
     // through the loop, on every backend.
     let fixture = compile(
-        "module looped_weight(p,n,c); inout p,n,c; electrical p,n,c; parameter integer N=4; real k; integer i;
+        "(* rspice_terminal_charges *) module looped_weight(p,n,c); inout p,n,c; electrical p,n,c; parameter integer N=4; real k; integer i;
          analog begin k=0.0; i=0; while (i<N) begin k=k+0.25; i=i+1; end
          I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(k*V(p,n)); end endmodule",
     );

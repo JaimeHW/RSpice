@@ -390,6 +390,15 @@ pub struct CanonicalMetadata {
 }
 
 impl CanonicalMetadata {
+    pub(crate) const TERMINAL_CHARGES: &'static str = "terminal-charges-v1";
+
+    /// Compact-model terminal routing applies only when explicitly selected.
+    pub(crate) fn terminal_charges(&self) -> bool {
+        self.feature_flags
+            .iter()
+            .any(|flag| flag == Self::TERMINAL_CHARGES)
+    }
+
     /// Older artifacts always used basic discipline resolution.
     pub fn discipline_resolution(&self) -> crate::connect::ResolutionMode {
         use crate::connect::ResolutionMode;

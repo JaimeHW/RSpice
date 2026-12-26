@@ -403,7 +403,9 @@ endmodule
     fn a_routed_model_integrates_its_weighted_charge_on_its_image() {
         use crate::vm::IntegrationCoefficients;
 
-        let source = "module weighted_derivative(p,n,c); inout p,n,c; electrical p,n,c;                       analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule";
+        let source = "(* rspice_terminal_charges *) module weighted_derivative(p,n,c);
+                      inout p,n,c; electrical p,n,c;
+                      analog I(p,n)<+((V(c,n)>0)?2.0:4.0)*ddt(V(p,n)); endmodule";
         let report = VerilogACompiler::new(CompilerOptions::default())
             .compile_runtime(source, None)
             .expect("compile the weighted charge");
@@ -457,7 +459,7 @@ endmodule
 
         // A separate guarded operator reads a loop-carried value that
         // cannot be hoisted, forcing fallback for the weighted charge.
-        let source = "module refused_weight(p,n,c); inout p,n,c; electrical p,n,c;
+        let source = "(* rspice_terminal_charges *) module refused_weight(p,n,c); inout p,n,c; electrical p,n,c;
              integer k; parameter integer enabled=1;
              analog begin
              if (enabled) begin

@@ -3,13 +3,13 @@ use super::{generated_parts, indent, runtime_host};
 use std::fmt::Write;
 
 fn host(devices: &[(&str, &str)], main: &str) -> String {
-    named_host("dut", devices, main)
+    host_with_module("module dut", devices, main)
 }
 
-fn named_host(module: &str, devices: &[(&str, &str)], main: &str) -> String {
+fn host_with_module(declaration: &str, devices: &[(&str, &str)], main: &str) -> String {
     let mut code = include_str!("regression_host.rs").to_owned();
     for &(name, body) in devices {
-        let source = format!("module {module} (x,y); inout x,y; electrical x,y; {body} endmodule");
+        let source = format!("{declaration} (x,y); inout x,y; electrical x,y; {body} endmodule");
         let (state, stamp, noise) = generated_parts(&source, name);
         writeln!(
             code,
@@ -27,8 +27,8 @@ fn named_host(module: &str, devices: &[(&str, &str)], main: &str) -> String {
 
 #[test]
 fn escaped_model_name_is_data_in_parameter_diagnostics() {
-    let code = named_host(
-        r"\dut{x}$",
+    let code = host_with_module(
+        r"module \dut{x}$",
         &[
             ("bare", "analog I(y)<+2.0*V(x);"),
             ("card", "parameter real g=2.0; analog I(y)<+g*V(x);"),
@@ -571,7 +571,8 @@ fn overwritten_integer_checks_keep_their_guard_and_source_order() {
 /// derivative operands. This is the small counterpart of the EKV3 inverter.
 #[test]
 fn integer_parameter_products_keep_charge_on_the_terminal() {
-    let code = host(
+    let code = host_with_module(
+        "(* rspice_terminal_charges *) module dut",
         &[(
             "routed",
             r#"
@@ -600,6 +601,76 @@ fn integer_parameter_products_keep_charge_on_the_terminal() {
     "#,
     );
     runtime_host::run("routed-charge", &code);
+}
+
+#[test]
+fn switched_gain_reports_the_site_derivative_beside_a_routed_charge() {
+    let code = host_with_module(
+        "(* rspice_terminal_charges *) module dut",
+        &[(
+            "routed",
+            r#"(* units="A" *) real rate;
+            analog begin rate=ddt(7.0+V(x)); I(y)<+V(x)+(V(x)>0?2.0:4.0)*rate; end"#,
+        )],
+        r#"
+        let mut i=routed::Instance::new(&[1,2]);
+        i.set_timepoint(0.0,0.0,GeneratedDdtCoefficients::inactive());
+        point_in(GeneratedAnalysisKind::Tran, 2.0, |ctx,s,_| i.stamp(ctx,s));
+        i.set_timepoint(1.0,1.0,GeneratedDdtCoefficients {
+            active:true, derivative_scale:1.0,previous_value_scale:1.0,
+            older_value_scale:0.0,previous_derivative_scale:0.0,
+        });
+        let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, -1.0, |ctx,s,_| {
+            i.stamp(ctx,s);
+            let mut out=[0.0];
+            i.operating_point_outputs(ctx,&mut out);
+            close(out[0], -3.0);
+        });
+        close(current, -1.0 + 4.0*6.0 - 2.0*9.0);
+        close(slope, 5.0);
+        assert_eq!(i.capture_persistent_state().ddt_previous,vec![9.0,18.0]);
+        "#,
+    );
+    runtime_host::run("switched-gain-observed", &code);
+}
+
+#[test]
+fn switched_gain_preserves_the_written_derivative() {
+    let code = host(
+        &[
+            (
+                "plain",
+                "real rate; analog begin rate=ddt(7.0+V(x)); I(y)<+(V(x)>0?2.0:4.0)*rate; end",
+            ),
+            (
+                "saved",
+                r#"(* units="A" *) real rate; analog begin rate=ddt(7.0+V(x)); I(y)<+(V(x)>0?2.0:4.0)*rate; end"#,
+            ),
+            (
+                "guard",
+                "real rate; analog begin rate=ddt(7.0+V(x)); if(V(x)>0) I(y)<+2.0*rate; else I(y)<+4.0*rate; end",
+            ),
+        ],
+        r#"
+        macro_rules! check { ($module:ident) => {{
+            let mut i=$module::Instance::new(&[1,2]);
+            i.set_timepoint(0.0,0.0,GeneratedDdtCoefficients::inactive());
+            point_in(GeneratedAnalysisKind::Tran, 2.0, |ctx,s,_| i.stamp(ctx,s));
+            i.set_timepoint(1.0,1.0,GeneratedDdtCoefficients {
+                active:true, derivative_scale:1.0,previous_value_scale:1.0,
+                older_value_scale:0.0,previous_derivative_scale:0.0,
+            });
+            let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, -1.0, |ctx,s,_| i.stamp(ctx,s));
+            close(current, -12.0);
+            close(slope, 4.0);
+            assert_eq!(i.capture_persistent_state().ddt_previous,vec![9.0]);
+        }}}
+        check!(plain);
+        check!(saved);
+        check!(guard);
+        "#,
+    );
+    runtime_host::run("switched-gain", &code);
 }
 
 #[test]

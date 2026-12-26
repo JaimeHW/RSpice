@@ -35,6 +35,7 @@ pub(super) fn build(
         for value in &mut cfg.function.values {
             if let CfgValueKind::Ddt { operator, .. } = value.kind
                 && !plan.held().contains(&operator)
+                && !plan.observed().contains(&operator)
             {
                 value.kind = CfgValueKind::RealConstant(0.0);
             }

@@ -1360,10 +1360,13 @@ impl ModelPlan {
         // charge is carried by harmonic balance as an unknown of its own; the
         // model is refused only when no choice of carried sites leaves the
         // rest `F(x, y) + dQ(x, y)/dt`.
-        let periodic_derivatives = crate::canonical_ir::charge::periodic_derivative_operators(
-            artifact,
-            crate::canonical_ir::charge::MergeReading::Routing,
-        );
+        let reading = if artifact.metadata.terminal_charges() {
+            crate::canonical_ir::charge::MergeReading::Routing
+        } else {
+            crate::canonical_ir::charge::MergeReading::Chosen
+        };
+        let periodic_derivatives =
+            crate::canonical_ir::charge::periodic_derivative_operators(artifact, reading);
         let mut periodic_ddt = HashMap::new();
         if let Ok(carried) = &periodic_derivatives {
             let mut slots = carried
@@ -1430,7 +1433,10 @@ impl ModelPlan {
             });
         drop(unrecovered);
         let mut row_charges: Vec<Option<ValueId>> = Vec::new();
-        if let Some(held) = per_site.filter(|held| ddt_slots.keys().any(|op| !held.contains(op))) {
+        if let Some(histories) =
+            per_site.filter(|h| ddt_slots.keys().any(|op| !h.held.contains(op)))
+        {
+            let mut held = histories.held;
             row_charges = if held.is_empty() {
                 charges.clone()
             } else {
@@ -1441,6 +1447,23 @@ impl ModelPlan {
                 )
                 .0
             };
+            if !histories.observed.is_empty() {
+                use crate::canonical_ir::charge::project_conduction;
+                project_conduction(
+                    &mut cfg.function,
+                    &mut residuals,
+                    &held,
+                    &histories.observed,
+                );
+                project_conduction(
+                    &mut cfg.function,
+                    &mut cfg.residuals,
+                    &held,
+                    &histories.observed,
+                );
+                held.extend(histories.observed);
+                derivative_roots.extend(residuals.iter().copied());
+            }
             crate::canonical_ir::charge::remove_row_integrated_derivatives(
                 &mut cfg.function,
                 &held,
@@ -1930,11 +1953,7 @@ impl ModelPlan {
                 .all(|&(id, _)| schedule.class(id) <= InvalidationClass::Temperature);
             // Harmonic balance asks only whether the coefficient itself
             // moves with bias, as the proof that chose carried sites did.
-            let held_values = schedule.value_classes_reading(
-                &function,
-                &parameter_scopes,
-                crate::canonical_ir::charge::MergeReading::Routing,
-            );
+            let held_values = schedule.value_classes_reading(&function, &parameter_scopes, reading);
             carry_every_ddt |= proved_charge_form
                 && harmonic_balance_refusal.is_none()
                 && held_coefficients.iter().any(|&(_, input)| {

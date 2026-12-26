@@ -223,7 +223,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 82 follows the updated voltage, AD and fused output plans.
 /// Version 83 emits revised derivative programs and reuses proven frame
 /// lengths within a straight-line block.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 83;
+/// Version 84 separates authored rates from compact terminal histories.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 84;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -5217,6 +5218,49 @@ endmodule
                     .advance_state()
                     .unwrap();
                 accepted_voltage = voltage;
+            }
+        }
+    }
+
+    #[test]
+    fn switched_gain_wasm_distinguishes_written_and_terminal_derivatives() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        for (attribute, switched, steady) in [
+            ("", 16.0, 0.0),
+            ("(* rspice_terminal_charges *)", 20.0, -12.0),
+        ] {
+            let source = format!(
+                "{attribute} module switched(p,c); inout p,c; electrical p,c;
+                 (* units=\"A\" *) real rate;
+                 analog begin rate=ddt(V(p)); I(p)<+(V(c)>0?2.0:4.0)*rate; end endmodule"
+            );
+            let mut harness = FusedKernelHarness::for_source(&source, "switched");
+            harness.reset();
+            let value = harness.stamp_value_export(0);
+            let jacobian = harness.jacobian_export(0, 0);
+            for (driven, control, current, slope) in [
+                (1.0, 1.0, 0.0, 0.0),
+                (3.0, -1.0, switched, 8.0),
+                (3.0, 1.0, steady, 4.0),
+            ] {
+                let context = harness.store.data_mut().context_mut();
+                context.analysis_type = 2;
+                context.set_timestep(0.5);
+                context.begin_stateful_evaluation();
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, driven);
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, control);
+                harness.call_assignments();
+                harness.call_prelude();
+                assert_eq!(harness.call(&value), 0);
+                assert_eq!(harness.read_f64(FRAME_RESULT_OFFSET as usize), current);
+                assert_eq!(harness.call(&jacobian), 0);
+                assert_eq!(harness.read_f64(FRAME_RESULT_OFFSET as usize), slope);
+                harness
+                    .store
+                    .data_mut()
+                    .context_mut()
+                    .advance_state()
+                    .unwrap();
             }
         }
     }

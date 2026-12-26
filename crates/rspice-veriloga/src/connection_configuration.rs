@@ -175,6 +175,7 @@ impl ConnectionConfiguration {
         };
         configured.source_specialization = analyzed.source_specialization.clone();
         configured.discipline_resolution = analyzed.discipline_resolution;
+        configured.terminal_charges = analyzed.terminal_charges;
         configured.connection_configuration = Some(Box::new(self.clone()));
         measurements.record(PipelinePhase::Semantic, started.elapsed());
         Ok(configured)

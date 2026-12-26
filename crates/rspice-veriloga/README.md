@@ -132,7 +132,7 @@ the compiler sources.
 
 RSpice 0.1.0 uses
 [canonical IR 219](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 27, emitter 83](src/wasm_jit/mod.rs). For a particular run, record the
+[browser JIT ABI 27, emitter 84](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |
@@ -172,6 +172,23 @@ provides two explicit choices.
   frequency and permitted operator error. A bound violation stops the
   study. The bound applies to the delay operator, so check the complete
   circuit's transfer with AC analysis.
+
+### Derivatives and switched gains
+
+`k * ddt(q)` multiplies the derivative by the current gain. Changing `k`
+while `q` is constant produces zero current. To integrate a changing
+terminal charge, write `ddt(k * q)`. This form also works when `k` varies
+continuously.
+
+Some compact models exchange drain and source charges by switching
+between fixed weights outside `ddt`. The built-in generator enables terminal
+charge routing for these models. To import a model with that convention,
+put `(* rspice_terminal_charges *)` before its top-level `module` declaration
+or set `CompilerOptions::terminal_charges` when embedding the compiler.
+Each eligible contribution then integrates its routed charge across mode
+changes. A displayed or saved rate retains its own derivative history.
+Routing requires recoverable first-order charges. For other equations,
+use explicit derivatives of the terminal charges.
 
 ### Runtime harmonics and envelopes
 

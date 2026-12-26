@@ -1805,6 +1805,7 @@ fn generate_device_work_item(
     let options = CompilerOptions {
         // Shipped models retain the equation their reference sweeps use.
         limexp: crate::LimexpMode::Legacy,
+        terminal_charges: true,
         defines: item.compile_profile.defines,
         undefines: item.compile_profile.undefines,
         // The shipped models' `$strobe`-family calls stay warned no-ops:

@@ -793,6 +793,9 @@ pub(crate) fn compiler_contract_identity(
     if options.discard_output_tasks {
         hasher.field(b"discard-output-tasks");
     }
+    if options.terminal_charges {
+        hasher.field(crate::canonical_ir::CanonicalMetadata::TERMINAL_CHARGES.as_bytes());
+    }
     if options.limexp == crate::LimexpMode::Strict {
         hasher.field(b"limexp-strict-v1");
     }

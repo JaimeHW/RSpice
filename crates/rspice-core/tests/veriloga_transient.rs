@@ -3609,6 +3609,43 @@ fn ekv26_per_terminal(source: &str) -> String {
 }
 
 #[test]
+fn switched_gain_cannot_inject_charge_from_a_constant_input() {
+    for (case, task) in [
+        ("plain", ""),
+        ("printed", r#"@(final_step) $display("%g", rate);"#),
+    ] {
+        let model = write_model(
+            &format!("switched_{case}"),
+            &format!(
+                "module switched(a,b,y); inout a,b,y; electrical a,b,y; real rate;
+                 analog begin
+                   rate=ddt(1p*V(a));
+                   I(y)<+-((V(b)>0.5?1.0:0.0)*rate);
+                   {task}
+                 end endmodule"
+            ),
+        );
+        for method in ["trap", "gear"] {
+            let deck = format!(
+                "* gate a constant derivative\n.va \"{}\" switched\n\
+                 V1 a 0 1\nV2 b 0 PWL(0 0 2n 2)\nX1 a b y switched\nRy y 0 1k\n\
+                 .options method={method}\n.tran 0.01n 2n 0 0.01n\n.end\n",
+                deck_path(&model)
+            );
+            let result = Engine::default()
+                .run_tran(&Netlist::parse(&deck).unwrap(), 2.0e-9, 1.0e-11)
+                .unwrap_or_else(|err| panic!("{method} {case}: {err}"));
+            let y = result.try_voltage_waveform_named("y").unwrap();
+            assert!(!y.is_empty());
+            for (&t, &v) in result.time.iter().zip(y) {
+                assert!(v.abs() < 1e-8, "{method} {case}: V(y)={v} at {t}");
+            }
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
+#[test]
 fn a_user_loaded_ekv_inverter_integrates_each_terminals_charge_through_its_mode_flips() {
     // The shipped EKV 2.6 source takes `ddt` of its effective drain's and
     // source's charges and routes them to the physical terminals by `Mode`.
@@ -3620,7 +3657,11 @@ fn a_user_loaded_ekv_inverter_integrates_each_terminals_charge_through_its_mode_
     let source =
         std::fs::read_to_string(root.join("models/veriloga/ekv26_2.6/ekv26_SDext_Verilog-A.va"))
             .expect("the shipped EKV 2.6 source");
-    let routed = source.replacen("module ekv_va(", "module ekv26_routed(", 1);
+    let routed = source.replacen(
+        "module ekv_va(",
+        "(* rspice_terminal_charges *) module ekv26_routed(",
+        1,
+    );
     assert_ne!(routed, source, "the source declares module ekv_va");
     let per_terminal =
         ekv26_per_terminal(&source).replacen("module ekv_va(", "module ekv26_per_terminal(", 1);

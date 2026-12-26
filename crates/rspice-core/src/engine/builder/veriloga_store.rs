@@ -74,10 +74,14 @@ impl CompiledModuleKey {
             external_cells: _,
             delay_select,
             equation_per_statement,
+            terminal_charges,
             icarus_extensions,
         } = options;
         let mut hash = blake3::Hasher::new();
         frame(&mut hash, b"rspice.compiled-module/v1");
+        if *terminal_charges {
+            frame(&mut hash, b"terminal-charges");
+        }
         if *icarus_extensions {
             frame(&mut hash, b"icarus-procedural-selects");
         }
@@ -899,6 +903,10 @@ endmodule
             equation_per_statement: !options.equation_per_statement,
             ..CompilerOptions::default()
         };
+        let routed = CompilerOptions {
+            terminal_charges: true,
+            ..CompilerOptions::default()
+        };
         let searched = CompilerOptions {
             include_paths: vec![PathBuf::from("inc")],
             ..CompilerOptions::default()
@@ -910,6 +918,7 @@ endmodule
             key_of(SOURCE, &undefined),
             key_of(SOURCE, &ams),
             key_of(SOURCE, &per_statement),
+            key_of(SOURCE, &routed),
             key_of(SOURCE, &icarus),
             key_of(SOURCE, &searched),
             CompiledModuleKey::new(

@@ -135,8 +135,11 @@ impl CensusModel {
         super::x64::compile_model_plan(&self.model, &integrated.plan)
             .unwrap_or_else(|error| panic!("{}: integrated CFG codegen: {error}", self.name));
         let prelude = integrated.plan.prelude.expect("integrated CFG prelude");
-        let mut model = self
-            .compiler
+        // The reference compares authored operators, without the shipped
+        // compact profile's subsequent terminal integration.
+        let mut options = self.compiler.options.clone();
+        options.terminal_charges = false;
+        let mut model = VerilogACompiler::new(options)
             .compile_file_module_with_metadata_and_control(
                 &self.path,
                 Some(&self.name),
@@ -248,6 +251,7 @@ impl Iterator for ShippedCensusModels {
         let compiler = VerilogACompiler::new(CompilerOptions {
             defines: pending.defines.clone(),
             undefines: pending.undefines.clone(),
+            terminal_charges: true,
             discard_output_tasks: true,
             ..CompilerOptions::default()
         });

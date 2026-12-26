@@ -91,6 +91,7 @@ pub(crate) fn row_charges_holding(
 /// `artifact.hir.variables`: in declaration order, numeric, one per name
 /// compared as a deck compares them. A name the compiler made up has nothing
 /// a deck could ask for it by.
+#[cfg(feature = "rust-codegen")]
 pub(crate) fn reported_variables(artifact: &super::CanonicalIrArtifact) -> Vec<usize> {
     let mut selected: Vec<usize> = Vec::new();
     for (index, variable) in artifact.hir.variables.iter().enumerate() {
@@ -836,6 +837,39 @@ fn lowered_charge_split_obstacle(
         .map(|parameter| parameter.scope)
         .collect();
     let schedule = super::schedule::schedule_with_parameter_scopes(&cfg.function, &scopes);
+    // A conditional contribution can select between rates without an
+    // explicit multiplier. Its implicit gain (zero on an inactive arm)
+    // obeys the same rule as a conditional expression multiplying ddt.
+    if reading == MergeReading::Chosen && (!observed || !artifact.metadata.terminal_charges()) {
+        use super::schedule::InvalidationClass::Temperature;
+        for block in &cfg.function.blocks {
+            let guarded = schedule.blocks[usize::from(block.id)] > Temperature
+                || matches!(block.terminator, CfgTerminator::Branch { condition, .. }
+                    if schedule.class(condition) > Temperature);
+            // Charge recovery appended one parameter per recovered merge,
+            // after the original graph whose length `reaches` records.
+            let merges_charge = |target| {
+                cfg.function
+                    .block(target)
+                    .params
+                    .last()
+                    .is_some_and(|&parameter| usize::from(parameter) >= reaches.len())
+            };
+            if guarded
+                && match block.terminator {
+                    CfgTerminator::Jump { target, .. } => merges_charge(target),
+                    CfgTerminator::Branch {
+                        then_target,
+                        else_target,
+                        ..
+                    } => merges_charge(then_target) || merges_charge(else_target),
+                    _ => false,
+                }
+            {
+                return Some(ChargeSplitObstacle::BiasScaledDerivative);
+            }
+        }
+    }
     // OneStep's split (`observed`) also holds a coefficient to the guards it
     // sits under. Harmonic balance and the transient's row integration ask
     // only whether its value moves with bias: `TYPE * ddt(QD)` inside
@@ -886,10 +920,8 @@ fn lowered_charge_split_obstacle(
 ///
 /// `reading` says whether a coefficient that routes a charge by operating
 /// mode ([`MergeReading::Routing`]) scales it by a quantity that varies with
-/// bias. It does not wherever the charge path integrates the row the charge
-/// lands on, which is every generated model and a runtime model whose rows a
-/// transient integrates; a per-site history would carry one terminal's charge
-/// into the other's current at each switch, so elsewhere it is carried.
+/// bias. Only the compact-model terminal routing convention treats the
+/// selected charge as belonging to a different row after a mode switch.
 #[cfg(any(feature = "rust-codegen", all(test, feature = "native")))]
 pub(crate) fn periodic_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
@@ -1018,9 +1050,9 @@ pub(crate) fn lowered_periodic_derivative_operators(
 /// Which `ddt` carried which part of that charge does not matter there, and
 /// a model that routes one charge to different terminals by operating mode
 /// (EKV 2.6's `QD` and `QS`) integrates each terminal's charge, not the
-/// operand's. A `ddt` can only take part in that if its value is the
-/// derivative of a charge the residual contributes and nothing else reads
-/// it. So the sites kept are the carried ones (a value that steers control,
+/// operand's. A `ddt` can take part if its value is the derivative of a
+/// charge the residual contributes. The sites kept are the carried ones
+/// (a value that steers control,
 /// feeds another stateful operator, sits beside a branch-current probe or is
 /// not a contributed charge's derivative) and every site whose value a
 /// readback, an event-state candidate, a timestep bound, a discontinuity, a
@@ -1028,14 +1060,14 @@ pub(crate) fn lowered_periodic_derivative_operators(
 /// operator's own value. `readbacks` are the values the model reports. `cfg`
 /// must be the body before any charge recovery, whose held coefficients the
 /// proof would otherwise count. A coefficient that routes a charge by
-/// operating mode ([`MergeReading::Routing`]) does not keep a site: the row
-/// charge holds the coefficient's current value.
+/// operating mode ([`MergeReading::Routing`]) belongs to the row charge.
+/// The rate can also retain a separate site history for readbacks.
 pub(crate) fn per_site_derivative_operators(
     artifact: &super::CanonicalIrArtifact,
     cfg: &super::CfgModel,
     carried: &[super::ExprId],
     readbacks: &[ValueId],
-) -> Option<BTreeSet<super::ExprId>> {
+) -> Option<DerivativeHistories> {
     let incoming = block_parameter_arguments(&cfg.function);
     let mut roots: Vec<ValueId> = cfg
         .event_state_candidates
@@ -1070,11 +1102,28 @@ pub(crate) fn per_site_derivative_operators(
         }
     }
     let mut held: BTreeSet<super::ExprId> = carried.iter().copied().collect();
-    held.extend(derivatives_reached(
-        &cfg.function,
-        &incoming,
-        &mut roots.into_iter(),
-    ));
+    let mut observed = BTreeSet::new();
+    for site in derivatives_reached(&cfg.function, &incoming, &mut roots.into_iter()) {
+        if !held.contains(&site) {
+            observed.insert(site);
+        }
+    }
+    // A compact-model report needs the authored rate even when the row
+    // needs the derivative of its routed total. Neither history replaces
+    // the other. Restrict this split to sites a switch actually routes.
+    if artifact.metadata.terminal_charges() && !observed.is_empty() {
+        let switched =
+            lowered_periodic_derivative_operators(artifact, cfg, MergeReading::Chosen).ok()?;
+        held.extend(
+            observed
+                .iter()
+                .copied()
+                .filter(|site| !switched.contains(site)),
+        );
+        observed.retain(|site| !held.contains(site));
+    } else {
+        held.append(&mut observed);
+    }
     lowered_charge_split_obstacle(
         artifact,
         holding_derivatives(cfg, &held),
@@ -1082,7 +1131,105 @@ pub(crate) fn per_site_derivative_operators(
         MergeReading::Routing,
     )
     .is_none()
-    .then_some(held)
+    .then_some(DerivativeHistories { held, observed })
+}
+
+pub(crate) struct DerivativeHistories {
+    /// Keep these original derivatives in both the equations and reports.
+    pub held: BTreeSet<super::ExprId>,
+    /// Keep the original history for reporting only. The equations use a
+    /// second, independently integrated row history.
+    pub observed: BTreeSet<super::ExprId>,
+}
+
+/// Recover the conduction part of a proven linear-in-ddt residual without
+/// editing the shared expression. A diagnostic may still need all of it.
+/// Only sums, signs and merges can carry both conduction and a rate. The
+/// charge proof has already excluded every other non-linear use.
+fn conduction(function: &CfgFunction, reaches: &[bool], value: ValueId) -> Charge {
+    if !reaches[usize::from(value)] {
+        return Charge::Value(value);
+    }
+    let project = |v| conduction(function, reaches, v);
+    let op = |kind| Charge::Op {
+        anchor: value,
+        kind: Box::new(kind),
+    };
+    let negate = |input| {
+        op(ChargeOp::Unary {
+            op: CfgUnaryOp::Neg,
+            input,
+        })
+    };
+    match function.value(value).kind {
+        CfgValueKind::Binary {
+            op: kind,
+            left,
+            right,
+        } => match (kind, project(left), project(right)) {
+            (CfgBinaryOp::Add | CfgBinaryOp::Sub, left, Charge::Nothing) => left,
+            (CfgBinaryOp::Sub, Charge::Nothing, right) => negate(right),
+            (CfgBinaryOp::Add, Charge::Nothing, right) => right,
+            (_, Charge::Nothing, _) | (_, _, Charge::Nothing) => Charge::Nothing,
+            (_, left, right) => op(ChargeOp::Binary {
+                op: kind,
+                left,
+                right,
+            }),
+        },
+        CfgValueKind::Unary {
+            op: CfgUnaryOp::Neg,
+            input,
+        } => match project(input) {
+            Charge::Nothing => Charge::Nothing,
+            input => negate(input),
+        },
+        CfgValueKind::BlockParameter => {
+            let block = owning_block(function, value).expect("proven charge merge");
+            let position = function
+                .block(block)
+                .params
+                .iter()
+                .position(|&v| v == value)
+                .unwrap();
+            let arms = edges_into(function, block)
+                .into_iter()
+                .map(|(source, slot)| project(edge_arguments(function, source, slot)[position]))
+                .collect();
+            Charge::Merge { block, arms }
+        }
+        _ => Charge::Nothing,
+    }
+}
+
+pub(crate) fn project_conduction(
+    function: &mut CfgFunction,
+    residuals: &mut [ValueId],
+    held: &BTreeSet<super::ExprId>,
+    observed: &BTreeSet<super::ExprId>,
+) -> Vec<usize> {
+    let unobserved = function
+        .values
+        .iter()
+        .filter_map(|value| match value.kind {
+            CfgValueKind::Ddt { operator, .. } if !observed.contains(&operator) => Some(operator),
+            _ => None,
+        })
+        .collect();
+    let shared = values_reaching_a_ddt_holding(function, &unobserved);
+    let reaches = values_reaching_a_ddt_holding(function, held);
+    let mut affected = Vec::new();
+    let mut insertions = Vec::new();
+    for (index, residual) in residuals.iter_mut().enumerate() {
+        if !shared[usize::from(*residual)] {
+            continue;
+        }
+        affected.push(index);
+        let projected = conduction(function, &reaches, *residual);
+        *residual = materialise_operand(function, &projected, &mut insertions);
+    }
+    apply_insertions(function, &insertions);
+    affected
 }
 
 /// Takes every `ddt` outside `held` out of the residuals it contributes to,
@@ -1099,6 +1246,7 @@ pub(crate) fn per_site_derivative_operators(
 /// value reaches only residuals (`per_site_derivative_operators`), and the
 /// row charges carry the same coefficients, so a non-finite one still
 /// surfaces there. `residuals` are every root that names a residual.
+#[cfg(any(feature = "native", feature = "wasm-jit", feature = "rust-codegen"))]
 pub(crate) fn remove_row_integrated_derivatives<'a>(
     function: &mut CfgFunction,
     held: &BTreeSet<super::ExprId>,
@@ -1251,10 +1399,12 @@ pub(crate) fn remove_row_integrated_derivatives<'a>(
 /// residual: `None` where any residual a removed `ddt` reaches has none.
 /// They read only the removed operands' inputs, so the removal leaves every
 /// one of them as it was.
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
 pub(crate) fn integrate_row_charges(
     function: &mut CfgFunction,
     residuals: &mut [ValueId],
     held: &BTreeSet<super::ExprId>,
+    observed: &BTreeSet<super::ExprId>,
     lane: impl Fn(usize) -> super::ExprId,
 ) -> Option<Vec<Option<ValueId>>> {
     let charges = row_charges_holding(function, residuals, held)?;
@@ -1262,7 +1412,16 @@ pub(crate) fn integrate_row_charges(
         .blocks
         .iter()
         .position(|block| matches!(block.terminator, CfgTerminator::Return))?;
-    remove_row_integrated_derivatives(function, held, residuals.iter_mut());
+    if observed.is_empty() {
+        remove_row_integrated_derivatives(function, held, residuals.iter_mut());
+    } else {
+        project_conduction(function, residuals, held, observed);
+        remove_row_integrated_derivatives(
+            function,
+            &held.union(observed).copied().collect(),
+            residuals.iter_mut(),
+        );
+    }
     let mut lanes = 0;
     for (residual, charge) in residuals.iter_mut().zip(&charges) {
         let Some(charge) = *charge else {
@@ -1519,6 +1678,8 @@ mod tests {
         for (body, carried) in [
             ("I(p,n)<+2*V(p,n)+ddt(V(p,n)*V(p,n));", 0),
             ("I(p,n)<+k*ddt(V(p,n));", 0),
+            ("I(p,n)<+(V(p,n)>0?2.0:4.0)*ddt(V(p,n));", 1),
+            ("I(p,n)<+ddt((V(p,n)>0?2.0:4.0)*V(p,n));", 0),
             ("I(p,n)<+V(p,n)*ddt(V(p,n));", 1),
             ("I(p,n)<+V(p,n)*ddt(V(p,n))+ddt(2*V(p,n));", 1),
             ("I(p,n)<+ddt(ddt(V(p,n)));", 1),
@@ -1558,6 +1719,7 @@ mod tests {
             ("I(p,n)<+2*V(p,n)+ddt(V(p,n)*V(p,n));", true),
             ("I(p,n)<+k*ddt(V(p,n));", true),
             ("if(k>0) I(p,n)<+ddt(V(p,n));", true),
+            ("I(p,n)<+(V(p,n)>0?2.0:4.0)*ddt(V(p,n));", false),
             ("I(p,n)<+V(p,n)*ddt(V(p,n));", false),
             ("I(p,n)<+ddt(V(p,n))*ddt(V(p,n));", false),
             ("I(p,n)<+ddt(ddt(V(p,n)));", false),

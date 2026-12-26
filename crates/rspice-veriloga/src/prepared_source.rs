@@ -413,6 +413,7 @@ impl PreparedRuntimeSource {
             .with_limexp(self.analyzed.limexp)
             .analyze_selected(&self.analyzed.source, Some(name))?;
         analyzed.discipline_resolution = self.analyzed.discipline_resolution;
+        analyzed.terminal_charges = self.analyzed.terminal_charges;
         analyzed.source_specialization = self.analyzed.source_specialization.clone();
         measurements.record(crate::PipelinePhase::Semantic, started.elapsed());
         measurements.metrics_mut().module_count =

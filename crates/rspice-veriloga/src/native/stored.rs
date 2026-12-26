@@ -50,7 +50,8 @@ use std::sync::OnceLock;
 /// Version 19 adds expm1 and ln1p call targets and updates derivative lowering.
 /// Version 20 preserves reversed-ground subtraction and scaled tangents.
 /// Version 21 rounds dynamic indices once and adds a remainder quotient call.
-const STORED_IMAGE_FORMAT: u32 = 21;
+/// Version 22 separates authored rates from compact terminal histories.
+const STORED_IMAGE_FORMAT: u32 = 22;
 
 /// A compiled native image another process can install.
 ///

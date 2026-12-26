@@ -45,7 +45,17 @@ pub struct AnalyzedFile {
     /// the same file does the same.
     pub(crate) discard_output_tasks: bool,
     pub(crate) limexp: crate::LimexpMode,
+    pub(crate) terminal_charges: bool,
     pub(crate) discipline_resolution: crate::connect::ResolutionMode,
+}
+
+impl AnalyzedFile {
+    pub(crate) fn terminal_charges_for(&self, module: &str) -> bool {
+        self.terminal_charges || self.source.items.iter().any(|item| {
+            matches!(item, crate::ast::Item::Module(declared) if declared.name == module
+                && declared.attributes.iter().any(|a| a.name == "rspice_terminal_charges" && a.value.is_none()))
+        })
+    }
 }
 
 /// One non-fatal finding raised by semantic analysis.

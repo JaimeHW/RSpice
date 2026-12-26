@@ -602,6 +602,11 @@ pub struct CompilerOptions {
     /// and integrates one charge. The built-in generator sets it, so the
     /// generated models keep the equations they were generated with.
     pub equation_per_statement: bool,
+    /// Use the compact-model convention that a mode switch routes terminal
+    /// charges across a step. Ordinary Verilog-A keeps the history of the
+    /// written `ddt(q)` even when a switched coefficient multiplies its result.
+    /// A module can also opt in with `(* rspice_terminal_charges *)`.
+    pub terminal_charges: bool,
     /// Accept the Icarus extension for constant bit and part selections
     /// of procedural assign/deassign and force/release variable targets.
     /// Verilog-AMS compilation keeps the IEEE 1364 §9.3 restrictions by default.
@@ -815,7 +820,7 @@ impl VerilogACompiler {
     ///
     /// # The model's state slots are numbered per emission
     ///
-    /// This entry produces the bytecode model alone, with no canonical
+    /// Normally this entry produces the bytecode model alone, with no canonical
     /// artifact — and the canonical HIR is what defines the per-*site* state
     /// numbering the runtimes address records by, so there is nothing here to
     /// renumber against. The model that comes back therefore keeps the
@@ -824,7 +829,9 @@ impl VerilogACompiler {
     /// the ones a checkpoint written by the engine uses, and it is not
     /// interchangeable with a model from [`Self::compile_runtime`] or
     /// [`Self::compile_file_runtime_with_metadata_and_control`]. Use one of those for
-    /// anything a simulation will resume, cache, or check point.
+    /// anything a simulation will resume, cache, or check point. A module
+    /// opting into terminal charge routing also needs the canonical graph
+    /// to plan its histories and therefore uses per-site numbering here.
     pub fn compile(&self, source: &str) -> CompileResult<CompiledModel> {
         self.compile_module(source, None)
     }
@@ -1546,7 +1553,13 @@ impl VerilogACompiler {
         };
         (model.noise_operators, model.noise_moves_at_fixed_bias) =
             Self::noise_operators(model, canonical_ir, &layout, cfg.as_ref());
-        let routing = carried(MergeReading::Routing);
+        // A switch between constant gains is still a time-varying gain.
+        // Only a compact model can opt into moving it under the derivative.
+        let routing = canonical_ir
+            .metadata
+            .terminal_charges()
+            .then(|| carried(MergeReading::Routing))
+            .flatten();
         model.row_charges = None;
         let candidate = routing.as_ref().and_then(|carried| {
             row_charge::RowChargePlan::from_observed_graph(
@@ -1893,33 +1906,35 @@ impl VerilogACompiler {
 
         let mut model = model;
         model.limexp = analyzed.limexp;
-        let model = if let Some(check) = backend {
+        if backend.is_some() || analyzed.terminal_charges_for(&executable.name) {
+            let (package, source_map) = backend.as_ref().map_or(("<input>", None), |check| {
+                (check.package.as_str(), Some(&check.source_map))
+            });
             let artifact = self.build_canonical_ir_artifact_from_module(
-                &check.package,
+                package,
                 source,
                 &analyzed,
                 &executable,
                 measurements,
-                Some(&check.source_map),
+                source_map,
                 None,
             )?;
             Self::finish_runtime_model(
                 &mut model,
                 &executable,
                 &artifact,
-                &check.package,
+                package,
                 source,
-                Some(&check.source_map),
+                source_map,
                 measurements,
             )?;
-            measurements.checkpoint(PipelinePhase::RuntimeQualification)?;
-            let started = web_time::Instant::now();
-            let model = check.construct(model, &artifact, &analyzed, measurements.control())?;
-            measurements.record(PipelinePhase::RuntimeQualification, started.elapsed());
-            model
-        } else {
-            model
-        };
+            if let Some(check) = backend {
+                measurements.checkpoint(PipelinePhase::RuntimeQualification)?;
+                let started = web_time::Instant::now();
+                model = check.construct(model, &artifact, &analyzed, measurements.control())?;
+                measurements.record(PipelinePhase::RuntimeQualification, started.elapsed());
+            }
+        }
         Ok(CompiledSource {
             model,
             parameters: DeclaredParameter::of_module(&executable, source),
@@ -2129,6 +2144,9 @@ impl VerilogACompiler {
             .map_or(self.options.discipline_resolution, |meta| {
                 meta.discipline_resolution()
             });
+        analyzed.terminal_charges = replay.map_or(self.options.terminal_charges, |meta| {
+            meta.terminal_charges()
+        });
         analyzed.source_specialization = source_specialization;
         if !front_end_warnings.is_empty() {
             front_end_warnings.append(&mut analyzed.warnings);
@@ -2278,6 +2296,11 @@ impl VerilogACompiler {
         let mut metadata = canonical_ir::CanonicalMetadata::for_source(source_package, source);
         if analyzed.limexp == LimexpMode::Strict {
             metadata.feature_flags.push("limexp-strict-v1".into());
+        }
+        if analyzed.terminal_charges_for(&module.name) {
+            metadata
+                .feature_flags
+                .push(canonical_ir::CanonicalMetadata::TERMINAL_CHARGES.into());
         }
         if analyzed.discipline_resolution == connect::ResolutionMode::Detail {
             metadata
@@ -2467,6 +2490,7 @@ impl VerilogACompiler {
                 .with_limexp(analyzed.limexp)
                 .analyze_selected(&source, Some(name))?;
             promoted.discipline_resolution = analyzed.discipline_resolution;
+            promoted.terminal_charges = analyzed.terminal_charges;
             promoted.connection_configuration = analyzed.connection_configuration.clone();
             promoted.source_specialization = analyzed.source_specialization.clone();
             let selected = self.select_analyzed_module(&promoted, Some(name))?;

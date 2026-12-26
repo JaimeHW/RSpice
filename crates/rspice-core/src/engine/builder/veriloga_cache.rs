@@ -623,7 +623,8 @@ use super::*;
 // Version 214 rebuilds event control bindings, numeric setup and operator plans.
 // Version 215 rebuilds typed parameter expressions and derivative programs.
 // Version 216 rebuilds assignment bytecode with branch-local arithmetic sharing.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 216;
+// Version 217 separates authored derivatives and compact terminal histories.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 217;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

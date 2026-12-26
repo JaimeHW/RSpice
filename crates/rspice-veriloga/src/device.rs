@@ -335,6 +335,10 @@ pub(crate) fn compiled_model_layout_identity(model: &CompiledModel) -> CompiledM
 
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"rspice-compiled-model-layout-v1\0");
+    if model.row_charges.is_some() {
+        // The same source and MIR can also use per-site histories.
+        hasher.update(b"terminal-charges\0");
+    }
 
     usize_field(&mut hasher, model.num_terminals);
     usize_field(&mut hasher, model.terminal_names.len());
@@ -6015,7 +6019,7 @@ impl VerilogADevice {
             let lanes: Vec<usize> = (0..plan.lane_count())
                 .map(|lane| plan.lane_slot(lane))
                 .collect();
-            slots.retain(|slot| !lanes.contains(slot));
+            slots.retain(|slot| !lanes.contains(slot) && !plan.observation_only(*slot));
             slots.extend(lanes);
         }
         self.dynamic_charge_third_back = vec![0.0; slots.len()];

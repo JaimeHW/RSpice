@@ -1054,10 +1054,13 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
     // lowers, before the charges are read off the residuals.
     let mut lanes = Vec::new();
     if let Some(plan) = model.row_charges.as_ref() {
-        let recovered =
-            integrate_row_charges(&mut cfg.function, &mut cfg.residuals, plan.held(), |lane| {
-                plan.lane_operator(lane)
-            });
+        let recovered = integrate_row_charges(
+            &mut cfg.function,
+            &mut cfg.residuals,
+            plan.held(),
+            plan.observed(),
+            |lane| plan.lane_operator(lane),
+        );
         let programs: Option<Vec<usize>> = recovered.map(|recovered| {
             recovered
                 .iter()
@@ -1399,7 +1402,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         }
     }
 
-    let task_effects: Vec<_> = if source_evaluation {
+    let mut task_effects: Vec<_> = if source_evaluation {
         scalarized
             .function
             .values
@@ -1415,6 +1418,16 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
     } else {
         Vec::new()
     };
+    // A readback requested after several accepted steps still needs the
+    // original site's history. The routed residual no longer keeps it live.
+    if let Some(plan) = &model.row_charges
+        && !plan.observed().is_empty()
+    {
+        task_effects.extend(scalarized.function.values.iter().filter_map(|value| {
+            matches!(value.kind, CfgValueKind::Ddt { operator, .. } if plan.observed().contains(&operator))
+                .then_some(value.id)
+        }));
+    }
     // The source-evaluation prelude publishes every name the module declares,
     // so it computes the operating-point outputs in every trial. A `ddx` among
     // them must not fail that trial: nothing the trial solves reads it. Only

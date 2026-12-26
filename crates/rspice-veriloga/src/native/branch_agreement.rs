@@ -508,6 +508,7 @@ fn postfix_census_preserves_two_ddt_sites_on_one_integrated_row() {
     .unwrap();
     let compiler = crate::VerilogACompiler::new(crate::CompilerOptions {
         defines: vec![("GATE_CHARGES".into(), None)],
+        terminal_charges: true,
         ..Default::default()
     });
     let runtime = compiler
