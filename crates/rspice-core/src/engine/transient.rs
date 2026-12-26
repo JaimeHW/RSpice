@@ -6679,7 +6679,7 @@ impl Engine {
             TransientCheckpoint::floor_landing_grid,
         );
         #[cfg(feature = "veriloga")]
-        let laplace_controls = truncation::LaplaceControl::collect(&circuit);
+        let state_controls = truncation::StateControl::collect(&circuit);
         let transient_lte_reltol = self.transient_lte_reltol();
         let transient_lte_abstol = self.transient_lte_abstol();
         // The explicit RBI current is an algebraic conditioning variable;
@@ -12855,13 +12855,13 @@ impl Engine {
                     dt,
                 ),
             );
-            // Filter output error is independent of charge LTE coverage.
+            // Integral and filter errors are independent of charge LTE coverage.
             // Retain its limit for both retries and post-promotion growth.
             #[cfg(feature = "veriloga")]
-            let non_charge_truncation_limit = if laplace_controls.is_empty() {
+            let non_charge_truncation_limit = if state_controls.is_empty() {
                 non_charge_truncation_limit
             } else {
-                let limit = laplace_controls
+                let limit = state_controls
                     .iter()
                     .filter_map(|site| {
                         site.limit(
@@ -12869,6 +12869,7 @@ impl Engine {
                             dt,
                             mosfet_history.accepted_dt_prev,
                             transient_lte_reltol,
+                            transient_lte_abstol,
                         )
                     })
                     .reduce(Value::min);

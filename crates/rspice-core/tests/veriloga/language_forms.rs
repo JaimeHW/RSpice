@@ -196,6 +196,44 @@ endmodule
     }
 }
 
+#[test]
+fn internal_integrators_refine_the_rc_step_without_a_charge_stamp() {
+    for expression in [
+        "idt(1e9*V(a,y), 0.0)",
+        "1e9*idt(V(a,y), 0.0)",
+        "idtmod(1e9*V(a,y), 0.0, 2.0)",
+        "laplace_nd(V(a), '{1}, '{1,1n})",
+    ] {
+        let model = Model::new(&format!(
+            "module lp(a,y); inout a,y; electrical a,y;\n\
+             analog V(y) <+ {expression};\nendmodule"
+        ));
+        let run = |tol: f64| {
+            let deck = netlist(
+                &model,
+                &format!(
+                    "V1 a 0 1\nX1 a y lp\n.options method=trap reltol={tol}\n.tran 0.5n 5n 0 0.5n UIC\n"
+                ),
+            );
+            let result = Engine::default().run_tran(&deck, 5e-9, 0.5e-9).unwrap();
+            let y = result.try_voltage_waveform_named("y").unwrap();
+            let error = result
+                .time
+                .iter()
+                .zip(y.iter())
+                .map(|(&t, &v)| (v + (-t * 1e9).exp_m1()).abs())
+                .fold(0., f64::max);
+            (result.time.len(), error)
+        };
+        let loose = run(1e-3);
+        let tight = run(1e-6);
+        assert!(
+            tight.0 > loose.0 && tight.1 < 1e-4 && tight.1 < loose.1,
+            "{expression}: loose {loose:?}, tight {tight:?}"
+        );
+    }
+}
+
 /// A 1 us low-pass driven by a unit step. A TRTOL of 7 leaves room for
 /// epsilon to refine both the voltage LTE grid and the implicit ddt charge
 /// grid.

@@ -10,32 +10,40 @@ use crate::numerics::integration::{LtePrefixWindow, integrated_charge_current};
 #[cfg(feature = "veriloga")]
 use rspice_veriloga::device::{LaplaceControlSlot, SolvedStep, VerilogADevice};
 
-/// Only explicitly controlled Laplace sites enter the transient walk.
-/// The topology is fixed. Candidate storage stays on each instance, and for a
-/// mixed module on its host.
+/// State controls independent of charge truncation. Each explicit filter owns
+/// a slot. A single extra entry per applicable instance covers internal
+/// integrals and filters sharing the solver's default tolerance.
 #[cfg(feature = "veriloga")]
-pub(super) enum LaplaceControl {
+pub(super) enum StateControl {
     Analog {
         device: usize,
-        slot: LaplaceControlSlot,
+        slot: Option<LaplaceControlSlot>,
     },
     Mixed {
         host: usize,
-        slot: LaplaceControlSlot,
+        slot: Option<LaplaceControlSlot>,
     },
 }
 
 #[cfg(feature = "veriloga")]
-impl LaplaceControl {
+impl StateControl {
     pub(super) fn collect(circuit: &crate::circuit::CircuitData) -> Vec<Self> {
+        fn controls(
+            instance: &VerilogADevice,
+        ) -> impl Iterator<Item = Option<LaplaceControlSlot>> + '_ {
+            instance
+                .laplace_error_control_slots()
+                .map(Some)
+                .chain(instance.has_default_state_control().then_some(None))
+        }
         let mut sites = Vec::new();
         for (device, instance) in circuit.veriloga_devices().iter().enumerate() {
-            for slot in instance.laplace_error_control_slots() {
+            for slot in controls(instance) {
                 sites.push(Self::Analog { device, slot });
             }
         }
         for (host, instance) in circuit.mixed_signal_hosts.iter().enumerate() {
-            for slot in instance.analog_device().laplace_error_control_slots() {
+            for slot in controls(instance.analog_device()) {
                 sites.push(Self::Mixed { host, slot });
             }
         }
@@ -48,6 +56,7 @@ impl LaplaceControl {
         dt: Value,
         previous_dt: Value,
         reltol: Value,
+        abstol: Value,
     ) -> Option<Value> {
         let (instance, solved, slot) = match *self {
             Self::Analog { device, slot } => (circuit.veriloga_devices().get(device)?, None, slot),
@@ -58,7 +67,12 @@ impl LaplaceControl {
                 (host.analog_device(), Some(host.solved_step()?), slot)
             }
         };
-        instance.laplace_truncation_limit(solved, slot, dt, previous_dt, reltol)
+        match slot {
+            Some(slot) => instance.laplace_truncation_limit(solved, slot, dt, previous_dt, reltol),
+            None => {
+                instance.default_state_truncation_limit(solved, dt, previous_dt, reltol, abstol)
+            }
+        }
     }
 }
 

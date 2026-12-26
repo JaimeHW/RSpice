@@ -77,6 +77,7 @@ struct RuntimeStateLayout {
     max_transition_filter: Option<usize>,
     max_slew_filter: Option<usize>,
     max_cross_detector: Option<usize>,
+    integral_slots: Box<[usize]>,
     idtmod_slots: Box<[usize]>,
 }
 
@@ -87,6 +88,7 @@ impl RuntimeStateLayout {
             *max_slot = Some(max_slot.map_or(idx, |prev| prev.max(idx)));
         }
 
+        let mut integral_slots = std::collections::BTreeSet::new();
         let mut idtmod_slots = std::collections::BTreeSet::new();
         let mut max_state = None;
         let mut max_delay_buffer = None;
@@ -96,10 +98,15 @@ impl RuntimeStateLayout {
 
         let mut scan_program = |program: &crate::codegen::BytecodeProgram| {
             for instruction in &program.instructions {
-                if let Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot) =
-                    instruction
-                {
-                    idtmod_slots.insert(*slot);
+                match instruction {
+                    Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot) => {
+                        idtmod_slots.insert(*slot);
+                        integral_slots.insert(*slot);
+                    }
+                    Instruction::IdtState(slot) | Instruction::IdtDerivativeState(slot) => {
+                        integral_slots.insert(*slot);
+                    }
+                    _ => {}
                 }
                 match instruction {
                     Instruction::DdtState(idx)
@@ -204,6 +211,7 @@ impl RuntimeStateLayout {
             max_transition_filter,
             max_slew_filter,
             max_cross_detector,
+            integral_slots: integral_slots.into_iter().collect(),
             idtmod_slots: idtmod_slots.into_iter().collect(),
         }
     }
@@ -1573,6 +1581,8 @@ pub struct RuntimeDynamicCharge {
 pub struct SolvedStep {
     /// One entry per charge slot.
     charges: Vec<SolvedCharge>,
+    /// Integrals evaluated by the mixed host, on a common branch for idtmod.
+    integrals: Vec<crate::laplace::LaplaceOutputState>,
     /// One entry per Laplace filter, empty where nothing is estimated.
     filters: Vec<Vec<crate::laplace::LaplaceOutputState>>,
     /// The rules of the `ddt` operands and of the filters.
@@ -6696,19 +6706,137 @@ impl VerilogADevice {
         })
     }
 
-    /// Whether a step's error is estimated from anything in this instance.
-    pub fn has_step_estimate(&self) -> bool {
-        !self.dynamic_charge_slots.is_empty()
+    fn integral_outputs(&self) -> impl Iterator<Item = crate::laplace::LaplaceOutputState> + '_ {
+        let ctx = &self.context;
+        self.facts
+            .runtime_layout(&self.model)
+            .integral_slots
+            .iter()
+            .filter_map(|&slot| {
+                if !ctx.state_initialized[slot]
+                    || ctx.state_candidate_valid[slot] != crate::vm::INTEGRATION_CANDIDATE_VALID
+                {
+                    return None;
+                }
+                // The candidate gives the previous point translated by any
+                // whole periods just crossed. Shift the older point with it.
+                let previous = ctx.state_older_candidate[slot];
+                let shift = previous - ctx.state_values_prev[slot];
+                Some(crate::laplace::LaplaceOutputState {
+                    weight: 1.,
+                    current: ctx.state_values[slot],
+                    previous,
+                    older: ctx.state_values_older[slot] + shift,
+                    slope: ctx.state_derivatives[slot],
+                    previous_slope: ctx.state_derivatives_prev[slot],
+                })
+            })
+    }
+
+    /// Internal integrators and local filters without an explicit tolerance
+    /// follow the transient solver's error budget, independently of charge LTE.
+    pub fn has_default_state_control(&self) -> bool {
+        !self
+            .facts
+            .runtime_layout(&self.model)
+            .integral_slots
+            .is_empty()
             || self
                 .context
                 .laplace_filters
                 .iter()
-                .any(|filter| filter.output_abstol().is_some())
+                .any(|f| f.output_abstol().is_none())
+    }
+
+    pub fn default_state_truncation_limit(
+        &self,
+        solved: Option<&SolvedStep>,
+        dt: f64,
+        previous_dt: f64,
+        reltol: f64,
+        abstol: f64,
+    ) -> Option<f64> {
+        use crate::laplace::StateSpaceFilter;
+        let rule = solved.map_or_else(
+            || self.context.state_integration_coefficients(),
+            |s| s.state_rule,
+        );
+        if !rule.active {
+            return None;
+        }
+        let integral = |state| {
+            // The input tolerance bounds an error in the integrand. Its
+            // contribution to an integral over this step carries seconds.
+            // Applying a voltage floor directly to e.g. volt-seconds would
+            // hide the entire state of a nanosecond low-pass filter.
+            StateSpaceFilter::output_truncation_limit(
+                rule,
+                dt,
+                previous_dt,
+                reltol,
+                abstol * dt,
+                std::iter::once(state),
+            )
+        };
+        let mut limit = match solved {
+            Some(s) => s
+                .integrals
+                .iter()
+                .copied()
+                .filter_map(integral)
+                .reduce(f64::min),
+            None => self
+                .integral_outputs()
+                .filter_map(integral)
+                .reduce(f64::min),
+        };
+        for (i, filter) in self.context.laplace_filters.iter().enumerate() {
+            if filter.output_abstol().is_some() {
+                continue;
+            }
+            let bound = match solved {
+                Some(s) => StateSpaceFilter::output_truncation_limit(
+                    rule,
+                    dt,
+                    previous_dt,
+                    reltol,
+                    abstol,
+                    s.filters.get(i)?.iter().copied(),
+                ),
+                None => filter.output_states().and_then(|states| {
+                    StateSpaceFilter::output_truncation_limit(
+                        rule,
+                        dt,
+                        previous_dt,
+                        reltol,
+                        abstol,
+                        states,
+                    )
+                }),
+            };
+            if let Some(bound) = bound {
+                limit = Some(limit.map_or(bound, |v| v.min(bound)));
+            }
+        }
+        limit
+    }
+
+    /// Whether a step's error is estimated from anything in this instance.
+    pub fn has_step_estimate(&self) -> bool {
+        !self.dynamic_charge_slots.is_empty()
+            || !self.context.laplace_filters.is_empty()
+            || !self
+                .facts
+                .runtime_layout(&self.model)
+                .integral_slots
+                .is_empty()
     }
 
     /// Copy what the last evaluation gave the step's estimates, for a caller
     /// that withdraws that evaluation before it asks for them.
     pub fn keep_solved_step(&self, solved: &mut SolvedStep) {
+        solved.integrals.clear();
+        solved.integrals.extend(self.integral_outputs());
         solved.charges.clear();
         solved.charges.extend(
             self.dynamic_charge_slots
@@ -6720,9 +6848,7 @@ impl VerilogADevice {
             .resize_with(self.context.laplace_filters.len(), Vec::new);
         for (states, filter) in solved.filters.iter_mut().zip(&self.context.laplace_filters) {
             states.clear();
-            if filter.output_abstol().is_some() {
-                states.extend(filter.output_states().into_iter().flatten());
-            }
+            states.extend(filter.output_states().into_iter().flatten());
         }
         solved.ddt_rule = self.context.integration_coefficients();
         solved.state_rule = self.context.state_integration_coefficients();
