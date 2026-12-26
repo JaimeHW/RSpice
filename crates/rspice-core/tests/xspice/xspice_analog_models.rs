@@ -4784,10 +4784,23 @@ ad out 0 dmod
         );
     }
 
+    // At the end of the ramp v + tanh(10 v) = 1. The left side is strictly
+    // increasing, so bisection on [0, 1] gives an independent reference.
+    assert_eq!(result.time.last().copied(), Some(1.0e-3));
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..50 {
+        let v = lo.midpoint(hi);
+        if v + (10.0 * v).tanh() < 1.0 {
+            lo = v;
+        } else {
+            hi = v;
+        }
+    }
+    let expected = lo.midpoint(hi);
     let last = *out.last().expect("the run produces samples");
     assert!(
-        (last - 1.323494807335958e-1).abs() <= 1.0e-9,
-        "the solved endpoint of the ramp must not move: got {last:e}"
+        (last - expected).abs() <= 1.0e-9,
+        "the ramp must end at the KCL root {expected:e}: got {last:e}"
     );
 }
 
