@@ -68,9 +68,7 @@ pub use names::{RustDeviceNames, sanitize_identifier};
 pub use registry::resolve_generated_registry_model_names;
 
 use crate::canonical_ir::CanonicalIrArtifact;
-use crate::metrics::{
-    Measured, MetricsRecorder, NoPipelineControl, PipelineControl, PipelinePhase, usize_to_u64,
-};
+use crate::metrics::{Measured, MetricsRecorder, NoPipelineControl, PipelineControl, usize_to_u64};
 
 // Keep the existing tooling paths while reports can name these data-only
 // artifacts without compiling the source emitter.
@@ -122,23 +120,8 @@ impl RustTranspiler {
         control: &dyn PipelineControl,
     ) -> Result<Measured<GeneratedRustDevice>, RustBackendError> {
         let mut measurements = MetricsRecorder::with_control(0, control);
-        let mut device =
+        let device =
             canonical::generate_device_measured(artifact, &self.options, &mut measurements)?;
-        measurements
-            .checkpoint(PipelinePhase::CheckpointFinalization)
-            .map_err(|error| {
-                RustBackendError::cancelled(
-                    artifact.metadata.source_package.as_str(),
-                    artifact.mir.module_name.as_str(),
-                    error,
-                )
-            })?;
-        let phase_started = web_time::Instant::now();
-        state_file::finalize_checkpoint_identity(&mut device)?;
-        measurements.record(
-            PipelinePhase::CheckpointFinalization,
-            phase_started.elapsed(),
-        );
         let generated_bytes = device.files.iter().fold(0_usize, |total, file| {
             total.saturating_add(file.contents.len())
         });

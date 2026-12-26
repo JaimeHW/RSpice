@@ -39,6 +39,38 @@ mod tasks;
 use support::model_root;
 
 #[test]
+fn both_generation_apis_finalize_the_same_checkpoint_identity() {
+    let identity = |gain| {
+        let source =
+            format!("module m(p); inout p; electrical p; analog I(p)<+{gain}.0*V(p); endmodule");
+        let ir = VerilogACompiler::default()
+            .compile_canonical_ir(&source)
+            .unwrap();
+        let device = canonical::generate_device(&ir, &options()).unwrap();
+        let measured = RustTranspiler::new(options())
+            .transpile_measured(&ir)
+            .unwrap();
+        assert_eq!(device, measured.output);
+        let state = device
+            .files
+            .iter()
+            .find(|f| f.relative_path == "state.rs")
+            .unwrap();
+        let line = state
+            .contents
+            .lines()
+            .find(|s| s.contains("const CHECKPOINT_MODEL_IDENTITY:"))
+            .unwrap();
+        let id = line.split('"').nth(1).unwrap();
+        assert_eq!(id.len(), 64);
+        assert_ne!(id, "0".repeat(64));
+        id.to_owned()
+    };
+    assert_eq!(identity(2), identity(2));
+    assert_ne!(identity(2), identity(3));
+}
+
+#[test]
 fn generated_indirect_sources_preserve_constraint_precision_and_noise() {
     let (state, stamp, noise) = generated_parts(
         "module constraint(p,q); inout p,q; electrical p,q; parameter integer enabled=1;

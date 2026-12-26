@@ -183,7 +183,7 @@ pub(crate) fn generate_device_measured(
         }
     }
 
-    Ok(GeneratedRustDevice {
+    let mut device = GeneratedRustDevice {
         module_name: artifact.mir.module_name.to_string(),
         public_model_name: names.public_model_name,
         folder_name: names.folder,
@@ -191,7 +191,19 @@ pub(crate) fn generate_device_measured(
         source_identity: artifact.metadata.source_identity.to_string(),
         accepted_state_shape_identity,
         files,
-    })
+    };
+    checkpoint_phase(
+        artifact,
+        measurements,
+        PipelinePhase::CheckpointFinalization,
+    )?;
+    let phase_started = web_time::Instant::now();
+    state_file::finalize_checkpoint_identity(&mut device)?;
+    measurements.record(
+        PipelinePhase::CheckpointFinalization,
+        phase_started.elapsed(),
+    );
+    Ok(device)
 }
 
 fn checkpoint_phase(
