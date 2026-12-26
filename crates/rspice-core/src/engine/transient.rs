@@ -8457,8 +8457,8 @@ impl Engine {
         let failed_proof_stamp_serves_newton = numerical.nonlinear != NonlinearPolicy::Xyce
             && circuit.transient_proof_stamp_is_newton_stamp();
         #[cfg(test)]
-        let failed_proof_stamp_serves_newton = failed_proof_stamp_serves_newton
-            && !residual::RESTAMP_AFTER_FAILED_PROOF.load(std::sync::atomic::Ordering::Relaxed);
+        let failed_proof_stamp_serves_newton =
+            failed_proof_stamp_serves_newton && !residual::RESTAMP_AFTER_FAILED_PROOF.get();
         // Newton phase accounting runs only for debug logging or requested
         // phase timings. Otherwise every DiagnosticTimer below avoids the
         // underlying clock query.
@@ -8517,8 +8517,8 @@ impl Engine {
                 || circuit.has_repeatable_gummel_poon_transient_load()
                 || circuit.has_repeatable_generated_veriloga_transient_load());
         #[cfg(test)]
-        let xyce_damped_status_load_is_newton_load = xyce_damped_status_load_is_newton_load
-            && !residual::RESTAMP_AFTER_STATUS_LOAD.load(std::sync::atomic::Ordering::Relaxed);
+        let xyce_damped_status_load_is_newton_load =
+            xyce_damped_status_load_is_newton_load && !residual::RESTAMP_AFTER_STATUS_LOAD.get();
         if let Some(restored_runtime) = restored_accepted_integration_runtime {
             let (
                 restored_lte_warmup_skips,
@@ -10963,8 +10963,7 @@ impl Engine {
                     // The status assembly or residual proof of the previous
                     // pass already holds this candidate's Jacobian and RHS.
                     #[cfg(test)]
-                    residual::NEWTON_STAMPS_REUSED
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    residual::NEWTON_STAMPS_REUSED.with(|count| count.set(count.get() + 1));
                 } else if let Some(load) = bsim4_load.as_mut().filter(|_| loads_bsim4) {
                     load.assemble(
                         &mut circuit,

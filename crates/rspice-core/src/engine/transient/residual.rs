@@ -1098,19 +1098,15 @@ impl Engine {
     }
 }
 
-/// Newton stamps a preceding proof or status load supplied. A transient
-/// runs on the analysis worker, so a test reads this as a process-wide total.
+// The Newton loop runs on the thread calling run_tran. Keep its test
+// controls and observations local so parallel tests cannot force each
+// other to restamp or count one another's reused loads.
 #[cfg(test)]
-pub(super) static NEWTON_STAMPS_REUSED: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-/// Rebuilds the stamp after a failed proof, for comparing the two paths.
-#[cfg(test)]
-pub(super) static RESTAMP_AFTER_FAILED_PROOF: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-/// Rebuilds the stamp after a damped status load, for comparing the two paths.
-#[cfg(test)]
-pub(super) static RESTAMP_AFTER_STATUS_LOAD: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+thread_local! {
+    pub(super) static NEWTON_STAMPS_REUSED: Cell<usize> = const { Cell::new(0) };
+    pub(super) static RESTAMP_AFTER_FAILED_PROOF: Cell<bool> = const { Cell::new(false) };
+    pub(super) static RESTAMP_AFTER_STATUS_LOAD: Cell<bool> = const { Cell::new(false) };
+}
 
 #[cfg(test)]
 mod core_state_tests;
@@ -1192,21 +1188,22 @@ mod tests {
         deck.push_str("xinv10 1 12 2000 mesinv\n");
         deck.push_str("vkick 2000 2 dc 0 pwl(0 0 0.2n 0 0.3n 0.1 0.4n 0)\n.end\n");
         let netlist = Netlist::parse(&deck).expect("ring deck parses");
-        use std::sync::atomic::Ordering::Relaxed;
         let run = |restamp: bool| {
-            RESTAMP_AFTER_FAILED_PROOF.store(restamp, Relaxed);
-            NEWTON_STAMPS_REUSED.store(0, Relaxed);
+            RESTAMP_AFTER_FAILED_PROOF.set(restamp);
+            NEWTON_STAMPS_REUSED.set(0);
             let result = Engine::default()
                 .run_tran(&netlist, 300e-12, 20e-12)
                 .expect("ring runs");
-            (result, NEWTON_STAMPS_REUSED.load(Relaxed))
+            (result, NEWTON_STAMPS_REUSED.get())
         };
-        let (rebuilt, _) = run(true);
+        let (rebuilt, forced_reuse) = run(true);
+        assert_eq!(forced_reuse, 0);
         let (lent, reused) = run(false);
-        RESTAMP_AFTER_FAILED_PROOF.store(false, Relaxed);
         assert!(reused > 0, "no failed proof lent its stamp");
         assert_eq!(lent.time, rebuilt.time);
+        assert_eq!(lent.step_sizes, rebuilt.step_sizes);
         assert_eq!(lent.voltages, rebuilt.voltages);
+        assert_eq!(lent.branch_currents, rebuilt.branch_currents);
     }
 
     /// Xyce's DampedNewton loads each candidate once and solves its next
@@ -1235,25 +1232,31 @@ mod tests {
             },
         )
         .expect("clipper deck parses");
-        use std::sync::atomic::Ordering::Relaxed;
         let run = |restamp: bool| {
-            RESTAMP_AFTER_STATUS_LOAD.store(restamp, Relaxed);
-            NEWTON_STAMPS_REUSED.store(0, Relaxed);
+            RESTAMP_AFTER_STATUS_LOAD.set(restamp);
+            NEWTON_STAMPS_REUSED.set(0);
             let mut engine = Engine::default();
             engine.config.spice_dialect = SpiceDialect::Xyce;
+            engine.config.numerical_policy = Some(crate::config::NumericalPolicy::XYCE);
             let circuit = engine.build_circuit(&netlist).expect("clipper builds");
+            assert!(Engine::uses_xyce_damped_transient_solver(
+                &engine.config,
+                &circuit
+            ));
             assert!(circuit.has_repeatable_generated_veriloga_transient_load());
             let result = engine
                 .run_tran(&netlist, 0.3e-3, 2e-6)
                 .expect("clipper runs");
-            (result, NEWTON_STAMPS_REUSED.load(Relaxed))
+            (result, NEWTON_STAMPS_REUSED.get())
         };
-        let (restamped, _) = run(true);
+        let (restamped, forced_reuse) = run(true);
+        assert_eq!(forced_reuse, 0);
         let (served, reused) = run(false);
-        RESTAMP_AFTER_STATUS_LOAD.store(false, Relaxed);
         assert!(reused > 0, "no status load served a Newton iteration");
         assert_eq!(served.time, restamped.time);
+        assert_eq!(served.step_sizes, restamped.step_sizes);
         assert_eq!(served.voltages, restamped.voltages);
+        assert_eq!(served.branch_currents, restamped.branch_currents);
     }
 
     fn xyce_core_residual_fixture() -> (Engine, crate::circuit::CircuitData, usize) {
@@ -1630,6 +1633,7 @@ Q1 c b 0 QN
         let netlist = Netlist::parse(deck).expect("deck parses");
         let mut engine = Engine::default().resolved_for_netlist(&netlist);
         engine.config.spice_dialect = SpiceDialect::Xyce;
+        engine.config.numerical_policy = Some(crate::config::NumericalPolicy::XYCE);
         let mut circuit = engine.build_circuit(&netlist).expect("circuit builds");
         assert!(
             circuit.has_repeatable_classic_mos_transient_load()
