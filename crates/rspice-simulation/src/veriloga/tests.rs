@@ -79,11 +79,11 @@ module rspice_float_roundtrip_probe(p, n);
 endmodule
 "#;
 
-/// Compile one fixture source and seal it exactly as a project source is
-/// sealed. `try_from_virtual_compilation` is the constructor both the
-/// project and the PDK paths reach, so a fixture that seals here
-/// seals in production.
-fn seal_runtime(file: &str, module: &str, source: &str) -> PreparedVerilogARuntime {
+fn compile_fixture(
+    file: &str,
+    module: &str,
+    source: &str,
+) -> rspice_veriloga::CompileResult<rspice_veriloga::VirtualRuntimeCompilation> {
     let bundle = rspice_veriloga::VirtualSourceBundle::new(
         file,
         [rspice_veriloga::VirtualSourceFile::new(file, source)],
@@ -92,13 +92,19 @@ fn seal_runtime(file: &str, module: &str, source: &str) -> PreparedVerilogARunti
     let compiler = rspice_veriloga::VerilogACompiler::new(
         crate::compilation::unified_runtime_compiler_options(),
     );
-    let compilation = compiler
-        .compile_virtual_runtime(
-            &bundle,
-            module,
-            rspice_veriloga::VirtualCompileLimits::default(),
-        )
-        .expect("fixture module compiles");
+    compiler.compile_virtual_runtime(
+        &bundle,
+        module,
+        rspice_veriloga::VirtualCompileLimits::default(),
+    )
+}
+
+/// Compile one fixture source and seal it exactly as a project source is
+/// sealed. `try_from_virtual_compilation` is the constructor both the
+/// project and the PDK paths reach, so a fixture that seals here
+/// seals in production.
+fn seal_runtime(file: &str, module: &str, source: &str) -> PreparedVerilogARuntime {
+    let compilation = compile_fixture(file, module, source).expect("fixture module compiles");
     PreparedVerilogARuntime::try_from_virtual_compilation(
         format!("__rspice_project__/fixture/{file}"),
         rspice_vocabulary::product::ContentDigest::from_bytes([0x5a; 32]),
@@ -261,33 +267,40 @@ fn sealed_canonical_ir_constants_survive_the_seal() {
 /// module could not be sealed at all until `rspice_veriloga::json_float`.
 const BOUND_STEP_SOURCE: &str = include_str!("../../tests/fixtures/bound_step.va");
 
-/// The declaration-side spellings, and the silent ones. Both are folded
-/// constants, so neither is announced by anything in the source text.
+/// `folded` puts +inf in both the compiled default and the optional HIR
+/// default. A JSON round trip once silently lost the latter as `None`.
 ///
-/// `folded` divides by a literal zero. The fold yields `+inf`, which lands
-/// in `CompiledParameter.default`, a bare `f64`, and in
-/// `HirParameter.default`, an `Option<f64>` that a JSON seal once decoded
-/// back as `None`: the default silently gone.
-///
-/// `unbounded` reaches a *range*. The grammar's `inf` shortcut is not the
-/// only way `inf` can appear in a bound: written as part of an expression it
-/// is the ordinary constant again, folds to `+inf`, and lands in
-/// `CompiledParameter.max` and `HirParamRange.max` — `Option<f64>` again.
-///
-/// `excluded` reaches the *third* range field, and it is the one place
-/// where a bare `inf` really is an infinity: `exclude` takes a plain
-/// expression, with none of a bound's absence rule, so `exclude inf` folds
-/// to `+inf` and lands in `HirParamRange.exclude` and
-/// `CompiledParameter.exclude` — a `Vec<f64>`, filled by the very same
-/// closure that fills `min` and `max` (`SemanticAnalyzer::parse_range`).
-///
-/// `conductance` is the control, and it is here to keep a wrong premise
-/// from coming back: `from (0:inf)` does *not* put an infinity anywhere.
-/// The parser reads `inf` in a range bound as the absence of a bound
-/// (`RangeBound.upper` is an `Option<Expression>` whose `None` means
-/// `+inf`), so an open range never becomes a float at all — which is why
-/// the shipped corpus, full of open ranges, carries no non-finite float.
+/// The parser treats a bare upper `inf` in `conductance` as an absent bound.
+/// Parenthesizing `(inf)` in `unbounded` instead supplies an explicit endpoint
+/// to the expression parser, so both payloads must retain `Some(+inf)`.
+/// `exclude inf` also supplies a numeric value, in the exclusion list.
 const INFINITE_CONSTANT_SOURCE: &str = include_str!("../../tests/fixtures/infinite_constant.va");
+
+#[test]
+fn nonfinite_range_arithmetic_is_rejected_before_sealing() {
+    for (original, invalid, parameter, operation) in [
+        (
+            "from (0:(inf))",
+            "from (0:2*inf)",
+            "unbounded",
+            "arithmetic",
+        ),
+        ("exclude inf", "exclude 1.0/0.0", "excluded", "division"),
+    ] {
+        let source = INFINITE_CONSTANT_SOURCE.replace(original, invalid);
+        let error = compile_fixture(
+            "invalid-range.va",
+            "rspice_infinite_constant_probe",
+            &source,
+        )
+        .expect_err("arithmetic that generates an infinite range value must fail")
+        .to_string();
+        assert!(
+            error.contains(parameter) && error.contains(operation) && error.contains("non-finite"),
+            "{error}"
+        );
+    }
+}
 
 /// Every non-finite `PushConst` in a compiled program, however nested,
 /// with its assigned variable when the expression writes a variable.
@@ -529,11 +542,7 @@ fn an_excluded_value_that_folds_to_an_infinity_survives_the_seal() {
     );
 }
 
-/// The control, and the correction of a premise worth not rediscovering:
-/// an open range bound is an *absence*, not an infinity. Nothing about the
-/// non-finite encoding applies to it, and the shipped corpus — hundreds of
-/// `from (0:inf)` declarations across 43 modules — carries no non-finite
-/// float because of this.
+/// Both payloads preserve the absence of the open upper endpoint.
 #[test]
 fn an_open_range_bound_is_an_absence_rather_than_an_infinity() {
     let runtime = seal_runtime(
