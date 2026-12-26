@@ -117,6 +117,9 @@ struct Candidate {
     coeff: CompanionCoefficients,
     /// The widest step the truncation error and the diodes' movement allow.
     limit: Value,
+    /// The step before it, where the turn of the stored charges and fluxes
+    /// from one to the other limits the next: see [`phase_step`].
+    turns_from: Option<Value>,
 }
 
 /// How the attempt at a step ended.
@@ -201,6 +204,7 @@ impl QuietSteps {
             time: *state.time,
             coeff: self.run.trapezoidal,
             limit: 0.0,
+            turns_from: None,
         };
         let mut taken = 0;
         // Further retries have their Newton updates held back.
@@ -609,6 +613,11 @@ impl QuietSteps {
             });
         }
         (step.dt, step.time, step.coeff, step.limit) = (dt, time, coeff, limit);
+        let turns = linear
+            && interpolation.is_some()
+            && capacitor_limit.is_some()
+            && inductor_limit.is_some();
+        step.turns_from = turns.then_some(previous_dt);
         Ok(Attempt::Quiet)
     }
 
@@ -703,12 +712,25 @@ impl QuietSteps {
             },
         );
         Engine::hold_next_step_to(timestep, step.limit);
+        if let Some(previous_dt) = step.turns_from
+            && let Some((_, voltage_tolerance)) = self.run.interpolation
+            && let Some(width) = phase_step::limit(
+                state.circuit,
+                previous_dt,
+                step.dt,
+                voltage_tolerance,
+                self.run.current_abstol,
+            )
+        {
+            Engine::hold_next_step_to(timestep, width);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::NumericalPolicy;
     use crate::{Netlist, SimulationConfig};
 
     use super::super::network_load::FACTORS_WITHHELD;
@@ -782,6 +804,15 @@ C1 b 0 100p
 L2 b c 2u
 C2 c 0 100p
 R2 c 0 50
+.end
+";
+    /// Its turn from step to step is what limits them.
+    const TANK: &str = "\
+Ringing tank
+I1 0 a SIN(0 1m 5meg)
+R1 a 0 100k
+L1 a 0 1u
+C1 a 0 1n
 .end
 ";
     const BOOSTER: &str = "\
@@ -952,6 +983,7 @@ RF p f 3k
             (BRIDGE, true),
             (MULTIPLIER, true),
             (FILTER, true),
+            (TANK, true),
             (BOOSTER, true),
             (RECTIFIER, true),
             (BUCK, true),
@@ -975,12 +1007,12 @@ RF p f 3k
                 &checkpoints
             };
             for method in ["trap", "gear"] {
-                for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+                for policy in [NumericalPolicy::NATIVE, NumericalPolicy::NGSPICE] {
                     let deck = deck.replace(".end\n", &format!(".options method={method}\n.end\n"));
                     let netlist = Netlist::parse(&deck).expect("deck parses");
                     let run = |withheld| {
                         let engine =
-                            Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+                            Engine::new(SimulationConfig::default().with_numerical_policy(policy));
                         WITHHELD.set(withheld);
                         FACTORS_WITHHELD.set(true);
                         TAKEN.set(0);
@@ -1001,7 +1033,7 @@ RF p f 3k
                     };
                     let ((quiet, saved), taken, quality) = run(false);
                     let ((plain, plain_saved), none, plain_quality) = run(true);
-                    let case = format!("{title}, {method}, {dialect:?}, {mostly_quiet}");
+                    let case = format!("{title}, {method}, {policy:?}, {mostly_quiet}");
                     assert_eq!(none, 0);
                     let points = quiet.time.len();
                     assert_eq!(

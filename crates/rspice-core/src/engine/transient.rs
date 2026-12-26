@@ -9272,7 +9272,6 @@ impl Engine {
                 ends_where_solved
                     && circuit.has_nonlinear_devices()
                     && circuit.mosfets.is_empty()
-                    && self.config.spice_dialect != SpiceDialect::Xyce
                     && !prefer_dense_solver,
             );
         }
