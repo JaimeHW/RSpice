@@ -142,6 +142,35 @@ fn uic_uncharged_plates_connect_stacks_through_free_terminals() {
 }
 
 #[test]
+fn uic_keeps_free_plates_uncharged_above_a_grounded_initial_voltage() {
+    for cards in [
+        "C1 b 0 1u IC=1.5\nC2 a b 1u\nC3 z a 1u",
+        "C3 a z 1u\nC2 b a 1u\nC1 0 b 1u IC=-1.5",
+        "C3 z a 1u\nC1 b 0 1u IC=1.5\nC2 a b 1u IC=0",
+    ] {
+        // The lower section discharges with tau = 1 ms. Neither upper
+        // section has initial charge or a path that can charge it.
+        let deck = Netlist::parse(&format!(
+            "grounded stack\n{cards}\nR1 b 0 1k\nR2 a b 1k\nR3 z a 1k\n.tran 1u 1m UIC\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 1e-3, 1e-6).unwrap();
+        let lower = result.try_voltage_waveform_named("b").unwrap();
+        assert_eq!(lower[0], 1.5);
+        for node in ["a", "z"] {
+            let upper = result.try_voltage_waveform_named(node).unwrap();
+            for (i, &v) in upper.iter().enumerate() {
+                assert!(
+                    (v - lower[i]).abs() < 1e-10,
+                    "{cards}: V({node})={v} at {}",
+                    result.time[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn uic_balances_conflicting_zero_defaults_without_moving_authored_voltages() {
     for (extra, expected) in [("", -0.25), (".ic v(b)=2", 2.)] {
         // With no explicit anchor, 1u * V(a) + 3u * V(b) = 0.

@@ -2092,13 +2092,12 @@ impl Engine {
                 }
             }
         });
-        // The named reference is a gauge only if no other capacitor
-        // stores its common mode. Settle those plates before seeding Q.
-        if let Some((names, _)) = floating_nodes
-            && !stacks.is_empty()
-            && circuit.capacitors.ic.iter().any(Option::is_none)
-        {
-            stacks.sort_unstable_by_key(|(root, _)| names.get(*root - 1));
+        // Omitted plates can store a floating stack's common mode or
+        // extend an anchored stack. Settle both before seeding Q.
+        if constraints.len() != node_hints && circuit.capacitors.ic.iter().any(Option::is_none) {
+            if let Some((names, _)) = floating_nodes {
+                stacks.sort_unstable_by_key(|(root, _)| names.get(*root - 1));
+            }
             circuit.settle_uic_stacks(
                 &stacks,
                 constraints

@@ -56,6 +56,17 @@ impl CircuitData {
             }
         }
         let caps = &self.capacitors;
+        let voltage = |node: usize| if node == 0 { 0. } else { solution[node - 1] };
+        // A fixed, charged plate can also feed a string of unassigned
+        // plates. Ground itself must never join unrelated strings.
+        let mut anchored = vec![false; owner.len()];
+        for (stamp, ic) in caps.stamps.iter().zip(&caps.ic) {
+            if ic.is_some() {
+                for node in [stamp.pp.row, stamp.nn.row] {
+                    anchored[node] = owner[node] == 0 && voltage(node) != 0.;
+                }
+            }
+        }
         let plates = || {
             caps.stamps.iter().enumerate().filter_map(|(i, stamp)| {
                 let c = caps.capacitances[i];
@@ -73,21 +84,26 @@ impl CircuitData {
             if i.is_multiple_of(1024) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            if owner[p] != 0 && owner[n] != 0 {
+            if owner[p] == 0 || owner[n] == 0 {
+                for (fixed, free) in [(p, n), (n, p)] {
+                    if owner[free] != 0 && anchored[fixed] {
+                        anchored[root(&mut parents, free)] = true;
+                    }
+                }
+            } else {
                 let a = root(&mut parents, p);
                 let b = root(&mut parents, n);
-                if owner[a] <= owner[b] {
-                    parents[b] = a;
-                } else {
-                    parents[a] = b;
-                }
+                let (keep, join) = if owner[a] <= owner[b] { (a, b) } else { (b, a) };
+                parents[join] = keep;
+                anchored[keep] = anchored[keep] || anchored[join];
             }
         }
         let mut count = stacks.len();
         for node in 1..owner.len() {
             if owner[node] == FREE {
-                let group = owner[root(&mut parents, node)];
-                owner[node] = if group != 0 && group <= stacks.len() {
+                let component = root(&mut parents, node);
+                let group = owner[component];
+                owner[node] = if anchored[component] || (group != 0 && group <= stacks.len()) {
                     count += 1;
                     count
                 } else {
@@ -95,11 +111,13 @@ impl CircuitData {
                 };
             }
         }
+        if count == 0 {
+            return Ok(());
+        }
         check_storage::<ChargeRow>(count, limit)?;
         let mut rows: Vec<_> = (0..count).map(|_| ChargeRow::default()).collect();
         parents.clear();
         parents.extend(0..=count);
-        let voltage = |node: usize| if node == 0 { 0. } else { solution[node - 1] };
         for (i, (p, n, c)) in plates().enumerate() {
             if i.is_multiple_of(1024) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
