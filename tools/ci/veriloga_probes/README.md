@@ -7,6 +7,35 @@ on the same machine competed for resources. Use allocation counts, numerical
 checks and build counts as the regression criteria. Timing samples include
 instrumentation and do not predict release performance on full circuits.
 
+## Compare compact models against OpenVAF-R
+
+The optional `osdi.py` probe uses Python 3.10+, an RSpice CLI, an OpenVAF-R
+executable with its linker available, and an ngspice console with OSDI
+support. Use OpenVAF-Reloaded/OpenVAF integration sources at
+`1b6858d4c04532ff3766d3191bdd0e6814e556ae`. Run from the RSpice root.
+
+```sh
+python3 tools/ci/veriloga_probes/osdi.py --rspice target/release/rspice \
+  --openvaf /path/to/openvaf-r --ngspice /path/to/ngspice \
+  --integration-tests /path/to/OpenVAF/integration_tests --adapt
+```
+
+Each model uses the same source and electrical bias in both simulators.
+The test sweeps DC current and excites each driven terminal separately for
+complex admittance and incremental capacitance. HICUM also drives a 100 ohm
+load for input and output noise. VBIC uses the local four-terminal model
+with explicit 1 ohm contact resistances. Use `--module bsimbulk --temp 27
+--temp 85` for a temperature sweep. Each invocation uses temporary files.
+
+Omit `--adapt` to compare the unmodified inputs. Two known differences
+on OpenVAF-R v24.0.3mob are visible in that run. In BSIM4, the unnamed
+series branches receive a noise current after a short. RSpice reports
+`VA-SEM-NOISE-REPLACES-POTENTIAL` and opens the branches in DC. In HiSIM2,
+the compilers disagree on a subtraction in the full model's Fdd calculation.
+The adapted comparison gives BSIM4 distinct noise branches and regroups
+the HiSIM2 subtraction algebraically in temporary copies for both tools.
+Both modes fail on any measurement outside tolerance.
+
 ## Native probes
 
 ```sh
