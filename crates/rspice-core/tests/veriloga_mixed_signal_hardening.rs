@@ -520,10 +520,14 @@ const FINGERPRINTED_FIXTURES: &[(&str, &str, Pinned)] = &[
         // error against the exact response of 1020 ohm and 10 pF to QDIV's
         // edges fell 5.69e-4 -> 5.61e-4 V at worst and 2.68e-4 -> 2.65e-4 V
         // in the mean.
+        //
+        // Rechecked all 196 points with the current charge controller. Linux
+        // and Windows agree bit for bit. OUT now has 4.9341e-4 V peak and
+        // 2.4671e-4 V mean error against the step response checked below.
         Pinned::Whole(Fingerprint {
             points: 196,
-            grid_hash: 0xdbd2_68e5_5182_cee4,
-            volt_hash: 0x0f06_8bd0_0658_7adf,
+            grid_hash: 0xeb59_afaf_ceee_9055,
+            volt_hash: 0xeb53_3ef2_09cf_84c5,
         }),
     ),
     // Both rings were re-measured, 14 -> 25 and 14 -> 24, when a maximum
@@ -5114,6 +5118,26 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
             "reaction {index} to a wake at {wake:.16e} s must fire one tick after tick \
              {dated}, at {expected:.16e} s, saw {reaction:.16e} s"
         );
+    }
+
+    // Superpose the 3.3 V steps through the 20 ohm driver and 1k load.
+    let out = result
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("out"))
+        .expect("out is published");
+    assert_eq!(result.voltages[out].len(), result.time.len());
+    for (&time, &voltage) in result.time.iter().zip(&result.voltages[out]) {
+        let expected: f64 = reactions
+            .iter()
+            .skip(1)
+            .take_while(|(edge, _)| *edge <= time)
+            .map(|(edge, state)| {
+                let step = if state == "One" { 3.3 } else { -3.3 };
+                -step * ((edge - time) / (1020.0 * 10.0e-12)).exp_m1()
+            })
+            .sum();
+        assert!((voltage - expected).abs() < 5.0e-4, "OUT at {time:e} s");
     }
 }
 
