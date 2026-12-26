@@ -11,7 +11,7 @@
 mod support;
 use support::DeviceFixture;
 
-use rspice_veriloga::device::{DelayDriver, VerilogADevice};
+use rspice_veriloga::device::{DelayDriver, VerilogADevice, VerilogAEvaluationSnapshot};
 use rspice_veriloga::vm::VmError;
 
 fn bits(value: f64) -> String {
@@ -444,6 +444,65 @@ fn parameter_faults_require_an_executed_operand() {
                 d.try_resolve_parameter_defaults().is_err(),
                 p == 1.,
                 "{expr} at {p}"
+            );
+        }
+    }
+}
+
+#[test]
+fn guarded_delay_keeps_only_accepted_corners_across_rejection_and_restore() {
+    let fixture = DeviceFixture::compile(
+        "module guarded(p,en); inout p,en; electrical p,en;
+         analog I(p)<+absdelay(V(en)>0.5 ? V(p) : 0, V(en)>0.5 ? 0.5 : 0.25, 1);
+         endmodule",
+    );
+    let points = [(0., 0.), (0.25, 0.), (0.5, 1.), (0.75, 0.), (2., 0.)];
+    let source = DelayDriver::pwl(&points, 1e-9);
+    let enable = DelayDriver::Constant(1.);
+    let instance = || {
+        let mut device = fixture.device("X", &[1, 2]);
+        device.try_begin_analysis(2).unwrap();
+        device.plan_delay_inputs(2., |node| if node == 1 { &source } else { &enable });
+        device
+    };
+    let mut live = instance();
+    let mut resumed = instance();
+    for step in 0..=6 {
+        let time = f64::from(step) * 0.25;
+        let evaluate = |device: &mut VerilogADevice, input: f64| {
+            device.set_time(time);
+            device.set_timestep(if step == 0 { 0. } else { 0.25 });
+            device.update_voltages(&[input, 1.]);
+            let current = device.try_evaluate().unwrap()[0];
+            let arrives = device.delay_arrives_at(time).unwrap();
+            device
+                .stage_delay_corners((1..=3).contains(&step), arrives)
+                .unwrap();
+            (current, arrives)
+        };
+        if step == 2 {
+            let accepted = live.checkpoint_state().unwrap();
+            let mut snapshot = VerilogAEvaluationSnapshot::default();
+            live.capture_evaluation_state(&mut snapshot);
+            evaluate(&mut live, 42.);
+            live.set_time(accepted.accepted.time);
+            live.restore_evaluation_state(&snapshot).unwrap();
+            assert_eq!(live.checkpoint_state().unwrap(), accepted);
+        }
+        let input = if step == 2 { 1. } else { 0. };
+        let expected = (if step == 4 { 1. } else { 0. }, (3..=5).contains(&step));
+        assert_eq!(evaluate(&mut live, input), expected, "live at {time}");
+        live.try_advance_state().unwrap();
+        if step == 2 {
+            let saved = live.checkpoint_state().unwrap();
+            resumed.validate_checkpoint_state(&saved).unwrap();
+            resumed.apply_validated_checkpoint_state(&saved);
+        } else if step > 2 {
+            assert_eq!(evaluate(&mut resumed, input), expected, "resumed at {time}");
+            resumed.try_advance_state().unwrap();
+            assert_eq!(
+                live.checkpoint_state().unwrap(),
+                resumed.checkpoint_state().unwrap()
             );
         }
     }
