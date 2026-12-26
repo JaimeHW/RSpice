@@ -1237,6 +1237,7 @@ mod jfet_load;
 mod load_rows;
 mod network_load;
 mod quiet_step;
+mod solve_bound;
 mod state_advanced_mos;
 use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
 use network_load::{DeviceHistories, Junction, NetworkLoad};

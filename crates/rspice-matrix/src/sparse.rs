@@ -881,6 +881,13 @@ fn backward_error_tolerance(row_nnz: usize) -> Value {
     64.0 * Value::EPSILON * (row_nnz.saturating_add(1) as Value)
 }
 
+/// What a certified solve of a system of `unknowns` can leave of an equation
+/// at most, relative to the sum of its terms' magnitudes.
+#[inline]
+pub fn certified_backward_error(unknowns: usize) -> Value {
+    backward_error_tolerance(unknowns)
+}
+
 #[derive(Debug, Clone, Copy)]
 struct BackwardError {
     componentwise: Value,

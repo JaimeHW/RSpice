@@ -31,7 +31,7 @@ pub use sparse::{
     ComplexMatrix, ComplexTransposeBackwardErrorReport, CscIndex, CscPatternToken,
     LinearSolvePhaseTimes, RemainderTracking, SolverMark, SparseLuSolver, StaticMatrix,
     StaticMatrixSolverCheckpoint, TripletMatrix,
-    analyze_complex_transpose_solution_by_entry_visitor,
+    analyze_complex_transpose_solution_by_entry_visitor, certified_backward_error,
     certify_complex_transpose_solution_by_entry_visitor,
 };
 pub use team::{SharedTeam, WorkerTeam};

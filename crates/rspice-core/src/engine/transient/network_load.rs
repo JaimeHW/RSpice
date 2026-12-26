@@ -26,6 +26,7 @@ use super::load_rows::{
     BRANCHES_PER_BATCH, Balance, DeviceEntries, LEAVES, ROWS_PER_BATCH, RowTolerance, Rows,
     add_branch_terms, add_currents, row_products, share, stored_columns, take, vectorized,
 };
+use super::solve_bound::RowSums;
 use super::transistor_load::{
     EvaluationStep, HistoryPart, Kept, SLOPES, Settled, TERMINALS, Terminals, TransistorCharges,
     TransistorEvaluation, TransistorPiece, TransistorPlace, cards, least_gate_allowance,
@@ -238,9 +239,9 @@ pub(super) struct NetworkLoad {
     /// [`TRANSISTORS_PER_BATCH`].
     charged: Vec<Range<usize>>,
     behavioral: BehavioralPlaces,
-    /// Whether the circuit is of resistors, capacitors, windings and
-    /// independent sources alone.
-    passive: bool,
+    /// Of a circuit of resistors, capacitors, windings and independent
+    /// sources alone.
+    passive: Option<RowSums>,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
     /// Where the currents of the switches, the diodes and the transistors and
@@ -636,6 +637,11 @@ impl NetworkLoad {
             + mosfets.len().div_ceil(TRANSISTORS_PER_PIECE);
         let devices = diodes.len() + bipolars.len() + channels.len() + mosfets.len();
         let shares = devices >= WORTH_SHARING;
+        let passive = (branches == first_lead && conductances == 0).then(|| {
+            let inductions = inductions.iter();
+            let inductions = inductions.map(|winding| (winding.row, winding.inductance));
+            RowSums::of(circuit, &fixed, size, inductions)
+        });
         Some(Self {
             team: shares.then(|| matrix.team().clone()),
             fixed,
@@ -659,7 +665,7 @@ impl NetworkLoad {
             bipolars,
             channels,
             first_switch,
-            passive: branches == first_lead && conductances == 0,
+            passive,
             behavioral,
             first_junction,
             first_terminal,
@@ -786,7 +792,7 @@ impl NetworkLoad {
         solution: &[Value],
     ) -> Result<(), SimulationError> {
         let clock = circuit.device_evaluation_started();
-        if self.passive {
+        if self.passive.is_some() {
             self.evaluate_branches(circuit, solution);
             self.switches_settled = criteria.is_some();
             circuit.add_device_evaluation(clock);
@@ -1540,6 +1546,29 @@ impl NetworkLoad {
         // this one fails.
         self.factors.refused |= left_to_proof && self.factors.drift.is_some();
         solved
+    }
+
+    /// Whether `solved`, to which the system assembled last led from the
+    /// evaluated iterate in a step from `accepted`, is sure to pass
+    /// [`Self::balance`] without being evaluated.
+    pub(super) fn surely_balances(
+        &self,
+        engine: &Engine,
+        circuit: &CircuitData,
+        accepted: &[Value],
+        solved: &[Value],
+    ) -> bool {
+        let certified = solved.len() <= Engine::largest_certified_transient_solve();
+        certified
+            && self.passive.as_ref().is_some_and(|sums| {
+                sums.balance(
+                    circuit,
+                    (&self.coeff, self.dt),
+                    [accepted, &self.solution, solved],
+                    &self.residual,
+                    [engine.current_abstol(), engine.voltage_abstol()],
+                )
+            })
     }
 
     /// The accuracy test of an accepted step at `solution`, the evaluated

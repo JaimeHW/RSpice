@@ -495,8 +495,15 @@ impl QuietSteps {
             if !kept_factors && !engine.newton_solve_settled(circuit, state.matrix, solved) {
                 return Ok(Attempt::NotQuiet);
             }
-            if solved_at_once {
+            let balances = linear
+                && !kept_factors
+                && load.surely_balances(engine, circuit, state.solution, solved);
+            if solved_at_once || balances {
                 std::mem::swap(candidate, solved);
+                if cfg!(debug_assertions) && balances {
+                    load.evaluate(circuit, history, Some(criteria), candidate)?;
+                    debug_assert!(load.balance(engine, circuit) == Balance::Within);
+                }
                 break;
             }
             // The system a linear circuit solved is the one its answer is held

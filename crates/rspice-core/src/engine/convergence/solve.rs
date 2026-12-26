@@ -323,6 +323,12 @@ impl Engine {
         }
     }
 
+    /// The most unknowns whose [`Self::solve_transient_newton_iteration`]
+    /// answers only with a certified solution.
+    pub(in crate::engine) const fn largest_certified_transient_solve() -> usize {
+        EXTENDED_PRECISION_RETRY_UNKNOWNS
+    }
+
     /// Solve the linear system of one Newton iteration of a transient step.
     ///
     /// A wave of an N-port that carries nothing, such as the reflection of a
