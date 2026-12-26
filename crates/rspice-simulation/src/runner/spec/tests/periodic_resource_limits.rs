@@ -206,11 +206,11 @@ pub(super) fn run_consumer_with_limit_checks(
     if matches!(spec, AnalysisSpec::Psp { .. } | AnalysisSpec::Hbsp { .. }) {
         // Native scattering/covariance fits, but publishing the sideband paths
         // and direct aliases of this two-port fixture needs 684 scalar values.
-        // A shooting carrier is linearized about every harmonic its 128
-        // samples resolve, so on it projecting the orbit's 13 periodic
-        // unknowns over 65 harmonics, real and imaginary, needs 1690 first.
+        // The shooting carrier first projects 13 unknowns onto DC and the
+        // 63 harmonics below Nyquist on its 128-interval grid. Each
+        // coefficient occupies two scalar values.
         let requested_values = if matches!(spec, AnalysisSpec::Psp { .. }) {
-            1690
+            13 * (1 + 63) * 2
         } else {
             684
         };

@@ -116,17 +116,22 @@ fn transient_convergence_changes_dependency_artifact_identity() {
     ));
 }
 
+// The endpoint repeats phase zero. Resolving both quadratures of the
+// highest harmonic requires more than two intervals per cycle.
+const PSS_HARMONICS: usize = 8;
+const PSS_POINTS_PER_PERIOD: usize = 2 * PSS_HARMONICS + 1;
+
 fn pss_spec(method: PssMethod) -> AnalysisSpec {
     AnalysisSpec::Pss {
         method,
         fundamental_freq: 1.0,
         tone_sources: vec!["V1".to_owned()],
         tstab_periods: 10,
-        points_per_period: 16,
+        points_per_period: PSS_POINTS_PER_PERIOD,
         tolerance: 1.0e-6,
         oscillator_mode: false,
         oscillator_node: None,
-        num_harmonics: 8,
+        num_harmonics: PSS_HARMONICS,
         integration_method: None,
         tstab: 0.0,
         max_iterations: 100,
@@ -149,11 +154,11 @@ fn periodic_result_reading(
     private: bool,
 ) -> SimulationResult {
     let config = rspice_core::analysis::PssConfig::new(1.0)
-        .with_harmonics(8)
+        .with_harmonics(PSS_HARMONICS)
         .with_tolerance(1.0e-6)
         .with_max_iterations(100)
         .with_tstab_periods(10)
-        .with_points_per_period(16);
+        .with_points_per_period(PSS_POINTS_PER_PERIOD);
     let time = (0..=config.points_per_period)
         .map(|index| index as f64 / config.points_per_period as f64)
         .collect::<Vec<_>>();
@@ -239,11 +244,11 @@ fn authenticated_periodic_result() -> SimulationResult {
     )
     .unwrap();
     let config = rspice_core::analysis::PssConfig::new(1.0)
-        .with_harmonics(8)
+        .with_harmonics(PSS_HARMONICS)
         .with_tolerance(1.0e-6)
         .with_max_iterations(100)
         .with_tstab_periods(10)
-        .with_points_per_period(16);
+        .with_points_per_period(PSS_POINTS_PER_PERIOD);
     let operating_point = rspice_core::engine::Engine::default()
         .run_pss_operating_point_with_abort(&netlist, config, &rspice_core::abort_signal::NoAbort)
         .unwrap();
@@ -1016,7 +1021,9 @@ fn periodic_state_transfer_carries_device_values_over_the_period() {
         device: "X1".to_owned(),
         parameter: "gm".to_owned(),
         variable_units: Some("S".to_owned()),
-        values: (0..=16).map(|index| 1.0e-3 * index as f64).collect(),
+        values: (0..=PSS_POINTS_PER_PERIOD)
+            .map(|index| 1.0e-3 * index as f64)
+            .collect(),
     }];
     let producer = AnalysisInstanceId::new();
     let revision = ObjectRevision::new(9).unwrap();
