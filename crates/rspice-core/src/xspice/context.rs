@@ -584,6 +584,9 @@ pub struct CmContext {
     /// Whether this evaluation is a Newton load of an operating-point solve,
     /// whichever analysis type that solve evaluates with.
     operating_point_load: bool,
+    /// The level an operating-point solve holds a logic device at
+    /// ([`super::CodeModel::asked_level`]); none where it follows its inputs.
+    held_level: Option<Value>,
     /// Current iteration count (for convergence tracking)
     pub iteration: usize,
     /// Resource policy inherited from the owning simulation engine.
@@ -852,6 +855,7 @@ impl CmContext {
             call_type: CallType::Init,
             evaluation_phase: EvaluationPhase::DirectEvaluation,
             operating_point_load: false,
+            held_level: None,
             iteration: 0,
             resource_limits: crate::resource::ResourceLimits::default(),
             inputs: CopyOnWrite::default(),
@@ -2781,6 +2785,7 @@ impl CmContext {
             call_type,
             evaluation_phase,
             operating_point_load,
+            held_level,
             iteration,
             event_loads_revision,
             next_string_param_revision,
@@ -2837,6 +2842,7 @@ impl CmContext {
         self.call_type = *call_type;
         self.evaluation_phase = *evaluation_phase;
         self.operating_point_load = *operating_point_load;
+        self.held_level = *held_level;
         self.iteration = *iteration;
         self.event_loads_revision = *event_loads_revision;
         self.next_string_param_revision = *next_string_param_revision;
@@ -3601,6 +3607,18 @@ impl CmContext {
     #[doc(hidden)]
     pub fn is_dc_operating_point(&self) -> bool {
         self.is_dc() || self.operating_point_load
+    }
+
+    /// The level the operating-point solve holds this logic device at.
+    #[doc(hidden)]
+    pub fn held_level(&self) -> Option<Value> {
+        self.held_level
+    }
+
+    /// Hold a logic device at `level` through the operating-point loads that
+    /// follow, or let it follow its inputs.
+    pub(crate) fn hold_level(&mut self, level: Option<Value>) {
+        self.held_level = level;
     }
 
     /// Check if this is transient analysis

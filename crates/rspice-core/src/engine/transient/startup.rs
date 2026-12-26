@@ -1,5 +1,6 @@
 use super::super::convergence::AcceptedTransientOperatingPointContract;
 use super::super::core::StartupVoltageConstraint;
+use super::super::logic_levels::LogicLevels;
 use super::{
     AbortSignal, AnalysisCommand, Engine, Netlist, SOURCE_ACTIVE_DELTA, STARTUP_RECOVERY_DELTA_V,
     SimulationError, SpiceDialect, Value,
@@ -646,24 +647,62 @@ impl Engine {
         // voltage. Keep `.NODESET` in the broader startup-hint
         // set instead: it may guide Newton, but it must not alter the final
         // equation contract.
-        let transient_op = if circuit.has_nonlinear_devices() {
-            self.solve_nonlinear_transient_op_with_node_hints_and_abort(
-                circuit,
-                matrix,
-                0.0,
-                &transient_node_hints,
-                &transient_ic_constraints,
-                abort,
-            )
-        } else {
-            self.solve_linear_transient_operating_point_with_constraints_and_abort(
-                circuit,
-                matrix,
-                0.0,
-                &transient_ic_constraints,
-                abort,
-            )
+        let solve = |circuit: &mut crate::circuit::CircuitData,
+                     matrix: &mut crate::solver::StaticMatrix| {
+            if circuit.has_nonlinear_devices() {
+                self.solve_nonlinear_transient_op_with_node_hints_and_abort(
+                    circuit,
+                    matrix,
+                    0.0,
+                    &transient_node_hints,
+                    &transient_ic_constraints,
+                    abort,
+                )
+            } else {
+                self.solve_linear_transient_operating_point_with_constraints_and_abort(
+                    circuit,
+                    matrix,
+                    0.0,
+                    &transient_ic_constraints,
+                    abort,
+                )
+            }
         };
+        let transient_op = solve(circuit, matrix);
+        // Where the circuit's logic is what kept every solve from settling:
+        // see `logic_levels`.
+        let from_logic_levels =
+            |circuit: &mut crate::circuit::CircuitData,
+             matrix: &mut crate::solver::StaticMatrix| {
+                let mut contract = None;
+                let levels = self.walk_logic_levels(
+                    circuit,
+                    matrix,
+                    crate::xspice::AnalysisType::Transient,
+                    abort,
+                    |circuit, matrix| {
+                        let solution = solve(circuit, matrix)?;
+                        contract = solution.accepted_contract;
+                        Ok(solution.values)
+                    },
+                )?;
+                let solution = match levels {
+                    None => return Ok(None),
+                    Some(LogicLevels::Settled(solution)) => solution,
+                    Some(LogicLevels::Oscillating { solution, instance }) => {
+                        log::info!(
+                            "The circuit oscillates and has no operating point. The transient starts \
+                         with the output of {instance} at one of its levels."
+                        );
+                        solution
+                    }
+                };
+                Ok::<_, SimulationError>(Some((
+                    solution,
+                    InitialSolutionMode::TransientOperatingPoint,
+                    contract,
+                )))
+            };
 
         let mut nonfinite_startup_failure = None;
         match transient_op {
@@ -734,6 +773,11 @@ impl Engine {
                         )?
                     {
                         return Ok((solution, InitialSolutionMode::TransientOperatingPoint, None));
+                    }
+                    if transient_err.nonfinite_trial().is_none()
+                        && let Some(start) = from_logic_levels(circuit, matrix)?
+                    {
+                        return Ok(start);
                     }
                     // Fail closed if the constrained equations still cannot be
                     // satisfied at t=0.
@@ -815,6 +859,10 @@ impl Engine {
         // accepted and hide its refusal, so the refusal ends the run.
         if let Some(error) = nonfinite_startup_failure {
             return Err(error);
+        }
+
+        if let Some(start) = from_logic_levels(circuit, matrix)? {
+            return Ok(start);
         }
 
         if let Some(seed) = self.t0_linearized_transient_startup_seed(circuit, matrix, abort)? {

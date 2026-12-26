@@ -1057,6 +1057,15 @@ impl CodeModel for LogicModel {
         true
     }
 
+    fn asked_level(&self, ctx: &CmContext) -> Option<Value> {
+        match self.decision {
+            Decision::Gate { .. } | Decision::Schmitt(_) if self.stage.initial.is_none() => {
+                Some(ctx.state(slot::DESIRED))
+            }
+            _ => None,
+        }
+    }
+
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         ctx.allocate_states(slot::COUNT);
         Ok(())
@@ -1069,15 +1078,17 @@ impl CodeModel for LogicModel {
         let (level, q, qb) = if ctx.is_dc_operating_point() || !ctx.is_transient() {
             let (inputs, desired, state) = self.decide(
                 ctx,
-                ctx.state_prev(slot::DESIRED),
+                (ctx.held_level()).unwrap_or_else(|| ctx.state_prev(slot::DESIRED)),
                 ctx.state_prev(slot::STATE),
                 true,
             );
             // A gate or Schmitt trigger given `IC` drives it here, and its
-            // function takes over `Td` after time zero.
+            // function takes over `Td` after time zero. So does one held at a
+            // level its inputs do not ask for.
             let held = match (&self.decision, stage.initial) {
-                (Decision::Sequential { .. }, _) | (_, None) => None,
+                (Decision::Sequential { .. }, _) => None,
                 (_, Some(high)) => Some(word(high, !high)),
+                (_, None) => ctx.held_level().filter(|&level| level != desired),
             };
             let level = held.unwrap_or(desired);
             let (high, high_b) = bits(level);

@@ -231,6 +231,10 @@ impl CodeModel for MetadataOverlayModel {
         self.inner.event_sources_are_complete()
     }
 
+    fn asked_level(&self, ctx: &CmContext) -> Option<Value> {
+        self.inner.asked_level(ctx)
+    }
+
     fn event_state(&self, ctx: &CmContext) -> Option<super::XspiceEventState> {
         self.inner.event_state(ctx)
     }

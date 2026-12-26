@@ -1251,3 +1251,106 @@ R1 o 0 1k
     );
     assert!(refusal.contains("not both"), "{refusal}");
 }
+
+/// The mean period of the last rises of `node` through `level`.
+fn period(deck: &str, stop: f64, step: f64, node: &str, level: f64) -> f64 {
+    let tran = Engine::default()
+        .run_tran(&parse(deck), stop, step)
+        .expect("transient solves");
+    let wave = tran.try_voltage_waveform_named(node).expect("the node");
+    let rises: Vec<f64> = (1..wave.len())
+        .filter(|&i| wave[i - 1] < level && wave[i] >= level)
+        .map(|i| {
+            let (t0, t1) = (tran.time[i - 1], tran.time[i]);
+            t0 + (t1 - t0) * (level - wave[i - 1]) / (wave[i] - wave[i - 1])
+        })
+        .collect();
+    assert!(rises.len() >= 4, "{node} rose at {rises:?} only");
+    (rises[rises.len() - 1] - rises[1]) / (rises.len() - 2) as f64
+}
+
+#[test]
+fn logic_that_drives_its_own_input_oscillates_from_the_start_of_a_transient() {
+    // The capacitor swings between the trip points `low` and `high`, halfway
+    // about half the supply, and carries on for `late` after each: the delays
+    // and half the edges. LTspice 26.1.1 starts these from zero volts.
+    let relaxation = |supply: f64, low: f64, tau: f64, late: f64| {
+        let turned = low * (-late / tau).exp();
+        2.0 * (late + tau * ((supply - turned) / low).ln())
+    };
+    let comparator = "* a comparator charging the capacitor at its own input
+A1 0 m 0 0 0 0 out 0 SCHMITT VT=-2.5 VH=0.5 VHIGH=5 VLOW=0 TD=100n TRISE=10n
+R1 out m 10k
+C1 m 0 10n
+.end
+";
+    let expected = relaxation(5.0, 2.0, 100e-6, 105e-9);
+    let actual = period(comparator, 1e-3, 1e-6, "m", 2.5);
+    assert_close(
+        "comparator / us",
+        actual * 1e6,
+        expected * 1e6,
+        1e-3 * expected * 1e6,
+    );
+
+    let gated = "* a comparator and a gate in one loop
+V1 en 0 1
+A1 0 m 0 0 0 0 x 0 SCHMITT VT=-0.5 VH=0.1 TD=100n TRISE=10n
+A2 x en 0 0 0 0 y 0 AND TD=100n TRISE=10n
+R1 y m 10k
+C1 m 0 1n
+.end
+";
+    let expected = relaxation(1.0, 0.4, 10e-6, 210e-9);
+    let actual = period(gated, 100e-6, 100e-9, "m", 0.5);
+    assert_close(
+        "gated / us",
+        actual * 1e6,
+        expected * 1e6,
+        1e-3 * expected * 1e6,
+    );
+
+    // One edge travels round a ring, 105 ns to the middle of each inverter's
+    // edge and twice round a period, as it does in LTspice where one inverter
+    // is given an IC, and not one edge in every inverter at once.
+    let ring = "* a ring of three inverters
+A1 c 0 0 0 0 a 0 0 BUF TD=100n TRISE=10n
+A2 a 0 0 0 0 b 0 0 BUF TD=100n TRISE=10n
+A3 b 0 0 0 0 c 0 0 BUF TD=100n TRISE=10n
+.end
+";
+    assert_close(
+        "ring / ns",
+        period(ring, 5e-6, 10e-9, "a", 0.5) * 1e9,
+        630.0,
+        0.63,
+    );
+
+    let refusal = Engine::default()
+        .run_dc_op(&parse(comparator))
+        .expect_err("the comparator has no operating point")
+        .to_string();
+    assert!(
+        refusal.contains("A1") && refusal.contains("IC=0 or IC=1"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn gates_that_hold_each_other_have_an_operating_point() {
+    // Two NORs with both inputs low: either may be high, never both or none.
+    let deck = "* latch
+V1 s 0 0
+A1 s qb 0 0 0 q 0 0 OR TD=10n
+A2 0 q 0 0 0 qb 0 0 OR TD=10n
+.end
+";
+    let op = Engine::default()
+        .run_dc_op(&parse(deck))
+        .expect("OP solves");
+    let node = |name: &str| op.try_voltage_named(name).unwrap();
+    assert_close("q + qb", node("q") + node("qb"), 1.0, 1e-9);
+    assert_close("q * qb", node("q") * node("qb"), 0.0, 1e-9);
+    let held = tran_at(deck, 1e-6, 10e-9, &[("q", 0.0), ("q", 1e-6)]);
+    assert_close("q stays", held[1], held[0], 1e-9);
+}

@@ -95,6 +95,7 @@ pub use transient::set_behavioral_rounding_floor;
 mod hb;
 mod health;
 mod held_findings;
+mod logic_levels;
 mod matrix;
 mod monte_carlo;
 pub use monte_carlo::{

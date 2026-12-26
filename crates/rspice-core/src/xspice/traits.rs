@@ -1031,6 +1031,14 @@ pub trait CodeModel: Send + Sync {
         false
     }
 
+    /// The output level a logic device's inputs asked for at its last
+    /// operating-point load. A device that answers takes a level it is held at
+    /// ([`super::CmContext::held_level`]) in place of this one. None for a
+    /// model whose outputs are no such choice.
+    fn asked_level(&self, _ctx: &super::CmContext) -> Option<Value> {
+        None
+    }
+
     /// The thermal-noise conductances of a converter's finite-resistance
     /// outputs at its present state, as `(output element, conductance)`.
     ///

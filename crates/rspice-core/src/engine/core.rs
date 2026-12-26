@@ -2272,7 +2272,36 @@ impl Engine {
         if !holds_initial_conditions {
             self.ensure_dc_paths_to_ground(circuit)?;
         }
-        let mut solution = match startup {
+        let mut solution = match self.solve_dc_startup(netlist, circuit, matrix, startup, abort) {
+            Ok(solution) => solution,
+            Err(error) => {
+                self.solve_with_logic_levels(circuit, matrix, error, abort, |circuit, matrix| {
+                    self.solve_dc_startup(netlist, circuit, matrix, startup, abort)
+                })?
+            }
+        };
+        // A solve that holds the `.IC` nodes deliberately replaces their
+        // authored KCL rows with ideal voltage constraints. It is a
+        // constrained state, not a physical unconstrained DC equilibrium, so
+        // reconstructing ordinary DC KCL here would apply the wrong equation
+        // contract.
+        if !holds_initial_conditions {
+            self.settle_and_check_dc_solution(circuit, matrix, &mut solution, abort)?;
+        }
+        Ok(solution)
+    }
+
+    /// The solve [`Self::solve_dc_operating_point_with_startup_and_abort`]
+    /// takes from `startup`.
+    fn solve_dc_startup(
+        &self,
+        netlist: &Netlist,
+        circuit: &mut crate::CircuitData,
+        matrix: &mut crate::solver::StaticMatrix,
+        startup: DcOpStartup<'_>,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<Vec<Value>, SimulationError> {
+        match startup {
             DcOpStartup::ForceInitialConditions => {
                 let hints = self.collect_initial_condition_hints(netlist, circuit);
                 if hints.is_empty() {
@@ -2342,16 +2371,7 @@ impl Engine {
                     self.solve_linear_with_abort(circuit, matrix, abort)
                 }
             }
-        }?;
-        // A solve that holds the `.IC` nodes deliberately replaces their
-        // authored KCL rows with ideal voltage constraints. It is a
-        // constrained state, not a physical unconstrained DC equilibrium, so
-        // reconstructing ordinary DC KCL here would apply the wrong equation
-        // contract.
-        if !holds_initial_conditions {
-            self.settle_and_check_dc_solution(circuit, matrix, &mut solution, abort)?;
         }
-        Ok(solution)
     }
 
     /// The matrix rows the initial conditions `constraints` hold.

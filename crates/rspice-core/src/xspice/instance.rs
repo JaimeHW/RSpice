@@ -2344,6 +2344,22 @@ impl XspiceInstance {
         self.model.event_moves(state, time)
     }
 
+    /// The output level this instance's inputs asked for at its last
+    /// operating-point load ([`super::CodeModel::asked_level`]).
+    pub(crate) fn asked_level(&self) -> Option<Value> {
+        self.model.asked_level(&self.context)
+    }
+
+    /// The level an operating-point solve holds this instance at.
+    pub(crate) fn held_level(&self) -> Option<Value> {
+        self.context.held_level()
+    }
+
+    /// Hold this instance at `level` in the operating-point loads that follow.
+    pub(crate) fn hold_level(&mut self, level: Option<Value>) {
+        self.context.hold_level(level);
+    }
+
     /// Whether the period map's recurrence can carry this instance
     /// ([`super::CodeModel::event_sources_are_complete`]).
     pub(crate) fn event_sources_are_complete(&self) -> bool {

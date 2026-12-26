@@ -6237,6 +6237,9 @@ impl Engine {
                 }
             }
         }
+        // From here on the logic a start without an operating point held at
+        // one level follows its inputs.
+        circuit.release_logic_levels();
 
         // Xyce's implicit transient policy uses the classic diode's native
         // `origFlag` status (limiter activity only) for ENFORCEDEVICECONV.
