@@ -878,14 +878,14 @@ mod derivative_domains {
     fn power_zero_guards_follow_runtime_exponent_and_preserve_integral_powers() {
         for arg in ["V(a)", "abs(V(a))"] {
             let mut dev = model(&format!("pow({arg},p)"));
-            // At the kink abs(x) takes the right derivative. A zero
-            // exponent is the constant 1, including the 0^0 convention.
+            // LRM 2.4 §4.3.1 gives abs(x) the negative slope at zero.
+            let unit = if arg == "V(a)" { 1.0 } else { -1.0 };
             for (p, value, gain) in [
                 (0.0, 1.0, 0.0),
-                (1.0, 0.0, 1.0),
+                (1.0, 0.0, unit),
                 (1.001, 0.0, 0.0),
                 (2.0, 0.0, 0.0),
-                (1.0, 0.0, 1.0),
+                (1.0, 0.0, unit),
             ] {
                 dev.try_set_parameter("p", p).unwrap();
                 check(&mut dev, 0.0, value, gain, arg);

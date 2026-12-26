@@ -199,6 +199,50 @@ fn inverse_hyperbolic_acosh_preserves_domain_and_boundary_checks() {
 }
 
 #[test]
+fn derivative_kinks_follow_verilog_ams_4_3_1() {
+    // At equality use the second operand of min/max, and the negative arm of abs.
+    for (expression, at, below, equal, above) in [
+        ("min(V(p),1.0)", 1.0_f64, 1., 0., 0.),
+        ("max(1.0,V(p))", 1., 0., 1., 1.),
+        ("min(2.0*V(p)-1.0,V(p))", 1., 2., 1., 1.),
+        ("max(V(p),2.0*V(p)-1.0)", 1., 1., 2., 2.),
+        ("abs(V(p))", 0., -1., -1., 1.),
+        ("abs(V(p))", -0., -1., -1., 1.),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module kink(p,q); inout p,q; electrical p,q;
+             analog begin I(p)<+{expression}; I(q)<+ddx({expression},V(p)); end endmodule"
+        ));
+        let mut dev = fixture.device("X", &[1, 2]);
+        for (v, slope) in [(at.next_down(), below), (at, equal), (at.next_up(), above)] {
+            let bias = [v, 0.];
+            dev.update_voltages(&bias);
+            assert_eq!(dev.try_evaluate().unwrap()[1], slope, "{expression} at {v}");
+            let mut dc = 0.;
+            dev.try_stamp(
+                &bias,
+                |r, c, g| {
+                    if (r, c) == (0, 0) {
+                        dc += g
+                    }
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            assert_eq!(dc, slope, "{expression} at {v}");
+            let mut ac = 0.;
+            dev.try_stamp_small_signal_complex(&bias, 1e3, |r, c, g, _| {
+                if (r, c) == (0, 0) {
+                    ac += g
+                }
+            })
+            .unwrap();
+            assert_eq!(ac, slope, "{expression} at {v}");
+        }
+    }
+}
+
+#[test]
 fn extrema_values_and_derivatives_ignore_inactive_nan_and_infinite_slopes() {
     for (expression, p) in [
         ("max(V(p),sqrt(V(q)))", 1.0),

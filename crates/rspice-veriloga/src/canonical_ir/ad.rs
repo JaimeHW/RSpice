@@ -2008,12 +2008,13 @@ impl<'a> ScalarDdxBuilder<'a> {
                 })
             }
             CfgBinaryOp::Min | CfgBinaryOp::Max => {
-                // Compare with the selected primal: the numeric operand wins
-                // over NaN and equal finite operands select the left tangent.
+                // LRM 2.4 §4.3.1 takes the second tangent on equality.
+                // Testing the selected value against the right operand
+                // also keeps a number ahead of an inactive NaN.
                 let selected = self.push_binary(op, left, right);
-                let takes_left =
-                    self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, selected, left);
-                self.select_derivative(takes_left, d_left, d_right)
+                let takes_right =
+                    self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, selected, right);
+                self.select_derivative(takes_right, d_right, d_left)
             }
             CfgBinaryOp::Hypot => {
                 if d_left.is_none() && d_right.is_none() {
@@ -2136,7 +2137,7 @@ impl<'a> ScalarDdxBuilder<'a> {
             }
             CfgUnaryOp::Abs => {
                 let zero = self.constant(0.0);
-                let positive = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Ge, input, zero);
+                let positive = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Gt, input, zero);
                 let two = self.constant(2.0);
                 let doubled = self.push_binary(CfgBinaryOp::Mul, two, positive);
                 self.push_binary(CfgBinaryOp::Sub, doubled, self.one)
@@ -3464,9 +3465,9 @@ impl<'a> AdBuilder<'a> {
             }
             CfgBinaryOp::Min | CfgBinaryOp::Max => {
                 let selected = self.push_binary(op, left, right);
-                let takes_left =
-                    self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, selected, left);
-                self.select_derivative(takes_left, d_left, d_right, target)
+                let takes_right =
+                    self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Eq, selected, right);
+                self.select_derivative(takes_right, d_right, d_left, target)
             }
             CfgBinaryOp::Hypot => {
                 if d_left.is_none() && d_right.is_none() {
@@ -3581,10 +3582,10 @@ impl<'a> AdBuilder<'a> {
                 return (CfgBinaryOp::Div, denominator);
             }
             // sign(x), written so the derivative is +1 or -1 rather than a
-            // branch: 2*(x >= 0) - 1.
+            // branch: 2*(x > 0) - 1 (LRM 2.4 §4.3.1).
             CfgUnaryOp::Abs => {
                 let zero = self.constant(0.0);
-                let positive = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Ge, input, zero);
+                let positive = self.push_typed(CfgValueType::Boolean, CfgBinaryOp::Gt, input, zero);
                 let two = self.constant(2.0);
                 let doubled = self.push_binary(CfgBinaryOp::Mul, two, positive);
                 let one = self.one;

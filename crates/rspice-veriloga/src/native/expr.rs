@@ -5328,7 +5328,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower(args[0])?;
                 self.push(NativeOp::Const(0.0))?;
-                self.append_compare("Ge")?;
+                self.append_compare("Gt")?;
                 self.push(NativeOp::Const(1.0))?;
                 self.push(NativeOp::Const(-1.0))?;
                 self.append_ifelse()?;
@@ -5399,10 +5399,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                         ExtremumOp::Max
                     },
                 )?;
-                self.lower(args[0])?;
+                self.lower(args[1])?;
                 self.append_compare("Eq")?;
-                self.lower_derivative(args[0], wrt)?;
                 self.lower_derivative(args[1], wrt)?;
+                self.lower_derivative(args[0], wrt)?;
                 self.append_ifelse()
             }
             "asin" => self.lower_asin_derivative(name, args, wrt),
@@ -5551,7 +5551,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.require_intrinsic_arity(name, args, 1)?;
                 self.lower(args[0])?;
                 self.push(NativeOp::Const(0.0))?;
-                self.append_compare("Ge")?;
+                self.append_compare("Gt")?;
                 self.push(NativeOp::Const(1.0))?;
                 self.push(NativeOp::Const(-1.0))?;
                 self.append_ifelse()?;
@@ -5717,10 +5717,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                         ExtremumOp::Max
                     },
                 )?;
-                self.lower(args[0])?;
+                self.lower(args[1])?;
                 self.append_compare("Eq")?;
-                self.lower_second_derivative(args[0], first, second)?;
                 self.lower_second_derivative(args[1], first, second)?;
+                self.lower_second_derivative(args[0], first, second)?;
                 self.append_ifelse()
             }
             "simparam" => self.lower_simparam_action(name, args, true, |this, fallback| {

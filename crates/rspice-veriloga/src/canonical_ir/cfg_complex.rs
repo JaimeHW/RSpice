@@ -222,7 +222,14 @@ impl CfgScalar for ComplexStep {
     /// Not the complex modulus: `|z|` would discard the perturbation. The real
     /// function is `sign(x) * x`, and this follows the branch the primal took.
     fn abs(self) -> Self {
-        if self.re < 0.0 { self.neg() } else { self }
+        Self::new(
+            self.re.abs(),
+            if self.re > 0.0 { self.im } else { -self.im },
+        )
+    }
+
+    fn extremum_tie(self, second: Self) -> Self {
+        Self::new(self.re, second.im)
     }
 
     fn sin(self) -> Self {

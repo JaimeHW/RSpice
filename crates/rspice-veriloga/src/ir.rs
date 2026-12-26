@@ -5597,10 +5597,10 @@ pub mod autodiff {
                 let outer_deriv = match func {
                     IrFunction::Abs => {
                         let zero = constant!(0.0);
-                        let nonneg = binary!(BinaryOp::Ge, inner, zero);
+                        let positive = binary!(BinaryOp::Gt, inner, zero);
                         let one = constant!(1.0);
                         let minus_one = constant!(-1.0);
-                        arena.push(Node::Conditional(nonneg, one, minus_one))
+                        arena.push(Node::Conditional(positive, one, minus_one))
                     }
                     IrFunction::Exp | IrFunction::ExpM1 => {
                         arena.push_call(IrFunction::Exp, &[inner])
@@ -5773,11 +5773,12 @@ pub mod autodiff {
                 b: Some(right),
             } => {
                 // The selected primal identifies its tangent even when the
-                // other operand is NaN. Equal finite operands take the left.
-                let condition = binary!(BinaryOp::Eq, expr, left);
+                // other operand is NaN. At equality use the second tangent
+                // as specified in Verilog-AMS 2.4 §4.3.1.
+                let condition = binary!(BinaryOp::Eq, expr, right);
                 let dl = differentiate!(left);
                 let dr = differentiate!(right);
-                arena.push(Node::Conditional(condition, dl, dr))
+                arena.push(Node::Conditional(condition, dr, dl))
             }
 
             Node::CallSpilled {

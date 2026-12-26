@@ -845,8 +845,8 @@ fn truthy<S: CfgScalar>(value: S) -> bool {
 
 /// `min`/`max` as the backend selects them.
 ///
-/// Preserve the complete selected scalar, including its tangent. A number wins
-/// over NaN, and finite ties select the left operand like symbolic AD.
+/// Prefer numbers over NaN. A tie preserves the left value but takes
+/// the right tangent, as in symbolic AD.
 fn extremum<S: CfgScalar>(op: ExtremumOp, left: S, right: S) -> S {
     let (a, b) = (left.real(), right.real());
     if a.is_nan() {
@@ -855,9 +855,12 @@ fn extremum<S: CfgScalar>(op: ExtremumOp, left: S, right: S) -> S {
     if b.is_nan() {
         return left;
     }
+    if a == b {
+        return left.extremum_tie(right);
+    }
     let takes_left = match op {
-        ExtremumOp::Min => a <= b,
-        ExtremumOp::Max => a >= b,
+        ExtremumOp::Min => a < b,
+        ExtremumOp::Max => a > b,
     };
     if takes_left { left } else { right }
 }

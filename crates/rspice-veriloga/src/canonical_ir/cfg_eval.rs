@@ -37,6 +37,12 @@ pub trait CfgScalar: Copy {
     fn from_f64(value: f64) -> Self;
     fn real(self) -> f64;
 
+    /// The primal keeps the first operand's signed zero. Scalars carrying
+    /// a tangent use the second operand's perturbation (LRM 2.4 §4.3.1).
+    fn extremum_tie(self, _second: Self) -> Self {
+        self
+    }
+
     /// A proven zero, including every derivative component. A zero real
     /// part alone does not make a complex-step coefficient inactive.
     fn is_exact_zero(self) -> bool {
@@ -1841,14 +1847,20 @@ pub(super) fn apply_binary<S: CfgScalar>(op: CfgBinaryOp, left: S, right: S) -> 
         // Selecting rather than computing keeps the derivative on the operand
         // that actually won, which is what a hand-written `fmin` does too.
         CfgBinaryOp::Min => {
-            if !left.real().is_nan() && (left.real() <= right.real() || right.real().is_nan()) {
+            if left.real() == right.real() {
+                left.extremum_tie(right)
+            } else if !left.real().is_nan() && (left.real() < right.real() || right.real().is_nan())
+            {
                 left
             } else {
                 right
             }
         }
         CfgBinaryOp::Max => {
-            if !left.real().is_nan() && (left.real() >= right.real() || right.real().is_nan()) {
+            if left.real() == right.real() {
+                left.extremum_tie(right)
+            } else if !left.real().is_nan() && (left.real() > right.real() || right.real().is_nan())
+            {
                 left
             } else {
                 right

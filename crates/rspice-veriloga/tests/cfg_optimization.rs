@@ -143,11 +143,11 @@ fn extrema_derivative_only_optimization_retains_checked_predicates() {
 }
 
 #[test]
-fn extrema_select_the_left_tangent_on_finite_ties() {
+fn extrema_select_the_second_tangent_on_finite_ties() {
     for op in ["min", "max"] {
         for (left, right, bias, expected) in [
-            ("V(p)", "2.0*V(q)", [2.0, 1.0], [1.0_f64, 0.0]),
-            ("-0.0*V(p)", "0.0*V(q)", [1.0, 1.0], [-0.0, 0.0]),
+            ("V(p)", "2.0*V(q)", [2.0, 1.0], [0.0_f64, 2.0]),
+            ("-0.0*V(p)", "0.0*V(q)", [1.0, 1.0], [0.0, 0.0]),
         ] {
             let artifact = artifact(&format!(
                 "module tie(p,q); inout p,q; electrical p,q; analog I(p)<+{op}({left},{right}); endmodule"
