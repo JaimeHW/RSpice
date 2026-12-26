@@ -178,21 +178,15 @@ impl Terminator {
     }
 
     /// Every value this terminator reads, in a fixed order.
-    fn uses(&self) -> Vec<ValueId> {
-        match self {
-            Self::Return(value) => vec![*value],
-            Self::Jump(edge) => edge.arguments.to_vec(),
-            Self::Branch {
-                condition,
-                then_edge,
-                else_edge,
-            } => {
-                let mut uses = vec![*condition];
-                uses.extend(then_edge.arguments.iter().copied());
-                uses.extend(else_edge.arguments.iter().copied());
-                uses
-            }
-        }
+    fn uses(&self) -> impl Iterator<Item = ValueId> {
+        let first = match self {
+            Self::Return(value) => Some(*value),
+            Self::Branch { condition, .. } => Some(*condition),
+            Self::Jump(_) => None,
+        };
+        first
+            .into_iter()
+            .chain(self.edges().flat_map(|edge| edge.arguments.iter().copied()))
     }
 }
 
