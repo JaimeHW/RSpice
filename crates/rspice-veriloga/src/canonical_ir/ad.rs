@@ -1917,9 +1917,15 @@ impl<'a> ScalarDdxBuilder<'a> {
             },
             CfgBinaryOp::Mul => match (d_left, d_right) {
                 (Some(a), Some(b)) => {
-                    let first = self.push_binary(CfgBinaryOp::Mul, a, right);
-                    let second = self.push_binary(CfgBinaryOp::Mul, b, left);
-                    Some(self.push_binary(CfgBinaryOp::Add, first, second))
+                    // Unlike two separate products, the shared primitive
+                    // can recover a finite cancellation after overflow.
+                    Some(self.push(
+                        CfgValueType::Real,
+                        CfgValueKind::SumProductsDiv {
+                            terms: vec![(a, right), (b, left)],
+                            divisor: self.one,
+                        },
+                    ))
                 }
                 (Some(a), None) => Some(self.scale_tangent(a, right)),
                 (None, Some(b)) => Some(self.scale_tangent(b, left)),
@@ -3424,6 +3430,21 @@ impl<'a> AdBuilder<'a> {
             },
             CfgBinaryOp::Mul => match (d_left, d_right) {
                 (Some(d_left), Some(d_right)) => {
+                    // Disjoint directions cannot cancel. Keep their narrow
+                    // scales and only widen on the addition as before.
+                    let a = self.shape_of(d_left).expect("packed left tangent");
+                    let b = self.shape_of(d_right).expect("packed right tangent");
+                    let overlap = a == b
+                        || self.shapes[usize::from(a)]
+                            .iter()
+                            .any(|lane| self.shapes[usize::from(b)].binary_search(lane).is_ok());
+                    if overlap {
+                        return self.sum_products_div(
+                            vec![(d_left, right), (d_right, left)],
+                            self.one,
+                            target,
+                        );
+                    }
                     let first = self.scale(d_left, right);
                     let second = self.scale(d_right, left);
                     Some(self.lane_binary(CfgBinaryOp::Add, first, second, target))

@@ -4259,11 +4259,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 }
                 self.lower_derivative(left, wrt)?;
                 self.lower(right)?;
-                self.append_arithmetic("Mul")?;
-                self.lower(left)?;
                 self.lower_derivative(right, wrt)?;
-                self.append_arithmetic("Mul")?;
-                self.append_arithmetic("Add")
+                self.lower(left)?;
+                self.push(NativeOp::Const(1.0))?;
+                self.append_sum_products_div(2)
             }
             "Div" => {
                 let left_zero = self.expr_derivative_is_zero(left, wrt)?;
@@ -4348,44 +4347,34 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 let right_a_zero = self.expr_derivative_is_zero(right, first)?;
                 let right_b_zero = self.expr_derivative_is_zero(right, second)?;
 
-                let mut emitted = false;
+                let mut terms = 0;
                 if !left_ab_zero {
                     self.lower_second_derivative(left, first, second)?;
                     self.lower(right)?;
-                    self.append_arithmetic("Mul")?;
-                    emitted = true;
+                    terms += 1;
                 }
                 if !(left_a_zero || right_b_zero) {
                     self.lower_derivative(left, first)?;
                     self.lower_derivative(right, second)?;
-                    self.append_arithmetic("Mul")?;
-                    if emitted {
-                        self.append_arithmetic("Add")?;
-                    }
-                    emitted = true;
+                    terms += 1;
                 }
                 if !(left_b_zero || right_a_zero) {
                     self.lower_derivative(left, second)?;
                     self.lower_derivative(right, first)?;
-                    self.append_arithmetic("Mul")?;
-                    if emitted {
-                        self.append_arithmetic("Add")?;
-                    }
-                    emitted = true;
+                    terms += 1;
                 }
                 if !right_ab_zero {
                     self.lower_second_derivative(right, first, second)?;
                     self.lower(left)?;
-                    self.append_arithmetic("Mul")?;
-                    if emitted {
-                        self.append_arithmetic("Add")?;
-                    }
-                    emitted = true;
+                    terms += 1;
                 }
-                if emitted {
-                    Ok(())
-                } else {
-                    self.push(NativeOp::Const(0.0))
+                match terms {
+                    0 => self.push(NativeOp::Const(0.0)),
+                    1 => self.append_arithmetic("Mul"),
+                    _ => {
+                        self.push(NativeOp::Const(1.0))?;
+                        self.append_sum_products_div(terms)
+                    }
                 }
             }
             "Div" => self.lower_div_second_derivative(left, right, first, second),

@@ -308,6 +308,42 @@ fn atan2_avoids_overflow_in_normalized_cross_products() {
 }
 
 #[test]
+fn product_cancellation_recovers_only_finite_derivative_orders() {
+    let product = "(1e308*(V(p)-1.0)+2.0)*(2.0-1e308*(V(p)-1.0))";
+    check(product, &[(1., 4., 0.)]);
+    for (expression, derivative) in [
+        (product, 0.),
+        ("hypot(1e200,1e-200+1e300*(V(p)-1.0))", 1e-100_f64),
+    ] {
+        let source = format!(
+            "module singular(p); inout p; electrical p;
+            analog I(p)<+ddx({expression},V(p)); endmodule"
+        );
+        let fixture = DeviceFixture::compile(&source);
+        let mut device = fixture.device("X", &[1]);
+        device.update_voltages(&[1.]);
+        let value = device.try_evaluate().unwrap()[0];
+        assert!(
+            close(value, derivative, derivative.abs()),
+            "{expression}: {value}"
+        );
+        // The explicit first derivative is finite. Its own slope exceeds
+        // binary64, so no part of that stamp may reach the solver.
+        let error = device
+            .try_stamp(
+                &[1.],
+                |_, _, _| panic!("partial Jacobian for {expression}"),
+                |_, _| panic!("partial RHS for {expression}"),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            rspice_veriloga::vm::VmError::InvalidNumericResult(_)
+        ));
+    }
+}
+
+#[test]
 fn tiny_literal_scales_rescue_a_finite_sum_of_tangents() {
     let f = "1e-308*(1e308*V(p)*(V(p)-1.0)+1e308*(V(p)-1.0))";
     check(f, &[(1., 0., 2.)]);

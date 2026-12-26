@@ -5436,10 +5436,17 @@ pub mod autodiff {
                                 return binary!(BinaryOp::Mul, half, doubled);
                             }
                         }
-                        // Product rule: d(f*g) = f'*g + f*g'
-                        let from_left = binary!(BinaryOp::Mul, dl, right);
-                        let from_right = binary!(BinaryOp::Mul, left, dr);
-                        binary!(BinaryOp::Add, from_left, from_right)
+                        // Keep both products together for overflow recovery.
+                        // A structural zero restores the one-product path
+                        // here or when the remaining operands simplify.
+                        if matches!(arena.node(dl), Node::Const(0.0)) {
+                            return binary!(BinaryOp::Mul, left, dr);
+                        }
+                        if matches!(arena.node(dr), Node::Const(0.0)) {
+                            return binary!(BinaryOp::Mul, dl, right);
+                        }
+                        let one = constant!(1.0);
+                        arena.push_call(IrFunction::SumProductsDiv, &[dl, right, dr, left, one])
                     }
                     BinaryOp::Div => {
                         let dr = simplify_from(arena, dr, Some(primal_len));
@@ -6695,7 +6702,13 @@ pub mod autodiff {
                             None
                         };
                         if let Some(factor) = factor {
+                            if matches!(*arena.node(divisor), Node::Const(1.0)) {
+                                return factor;
+                            }
                             return arena.push(Node::Binary(BinaryOp::Div, factor, divisor));
+                        }
+                        if matches!(*arena.node(divisor), Node::Const(1.0)) {
+                            return arena.push(Node::Binary(BinaryOp::Mul, live[0], live[1]));
                         }
                     }
                     live.push(divisor);
