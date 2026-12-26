@@ -2687,6 +2687,18 @@ impl BehavioralCurrentSource {
         solution: &[Value],
         time: Value,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.stamp_with_correction(matrix, rhs, solution, time, &mut [], [usize::MAX; 2])
+    }
+
+    fn stamp_with_correction(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        errors: &mut [Value],
+        slots: [usize; 2],
+    ) -> Result<(), BehavioralEvaluationError> {
         let i_affine = self.linearize_expression(solution, time)?;
         self.record_stamp(solution, time);
         let np = self.node_pos;
@@ -2768,33 +2780,28 @@ impl BehavioralCurrentSource {
             }
         }
 
-        if np > 0 {
-            let rhs_slot = rhs.get_mut(np - 1).ok_or_else(|| {
-                self.stamp_error(
-                    time,
-                    format!("RHS row {} is outside the MNA system", np - 1),
-                )
-            })?;
-            let updated = *rhs_slot - i_affine;
-            if !updated.is_finite() {
-                return Err(self.nonfinite_error("positive-node RHS stamp", time, updated));
-            }
-            *rhs_slot = updated;
-            self.stamps[0].rows[0] = updated.abs();
+        if np == nn {
+            return Ok(());
         }
-        if nn > 0 {
-            let rhs_slot = rhs.get_mut(nn - 1).ok_or_else(|| {
-                self.stamp_error(
-                    time,
-                    format!("RHS row {} is outside the MNA system", nn - 1),
-                )
+        for (side, node, term, label) in [
+            (0, np, -i_affine, "positive-node RHS stamp"),
+            (1, nn, i_affine, "negative-node RHS stamp"),
+        ] {
+            let Some(row) = node.checked_sub(1) else {
+                continue;
+            };
+            let sum = rhs.get_mut(row).ok_or_else(|| {
+                self.stamp_error(time, format!("RHS row {row} is outside the MNA system"))
             })?;
-            let updated = *rhs_slot + i_affine;
-            if !updated.is_finite() {
-                return Err(self.nonfinite_error("negative-node RHS stamp", time, updated));
+            if let Some(error) = errors.get_mut(slots[side]) {
+                crate::numerics::compensated_add(sum, error, term);
+            } else {
+                *sum += term;
             }
-            *rhs_slot = updated;
-            self.stamps[0].rows[1] = updated.abs();
+            if !sum.is_finite() {
+                return Err(self.nonfinite_error(label, time, *sum));
+            }
+            self.stamps[0].rows[side] = sum.abs();
         }
         Ok(())
     }
@@ -2920,6 +2927,15 @@ pub struct LinearizationTolerances {
     pub relative: Value,
     pub voltage: Value,
     pub current: Value,
+}
+
+/// Cached incidence and per-assembly scratch. Kept outside the behavioral
+/// history so timestep retries never copy the compensation vector.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct BehavioralRhs {
+    incidence: Option<Arc<super::current_rows::CurrentRows>>,
+    errors: Vec<Value>,
 }
 
 /// Storage for behavioral sources (not SoA due to compiled programs)
@@ -3221,11 +3237,66 @@ impl BehavioralSources {
         num_nodes: usize,
         time: Value,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.stamp_all_with_scratch(
+            matrix,
+            rhs,
+            solution,
+            num_nodes,
+            time,
+            &mut BehavioralRhs::default(),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn stamp_all_with_scratch(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        num_nodes: usize,
+        time: Value,
+        scratch: &mut BehavioralRhs,
+    ) -> Result<(), BehavioralEvaluationError> {
         for vs in &mut self.voltage_sources {
             vs.stamp(matrix, rhs, solution, num_nodes, time)?;
         }
-        for cs in &mut self.current_sources {
-            cs.stamp(matrix, rhs, solution, time)?;
+        let currents = &mut self.current_sources;
+        if currents.len() < 2 {
+            if let Some(cs) = currents.first_mut() {
+                cs.stamp(matrix, rhs, solution, time)?;
+            }
+            return Ok(());
+        }
+        let incidence = scratch.incidence.get_or_insert_with(Default::default);
+        if incidence.positive.len() != currents.len()
+            || currents.iter().enumerate().any(|(i, source)| {
+                source.node_pos != incidence.positive[i] || source.node_neg != incidence.negative[i]
+            })
+        {
+            let (p, n) = currents.iter().map(|cs| (cs.node_pos, cs.node_neg)).unzip();
+            *incidence = Arc::new(super::current_rows::CurrentRows::from_nodes(p, n));
+        }
+        if incidence.shared.is_empty() {
+            for cs in currents {
+                cs.stamp(matrix, rhs, solution, time)?;
+            }
+            return Ok(());
+        }
+        let errors = &mut scratch.errors;
+        errors.clear();
+        errors.resize(incidence.shared.len(), 0.);
+        for (cs, &slots) in currents.iter_mut().zip(&incidence.slots) {
+            cs.stamp_with_correction(matrix, rhs, solution, time, errors, slots)?;
+        }
+        for (&row, &error) in incidence.shared.iter().zip(errors.iter()) {
+            rhs[row] += error;
+            if !rhs[row].is_finite() {
+                let cs = currents
+                    .iter()
+                    .find(|cs| cs.node_pos == row + 1 || cs.node_neg == row + 1)
+                    .unwrap();
+                return Err(cs.nonfinite_error("compensated RHS stamp", time, rhs[row]));
+            }
         }
         Ok(())
     }

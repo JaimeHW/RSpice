@@ -2259,7 +2259,14 @@ impl CircuitData {
         time: Value,
     ) -> Result<(), StampError> {
         self.behavioral_sources
-            .stamp_all(matrix, rhs, solution, self.num_nodes, time)
+            .stamp_all_with_scratch(
+                matrix,
+                rhs,
+                solution,
+                self.num_nodes,
+                time,
+                &mut self.behavioral_rhs,
+            )
             .map_err(behavioral_stamp_error)
     }
 

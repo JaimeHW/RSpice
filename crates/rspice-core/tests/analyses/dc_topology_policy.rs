@@ -51,6 +51,45 @@ fn floating_resistive_loop_cannot_load_an_independent_petaohm_divider() {
     }
 }
 
+fn check_cancelling_currents(sources: &str, resistance: &str) {
+    let deck = parse(&format!(
+        "Current cancellation\n{sources}\nR1 x 0 {resistance}\n.options abstol=1e-19 reltol=1e-7\n.end\n"
+    ));
+    let bias = engine().run_dc_op(&deck).unwrap();
+    let x = voltage(&bias, "x");
+    assert!((x - 1.).abs() < 1e-10, "DC V(x) = {x}");
+    let tran = engine().run_tran(&deck, 1e-6, 1e-7).unwrap();
+    for &v in &waveform(&tran, "x") {
+        assert!((v - 1.).abs() < 1e-10, "transient V(x) = {v}");
+    }
+}
+
+#[test]
+fn behavioral_current_cancellation_is_independent_of_declaration_order() {
+    for sources in [
+        ["B1 0 x I=10", "B2 0 x I=1e-14", "B3 x 0 I=10"],
+        ["I1 0 x 10", "B2 0 x I=1e-14", "B3 x 0 I=10"],
+        ["I1 0 x 10", "I2 0 x 1e-14", "I3 x 0 10"],
+    ] {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            check_cancelling_currents(&order.map(|i| sources[i]).join("\n"), "1e14");
+        }
+    }
+    let mut sources = String::from("Bplus 0 x I=1\n");
+    for i in 0..1000 {
+        sources.push_str(&format!("B{i} 0 x I=1e-16\n"));
+    }
+    sources.push_str("Bminus x 0 I=1");
+    check_cancelling_currents(&sources, "1e13");
+}
+
 fn check_current_feedback_bias(feedback: &str) {
     let netlist = parse(&format!(
         "Current drive with a feedback conductance\nI1 0 out dc 1m ac 1m\n{feedback}\n.end\n"

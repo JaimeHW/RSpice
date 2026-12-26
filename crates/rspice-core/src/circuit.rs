@@ -863,6 +863,7 @@ pub struct CircuitData {
 
     // Behavioral sources (expression-based B-elements)
     pub(crate) behavioral_sources: BehavioralSources,
+    pub(crate) behavioral_rhs: crate::device::behavioral::BehavioralRhs,
     /// Indexed by the current source carrying the large-signal law.
     pub(crate) behavioral_resistors: std::collections::BTreeMap<usize, BehavioralResistor>,
     pub(crate) small_signal_time: Value,

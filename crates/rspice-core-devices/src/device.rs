@@ -16,6 +16,8 @@ pub mod controlled;
 mod coupled_transmission_line;
 mod cpl_native;
 #[doc(hidden)]
+pub mod current_rows;
+#[doc(hidden)]
 pub mod electronic_load;
 pub mod memristor_pem;
 pub mod memristor_team;

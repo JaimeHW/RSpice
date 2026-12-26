@@ -132,6 +132,7 @@ impl CircuitData {
             xyce_core_transient_roundoff: Vec::new(),
             transient_max_step_hint: None,
             behavioral_sources: BehavioralSources::new(),
+            behavioral_rhs: Default::default(),
             behavioral_resistors: Default::default(),
             small_signal_time: 0.,
             frequency_responses: Vec::new(),
