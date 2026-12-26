@@ -63,6 +63,43 @@ mod special_function;
 mod template_cards;
 mod terminal_probes;
 mod variable_delay;
+
+/// Case-insensitive lookup shared by K cards, nonlinear Core groups, and
+/// periodic overlay checks. Reuse a single buffer for mixed-case references.
+#[derive(Default)]
+pub(super) struct WindingIndex {
+    names: HashMap<String, Option<usize>>,
+    key: String,
+}
+
+impl WindingIndex {
+    pub(super) fn new(names: &[String]) -> Self {
+        let mut index = HashMap::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            index
+                .entry(name.to_ascii_uppercase())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(i));
+        }
+        Self {
+            names: index,
+            key: String::new(),
+        }
+    }
+
+    pub(super) fn find(&mut self, name: &str) -> Result<Option<usize>, SimulationError> {
+        self.key.clear();
+        self.key.push_str(name);
+        self.key.make_ascii_uppercase();
+        match self.names.get(&self.key) {
+            Some(None) => Err(SimulationError::Circuit(format!(
+                "magnetic coupling references non-unique inductor name '{name}'"
+            ))),
+            entry => Ok(entry.copied().flatten()),
+        }
+    }
+}
+
 use model_resolution::*;
 pub use model_resolution::{
     ModelBinAxisRange, ModelBinCardGeometry, ModelBinCardInspection, ModelBinCoverageGap,
@@ -12650,6 +12687,25 @@ impl Engine {
             }
         }
 
+        let has_core_groups = xyce_core_groups
+            .iter()
+            .any(|group| group.windings.len() >= 2);
+        let mut winding_index = if has_core_groups || !circuit.couplings.is_empty() {
+            WindingIndex::new(&circuit.inductors.names)
+        } else {
+            WindingIndex::default()
+        };
+        let mut winding_sources = Vec::new();
+        if has_core_groups {
+            winding_sources.resize(circuit.inductors.len(), None);
+            for element in &flat_elements {
+                if matches!(element.kind, ElementKind::Inductor { .. })
+                    && let Some(index) = winding_index.find(&element.name)?
+                {
+                    winding_sources[index] = Some(element);
+                }
+            }
+        }
         // Register each multi-winding Core as one shared constitutive device
         // after all component L-card branches have been allocated.  The
         // component branches remain ordinary MNA storage; magnetic.rs owns
@@ -12668,26 +12724,18 @@ impl Engine {
             let mut first_turns = None;
             let mut first_index = None;
             for winding_name in &group.windings {
-                let index = circuit
-                    .inductors
-                    .names
-                    .iter()
-                    .position(|name| name.eq_ignore_ascii_case(winding_name))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "Xyce Core group '{}' references unknown winding '{}'",
-                            group.core_name, winding_name
-                        ))
-                    })?;
-                let element = flat_elements
-                    .iter()
-                    .find(|element| element.name.eq_ignore_ascii_case(winding_name))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "Xyce Core group '{}' has no source L-card for winding '{}'",
-                            group.core_name, winding_name
-                        ))
-                    })?;
+                let index = winding_index.find(winding_name)?.ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "Xyce Core group '{}' references unknown winding '{}'",
+                        group.core_name, winding_name
+                    ))
+                })?;
+                let element = winding_sources[index].ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "Xyce Core group '{}' has no source L-card for winding '{}'",
+                        group.core_name, winding_name
+                    ))
+                })?;
                 let ElementKind::Inductor { value, .. } = &element.kind else {
                     return Err(SimulationError::Circuit(format!(
                         "Xyce Core group '{}' winding '{}' is not an L-card",
@@ -12823,6 +12871,7 @@ impl Engine {
         // mutual terms (see CoupledInductorPair). K cards with 3+ inductors
         // couple every pair with the same k (ngspice semantics).
         let couplings = std::mem::take(&mut circuit.couplings);
+        let mut indices = Vec::new();
         for (coupling_index, coupling) in couplings.iter().enumerate() {
             if coupling_index.is_multiple_of(64) {
                 check_build_abort(abort)?;
@@ -12833,19 +12882,14 @@ impl Engine {
                     coupling.name
                 )));
             }
-            let mut indices = Vec::with_capacity(coupling.inductor_names.len());
+            indices.clear();
             for lname in &coupling.inductor_names {
-                let idx = circuit
-                    .inductors
-                    .names
-                    .iter()
-                    .position(|n| n.eq_ignore_ascii_case(lname))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "coupling {} references unknown inductor {}",
-                            coupling.name, lname
-                        ))
-                    })?;
+                let idx = winding_index.find(lname)?.ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "coupling {} references unknown inductor {}",
+                        coupling.name, lname
+                    ))
+                })?;
                 indices.push(idx);
             }
             for a in 0..indices.len() {
@@ -13193,6 +13237,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn winding_lookup_preserves_card_order_and_mixed_case_names() {
+        use std::fmt::Write;
+        let mut source = String::from("Many disjoint transformers\n");
+        for i in 0..256 {
+            writeln!(source, "Lpri{i} a{i} 0 1m\nLsec{i} b{i} 0 4m").unwrap();
+        }
+        for i in (0..256).rev() {
+            writeln!(source, "K{i} lSEC{i} LPRI{i} 0.5").unwrap();
+        }
+        source.push_str(".end\n");
+        let netlist = Netlist::parse(&source).unwrap();
+        let circuit = Engine::default().build_circuit(&netlist).unwrap();
+        assert_eq!(circuit.coupled_inductor_pairs.len(), 256);
+        for (i, pair) in circuit.coupled_inductor_pairs.iter().rev().enumerate() {
+            assert_eq!(
+                pair.branch1_ordinal,
+                circuit.inductors.branch_indices[2 * i + 1]
+            );
+            assert_eq!(
+                pair.branch2_ordinal,
+                circuit.inductors.branch_indices[2 * i]
+            );
         }
     }
 

@@ -1351,6 +1351,22 @@ impl Engine {
         // The authored K records are retained after builder resolution. Prove
         // that every requested pair has exactly one derived runtime overlay,
         // without numerically stamping the retained record a second time.
+        let mut windings = if circuit.couplings.is_empty() {
+            crate::engine::builder::WindingIndex::default()
+        } else {
+            crate::engine::builder::WindingIndex::new(&circuit.inductors.names)
+        };
+        let mut overlays =
+            std::collections::HashMap::with_capacity(circuit.coupled_inductor_pairs.len());
+        for binding in &circuit.coupled_inductor_pairs {
+            let a = binding.branch1_ordinal;
+            let b = binding.branch2_ordinal;
+            let (_, count) = overlays
+                .entry((a.min(b), a.max(b)))
+                .or_insert((binding, 0usize));
+            *count += 1;
+        }
+        let mut indices = Vec::new();
         for coupling in &circuit.couplings {
             if coupling.name.trim().is_empty() || coupling.inductor_names.len() < 2 {
                 return Err(SimulationError::Circuit(format!(
@@ -1358,26 +1374,14 @@ impl Engine {
                     coupling.name
                 )));
             }
-            let mut indices = Vec::with_capacity(coupling.inductor_names.len());
+            indices.clear();
             for inductor_name in &coupling.inductor_names {
-                let mut matches = circuit
-                    .inductors
-                    .names
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, name)| name.eq_ignore_ascii_case(inductor_name));
-                let index = matches.next().map(|(index, _)| index).ok_or_else(|| {
+                let index = windings.find(inductor_name)?.ok_or_else(|| {
                     SimulationError::Circuit(format!(
                         "periodic mutual coupling '{}' references missing inductor '{}'",
                         coupling.name, inductor_name
                     ))
                 })?;
-                if matches.next().is_some() {
-                    return Err(SimulationError::Circuit(format!(
-                        "periodic mutual coupling '{}' references non-unique inductor name '{}'",
-                        coupling.name, inductor_name
-                    )));
-                }
                 if indices.contains(&index) {
                     return Err(SimulationError::Circuit(format!(
                         "periodic mutual coupling '{}' repeats inductor '{}'",
@@ -1392,31 +1396,25 @@ impl Engine {
                     let j = indices[right];
                     let ordinal_i = circuit.inductors.branch_indices[i];
                     let ordinal_j = circuit.inductors.branch_indices[j];
-                    let overlays = circuit
-                        .coupled_inductor_pairs
-                        .iter()
-                        .filter(|binding| {
+                    let overlay = overlays
+                        .get(&(ordinal_i.min(ordinal_j), ordinal_i.max(ordinal_j)))
+                        .filter(|(binding, _)| {
                             binding.device.name.eq_ignore_ascii_case(&coupling.name)
-                                && ((binding.branch1_ordinal == ordinal_i
-                                    && binding.branch2_ordinal == ordinal_j)
-                                    || (binding.branch1_ordinal == ordinal_j
-                                        && binding.branch2_ordinal == ordinal_i))
-                        })
-                        .collect::<Vec<_>>();
-                    if overlays.len() != 1 {
+                        });
+                    let Some(&(binding, 1)) = overlay else {
                         return Err(SimulationError::Circuit(format!(
                             "periodic mutual coupling '{}' pair ('{}', '{}') resolves to {} runtime overlays; expected exactly one",
                             coupling.name,
                             circuit.inductors.names[i],
                             circuit.inductors.names[j],
-                            overlays.len()
+                            overlay.map_or(0, |(_, count)| *count)
                         )));
-                    }
+                    };
                     let expected = coupling.mutual_inductance(
                         circuit.inductors.inductances[i],
                         circuit.inductors.inductances[j],
                     );
-                    let actual = overlays[0].device.m;
+                    let actual = binding.device.m;
                     let tolerance =
                         32.0 * Value::EPSILON * expected.abs().max(actual.abs()).max(1.0);
                     if !actual.is_finite() || (actual - expected).abs() > tolerance {
