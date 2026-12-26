@@ -589,12 +589,12 @@ fn integer_parameter_products_keep_charge_on_the_terminal() {
         r#"
         let mut i=routed::Instance::new(&[1,2]);
         i.set_timepoint(0.0,0.0,GeneratedDdtCoefficients::inactive());
-        point_in(GeneratedAnalysisKind::Tran, 2.0, |ctx,s,_| i.stamp(ctx,s));
+        point_in(GeneratedAnalysisKind::Tran, [2.0, 0.0, 300.15], |ctx,s,_| i.stamp(ctx,s));
         i.set_timepoint(1.0,1.0,GeneratedDdtCoefficients {
             active:true, derivative_scale:1.0,previous_value_scale:1.0,
             older_value_scale:0.0,previous_derivative_scale:0.0,
         });
-        let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, -1.0, |ctx,s,_| i.stamp(ctx,s));
+        let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, [-1.0, 0.0, 300.15], |ctx,s,_| i.stamp(ctx,s));
         close(current, -24.0);
         close(slope, 12.0);
         assert_eq!(i.capture_persistent_state().ddt_previous,vec![12.0]);
@@ -930,4 +930,55 @@ fn rejected_trial_preserves_the_last_valid_limit_anchor() {
         "#,
     );
     runtime_host::run_both("retry-limiter", &code);
+}
+
+// The generated host also compiles the analytic checks below.
+#[allow(dead_code)]
+#[path = "../support/nonlinear_branch.rs"]
+mod nonlinear_branch;
+
+#[test]
+fn nonlinear_branch_reaches_generated_rust() {
+    let mut main = String::new();
+    for &(name, _) in nonlinear_branch::FORMS {
+        writeln!(
+            main,
+            r#"
+            let mut d = {name}::Instance::new(&[1, 2]);
+            for point in reference::POINTS {{
+                let [i, g, q, c] = reference::expected(point);
+                let (current, slope, _, capacitance) = point_in(
+                    GeneratedAnalysisKind::Ac, point, |ctx, s, r| {{
+                        d.stamp(ctx, s);
+                        d.stamp_reactive(ctx, r);
+                    }}
+                );
+                // point_in reads the second terminal of I(x,y).
+                for (actual, expected) in [(current,-i), (slope,-g), (capacitance,-c)] {{
+                    reference::check("{name}", point, actual, expected);
+                }}
+                let mut trial = {name}::Instance::new(&[1, 2]);
+                trial.set_timepoint(0.0, 0.0, GeneratedDdtCoefficients::inactive());
+                point_in(GeneratedAnalysisKind::Tran, [0.0, 0.0, point[2]], |ctx,s,_| trial.stamp(ctx,s));
+                let dt = 1e-9;
+                trial.set_timepoint(dt, dt, GeneratedDdtCoefficients {{
+                    active:true, derivative_scale:1.0/dt, previous_value_scale:1.0/dt,
+                    older_value_scale:0.0, previous_derivative_scale:0.0,
+                }});
+                let (total, tangent, _, _) = point_in(GeneratedAnalysisKind::Tran, point, |ctx,s,_| trial.stamp(ctx,s));
+                reference::check("{name}", point, (-total-i)*dt, q);
+                reference::check("{name}", point, (-tangent-g)*dt, c);
+            }}
+        "#
+        )
+        .unwrap();
+    }
+    let mut code = host(nonlinear_branch::FORMS, &main);
+    writeln!(
+        code,
+        "mod reference {{ {} }}",
+        include_str!("../support/nonlinear_branch.rs")
+    )
+    .unwrap();
+    runtime_host::run("nonlinear-branch", &code);
 }

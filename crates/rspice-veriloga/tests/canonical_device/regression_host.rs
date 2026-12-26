@@ -18,24 +18,26 @@ fn point(
         &mut GeneratedReactiveStamper<'_>,
     ),
 ) -> (f64, f64, f64, f64) {
-    point_in(GeneratedAnalysisKind::Ac, x, stamp)
+    point_in(GeneratedAnalysisKind::Ac, [x, 0.0, 300.15], stamp)
 }
 
 fn point_in(
     analysis: GeneratedAnalysisKind,
-    x: f64,
+    [x, y, kelvin]: [f64; 3],
     stamp: impl FnOnce(
         &GeneratedEvalContext<'_>,
         &mut GeneratedStamper<'_>,
         &mut GeneratedReactiveStamper<'_>,
     ),
 ) -> (f64, f64, f64, f64) {
-    let v = [x, 0.0];
+    let v = [x, y];
     let mut rhs = [0.; 2];
-    let mut a = StaticMatrix::from_triplets(2, 2, &[(1, 0, 0.), (1, 1, 0.)]).unwrap();
+    let mut a =
+        StaticMatrix::from_triplets(2, 2, &[(0, 0, 0.), (0, 1, 0.), (1, 0, 0.), (1, 1, 0.)])
+            .unwrap();
     let mut cache = GeneratedStaticStampCache::default();
     cache.link(&a, &[1, 2], &[], 2);
-    let ctx = GeneratedEvalContext::with_analysis(&v, 300.15, 2, analysis);
+    let ctx = GeneratedEvalContext::with_analysis(&v, kelvin, 2, analysis);
     let mut q = ComplexMatrix::from_real_structure(&a);
     stamp(
         &ctx,
@@ -56,7 +58,13 @@ fn point_in(
     );
     let idx = a.get_index(1, 0).unwrap().offset();
     let g = a.values_mut()[idx];
-    (x * g - rhs[1], g, rhs[1], q.to_dense_imag()[1][0])
+    let yy = a.get_index(1, 1).unwrap().offset();
+    (
+        x * g + y * a.values_mut()[yy] - rhs[1],
+        g,
+        rhs[1],
+        q.to_dense_imag()[1][0],
+    )
 }
 
 macro_rules! check_stamp {
