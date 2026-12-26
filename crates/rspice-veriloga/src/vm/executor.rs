@@ -315,11 +315,19 @@ impl<'a> Vm<'a> {
     /// Execute a bytecode program and return the result.
     #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn execute(&mut self, program: &BytecodeProgram) -> Result<f64, VmError> {
-        rspice_veriloga_runtime::vm_census!("Verilog-A bytecode VM");
         self.stack.clear();
         self.stack.reserve(32);
+        self.execute_at(program, 0)
+    }
 
-        let mut pc = 0;
+    /// Continue with the exact stack produced by the instruction prefix.
+    #[cfg_attr(feature = "vm-census", track_caller)]
+    pub(crate) fn execute_at(
+        &mut self,
+        program: &BytecodeProgram,
+        mut pc: usize,
+    ) -> Result<f64, VmError> {
+        rspice_veriloga_runtime::vm_census!("Verilog-A bytecode VM");
         let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
         while let Some(instruction) = program.instructions.get(pc) {
             pc += 1;

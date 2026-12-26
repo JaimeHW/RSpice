@@ -43,6 +43,8 @@ mod rate_limit;
 mod rollback_tests;
 mod setup;
 mod verified_artifact;
+#[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+mod vm_prefix;
 pub use ddt_history::DdtHistory;
 pub use delay::DelayDriver;
 pub use linear::{FixedStampInputs, LinearEquations};
@@ -1126,6 +1128,57 @@ fn parameter_only_operands(before: &[Instruction], count: usize) -> Option<Vec<&
     trailing_operands(before, count, |_| false)
 }
 
+fn pure_parameter_arity(op: &Instruction) -> Option<usize> {
+    Some(match op {
+        Instruction::PushConst(_) | Instruction::PushParam(_) | Instruction::PushParamGiven(_) => 0,
+        Instruction::Neg
+        | Instruction::Abs
+        | Instruction::Sqrt
+        | Instruction::Exp
+        | Instruction::Log
+        | Instruction::Log10
+        | Instruction::Sin
+        | Instruction::Cos
+        | Instruction::Tan
+        | Instruction::Sinh
+        | Instruction::Cosh
+        | Instruction::Tanh
+        | Instruction::Asin
+        | Instruction::Acos
+        | Instruction::Atan
+        | Instruction::Asinh
+        | Instruction::Acosh
+        | Instruction::Atanh
+        | Instruction::ExpM1
+        | Instruction::Ln1p
+        | Instruction::Floor
+        | Instruction::Ceil
+        | Instruction::Not => 1,
+        Instruction::Add
+        | Instruction::Sub
+        | Instruction::Mul
+        | Instruction::Div
+        | Instruction::Pow
+        | Instruction::Mod
+        | Instruction::RemainderQuotient
+        | Instruction::Min
+        | Instruction::Max
+        | Instruction::Atan2
+        | Instruction::Hypot
+        | Instruction::FnPow
+        | Instruction::Gt
+        | Instruction::Lt
+        | Instruction::Ge
+        | Instruction::Le
+        | Instruction::Eq
+        | Instruction::Ne
+        | Instruction::And
+        | Instruction::Or => 2,
+        Instruction::IfElse => 3,
+        _ => return None,
+    })
+}
+
 fn trailing_operands(
     before: &[Instruction],
     count: usize,
@@ -1138,57 +1191,8 @@ fn trailing_operands(
         let mut start = end;
         while needed > 0 {
             start = start.checked_sub(1)?;
-            let pops = match &before[start] {
-                Instruction::PushConst(_)
-                | Instruction::PushParam(_)
-                | Instruction::PushParamGiven(_) => 0,
-                Instruction::Neg
-                | Instruction::Abs
-                | Instruction::Sqrt
-                | Instruction::Exp
-                | Instruction::Log
-                | Instruction::Log10
-                | Instruction::Sin
-                | Instruction::Cos
-                | Instruction::Tan
-                | Instruction::Sinh
-                | Instruction::Cosh
-                | Instruction::Tanh
-                | Instruction::Asin
-                | Instruction::Acos
-                | Instruction::Atan
-                | Instruction::Asinh
-                | Instruction::Acosh
-                | Instruction::Atanh
-                | Instruction::ExpM1
-                | Instruction::Ln1p
-                | Instruction::Floor
-                | Instruction::Ceil
-                | Instruction::Not => 1,
-                Instruction::Add
-                | Instruction::Sub
-                | Instruction::Mul
-                | Instruction::Div
-                | Instruction::Pow
-                | Instruction::Mod
-                | Instruction::RemainderQuotient
-                | Instruction::Min
-                | Instruction::Max
-                | Instruction::Atan2
-                | Instruction::Hypot
-                | Instruction::FnPow
-                | Instruction::Gt
-                | Instruction::Lt
-                | Instruction::Ge
-                | Instruction::Le
-                | Instruction::Eq
-                | Instruction::Ne
-                | Instruction::And
-                | Instruction::Or => 2,
-                Instruction::IfElse => 3,
-                op if leaf(op) => 0,
-                _ => return None,
-            };
+            let pops = pure_parameter_arity(&before[start])
+                .or_else(|| leaf(&before[start]).then_some(0))?;
             needed = needed - 1 + pops;
         }
         operands.push(&before[start..end]);
@@ -1219,6 +1223,8 @@ pub struct VerilogADevice {
     /// clone devices per probe; sharing the (potentially megabyte-scale)
     /// program keeps that clone proportional to runtime state only.
     model: std::sync::Arc<CompiledModel>,
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    stamp_prefixes: Option<std::sync::Arc<[vm_prefix::StampPrefixes]>>,
     /// Runtime execution context
     context: VmContext,
     digital_event_rounds: Option<DigitalEventRounds>,
@@ -1321,6 +1327,11 @@ impl Clone for VerilogADevice {
             has_assigned_ddt,
             name,
             model,
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            stamp_prefixes,
             context,
             digital_event_rounds,
             node_mapping,
@@ -1356,6 +1367,11 @@ impl Clone for VerilogADevice {
             has_assigned_ddt: *has_assigned_ddt,
             name: name.clone(),
             model: model.clone(),
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            stamp_prefixes: stamp_prefixes.clone(),
             context: context.clone(),
             digital_event_rounds: digital_event_rounds.clone(),
             node_mapping: node_mapping.clone(),
@@ -1394,6 +1410,11 @@ impl Clone for VerilogADevice {
             has_assigned_ddt,
             name,
             model,
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            stamp_prefixes,
             context,
             digital_event_rounds,
             node_mapping,
@@ -1429,6 +1450,8 @@ impl Clone for VerilogADevice {
         self.has_assigned_ddt = *has_assigned_ddt;
         self.name.clone_from(name);
         share(&mut self.model, model);
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        self.stamp_prefixes.clone_from(stamp_prefixes);
         self.context.clone_from(context);
         self.digital_event_rounds.clone_from(digital_event_rounds);
         share(&mut self.node_mapping, node_mapping);
@@ -3966,6 +3989,11 @@ impl VerilogADevice {
         let mut device = Self {
             name,
             model,
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            stamp_prefixes: None,
             context,
             digital_event_rounds: None,
             node_mapping: std::sync::Arc::new(node_mapping),
@@ -4775,6 +4803,11 @@ impl VerilogADevice {
         self.validate_parameter_value(i, value, true, false)?;
         self.context.set_param(i, value);
         self.context.mark_param_given(i);
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        {
+            // A caller may stamp between an assignment and finalization.
+            self.stamp_prefixes = None;
+        }
         for filter in &mut self.context.zi_filters {
             filter.invalidate_definition();
         }
@@ -5136,11 +5169,11 @@ impl VerilogADevice {
             let value = {
                 let default_program = self.model.parameters[i]
                     .default_program
-                    .clone()
+                    .as_ref()
                     .expect("default program checked above");
                 let context = &mut self.context;
                 let mut vm = Vm::new(context);
-                vm.execute(&default_program)?
+                vm.execute(default_program)?
             };
 
             self.validate_parameter_value(i, value, false, false)
@@ -5189,6 +5222,10 @@ impl VerilogADevice {
         // Publish both derived configuration tables only after validation.
         self.try_refresh_static_conditions()?;
         self.branch_equation_abstols = std::sync::Arc::new(equation_abstols);
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        {
+            self.stamp_prefixes = vm_prefix::prepare(&self.model, &mut self.context);
+        }
 
         Ok(())
     }
@@ -11327,6 +11364,20 @@ impl VerilogADevice {
             // Compute the contribution value (branch current for current
             // contributions, source voltage for potential contributions).
             vm.context.derivative_column = crate::vm::DerivativeColumn::Value;
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            let prefix = self
+                .stamp_prefixes
+                .as_ref()
+                .map(|entries| &entries[program_idx]);
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            let value = vm_prefix::run(&mut vm, &program.value_program, prefix.map(|p| p.value))?;
+            #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
             let value = Self::run_value_program(
                 &mut vm,
                 &program.value_program,
@@ -11405,6 +11456,16 @@ impl VerilogADevice {
             for jacobian_entry in &matrix_indices.jacobian[program_idx] {
                 let model_entry = &program.jacobian_programs[jacobian_entry.jacobian_idx];
                 vm.context.derivative_column = (&model_entry.col_axis).into();
+                #[cfg(not(any(
+                    feature = "native",
+                    all(feature = "wasm-jit", target_arch = "wasm32")
+                )))]
+                let deriv = vm_prefix::run(
+                    &mut vm,
+                    &model_entry.program,
+                    prefix.and_then(|p| p.jacobians.get(jacobian_entry.jacobian_idx).copied()),
+                )?;
+                #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
                 let deriv = Self::run_value_program(
                     &mut vm,
                     &model_entry.program,
