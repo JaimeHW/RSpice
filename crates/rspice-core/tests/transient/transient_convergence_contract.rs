@@ -753,6 +753,51 @@ fn a_xyce_vbic_history_carries_no_companion_rounding_into_a_floating_supply() {
 /// converges a step attempt in no more iterations, on average, than on a twin
 /// whose rate is written without the cancellation and carries no noise;
 /// without it, it takes more.
+/// The last bit of thirty volts across a milliohm is that of a current of
+/// several picoamperes, more than the current tolerance. Nothing but that may
+/// be left of a step's balance, and the step is solved.
+#[test]
+fn a_diode_behind_a_milliohm_takes_every_step_at_a_high_voltage() {
+    use rspice_core::config::PhaseTimings;
+
+    for beside_the_load in ["", "CL p 0 1m\n"] {
+        let netlist = Netlist::parse(&format!(
+            "* power rectifier\n\
+             V1 a 0 SIN(0 100 50)\n\
+             D1 a p DP\n\
+             RL p 0 10\n\
+             {beside_the_load}.model DP D IS=1e-9 RS=1m\n\
+             .end\n"
+        ))
+        .unwrap();
+        let timings = Arc::new(PhaseTimings::default());
+        let engine = Engine::new(SimulationConfig {
+            phase_timings: Some(Arc::clone(&timings)),
+            ..SimulationConfig::default()
+        });
+        let result = engine
+            .run_tran(&netlist, 2e-3, 1e-6)
+            .unwrap_or_else(|error| panic!("{beside_the_load:?}: {error}"));
+        let work = timings.take();
+        assert!(
+            work.transient_rejected_steps <= 10,
+            "{beside_the_load:?}: {} steps rejected",
+            work.transient_rejected_steps
+        );
+        assert!(
+            work.transient_newton_iterations <= 3 * work.transient_accepted_steps,
+            "{beside_the_load:?}: {} iterations for {} steps",
+            work.transient_newton_iterations,
+            work.transient_accepted_steps
+        );
+        let across = |time: f64| 100.0 * (2.0 * std::f64::consts::PI * 50.0 * time).sin();
+        let load = node_series(&result, "p");
+        let (&time, &found) = result.time.iter().zip(load).next_back().unwrap();
+        let drop = across(time) - found;
+        assert!((0.5..0.8).contains(&drop), "{beside_the_load:?}: {drop} V");
+    }
+}
+
 #[test]
 fn a_cancelling_behavioral_rate_converges_like_its_exact_twin() {
     use rspice_core::config::PhaseTimings;

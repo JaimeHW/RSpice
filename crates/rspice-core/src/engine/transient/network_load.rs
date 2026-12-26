@@ -1431,26 +1431,31 @@ impl NetworkLoad {
     ///
     /// Where those factors are of an earlier iterate, they say how much the
     /// solve over them left, which is little while they are close to the
-    /// circuit's.
+    /// circuit's. An iterate solved over them ends a step in no other way. So
+    /// they are refused where the next one would be refused like this one: its
+    /// balance is a matter of rounding, or it hardly moved.
     pub(super) fn is_solved(
         &mut self,
         engine: &Engine,
         circuit: &CircuitData,
         matrix: &mut StaticMatrix,
     ) -> bool {
-        if !self.switches_settled
-            || !self.behavioral_settled
-            || self.limiter_shaped_matrix
-            || !(self.settled.iter()).all(|settled| settled.foretold && settled.unlimited)
-            // An open behavioral row can still be within its expression's
-            // rounding floor. Test the correction distance here and leave
-            // acceptance to the full residual proof in residual_converged.
-            || match self.balance(engine, circuit) {
-                Balance::Within => false,
-                Balance::Open => self.behavioral.is_empty(),
-                Balance::Outside => true,
-            }
-        {
+        let foretold = self.switches_settled
+            && self.behavioral_settled
+            && !self.limiter_shaped_matrix
+            && (self.settled.iter()).all(|settled| settled.foretold && settled.unlimited);
+        let balance = if foretold {
+            self.balance(engine, circuit)
+        } else {
+            Balance::Outside
+        };
+        // An open behavioral row can still be within its expression's
+        // rounding floor. Test the correction distance here and leave
+        // acceptance to the full residual proof in residual_converged.
+        let left_to_proof = balance == Balance::Open && !self.behavioral.is_empty();
+        if balance != Balance::Within && !left_to_proof {
+            self.factors.refused |= self.factors.drift.is_some()
+                && (balance == Balance::Open || self.factors.correction <= LEFT_WHERE_SOLVED);
             return false;
         }
         // A digit of the distance is enough.
@@ -1466,7 +1471,11 @@ impl NetworkLoad {
         if let Some(drift) = self.factors.drift {
             self.factors.learn(drift, size);
         }
-        size <= LEFT_WHERE_SOLVED && !self.factors.refused
+        let solved = size <= LEFT_WHERE_SOLVED && !self.factors.refused;
+        // The next iterate over the same factors would fail a proof that
+        // this one fails.
+        self.factors.refused |= left_to_proof && self.factors.drift.is_some();
+        solved
     }
 
     /// The accuracy test of an accepted step at `solution`, the evaluated

@@ -26,6 +26,10 @@ const VALUES_PER_BATCH: usize = 4096;
 /// assembled system's residual test grants it: beyond this, that test would
 /// not accept the row either.
 pub(super) const ROUNDING_IN_DOUBT: Value = 512.0 * Value::EPSILON;
+/// Relative to the same, an eighth of that floor: what every row may be off by
+/// where nothing but rounding is left. A volt's last bit across a milliohm is
+/// that of a thousand amperes, and no iterate comes closer.
+const ROUNDING_GRANTED: Value = 32.0 * Value::EPSILON;
 
 /// The currents of a row's terms leave the node where this bit is set.
 pub(super) const LEAVES: u32 = 1 << 31;
@@ -96,7 +100,7 @@ impl RowTolerance {
         let (product, gross) = products();
         let scale = product.abs().max((product + sum).abs());
         let tolerance = absolute + self.relative * scale;
-        if sum.abs() <= tolerance {
+        if sum.abs() <= tolerance + ROUNDING_GRANTED.min(self.rounding) * gross {
             Balance::Within
         } else if sum.abs() > tolerance + self.rounding * gross {
             Balance::Outside
