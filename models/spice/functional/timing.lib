@@ -22,21 +22,22 @@ R2 CTRL NREF {RDIV}
 R3 NREF VSS {RDIV}
 A1 THR CTRL VSS VSS VSS VSS NTH VSS SCHMITT VT=0 VH=0.1m VHIGH=1 VLOW=0 TRISE=1n
 A2 NREF TRIG VSS VSS VSS VSS NTR VSS SCHMITT VT=0 VH=0.1m VHIGH=1 VLOW=0 TRISE=1n
-A3 RESET VSS VSS VSS VSS NRA NRO VSS SCHMITT VT=0.7 VH=0.05 VHIGH=1 VLOW=0 TRISE=1n
+A3 RESET VSS VSS VSS VSS NRA VSS VSS SCHMITT VT=0.7 VH=0.05 VHIGH=1 VLOW=0 TRISE=1n
 A4 NTH NRA VSS VSS VSS VSS NSET VSS OR VHIGH=1 VLOW=0 TRISE=1n
-A5 NTR NRO VSS VSS VSS VSS NCLR VSS AND VHIGH=1 VLOW=0 TRISE=1n
-A6 NSET NCLR VSS VSS VSS NQB NQ VSS SRFLOP VHIGH=1 VLOW=0 TRISE={TEDGE}
+A5 NSET NTR VSS VSS VSS VSS NL VSS SRFLOP VHIGH=1 VLOW=0 TRISE=1n
+A6 NL NRA VSS VSS VSS NQB NQ VSS OR VHIGH=1 VLOW=0 TRISE={TEDGE}
 EG NG 0 VSS 0 1
 EHI NXH 0 VCC 0 1
 VHI NXH NHI {DROP}
-A7 VSS NQB NHI VSS NG NG NT NG OTA G=1 LINEAR VHIGH=1e9 VLOW=-1e9
+A7 VSS NQB NHI VSS NG NG NT NG OTA G=1 LINEAR VHIGH=1e9 VLOW=0
 RT NT NG 1 NOISY=0
-A8 OUT NT 0 0 0 0 NO 0 OTA G={1/ROUT} IOUT={ISRC} ISINK={-ISNK} ASYM VHIGH=1e9 VLOW=-1e9
+A8 OUT NT 0 0 0 0 NO 0 OTA G={1/max(ROUT,1u)} IOUT={ISRC} ISINK={-ISNK} ASYM VHIGH=1e9 VLOW=-1e9
 VSNS NO OUT 0
 BSRC VCC 0 I=0.5*(I(VSNS)+sqrt(I(VSNS)*I(VSNS)+1e-18))
 BSNK 0 VSS I=0.5*(sqrt(I(VSNS)*I(VSNS)+1e-18)-I(VSNS))
-A9 DIS VSS NQ VSS VSS VSS DIS VSS OTA G={1/RDIS} IOUT={IDIS} ISINK={-IDIS} VHIGH=1e9 VLOW=-1e9
-IQ VCC VSS {IQ}
+A9 DIS VSS NQ VSS VSS VSS DIS VSS OTA G={1/max(RDIS,1u)} IOUT={IDIS} ISINK={-IDIS} VHIGH=1e9 VLOW=-1e9
+IQ VCC VSS {IQ} LOAD
+RDL DIS VSS 1G NOISY=0
 .ends RSPICE_FN_555
 
 * Phase-frequency detector. Pins: A B OUT.
@@ -63,14 +64,14 @@ A1 CLK RST 0 0 0 0 OUT 0 COUNTER CYCLES={N} DUTY={DUTY} VHIGH={VHIGH} VLOW={VLOW
 * for the rest, and crosses the midpoint rising when SIN does. The cycle
 * starts PHASE degrees in, the oscillator's quadrature pair turned by that
 * angle: at 90 the sine starts at its crest. An operating point has every
-* output at its start. MODULATOR takes a CTRL on node 0 as no input and runs
-* at F0+KV, so a schematic gives a control wired to ground a node of its own
-* held at 0 V.
+* output at its start. MODULATOR takes an input on node 0 as no input, so
+* CTRL reaches it through a 0 V source.
 .subckt RSPICE_FN_VCO CTRL SIN SQR TRI F0=1k KV=1k VHIGH=1 VLOW=-1 DUTY=0.5 RISE=0.5
 + TRISE=1n TFALL=1n ROUT=1 PHASE=0
 .func wrap(x) {x-floor(x)}
 .func ramp(w, r) {if(w<r, 2*w/r-1, 1-2*(w-r)/(1-r))}
-A1 CTRL 0 0 0 0 NC0 NS0 0 MODULATOR SPACE={F0} MARK={F0+KV}
+VCT NCT CTRL 0
+A1 NCT 0 0 0 0 NC0 NS0 0 MODULATOR SPACE={F0} MARK={F0+KV}
 ESA NSA 0 NS0 0 {cos(PHASE*pi/180)}
 ESB NS NSA NC0 0 {sin(PHASE*pi/180)}
 ECA NCA 0 NC0 0 {cos(PHASE*pi/180)}
@@ -91,15 +92,19 @@ RT NT TRI {ROUT}
 * driven through ROUT into COUT.
 * The droop is integrated on CD while holding and cleared while sampling. It
 * runs from the start of a transient: an operating point has held for no time.
+* SAMPLEHOLD needs an input that is not node 0, so SAMPLE reaches it through a
+* 0 V source, and it holds 0 V in an operating point, so while SAMPLE is high
+* the output is taken from IN itself.
 .subckt RSPICE_FN_SAMPLEHOLD IN SAMPLE OUT VTH=2.5 VOS=0 DROOP=0 ROUT=1 COUT=10p
 VOS NI IN {VOS}
-A1 NI 0 0 SAMPLE 0 0 NH 0 SAMPLEHOLD REF={VTH} ROUT=1
-A2 SAMPLE 0 0 0 0 NHLD NSMP 0 BUF VHIGH=1 VLOW=0 REF={VTH}
+VSA NSA SAMPLE 0
+A1 NI 0 0 NSA 0 0 NH 0 SAMPLEHOLD REF={VTH} ROUT=1
+A2 NSA 0 0 0 0 NHLD NSMP 0 BUF VHIGH=1 VLOW=0 REF={VTH}
 VRUN NRUN 0 PWL(0 0 1n 1)
-A3 0 NHLD NRUN 0 0 0 ND 0 OTA G={DROOP*1u} LINEAR
-A4 ND 0 NSMP 0 0 0 ND 0 OTA G=1k LINEAR
+A3 0 NHLD NRUN 0 0 0 ND 0 OTA G={DROOP*1u} LINEAR VHIGH=1e9 VLOW=-1e9
+A4 ND 0 NSMP 0 0 0 ND 0 OTA G=1k LINEAR VHIGH=1e9 VLOW=-1e9
 CD ND 0 1u
-EO NO 0 NH ND 1
+BO NO 0 V=V(NSMP)*V(NI)+V(NHLD)*(V(NH)-V(ND))
 RO NO OUT {ROUT} NOISY=0
 COUT OUT 0 {COUT}
 .ends RSPICE_FN_SAMPLEHOLD

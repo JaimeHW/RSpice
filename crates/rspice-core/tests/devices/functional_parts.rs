@@ -3681,3 +3681,149 @@ VS2 out2 0 0
     assert_close("5 V part", currents[0], 2.2, 0.05);
     assert_close("12 V part", currents[1], 1.5, 0.05);
 }
+
+#[test]
+fn an_unpowered_amplifier_or_timer_draws_no_quiescent_current() {
+    // Each part's supply pin hangs on 1 MOhm to 5 V. Its quiescent current
+    // falls with the voltage it finds there and never turns the pin negative.
+    let deck = "* parts behind a supply that cannot feed them
+VS s 0 5
+R1 s v1 1Meg
+X1 0 0 v1 0 o1 RSPICE_FN_OPAMP
+R2 s v2 1Meg
+X2 0 0 v2 0 o2 RSPICE_FN_COMPARATOR
+R3 s v3 1Meg
+X3 0 0 0 v3 0 o3 RSPICE_FN_OTA
+R4 s v4 1Meg
+X4 0 0 v4 o4 d4 c4 v4 0 RSPICE_FN_555
+.end
+";
+    for (pin, voltage) in ["v1", "v2", "v3", "v4"]
+        .iter()
+        .zip(op_voltages(deck, &["v1", "v2", "v3", "v4"]))
+    {
+        assert!((-1e-3..5.0).contains(&voltage), "{pin} at {voltage} V");
+    }
+    // Nor does the unpowered transconductance amplifier hold its output.
+    let deck = "* a voltage on the output of an unpowered amplifier
+VP vp 0 0
+VO o 0 1
+X1 0 0 0 vp 0 o RSPICE_FN_OTA
+.end
+";
+    let current = op_currents(deck, &["VO"])[0];
+    assert!(current.abs() < 1e-6, "{current} A");
+}
+
+#[test]
+fn op_amp_of_low_gain_reaches_its_gain_times_the_input() {
+    // The slew limit bounds how fast the output moves, not where it stops.
+    let deck = "* op-amp, open loop
+VP vp 0 15
+VN vn 0 -15
+VI in 0 1
+X1 in 0 vp vn out RSPICE_FN_OPAMP AVOL=10
+.end
+";
+    assert_close("AVOL=10", op_voltages(deck, &["out"])[0], 10.0, 1e-3);
+}
+
+#[test]
+fn ota_near_its_lower_supply_pin_drives_no_more_than_its_law() {
+    // On a single supply the output starts below V- + HEADROOM. It gives the
+    // pair's current there and is not pulled up to the limit.
+    let deck = "* ota on one supply, loaded to ground
+VP vp 0 12
+RB vp iabc 10k
+VI in 0 20m
+X1 in 0 iabc vp 0 out RSPICE_FN_OTA
+RL out 0 1k
+.end
+";
+    let bias = (12.0 - 0.65) / (10e3 + 10.0);
+    let load = 1.0 / (1e-3 + 1e-7);
+    let expected = bias * (20e-3 / 51.7e-3f64).tanh() * load;
+    assert_close("out", op_voltages(deck, &["out"])[0], expected, 1e-5);
+}
+
+#[test]
+fn timer_555_runs_with_its_discharge_pin_open_and_rests_low_in_reset() {
+    // The output charges and discharges the capacitor: half the time each.
+    let deck = "* 555 with DIS open
+VCC vcc 0 5
+X1 c c vcc out dis ctl vcc 0 RSPICE_FN_555 DROP=0
+R1 out c 10k
+C1 c 0 10n
+CC ctl 0 10n
+.ic V(c)=0
+.end
+";
+    let tran = transient(deck, 1e-3, 1e-6);
+    let c = waveform(&tran, "c");
+    let falls = (1..c.len())
+        .filter(|&i| c[i - 1] >= 2.5 && c[i] < 2.5)
+        .map(|i| tran.time[i])
+        .collect::<Vec<_>>();
+    assert!(falls.len() >= 5, "{falls:?}");
+    let period = (falls[4] - falls[1]) / 3.0;
+    let expected = 2.0 * 100e-6 * 2.0f64.ln();
+    assert_close("period", period, expected, 0.02 * expected);
+
+    let reset = "* 555 held in reset
+VCC vcc 0 5
+X1 thr thr 0 out dis ctl vcc 0 RSPICE_FN_555
+VT thr 0 0
+RL out 0 10k
+.end
+";
+    assert_close("reset", op_voltages(reset, &["out"])[0], 0.0, 1e-6);
+    let unpowered = reset.replace("VCC vcc 0 5", "VCC vcc 0 0");
+    assert_close("unpowered", op_voltages(&unpowered, &["out"])[0], 0.0, 1e-6);
+}
+
+#[test]
+fn sample_and_hold_rises_at_a_negative_droop_and_tracks_in_an_operating_point() {
+    let deck = |droop: f64| {
+        format!(
+            "* droop
+VI i 0 2
+VS s 0 PULSE(5 0 1m 1n 1n 8m 10m)
+X1 i s o RSPICE_FN_SAMPLEHOLD DROOP={droop}
+.end
+"
+        )
+    };
+    for droop in [-100.0, 1000.0] {
+        let tran = transient(&deck(droop), 8.9e-3, 50e-6);
+        let held = value_at(&tran.time, waveform(&tran, "o"), 8.5e-3);
+        let expected = 2.0 - droop * 7.5e-3;
+        assert_close("held", held, expected, 1e-4 * droop.abs() * 7.5e-3);
+    }
+    let sampling = "* sampling
+VI i 0 1.5
+VS s 0 5
+X1 i s o RSPICE_FN_SAMPLEHOLD VOS=0.1
+.end
+";
+    assert_close("tracking", op_voltages(sampling, &["o"])[0], 1.6, 1e-6);
+}
+
+#[test]
+fn an_oscillator_or_sampler_controlled_from_ground_reads_zero_volts() {
+    let deck = "* controls on ground
+VI i 0 2
+X1 0 s q t RSPICE_FN_VCO
+X2 i 0 o RSPICE_FN_SAMPLEHOLD
+.end
+";
+    let tran = transient(deck, 0.6e-3, 1e-6);
+    // F0 is 1 kHz, and the sampler has sampled nothing.
+    let sine = value_at(&tran.time, waveform(&tran, "s"), 0.3e-3);
+    assert_close("sine", sine, (0.6 * std::f64::consts::PI).sin(), 1e-3);
+    assert_close(
+        "held",
+        value_at(&tran.time, waveform(&tran, "o"), 0.5e-3),
+        0.0,
+        1e-6,
+    );
+}
