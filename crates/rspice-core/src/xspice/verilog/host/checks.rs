@@ -644,9 +644,14 @@ fn step(check: &Check, state: &mut CheckState, events: Events, tick: u64, pass: 
             if events.reference {
                 state.reference = Some(tick);
             }
-            return events.data
-                && since(state.reference.take())
-                    .is_some_and(|width| second < width && width < limit);
+            if !events.data {
+                return false;
+            }
+            // The specify checkpoint records the last opposite edge even
+            // when no reference edge has opened a pulse yet.
+            state.data = Some(tick);
+            return since(state.reference.take())
+                .is_some_and(|width| second < width && width < limit);
         }
         _ => {}
     }

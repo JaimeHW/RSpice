@@ -1760,6 +1760,11 @@ endmodule
                 ]
             );
             assert_eq!(host.read(signal(host, "ntf")).unwrap().spelling(), "0");
+            let resumed = serde_json::to_value(image(host)).unwrap();
+            assert_eq!(
+                resumed["specify"]["checks"][1],
+                json!({"reference": 16, "data": 15})
+            );
         }
         let base = serde_json::to_value(&saved).unwrap();
         for edit in [
