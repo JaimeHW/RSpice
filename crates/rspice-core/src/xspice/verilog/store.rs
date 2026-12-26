@@ -1956,16 +1956,8 @@ impl DigitalSignalStore {
         let value = match resolution {
             DigitalRealResolution::FourState => unreachable!("four-state real handled above"),
             DigitalRealResolution::Single => contributions.next().unwrap_or(0.0),
-            DigitalRealResolution::Sum => contributions.sum(),
-            DigitalRealResolution::Average => {
-                let values: Vec<f64> = contributions.collect();
-                // Divided by the number of drivers the net *has*, not by the
-                // number that have run: a driver is a permanent property of the
-                // design (IEEE 1364-2005 section 6.1), so an average that
-                // changed denominator as the schedule progressed would report a
-                // different number for the same circuit depending on when it
-                // was asked.
-                values.iter().sum::<f64>() / values.len() as f64
+            DigitalRealResolution::Sum | DigitalRealResolution::Average => {
+                resolve_real_sum(contributions, resolution == DigitalRealResolution::Average)
             }
             DigitalRealResolution::Minimum | DigitalRealResolution::Maximum => {
                 // A finite driver must not hide an arithmetic fault at the
@@ -2094,6 +2086,42 @@ impl DigitalSignalStore {
             self.passed[switch] = self.switch_source(switch);
         }
         self.settle(signal, 0);
+    }
+}
+
+/// Sum a nonempty driver list with Neumaier compensation. Unscheduled
+/// drivers count toward the mean with their initial values.
+fn resolve_real_sum(mut drivers: impl Iterator<Item = f64>, average: bool) -> f64 {
+    use rspice_veriloga_runtime::arithmetic::sum_products_div;
+
+    let mut sum = drivers.next().expect("nonempty real net");
+    let mut count = 1usize;
+    let mut correction = 0.0;
+    let divisor = |count: usize| if average { count as f64 } else { 1.0 };
+    while let Some(value) = drivers.next() {
+        count += 1;
+        let next = sum + value;
+        if !next.is_finite() {
+            // An overflowing intermediate can have a finite mean or cancel
+            // later. Only this exceptional path needs the exact reducer.
+            let mut terms = vec![[sum, 1.0], [value, 1.0], [correction, 1.0]];
+            for driver in drivers {
+                terms.push([driver, 1.0]);
+                count += 1;
+            }
+            return sum_products_div(&terms, divisor(count));
+        }
+        correction += if sum.abs() >= value.abs() {
+            (sum - next) + value
+        } else {
+            (value - next) + sum
+        };
+        sum = next;
+    }
+    if correction == 0.0 {
+        sum / divisor(count)
+    } else {
+        sum_products_div(&[[sum, 1.0], [correction, 1.0]], divisor(count))
     }
 }
 
@@ -2787,6 +2815,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn real_sums_and_means_survive_large_intermediate_values_and_cancellation() {
+        use DigitalRealResolution::{Average, Sum};
+        for (resolution, values, expected) in [
+            (Sum, [1e16, 1.0, -1e16], 1.0),
+            (Average, [1e16, -1e16, 1.0], 1.0 / 3.0),
+            (Average, [f64::MAX; 3], f64::MAX),
+            (Sum, [f64::MAX, f64::MAX, -f64::MAX], f64::MAX),
+        ] {
+            let mut store = DigitalSignalStore::new(&real_plan(resolution, 3));
+            drive_real(&mut store, 0, values[0]);
+            drive_real(&mut store, 1, values[1]);
+            assert_eq!(drive_real(&mut store, 2, values[2]), expected);
+        }
+        let mut store = DigitalSignalStore::new(&real_plan(Average, 2));
+        drive_real(&mut store, 0, 1e308);
+        assert_eq!(drive_real(&mut store, 1, 1e308), 1e308);
+        assert_eq!(drive_real(&mut store, 1, f64::INFINITY), f64::INFINITY);
+        let m = f64::MAX;
+        assert_eq!(
+            resolve_real_sum([m, m, m, 1., -m, -m, -m].into_iter(), false),
+            1.0
+        );
     }
 
     /// Each resolved spelling, pinned against the arithmetic its keyword names.

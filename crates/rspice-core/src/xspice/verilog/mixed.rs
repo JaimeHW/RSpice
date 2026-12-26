@@ -2501,7 +2501,7 @@ impl MixedSignalHost {
     /// it and refuses with one fixed sentence, the same on every backend,
     /// naming neither the quantity nor the time. The host knows both: every
     /// analog-read input whose lane holds "unknown" at the failed evaluation
-    /// is named with its four-state value and the lines that read it.
+    /// is named with its sampled value and the lines that read it.
     #[doc(hidden)]
     pub fn explain_analog_refusal(&self, error: MixedSignalError) -> MixedSignalError {
         const UNKNOWN_READ: &str = "analog read of discrete input has an X, Z, or non-finite value";
@@ -2511,28 +2511,43 @@ impl MixedSignalHost {
         if !detail.contains(UNKNOWN_READ) {
             return error;
         }
+        let left = left_limit_image(self.trial.as_ref());
+        let mut invalid_real = false;
         let unknown: Vec<String> = self
             .discrete_inputs
             .iter()
             .filter(|input| self.analog.discrete_state_value(input.validity) == Some(0.0))
             .map(|input| {
-                let value = self.state.digital.read(input.signal).map(|value| {
-                    let bits: String = (0..value.width())
-                        .rev()
-                        .map(|bit| match value.bit(bit) {
-                            FourStateBit::Zero => '0',
-                            FourStateBit::One => '1',
-                            FourStateBit::Unknown => 'x',
-                            FourStateBit::HighImpedance => 'z',
-                        })
-                        .collect();
-                    match bits.as_bytes() {
-                        [first, rest @ ..] if rest.iter().all(|bit| bit == first) => {
-                            char::from(*first).to_string()
+                let digital = match left {
+                    Some(left) if input.reads_left_limit() => left,
+                    _ => &*self.state.digital,
+                };
+                let value = if input.real {
+                    invalid_real = true;
+                    digital.read_real(input.signal).map(|value| {
+                        rspice_veriloga_runtime::real_net::RealSlot::from_abi(value)
+                            .state()
+                            .map_or_else(|| value.to_string(), |state| state.to_string())
+                    })
+                } else {
+                    digital.read(input.signal).map(|value| {
+                        let bits: String = (0..value.width())
+                            .rev()
+                            .map(|bit| match value.bit(bit) {
+                                FourStateBit::Zero => '0',
+                                FourStateBit::One => '1',
+                                FourStateBit::Unknown => 'x',
+                                FourStateBit::HighImpedance => 'z',
+                            })
+                            .collect();
+                        match bits.as_bytes() {
+                            [first, rest @ ..] if rest.iter().all(|bit| bit == first) => {
+                                char::from(*first).to_string()
+                            }
+                            _ => format!("{}'b{bits}", value.width()),
                         }
-                        _ => format!("{}'b{bits}", value.width()),
-                    }
-                });
+                    })
+                };
                 let named = match value {
                     Some(value) => format!("`{}` = {value}", input.name),
                     None => format!("`{}`", input.name),
@@ -2548,6 +2563,17 @@ impl MixedSignalHost {
             .collect();
         if unknown.is_empty() {
             return error;
+        }
+        if invalid_real {
+            return MixedSignalError::Analog {
+                detail: format!(
+                    "at {} the analog block read an x, z, or non-finite discrete value: {}; \
+                     analog expressions require finite real values and known bits \
+                     (Verilog-AMS LRM 2.4 section 7.3.2)",
+                    si_seconds(self.analog_inputs.time_seconds),
+                    unknown.join(", ")
+                ),
+            };
         }
         MixedSignalError::Analog {
             detail: format!(

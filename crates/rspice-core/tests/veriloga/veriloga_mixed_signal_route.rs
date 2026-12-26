@@ -2649,6 +2649,25 @@ fn an_ascending_boundary_port_puts_its_leading_index_on_the_decks_first_net() {
     );
 }
 
+#[test]
+fn an_analog_read_of_a_nonfinite_real_names_the_arithmetic_result() {
+    let model = ModelFile::new(
+        "bad_real",
+        "`timescale 1ns/1ps\nmodule bad_real(p); output p; electrical p;\n\
+         wrealsum m; assign m = 1e308; assign m = 1e308;\n\
+         analog V(p) <+ m; endmodule\n",
+    );
+    let deck = format!(
+        "* real overflow\nx1 p bad_real\nr1 p 0 1k\n.va \"{}\" bad_real\n.end\n",
+        model.deck_path()
+    );
+    let error = operating_point_at(&deck, "p").unwrap_err();
+    assert!(
+        error.contains("non-finite") && error.contains("`m` = inf"),
+        "{error}"
+    );
+}
+
 /// An analog read of a discrete value that is x or z names what it read and
 /// when.
 ///
