@@ -1873,7 +1873,14 @@ impl CircuitData {
 
     /// Disjoint K cards are checked analytically by the builder. Overlapping
     /// cards can still make their combined normalized flux matrix indefinite.
-    pub(crate) fn validate_overlapping_couplings(&self) -> Result<(), crate::SimulationError> {
+    /// Xyce and ngspice solve such a group, so a deck read as theirs is only
+    /// warned of it.
+    pub(crate) fn validate_overlapping_couplings(
+        &self,
+        dialect: crate::config::SpiceDialect,
+    ) -> Result<(), crate::SimulationError> {
+        use crate::config::SpiceDialect;
+
         let mut pairs = std::collections::HashMap::with_capacity(self.coupled_inductor_pairs.len());
         let mut row_sums = vec![0.0; self.num_branches() + 1];
         let mut max_sum = 0.0_f64;
@@ -1900,9 +1907,13 @@ impl CircuitData {
         // shifting only the validation copy by O(epsilon * ||K||_inf).
         if max_sum > 1.0 && !self.factor_normalized_mutual(64.0 * Value::EPSILON * (1.0 + max_sum))
         {
-            return Err(crate::SimulationError::Circuit(
-                "combined mutual inductance matrix is not positive semidefinite. Check K-card coefficients and winding polarity".into()
-            ));
+            let message = "combined mutual inductance matrix is not positive semidefinite. Check K-card coefficients and winding polarity";
+            match dialect {
+                SpiceDialect::BestAvailable => {
+                    return Err(crate::SimulationError::Circuit(message.into()));
+                }
+                SpiceDialect::Xyce | SpiceDialect::Ngspice => log::warn!("{message}"),
+            }
         }
         Ok(())
     }

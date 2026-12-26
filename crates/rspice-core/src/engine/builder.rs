@@ -12972,7 +12972,7 @@ impl Engine {
         circuit.couplings = couplings;
         if overlapping {
             check_build_abort(abort)?;
-            circuit.validate_overlapping_couplings()?;
+            circuit.validate_overlapping_couplings(self.config.spice_dialect)?;
         }
 
         // Every SPICE tool loads its junction GMIN beside each junction in
@@ -13356,6 +13356,16 @@ mod tests {
             .unwrap();
             let result = Engine::default().build_circuit(&netlist).unwrap_err();
             assert!(result.to_string().contains(error), "{cards}: {result}");
+        }
+    }
+
+    #[test]
+    fn a_deck_for_xyce_or_ngspice_runs_with_an_indefinite_coupling_group() {
+        let deck = "Two of three pairs coupled\nL1 a 0 1m\nL2 b 0 2m\nL3 c 0 3m\nK1 L1 L2 0.75\nK2 L1 L3 0.8\n.end\n";
+        let netlist = Netlist::parse(deck).unwrap();
+        for dialect in [SpiceDialect::Xyce, SpiceDialect::Ngspice] {
+            let config = crate::SimulationConfig::default().with_spice_dialect(dialect);
+            Engine::new(config).build_circuit(&netlist).unwrap();
         }
     }
 
