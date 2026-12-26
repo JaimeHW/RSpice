@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the optimized browser WASM JIT solver gate in headless Chromium."""
+"""Run the optimized browser WASM JIT solver gate in headless Chromium, Firefox or WebKit."""
 
 from __future__ import annotations
 
@@ -163,36 +163,16 @@ def qualification_worker(web_root: pathlib.Path, worker_path: str) -> pathlib.Pa
     return worker.relative_to(web_root)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--web-root",
-        type=pathlib.Path,
-        default=pathlib.Path("crates/rspice-app/web"),
-    )
-    parser.add_argument("--worker-path", default="simulation-worker.js",
-                        help="worker relative to the served tree, including an immutable release directory")
-    args = parser.parse_args()
-    web_root = args.web_root.resolve()
-    try:
-        worker = qualification_worker(web_root, args.worker_path)
-    except ValueError as error:
-        raise SystemExit(str(error)) from error
+def run_browser(engine: str, url: str) -> bool:
+    if engine != "chromium":
+        from playwright.sync_api import sync_playwright
 
-    handler = functools.partial(QualificationHandler, directory=str(web_root))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    qualification_query = urllib.parse.urlencode(
-        {"expectedAbi": EXPECTED_WASM_JIT_ABI_VERSION, "expectedAbiChecks": EXPECTED_ABI_CHECKS,
-         "worker": "/" + worker.as_posix(),
-         **{name: "/" + path.relative_to(web_root).as_posix()
-            for name, path in qualification_assets(web_root / worker).items()}}
-    )
-    url = (
-        f"http://127.0.0.1:{server.server_port}/wasm-jit-qualification.html"
-        f"?{qualification_query}"
-    )
+        with sync_playwright() as playwright:
+            with getattr(playwright, engine).launch() as browser:
+                page = browser.new_page()
+                page.goto(url)
+                return VERDICT_ARRIVED.wait(timeout=VERDICT_TIMEOUT_SECONDS)
+
     # Chromium's children can write the profile back while it is being deleted;
     # the verdict comes from the worker, not from this scratch directory.
     with tempfile.TemporaryDirectory(
@@ -222,7 +202,7 @@ def main() -> None:
             text=True,
         )
         try:
-            delivered = VERDICT_ARRIVED.wait(timeout=VERDICT_TIMEOUT_SECONDS)
+            return VERDICT_ARRIVED.wait(timeout=VERDICT_TIMEOUT_SECONDS)
         finally:
             browser.terminate()
             try:
@@ -230,9 +210,48 @@ def main() -> None:
             except subprocess.TimeoutExpired:
                 browser.kill()
                 browser.wait()
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--browser", choices=("chromium", "firefox", "webkit"), default="chromium",
+        help="Firefox and WebKit use the nightly Playwright installation",
+    )
+    parser.add_argument(
+        "--web-root",
+        type=pathlib.Path,
+        default=pathlib.Path("crates/rspice-app/web"),
+    )
+    parser.add_argument("--worker-path", default="simulation-worker.js",
+                        help="worker relative to the served tree, including an immutable release directory")
+    args = parser.parse_args()
+    web_root = args.web_root.resolve()
+    try:
+        worker = qualification_worker(web_root, args.worker_path)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+
+    handler = functools.partial(QualificationHandler, directory=str(web_root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    qualification_query = urllib.parse.urlencode(
+        {"expectedAbi": EXPECTED_WASM_JIT_ABI_VERSION, "expectedAbiChecks": EXPECTED_ABI_CHECKS,
+         "worker": "/" + worker.as_posix(),
+         **{name: "/" + path.relative_to(web_root).as_posix()
+            for name, path in qualification_assets(web_root / worker).items()}}
+    )
+    url = (
+        f"http://127.0.0.1:{server.server_port}/wasm-jit-qualification.html"
+        f"?{qualification_query}"
+    )
+    try:
+        delivered = run_browser(args.browser, url)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
     if not delivered:
         raise SystemExit(
@@ -267,7 +286,7 @@ def main() -> None:
             "fusing, still computes the right answer and only shows up here."
         )
     print(
-        f"browser WASM JIT qualification passed: ABI {EXPECTED_WASM_JIT_ABI_VERSION}, "
+        f"{args.browser} WASM JIT qualification passed: ABI {EXPECTED_WASM_JIT_ABI_VERSION}, "
         f"{EXPECTED_ABI_CHECKS} independent ABI checks, solver result 15, "
         f"3 contributions, 14 Jacobian entries, {nanoseconds:.1f} ns/stamp"
     )

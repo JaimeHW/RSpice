@@ -693,6 +693,10 @@ jobs:
         run: |
           python3 -m pip install playwright==1.62.0
           python3 -m playwright install --with-deps firefox webkit
+      - name: Qualify the production WASM JIT in Firefox and WebKit
+        run: |
+          python3 tools/ci/check_wasm_jit_browser.py --browser firefox
+          python3 tools/ci/check_wasm_jit_browser.py --browser webkit
       - name: Check worker startup and keyboard interaction in both engines
         run: python3 tools/ci/check_browser_interaction.py --output "$RUNNER_TEMP/browser-interaction"
       - name: Retain screenshots and supported capabilities
