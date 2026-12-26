@@ -5334,6 +5334,47 @@ impl VerilogADevice {
         result
     }
 
+    /// Extend a preview by the newest Active sample. The caller has checked
+    /// that the last evaluation was the preceding prefix in the same trial,
+    /// with identical numerical and discrete inputs. A full numerical pass
+    /// will still reconstruct its journals from the accepted state.
+    #[doc(hidden)]
+    pub fn try_append_explicit_event(&mut self, solution: &[f64]) -> Result<bool, VmError> {
+        if !self.context.delay_buffers.is_empty() {
+            // A delay proposal borrows history through event_image.
+            return Ok(false);
+        }
+        let Some(rounds) = self.digital_event_rounds.clone() else {
+            return Ok(false);
+        };
+        let Some(samples) = rounds.last() else {
+            return Ok(false);
+        };
+        let origin = self.context.accepted_event_variables().to_vec();
+        let initial = self.context.analysis_initial_step;
+        let end = self.context.analysis_final_step;
+        self.context.analysis_initial_step = false;
+        self.context.analysis_final_step = false;
+        self.context.continue_event_pass();
+        let mode =
+            crate::vm::VerilogAEvaluationMode::default_for_analysis(self.context.analysis_type);
+        let result = StampScratch::with(|scratch| {
+            for &(slot, value) in samples {
+                self.sample_discrete_state(slot, value)?;
+            }
+            self.try_stamp_dispatch(scratch, solution, mode)?;
+            self.validate_discontinuity_state()?;
+            Ok(true)
+        });
+        self.context.analysis_initial_step = initial;
+        self.context.analysis_final_step = end;
+        self.context.clear_event_continuation();
+        self.context.preview_explicit_events(false);
+        self.context.restore_event_inputs(origin);
+        self.context.numerical_evaluation_valid = false;
+        result
+    }
+
     /// Supply a discrete-domain input through its canonical state-variable lane.
     /// The mixed host restores these inputs when rejecting a speculative trial.
     pub fn sample_discrete_state(&mut self, index: usize, value: f64) -> Result<(), VmError> {
@@ -8197,7 +8238,11 @@ impl VerilogADevice {
     /// equations there hold the left limit. The ordinary value where no event
     /// ran.
     pub fn variable_after_events(&self, name: &str) -> Option<f64> {
-        let idx = self.facts.variable_slot(&self.model, name)?;
+        self.variable_after_events_at(self.variable_slot(name)?)
+    }
+
+    /// Read a prebound variable after the candidate's events.
+    pub fn variable_after_events_at(&self, idx: usize) -> Option<f64> {
         self.context
             .event_lane_value(idx)
             .or_else(|| self.context.variables.get(idx).copied())
@@ -8209,6 +8254,20 @@ impl VerilogADevice {
     pub fn analog_assignment_occurrence_groups(
         &self,
     ) -> Result<impl Iterator<Item = (&str, u32, u32)>, VmError> {
+        Ok(self
+            .analog_assignment_occurrence_slots(0)?
+            .map(|(slot, counter, group)| {
+                (self.model.variable_names[slot].as_str(), counter, group)
+            }))
+    }
+
+    /// A suffix of the current candidate journal, indexed by the same
+    /// counter storage slots as [`Self::variable_slot`].
+    #[doc(hidden)]
+    pub fn analog_assignment_occurrence_slots(
+        &self,
+        start: usize,
+    ) -> Result<impl ExactSizeIterator<Item = (usize, u32, u32)> + '_, VmError> {
         let records = self
             .context
             .analog_occurrences
@@ -8216,13 +8275,10 @@ impl VerilogADevice {
             .map(|journal| journal.records())
             .transpose()?
             .unwrap_or(&[]);
-        Ok(records.iter().map(|record| {
-            (
-                self.model.variable_names[record.variable].as_str(),
-                record.counter,
-                record.group,
-            )
-        }))
+        let suffix = records.get(start..).ok_or_else(|| {
+            VmError::InvalidRuntimeOperation("analog assignment prefix was discarded".into())
+        })?;
+        Ok(suffix.iter().map(|r| (r.variable, r.counter, r.group)))
     }
 
     /// Iterate (name, value) over all internal model variables, as the last

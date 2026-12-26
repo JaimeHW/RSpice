@@ -1,12 +1,16 @@
 //! Normal analog evaluation shared by process reads and matrix assembly.
 use super::super::host::{DigitalActiveExchange, DigitalActiveParticipant};
 use super::*;
-use rspice_veriloga::canonical_ir::digital::{DigitalAnalogProbe, DigitalAnalogProbeTarget};
+#[cfg(test)]
+use rspice_veriloga::canonical_ir::digital::DigitalAnalogProbe;
 use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct PreparedAnalogStamp {
     valid: bool,
+    /// Active rounds and records already returned in this open trial.
+    /// Mutually exclusive with a reusable matrix candidate.
+    preview: Option<(usize, usize)>,
     solution: Vec<(usize, u64)>,
     inputs: Vec<[u64; 2]>,
     matrix: Vec<(usize, usize, f64)>,
@@ -24,6 +28,7 @@ impl Clone for PreparedAnalogStamp {
         }
         Self {
             valid: true,
+            preview: None,
             solution: self.solution.clone(),
             inputs: self.inputs.clone(),
             matrix: self.matrix.clone(),
@@ -37,17 +42,16 @@ impl Clone for PreparedAnalogStamp {
 impl PreparedAnalogStamp {
     pub(super) fn invalidate(&mut self) {
         self.valid = false;
+        self.preview = None;
     }
 
-    pub(super) fn prepare(
-        &mut self,
-        analog: &mut VerilogADevice,
+    fn same_inputs(
+        &self,
+        analog: &VerilogADevice,
         inputs: &[DiscreteAnalogInput],
         solution: &[f64],
-        classify: AnalogRefusal,
-    ) -> Result<(), MixedSignalError> {
-        if self.valid
-            && self.inputs.len() == inputs.len()
+    ) -> bool {
+        self.inputs.len() == inputs.len()
             && self
                 .solution
                 .iter()
@@ -60,19 +64,14 @@ impl PreparedAnalogStamp {
                         analog.discrete_state_value(slot).map(f64::to_bits) == Some(bits)
                     })
             })
-        {
-            return Ok(());
-        }
-        self.valid = false;
-        self.matrix.clear();
-        self.rhs.clear();
-        analog
-            .try_stamp(
-                solution,
-                |row, column, value| self.matrix.push((row, column, value)),
-                |row, value| self.rhs.push((row, value)),
-            )
-            .map_err(|error| classify(&error))?;
+    }
+
+    fn remember_inputs(
+        &mut self,
+        analog: &VerilogADevice,
+        inputs: &[DiscreteAnalogInput],
+        solution: &[f64],
+    ) -> Result<(), MixedSignalError> {
         self.solution.clear();
         self.solution.extend(
             analog_solver_nodes(analog).map(|node| (node, node_voltage(solution, node).to_bits())),
@@ -90,6 +89,30 @@ impl PreparedAnalogStamp {
             }
             self.inputs.push(lanes);
         }
+        Ok(())
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        analog: &mut VerilogADevice,
+        inputs: &[DiscreteAnalogInput],
+        solution: &[f64],
+        classify: AnalogRefusal,
+    ) -> Result<(), MixedSignalError> {
+        if self.valid && self.same_inputs(analog, inputs, solution) {
+            return Ok(());
+        }
+        self.invalidate();
+        self.matrix.clear();
+        self.rhs.clear();
+        analog
+            .try_stamp(
+                solution,
+                |row, column, value| self.matrix.push((row, column, value)),
+                |row, value| self.rhs.push((row, value)),
+            )
+            .map_err(|error| classify(&error))?;
+        self.remember_inputs(analog, inputs, solution)?;
         self.valid = true;
         #[cfg(test)]
         {
@@ -120,6 +143,7 @@ pub(super) struct AnalogModelParticipant<'a> {
     pub(super) analog: &'a mut MixedCell<VerilogADevice>,
     pub(super) inputs: &'a [DiscreteAnalogInput],
     pub(super) probes: &'a [AnalogProbeWiring],
+    #[cfg(test)]
     pub(super) event_probes: &'a [DigitalAnalogProbe],
     pub(super) origins: &'a [analog_events::AnalogEventTrial],
     pub(super) prepared: &'a mut PreparedAnalogStamp,
@@ -178,26 +202,45 @@ impl AnalogModelParticipant<'_> {
             return Ok(());
         }
         let result = (|| -> Result<(), MixedSignalError> {
+            let prefix = self.prepared.preview.take();
             self.supply_inputs(exchange)?;
             self.prepared.invalidate();
             let analog = self.analog.make_mut();
-            analog
-                .try_explicit_events(self.solution)
-                .map_err(|e| analog_accepted_error(&e))?;
+            let rounds = exchange
+                .event_rounds(self.participant)
+                .map_or(0, |r| r.len());
+            // Each latch appends exactly one round. Every other evaluation
+            // and every trial boundary invalidates the prefix.
+            let start = if let Some((previous, records)) = prefix
+                && previous + 1 == rounds
+                && self
+                    .prepared
+                    .same_inputs(analog, self.inputs, self.solution)
+                && analog
+                    .try_append_explicit_event(self.solution)
+                    .map_err(|e| analog_accepted_error(&e))?
+            {
+                records
+            } else {
+                analog
+                    .try_explicit_events(self.solution)
+                    .map_err(|e| analog_accepted_error(&e))?;
+                self.prepared
+                    .remember_inputs(analog, self.inputs, self.solution)?;
+                0
+            };
+            // Let the latch append in place. Sampling or stamping after this
+            // reads the complete current round list back from the host.
+            analog.set_digital_event_rounds(None);
             let occurrences = analog
-                .analog_assignment_occurrence_groups()
+                .analog_assignment_occurrence_slots(start)
                 .map_err(|e| analog_accepted_error(&e))?;
+            self.prepared.preview = Some((rounds, start + occurrences.len()));
             let mut last = None;
-            for (name, counter, group) in occurrences {
-                let binding = self.event_probes.iter()
-                    .filter_map(|probe| Some((&probe.target, probe.event_signal?)))
-                    .zip(self.origins)
-                    .find(|((target, _), _)| matches!(target, DigitalAnalogProbeTarget::Variable { name: key } if key == name));
-                let Some(((_, signal), origin)) = binding else {
-                    return Err(MixedSignalError::InvalidBridge {
-                        detail: format!("analog occurrence {name} has no digital binding"),
-                    });
-                };
+            for (slot, counter, group) in occurrences {
+                let index = analog_events::AnalogEventTrial::index(self.origins, slot)?;
+                let origin = &self.origins[index];
+                let signal = origin.signal;
                 let signal = self.signals.map_or(signal, |map| map[usize::from(signal)]);
                 let held = exchange
                     .read_signal(signal)
@@ -214,7 +257,7 @@ impl AnalogModelParticipant<'_> {
                     #[cfg(test)]
                     super::trace::record(exchange.tick(), || {
                         format!(
-                            "Active return {}.{name} group={group} occurrence={value}",
+                            "Active return {} slot={slot} group={group} occurrence={value}",
                             self.instance
                         )
                     });
@@ -373,8 +416,10 @@ impl MixedSignalHost {
             &mut AnalogModelParticipant<'_>,
         ) -> Result<T, DigitalRunError>,
     ) -> Result<T, MixedSignalError> {
+        #[cfg(test)]
         let plan = Arc::clone(self.state.digital.plan());
         let mut producer = AnalogModelParticipant {
+            #[cfg(test)]
             event_probes: &plan.analog_probes,
             origins: self
                 .trial

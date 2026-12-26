@@ -1698,6 +1698,8 @@ pub struct MixedSignalHost {
     /// Analog-owned integer output ports; see `analog_drivers.rs`. Empty for
     /// every module whose analog body writes no port.
     analog_drivers: Vec<analog_drivers::AnalogDriver>,
+    /// Counter storage slot to local subscriber, sorted once at binding.
+    event_bindings: Box<[(usize, DigitalSignalId)]>,
     /// Every vector boundary port, as a bus over the deck nodes its bits
     /// landed on. Empty for a module whose discrete ports are all scalar,
     /// which is every module this route carried before vectors were bridged.
@@ -2086,6 +2088,7 @@ impl MixedSignalHost {
         }
 
         let analog_probes = wire_analog_probes(canonical_ir, &analog)?;
+        let event_bindings = analog_events::bind(&canonical_ir.digital.analog_probes, &analog)?;
         let signals_by_name: std::collections::HashMap<_, _> = canonical_ir
             .digital
             .signals
@@ -2251,6 +2254,7 @@ impl MixedSignalHost {
             digital_started: false,
             trial: None,
             analog_probes,
+            event_bindings,
             discrete_inputs,
             analog_drivers,
             boundary_buses: Vec::new(),

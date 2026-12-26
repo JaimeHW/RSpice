@@ -2981,7 +2981,13 @@ impl VmContext {
             // of the same point from the same history. Only event-owned
             // variables carry writes across Active rounds.
             if self.event_slots.inputs.binary_search(&position).is_err() {
-                *value = self.variables[slot];
+                // The first transient preview left the event image in the
+                // deferred lane. In-place continuations write the variables.
+                *value = self
+                    .event_lane_after
+                    .get(position)
+                    .copied()
+                    .unwrap_or(self.variables[slot]);
             }
         }
     }

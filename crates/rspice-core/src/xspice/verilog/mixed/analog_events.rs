@@ -3,18 +3,52 @@ use super::*;
 
 const COUNTER_MASK: u32 = i32::MAX as u32;
 
+pub(super) fn bind(
+    probes: &[rspice_veriloga::canonical_ir::digital::DigitalAnalogProbe],
+    analog: &VerilogADevice,
+) -> Result<Box<[(usize, DigitalSignalId)]>, MixedSignalError> {
+    use rspice_veriloga::canonical_ir::digital::DigitalAnalogProbeTarget;
+    let mut bindings = Vec::new();
+    for probe in probes {
+        let Some(signal) = probe.event_signal else {
+            continue;
+        };
+        let DigitalAnalogProbeTarget::Variable { name } = &probe.target else {
+            unreachable!("validated event probe")
+        };
+        let slot = analog
+            .variable_slot(name)
+            .ok_or_else(|| MixedSignalError::InvalidBridge {
+                detail: format!("analog event counter '{name}' has no variable slot"),
+            })?;
+        bindings.push((slot, signal));
+    }
+    bindings.sort_unstable_by_key(|&(slot, _)| slot);
+    Ok(bindings.into_boxed_slice())
+}
+
 /// Analog evaluation may withdraw an occurrence after its digital consequence
 /// changes an event operand. Delivery cannot withdraw that consequence. Count
 /// occurrences relative to each domain's accepted origin, retaining the largest
 /// count observed during this trial. Rejection discards this speculative bank.
 #[derive(Clone)]
 pub(super) struct AnalogEventTrial {
+    slot: usize,
+    pub(super) signal: DigitalSignalId,
     analog_origin: u32,
     digital_origin: u32,
     occurrences: u32,
 }
 
 impl AnalogEventTrial {
+    pub(super) fn index(origins: &[Self], slot: usize) -> Result<usize, MixedSignalError> {
+        origins
+            .binary_search_by_key(&slot, |o| o.slot)
+            .map_err(|_| MixedSignalError::InvalidBridge {
+                detail: format!("analog occurrence slot {slot} has no digital binding"),
+            })
+    }
+
     fn observe(&mut self, counter: u32) -> Option<u32> {
         let occurrence = counter.wrapping_sub(self.analog_origin) & COUNTER_MASK;
         if occurrence <= self.occurrences {
@@ -43,10 +77,10 @@ impl AnalogEventTrial {
 }
 
 impl MixedSignalHost {
-    fn analog_event_counter(&self, name: &str) -> Result<u32, MixedSignalError> {
-        let value = self.analog.variable_after_events(name).ok_or_else(|| {
+    fn analog_event_counter(&self, slot: usize) -> Result<u32, MixedSignalError> {
+        let value = self.analog.variable_after_events_at(slot).ok_or_else(|| {
             MixedSignalError::InvalidBridge {
-                detail: format!("analog event counter '{name}' has no retained evaluation"),
+                detail: format!("analog event counter slot {slot} has no retained evaluation"),
             }
         })?;
         if !value.is_finite()
@@ -55,7 +89,7 @@ impl MixedSignalHost {
             || value > f64::from(COUNTER_MASK)
         {
             return Err(MixedSignalError::InvalidBridge {
-                detail: format!("invalid analog event counter '{name}': {value}"),
+                detail: format!("invalid analog event counter slot {slot}: {value}"),
             });
         }
         Ok(value as u32)
@@ -64,15 +98,7 @@ impl MixedSignalHost {
     pub(super) fn prepare_analog_event_trial(&mut self) -> Result<(), MixedSignalError> {
         self.scratch.trial.analog_events.clear();
         self.scratch.trial.analog_event_order.clear();
-        for probe in &self.state.digital.plan().analog_probes {
-            let Some(signal) = probe.event_signal else {
-                continue;
-            };
-            let rspice_veriloga::canonical_ir::digital::DigitalAnalogProbeTarget::Variable { name } =
-                &probe.target
-            else {
-                unreachable!("validated event probe")
-            };
+        for &(slot, signal) in &self.event_bindings {
             // Both origins are the accepted counts this trial starts from. Before
             // the first accepted timepoint that is zero for a module that has
             // just initialized, but a DC sweep point that continues from the
@@ -80,7 +106,7 @@ impl MixedSignalHost {
             // the analog half's restored counter and the discrete half's adopted
             // signal. Counting from zero there would read the carried
             // occurrences as new ones the analog half never recorded.
-            let analog_origin = self.analog_event_counter(name)?;
+            let analog_origin = self.analog_event_counter(slot)?;
             let digital = self
                 .state
                 .digital
@@ -97,6 +123,8 @@ impl MixedSignalHost {
                 digital.unwrap_or(0) as u32
             };
             self.scratch.trial.analog_events.push(AnalogEventTrial {
+                slot,
+                signal,
                 analog_origin,
                 digital_origin,
                 occurrences: 0,
@@ -112,14 +140,7 @@ impl MixedSignalHost {
         &mut self,
         solution: &[f64],
     ) -> Result<Vec<Vec<(DigitalSignalId, u32)>>, MixedSignalError> {
-        if !self
-            .state
-            .digital
-            .plan()
-            .analog_probes
-            .iter()
-            .any(|probe| probe.event_signal.is_some())
-        {
+        if self.event_bindings.is_empty() {
             return Ok(Vec::new());
         }
         self.sample_discrete_inputs()?;
@@ -136,44 +157,18 @@ impl MixedSignalHost {
             solution,
             classify,
         )?;
-        let bindings: Vec<_> = self
-            .state
-            .digital
-            .plan()
-            .analog_probes
-            .iter()
-            .filter_map(|probe| {
-                let signal = probe.event_signal?;
-                let rspice_veriloga::canonical_ir::digital::DigitalAnalogProbeTarget::Variable {
-                    name,
-                } = &probe.target
-                else {
-                    unreachable!("validated event probe")
-                };
-                Some((name.clone(), signal))
-            })
-            .collect();
-        let indices: std::collections::BTreeMap<_, _> = bindings
-            .iter()
-            .enumerate()
-            .map(|(index, (name, _))| (name.as_str(), index))
-            .collect();
         // The analog solution at the candidate is its left limit; the
         // occurrences a digital process wakes on are what the events found
         // there do at the instant, which the evaluation ran on a copy and kept
         // (`VerilogADevice::run_deferred_event_pass`).
         let occurrences = self
             .analog
-            .analog_assignment_occurrence_groups()
+            .analog_assignment_occurrence_slots(0)
             .map_err(|error| classify(&error))?;
         let trial = self.trial.as_mut().expect("active analog event trial");
         let mut pending_group = None;
-        for (name, counter, group) in occurrences {
-            let index = *indices
-                .get(name)
-                .ok_or_else(|| MixedSignalError::InvalidBridge {
-                    detail: format!("analog occurrence {name} has no digital binding"),
-                })?;
+        for (slot, counter, group) in occurrences {
+            let index = AnalogEventTrial::index(&trial.vectors.analog_events, slot)?;
             if let Some(occurrence) = trial.vectors.analog_events[index].observe(counter) {
                 let allocation_error = |_| MixedSignalError::InvalidBridge {
                     detail: "could not retain analog occurrence order".into(),
@@ -194,24 +189,23 @@ impl MixedSignalHost {
         }
         // A missing backend record must never silently turn ordered events back
         // into an unordered counter bank.
-        for (index, (name, _)) in bindings.iter().enumerate() {
-            let value = self.analog_event_counter(name)?;
-            let trial = self.trial.as_ref().unwrap();
-            let counter = &trial.vectors.analog_events[index];
+        let trial = self.trial.as_ref().unwrap();
+        for counter in &trial.vectors.analog_events {
+            let slot = counter.slot;
+            let value = self.analog_event_counter(slot)?;
             if (value.wrapping_sub(counter.analog_origin) & COUNTER_MASK) > counter.occurrences {
                 return Err(MixedSignalError::InvalidBridge {
                     detail: format!(
-                        "analog event counter {name} advanced without an occurrence record"
+                        "analog event counter slot {slot} advanced without an occurrence record"
                     ),
                 });
             }
         }
-        let trial = self.trial.as_ref().unwrap();
         let mut targets = Vec::new();
         for group in &trial.vectors.analog_event_order {
             let mut members = Vec::new();
             for &(index, occurrence) in group {
-                let signal = bindings[index].1;
+                let signal = trial.vectors.analog_events[index].signal;
                 let held = self
                     .state
                     .digital

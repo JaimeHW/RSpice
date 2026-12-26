@@ -1660,6 +1660,7 @@ impl CircuitAnalogParticipant<'_, '_> {
             analog: &mut host.analog,
             inputs: &host.discrete_inputs,
             probes: &host.analog_probes,
+            #[cfg(test)]
             event_probes: &host.state.digital.plan().analog_probes,
             origins: host
                 .trial
