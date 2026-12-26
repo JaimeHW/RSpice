@@ -219,3 +219,25 @@ fn a_snapshot_of_an_element_is_not_an_array_derivative() {
     assert_eq!(device.try_evaluate().unwrap().iter().sum::<f64>(), 6.0);
     assert_eq!(collect_stamps(&mut device, &[2.0]).0[&(0, 0)], 3.0);
 }
+
+#[test]
+fn branch_merging_respects_runtime_writes_to_a_statically_read_element() {
+    let fixture = DeviceFixture::compile(
+        "module reuse(p); inout p; electrical p;
+         parameter integer i=0; real x[0:1];
+         analog begin
+            x[0]=V(p); I(p)<+x[0]; x[i]=2*V(p); I(p)<+x[0];
+         end endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    for (index, slope) in [(0.0, 3.0), (1.0, 2.0), (0.0, 3.0)] {
+        assert!(device.try_set_parameter("i", index).unwrap());
+        device.try_resolve_parameter_defaults().unwrap();
+        device.update_voltages(&[2.0]);
+        assert_eq!(
+            device.try_evaluate().unwrap().iter().sum::<f64>(),
+            2.0 * slope
+        );
+        assert_eq!(collect_stamps(&mut device, &[2.0]).0[&(0, 0)], slope);
+    }
+}

@@ -224,9 +224,15 @@ fn split_at_redefinitions(
             let start = writes.partition_point(|(statement, _)| *statement < from);
             let end = writes.partition_point(|(statement, _)| *statement < site);
             writes[start..end.max(start)].iter().any(|(_, written)| {
-                written
-                    .iter()
-                    .any(|name| read.contains(name) && earlier_reads.contains(name))
+                written.iter().any(|name| {
+                    (read.contains(name) && earlier_reads.contains(name))
+                        // A runtime-indexed write names the entire array. A
+                        // fixed-index read instead names its flattened slot.
+                        || (module.arrays.contains_key(name)
+                            && read.intersection(earlier_reads).any(|element| {
+                                element.strip_prefix(name.as_str()).is_some_and(|tail| tail.starts_with('['))
+                            }))
+                })
             })
         });
         if redefined {
