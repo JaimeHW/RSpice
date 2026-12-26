@@ -9767,10 +9767,17 @@ impl SemanticAnalyzer {
                     // reject a plain V(p,p) read or externally shorted ports.
                     if call.name == "ddx"
                         && let Some(Expression::BranchAccess(BranchAccess::Nodes {
-                            pos, neg, span, ..
+                            pos,
+                            neg,
+                            span,
+                            ..
                         })) = args.get(1)
                     {
-                        self.validate_distinct_branch_nodes(pos, neg.as_deref().unwrap_or(""), *span)?;
+                        self.validate_distinct_branch_nodes(
+                            pos,
+                            neg.as_deref().unwrap_or(""),
+                            *span,
+                        )?;
                     }
                     if call.name.eq_ignore_ascii_case("transition") {
                         self.materialize_transition_defaults(&call.name, &mut args, call.span)?;
