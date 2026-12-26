@@ -6228,7 +6228,7 @@ impl Engine {
         if circuit.has_nonlinear_devices() {
             self.update_transient_nonlinear_devices(&mut circuit, matrix.team(), &solution)?;
         }
-        circuit.refresh_jiles_atherton_inductances(&solution);
+        circuit.commit_jiles_atherton_inductances(&solution);
 
         let num_nodes = circuit.num_nodes();
         let size = circuit.matrix_size();

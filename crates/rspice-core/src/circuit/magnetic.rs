@@ -1663,6 +1663,15 @@ impl CircuitData {
     /// Call this with the latest solution vector before transient companion
     /// stamping so nonlinear core state updates feed into the MNA coefficients.
     pub fn refresh_jiles_atherton_inductances(&mut self, solution: &[Value]) {
+        self.update_native_magnetic_inductances(solution, false);
+    }
+
+    /// Advance the standalone hysteresis only at an accepted endpoint.
+    pub(crate) fn commit_jiles_atherton_inductances(&mut self, solution: &[Value]) {
+        self.update_native_magnetic_inductances(solution, true);
+    }
+
+    fn update_native_magnetic_inductances(&mut self, solution: &[Value], accepted: bool) {
         use crate::device::NonlinearDevice;
 
         let num_nodes = self.num_nodes;
@@ -1680,6 +1689,9 @@ impl CircuitData {
                 let branch_matrix_index = num_nodes + binding.branch_ordinal;
                 binding.device.set_branch_index(branch_matrix_index);
                 binding.device.update(solution);
+                if accepted {
+                    binding.device.commit_native_magnetization();
+                }
                 (
                     binding.inductor_index,
                     binding.device.effective_inductance(),

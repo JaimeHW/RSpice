@@ -301,6 +301,9 @@ pub struct JilesAthertonInductor {
 
     /// Internal state
     state: JaState,
+    /// Standalone J-A hysteresis starts every trial from the last accepted
+    /// field, including after a reversal in a discarded Newton iterate.
+    accepted_ja: JaState,
 
     /// Current through inductor
     current: Value,
@@ -401,6 +404,7 @@ impl JilesAthertonInductor {
             branch_index: None,
             params,
             state: JaState::default(),
+            accepted_ja: JaState::default(),
             current: 0.0,
             current_prev: 0.0,
             flux_linkage: 0.0,
@@ -494,6 +498,17 @@ impl JilesAthertonInductor {
         self.state.b = Self::mu_0() * (output_h + self.state.m);
         self.state.b_prev = self.state.b;
         self.flux_linkage = self.state.b * self.params.area * self.params.n_turns;
+        self.accepted_ja.clone_from(&self.state);
+    }
+
+    /// Accept the standalone magnetic endpoint evaluated by `update`.
+    /// Xyce Core devices have their own coupled-equation commit path.
+    #[doc(hidden)]
+    pub fn commit_native_magnetization(&mut self) {
+        if !self.is_xyce_core() {
+            self.accepted_ja.clone_from(&self.state);
+            self.current_prev = self.current;
+        }
     }
 
     /// Permeability of free space
@@ -2444,6 +2459,7 @@ impl JilesAthertonInductor {
     /// Reset to demagnetized state
     pub fn reset(&mut self) {
         self.state = JaState::default();
+        self.accepted_ja = JaState::default();
         self.current = 0.0;
         self.current_prev = 0.0;
         self.flux_linkage = 0.0;
@@ -2555,9 +2571,11 @@ impl DynamicDevice for JilesAthertonInductor {
         if self.params.xyce_core {
             self.integrate_xyce_core(current, v, dt, false);
         } else {
+            self.state.clone_from(&self.accepted_ja);
             self.integrate_magnetization(current * self.params.n_turns / self.params.length);
             self.current = current;
             self.l_eff = self.effective_inductance();
+            self.commit_native_magnetization();
         }
         self.current_prev = current;
         self.voltage_prev = v;
@@ -2582,12 +2600,17 @@ impl NonlinearDevice for JilesAthertonInductor {
             return;
         }
 
+        // A Newton probe is not a magnetic excursion. Keep the previous
+        // iterate only for the convergence check, never for the B-H path.
+        let previous_trial = self.state.m;
+        self.state.clone_from(&self.accepted_ja);
         self.current = new_current;
         let h_new = self.current * self.params.n_turns / self.params.length;
         if (h_new - self.state.h).abs() > 1e-6 {
             self.integrate_magnetization(h_new);
-            self.l_eff = self.effective_inductance();
         }
+        self.l_eff = self.effective_inductance();
+        self.state.m_prev = previous_trial;
     }
 
     fn stamp_nonlinear(
@@ -2663,6 +2686,32 @@ mod tests {
                     .is_err()
             );
             assert_eq!(row.diagonal, 0.0);
+        }
+    }
+
+    #[test]
+    fn discarded_field_reversals_leave_the_accepted_magnetic_path_unchanged() {
+        use super::NonlinearDevice;
+        let mut direct = JilesAthertonInductor::new("Lcore".into(), 1, 0);
+        direct.set_branch_index(2);
+        direct.set_initial_current(0.01);
+        let mut retried = direct.clone();
+        for current in [0.03, -0.02, 0.05] {
+            let accepted = [0.1, current];
+            direct.update(&accepted);
+            retried.update(&[0.1, -0.2]);
+            retried.update(&[0.1, 0.15]);
+            retried.update(&accepted);
+            assert_eq!(direct.magnetization(), retried.magnetization());
+            assert_eq!(
+                direct.effective_inductance(),
+                retried.effective_inductance()
+            );
+            retried.update(&[0.1, -0.4]);
+            direct.step(&accepted, 1e-6);
+            retried.step(&accepted, 1e-6);
+            assert_eq!(direct.magnetization(), retried.magnetization());
+            assert_eq!(direct.current_value(), current);
         }
     }
 

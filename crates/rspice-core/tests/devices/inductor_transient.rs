@@ -14,6 +14,32 @@
 use rspice_core::{Engine, Netlist};
 
 #[test]
+fn jiles_atherton_hysteresis_ignores_discarded_newton_iterates() {
+    // V(in) is fixed at 1 V. The quadratic is zero with zero derivative
+    // at every physical point, but changes Newton's first current guess.
+    let run = |gain| {
+        let deck = Netlist::parse(&format!(
+            "Magnetic startup\nV1 in 0 1\nRbias in 0 1k\n\
+             B1 0 p I=1+{gain}*(V(in)-1)^2\nI2 0 p PWL(0 0 100u 1)\n\
+             R1 p 0 1\nL1 p 0 1m JAMOD\n\
+             .model JAMOD CORE ms=1e6 a=100 k=100 c=0.1 alpha=1e-6 area=1e-4 len=0.1 n=10\n\
+             .tran 10u 100u\n.end\n"
+        ))
+        .unwrap();
+        Engine::default().run_tran(&deck, 100e-6, 10e-6).unwrap()
+    };
+    let direct = run(0);
+    let reversed = run(4);
+    let p = node_series(&direct.node_names, &direct.voltages, "p");
+    let other = node_series(&reversed.node_names, &reversed.voltages, "p");
+    assert_eq!(direct.time, reversed.time);
+    assert!(*p.last().unwrap() > 0.0);
+    for ((time, a), b) in direct.time.iter().zip(p).zip(other) {
+        assert!((a - b).abs() < 1e-10, "at {time} s, {a} vs {b}");
+    }
+}
+
+#[test]
 fn mutual_inductance_extremes_preserve_ac_transfer() {
     let engine = Engine::default();
     for (inductance, turns) in [
