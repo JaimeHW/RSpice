@@ -308,6 +308,21 @@ fn measuring_a_pulse_across_series_inductors_keeps_the_finite_fall_continuous() 
     assert!((measures[0].value.unwrap() - expected).abs() < 1e-9);
 }
 
+#[test]
+fn measured_voltage_jump_between_series_inductors_has_a_finite_limit_without_impulses() {
+    let deck = Netlist::parse(
+        "winding cutset\nV1 in 0 PWL(0 0 0.1u 0 0.1u 1)\nR1 in a 1\n\
+         L1 a out 10u\nL2 out 0 100u\n.tran 10n 3.3u 0 10n\n.meas tran avg_v AVG V(out)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 3.3e-6, 10e-9).unwrap();
+    assert!(result.current_impulses.is_none() && result.voltage_impulses.is_none());
+    let measures = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+    // After the jump V(out) = (100/110) exp(-(t - 0.1us) / 110us).
+    let expected = -100. * (-3.2_f64 / 110.).exp_m1() / 3.3;
+    assert!((measures[0].value.unwrap() - expected).abs() < 1e-8);
+}
+
 /// One picosecond of 1 mA is exactly 1 fC. The 100 ps step ceiling is
 /// intentionally much wider than the pulse. A trapezoid across either
 /// discontinuity makes the result depend on the controller's next step.

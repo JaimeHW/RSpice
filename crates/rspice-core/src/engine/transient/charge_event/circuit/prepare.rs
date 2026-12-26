@@ -372,7 +372,7 @@ impl<'a> PreparedEventCircuit<'a> {
         options: &EventOptions,
         abort: &dyn AbortSignal,
     ) -> Result<bool> {
-        if !Self::supports_linear_events(circuit) || Self::has_regular_storage(circuit) {
+        if !Self::supports_linear_events(circuit) || Self::has_regular_storage(circuit, false) {
             return Ok(false);
         }
         Ok(Self::new(circuit, flux_tolerance, options, abort)?
@@ -472,7 +472,7 @@ impl<'a> PreparedEventCircuit<'a> {
     /// the operating point; in the descriptor it is the capacitor's lead
     /// current, I = C·dv/dt, so the capacitor is the same storage and the
     /// same branch of the topology.
-    fn has_regular_storage(circuit: &crate::CircuitData) -> bool {
+    fn has_regular_storage(circuit: &crate::CircuitData, require_rates: bool) -> bool {
         use PeriodicDeviceFamily::{
             Capacitor, CoupledInductorPair, CurrentSource, Inductor, InductorCoupling, Resistor,
             ResistorBranch, VoltageSource,
@@ -545,6 +545,10 @@ impl<'a> PreparedEventCircuit<'a> {
             && currents
                 .iter()
                 .all(|&(p, n)| joined.joined(p, n) == Some(true))
+            // A cutset of inductors alone cannot force an impulse, but
+            // recovering its finite voltage requires differentiated KCL.
+            && (!require_rates || inductors.node_pos.iter().zip(&inductors.node_neg)
+                .all(|(&p, &n)| joined.joined(p, n) == Some(true)))
     }
 
     /// Whether the inductance matrix, the self terms with the mutual term of
@@ -686,6 +690,20 @@ impl<'a> PreparedEventCircuit<'a> {
         abort: &dyn AbortSignal,
     ) -> Result<Self> {
         Self::prepare(circuit, flux_tolerance, options, abort, false)
+    }
+
+    /// Preserve the ordinary sparse sampler unless a linear winding network
+    /// may require its hidden rate constraints at a measured source jump.
+    pub(in crate::engine::transient) fn for_measured_limit(
+        circuit: &'a crate::CircuitData,
+        flux_tolerance: Value,
+        options: &EventOptions,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self> {
+        let rates = !circuit.inductors.is_empty()
+            && Self::supports_linear_events(circuit)
+            && !Self::has_regular_storage(circuit, true);
+        Self::prepare(circuit, flux_tolerance, options, abort, rates)
     }
 
     fn prepare(

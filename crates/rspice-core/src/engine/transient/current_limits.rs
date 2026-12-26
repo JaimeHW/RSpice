@@ -168,21 +168,33 @@ fn finite_outgoing(
     use SourceTimeSide::{LeftLimit, RightLimit};
     let (time, options) = (point.time, point.options);
     let mut sampler =
-        PreparedEventCircuit::for_finite_voltages(circuit, point.flux_tolerance, options, abort)?;
-    let left = sampler.sample(time, LeftLimit, incoming, &[], options, abort)?;
-    let topology = sampler.topology(time, RightLimit, options, abort)?;
-    let right = topology.solve(
-        incoming,
-        left.charge_values(),
-        options,
-        abort,
-        |solution, abort| sampler.sample(time, RightLimit, solution, &[], options, abort),
-    )?;
+        PreparedEventCircuit::for_measured_limit(circuit, point.flux_tolerance, options, abort)?;
+    let (solution, rates) = if let Some(descriptor) = sampler.linear_descriptor() {
+        // The physical event owner already handles any forced impulses.
+        // A measurement reads only finite values and never commits history.
+        let storage = descriptor.storage(incoming, options, abort)?;
+        let state = descriptor.evaluate(circuit, time, &storage, options, abort)?;
+        (
+            state.finite().to_vec(),
+            state.rates().iter().copied().map(Some).collect(),
+        )
+    } else {
+        let left = sampler.sample(time, LeftLimit, incoming, &[], options, abort)?;
+        let topology = sampler.topology(time, RightLimit, options, abort)?;
+        let right = topology.solve(
+            incoming,
+            left.charge_values(),
+            options,
+            abort,
+            |solution, abort| sampler.sample(time, RightLimit, solution, &[], options, abort),
+        )?;
+        (right.solution, right.coordinate_rates)
+    };
     let rate = |node: usize| -> Result<Value, SimulationError> {
         if node == 0 {
             return Ok(0.);
         }
-        right.coordinate_rates[node - 1].ok_or_else(|| {
+        rates[node - 1].ok_or_else(|| {
             SimulationError::Circuit(
                 "missing capacitor voltage derivative at a current measurement breakpoint".into(),
             )
@@ -192,12 +204,12 @@ fn finite_outgoing(
     let mut currents = Vec::with_capacity(caps.len());
     for (k, cap) in caps.stamps.iter().enumerate() {
         currents.push(if let Some(ordinal) = caps.ic_branch_indices[k] {
-            right.solution[circuit.num_nodes() + ordinal - 1]
+            solution[circuit.num_nodes() + ordinal - 1]
         } else {
             caps.capacitances[k] * (rate(cap.pp.row)? - rate(cap.nn.row)?)
         });
     }
-    Ok((right.solution, currents))
+    Ok((solution, currents))
 }
 
 pub(super) fn accept(
