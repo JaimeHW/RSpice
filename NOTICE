@@ -205,8 +205,12 @@ represent any manufacturer's part.
 
 The named devices under models/spice/parts/ are models the RSpice project
 fitted to data sheets their manufacturers publish; each device's record.json
-names its data sheet. A part number and a manufacturer's name say which device
-a model describes. They remain their owners', and no manufacturer has made or
+names its data sheet. A few values that sheet does not give come from
+elsewhere. The gate resistance of the 2N7002 and the recovery time of its body
+diode are those of the models onsemi and Fairchild publish for that device. The
+capacitance of the 1N4733A follows the graphs Diodes Incorporated and Microchip
+publish for theirs. A part number and a manufacturer's name say which device a
+model describes. They remain their owners', and no manufacturer has made or
 endorsed these models.
 
 No third-party SPICE model libraries are included in this repository or in
