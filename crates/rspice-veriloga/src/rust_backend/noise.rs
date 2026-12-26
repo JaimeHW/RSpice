@@ -23,7 +23,9 @@ use crate::canonical_ir::{
 };
 use crate::metrics::PipelineControl;
 
-use super::emit::{EmitBindings, emit_body, lane_runtime_types, math_runtime_imports};
+use super::emit::{
+    EmitBindings, LoopAbortExit, emit_body, lane_runtime_types, math_runtime_imports,
+};
 use super::expr::{
     BranchCurrentSlot, LoweredVariable, branch_pair_key, lower_noise_value_expr,
     parameter_field_names,
@@ -713,6 +715,7 @@ pub(super) fn emit_noise_evaluators(
     )
     .expect("write grouped branch flows");
     let mut bindings = EmitBindings {
+        loop_abort_exit: Some(LoopAbortExit::Noise),
         last_crossing: "rspice_last_crossing!".into(),
         cross_slots: cross_slots.clone(),
         integer_result: "ctx.integer_result".into(),

@@ -109,6 +109,15 @@ pub(super) fn compact_generated_indentation(source: &str) -> String {
     compact
 }
 
+/// How a generated device body returns to its caller on cancellation.
+/// The evaluation context records the error before any of these exits.
+#[derive(Debug, Clone, Copy)]
+pub enum LoopAbortExit {
+    Evaluation,
+    Preprocess(usize),
+    Noise,
+}
+
 /// What the emitted body expects to find in scope.
 ///
 /// Held as names rather than baked in so the same emitter serves the generated
@@ -186,6 +195,9 @@ pub struct EmitBindings {
     /// Checked derivative callback; the owner retains operand or derivative failures.
     pub checked_value: String,
     pub discrete_value: String,
+    /// Generated device methods have a `ctx` abort hook. Standalone CFG
+    /// consumers can omit it when they have no simulator context.
+    pub loop_abort_exit: Option<LoopAbortExit>,
 }
 
 impl Default for EmitBindings {
@@ -208,6 +220,7 @@ impl Default for EmitBindings {
             array_index: "checked_array_index".into(),
             evaluation_input_indexed: "checked_evaluation_input_indexed".into(),
             checked_value: "checked_derivative_value".into(),
+            loop_abort_exit: None,
             discrete_value: "checked_discrete_value".into(),
             ddt: "ddt".into(),
             ddt_derivative: "ddt_derivative".into(),
@@ -1569,6 +1582,9 @@ impl<'a> Emitter<'a> {
                 self.line(depth, &format!("let mut {};", self.value_name(value)));
             }
         }
+        if self.bindings.loop_abort_exit.is_some() {
+            self.line(depth, "let mut loop_trips=0usize;");
+        }
         self.line(depth, "loop{");
         // The condition can itself contain diamonds (a ternary or a
         // guarded logical operand). Emit them inside the loop, up to the
@@ -1610,6 +1626,21 @@ impl<'a> Emitter<'a> {
         self.pass_arguments(exit, &exit_args, depth + 2);
         self.line(depth + 2, "break;");
         self.line(depth + 1, "}");
+
+        // Count only taken iterations. Return from the whole evaluation so
+        // a nested loop cannot restart and no partial stamps can escape.
+        if let Some(exit) = self.bindings.loop_abort_exit {
+            let (phase, result) = match exit {
+                LoopAbortExit::Evaluation => ("analog", String::new()),
+                LoopAbortExit::Preprocess(count) => ("preprocessing", format!(" [0.0;{count}]")),
+                LoopAbortExit::Noise => ("noise", " ctx.check_noise_evaluation()".into()),
+            };
+            self.line(depth + 1, "loop_trips=loop_trips.wrapping_add(1);");
+            self.line(
+                depth + 1,
+                &format!("if ctx.analog_loop_aborted(\"{phase}\",loop_trips){{return{result};}}"),
+            );
+        }
 
         self.pass_arguments(body, &body_args, depth + 1);
         // Falling out of the body means reaching the back edge, whose arguments

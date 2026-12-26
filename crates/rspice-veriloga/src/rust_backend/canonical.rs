@@ -87,7 +87,7 @@ use crate::metrics::{
 };
 
 use super::emit::{
-    EmitBindings, back_edge_targets, emit_body, lane_runtime_types, lane_type_name,
+    EmitBindings, LoopAbortExit, back_edge_targets, emit_body, lane_runtime_types, lane_type_name,
     math_runtime_imports,
 };
 use super::expr::parameter_field_names;
@@ -3773,7 +3773,11 @@ impl ModelPlan {
             .iter()
             .map(|(_, value)| *value)
             .collect::<Vec<_>>();
-        let (body, names) = emit_body(&stage.function, &produced, &self.emit_bindings())
+        let bindings = EmitBindings {
+            loop_abort_exit: Some(LoopAbortExit::Preprocess(produced.len())),
+            ..self.emit_bindings()
+        };
+        let (body, names) = emit_body(&stage.function, &produced, &bindings)
             .map_err(|error| unsupported(artifact, format!("{name}: {error}")))?;
         let integer_context = if uses_checked_operations(&stage.function) {
             "    ctx: &GeneratedEvalContext<'_>,\n"
@@ -4484,6 +4488,7 @@ fn canonical_model_cache_intern(
             function,
             &noise.outputs,
             &EmitBindings {
+                loop_abort_exit: Some(LoopAbortExit::Noise),
                 frozen_filters: true,
                 ..self.emit_bindings()
             },
@@ -7264,6 +7269,7 @@ fn truth_output(function: &CfgFunction, value: ValueId, name: &str) -> String {
 
 fn bindings() -> EmitBindings {
     EmitBindings {
+        loop_abort_exit: Some(LoopAbortExit::Evaluation),
         integer_result: "ctx.integer_result".into(),
         array_index: "ctx.checked_array_index".into(),
         evaluation_input_indexed: "ctx.checked_evaluation_input_indexed".into(),
@@ -7288,7 +7294,7 @@ pub(super) fn uses_checked_operations(function: &CfgFunction) -> bool {
                 } | CfgValueKind::SimParamValue(_)
                     | CfgValueKind::SimParamPresent(_)
             )
-    })
+    }) || !back_edge_targets(function).is_empty()
 }
 
 fn integer_context_argument(function: &CfgFunction) -> &'static str {

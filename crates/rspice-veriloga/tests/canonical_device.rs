@@ -8777,6 +8777,9 @@ pub mod runtime {
     }
 
     impl GeneratedEvalContext<'_> {
+        pub fn analog_loop_aborted(&self, _phase: &'static str, _iterations: usize) -> bool {
+            false
+        }
         pub fn limiting_enabled(&self) -> bool { true }
         // A probe stands in for a periodic analysis by installing a frame.
         pub fn periodic_frame(&self) -> Option<&GeneratedPeriodicFrame> {

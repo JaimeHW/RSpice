@@ -731,6 +731,46 @@ fn compound_float_receivers_are_typed_before_method_lookup() {
 }
 
 #[test]
+fn generated_analog_loops_stop_before_publishing_or_caching_partial_results() {
+    let code = host(
+        &[(
+            "long_loop",
+            r#"integer k; real a; parameter integer n=131073;
+               analog begin
+                   a=0.0;
+                   for(k=0;k<n;k=k+1) a=a+V(x);
+                   I(y)<+a;
+                   I(y)<+white_noise(a,"thermal");
+               end"#,
+        )],
+        r#"
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut instance=long_loop::Instance::new(&[1,2]);
+        let polls=AtomicUsize::new(0);
+        let stop=|| { polls.fetch_add(1, Ordering::Relaxed); true };
+        let aborted=point(1.0, |ctx, s, _| {
+            loop_abort::with_hook(&stop, || instance.stamp(ctx, s));
+            assert!(matches!(ctx.take_evaluation_error(), Some(GeneratedEvaluationError::Aborted{..})));
+        });
+        assert_eq!(polls.load(Ordering::Relaxed), 1);
+        assert_eq!(aborted, (0.0,0.0,0.0,0.0));
+        let retried=point(1.0, |ctx, s, _| instance.stamp(ctx, s));
+        assert_eq!(retried, (131073.0,131073.0,0.0,0.0));
+        let ctx=GeneratedEvalContext::with_analysis(&[1.,0.],300.15,2,GeneratedAnalysisKind::Noise);
+        let error=loop_abort::with_hook(&stop, || {
+            instance.evaluate_noise_processes_at_frequency(&ctx,1.0,
+                &mut |_,_:GeneratedNoiseProcessEvaluationRef<'_>| panic!("partial noise result"))
+        }).unwrap_err();
+        assert!(matches!(error,GeneratedNoiseEvaluationError::Evaluation {
+            source: GeneratedEvaluationError::Aborted{..}
+        }));
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+    "#,
+    );
+    runtime_host::run_both("abort-generated-loop", &code);
+}
+
+#[test]
 fn generated_noise_derivatives_keep_the_source_axis_and_definition() {
     let code = host(
         &[
