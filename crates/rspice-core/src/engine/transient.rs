@@ -6716,6 +6716,9 @@ impl Engine {
         }
         if lte_estimator.uses_accepted_solution_reference() {
             lte_estimator.seed_initial_solution(&solution[..size.min(solution.len())]);
+        } else if !circuit.coupled_inductor_pairs.is_empty() {
+            circuit.inductors.mutual_flux_terms =
+                Self::mutual_flux_terms(&circuit).unwrap_or_default();
         }
         if let Some(checkpoint) = resume {
             checkpoint

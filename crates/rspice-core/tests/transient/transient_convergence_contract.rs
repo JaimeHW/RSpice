@@ -463,6 +463,62 @@ fn successful_gmin_rescue_is_not_counted_as_a_rejected_timestep() {
     assert_eq!(quality.force_accepted_points, 0);
 }
 
+fn coupled_edge(k: f64) -> Netlist {
+    Netlist::parse(&format!(
+        "force accepted edge\n.options reltol=1e-9 abstol=1e-12\nV1 in 0 PULSE(0 1 0.5 1p 1p 10 20)\nR1 in out 1k\nC1 out 0 1n\nD1 0 out dm\n.model dm D(IS=1e-14)\nR3 in p 1k\nL1 p 0 1\nL2 s 0 1\nK1 L1 L2 {k}\nR4 s 0 1k\n.end\n",
+    )).unwrap()
+}
+
+#[test]
+fn a_full_rank_inductance_matrix_keeps_flux_control_at_a_sharp_edge() {
+    let engine = Engine::new(SimulationConfig::default());
+    let result = engine.run_tran(&coupled_edge(0.5), 1.0, 1.0).unwrap();
+    assert_eq!(result.time.last().copied(), Some(1.0));
+    assert_eq!(engine.convergence_quality().force_accepted_points, 0);
+}
+
+/// A diode driven through a transformer's equivalent leakage inductance.
+/// Adding mutual coupling to an unrelated idle pair used to force the
+/// voltage predictor onto the rectifier and stall it at diode turnoff.
+#[test]
+fn an_idle_coupled_pair_does_not_collapse_the_step_at_diode_turnoff() {
+    let run = |coupling| {
+        let netlist = Netlist::parse(&format!(
+            "turnoff
+V1 src 0 PWL(0 0 0.1u 0 0.12u 11.988 1u 11.988 1.02u -11.988 2u -11.988)
+Ls s src 49.975n
+D1 s out rect
+.model rect D(Is=1n N=1.05)
+RL out 0 10
+L1 a 0 100u
+L2 b 0 25u
+R1 a 0 1k
+R2 b 0 1k
+{coupling}
+.tran 10n 2u 0 10n
+.end\n"
+        ))
+        .unwrap();
+        let engine = Engine::new(SimulationConfig::default());
+        let result = engine.run_tran(&netlist, 2e-6, 10e-9).unwrap();
+        assert_eq!(engine.convergence_quality().force_accepted_points, 0);
+        let out = result.try_voltage_waveform_named("out").unwrap();
+        assert!((out.iter().copied().fold(0.0, f64::max) - 11.42158).abs() < 1e-3);
+        assert!(out.last().unwrap().abs() < 2e-8);
+        result
+            .time
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .fold(f64::INFINITY, f64::min)
+    };
+    let control = run("");
+    let coupled = run("K1 L1 L2 0.5");
+    assert!(
+        coupled > control / 10.0,
+        "minimum step {coupled:e} vs {control:e}"
+    );
+}
+
 /// A force-accept arms the conservative step-recovery caps for two recovery
 /// events, not for the rest of the run. The cooldown used to be decremented
 /// only inside the Newton non-convergence arm, so a timepoint force-accepted
@@ -472,7 +528,7 @@ fn successful_gmin_rescue_is_not_counted_as_a_rejected_timestep() {
 /// The deck reaches that path without a single Newton failure, and three things
 /// put it there:
 ///
-/// * the coupled inductor pair keeps the stressed node off ngspice device-local
+/// * the perfectly coupled pair keeps the stressed node off ngspice device-local
 ///   truncation, so the generic voltage LTE is the acceptance authority there.
 ///   On any node a device limit covers, that limit rejects the candidate before
 ///   the voltage LTE is even formed, so this branch is unreachable;
@@ -496,10 +552,7 @@ fn successful_gmin_rescue_is_not_counted_as_a_rejected_timestep() {
 /// the cooldown instead of on the strictly linear fast-recovery path.
 #[test]
 fn a_force_accepted_edge_does_not_cap_step_growth_for_the_rest_of_the_run() {
-    let netlist = Netlist::parse(
-        "force accepted edge\n.options reltol=1e-9 abstol=1e-12\nV1 in 0 PULSE(0 1 0.5 1p 1p 10 20)\nR1 in out 1k\nC1 out 0 1n\nD1 0 out dm\n.model dm D(IS=1e-14)\nR3 in p 1k\nL1 p 0 1\nL2 s 0 1\nK1 L1 L2 0.5\nR4 s 0 1k\n.end\n",
-    )
-    .unwrap();
+    let netlist = coupled_edge(1.0);
     let engine = Engine::new(SimulationConfig::default());
     let result = engine.run_tran(&netlist, 1.0, 1.0).unwrap();
     let quality = engine.convergence_quality();

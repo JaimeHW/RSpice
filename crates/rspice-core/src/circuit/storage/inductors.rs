@@ -41,6 +41,9 @@ pub struct Inductors {
     /// differences, so it reads one accepted point further back than the
     /// companion stamp does.
     pub i_prev_prev_prev: Vec<Value>,
+    /// Signed mutual flux terms (other winding, M) per row, prepared once
+    /// for transient truncation. Empty on decks without supported K cards.
+    pub(crate) mutual_flux_terms: Vec<Vec<(usize, Value)>>,
     /// Previous voltage for companion model
     pub v_prev: Vec<Value>,
     /// Initial condition current (IC=)

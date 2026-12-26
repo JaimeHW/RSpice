@@ -900,6 +900,45 @@ impl Engine {
         least.step()
     }
 
+    /// Index the stamped K overlays once. A singular inductance matrix
+    /// leaves algebraic current modes that a flux walk cannot control.
+    pub(super) fn mutual_flux_terms(
+        circuit: &crate::circuit::CircuitData,
+    ) -> Option<Vec<Vec<(usize, Value)>>> {
+        let l = &circuit.inductors;
+        if circuit.coupled_inductor_pairs.is_empty()
+            || !circuit.multi_winding_transformers.is_empty()
+            || !circuit.jiles_atherton_inductors.is_empty()
+            || !circuit.xyce_core_groups.is_empty()
+        {
+            return None;
+        }
+        let mut winding = vec![None; circuit.num_branches() + 1];
+        for (index, &branch) in l.branch_indices.iter().enumerate() {
+            if branch == 0 || winding.get_mut(branch)?.replace(index).is_some() {
+                return None;
+            }
+        }
+        let mut rows = vec![Vec::new(); l.len()];
+        for pair in &circuit.coupled_inductor_pairs {
+            let a = (*winding.get(pair.branch1_ordinal)?)?;
+            let b = (*winding.get(pair.branch2_ordinal)?)?;
+            let m = pair.device.m;
+            if !m.is_finite()
+                || a == b
+                || l.inductances[a] != pair.device.l1
+                || l.inductances[b] != pair.device.l2
+            {
+                return None;
+            }
+            rows[a].push((b, m));
+            rows[b].push((a, m));
+        }
+        circuit
+            .has_positive_definite_mutual_inductance()
+            .then_some(rows)
+    }
+
     /// ngspice `INDtrunc`: `CKTterr` on the flux `phi = L*i` with the
     /// inductor voltage as its derivative state, the exact dual of
     /// [`Self::capacitor_ngspice_truncation_limit`] (q = C*v, i = dq/dt).
@@ -908,13 +947,9 @@ impl Engine {
     /// walk takes the same `current_abstol`/`charge_abstol` the charge walk
     /// does.
     ///
-    /// Only the self-inductance flux law is evaluated here. Coupled pairs
-    /// fold `M*i_other` into `INDflux`, Jiles-Atherton and Xyce Core windings
-    /// integrate a nonlinear flux, and multi-winding transformers own their
-    /// windings outright: none of them is `L*i`, so a deck carrying any of
-    /// them keeps the generic accepted-solution estimator (the coverage gate
-    /// early-outs on the same families) instead of being stepped on a flux
-    /// this walk cannot form.
+    /// Coupled pairs fold `M*i_other` into each winding's total flux.
+    /// Nonlinear magnetic cores and transformers with their own winding
+    /// states keep the generic accepted-solution estimator.
     ///
     /// Without this walk every inductor deck fell to the node-voltage
     /// estimator, whose predictor error at a 0 V node hit by a wavefront
@@ -949,7 +984,8 @@ impl Engine {
         truncation: Option<&NgspiceChargeTruncationContext>,
     ) -> Option<Value> {
         let truncation = truncation?;
-        if !circuit.coupled_inductor_pairs.is_empty()
+        if (!circuit.coupled_inductor_pairs.is_empty()
+            && circuit.inductors.mutual_flux_terms.is_empty())
             || !circuit.multi_winding_transformers.is_empty()
             || !circuit.jiles_atherton_inductors.is_empty()
             || !circuit.xyce_core_groups.is_empty()
@@ -978,17 +1014,45 @@ impl Engine {
             let i_prev_prev = inductors.i_prev_prev[idx];
             let v_prev = inductors.v_prev[idx];
 
-            let q_curr = inductance * i_curr;
-            let q_prev = inductance * i_prev;
-            let q_prev_prev = inductance * i_prev_prev;
-            let q_prev_prev_prev = inductance * inductors.i_prev_prev_prev[idx];
+            let mut q_curr = inductance * i_curr;
+            let mut q_prev = inductance * i_prev;
+            let mut q_prev_prev = inductance * i_prev_prev;
+            let mut q_prev_prev_prev = inductance * inductors.i_prev_prev_prev[idx];
             // Candidate inductor voltage from the companion the step was
             // solved with: v = R_eq*i - V_eq (BE (L/dt)(i-i_n); Trap
             // (2L/dt)(i-i_n)-v_n; BDF2 (L/dt)(1.5i-2i_n+0.5i_{n-1})).
             let req = coeff.inductor_req(inductance, dt);
             let veq = coeff.inductor_veq(inductance, dt, i_prev, i_prev_prev, v_prev);
-            let cq_curr = req * i_curr - veq;
+            let mut cq_curr = req * i_curr - veq;
             let cq_prev = v_prev;
+            if let Some(terms) = inductors.mutual_flux_terms.get(idx)
+                && !terms.is_empty()
+            {
+                for &(other, m) in terms {
+                    let col = num_nodes + inductors.branch_indices[other] - 1;
+                    q_curr += m * candidate_solution.get(col)?;
+                    q_prev += m * inductors.i_prev[other];
+                    q_prev_prev += m * inductors.i_prev_prev[other];
+                    q_prev_prev_prev += m * inductors.i_prev_prev_prev[other];
+                }
+                // The previous winding voltage already contains every
+                // mutual term. Apply it once to the full flux derivative.
+                cq_curr = coeff.inductor_req(1.0, dt) * q_curr
+                    - coeff.inductor_veq(1.0, dt, q_prev, q_prev_prev, v_prev);
+                if ![
+                    q_curr,
+                    q_prev,
+                    q_prev_prev,
+                    q_prev_prev_prev,
+                    cq_curr,
+                    cq_prev,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+                {
+                    return None;
+                }
+            }
 
             least.note_storage(
                 interpolation,
@@ -3336,7 +3400,7 @@ impl Engine {
         vdmos_truncation_limit: Option<Value>,
         veriloga_truncation_limit: Option<Value>,
     ) -> bool {
-        // Magnetically coupled and nonlinear inductors have no `L*i` flux walk
+        // Singular coupling and nonlinear inductors have no complete flux walk
         // (see `inductor_ngspice_truncation_limit`), so those decks stay on
         // the generic estimator. So does a code model that can carry the
         // analog solution through state of its own (see
@@ -3345,7 +3409,8 @@ impl Engine {
         // asks that once per run (see
         // `mixed_crossings_hold_node_voltage_estimator`).
         if Self::xspice_state_escapes_device_truncation(circuit)
-            || !circuit.coupled_inductor_pairs.is_empty()
+            || (!circuit.coupled_inductor_pairs.is_empty()
+                && circuit.inductors.mutual_flux_terms.is_empty())
             || !circuit.multi_winding_transformers.is_empty()
             || !circuit.jiles_atherton_inductors.is_empty()
             || !circuit.xyce_core_groups.is_empty()
@@ -4082,9 +4147,71 @@ L1 n 0 2.5u\n\
     }
 
     #[test]
-    fn inductor_truncation_leaves_coupled_flux_to_the_generic_estimator() {
+    fn inductor_truncation_includes_each_signed_mutual_flux_at_every_history_depth() {
+        let deck = "Three windings\nV1 a 0 0\nL1 a 0 1u\nL2 b 0 4u\nL3 c 0 9u\n";
+        let mut coupled = build_truncation_circuit(&format!(
+            "{deck}K12 L1 L2 -0.5\nK13 L1 L3 0.25\n.tran 1n 10n\n.end\n"
+        ));
+        coupled.inductors.mutual_flux_terms = Engine::mutual_flux_terms(&coupled).unwrap();
+        let mut independent = build_truncation_circuit(&format!("{deck}.tran 1n 10n\n.end\n"));
+        // Give each independent winding the current that produces the same
+        // total flux. M12 = -1 uH and M13 = 0.75 uH, in both directions.
+        let equivalent = |[a, b, c]: [f64; 3]| [a - b + 0.75 * c, b - a / 4., c + a / 12.];
+        let currents = [
+            [0.004, 0.002, -0.003],
+            [0.003, 0.001, 0.004],
+            [0.002, -0.001, 0.005],
+            [0.001, 0.002, 0.004],
+        ];
+        let prepare = |circuit: &mut crate::circuit::CircuitData,
+                       [now, prev, older, oldest]: [[f64; 3]; 4]| {
+            let mut candidate = vec![0.0; circuit.matrix_size()];
+            for (i, &branch) in circuit.inductors.branch_indices.iter().enumerate() {
+                candidate[circuit.num_nodes() + branch - 1] = now[i];
+            }
+            circuit.inductors.i_prev.copy_from_slice(&prev);
+            circuit.inductors.i_prev_prev.copy_from_slice(&older);
+            circuit.inductors.i_prev_prev_prev.copy_from_slice(&oldest);
+            circuit.inductors.v_prev.copy_from_slice(&[0.4, -1.2, 0.3]);
+            candidate
+        };
+        let trial = prepare(&mut coupled, currents);
+        let reference = prepare(&mut independent, currents.map(equivalent));
+        for method in [
+            IntegrationMethod::BackwardEuler,
+            IntegrationMethod::Trapezoidal,
+            IntegrationMethod::Gear2,
+        ] {
+            let limit = |circuit: &crate::circuit::CircuitData, candidate: &[f64]| {
+                Engine::inductor_ngspice_truncation_limit(
+                    circuit,
+                    candidate,
+                    None,
+                    TruncationStep::by_method(method, 2, 0.7e-9, 0.9e-9),
+                    (0.9e-9, 1.1e-9),
+                    NgspiceTruncationTolerances {
+                        reltol: 1e-4,
+                        current_abstol: 1e-12,
+                        charge_abstol: 1e-14,
+                        trtol: 7.0,
+                    },
+                )
+                .unwrap()
+            };
+            let actual = limit(&coupled, &trial);
+            let expected = limit(&independent, &reference);
+            assert!(expected < 1.4e-9);
+            assert!(
+                (actual / expected - 1.0).abs() < 1e-11,
+                "{method:?}: {actual} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn inductor_truncation_leaves_unprepared_or_singular_flux_to_the_generic_estimator() {
         let circuit = build_truncation_circuit(
-            "Coupled inductors keep the generic estimator\n\
+            "Unprepared coupling keeps the generic estimator\n\
 V1 a 0 0\n\
 L1 a 0 1u\n\
 L2 b 0 1u\n\
@@ -4095,6 +4222,10 @@ K12 L1 L2 0.9\n\
         );
         assert_eq!(circuit.inductors.len(), 2);
         assert!(!circuit.coupled_inductor_pairs.is_empty());
+        let perfect = build_truncation_circuit(
+            "Singular flux\nL1 a 0 1u\nL2 b 0 1u\nK12 L1 L2 1\n.tran 1n 10n\n.end\n",
+        );
+        assert!(Engine::mutual_flux_terms(&perfect).is_none());
         let candidate = vec![1.0e-3; circuit.matrix_size()];
         assert!(
             Engine::inductor_ngspice_truncation_limit(
