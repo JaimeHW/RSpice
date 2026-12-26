@@ -214,6 +214,10 @@ const UNSATISFIABLE_TRANSIENT: &str = "\
 fn nested_voltage_comparisons_keep_both_edges_of_a_short_current_pulse() {
     for (drive, predicate) in [
         ("PWL(0 0 1m 1)", "IF(V(in)>0.5001,IF(V(in)<0.5005,1,0),0)"),
+        (
+            "PULSE(0 1 0 1m 1m 1m 3m)",
+            "IF(V(in)>0.5001,IF(V(in)<0.5005,1,0),0)",
+        ),
         ("PWL(0 1 1m 0)", "IF(0.4995<V(in),IF(0.4999>V(in),1,0),0)"),
         ("PWL(0 0 500.1u 1 500.5u 1 1m 0)", "IF(V(in)>=1,1,0)"),
         ("PWL(0 0 1m 1)", "IF(TIME>500.1u,IF(TIME<500.5u,1,0),0)"),
@@ -894,6 +898,16 @@ fn repeated_pwl_drives_keep_both_slopes_and_the_seam() {
         "IF(V(p)>0.9996,1,0)",
         2.5e-3,
         &[999.6e-6, 1999.6e-6],
+    );
+}
+
+#[test]
+fn repeated_pulse_drives_keep_nested_comparisons_on_both_slopes() {
+    check_pwl_windows(
+        "Vp p 0 DC 0 PULSE(0 .5 100u 1m 1m 1m 4m)\nE1 q 0 p 0 2",
+        "IF(V(q)>0.5001,IF(V(q)<0.5005,1,0),0)",
+        8e-3,
+        &[600.1e-6, 2599.5e-6, 4600.1e-6, 6599.5e-6],
     );
 }
 

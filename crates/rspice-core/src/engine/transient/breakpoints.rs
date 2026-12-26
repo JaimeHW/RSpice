@@ -21,7 +21,8 @@ pub(in crate::engine) enum SourceBreakpointGeometry {
     Authored,
     PhysicalCorners,
     /// Original physical clocks, including activations omitted by a dialect's
-    /// ordinary step controller. Only the exact event owner selects this.
+    /// ordinary step controller. Used for exact events and to partition a
+    /// waveform into affine segments for comparison root finding.
     ExactPhysicalEvents,
 }
 
@@ -257,9 +258,10 @@ impl VoltageDrives {
             {
                 spec = Some(transient);
             }
-            if spec
-                .is_none_or(|s| matches!(s, SourceSpec::Pwl { .. }) || s.is_constant_in_transient())
-            {
+            if spec.is_none_or(|s| {
+                matches!(s, SourceSpec::Pwl { .. } | SourceSpec::Pulse { .. })
+                    || s.is_constant_in_transient()
+            }) {
                 drives.pairs.insert(
                     (sources.node_pos[i], sources.node_neg[i]),
                     VoltageDrive::Independent(i),
@@ -1494,6 +1496,15 @@ impl Engine {
         if matches!(drives.into_inner(), Some(None)) {
             return Err(SimulationError::Aborted);
         }
+        // PULSE ramps are affine between their physical edges, including
+        // the end of a bounded train. Use the same defaults as evaluation
+        // even when a checkpoint shortens this scheduling window.
+        let context = SourceBreakpointContext {
+            basis: circuit
+                .independent_source_time_basis()
+                .map_err(SimulationError::Circuit)?,
+            geometry: SourceBreakpointGeometry::ExactPhysicalEvents,
+        };
         let sources = &circuit.voltage_sources;
         for (terms, mut levels) in thresholds {
             Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
@@ -1518,7 +1529,7 @@ impl Engine {
                         spec,
                         crate::circuit::PwlSnapshot::default(),
                         window,
-                        SourceBreakpointContext::default(),
+                        context,
                         abort,
                         max_points,
                     )?;
