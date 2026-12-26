@@ -2,6 +2,54 @@
 
 use crate::Value;
 
+/// Physical and connectivity inputs to generated parameter setup. A host
+/// supplies the name when elaborating an instance. `None` for the connection
+/// count means that all declared terminals are connected.
+#[derive(Debug, Clone, Copy)]
+pub struct GeneratedInstanceEnvironment<'a> {
+    pub instance_name: &'a str,
+    pub temperature: Value,
+    pub thermal_voltage_per_kelvin: Value,
+    pub multiplicity: Value,
+    pub connected_terminals: Option<usize>,
+}
+
+impl Default for GeneratedInstanceEnvironment<'_> {
+    fn default() -> Self {
+        Self {
+            instance_name: "",
+            temperature: 300.15,
+            thermal_voltage_per_kelvin: crate::THERMAL_VOLTAGE_PER_K,
+            multiplicity: 1.0,
+            connected_terminals: None,
+        }
+    }
+}
+
+impl GeneratedInstanceEnvironment<'_> {
+    /// Validate all inputs before applying assignments or computing defaults.
+    pub fn validate(self, terminal_count: usize) -> Result<usize, String> {
+        for (name, value) in [
+            ("temperature", self.temperature),
+            ("k/q", self.thermal_voltage_per_kelvin),
+            ("multiplicity", self.multiplicity),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!(
+                    "{name} must be finite and greater than zero, got {value}"
+                ));
+            }
+        }
+        let connected = self.connected_terminals.unwrap_or(terminal_count);
+        if connected > terminal_count {
+            return Err(format!(
+                "a card connects {connected} terminals, but the module declares {terminal_count}"
+            ));
+        }
+        Ok(connected)
+    }
+}
+
 /// Numeric simulator queries supported by the runtime contract.
 ///
 /// A recognized name may still be unavailable in a particular analysis. The

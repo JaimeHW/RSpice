@@ -2741,11 +2741,11 @@ mod tests {
             "{registry}"
         );
         assert!(
-            registry.contains("instance.set_multiplicity(multiplicity)?;"),
+            registry.contains("environment.multiplicity = assignment.value;"),
             "{registry}"
         );
         assert!(
-            registry.contains("::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?"),
+            registry.contains("::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?"),
             "{registry}"
         );
         assert!(
@@ -3295,6 +3295,19 @@ fn write_registry(
         out.push_str("        }\n");
     }
     out.push_str("    }\n\n");
+    out.push_str("    pub fn set_thermal_context(&mut self, temperature: f64, thermal_voltage_per_kelvin: f64) -> Result<(), String> {\n");
+    out.push_str(
+        "        let _ = (temperature, thermal_voltage_per_kelvin);\n        match self {\n",
+    );
+    for (index, feature) in feature_names.iter().enumerate() {
+        writeln!(
+            out,
+            "            #[cfg(feature = {feature:?})]\n            Self::Device{index}(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),"
+        )?;
+    }
+    out.push_str(
+        "            Self::__NonExhaustive(value) => match *value {},\n        }\n    }\n\n",
+    );
     out.push_str("    /// Whether the card connects external terminal `terminal`.\n");
     out.push_str("    pub fn port_connected(&self, terminal: usize) -> Option<bool> {\n");
     if devices.is_empty() {
@@ -3961,7 +3974,9 @@ fn write_registry(
     );
     out.push_str("    instantiate_scoped_with_simulation_parameters(model_name, nodes, branches, params, &crate::GeneratedSimulationParameters::default())\n}\n\n");
     out.push_str("pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[usize], branches: &[usize], params: &[crate::GeneratedParameterAssignment<'_>], simulation_parameters: &crate::GeneratedSimulationParameters) -> Result<Option<GeneratedBuiltinKind>, String> {\n");
-    out.push_str("    let _ = (nodes, branches, params, simulation_parameters);\n");
+    out.push_str("    instantiate_scoped_in_environment(model_name, nodes, branches, params, simulation_parameters, Default::default())\n}\n\n");
+    out.push_str("pub fn instantiate_scoped_in_environment(model_name: &str, nodes: &[usize], branches: &[usize], params: &[crate::GeneratedParameterAssignment<'_>], simulation_parameters: &crate::GeneratedSimulationParameters, environment: crate::GeneratedInstanceEnvironment<'_>) -> Result<Option<GeneratedBuiltinKind>, String> {\n");
+    out.push_str("    let _ = (nodes, branches, params, simulation_parameters, environment);\n");
     if devices.is_empty() {
         out.push_str("    let _ = (model_name, nodes, branches, params);\n");
         out.push_str("    Ok(None)\n");
@@ -3985,7 +4000,7 @@ fn write_registry(
             // multiplicity always: a card route that holds a module's own `m`
             // at its default passes the instance multiplier by that name.
             out.push_str("            let mut device_params = Vec::with_capacity(params.len());\n");
-            out.push_str("            let mut multiplicity = None;\n");
+            out.push_str("            let mut environment = environment;\n");
             out.push_str("            for assignment in params {\n");
             out.push_str("                if assignment.name == \"$mfactor\" || (assignment.name.eq_ignore_ascii_case(\"m\") && !");
             out.push_str(&device.folder_name);
@@ -3996,20 +4011,17 @@ fn write_registry(
             out.push_str("                    if !assignment.value.is_finite() || assignment.value <= 0.0 {\n");
             out.push_str("                        return Err(format!(\"instance multiplicity 'm' must be finite and > 0.0, got {}\", assignment.value));\n");
             out.push_str("                    }\n");
-            out.push_str("                    multiplicity = Some(assignment.value);\n");
+            out.push_str("                    environment.multiplicity = assignment.value;\n");
             out.push_str("                } else {\n");
             out.push_str("                    device_params.push(*assignment);\n");
             out.push_str("                }\n");
             out.push_str("            }\n");
             writeln!(
                 out,
-                "            let mut instance = Box::new({}::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);",
+                "            let mut instance = Box::new({}::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);",
                 device.folder_name
             )?;
             out.push_str("            instance.set_branch_indices(branches);\n");
-            out.push_str("            if let Some(multiplicity) = multiplicity {\n");
-            out.push_str("                instance.set_multiplicity(multiplicity)?;\n");
-            out.push_str("            }\n");
             writeln!(
                 out,
                 "            Ok(Some(GeneratedBuiltinKind::Device{index}(instance)))"

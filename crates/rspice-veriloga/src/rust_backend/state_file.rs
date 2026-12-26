@@ -189,7 +189,7 @@ pub(super) fn generate_state_file_with_extensions(
         ""
     };
     out.push_str(&format!(
-        "use {}::{{{cross_event_imports}GeneratedEvalContext, GeneratedSimulationParameters, GeneratedDdtCoefficients, GeneratedParameterAssignment, GeneratedParameterOrigin, GeneratedVerilogAAcceptedStateShapeIdentity, {bound_import}GeneratedVerilogAParameterDescriptor as P, GeneratedVerilogAPersistentState, GeneratedVerilogARollbackState, GeneratedVerilogATerminalDescriptor, GeneratedVerilogATerminalDirection, boxed_zero_bool_array, boxed_zero_f64_array}};\n",
+        "use {}::{{{cross_event_imports}GeneratedEvalContext, GeneratedInstanceEnvironment, GeneratedSimulationParameters, GeneratedDdtCoefficients, GeneratedParameterAssignment, GeneratedParameterOrigin, GeneratedVerilogAAcceptedStateShapeIdentity, {bound_import}GeneratedVerilogAParameterDescriptor as P, GeneratedVerilogAPersistentState, GeneratedVerilogARollbackState, GeneratedVerilogATerminalDescriptor, GeneratedVerilogATerminalDirection, boxed_zero_bool_array, boxed_zero_f64_array}};\n",
         options.runtime_path,
     ));
     if idtmod_state_count > 0 {
@@ -223,16 +223,14 @@ pub struct ParameterContext {
 }
 
 impl ParameterContext {
-    fn validate(self) -> Result<(), String> {
-        for (name, value) in [("temperature", self.temperature), ("k/q", self.thermal_voltage_per_kelvin), ("multiplicity", self.multiplicity)] {
-            if !value.is_finite() || value <= 0.0 {
-                return Err(format!("{} must be finite and greater than zero, got {}", name, value));
-            }
+    fn environment(self, instance_name: &str) -> GeneratedInstanceEnvironment<'_> {
+        GeneratedInstanceEnvironment {
+            instance_name,
+            temperature: self.temperature,
+            thermal_voltage_per_kelvin: self.thermal_voltage_per_kelvin,
+            multiplicity: self.multiplicity,
+            connected_terminals: Some(self.connected_terminals),
         }
-        if self.connected_terminals > Instance::TERMINAL_COUNT {
-            return Err(format!("a card connects {} terminals, but the module declares {}", self.connected_terminals, Instance::TERMINAL_COUNT));
-        }
-        Ok(())
     }
 }
 
@@ -601,24 +599,31 @@ impl Default for ParameterContext {
 
     /// Bind the full elaborated instance name before resolving defaults.
     pub fn try_new_named_with_simulation_parameters(instance_name: &str, nodes: &[usize], assignments: &[GeneratedParameterAssignment<'_>], simulation_parameters: &GeneratedSimulationParameters) -> Result<Self, String> {
-        if instance_name.is_empty() {
-            return Err("$simparam$str(\"instance\") requires a nonempty instance name".into());
-        }
 "#);
     }
+    let name = if needs_name { "instance_name" } else { "\"\"" };
+    writeln!(out, "        Self::try_new_with_environment(nodes, assignments, simulation_parameters, GeneratedInstanceEnvironment {{ instance_name: {name}, ..Default::default() }})\n    }}\n").unwrap();
     if needs_context {
-        let pass_name = if needs_name { "instance_name, " } else { "" };
         let take_name = if needs_name {
             "instance_name: &str, "
         } else {
             ""
         };
-        writeln!(out, "        Self::try_new_with_parameter_context({pass_name}nodes, assignments, simulation_parameters, ParameterContext::default())\n    }}\n").unwrap();
         writeln!(out, "    pub fn try_new_with_parameter_context({take_name}nodes: &[usize], assignments: &[GeneratedParameterAssignment<'_>], simulation_parameters: &GeneratedSimulationParameters, context: ParameterContext) -> Result<Self, String> {{").unwrap();
-        if needs_name {
-            out.push_str("        if instance_name.is_empty() { return Err(\"a nonempty instance name is required\".into()); }\n");
+        writeln!(out, "        Self::try_new_with_environment(nodes, assignments, simulation_parameters, context.environment({name}))\n    }}\n").unwrap();
+    }
+    out.push_str("    pub fn try_new_with_environment(nodes: &[usize], assignments: &[GeneratedParameterAssignment<'_>], simulation_parameters: &GeneratedSimulationParameters, environment: GeneratedInstanceEnvironment<'_>) -> Result<Self, String> {\n        let connected_terminals = environment.validate(Self::TERMINAL_COUNT)?;\n");
+    if needs_name {
+        out.push_str(
+            r#"        let instance_name = environment.instance_name;
+        if instance_name.is_empty() {
+            return Err("$simparam$str(\"instance\") requires a nonempty instance name".into());
         }
-        out.push_str("        context.validate()?;\n");
+"#,
+        );
+    }
+    if needs_context {
+        out.push_str("        let context = ParameterContext { temperature: environment.temperature, thermal_voltage_per_kelvin: environment.thermal_voltage_per_kelvin, multiplicity: environment.multiplicity, connected_terminals };\n");
     }
     out.push_str("        if nodes.len() != Self::NODE_COUNT { return Err(format!(\"generated Verilog-A node count mismatch: expected {}, got {}\", Self::NODE_COUNT, nodes.len())); }\n");
     out.push_str("        let mut mapped = [0usize; Self::NODE_COUNT];\n");
@@ -658,12 +663,7 @@ impl Default for ParameterContext {
     out.push_str(
         "            model_param_given: boxed_zero_bool_array::<{ Self::PARAMETER_COUNT }>(),\n",
     );
-    if needs_context {
-        out.push_str("            multiplicity: context.multiplicity,\n            port_connected: std::array::from_fn(|i| i < context.connected_terminals),\n");
-    } else {
-        out.push_str("            multiplicity: 1.0,\n");
-        out.push_str("            port_connected: [true; Self::TERMINAL_COUNT],\n");
-    }
+    out.push_str("            multiplicity: environment.multiplicity,\n            port_connected: std::array::from_fn(|i| i < connected_terminals),\n");
     out.push_str("            stamp_state: StampState::new_box(),\n");
     if idtmod_state_count > 0 {
         writeln!(out, "            idtmod_state: vec![GeneratedIdtModState::default(); {idtmod_state_count}].into_boxed_slice().try_into().expect(\"generated idtmod state shape\"),").unwrap();
@@ -1595,7 +1595,7 @@ fn emit_context_setters(out: &mut String, extensions: &StateFileExtensions, need
         out.push_str(
             r#"    /// Re-evaluate dependent defaults atomically for a new instance environment.
     pub fn set_parameter_context(&mut self, context: ParameterContext) -> Result<(), String> {
-        context.validate()?;
+        context.environment("").validate(Self::TERMINAL_COUNT)?;
         let previous = self.params.__context;
         if context == previous { return Ok(()); }
         self.params.__context = context;
@@ -1623,9 +1623,14 @@ fn emit_context_setters(out: &mut String, extensions: &StateFileExtensions, need
         self.set_parameter_context(ParameterContext { connected_terminals, ..self.params.__context })
     }
 
+    pub fn set_thermal_context(&mut self, temperature: f64, thermal_voltage_per_kelvin: f64) -> Result<(), String> {
+        self.set_parameter_context(ParameterContext { temperature, thermal_voltage_per_kelvin, ..self.params.__context })
+    }
+
 "#);
         return;
     }
+    out.push_str("    pub fn set_thermal_context(&mut self, temperature: f64, thermal_voltage_per_kelvin: f64) -> Result<(), String> {\n        GeneratedInstanceEnvironment { temperature, thermal_voltage_per_kelvin, ..Default::default() }.validate(Self::TERMINAL_COUNT).map(|_| ())\n    }\n\n");
     out.push_str("    #[inline]\n");
     out.push_str(
         "    pub fn set_multiplicity(&mut self, multiplicity: f64) -> Result<(), String> {\n",
@@ -2153,7 +2158,8 @@ pub(super) fn finalize_checkpoint_identity(
 // Version 34 binds generated checkpoints to the revised setup and derivatives.
 // Version 35 revises integer override evaluation, packed conversions and
 // the derivative of a bounded exponential inside its active range.
-const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 35;
+// Version 36 revises guarded and scaled derivative evaluation and loop cancellation.
+const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 36;
 
 fn generated_model_semantic_identity(device: &GeneratedRustDevice) -> String {
     let mut hasher = blake3::Hasher::new();

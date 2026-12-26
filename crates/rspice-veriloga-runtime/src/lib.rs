@@ -77,7 +77,9 @@ pub use ground_reference::{
     evaluate_guard as evaluate_ground_guard,
 };
 pub use periodic::{GeneratedPeriodicFrame, GeneratedPeriodicKind};
-pub use simparam::{GeneratedSimulationParameters, SimulationParameter};
+pub use simparam::{
+    GeneratedInstanceEnvironment, GeneratedSimulationParameters, SimulationParameter,
+};
 
 pub use analog_effects::{
     AnalogEffectError, AnalogEffectJournal, AnalogEffectLimits, AnalogTaskArgument,

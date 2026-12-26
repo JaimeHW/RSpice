@@ -2166,6 +2166,47 @@ assert_eq!(instance.params.values,[3.0,363.0,0.375,45.0,10.0,3.0]);
 }
 
 #[test]
+fn generated_environment_precedes_instance_validation() {
+    let (state, stamp, noise) = generated_parts(
+        r#"module configured(p,n); inout p,n; electrical p,n;
+           parameter real t=$temperature from [330:450];
+           parameter real scaled=t*$mfactor from [700:1100];
+           parameter real vt=$vt from [40:50];
+           parameter real pin=$port_connected(n)?1:0 from [0:0.5];
+           analog I(p,n)<+($simparam$str("instance")=="X1" ? scaled : vt)*V(p,n);
+           endmodule"#,
+        "configured",
+    );
+    run_generated_main(
+        "generated setup environment",
+        &state,
+        &stamp,
+        &noise,
+        r#"
+use device::state::Instance;
+use runtime::GeneratedInstanceEnvironment;
+let env=GeneratedInstanceEnvironment {
+    instance_name:"X1", temperature:360.0, thermal_voltage_per_kelvin:0.125,
+    multiplicity:3.0, connected_terminals:Some(1),
+};
+let build=|environment| Instance::try_new_with_environment(&[1,0], &[], &Default::default(), environment);
+assert!(build(GeneratedInstanceEnvironment{multiplicity:1.0, ..env}).is_err());
+assert!(build(GeneratedInstanceEnvironment{connected_terminals:None, ..env}).is_err());
+assert!(build(GeneratedInstanceEnvironment{instance_name:"", ..env}).is_err());
+let mut instance=build(env).unwrap();
+assert_eq!(instance.parameter_state("scaled"), Some((1080.0,false)));
+assert_eq!(instance.parameter_state("vt"), Some((45.0,false)));
+assert_eq!(instance.port_connected(1), Some(false));
+assert!(instance.set_thermal_context(370.0, 0.125).is_err());
+assert_eq!(instance.parameter_state("t"), Some((360.0,false)));
+instance.set_thermal_context(350.0, 0.125).unwrap();
+assert_eq!(instance.parameter_state("scaled"), Some((1050.0,false)));
+"#,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+}
+
+#[test]
 fn generated_setup_checks_array_selectors_and_limexp_bounds_after_overrides() {
     let (state, stamp, noise) = generated_parts(
         "module setup(p); inout p; electrical p;
@@ -8565,6 +8606,7 @@ fn checked_discrete_value(validity:f64, value:f64) -> Result<f64, &'static str> 
 
 pub type Value = f64;
 pub const DEFAULT_GMIN: f64 = 1e-12;
+pub const THERMAL_VOLTAGE_PER_K: f64 = 1_380_649.0 / 16_021_766_340.0;
 mod simparam {
 "#,
     include_str!("../../rspice-veriloga-runtime/src/simparam.rs"),
@@ -8631,7 +8673,7 @@ pub mod runtime {
     }
     pub use ground_reference::{GroundGuardOp, GroundJoin, GroundReference, GroundReferenceGraph, GroundReferenceInputs};
     pub type Value = f64;
-    pub use crate::simparam::{GeneratedSimulationParameters,SimulationParameter};
+    pub use crate::simparam::{GeneratedInstanceEnvironment,GeneratedSimulationParameters,SimulationParameter};
     pub use crate::analog_effects::*;
 
     mod descriptor {
