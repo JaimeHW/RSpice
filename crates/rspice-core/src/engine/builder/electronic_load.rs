@@ -253,6 +253,12 @@ impl CodeModel for LoadModel {
         XspicePeriodicSupport::Memoryless
     }
 
+    /// The sink law gives its own slopes. A load that latches may change its
+    /// law within a period, which the slopes do not say.
+    fn partials_are_exact(&self) -> bool {
+        !self.latches
+    }
+
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         if self.latches {
             ctx.allocate_states(1);
