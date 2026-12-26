@@ -1108,6 +1108,12 @@ impl DelayBuffer {
     }
 
     fn arriving_event(&self, time: f64, delay: f64) -> Result<Option<(f64, f64)>, String> {
+        Ok(self
+            .first_arrival(time, delay)?
+            .map(|i| self.left_limits[i]))
+    }
+
+    fn first_arrival(&self, time: f64, delay: f64) -> Result<Option<usize>, String> {
         let previous = DelayTarget::new(time.next_down().max(0.0), delay);
         if self
             .samples
@@ -1127,7 +1133,7 @@ impl DelayBuffer {
             .left_limits
             .get(first)
             .filter(|sample| target.at_or_after(sample.0))
-            .copied())
+            .map(|_| first))
     }
 
     /// Next representable time at or after an accepted jump's exact fixed-delay
@@ -1310,6 +1316,45 @@ impl DelayBuffer {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Whether an arrival requires a separate solve of the outgoing value.
+    /// A continuous corner still needs a landing, but has no value step.
+    /// If several events share one represented clock keep the restart.
+    pub fn step_arrives_at(&self, time: f64) -> Result<bool, String> {
+        if !time.is_finite() || time < 0. {
+            return Err("delay arrival query time must be finite and non-negative".into());
+        }
+        if self.left_limits.is_empty() {
+            return Ok(false);
+        }
+        let index = if let Some(path) = &self.trajectory {
+            let Some((i, j)) = self.moving_arrivals(path, time) else {
+                return Ok(false);
+            };
+            if i.abs_diff(j) > 1 {
+                return Ok(true);
+            }
+            i.min(j)
+        } else {
+            let Some(delay) = self.configuration.and_then(|c| self.clock_delay(c)) else {
+                return Ok(false);
+            };
+            let Some(i) = self.first_arrival(time, delay)? else {
+                return Ok(false);
+            };
+            if self
+                .left_limits
+                .get(i + 1)
+                .is_some_and(|&(t, _)| DelayTarget::new(time, delay).at_or_after(t))
+            {
+                return Ok(true);
+            }
+            i
+        };
+        let (source, left) = self.left_limits[index];
+        let right = self.samples.partition_point(|&(t, _)| t < source);
+        Ok(self.samples[right].1 != left)
     }
 
     /// The pending candidate's input sample, if a candidate is pending.

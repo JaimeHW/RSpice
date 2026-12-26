@@ -104,9 +104,11 @@ impl DelayBuffer {
         Some(f64::from_bits(hi))
     }
 
-    /// A reverse sweep approaches an input edge from its right. The
-    /// landing solves that value until the outgoing interval.
-    pub(super) fn moving_limit(&self, path: &DelayTrajectory, time: f64) -> Option<f64> {
+    pub(super) fn moving_arrivals(
+        &self,
+        path: &DelayTrajectory,
+        time: f64,
+    ) -> Option<(usize, usize)> {
         if self.left_limits.is_empty() || time <= 0.0 {
             return None;
         }
@@ -114,9 +116,13 @@ impl DelayBuffer {
         let b = path.read_time(time);
         let i = self.left_limits.partition_point(|&(t, _)| t <= a);
         let j = self.left_limits.partition_point(|&(t, _)| t <= b);
-        if i == j {
-            return None;
-        }
+        (i != j).then_some((i, j))
+    }
+
+    /// A reverse sweep approaches an input edge from its right. The
+    /// landing solves that value until the outgoing interval.
+    pub(super) fn moving_limit(&self, path: &DelayTrajectory, time: f64) -> Option<f64> {
+        let (i, j) = self.moving_arrivals(path, time)?;
         if (i < j) != self.outgoing_arrivals {
             Some(self.left_limits[i.min(j)].1)
         } else {

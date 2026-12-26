@@ -1,7 +1,46 @@
 use rspice_veriloga_runtime::transport_delay::{
-    DelayAcceptanceError, DelayBuffer, DelayCheckpoint, DelayConfiguration,
+    DelayAcceptanceError, DelayBuffer, DelayCheckpoint, DelayConfiguration, DelayTrajectory,
     MAX_DELAY_HISTORY_SAMPLES,
 };
+
+#[test]
+fn only_value_jumps_need_an_outgoing_solve() {
+    let mut history = DelayBuffer::new(0);
+    history.accept_sample(0., 0., 2., None).unwrap();
+    history.accept_discontinuity(1., 1., 1., 2., None).unwrap();
+    history.accept_discontinuity(2., 0., 3., 2., None).unwrap();
+    for history in [
+        &history,
+        &DelayBuffer::from_checkpoint(history.checkpoint()).unwrap(),
+    ] {
+        assert!(history.event_arrives_at(3.).unwrap());
+        assert!(!history.step_arrives_at(3.).unwrap());
+        assert!(history.step_arrives_at(4.).unwrap());
+        assert!(!history.step_arrives_at(4.0_f64.next_up()).unwrap());
+    }
+}
+
+#[test]
+fn moving_clock_turns_and_reverse_arrivals_distinguish_steps() {
+    let mut history = DelayBuffer::new(0);
+    history.accept_sample(0., 0., 2., Some(4.)).unwrap();
+    history
+        .accept_discontinuity(1., 1., 1., 2., Some(4.))
+        .unwrap();
+    history
+        .accept_discontinuity(2., 0., 3., 2., Some(4.))
+        .unwrap();
+    history.set_trajectory(DelayTrajectory::new(&[(0., 2.), (4., 2.), (5., 4.)], 4.));
+    for (time, step) in [
+        (3., false),
+        (4., true),
+        (4.0_f64.next_up(), true),
+        (5., false),
+    ] {
+        assert!(history.event_arrives_at(time).unwrap());
+        assert_eq!(history.step_arrives_at(time).unwrap(), step);
+    }
+}
 
 #[test]
 fn incoming_reads_select_exact_initial_and_later_arrivals_without_mutation() {
@@ -92,6 +131,7 @@ fn coalesced_arrivals_retain_the_earliest_left_limit_across_acceptance_and_resto
             .unwrap();
     }
     let arrival = (delay + 1.0).next_up();
+    assert!(history.step_arrives_at(arrival).unwrap());
     assert_eq!(
         history.next_discontinuity_after(2.0).unwrap(),
         Some(arrival)

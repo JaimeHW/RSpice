@@ -2809,7 +2809,7 @@ impl VmContext {
             && self
                 .delay_buffers
                 .iter()
-                .any(|buffer| buffer.event_arrives_at(self.time).unwrap_or(false))
+                .any(|buffer| buffer.step_arrives_at(self.time).unwrap_or(false))
     }
 
     /// What the deferred events the latest evaluation ran left in variable
