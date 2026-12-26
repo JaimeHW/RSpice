@@ -2361,7 +2361,9 @@ impl DeviceIR {
 /// Automatic differentiation for Jacobian generation
 pub mod autodiff {
     use super::*;
-    use crate::derivative_rules::{Flat, Guard, Member, Relation, Selection};
+    use crate::derivative_rules::{
+        Condition, Flat, Guard, Member, Relation, Selection, guard_snapshot,
+    };
     use crate::ir::arena::{rewrite, visit};
     use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -3442,12 +3444,9 @@ pub mod autodiff {
                     _ => (cond, false),
                 };
                 let guard = match reaching(arena, reads, guard) {
-                    Some(Selection::Comparison(guard)) => Some(guard),
-                    _ => comparison(arena, guard, |id| snapshot(arena, reads, id)),
-                };
-                let Some(guard) = guard else {
-                    reads.selections.remove(target);
-                    return;
+                    Some(Selection::Comparison(g)) => Condition::Compare(g),
+                    _ => comparison(arena, guard, |id| snapshot(arena, reads, id))
+                        .map_or(Condition::Test(guard), Condition::Compare),
                 };
                 Selection::guarded(guard, negated, yes, no, reaching(arena, reads, no))
             }
@@ -3463,6 +3462,9 @@ pub mod autodiff {
                     Relation::Greater
                 };
                 Selection::extreme(expr, op, l, r, |id| snapshot(arena, reads, id))
+            }
+            Node::Binary(BinaryOp::Mul, l, r) => {
+                Selection::product(expr, l, r, |id| snapshot(arena, reads, id))
             }
             Node::Binary(..) => comparison(arena, expr, |id| snapshot(arena, reads, id))
                 .map_or(Selection::Value(expr), Selection::Comparison),
@@ -5070,6 +5072,7 @@ pub mod autodiff {
         let mut stable = |id| stable_selector(arena, id, budget);
         match *arena.node(id) {
             Node::Const(_) | Node::Param(_) | Node::Voltage(..) | Node::BranchCurrent(_) => true,
+            Node::Var(name) => guard_snapshot(arena.name(name)),
             Node::Binary(_, l, r)
             | Node::Call {
                 func: IrFunction::Min | IrFunction::Max,
@@ -5108,7 +5111,8 @@ pub mod autodiff {
         shadows: &ShadowContext,
         budget: &mut usize,
     ) -> Flat<NodeId> {
-        if let Selection::Branch(guard, ..) = selection
+        if let Selection::Branch(Condition::Compare(guard), ..) | Selection::Comparison(guard) =
+            selection
             && (!stable_selector(arena, guard.left, budget)
                 || !stable_selector(arena, guard.right, budget))
         {
@@ -5123,6 +5127,10 @@ pub mod autodiff {
         };
         match selection {
             Selection::Value(value) => visit(value),
+            Selection::Product(a, b) => Flat::product(a, b, visit(a), visit(b)),
+            Selection::Branch(Condition::Test(c), y, n) => {
+                Flat::selected(c, visit(c), visit(y), visit(n))
+            }
             Selection::Extreme(op, a, b) => {
                 if !stable_selector(arena, a, budget) || !stable_selector(arena, b, budget) {
                     return Flat::Never;
@@ -5135,8 +5143,10 @@ pub mod autodiff {
                     visit_flat_path(arena, b, wrt, shadows, budget),
                 )
             }
-            Selection::Comparison(_) => Flat::Never,
-            Selection::Branch(guard, y, n) => Flat::branch(guard, visit(y), visit(n)),
+            Selection::Comparison(g) => Flat::Unequal(g.left, g.right),
+            Selection::Branch(Condition::Compare(guard), y, n) => {
+                Flat::branch(guard, visit(y), visit(n))
+            }
             Selection::Indexed(member, value, old) => {
                 Flat::indexed(member, visit(value), old.map_or(Flat::Never, visit))
             }
@@ -5169,19 +5179,36 @@ pub mod autodiff {
                 };
                 Flat::extreme(op, l, r, visit(l), visit(r))
             }
-            Node::Conditional(cond, a, b) => comparison(arena, cond, |id| id)
-                .map_or(Flat::Never, |guard| Flat::branch(guard, visit(a), visit(b))),
-            Node::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div, a, b) => {
+            Node::Conditional(cond, a, b) => match comparison(arena, cond, |id| id) {
+                Some(guard) => Flat::branch(guard, visit(a), visit(b)),
+                None => Flat::selected(cond, visit(cond), visit(a), visit(b)),
+            },
+            Node::Binary(BinaryOp::And | BinaryOp::Or, a, b) => visit(a).both(visit(b)),
+            Node::Binary(BinaryOp::Mul, a, b) => Flat::product(a, b, visit(a), visit(b)),
+            Node::Binary(
+                BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::Eq
+                | BinaryOp::Ne,
+                a,
+                b,
+            ) => Flat::Unequal(a, b),
+            Node::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div, a, b) => {
                 let l = visit(a);
                 if matches!(l, Flat::Never) {
                     return Flat::Never;
                 }
                 l.both(visit(b))
             }
-            Node::Unary(IrUnaryOp::Neg | IrUnaryOp::Pos | IrUnaryOp::ToReal, arg) => visit(arg),
+            Node::Unary(
+                IrUnaryOp::Not | IrUnaryOp::Neg | IrUnaryOp::Pos | IrUnaryOp::ToReal,
+                arg,
+            ) => visit(arg),
             Node::Var(name) => {
                 let name = arena.name(name);
-                if !shadows.is_shadowed_on(name, wrt) {
+                if !guard_snapshot(name) && !shadows.is_shadowed_on(name, wrt) {
                     Flat::Always
                 } else if let Some(&selection) = shadows.selections.get(name) {
                     selection_path(arena, selection, wrt, shadows, budget)
@@ -5251,6 +5278,7 @@ pub mod autodiff {
     ) -> NodeId {
         fn emit(arena: &mut ExprArena, flat: Flat<NodeId>) -> NodeId {
             match flat {
+                Flat::Zero(input) => arena.push(Node::Unary(IrUnaryOp::Not, input)),
                 Flat::Less(a, b) => arena.push(Node::Binary(BinaryOp::Lt, a, b)),
                 Flat::Unequal(a, b) => arena.push(Node::Binary(BinaryOp::Ne, a, b)),
                 Flat::Both(l, r) => {

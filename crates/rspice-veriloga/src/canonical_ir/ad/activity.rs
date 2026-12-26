@@ -145,6 +145,71 @@ impl Proof<'_> {
         }
     }
 
+    /// A short-circuit condition is itself a diamond. Its Boolean tangent
+    /// is zero even at a tie, so derivative liveness cannot prove stability.
+    /// Check only the comparisons reached along the selected path.
+    fn stable_condition(&mut self, id: ValueId, budget: &mut usize) -> Flat<ValueId> {
+        if *budget == 0 {
+            return Flat::Never;
+        }
+        *budget -= 1;
+        match self.source.value(id).kind {
+            CfgValueKind::RealConstant(_) | CfgValueKind::BooleanConstant(_) => Flat::Always,
+            CfgValueKind::Unary {
+                op: CfgUnaryOp::Not,
+                input,
+            } => self.stable_condition(input, budget),
+            CfgValueKind::Binary {
+                op:
+                    CfgBinaryOp::Lt
+                    | CfgBinaryOp::Le
+                    | CfgBinaryOp::Gt
+                    | CfgBinaryOp::Ge
+                    | CfgBinaryOp::Eq
+                    | CfgBinaryOp::Ne,
+                left,
+                right,
+            } => Flat::Unequal(left, right),
+            CfgValueKind::BlockParameter => {
+                let Some(&d) = self
+                    .choices
+                    .diamonds
+                    .get_or_init(|| diamonds(self.source))
+                    .get(&id)
+                else {
+                    return Flat::Never;
+                };
+                let stable = self.stable_condition(d.condition, budget);
+                let yes = self.stable_condition(d.arms[0].1, budget);
+                let no = self.stable_condition(d.arms[1].1, budget);
+                stable.both(self.join(d, yes, no))
+            }
+            _ => Flat::Never,
+        }
+    }
+
+    fn join(&mut self, d: Diamond, yes: Flat<ValueId>, no: Flat<ValueId>) -> Flat<ValueId> {
+        match (&yes, &no) {
+            (Flat::Never, Flat::Never) => return Flat::Never,
+            (Flat::Always, Flat::Always) => return Flat::Always,
+            _ => {}
+        }
+        // Neither arm's values dominate the join. Emit each witness
+        // where its operands are available and pass just its Boolean
+        // along the edge. No arithmetic moves across a branch.
+        let gate = self.value(CfgValueKind::BlockParameter);
+        self.blocks[usize::from(d.join)].params.push(gate);
+        for ((pred, _), proof) in d.arms.into_iter().zip([yes, no]) {
+            let flag = self.flag(proof, Some(pred));
+            let CfgTerminator::Jump { args, .. } = &mut self.blocks[usize::from(pred)].terminator
+            else {
+                unreachable!()
+            };
+            args.push(flag);
+        }
+        Flat::Predicate(gate)
+    }
+
     fn visit(
         &mut self,
         id: ValueId,
@@ -195,7 +260,19 @@ impl Proof<'_> {
                 );
             }
             CfgValueKind::Binary {
-                op: CfgBinaryOp::Add | CfgBinaryOp::Sub | CfgBinaryOp::Mul | CfgBinaryOp::Div,
+                op: CfgBinaryOp::Mul,
+                left,
+                right,
+            } => {
+                return Flat::product(
+                    left,
+                    right,
+                    self.visit(left, live, budget, at),
+                    self.visit(right, live, budget, at),
+                );
+            }
+            CfgValueKind::Binary {
+                op: CfgBinaryOp::Add | CfgBinaryOp::Sub | CfgBinaryOp::Div,
                 left,
                 right,
             } => {
@@ -212,7 +289,16 @@ impl Proof<'_> {
             _ => return Flat::Never,
         };
         let CfgValueKind::Binary { op, left, right } = source.value(condition).kind else {
-            return Flat::Never;
+            let Some(d) = diamond else {
+                return Flat::Never;
+            };
+            let stable = self.stable_condition(condition, budget);
+            if matches!(stable, Flat::Never) {
+                return Flat::Never;
+            }
+            let yes = self.visit(a, live, budget, Some(d.arms[0].0));
+            let no = self.visit(b, live, budget, Some(d.arms[1].0));
+            return stable.both(self.join(d, yes, no));
         };
         let cmp = match op {
             CfgBinaryOp::Lt | CfgBinaryOp::Le => Relation::Less,
@@ -271,31 +357,19 @@ impl Proof<'_> {
         if matches!(yes, Flat::Always | Flat::Never) && matches!(no, Flat::Always | Flat::Never) {
             return Flat::choice(cmp, left, right, yes.unconditional(), no.unconditional());
         }
-        let gate = if let Some(d) = diamond {
-            // Neither arm's values dominate the join. Emit each witness
-            // where its operands are available and pass just its Boolean
-            // along the edge. No arithmetic moves across a branch.
-            let gate = self.value(CfgValueKind::BlockParameter);
-            self.blocks[usize::from(d.join)].params.push(gate);
-            for ((pred, _), proof) in d.arms.into_iter().zip([yes, no]) {
-                let flag = self.flag(proof, Some(pred));
-                let CfgTerminator::Jump { args, .. } =
-                    &mut self.blocks[usize::from(pred)].terminator
-                else {
-                    unreachable!()
-                };
-                args.push(flag);
+        if let Some(d) = diamond {
+            let proof = self.join(d, yes, no);
+            if let Flat::Predicate(gate) = proof {
+                self.choices.gates.insert((id, self.lane), gate);
             }
-            self.choices.gates.insert((id, self.lane), gate);
-            gate
+            stable.both(proof)
         } else {
             // Select operands are already available here. The IR admits
             // numerical selects only, so compose strict Boolean predicates.
             let taken = Flat::choice(cmp, left, right, true, false).both(yes);
             let skipped = Flat::choice(cmp, left, right, false, true).both(no);
-            return taken.either(skipped);
-        };
-        stable.both(Flat::Predicate(gate))
+            taken.either(skipped)
+        }
     }
 }
 
@@ -305,6 +379,15 @@ fn predicate(
 ) -> ValueId {
     let (op, left, right) = match flat {
         Flat::Predicate(id) => return id,
+        Flat::Zero(input) => {
+            return emit(
+                CfgValueType::Boolean,
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Not,
+                    input,
+                },
+            );
+        }
         Flat::Less(a, b) => (CfgBinaryOp::Lt, a, b),
         Flat::Unequal(a, b) => (CfgBinaryOp::Ne, a, b),
         Flat::Both(a, b) => (CfgBinaryOp::And, predicate(*a, emit), predicate(*b, emit)),

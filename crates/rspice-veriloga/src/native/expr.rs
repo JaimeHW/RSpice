@@ -22,7 +22,9 @@ use crate::canonical_ir::{
 use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
-use crate::derivative_rules::{Flat, Guard, Member, Relation, Selection};
+use crate::derivative_rules::{
+    Condition, Flat, Guard, Member, Relation, Selection, guard_snapshot,
+};
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
     integer_binary, real_to_integer, shift_count,
@@ -929,12 +931,10 @@ impl<'a> NativeLoweringLimits<'a> {
                         _ => (*condition, false),
                     };
                     let guard = match previous(guard) {
-                        Some(Selection::Comparison(guard)) => Some(guard),
-                        _ => kind(guard).and_then(|kind| Self::comparison(kind, snapshot)),
-                    };
-                    let Some(guard) = guard else {
-                        selections.remove(&slot);
-                        continue;
+                        Some(Selection::Comparison(g)) => Condition::Compare(g),
+                        _ => kind(guard)
+                            .and_then(|kind| Self::comparison(kind, snapshot))
+                            .map_or(Condition::Test(guard), Condition::Compare),
                     };
                     Selection::guarded(guard, negated, *then_expr, *else_expr, previous(*else_expr))
                 }
@@ -947,6 +947,9 @@ impl<'a> NativeLoweringLimits<'a> {
                         Relation::Greater
                     };
                     Selection::extreme(id, op, args[0], args[1], snapshot)
+                }
+                Some(HirExprKind::Binary { op, left, right }) if op == "Mul" => {
+                    Selection::product(id, *left, *right, snapshot)
                 }
                 Some(kind @ HirExprKind::Binary { .. }) => Self::comparison(kind, snapshot)
                     .map_or(Selection::Value(id), Selection::Comparison),
@@ -4999,10 +5002,13 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(match &self.expression(id)?.kind {
             HirExprKind::Number { .. } => true,
             HirExprKind::BranchAccess { kind, .. } => !is_flow_access(kind),
-            HirExprKind::Identifier { name } => matches!(
-                self.limits.identifier_slot(self.mir, name),
-                Some(NativeIdentifierSlot::Parameter(_))
-            ),
+            HirExprKind::Identifier { name } => {
+                guard_snapshot(name)
+                    || matches!(
+                        self.limits.identifier_slot(self.mir, name),
+                        Some(NativeIdentifierSlot::Parameter(_))
+                    )
+            }
             HirExprKind::Binary { left, right, .. } => stable(*left)? && stable(*right)?,
             HirExprKind::Unary { operand, .. } => stable(*operand)?,
             HirExprKind::Call { name, args }
@@ -5051,16 +5057,31 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 condition,
                 then_expr,
                 else_expr,
-            } => {
-                let Some(guard) =
-                    NativeLoweringLimits::comparison(&self.expression(*condition)?.kind, |id| id)
-                else {
-                    return Ok(Flat::Never);
-                };
-                Ok(Flat::branch(guard, visit(*then_expr)?, visit(*else_expr)?))
+            } => Ok(
+                match NativeLoweringLimits::comparison(&self.expression(*condition)?.kind, |id| id)
+                {
+                    Some(guard) => Flat::branch(guard, visit(*then_expr)?, visit(*else_expr)?),
+                    None => Flat::selected(
+                        *condition,
+                        visit(*condition)?,
+                        visit(*then_expr)?,
+                        visit(*else_expr)?,
+                    ),
+                },
+            ),
+            HirExprKind::Binary { op, left, right } if matches!(op.as_str(), "And" | "Or") => {
+                Ok(visit(*left)?.both(visit(*right)?))
+            }
+            HirExprKind::Binary { op, left, right } if op == "Mul" => {
+                Ok(Flat::product(*left, *right, visit(*left)?, visit(*right)?))
             }
             HirExprKind::Binary { op, left, right }
-                if matches!(op.as_str(), "Add" | "Sub" | "Mul" | "Div") =>
+                if matches!(op.as_str(), "Lt" | "Le" | "Gt" | "Ge" | "Eq" | "Ne") =>
+            {
+                Ok(Flat::Unequal(*left, *right))
+            }
+            HirExprKind::Binary { op, left, right }
+                if matches!(op.as_str(), "Add" | "Sub" | "Div") =>
             {
                 let l = visit(*left)?;
                 if matches!(l, Flat::Never) {
@@ -5068,14 +5089,15 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 }
                 Ok(l.both(visit(*right)?))
             }
-            HirExprKind::Unary { op, operand } if matches!(op.as_str(), "Neg" | "Pos") => {
+            HirExprKind::Unary { op, operand } if matches!(op.as_str(), "Not" | "Neg" | "Pos") => {
                 visit(*operand)
             }
             HirExprKind::Number { .. }
             | HirExprKind::Identifier { .. }
             | HirExprKind::BranchAccess { .. }
             | HirExprKind::NamedBranchAccess { .. }
-                if self.expr_derivative_is_zero(id, axis)? =>
+                if !matches!(&self.expression(id)?.kind, HirExprKind::Identifier { name } if guard_snapshot(name))
+                    && self.expr_derivative_is_zero(id, axis)? =>
             {
                 Ok(Flat::Always)
             }
@@ -5152,7 +5174,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         let Some(&selected) = self.limits.selections.and_then(|s| s.get(&slot)) else {
             return Ok(Flat::Never);
         };
-        if let Selection::Branch(guard, ..) = selected
+        if let Selection::Branch(Condition::Compare(guard), ..) | Selection::Comparison(guard) =
+            selected
             && (!self.stable_selector(guard.left, budget)?
                 || !self.stable_selector(guard.right, budget)?)
         {
@@ -5167,6 +5190,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         };
         match selected {
             Selection::Value(v) => visit(v),
+            Selection::Product(a, b) => Ok(Flat::product(a, b, visit(a)?, visit(b)?)),
+            Selection::Branch(Condition::Test(c), y, n) => {
+                Ok(Flat::selected(c, visit(c)?, visit(y)?, visit(n)?))
+            }
             Selection::Extreme(op, a, b) => {
                 if !self.stable_selector(a, budget)? || !self.stable_selector(b, budget)? {
                     return Ok(Flat::Never);
@@ -5179,8 +5206,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     self.visit_flat_path(b, axis, budget)?,
                 ))
             }
-            Selection::Comparison(_) => Ok(Flat::Never),
-            Selection::Branch(guard, y, n) => Ok(Flat::branch(guard, visit(y)?, visit(n)?)),
+            Selection::Comparison(g) => Ok(Flat::Unequal(g.left, g.right)),
+            Selection::Branch(Condition::Compare(guard), y, n) => {
+                Ok(Flat::branch(guard, visit(y)?, visit(n)?))
+            }
             Selection::Indexed(member, value, old) => Ok(Flat::indexed(
                 member,
                 visit(value)?,
@@ -5191,6 +5220,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
     fn lower_flat_predicate(&mut self, flat: &Flat<ExprId>) -> JitResult<()> {
         match flat {
+            Flat::Zero(input) => {
+                self.lower(*input)?;
+                self.append_unary(NativeOp::Logical(LogicalOp::Not))
+            }
             Flat::Less(a, b) => {
                 self.lower(*a)?;
                 self.lower(*b)?;

@@ -1091,6 +1091,80 @@ mod derivative_domains {
     }
 
     #[test]
+    fn compound_guards_protect_only_strictly_flat_sqrt_inputs() {
+        for body in [
+            "t=0; if(V(a)>0 && V(y)>-1) t=V(a);",
+            "t=0; if(V(y)>-1 && V(a)>0) t=V(a);",
+            "t=0; if(V(a)>0 || V(y)>1) t=V(a);",
+            "t=0; if(V(a)>0) if(V(y)>-1) t=V(a);",
+            "t=0; if(V(y)>-1 && V(y)<1 && V(a)>0) t=V(a);",
+            "t=0; if(V(y)>-1) if(V(y)<1) if(V(a)>0) t=V(a);",
+            "t=(V(y)>-1 && V(a)>0)?V(a):0;",
+        ] {
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                for (read, value, slope) in [
+                    ("sqrt(t)", 2.0, 0.25),
+                    ("ddx(sqrt(t),V(a))", 0.25, -0.03125),
+                ] {
+                    let source = format!(
+                        "module dut(a,y); inout a,y; electrical a,y; real t;
+                         analog begin {body} I(y)<+{read}; {extra} end endmodule"
+                    );
+                    let mut dev =
+                        DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                    check(&mut dev, -1., 0., 0., &source);
+                    check(&mut dev, 4., value, slope, &source);
+                    dev.set_analysis_type(0);
+                    assert!(
+                        dev.try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {}).is_err(),
+                        "masked tie: {source}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_circuit_skips_an_unreached_comparison_tie() {
+        for guard in ["if(V(a)>0 && V(y)>0)", "if(V(a)>0) if(V(y)>0)"] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y; real t;
+                 analog begin t=0; {guard} t=V(a); I(y)<+sqrt(t); end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, -1., 0., 0., &source);
+            dev.set_analysis_type(0);
+            assert!(
+                dev.try_stamp(&[1., 0.], |_, _, _| {}, |_, _| {}).is_err(),
+                "masked reached tie: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flat_zero_factor_protects_the_product_but_not_a_cusp() {
+        for (body, slope) in [
+            ("t=max(0,V(a))*V(a);", 1.),
+            ("t=max(0,V(a)); t=t*t;", 1.),
+            ("t=max(0,V(a))*(4+V(y));", 0.5),
+            ("t=max(0,V(a))*max(0,4+V(y));", 0.5),
+        ] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y; real t;
+                analog begin {body} I(y)<+sqrt(t); end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, -1., 0., 0., &source);
+            check(&mut dev, 4., 4., slope, &source);
+            dev.set_analysis_type(0);
+            assert!(
+                dev.try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {}).is_err(),
+                "masked cusp: {source}"
+            );
+        }
+    }
+
+    #[test]
     fn guarded_and_indexed_flat_writes_preserve_selected_slopes() {
         for (expression, kink) in [
             ("max(0,V(a)-2.0)", 2.0),

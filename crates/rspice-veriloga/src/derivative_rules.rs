@@ -35,13 +35,27 @@ pub(crate) struct Guard<T> {
     pub right: T,
 }
 
+/// semantic::capture_guard emits single-assignment condition snapshots.
+/// Their saved truth values can be reused but still need a strict proof.
+pub(crate) fn guard_snapshot(name: &str) -> bool {
+    name.strip_prefix("__guard")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Condition<T> {
+    Compare(Guard<T>),
+    Test(T),
+}
+
 /// A reaching definition. Capture the retained arm of a guarded write at
 /// that write, even when lowering split an if/else into two assignments.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Selection<T> {
     Value(T),
     Comparison(Guard<T>),
-    Branch(Guard<T>, T, T),
+    Branch(Condition<T>, T, T),
+    Product(T, T),
     Extreme(Relation, T, T),
     Indexed(Member<T>, T, Option<T>),
 }
@@ -71,8 +85,17 @@ impl<T: Copy + Eq> Selection<T> {
         }
     }
 
+    pub(crate) fn product(expr: T, left: T, right: T, snapshot: impl Fn(T) -> T) -> Self {
+        let (a, b) = (snapshot(left), snapshot(right));
+        if (a, b) == (left, right) {
+            Self::Value(expr)
+        } else {
+            Self::Product(a, b)
+        }
+    }
+
     pub(crate) fn guarded(
-        condition: Guard<T>,
+        condition: Condition<T>,
         negated: bool,
         written: T,
         retained: T,
@@ -103,6 +126,7 @@ pub(crate) enum Flat<T> {
     Always,
     /// A predicate already computed along the incoming path.
     Predicate(T),
+    Zero(T),
     Less(T, T),
     Unequal(T, T),
     Both(Box<Self>, Box<Self>),
@@ -137,6 +161,40 @@ impl<T> Flat<T> {
             (Self::Always, _) | (_, Self::Always) => Self::Always,
             (Self::Never, x) | (x, Self::Never) => x,
             (a, b) => Self::Either(Box::new(a), Box::new(b)),
+        }
+    }
+
+    /// A locally constant zero factor annihilates even a moving operand.
+    /// The zero test alone is insufficient at the cusp sqrt(x*x).
+    pub(crate) fn product(left: T, right: T, a: Self, b: Self) -> Self
+    where
+        T: Copy,
+    {
+        match (a, b) {
+            (Self::Never, b) => b.both(Self::Zero(right)),
+            (a, Self::Never) => a.both(Self::Zero(left)),
+            (Self::Always, b) => b.either(Self::Zero(left)),
+            (a, Self::Always) => a.either(Self::Zero(right)),
+            // Duplicate only a single comparison, never a proof tree.
+            (a, Self::Less(x, y)) => a
+                .both(Self::Less(x, y).either(Self::Zero(left)))
+                .either(Self::Less(x, y).both(Self::Zero(right))),
+            (Self::Less(x, y), b) => b
+                .both(Self::Less(x, y).either(Self::Zero(right)))
+                .either(Self::Less(x, y).both(Self::Zero(left))),
+            (a, b) => a.both(b),
+        }
+    }
+
+    pub(crate) fn selected(test: T, stable: Self, yes: Self, no: Self) -> Self {
+        match (&yes, &no) {
+            (Self::Never, Self::Never) => Self::Never,
+            (Self::Always, Self::Always) => stable,
+            _ => stable.both(Self::Select(
+                Box::new(Self::Predicate(test)),
+                Box::new(yes),
+                Box::new(no),
+            )),
         }
     }
 
