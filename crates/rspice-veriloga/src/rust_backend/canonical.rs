@@ -3247,10 +3247,10 @@ impl ModelPlan {
         }
         if products {
             runtime_support.extend([
-                "arithmetic::product_div".to_string(),
-                "arithmetic::product_sum_div".to_string(),
+                "arithmetic::product_div as muldiv".to_string(),
+                "arithmetic::product_sum_div as dot2q".to_string(),
                 "arithmetic::sum_products_div".to_string(),
-                "arithmetic::sum_products_div_lanes".to_string(),
+                "arithmetic::sum_products_div_lanes as lanesq".to_string(),
             ]);
         }
         if self

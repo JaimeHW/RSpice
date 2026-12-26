@@ -100,6 +100,13 @@ macro_rules! define_fixed_lanes {
                 Self([$(arithmetic::product_div(self.0[$index], scalar, divisor)),+])
             }
 
+            /// Compact spelling of the two-term dot product divided by a
+            /// scalar in generated Rust. Keep the long spelling for older models.
+            #[inline(always)]
+            pub fn dot2q(self, scalar: f64, right: Self, right_scalar: f64, divisor: f64) -> Self {
+                self.product_sum_div(scalar, right, right_scalar, divisor)
+            }
+
             /// Lane-wise form of [`arithmetic::product_sum_div`].
             #[inline]
             pub fn product_sum_div(

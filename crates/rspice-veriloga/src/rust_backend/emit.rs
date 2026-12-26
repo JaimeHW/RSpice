@@ -329,12 +329,12 @@ pub(super) fn math_runtime_imports(
     intermediate: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
     let mut imports = Vec::new();
-    for helper in [
-        "product_div",
-        "product_sum_div",
-        "remainder_quotient",
-        "sum_products_div",
-        "sum_products_div_lanes",
+    for (helper, import) in [
+        ("muldiv", "arithmetic::product_div as muldiv"),
+        ("dot2q", "arithmetic::product_sum_div as dot2q"),
+        ("remainder_quotient", "arithmetic::remainder_quotient"),
+        ("sum_products_div", "arithmetic::sum_products_div"),
+        ("lanesq", "arithmetic::sum_products_div_lanes as lanesq"),
     ] {
         let call = format!("{helper}(");
         if bodies.iter().any(|source| {
@@ -343,7 +343,7 @@ pub(super) fn math_runtime_imports(
                     || !matches!(source.as_bytes()[index - 1], b'.' | b'_' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9')
             })
         }) {
-            imports.push(format!("arithmetic::{helper}"));
+            imports.push(import.to_string());
         }
     }
     imports.extend(intermediate);
@@ -446,7 +446,7 @@ pub const RUNTIME_PRELUDE: &str = concat!(
     "\n}\npub use math::PortableMath;\n",
     "mod arithmetic {\n",
     include_str!("../../../rspice-veriloga-runtime/src/arithmetic/scalar.rs"),
-    "\n}\n#[allow(unused_imports)] use arithmetic::{product_div, product_sum_div, remainder_quotient, sum_products_div, sum_products_div_lanes};\n",
+    "\n}\n#[allow(unused_imports)] use arithmetic::{product_div as muldiv, product_sum_div as dot2q, remainder_quotient, sum_products_div, sum_products_div_lanes as lanesq};\n",
     "mod integer {\n",
     include_str!("../../../rspice-veriloga-runtime/src/integer.rs"),
     "\n}\nmod array_index {\n",
@@ -994,7 +994,7 @@ impl<'a> Emitter<'a> {
         let mut ordinal = 0usize;
         for index in locals {
             let mut name = compact_local_name(ordinal);
-            while taken.contains(name.as_str()) {
+            while reserved_binding(&name) || taken.contains(name.as_str()) {
                 ordinal += 1;
                 name = compact_local_name(ordinal);
             }
@@ -2058,6 +2058,8 @@ impl<'a> Emitter<'a> {
                 | CfgValueKind::LaneSplat(_)
                 | CfgValueKind::LaneWiden { .. }
                 | CfgValueKind::LaneExtract { .. }
+                | CfgValueKind::SumProductsDiv { .. }
+                | CfgValueKind::LaneSumProductsDiv { .. }
         )
     }
 
@@ -2946,7 +2948,7 @@ impl<'a> Emitter<'a> {
                 } else if width <= MAX_FIXED_LANE_WIDTH && terms.len() == 1 {
                     let (input, scalar) = terms[0];
                     format!(
-                        "({}).product_div({},{})",
+                        "{}.product_div({},{})",
                         self.operand(input),
                         self.numeric_operand(scalar),
                         self.numeric_operand(*divisor)
@@ -2956,7 +2958,7 @@ impl<'a> Emitter<'a> {
                         unreachable!("two quotient terms")
                     };
                     format!(
-                        "({}).product_sum_div({},{},{},{})",
+                        "{}.dot2q({},{},{},{})",
                         self.operand(left),
                         self.numeric_operand(left_scalar),
                         self.operand(right),
@@ -2975,7 +2977,7 @@ impl<'a> Emitter<'a> {
                         })
                         .collect::<Vec<_>>();
                     format!(
-                        "{}(sum_products_div_lanes(&[{}],{}))",
+                        "{}(lanesq(&[{}],{}))",
                         lane_type_name(width),
                         pairs.join(","),
                         self.numeric_operand(*divisor)
@@ -3268,8 +3270,8 @@ fn propagate_value_liveness(
 /// A literal that reads back as exactly this value.
 fn product_quotient_expression(terms: &[(String, String)], divisor: &str) -> String {
     match terms {
-        [(a, b)] => format!("product_div({a},{b},{divisor})"),
-        [(a, b), (c, d)] => format!("product_sum_div({a},{b},{c},{d},{divisor})"),
+        [(a, b)] => format!("muldiv({a},{b},{divisor})"),
+        [(a, b), (c, d)] => format!("dot2q({a},{b},{c},{d},{divisor})"),
         _ => {
             let pairs = terms
                 .iter()
@@ -3308,30 +3310,33 @@ fn real_literal(value: f64) -> String {
 
 /// A short, deterministic Rust identifier for an otherwise meaningless local.
 ///
-/// Dense numbering already keeps IR ids that disappeared during optimization
-/// out of the source. Bijective base 26 cuts the remaining identifier bytes
-/// substantially on large models without changing the token stream's structure
-/// or relying on formatting that `rustfmt` would undo. Uppercase-only names are
-/// valid Rust identifiers, cannot be keywords, and cannot collide with the
-/// lowercase runtime bindings used by emitted expressions.
+/// Keep the first character uppercase to separate locals from runtime
+/// bindings. The remaining digits use all ASCII alphanumerics, so over
+/// 100,000 live SSA names fit in three bytes in the largest models.
 fn compact_local_name(mut ordinal: usize) -> String {
-    // Fourteen base-26 digits cover every 64-bit usize value.
+    const SUFFIX: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut encoded = [0u8; 14];
-    let mut cursor = encoded.len();
-    loop {
+    let mut cursor = encoded.len() - 1;
+    while ordinal >= 26 {
+        ordinal -= 26;
+        encoded[cursor] = SUFFIX[ordinal % SUFFIX.len()];
+        ordinal /= SUFFIX.len();
         cursor -= 1;
-        encoded[cursor] = b'A' + (ordinal % 26) as u8;
-        ordinal /= 26;
-        if ordinal == 0 {
-            break;
-        }
-        // Make the representation bijective: there is no zero digit before
-        // the first character, so Z is followed by AA rather than BA.
-        ordinal -= 1;
     }
+    encoded[cursor] = b'A' + ordinal as u8;
     std::str::from_utf8(&encoded[cursor..])
         .expect("the compact local alphabet contains only ASCII")
         .to_owned()
+}
+
+/// A binding must not shadow a constructor, variant or the Rust Self type.
+fn reserved_binding(name: &str) -> bool {
+    matches!(name, "Self" | "Some" | "None" | "Ok" | "Err" | "Lanes")
+        || name.strip_prefix('L').is_some_and(|digits| {
+            !digits.is_empty()
+                && digits.as_bytes()[0].is_ascii_digit()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 fn unary(op: CfgUnaryOp, input: &str) -> String {
@@ -3445,14 +3450,27 @@ mod tests {
     }
 
     #[test]
-    fn compact_local_names_are_stable_across_base_26_boundaries() {
+    fn compact_local_names_are_unique_across_suffix_boundaries() {
         assert_eq!(compact_local_name(0), "A");
         assert_eq!(compact_local_name(25), "Z");
         assert_eq!(compact_local_name(26), "AA");
         assert_eq!(compact_local_name(51), "AZ");
-        assert_eq!(compact_local_name(52), "BA");
-        assert_eq!(compact_local_name(701), "ZZ");
-        assert_eq!(compact_local_name(702), "AAA");
+        assert_eq!(compact_local_name(52), "Aa");
+        assert_eq!(compact_local_name(87), "A9");
+        assert_eq!(compact_local_name(88), "BA");
+        assert_eq!(compact_local_name(1638), "AAA");
+        let names = (0..110_000)
+            .map(compact_local_name)
+            .filter(|name| !super::reserved_binding(name))
+            .collect::<Vec<_>>();
+        let unique = names
+            .iter()
+            .map(String::as_str)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(names.len(), unique.len());
+        for reserved in ["Self", "L2", "L32", "Ok", "Some", "None", "Err"] {
+            assert!(!unique.contains(reserved));
+        }
     }
 
     #[test]
