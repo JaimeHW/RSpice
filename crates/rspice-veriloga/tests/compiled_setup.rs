@@ -40,6 +40,43 @@ fn resolve(fixture: &DeviceFixture, set: &[(&str, f64)]) -> String {
     }
 }
 
+#[test]
+fn parameter_defaults_use_the_configured_device_context() {
+    let fixture = DeviceFixture::compile(
+        "module setup(p,n); inout p,n; electrical p,n;
+         parameter real g=2;
+         parameter real a=$temperature+g;
+         parameter real b=$vt(g);
+         parameter real c=$vt;
+         parameter real d=$mfactor+g;
+         parameter real e=$port_connected(n)?g:1;
+         analog I(p,n)<+(a+b+c+d+e)*V(p,n); endmodule",
+    );
+    let mut device = fixture.device("X", &[1, 0]);
+    device.try_resolve_parameter_defaults().unwrap();
+    assert_eq!(device.parameter_state("d"), Some((3.0, false)));
+    assert_eq!(device.parameter_state("e"), Some((2.0, false)));
+    device.try_set_temperature(360.0).unwrap();
+    device.try_set_thermal_voltage_per_kelvin(0.125).unwrap();
+    device.try_set_multiplicity(5.0).unwrap();
+    device.try_set_terminals_unconnected(&[1]).unwrap();
+    assert!(device.set_parameter("g", 3.0));
+    device.try_resolve_parameter_defaults().unwrap();
+    for (name, expected) in [
+        ("a", 363.0),
+        ("b", 0.375),
+        ("c", 45.0),
+        ("d", 8.0),
+        ("e", 1.0),
+    ] {
+        assert_eq!(
+            device.parameter_state(name),
+            Some((expected, false)),
+            "{name}"
+        );
+    }
+}
+
 const BOUNDS: &[&str] = &[
     "inside: ok",
     "on the lower bound: ok",

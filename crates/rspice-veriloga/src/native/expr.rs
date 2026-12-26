@@ -9148,6 +9148,11 @@ fn is_parameter_default_op(op: &NativeOp) -> bool {
         NativeOp::Const(_)
             | NativeOp::LoadParam(_)
             | NativeOp::LoadParamGiven(_)
+            | NativeOp::LoadPortConnected(_)
+            | NativeOp::LoadTemperature
+            | NativeOp::LoadThermalVoltage
+            | NativeOp::LoadThermalVoltagePerKelvin
+            | NativeOp::LoadMfactor
             | NativeOp::LoadSimParamValue(_)
             | NativeOp::LoadSimParamPresent(_)
             | NativeOp::Add
@@ -9190,14 +9195,7 @@ fn is_static_condition_op(op: &NativeOp) -> bool {
     is_parameter_default_op(op)
         || matches!(
             op,
-            NativeOp::LoadPortConnected(_)
-                | NativeOp::LoadVariable(_)
-                | NativeOp::LoadVariableDyn { .. }
-                | NativeOp::LoadTemperature
-                | NativeOp::LoadThermalVoltage
-                | NativeOp::LoadThermalVoltagePerKelvin
-                | NativeOp::Analysis(_)
-                | NativeOp::LoadMfactor
+            NativeOp::LoadVariable(_) | NativeOp::LoadVariableDyn { .. } | NativeOp::Analysis(_)
         )
 }
 
@@ -9313,6 +9311,11 @@ fn is_parameter_default_instruction(instruction: &Instruction) -> bool {
         Instruction::PushConst(_)
             | Instruction::PushParam(_)
             | Instruction::PushParamGiven(_)
+            | Instruction::PushPortConnected(_)
+            | Instruction::PushTemperature
+            | Instruction::PushVt
+            | Instruction::PushVtPerKelvin
+            | Instruction::PushMfactor
             | Instruction::PushSimParamValue(_)
             | Instruction::PushSimParamPresent(_)
             | Instruction::Add
