@@ -1718,7 +1718,7 @@ impl DigitalHost {
     ) -> Result<(), DigitalRunError> {
         let bound = self.instant_of(tick);
         while let Some(next) = self.scheduler.next_instant() {
-            if next > bound {
+            if next > bound || participant.analog_feedback_pending() {
                 break;
             }
             let next = self.tick_of(next)?;
@@ -1815,6 +1815,11 @@ impl DigitalHost {
                     // Subscribers and any further blocking feedback are
                     // ordinary Active work, subject to the same delta limit.
                     self.dispatch(tick)?;
+                } else if participant.analog_feedback_pending() {
+                    // An interpolated Active edge needs a fresh analog
+                    // solution. This trial will roll back. Running #0 or
+                    // NBA without the return could even invent a loop.
+                    return Ok(());
                 } else if !self.promote_region(tick, bound)? {
                     // Every region of the step has drained: the value change
                     // dump records what the step left (IEEE 1364-2005 section

@@ -18,6 +18,9 @@ pub trait DigitalActiveParticipant {
 
     /// Process the newly captured explicit analog events before region
     /// promotion. Groups contain the private occurrence counters to wake.
+    /// The default is for participants without analog producers and
+    /// speculative lookahead. Interpolation must request a boundary if
+    /// it cannot publish the returns at the current physical instant.
     fn return_explicit_events(
         &mut self,
         _exchange: &DigitalActiveExchange<'_>,
@@ -53,6 +56,8 @@ pub trait DigitalActiveParticipant {
     }
 
     /// An interior event reached an analog participant and needs a solver boundary.
+    /// A participant reporting this to the digital host suspends region
+    /// promotion. Its owner must reject the trial and retry at that boundary.
     fn analog_feedback_pending(&self) -> bool {
         false
     }

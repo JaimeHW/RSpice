@@ -671,6 +671,83 @@ fn explicit_returns_wake_subscribers_before_inactive_and_nba() {
 }
 
 #[test]
+fn absdelta_observers_preserve_active_returns_before_inactive_and_nba() {
+    // Run the same divider through the interpolated timeline. A constant
+    // observer has no electrical or logical connection to either clock.
+    let observe = "integer unused; always @(absdelta(0.0,30,1p,1u)) unused=1;";
+    for (label, text, expected) in [
+        ("feedback", include_str!("fixtures/feedback.va"), 0.5),
+        ("two rounds", include_str!("fixtures/two.va"), 6.0),
+    ] {
+        let reference = divider_trace(text).1;
+        for variant in [text.to_owned(), text.replace("d<=1;", "#0 d=1;")] {
+            // In the two-clock case #0 separates d from the first edge just
+            // like the NBA did, then clk2 rises after d has been set.
+            let observed = variant.replace("endmodule", &format!("{observe}\nendmodule"));
+            event_divider(label, &observed, 0.0, expected);
+            assert_eq!(divider_trace(&observed).1, reference, "{label}");
+        }
+
+        // An observer in an unrelated instance selects the same timeline
+        // for the circuit. Only its own constant source drives that instance.
+        let source = Source::new(&format!(
+            "{text}\nmodule other(a); inout a; electrical a;\n{}\nanalog I(a)<+V(a)/1000; endmodule",
+            observe.replace("0.0,30", "V(a),30"),
+        ));
+        let deck = Netlist::parse(&format!(
+            "* independent observer\nX1 p sample\nRp p 0 1k\nX2 a other\nV1 a 0 1\n\
+             .va \"{0}\" sample module=sample\n.va \"{0}\" other module=other\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 2e-9, 25e-12).unwrap();
+        let actual = voltage(&result, "p", 1.7e-9);
+        assert!((actual - expected).abs() < 1e-7, "{label} = {actual}");
+    }
+}
+
+#[test]
+fn an_interior_absdelta_edge_lands_before_promoting_the_trial_to_inactive() {
+    // If the interior trial promotes #0 without the subscriber, the
+    // while loop produces a spurious oscillation before the retry.
+    let source = Source::new(
+        r#"
+`timescale 1ps/1ps
+module sample(a,p);
+ input a; electrical a;
+ inout p; electrical p;
+ reg clk=0, d=0;
+ integer data=0;
+ real q;
+ always @(absdelta(V(a),0.437,1p,1u)) if (!clk && V(a)>0.1) begin
+   clk=1;
+   d<=1;
+   #0 while (data==0) #0 d=0;
+ end
+ always @(q) data=data+1+d;
+ analog begin
+   @(posedge clk) q=1.0+d;
+   I(p)<+(V(p)-data)/1000;
+ end
+endmodule
+"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* interior edge with a subscriber\nV1 a 0 PWL(0 0 1n 1)\nX1 a p sample\n\
+         Rp p 0 1k\n.va \"{}\" sample\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 1.1e-9, 170e-12).unwrap();
+    assert!(result.time.iter().any(|t| (t - 437e-12).abs() < 1e-17));
+    let p = voltage(&result, "p", 1.0e-9);
+    assert!(
+        (p - 0.5).abs() < 1e-7,
+        "expected exactly one pre-NBA subscriber, p={p}"
+    );
+}
+
+#[test]
 fn an_analog_digital_edge_samples_its_active_region_before_nonblocking_updates() {
     for (updates, expected) in [
         ("clk=1; d<=1;", 0.5),

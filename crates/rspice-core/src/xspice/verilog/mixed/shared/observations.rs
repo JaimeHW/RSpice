@@ -17,14 +17,31 @@ struct PendingObservation {
     next: Option<AbsDeltaEvent>,
 }
 
-/// A sampling activation observes one common interpolation bank. Invalidation
+/// An interior activation observes one common interpolation bank. Invalidation
 /// after an HDL write must not cause a second analog operator evaluation.
 struct InterpolatedParticipant<'a, 'p> {
     samples: &'a [Option<f64>],
+    needs_boundary: bool,
     external: Option<&'p mut dyn DigitalActiveParticipant>,
 }
 
 impl DigitalActiveParticipant for InterpolatedParticipant<'_, '_> {
+    fn return_explicit_events(
+        &mut self,
+        _exchange: &DigitalActiveExchange<'_>,
+        _triggered: &[usize],
+        _returns: &mut std::collections::VecDeque<Vec<(DigitalSignalId, FourStateValue)>>,
+    ) -> Result<(), DigitalRunError> {
+        // We have no analog solution at this instant. Stop at the end
+        // of Active and replay from the accepted state at a real boundary.
+        self.needs_boundary = true;
+        Ok(())
+    }
+
+    fn analog_feedback_pending(&self) -> bool {
+        self.needs_boundary
+    }
+
     fn holds_hidden_step_state(&self) -> bool {
         self.external
             .as_ref()
@@ -211,6 +228,11 @@ impl MixedDigitalCoordinator {
                 next,
             });
         }
+        let endpoint_window = endpoint_root_window(
+            cursor.time,
+            self.accepted_time.unwrap_or(0.0),
+            self.analog_step_floor(),
+        );
         let mut published = false;
         let mut external_endpoint =
             participant.is_some() && cursor.observation_time != Some(cursor.time);
@@ -299,9 +321,29 @@ impl MixedDigitalCoordinator {
             let external = participant
                 .as_mut()
                 .map(|external| &mut **external as &mut dyn DigitalActiveParticipant);
-            let mut active = InterpolatedParticipant {
-                samples: &bank,
-                external,
+            // Only an interior observation uses the interpolated sample bank.
+            // An edge there requests a shorter trial through the feedback
+            // check below. Once landed, use the normal Active exchange so
+            // assignment subscribers see each round before #0 and NBA.
+            let interior = cursor.time - time > endpoint_window;
+            let mut observation;
+            let mut boundary;
+            let active: &mut dyn DigitalActiveParticipant = if interior {
+                observation = InterpolatedParticipant {
+                    samples: &bank,
+                    needs_boundary: false,
+                    external,
+                };
+                &mut observation
+            } else {
+                boundary = CircuitAnalogParticipant {
+                    hosts,
+                    maps: &self.maps,
+                    takers: self.trial_hosts.taking(),
+                    solution,
+                    external,
+                };
+                &mut boundary
             };
             let digital = self.digital.make_mut();
             digital.sample_analog_probes(&bank);
@@ -311,18 +353,18 @@ impl MixedDigitalCoordinator {
                     cursor.published_tick,
                     time,
                     time,
-                    &mut active,
+                    active,
                 )?;
                 published = true;
             }
             if scheduled == Some(time) {
-                digital
-                    .advance_to_with(scheduled_tick.expect("scheduled event tick"), &mut active)?;
+                digital.advance_to_with(scheduled_tick.expect("scheduled event tick"), active)?;
                 published = true;
             }
             if time == cursor.time {
                 external_endpoint = false;
             }
+            let needs_boundary = active.analog_feedback_pending();
             self.synchronize(hosts)?;
             let external_feedback = participant
                 .as_deref()
@@ -330,7 +372,7 @@ impl MixedDigitalCoordinator {
             // An instance that takes no trial drives nothing the analog side
             // reads; see `TrialHosts`.
             let feedback = self.trial_hosts.taking().iter().try_fold(
-                external_feedback,
+                needs_boundary || external_feedback,
                 |changed, &index| match hosts.get(index as usize) {
                     Some(host) => host
                         .digital_feedback_since_trial_start()
@@ -338,12 +380,7 @@ impl MixedDigitalCoordinator {
                     None => Ok(changed),
                 },
             )?;
-            let endpoint_window = endpoint_root_window(
-                cursor.time,
-                self.accepted_time.unwrap_or(0.0),
-                self.analog_step_floor(),
-            );
-            if feedback && cursor.time - time > endpoint_window {
+            if feedback && interior {
                 cursor.observation_refinement = Some(time);
                 for host in hosts.iter_mut() {
                     if let Some(trial) = &mut host.trial {
