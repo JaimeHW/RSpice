@@ -2318,6 +2318,9 @@ impl<'a> ScalarDdxBuilder<'a> {
     }
 
     fn push(&mut self, value_type: CfgValueType, kind: CfgValueKind) -> ValueId {
+        if let CfgValueKind::RealConstant(value) = kind {
+            return self.constant(value);
+        }
         let id = self.new_value(value_type, kind);
         self.emitted.push(CfgInstruction { result: id });
         id
@@ -3873,6 +3876,9 @@ impl<'a> AdBuilder<'a> {
     }
 
     fn push(&mut self, value_type: CfgValueType, kind: CfgValueKind) -> ValueId {
+        if let CfgValueKind::RealConstant(value) = kind {
+            return self.constant(value);
+        }
         let id = self.new_value(value_type, kind);
         self.emitted.push(CfgInstruction { result: id });
         id

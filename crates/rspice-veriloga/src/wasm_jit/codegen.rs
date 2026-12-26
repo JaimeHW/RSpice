@@ -4039,16 +4039,19 @@ endmodule
         let engine = Engine::default();
         let (mut store, memory, instance) = instantiate_value_module(&engine, &bytes);
 
-        const PARAMETERS_OFFSET: u32 = 256;
-        const VOLTAGES_OFFSET: u32 = 512;
-        let mut frame = vec![0_u8; WASM_JIT_EVAL_FRAME_BYTES as usize];
+        // The product-rule Hessian can require more than two products.
+        // Reserve the variable-length helper area used by real frames.
+        let frame_bytes = WASM_JIT_EVAL_FRAME_BYTES.max(WASM_JIT_SLICE_OPERANDS_OFFSET + 8 * 16);
+        const PARAMETERS_OFFSET: u32 = 4096;
+        const VOLTAGES_OFFSET: u32 = 8192;
+        let mut frame = vec![0_u8; frame_bytes as usize];
         let mut write_u32 = |offset: u64, value: u32| {
             let offset = offset as usize;
             frame[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         };
         write_u32(FRAME_MAGIC_OFFSET, WASM_JIT_FRAME_MAGIC);
         write_u32(FRAME_ABI_VERSION_OFFSET, WASM_JIT_ABI_VERSION);
-        write_u32(FRAME_BYTE_LEN_OFFSET, WASM_JIT_EVAL_FRAME_BYTES);
+        write_u32(FRAME_BYTE_LEN_OFFSET, frame_bytes);
         write_u32(FRAME_PARAMETERS_PTR_OFFSET, PARAMETERS_OFFSET);
         write_u32(FRAME_PARAMETERS_LEN_OFFSET, 1);
         write_u32(FRAME_TERMINAL_VOLTAGES_PTR_OFFSET, VOLTAGES_OFFSET);
@@ -4137,16 +4140,19 @@ endmodule
         let engine = Engine::default();
         let (mut store, memory, instance) = instantiate_value_module(&engine, &bytes);
 
-        const PARAMETERS_OFFSET: u32 = 256;
-        const VOLTAGES_OFFSET: u32 = 512;
-        let mut frame = vec![0_u8; WASM_JIT_EVAL_FRAME_BYTES as usize];
+        // The product-rule Hessian can require more than two products.
+        // Reserve the variable-length helper area used by real frames.
+        let frame_bytes = WASM_JIT_EVAL_FRAME_BYTES.max(WASM_JIT_SLICE_OPERANDS_OFFSET + 8 * 16);
+        const PARAMETERS_OFFSET: u32 = 4096;
+        const VOLTAGES_OFFSET: u32 = 8192;
+        let mut frame = vec![0_u8; frame_bytes as usize];
         let mut write_u32 = |offset: u64, value: u32| {
             let offset = offset as usize;
             frame[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         };
         write_u32(FRAME_MAGIC_OFFSET, WASM_JIT_FRAME_MAGIC);
         write_u32(FRAME_ABI_VERSION_OFFSET, WASM_JIT_ABI_VERSION);
-        write_u32(FRAME_BYTE_LEN_OFFSET, WASM_JIT_EVAL_FRAME_BYTES);
+        write_u32(FRAME_BYTE_LEN_OFFSET, frame_bytes);
         write_u32(FRAME_PARAMETERS_PTR_OFFSET, PARAMETERS_OFFSET);
         write_u32(FRAME_PARAMETERS_LEN_OFFSET, 1);
         write_u32(FRAME_TERMINAL_VOLTAGES_PTR_OFFSET, VOLTAGES_OFFSET);
