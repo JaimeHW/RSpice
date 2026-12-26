@@ -275,12 +275,21 @@ impl EventSchedule<'_> {
                 context,
             ) {
                 let uncertainty = point.value.upper - point.value.lower;
+                // A carrier and its phase modulation can have equal and
+                // opposite slopes. Bounding their values separately then
+                // misses a stationary phase plateau. The derivative is
+                // with respect to t / tstop. Use its bound on the variation
+                // only for smooth samples, preserving every event search.
+                let flat_sample = self.kind == FormulaInstant::Sample
+                    && slope.lower.abs().max(slope.upper.abs())
+                        * ((interval.upper - interval.lower) / self.tstop)
+                        <= uncertainty;
                 if domain.continuous
                     && point.continuous
                     && uncertainty.is_finite()
                     && uncertainty > 0.0
                     && point.value.contains(target)
-                    && value.upper - value.lower <= 2.0 * uncertainty
+                    && (flat_sample || value.upper - value.lower <= 2.0 * uncertainty)
                 {
                     for time in [interval.lower, midpoint, interval.upper] {
                         roots.insert(time.to_bits());

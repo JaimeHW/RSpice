@@ -848,6 +848,17 @@ mod tests {
             .any(|&time| (time - target).abs() <= 16.0 * Value::EPSILON * target.abs())
     }
 
+    #[test]
+    fn stationary_modulated_phase_retains_samples_within_the_event_budget() {
+        // At 2 and 6 us the modulation cancels the carrier slope, and the
+        // phase reaches a whole turn with a cubic stationary crossing.
+        let wave = sources("sin(2*pi*500k*time+2*sin(2*pi*250k*time))");
+        let times = collect(&wave, 10e-6, 128, false).unwrap();
+        for t in [2e-6, 6e-6] {
+            assert!(contains(&times, t), "{times:?}");
+        }
+    }
+
     /// Each time of `sources` in microseconds and whether it is a corner.
     fn corners_of(sources: &BehavioralSources, stop: Value) -> Vec<(Value, bool)> {
         let mut manager = BreakpointManager::new_with_tolerance(1.0e-18);
