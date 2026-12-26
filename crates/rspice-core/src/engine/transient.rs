@@ -6709,12 +6709,13 @@ impl Engine {
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
-        // A linear step is solved from anywhere. At digital boundaries an
-        // activation can change the drive independently of the extrapolated
-        // voltages. Keep the integrator's restart and crossing predictor there.
+        // Event-driven code models (including D/A converters) can change
+        // the drive independently of the extrapolated voltages. Keep the
+        // integrator's crossing predictor for them. An unrelated register
+        // in an analog module must not change the analog solve or its grid.
         if numerical.nonlinear == NonlinearPolicy::Native
             && circuit.has_nonlinear_devices()
-            && !circuit.has_event_driven_boundaries()
+            && !circuit.has_xspice_event_driven_devices()
         {
             let (relative, absolute) = (self.voltage_reltol(), self.voltage_abstol());
             lte_estimator.enable_starts(num_nodes, relative, absolute);
