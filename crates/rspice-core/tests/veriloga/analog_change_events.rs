@@ -312,6 +312,33 @@ endmodule"#
 }
 
 #[test]
+fn sampled_real_array_elements_keep_their_type_for_constant_and_variable_indices() {
+    let source = Source::new(
+        r#"`timescale 1ns/1ps
+module sample(p,r,t);
+ inout p,r,t; electrical p,r,t;
+ real d[0:1]; reg clk; integer i; real a=0,b=0,c=0;
+ initial begin d[0]=0.5; i=0; clk=0; #1 clk=1; d[0]<=1.5; end
+ analog begin
+   @(posedge clk) begin a=d[0]/2; b=d[i]/2; end
+   @(timer(1.5n)) c=d[0]*3;
+   V(p)<+a; V(r)<+b; V(t)<+c;
+ end
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* sampled real array\nX1 p r t sample\n.va \"{}\" sample module=sample\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 2e-9, 0.1e-9).unwrap();
+    for (node, expected) in [("p", 0.25), ("r", 0.25), ("t", 4.5)] {
+        let value = voltage(&result, node, 1.8e-9);
+        assert!((value - expected).abs() < 1e-8, "{node} = {value}");
+    }
+}
+
+#[test]
 fn analog_itor_preserves_packed_width_and_signedness_as_in_the_digital_profile() {
     let source = Source::new(
         r#"module convert(x,y,z,xi,yi,zi);

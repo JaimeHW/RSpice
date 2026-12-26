@@ -123,10 +123,12 @@ impl SemanticAnalyzer {
             suffix += 1;
         };
         let twin_validity: SmolStr = format!("{twin}_valid").into();
-        let value_type = self
-            .symbols
-            .lookup(original)
-            .map_or(ValueType::Integer, |symbol| symbol.value_type);
+        // A constant subscript has already become an element name such as
+        // d[0]. Type it through the array declaration just like a live read.
+        let value_type = self.infer_non_operator_type(&Expression::Identifier(Identifier {
+            name: original.clone(),
+            span,
+        }))?;
         for (name, value_type) in [
             (twin.clone(), value_type),
             (twin_validity.clone(), ValueType::Integer),
