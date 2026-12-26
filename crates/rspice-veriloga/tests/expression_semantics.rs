@@ -7,6 +7,31 @@ mod support;
 use support::DeviceFixture;
 
 #[test]
+fn integral_math_calls_preserve_division_and_loop_bounds() {
+    for call in ["abs(-k)", "min(k,5)", "max(k,2)", "min(abs(-k),5)"] {
+        for (kind, expected, count) in [("integer", 1., 1.), ("real", 1.5, 2.)] {
+            let source = format!(
+                "module t(x); inout x; electrical x;
+                 parameter {kind} k=3;
+                 parameter real a={call}/2;
+                 integer i, n;
+                 analog begin
+                   n=0;
+                   for (i=0; i<{call}/2; i=i+1) n=n+1;
+                   I(x)<+(100*a+10*({call}/2)+n)*V(x);
+                 end endmodule"
+            );
+            let mut device = DeviceFixture::compile(&source).device("X", &[1]);
+            let mut g = 0.;
+            device
+                .try_stamp(&[1.], |_, _, v| g += v, |_, _| {})
+                .unwrap();
+            assert_eq!(g, 110. * expected + count, "{source}");
+        }
+    }
+}
+
+#[test]
 fn portable_transcendentals_preserve_literal_parameter_and_live_input_bits() {
     for &(op, arg, bits) in portable_vectors::INPUTS {
         for expression in [

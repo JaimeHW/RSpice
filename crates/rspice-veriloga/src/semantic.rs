@@ -11313,10 +11313,19 @@ impl SemanticAnalyzer {
         expr: &Expression,
         leaf_type: impl Fn(&Expression) -> CompileResult<ValueType>,
     ) -> CompileResult<ValueType> {
+        // VAMS 2.4 §4.3.1. These three functions keep integral arguments
+        // integral. Handle them on the same stack as arithmetic so a chain
+        // of nested extrema also works in a conditional's unselected arm.
+        fn overloaded(expr: &Expression) -> bool {
+            matches!(expr, Expression::Call(call) if matches!(
+                (call.name.as_str(), call.args.len()), ("abs", 1) | ("min" | "max", 2)
+            ))
+        }
         if !matches!(
             expr,
             Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
-        ) {
+        ) && !overloaded(expr)
+        {
             return leaf_type(expr);
         }
         let mut pending = vec![(expr, false)];
@@ -11339,6 +11348,23 @@ impl SemanticAnalyzer {
                     pending.push((&conditional.else_expr, false));
                     pending.push((&conditional.then_expr, false));
                     continue;
+                }
+                Expression::Call(call) if overloaded(expression) => {
+                    if !children_typed {
+                        pending.push((expression, true));
+                        pending.extend(call.args.iter().rev().map(|arg| (arg, false)));
+                        continue;
+                    }
+                    let start = types.len() - call.args.len();
+                    let integral = types[start..]
+                        .iter()
+                        .all(|ty| matches!(ty, ValueType::Integer | ValueType::Boolean));
+                    types.truncate(start);
+                    if integral {
+                        ValueType::Integer
+                    } else {
+                        ValueType::Real
+                    }
                 }
                 Expression::Binary(binary) => {
                     let right = types.pop().expect("right operand type was inferred");
