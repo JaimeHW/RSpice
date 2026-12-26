@@ -26,6 +26,14 @@ fn copy_values<T: Copy>(source: &[T]) -> Result<Vec<T>, SimulationError> {
 
 impl BjtTransientHistory {
     #[cfg(test)]
+    pub(in crate::engine) fn lane_reservations() -> usize {
+        Self::with_allocation_failure_after(usize::MAX, || {
+            Self::try_unseeded(1).unwrap();
+            usize::MAX - HISTORY_RESERVATIONS_BEFORE_FAILURE.get().unwrap()
+        })
+    }
+
+    #[cfg(test)]
     pub(in crate::engine) fn with_allocation_failure_after<T>(
         count: usize,
         operation: impl FnOnce() -> T,

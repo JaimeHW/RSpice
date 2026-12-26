@@ -2523,7 +2523,9 @@ mod tests {
         let before = format!("{circuit:?}");
         let changed = vec![0.2; circuit.state_dimension()];
         let bias = vec![0.0; circuit.matrix_size()];
-        for count in [0, 1, 21] {
+        let reservations = BjtTransientHistory::lane_reservations();
+        assert!(reservations > 1);
+        for count in 0..reservations {
             let error = BjtTransientHistory::with_allocation_failure_after(count, || {
                 circuit.set_state(&changed)
             })
