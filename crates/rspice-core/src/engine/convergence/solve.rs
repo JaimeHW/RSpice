@@ -1913,18 +1913,45 @@ impl Engine {
             // of the group's potentials must be in the nullspace, including
             // all external equations (feedback may set its common mode).
             // Test the grouped column sums in one pass over the CSC entries.
+            // Diagonal accumulation can round a resistive Laplacian away
+            // from an exact zero row sum. Remove its known translation-
+            // invariant stamps entry by entry before testing the remainder.
+            // A tolerance relative to the largest conductance would also
+            // discard real weak feedback. Leave all external equations in
+            // the test, however small their coefficients.
+            let mut laplacian = rustc_hash::FxHashMap::default();
+            for (stamp, &g) in circuit
+                .resistors
+                .stamps
+                .iter()
+                .zip(&circuit.resistors.conductances)
+            {
+                let (Some(p), Some(n)) = (stamp.pp.row.checked_sub(1), stamp.nn.row.checked_sub(1))
+                else {
+                    continue;
+                };
+                if p != n
+                    && let Some(group) = circuit.dc_floating_component_for_matrix_row(p)
+                    && circuit.dc_floating_component_for_matrix_row(n) == Some(group)
+                {
+                    for (row, col, value) in [(p, p, g), (n, n, g), (p, n, -g), (n, p, -g)] {
+                        *laplacian.entry((row, col)).or_insert(0.) += value;
+                    }
+                }
+            }
             let mut products = rustc_hash::FxHashMap::default();
             let mut free = vec![true; circuit.dc_floating_component_nodes.len()];
             for (row, column, value) in matrix.stored_entries() {
-                if value != 0.
-                    && let Some(group) = circuit.dc_floating_component_for_matrix_row(column)
+                if let Some(group) = circuit.dc_floating_component_for_matrix_row(column)
                     && circuit.dc_floating_component_nodes[group].len() > 1
                 {
-                    *products.entry((group, row)).or_insert(0.) += value;
+                    let (full, remainder) = products.entry((group, row)).or_insert((0., 0.));
+                    *full += value;
+                    *remainder += value - laplacian.get(&(row, column)).copied().unwrap_or(0.);
                 }
             }
-            for ((group, _), value) in products {
-                if value != 0. {
+            for ((group, _), (full, remainder)) in products {
+                if full != 0. && remainder != 0. {
                     free[group] = false;
                 }
             }

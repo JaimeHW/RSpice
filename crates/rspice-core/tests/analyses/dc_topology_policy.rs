@@ -29,6 +29,28 @@ fn voltage(result: &rspice_core::solver::SimulationResult, node: &str) -> f64 {
         .unwrap_or_else(|| panic!("missing voltage for node {node}"))
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn floating_resistive_loop_cannot_load_an_independent_petaohm_divider() {
+    // Adding the two conductances on Y rounds the diagonal. The resulting
+    // row sum is nonzero even though no element sets the loop's common mode.
+    for island in [
+        "",
+        "R2 x y 1k\nR3 y z 100k\nV2 x q 1\nR4 q z 1k\n",
+        "R4 q z 1k\nV2 x q 1\nR3 y z 100k\nR2 x y 1k\n",
+    ] {
+        let netlist = parse(&format!(
+            "Independent loop\nV1 in 0 2\nR1 in a 1e15\nR0 a 0 1e15\n{island}.op\n.end\n"
+        ));
+        let bias = engine().run_dc_op(&netlist).unwrap();
+        assert!((voltage(&bias, "a") - 1.).abs() < 1e-12, "{island}");
+        if !island.is_empty() {
+            let drop = voltage(&bias, "y") - voltage(&bias, "z");
+            assert!((drop - 100. / 102.).abs() < 1e-10, "{drop}");
+        }
+    }
+}
+
 fn check_current_feedback_bias(feedback: &str) {
     let netlist = parse(&format!(
         "Current drive with a feedback conductance\nI1 0 out dc 1m ac 1m\n{feedback}\n.end\n"
