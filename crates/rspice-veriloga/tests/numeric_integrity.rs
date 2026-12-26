@@ -869,6 +869,25 @@ mod derivative_domains {
     }
 
     #[test]
+    fn bounded_exponential_curvature_follows_the_active_piece() {
+        use rspice_veriloga_runtime::PortableMath;
+        for (rhs, upper_value) in [
+            (
+                "ddx(__rspice_limited_exp(V(a)),V(a))",
+                rspice_veriloga_runtime::LIMEXP_MAX,
+            ),
+            ("ddx(ddx(__rspice_limited_exp(V(a)),V(a)),V(a))", 0.0),
+        ] {
+            let mut dev = model(rhs);
+            for x in [-81.0_f64, -80.0, 0.0, 1.0, 80.0, 81.0, 900.0] {
+                let gain = if x.abs() <= 80.0 { x.va_exp() } else { 0.0 };
+                let value = if x > 80.0 { upper_value } else { gain };
+                check(&mut dev, x, value, gain, rhs);
+            }
+        }
+    }
+
+    #[test]
     fn zero_bias_power_matches_its_literal_control() {
         // |x|^p has derivative 0 at x=0 for p>1. Its second derivative can
         // be singular there, so only check the value of the explicit ddx.

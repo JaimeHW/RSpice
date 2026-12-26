@@ -1852,6 +1852,20 @@ for v in [-3.0_f64,-0.75,0.5,1.25] {{
 fn generated_derivative_domains() {
     for (label, expression, x, current, gain) in [
         (
+            "bounded exponential curvature",
+            "ddx(__rspice_limited_exp(V(p,n)),V(p,n))",
+            1.0,
+            std::f64::consts::E,
+            std::f64::consts::E,
+        ),
+        (
+            "nested bounded exponential curvature",
+            "ddx(ddx(__rspice_limited_exp(V(p,n)),V(p,n)),V(p,n))",
+            0.0,
+            1.0,
+            1.0,
+        ),
+        (
             "tanh gain",
             "1e16*ddx(tanh(V(p,n)),V(p,n))",
             20.0,

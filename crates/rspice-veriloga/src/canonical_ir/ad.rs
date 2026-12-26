@@ -489,7 +489,6 @@ fn differentiable(kind: &CfgValueKind) -> bool {
                 | CfgUnaryOp::Not
                 | CfgUnaryOp::Floor
                 | CfgUnaryOp::Ceil
-                | CfgUnaryOp::LimitedExpDerivative
         ),
         CfgValueKind::Binary { op, .. } => !op.is_predicate(),
         CfgValueKind::SumProductsDiv { .. } => true,
@@ -955,6 +954,44 @@ fn factor_op(op: crate::derivative_rules::Factor<ValueId>) -> (CfgValueType, Cfg
         },
     };
     (CfgValueType::Real, value)
+}
+
+/// The bounded exponential's first derivative is exp(x) on the closed
+/// interval between the knees and constant outside it. Keep the already
+/// bounded slope so an eager backend never takes exp(x) on the upper tail.
+fn limited_exp_curvature(
+    input: ValueId,
+    slope: ValueId,
+    mut emit: impl FnMut(CfgValueType, CfgValueKind) -> ValueId,
+) -> ValueId {
+    let limit = emit(
+        CfgValueType::Real,
+        CfgValueKind::RealConstant(rspice_veriloga_runtime::LIMITED_EXP_THRESHOLD),
+    );
+    let magnitude = emit(
+        CfgValueType::Real,
+        CfgValueKind::Unary {
+            op: CfgUnaryOp::Abs,
+            input,
+        },
+    );
+    let outside = emit(
+        CfgValueType::Boolean,
+        CfgValueKind::Binary {
+            op: CfgBinaryOp::Gt,
+            left: magnitude,
+            right: limit,
+        },
+    );
+    let zero = emit(CfgValueType::Real, CfgValueKind::RealConstant(0.0));
+    emit(
+        CfgValueType::Real,
+        CfgValueKind::Select {
+            condition: outside,
+            then_value: zero,
+            else_value: slope,
+        },
+    )
 }
 
 /// Normalize homogeneous functions without squaring or summing raw operands.
@@ -1505,7 +1542,7 @@ impl<'a> ScalarDdxBuilder<'a> {
                 } else {
                     *input
                 };
-                let (action, factor) = self.unary_factor(*op, argument);
+                let (action, factor) = self.unary_factor(*op, argument, result);
                 if *op == CfgUnaryOp::Log10 {
                     // Keep dx * log10(e) / x finite when either x*ln(10)
                     // or dx/x would overflow. Recover subnormal products.
@@ -2166,7 +2203,12 @@ impl<'a> ScalarDdxBuilder<'a> {
         self.push_unary(CfgUnaryOp::LimExp, knee)
     }
 
-    fn unary_factor(&mut self, op: CfgUnaryOp, input: ValueId) -> (CfgBinaryOp, ValueId) {
+    fn unary_factor(
+        &mut self,
+        op: CfgUnaryOp,
+        input: ValueId,
+        result: ValueId,
+    ) -> (CfgBinaryOp, ValueId) {
         let factor = match op {
             CfgUnaryOp::FreezeDerivative => self.constant(0.0),
             CfgUnaryOp::Neg => self.constant(-1.0),
@@ -2177,7 +2219,9 @@ impl<'a> ScalarDdxBuilder<'a> {
             }
             CfgUnaryOp::LimExp => self.limexp_slope(input),
             CfgUnaryOp::LimitedExp => self.push_unary(CfgUnaryOp::LimitedExpDerivative, input),
-            CfgUnaryOp::LimitedExpDerivative => self.constant(0.0),
+            CfgUnaryOp::LimitedExpDerivative => {
+                limited_exp_curvature(input, result, |ty, kind| self.push(ty, kind))
+            }
             // Divide the tangent first. Both 1/x and x*ln(10)
             // can overflow despite the final ratio being finite.
             CfgUnaryOp::Ln | CfgUnaryOp::Log10 => return (CfgBinaryOp::Div, input),
@@ -3012,7 +3056,7 @@ impl<'a> AdBuilder<'a> {
                 } else {
                     *input
                 };
-                let (action, factor) = self.unary_factor(*op, argument);
+                let (action, factor) = self.unary_factor(*op, argument, result);
                 if *op == CfgUnaryOp::Log10 {
                     // Keep dx * log10(e) / x finite when either x*ln(10)
                     // or dx/x would overflow. Recover subnormal products.
@@ -3685,7 +3729,12 @@ impl<'a> AdBuilder<'a> {
     }
 
     /// Returns the multiplier or divisor to apply to each input derivative.
-    fn unary_factor(&mut self, op: CfgUnaryOp, input: ValueId) -> (CfgBinaryOp, ValueId) {
+    fn unary_factor(
+        &mut self,
+        op: CfgUnaryOp,
+        input: ValueId,
+        result: ValueId,
+    ) -> (CfgBinaryOp, ValueId) {
         let factor = match op {
             CfgUnaryOp::FreezeDerivative => self.constant(0.0),
             CfgUnaryOp::Neg => self.constant(-1.0),
@@ -3696,8 +3745,9 @@ impl<'a> AdBuilder<'a> {
             }
             CfgUnaryOp::LimExp => self.limexp_slope(input),
             CfgUnaryOp::LimitedExp => self.push_unary(CfgUnaryOp::LimitedExpDerivative, input),
-            // Its own derivative is a step, so second derivatives are zero.
-            CfgUnaryOp::LimitedExpDerivative => self.constant(0.0),
+            CfgUnaryOp::LimitedExpDerivative => {
+                limited_exp_curvature(input, result, |ty, kind| self.push(ty, kind))
+            }
             // Divide the tangent first. Both 1/x and x*ln(10)
             // can overflow despite the final ratio being finite.
             CfgUnaryOp::Ln | CfgUnaryOp::Log10 => return (CfgBinaryOp::Div, input),

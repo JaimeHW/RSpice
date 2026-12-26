@@ -7313,6 +7313,18 @@ endmodule
     }
 
     #[test]
+    fn wasm_bounded_exponential_curvature_follows_the_active_piece() {
+        for rhs in [
+            "ddx(__rspice_limited_exp(V(a)),V(a))",
+            "ddx(ddx(__rspice_limited_exp(V(a)),V(a)),V(a))",
+        ] {
+            let e = std::f64::consts::E;
+            check_derivative_domain(rhs, 1.0, 1.0, e, e);
+            check_derivative_domain(rhs, -81.0, 1.0, 0.0, 0.0);
+        }
+    }
+
+    #[test]
     fn wasm_flat_operands_keep_finite_jacobians() {
         for rhs in [
             "sqrt(max(V(a)-1.0,0.0))",
