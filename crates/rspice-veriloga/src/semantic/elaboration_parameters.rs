@@ -3,6 +3,46 @@ use super::*;
 use crate::ast::{DigitalExpr, GenerateConstruct};
 use crate::semantic::parameter_given;
 
+/// The child supplies the assignment type. Operands, functions and aliases
+/// belong to its parent. Share that scope across siblings and leave every
+/// numeric parameter symbolic, even when its current default is known.
+pub(super) fn override_context(
+    source: &Module,
+    parent: &AnalyzedModule,
+) -> Option<Box<SemanticAnalyzer>> {
+    if !source.instances.iter().any(|i| !i.parameters.is_empty()) {
+        return None;
+    }
+    let mut context = Box::new(SemanticAnalyzer::new());
+    context.bind_declaration_scope(source);
+    context.symbols = parent.symbol_table.clone();
+    for (decl, param) in source.parameters.iter().zip(&parent.parameters) {
+        context
+            .exact_parameter_constants
+            .retain(decl, param.default_expr.as_ref());
+    }
+    Some(context)
+}
+
+impl SemanticAnalyzer {
+    pub(super) fn typed_override(
+        &mut self,
+        parent: &Module,
+        target: &crate::ast::ParameterDecl,
+        value_type: ValueType,
+        expression: Expression,
+    ) -> CompileResult<Expression> {
+        let mut assignment = target.clone();
+        assignment.default = Some(expression);
+        let value = self.normalize_scalar_parameter_default(
+            &assignment,
+            assignment.default.as_ref().unwrap(),
+            parent,
+        )?;
+        self.scalar_parameter_expression(value, value_type)
+    }
+}
+
 pub(super) type SpecializationKey = (SmolStr, Vec<(usize, String)>);
 
 pub(super) struct SpecializedModule {

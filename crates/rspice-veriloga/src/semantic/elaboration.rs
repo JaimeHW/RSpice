@@ -129,7 +129,7 @@ pub(crate) fn elaborate_executable_module<'a>(
         .parameter_hierarchy
         .register(root, selected, &root_scope, None)?;
     elaborator.resolve_external_leaves(root, &root_scope, "")?;
-    elaborator.append_instances(root, root_scope, selected.name.as_str())?;
+    elaborator.append_instances(root, root_scope, selected)?;
     if let Some(parent) = elaborator.hoisted.keys().next() {
         return Err(internal_error(format!(
             "occurrence '{parent}' joins a discrete port to a continuous net, and the hierarchy \
@@ -188,6 +188,7 @@ struct AnalogFrame<'s> {
     path: SmolStr,
     module: FrameModule<'s>,
     scope: ScopeMap,
+    override_context: Option<Box<SemanticAnalyzer>>,
     pending: std::vec::IntoIter<ModuleInstance>,
     seen: HashSet<SmolStr>,
 }
@@ -672,14 +673,15 @@ impl<'a> HierarchyElaborator<'a> {
         &mut self,
         root: &'s Module,
         scope: ScopeMap,
-        path: &str,
+        selected: &AnalyzedModule,
     ) -> CompileResult<()>
     where
         'a: 's,
     {
         let mut stack = vec![AnalogFrame {
             key: Some(parameters::root_specialization_key(root)?),
-            path: path.into(),
+            path: selected.name.clone(),
+            override_context: parameters::override_context(root, selected),
             pending: root.instances.clone().into_iter(),
             module: FrameModule::Source(root),
             scope,
@@ -708,7 +710,7 @@ impl<'a> HierarchyElaborator<'a> {
                 instance.span,
             )?;
             instances += 1;
-            let next = self.append_instance(&instance, &stack, &path)?;
+            let next = self.append_instance(&instance, &mut stack, &path)?;
             let relative = path
                 .strip_prefix(self.flattened.name.as_str())
                 .and_then(|suffix| suffix.strip_prefix('.'))
@@ -722,7 +724,7 @@ impl<'a> HierarchyElaborator<'a> {
     fn append_instance<'s>(
         &mut self,
         instance: &ModuleInstance,
-        ancestors: &[AnalogFrame<'s>],
+        ancestors: &mut [AnalogFrame<'s>],
         path: &str,
     ) -> CompileResult<AnalogFrame<'s>>
     where
@@ -730,7 +732,6 @@ impl<'a> HierarchyElaborator<'a> {
     {
         let parent = ancestors.last().expect("instance parent");
         let parent_source = parent.module.source();
-        let parent_scope = &parent.scope;
         let relative = path
             .strip_prefix(self.flattened.name.as_str())
             .and_then(|suffix| suffix.strip_prefix('.'))
@@ -816,6 +817,9 @@ impl<'a> HierarchyElaborator<'a> {
                 instance.span,
             ));
         }
+        let parent = ancestors.last_mut().expect("instance parent");
+        let parent_source = parent.module.source();
+        let parent_scope = &parent.scope;
         let pending = shared
             .as_deref()
             .map(|module| &module.source)
@@ -1065,7 +1069,17 @@ impl<'a> HierarchyElaborator<'a> {
                         ));
                     }
                 }
-                Some(rewrite_expression(&expanded, parent_scope)?)
+                let typed = parent
+                    .override_context
+                    .as_deref_mut()
+                    .expect("parent with parameter overrides")
+                    .typed_override(
+                        parent_source,
+                        &child_source.parameters[index],
+                        parameter.value_type,
+                        expanded,
+                    )?;
+                Some(rewrite_expression(&typed, parent_scope)?)
             } else {
                 parameter
                     .default_expr
@@ -1439,6 +1453,7 @@ impl<'a> HierarchyElaborator<'a> {
             key,
             path: path.into(),
             pending,
+            override_context: parameters::override_context(child_source, child),
             module: frame_module,
             scope,
             seen: HashSet::new(),

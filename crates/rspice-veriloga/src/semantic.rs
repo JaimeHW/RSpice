@@ -1669,6 +1669,39 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
+    fn bind_declaration_scope(&mut self, module: &Module) -> HashSet<SmolStr> {
+        self.current_time_scale = module.time_scale;
+        self.digital_selector_constants = DigitalConstants::from_module(module);
+        self.user_functions = module
+            .functions
+            .iter()
+            .map(|f| (f.name.clone(), f.clone()))
+            .collect();
+        self.ordered_functions = function_effects::ordered_functions(&self.user_functions);
+        self.module_language = module.language;
+        self.digital_function_names = module
+            .digital_routines
+            .iter()
+            .filter(|routine| routine.is_function())
+            .map(|routine| routine.name.clone())
+            .collect();
+        let param_names: std::collections::HashSet<SmolStr> =
+            module.parameters.iter().map(|p| p.name.clone()).collect();
+        self.external_parameter_names.extend(
+            module
+                .parameters
+                .iter()
+                .map(|parameter| (parameter.name.to_ascii_lowercase(), parameter.name.clone())),
+        );
+        for alias in &module.aliasparams {
+            if param_names.contains(&alias.target) {
+                self.external_parameter_names
+                    .insert(alias.alias.to_ascii_lowercase(), alias.target.clone());
+            }
+        }
+        param_names
+    }
+
     fn analyze_module(
         &mut self,
         module: &Module,
@@ -1703,8 +1736,7 @@ impl SemanticAnalyzer {
         let module = event_lowering
             .as_ref()
             .map_or(module, |lowered| &lowered.module);
-        self.current_time_scale = module.time_scale;
-        self.digital_selector_constants = DigitalConstants::from_module(module);
+        let param_names = self.bind_declaration_scope(module);
         let mut analyzed = AnalyzedModule {
             elaboration_warnings: Vec::new(),
             coupled_laplace_sites: Default::default(),
@@ -1754,19 +1786,6 @@ impl SemanticAnalyzer {
         // Evaluation statements accumulate in a local sink so loop bodies
         // can recurse into their own sinks without aliasing the module
         let mut statements: Vec<AnalyzedStatement> = Vec::new();
-        self.user_functions = module
-            .functions
-            .iter()
-            .map(|f| (f.name.clone(), f.clone()))
-            .collect();
-        self.ordered_functions = function_effects::ordered_functions(&self.user_functions);
-        self.module_language = module.language;
-        self.digital_function_names = module
-            .digital_routines
-            .iter()
-            .filter(|routine| routine.is_function())
-            .map(|routine| routine.name.clone())
-            .collect();
         self.in_analog_initial = false;
         self.node_aliases.clear();
         self.implicit_integrators.clear();
@@ -2142,20 +2161,6 @@ impl SemanticAnalyzer {
         }
 
         // Phase 7: Analyze public and local parameters in source declaration order.
-        let param_names: std::collections::HashSet<SmolStr> =
-            module.parameters.iter().map(|p| p.name.clone()).collect();
-        self.external_parameter_names.extend(
-            module
-                .parameters
-                .iter()
-                .map(|parameter| (parameter.name.to_ascii_lowercase(), parameter.name.clone())),
-        );
-        for alias in &module.aliasparams {
-            if param_names.contains(&alias.target) {
-                self.external_parameter_names
-                    .insert(alias.alias.to_ascii_lowercase(), alias.target.clone());
-            }
-        }
         let parameter_scopes: Vec<_> = module
             .parameters
             .iter()
@@ -2654,24 +2659,7 @@ impl SemanticAnalyzer {
                     materialized_array_default
                 } else {
                     normalized_default
-                        .map(|expression| {
-                            if matches!(expression, Expression::Digital(DigitalExpr::FourState(_)))
-                            {
-                                Ok(expression)
-                            } else {
-                                // The analog default is computed from the
-                                // parameters it depends on; the constant
-                                // system functions it may call are legal in
-                                // a declaration (IEEE 1364-2005 17.11).
-                                let expression = self
-                                    .default_with_function_calls(&expression)?
-                                    .unwrap_or(expression);
-                                let expression =
-                                    self.normalize_integer_expression_in(&expression, true)?;
-                                self.coerce_assignment_expression(expression, value_type)
-                                    .map(|(expression, _)| expression)
-                            }
-                        })
+                        .map(|expression| self.scalar_parameter_expression(expression, value_type))
                         .transpose()?
                 },
                 range: range.clone(),
@@ -8709,6 +8697,27 @@ impl SemanticAnalyzer {
                 Ok((expression, value_type))
             },
         )
+    }
+
+    fn scalar_parameter_expression(
+        &mut self,
+        expression: Expression,
+        value_type: ValueType,
+    ) -> CompileResult<Expression> {
+        if matches!(expression, Expression::Digital(DigitalExpr::FourState(_))) {
+            Ok(expression)
+        } else {
+            // The analog default is computed from the
+            // parameters it depends on; the constant
+            // system functions it may call are legal in
+            // a declaration (IEEE 1364-2005 17.11).
+            let expression = self
+                .default_with_function_calls(&expression)?
+                .unwrap_or(expression);
+            let expression = self.normalize_integer_expression_in(&expression, true)?;
+            self.coerce_assignment_expression(expression, value_type)
+                .map(|(expression, _)| expression)
+        }
     }
 
     /// Fold a closed numeric scalar default in its declared assignment context,

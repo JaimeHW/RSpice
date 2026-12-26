@@ -96,6 +96,41 @@ endmodule
 }
 
 #[test]
+fn scalar_overrides_keep_parent_arithmetic_and_child_assignment_types() {
+    for (kind, expression, gain) in [
+        ("real", "n/2", [1.0, 2.0, -1.0]),
+        ("integer", "n/2", [1.0, 2.0, -1.0]),
+        ("real", "n/2.0", [1.5, 2.5, -1.5]),
+        ("integer", "n/2.0", [2.0, 3.0, -2.0]),
+        ("real", "8'd255+8'd2", [1.0; 3]),
+        ("integer", "8'd255+8'd2", [257.0; 3]),
+        ("real", "8'shff", [-1.0; 3]),
+        ("real", "$rtoi(n/2.0)", [1.0, 2.0, -1.0]),
+        ("real", "local_half", [1.0, 2.0, -1.0]),
+    ] {
+        let source = format!(
+            "module cell_g(p); inout p; electrical p;
+            parameter {kind} g=8; analog I(p)<+g*V(p); endmodule
+            module parent(p); inout p; electrical p; parameter integer n=3;
+            localparam real local_half=n/2;
+            cell_g #(.g({expression})) a(p); endmodule"
+        );
+        let model = compile_selected(&source, "parent");
+        let mut device = model.device("X", &[1]);
+        for (n, g) in [3.0, 5.0, -3.0].into_iter().zip(gain) {
+            device.try_set_parameter("n", n).unwrap();
+            device.try_resolve_parameter_defaults().unwrap();
+            device.update_voltages(&[2.0]);
+            assert_eq!(
+                first_port_currents(&model, &mut device),
+                [2.0 * g],
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
 fn child_parameter_override_is_symbolic_and_not_public_abi() {
     let source = r#"
 `include "disciplines.vams"
