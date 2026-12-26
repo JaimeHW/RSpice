@@ -104,7 +104,19 @@ fn bjt_auxiliary_lte_domain_survives_checkpoint_encoding_and_rejects_mismatch() 
             .find(|line| line.starts_with("accepted_integration_lte "))
             .unwrap();
         let fields = header.split_whitespace().collect::<Vec<_>>();
-        assert_eq!(fields[1], "2");
+        assert_eq!(fields[1], "3");
+        // Xyce uses its own predictor. The v3 starting-point vector must
+        // exist but carry no native predictor history.
+        assert!(
+            text.lines()
+                .any(|line| line == "accepted_integration_lte_start 0")
+        );
+        let stale = text.replacen(
+            "accepted_integration_lte 3 ",
+            "accepted_integration_lte 2 ",
+            1,
+        );
+        assert!(TransientCheckpoint::from_bytes(stale.as_bytes()).is_err());
         assert_eq!(
             fields[15], "1",
             "the owner must declare exactly one RBI auxiliary"
