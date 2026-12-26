@@ -404,6 +404,7 @@ pub struct WasmJitModelArtifact {
     one_step_dae_split_safe: bool,
     periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     nonzero_jacobians: Vec<Vec<usize>>,
+    jacobian_dependencies: crate::device::linear::JacobianDependencies,
     module: WasmJitArtifact,
     cache_key: String,
     entries: Vec<WasmJitValueEntry>,
@@ -1169,6 +1170,7 @@ fn emit_model_value_module(
         one_step_dae_split_safe: plan.one_step_dae_split_safe,
         periodic_frame_defect: plan.periodic_frame_defect,
         nonzero_jacobians,
+        jacobian_dependencies: crate::device::linear::JacobianDependencies::for_jit(plan),
         module: WasmJitArtifact {
             digest: blake3::hash(&bytes).to_hex().to_string(),
             bytes,

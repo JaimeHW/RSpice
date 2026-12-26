@@ -489,3 +489,520 @@ impl VerilogADevice {
         })
     }
 }
+
+/// Per-entry proof for mixed nonlinear models. An entry may be reused only
+/// when *every* instruction in its own backend is a pure function of the
+/// inputs held by `JacobianCache`. In particular no state operator, time,
+/// variable, prelude slot or unknown is an admissible input, even in a branch
+/// or a product that appears to cancel. Nothing runs ahead of its guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Coefficient {
+    Dynamic,
+    Zero,
+    Fixed(usize),
+}
+
+/// The model owns these two maps, including the allocation of cache slots.
+/// Empty maps leave all entries dynamic. Only nonzero fixed entries need
+/// per-instance storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct JacobianDependencies {
+    resistive: Vec<Vec<Coefficient>>,
+    reactive: Vec<Vec<Coefficient>>,
+    slots: usize,
+}
+
+impl JacobianDependencies {
+    fn classify<T>(
+        rows: impl Iterator<Item = impl Iterator<Item = T>>,
+        slots: &mut usize,
+        classify: impl Fn(T) -> Coefficient,
+    ) -> Vec<Vec<Coefficient>> {
+        let mut any = false;
+        let rows: Vec<_> = rows
+            .map(|entries| {
+                entries
+                    .map(|entry| {
+                        let coefficient = classify(entry);
+                        any |= coefficient != Coefficient::Dynamic;
+                        if matches!(coefficient, Coefficient::Fixed(_)) {
+                            let slot = *slots;
+                            *slots += 1;
+                            Coefficient::Fixed(slot)
+                        } else {
+                            coefficient
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        if any { rows } else { Vec::new() }
+    }
+
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    pub(super) fn for_vm(model: &CompiledModel) -> Self {
+        fn classify(entry: &crate::codegen::JacobianEntry) -> Coefficient {
+            let code = &entry.program.instructions;
+            if matches!(code.as_slice(), [Instruction::PushConst(v)] if v.to_bits()==0) {
+                return Coefficient::Zero;
+            }
+            if code.iter().all(|op| {
+                super::pure_parameter_arity(op).is_some()
+                    || matches!(
+                        op,
+                        Instruction::PushVt
+                            | Instruction::PushVtPerKelvin
+                            | Instruction::PushTemperature
+                            | Instruction::Analysis(_)
+                            | Instruction::Jump(_)
+                            | Instruction::JumpIfFalse(_)
+                    )
+            }) {
+                Coefficient::Fixed(0)
+            } else {
+                Coefficient::Dynamic
+            }
+        }
+        let mut slots = 0;
+        let resistive = Self::classify(
+            model
+                .stamp_programs
+                .iter()
+                .map(|s| s.jacobian_programs.iter()),
+            &mut slots,
+            classify,
+        );
+        let reactive = Self::classify(
+            model
+                .stamp_programs
+                .iter()
+                .map(|s| s.reactive_jacobians.iter()),
+            &mut slots,
+            classify,
+        );
+        Self {
+            resistive,
+            reactive,
+            slots,
+        }
+    }
+
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn for_jit(plan: &crate::jit::model_plan::NativeModelPlan) -> Self {
+        use crate::jit::expr::NativeOp::*;
+        use crate::jit::plan_program::PlanProgram;
+        fn pure(op: &crate::jit::expr::NativeOp) -> bool {
+            matches!(
+                op,
+                Const(_)
+                    | LoadParam(_)
+                    | LoadParamGiven(_)
+                    | LoadTemperature
+                    | LoadThermalVoltage
+                    | LoadThermalVoltagePerKelvin
+                    | Analysis(_)
+                    | Add
+                    | Sub
+                    | Mul
+                    | Div
+                    | AddConst(_)
+                    | SubConst(_)
+                    | MulConst(_)
+                    | DivConst(_)
+                    | SubFromConst(_)
+                    | DivFromConst(_)
+                    | Neg
+                    | Abs
+                    | Square
+                    | Sqrt
+                    | Compare(_)
+                    | CompareConst(..)
+                    | Logical(_)
+                    | LogicalConst(..)
+                    | IfElse
+                    | Extremum(_)
+                    | ExtremumConst(..)
+                    | ExtremumConstLhs(..)
+                    | UnaryMath(_)
+                    | BinaryMath(_)
+                    | ProductRatio
+                    | SumProductsDiv(_)
+            )
+        }
+        fn classify(program: &PlanProgram) -> Coefficient {
+            if program.is_zero() {
+                return Coefficient::Zero;
+            }
+            // Inspect the emitted plan itself. A CFG derivative need not
+            // have the same dependencies as its bytecode counterpart.
+            let fixed = match program {
+                PlanProgram::Postfix(program) => program.ops().iter().all(pure),
+                PlanProgram::Blocks(program) => {
+                    program.ssa().instructions().iter().all(|i| pure(&i.op()))
+                }
+            };
+            if fixed {
+                Coefficient::Fixed(0)
+            } else {
+                Coefficient::Dynamic
+            }
+        }
+        let mut slots = 0;
+        let resistive = Self::classify(
+            plan.jacobians.iter().map(|row| row.iter()),
+            &mut slots,
+            classify,
+        );
+        let reactive = Self::classify(
+            plan.reactive_jacobians.iter().map(|row| row.iter()),
+            &mut slots,
+            classify,
+        );
+        Self {
+            resistive,
+            reactive,
+            slots,
+        }
+    }
+
+    #[cfg(feature = "native")]
+    pub(crate) fn validate(&self, model: &CompiledModel) -> crate::native::JitResult<()> {
+        let mut next = 0;
+        for (rows, reactive) in [(&self.resistive, false), (&self.reactive, true)] {
+            if rows.is_empty() {
+                continue;
+            }
+            if rows.len() != model.stamp_programs.len()
+                || !rows.iter().zip(&model.stamp_programs).all(|(row, stamp)| {
+                    let entries = if reactive {
+                        &stamp.reactive_jacobians
+                    } else {
+                        &stamp.jacobian_programs
+                    };
+                    row.len() == entries.len()
+                        && row.iter().all(|entry| match *entry {
+                            Coefficient::Fixed(slot) => {
+                                next += 1;
+                                slot == next - 1
+                            }
+                            _ => true,
+                        })
+                })
+            {
+                return Err(crate::native::JitError::Verifier {
+                    model: model.name.clone(),
+                    detail: "inconsistent Jacobian dependency layout".into(),
+                });
+            }
+        }
+        if next != self.slots {
+            return Err(crate::native::JitError::Verifier {
+                model: model.name.clone(),
+                detail: "inconsistent fixed Jacobian entry count".into(),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare<'a>(
+        &'a self,
+        reactive: bool,
+        cache: &'a mut Option<Arc<JacobianCache>>,
+        context: &crate::vm::VmContext,
+    ) -> JacobianValues<'a> {
+        let rows = if reactive {
+            &self.reactive
+        } else {
+            &self.resistive
+        };
+        // A frame can supply column-dependent derivatives or run the
+        // interpreter in place of the compiled entry under the frame oracle.
+        if context.periodic_frame.is_some() {
+            return JacobianValues {
+                rows: &[],
+                values: &[],
+            };
+        }
+        let values = if self.slots == 0 || rows.is_empty() {
+            &[][..]
+        } else {
+            let analysis = context.analysis_query_mask();
+            if !cache.as_ref().is_some_and(|held| {
+                context.parameters.is_held_by(&held.parameters)
+                    && context.param_given.is_held_by(&held.given)
+                    && context.temperature.to_bits() == held.temperature
+                    && context.thermal_voltage_per_kelvin.to_bits() == held.vt_per_kelvin
+                    && analysis == held.analysis
+            }) {
+                *cache = Some(Arc::new(JacobianCache {
+                    parameters: context.parameters.clone(),
+                    given: context.param_given.clone(),
+                    temperature: context.temperature.to_bits(),
+                    vt_per_kelvin: context.thermal_voltage_per_kelvin.to_bits(),
+                    analysis,
+                    values: (0..self.slots)
+                        .map(|_| std::sync::OnceLock::new())
+                        .collect(),
+                }));
+            }
+            &cache.as_ref().unwrap().values[..]
+        };
+        JacobianValues { rows, values }
+    }
+}
+
+/// Hold the two copy-on-write allocations so a parameter setter cannot
+/// mutate either in place under an existing proof, including on a clone.
+/// The analysis mask includes initial/final-step eligibility in this mode.
+/// Values are unscaled. Row signs and multiplicity are applied on each use.
+#[derive(Debug)]
+pub(super) struct JacobianCache {
+    parameters: Shared<Vec<f64>>,
+    given: Shared<Vec<u8>>,
+    temperature: u64,
+    vt_per_kelvin: u64,
+    analysis: u32,
+    values: Box<[std::sync::OnceLock<f64>]>,
+}
+
+pub(super) struct JacobianValues<'a> {
+    rows: &'a [Vec<Coefficient>],
+    values: &'a [std::sync::OnceLock<f64>],
+}
+
+impl JacobianValues<'_> {
+    #[inline]
+    pub(super) fn derivative(
+        &self,
+        row: usize,
+        col: usize,
+        run: impl FnOnce() -> Result<f64, VmError>,
+    ) -> Result<f64, VmError> {
+        match self.rows.get(row).map(|entries| entries[col]) {
+            None | Some(Coefficient::Dynamic) => run(),
+            Some(Coefficient::Zero) => Ok(0.0),
+            Some(Coefficient::Fixed(slot)) => {
+                let cell = &self.values[slot];
+                if let Some(value) = cell.get() {
+                    return Ok(*value);
+                }
+                let value = run()?;
+                if value.is_finite() {
+                    let _ = cell.set(value);
+                }
+                Ok(value)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VerilogACompiler;
+
+    fn instance(source: &str) -> VerilogADevice {
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        VerilogADevice::try_new_with_canonical_ir("X", report.model, &report.canonical_ir, &[1, 2])
+            .unwrap()
+    }
+
+    #[test]
+    fn fixed_jacobian_entries_survive_only_their_inputs() {
+        // A limiter on a different branch exercises the scalar JIT path.
+        let mut dev = instance(
+            r#"
+            module mixed(p,q); inout p,q; electrical p,q;
+            parameter real k=2;
+            analog begin
+                I(p) <+ (k + $temperature + analysis("ac")) * V(p) + V(q)*V(q);
+                I(q) <+ $limit(V(q), 0.25);
+            end endmodule"#,
+        );
+        assert!(!dev.fused_stamp_driver_is_active());
+        let stamp = |dev: &mut VerilogADevice, q: f64| {
+            let mut row = [0.0; 2];
+            dev.try_stamp(
+                &[1., q],
+                |r, c, v| {
+                    if r == 0 {
+                        row[c] += v
+                    }
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            row
+        };
+        dev.try_set_temperature(300.0).unwrap();
+        assert_eq!(stamp(&mut dev, 1.), [302., 2.]);
+        let initial = dev.jacobian_cache.clone().expect("the p slope is fixed");
+        assert!(initial.values.iter().any(|cell| cell.get() == Some(&302.)));
+        assert_eq!(stamp(&mut dev, 2.), [302., 4.]);
+        assert!(Arc::ptr_eq(dev.jacobian_cache.as_ref().unwrap(), &initial));
+        let mut sibling = dev.clone();
+        dev.try_set_parameter("k", 7.).unwrap();
+        assert_eq!(stamp(&mut dev, 3.), [307., 6.]);
+        dev.try_resolve_parameter_defaults().unwrap();
+        assert_eq!(stamp(&mut dev, 4.), [307., 8.]);
+        dev.try_set_temperature(310.).unwrap();
+        assert_eq!(stamp(&mut dev, 5.), [317., 10.]);
+        dev.try_set_analysis_type(1).unwrap();
+        assert_eq!(stamp(&mut dev, 6.), [318., 12.]);
+        assert_eq!(stamp(&mut sibling, 1.), [302., 2.]);
+        assert!(Arc::ptr_eq(
+            sibling.jacobian_cache.as_ref().unwrap(),
+            &initial
+        ));
+    }
+
+    #[test]
+    fn reactive_jacobian_entries_have_their_own_dependencies() {
+        let mut device = instance(
+            "module mixed(p,q); inout p,q; electrical p,q;
+            parameter real k=3;
+            analog begin
+              I(p) <+ k*V(p) + ddt(2*k*V(p) + V(q)*V(q));
+            end endmodule",
+        );
+        let reactive = |device: &mut VerilogADevice, q| {
+            let mut row = [0.; 2];
+            device
+                .try_stamp_reactive(&[1., q], |r, c, v| {
+                    if r == 0 {
+                        row[c] += v
+                    }
+                })
+                .unwrap();
+            row
+        };
+        assert_eq!(reactive(&mut device, 1.), [6., 2.]);
+        assert_eq!(reactive(&mut device, 3.), [6., 6.]);
+        device.try_set_parameter("k", 5.).unwrap();
+        assert_eq!(reactive(&mut device, -2.), [10., -4.]);
+    }
+
+    #[test]
+    fn a_stateful_jacobian_never_reuses_the_last_timestep() {
+        let mut device = instance(
+            "module mixed(p,q); inout p,q; electrical p,q;
+            parameter real k=3;
+            analog begin
+              I(p) <+ k*V(p) + ddt(2*k*V(q));
+              I(q) <+ $limit(V(q), 0.25);
+            end endmodule",
+        );
+        device
+            .try_stamp(&[1., 0.], |_, _, _| {}, |_, _| {})
+            .unwrap();
+        device.advance_state();
+        device.set_analysis_type(2);
+        for dt in [0.5, 0.25, 0.125] {
+            device.set_timestep(dt);
+            let mut row = [0.; 2];
+            device
+                .try_stamp(
+                    &[1., 0.],
+                    |r, c, v| {
+                        if r == 0 {
+                            row[c] += v
+                        }
+                    },
+                    |_, _| {},
+                )
+                .unwrap();
+            assert_eq!(row, [3., 6. / dt]);
+        }
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    #[ignore = "timing comparison of the scalar native stamp with and without per-entry reuse"]
+    fn bipolar_stage_jacobian_timing() {
+        use std::time::Instant;
+        let source = r#"
+        module bipolar(c,b,e,ci,bi,ei);
+          inout c,b,e,ci,bi,ei; electrical c,b,e,ci,bi,ei;
+          parameter real rc=4, rb=25, re=1, isat=1e-16, bf=120, br=1;
+          real vbe, vbc, fwd, rev;
+          analog begin
+            I(c,ci) <+ V(c,ci)/rc;
+            I(b,bi) <+ V(b,bi)/rb;
+            I(e,ei) <+ V(e,ei)/re;
+            vbe=$limit(V(bi,ei), "pnjlim", $vt, 0.7);
+            vbc=$limit(V(bi,ci), "pnjlim", $vt, 0.7);
+            fwd=isat*(exp(vbe/$vt)-1);
+            rev=isat*(exp(vbc/$vt)-1);
+            I(ci,ei) <+ fwd-rev;
+            I(bi,ei) <+ fwd/bf;
+            I(bi,ci) <+ rev/br;
+          end
+        endmodule"#;
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        let mut unoptimized =
+            crate::native::compile_native_with_canonical_ir(&report.model, &report.canonical_ir)
+                .unwrap();
+        unoptimized.jacobian_dependencies = JacobianDependencies::default();
+        let device = VerilogADevice::try_new_with_canonical_ir(
+            "Q",
+            report.model,
+            &report.canonical_ir,
+            &[1, 2, 3, 4, 5, 6],
+        )
+        .unwrap();
+        assert!(!device.fused_stamp_driver_is_active());
+        assert!(device.native_model.jacobian_dependencies.slots > 0);
+        let mut reference = device.clone();
+        reference.native_model = Arc::new(unoptimized);
+        let mut checksum = None;
+        for cached in [true, false, false, true, true, false] {
+            let mut trial = if cached {
+                device.clone()
+            } else {
+                reference.clone()
+            };
+            let mut sum = (0., 0.);
+            let start = Instant::now();
+            for i in 0..2000 {
+                let base = 0.6 + 0.001 * (i % 100) as f64;
+                trial
+                    .try_stamp(
+                        &[2., base, 0., 1.99, base - 0.005, 0.001],
+                        |r, c, v| sum.0 += v * ((r + 1) * (c + 1)) as f64,
+                        |r, v| sum.1 += v * (r + 1) as f64,
+                    )
+                    .unwrap();
+            }
+            let bits = (sum.0.to_bits(), sum.1.to_bits());
+            assert_eq!(*checksum.get_or_insert(bits), bits);
+            println!("bipolar cached={cached} elapsed={:?}", start.elapsed());
+        }
+    }
+
+    #[cfg(feature = "native")]
+    #[test]
+    fn stored_jacobian_dependencies_check_shape_and_dense_slot_order() {
+        let dev =
+            instance("module r(p,q); inout p,q; electrical p,q; analog I(p)<+V(q); endmodule");
+        let mut dependencies = JacobianDependencies {
+            resistive: dev
+                .model
+                .stamp_programs
+                .iter()
+                .map(|s| vec![Coefficient::Dynamic; s.jacobian_programs.len()])
+                .collect(),
+            reactive: Vec::new(),
+            slots: 1,
+        };
+        dependencies.resistive[0][0] = Coefficient::Fixed(0);
+        dependencies.validate(&dev.model).unwrap();
+        dependencies.resistive[0][0] = Coefficient::Fixed(1);
+        assert!(dependencies.validate(&dev.model).is_err());
+        dependencies.resistive[0].clear();
+        assert!(dependencies.validate(&dev.model).is_err());
+    }
+}

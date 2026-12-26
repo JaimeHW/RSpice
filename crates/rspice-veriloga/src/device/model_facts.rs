@@ -37,6 +37,8 @@ pub(super) struct ModelFacts {
     in_place_steps: OnceLock<(InPlaceSteps, Box<[usize]>)>,
     plain_evaluation: OnceLock<bool>,
     linear_equations: OnceLock<Option<super::LinearEquations>>,
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    pub(super) jacobian_dependencies: OnceLock<super::linear::JacobianDependencies>,
     /// Required noise-gain variables.
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     pub(super) noise_gain_live_variables: OnceLock<Arc<[bool]>>,
@@ -60,6 +62,11 @@ impl ModelFacts {
             in_place_steps: OnceLock::new(),
             plain_evaluation: OnceLock::new(),
             linear_equations: OnceLock::new(),
+            #[cfg(not(any(
+                feature = "native",
+                all(feature = "wasm-jit", target_arch = "wasm32")
+            )))]
+            jacobian_dependencies: OnceLock::new(),
             #[cfg(not(any(
                 feature = "native",
                 all(feature = "wasm-jit", target_arch = "wasm32")

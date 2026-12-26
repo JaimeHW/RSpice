@@ -85,6 +85,7 @@ mod emitted {
             #[cfg(not(any(unix, windows)))]
             let executable = ExecutableMemory::allocate(&self.bytes)?;
             let layout = self.layout;
+            layout.jacobian_dependencies.validate(model)?;
             NativeModel::from_executable_image_with_dependencies(
                 model.num_terminals,
                 model.internal_nodes,
@@ -100,7 +101,8 @@ mod emitted {
                 layout.assignment_coverage,
                 layout.noise,
             )
-            .map(|native| {
+            .map(|mut native| {
+                native.jacobian_dependencies = layout.jacobian_dependencies;
                 native
                     .with_one_step_dae_split_safe(layout.one_step_dae_split_safe)
                     .with_periodic_frame_defect(layout.periodic_frame_defect)

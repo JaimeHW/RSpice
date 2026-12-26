@@ -35,7 +35,7 @@
 mod ddt_history;
 mod delay;
 mod event_landing;
-mod linear;
+pub(crate) mod linear;
 mod model_facts;
 mod pole_zero;
 mod rate_limit;
@@ -1243,6 +1243,7 @@ pub struct VerilogADevice {
     model: std::sync::Arc<CompiledModel>,
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     stamp_prefixes: Option<std::sync::Arc<[vm_prefix::StampPrefixes]>>,
+    jacobian_cache: Option<std::sync::Arc<linear::JacobianCache>>,
     /// Runtime execution context
     context: VmContext,
     digital_event_rounds: Option<DigitalEventRounds>,
@@ -1350,6 +1351,7 @@ impl Clone for VerilogADevice {
                 all(feature = "wasm-jit", target_arch = "wasm32")
             )))]
             stamp_prefixes,
+            jacobian_cache,
             context,
             digital_event_rounds,
             node_mapping,
@@ -1390,6 +1392,7 @@ impl Clone for VerilogADevice {
                 all(feature = "wasm-jit", target_arch = "wasm32")
             )))]
             stamp_prefixes: stamp_prefixes.clone(),
+            jacobian_cache: jacobian_cache.clone(),
             context: context.clone(),
             digital_event_rounds: digital_event_rounds.clone(),
             node_mapping: node_mapping.clone(),
@@ -1433,6 +1436,7 @@ impl Clone for VerilogADevice {
                 all(feature = "wasm-jit", target_arch = "wasm32")
             )))]
             stamp_prefixes,
+            jacobian_cache,
             context,
             digital_event_rounds,
             node_mapping,
@@ -1470,6 +1474,7 @@ impl Clone for VerilogADevice {
         share(&mut self.model, model);
         #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
         self.stamp_prefixes.clone_from(stamp_prefixes);
+        self.jacobian_cache.clone_from(jacobian_cache);
         self.context.clone_from(context);
         self.digital_event_rounds.clone_from(digital_event_rounds);
         share(&mut self.node_mapping, node_mapping);
@@ -4014,6 +4019,7 @@ impl VerilogADevice {
                 all(feature = "wasm-jit", target_arch = "wasm32")
             )))]
             stamp_prefixes: None,
+            jacobian_cache: None,
             context,
             digital_event_rounds: None,
             node_mapping: std::sync::Arc::new(node_mapping),
@@ -8799,6 +8805,17 @@ impl VerilogADevice {
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
         let wasm = self.wasm_jit_model.as_ref();
 
+        #[cfg(feature = "native")]
+        let dependencies = &native.jacobian_dependencies;
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        let dependencies = &wasm.jacobian_dependencies;
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        let dependencies = self
+            .facts
+            .jacobian_dependencies
+            .get_or_init(|| linear::JacobianDependencies::for_vm(model));
+        let coefficients = dependencies.prepare(true, &mut self.jacobian_cache, context);
+
         context.clear_currents();
 
         let mut vm = Vm::new(context);
@@ -8825,32 +8842,34 @@ impl VerilogADevice {
 
             for entry in &matrix_indices.reactive[program_idx] {
                 let model_entry = &program.reactive_jacobians[entry.jacobian_idx];
-                let deriv = Self::run_value_program(
-                    &mut vm,
-                    &model_entry.program,
-                    #[cfg(feature = "native")]
-                    native,
-                    #[cfg(feature = "native")]
-                    NativeValueEntry::ReactiveJacobian {
-                        stamp: program_idx,
-                        entry: entry.jacobian_idx,
-                    },
-                    #[cfg(all(
-                        not(feature = "native"),
-                        feature = "wasm-jit",
-                        target_arch = "wasm32"
-                    ))]
-                    wasm,
-                    #[cfg(all(
-                        not(feature = "native"),
-                        feature = "wasm-jit",
-                        target_arch = "wasm32"
-                    ))]
-                    WasmJitExecutableEntry::ReactiveJacobian {
-                        stamp: program_idx,
-                        entry: entry.jacobian_idx,
-                    },
-                )?;
+                let deriv = coefficients.derivative(program_idx, entry.jacobian_idx, || {
+                    Self::run_value_program(
+                        &mut vm,
+                        &model_entry.program,
+                        #[cfg(feature = "native")]
+                        native,
+                        #[cfg(feature = "native")]
+                        NativeValueEntry::ReactiveJacobian {
+                            stamp: program_idx,
+                            entry: entry.jacobian_idx,
+                        },
+                        #[cfg(all(
+                            not(feature = "native"),
+                            feature = "wasm-jit",
+                            target_arch = "wasm32"
+                        ))]
+                        wasm,
+                        #[cfg(all(
+                            not(feature = "native"),
+                            feature = "wasm-jit",
+                            target_arch = "wasm32"
+                        ))]
+                        WasmJitExecutableEntry::ReactiveJacobian {
+                            stamp: program_idx,
+                            entry: entry.jacobian_idx,
+                        },
+                    )
+                })?;
                 let deriv = Self::finite_result(deriv * scale, || {
                     format!("reactive Jacobian {}:{}", program_idx, entry.jacobian_idx)
                 })?;
@@ -11454,6 +11473,17 @@ impl VerilogADevice {
         // per-copy, as do probed currents and internal node voltages
         let m = context.multiplicity;
 
+        #[cfg(feature = "native")]
+        let dependencies = &native.jacobian_dependencies;
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        let dependencies = &wasm.jacobian_dependencies;
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        let dependencies = self
+            .facts
+            .jacobian_dependencies
+            .get_or_init(|| linear::JacobianDependencies::for_vm(model));
+        let coefficients = dependencies.prepare(false, &mut self.jacobian_cache, context);
+
         context.clear_currents();
         // Native snapshots hold a raw pointer into `currents` while values
         // push; pre-reserve so it never reallocates mid-pass
@@ -11595,42 +11625,50 @@ impl VerilogADevice {
             for jacobian_entry in &matrix_indices.jacobian[program_idx] {
                 let model_entry = &program.jacobian_programs[jacobian_entry.jacobian_idx];
                 vm.context.derivative_column = (&model_entry.col_axis).into();
-                #[cfg(not(any(
-                    feature = "native",
-                    all(feature = "wasm-jit", target_arch = "wasm32")
-                )))]
-                let deriv = vm_prefix::run(
-                    &mut vm,
-                    &model_entry.program,
-                    prefix.and_then(|p| p.jacobians.get(jacobian_entry.jacobian_idx).copied()),
-                )?;
-                #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
-                let deriv = Self::run_value_program(
-                    &mut vm,
-                    &model_entry.program,
-                    #[cfg(feature = "native")]
-                    native,
-                    #[cfg(feature = "native")]
-                    NativeValueEntry::Jacobian {
-                        stamp: program_idx,
-                        entry: jacobian_entry.jacobian_idx,
-                    },
-                    #[cfg(all(
-                        not(feature = "native"),
-                        feature = "wasm-jit",
-                        target_arch = "wasm32"
-                    ))]
-                    wasm,
-                    #[cfg(all(
-                        not(feature = "native"),
-                        feature = "wasm-jit",
-                        target_arch = "wasm32"
-                    ))]
-                    WasmJitExecutableEntry::Jacobian {
-                        stamp: program_idx,
-                        entry: jacobian_entry.jacobian_idx,
-                    },
-                )?;
+                let deriv =
+                    coefficients.derivative(program_idx, jacobian_entry.jacobian_idx, || {
+                        #[cfg(not(any(
+                            feature = "native",
+                            all(feature = "wasm-jit", target_arch = "wasm32")
+                        )))]
+                        return vm_prefix::run(
+                            &mut vm,
+                            &model_entry.program,
+                            prefix.and_then(|p| {
+                                p.jacobians.get(jacobian_entry.jacobian_idx).copied()
+                            }),
+                        );
+                        #[cfg(any(
+                            feature = "native",
+                            all(feature = "wasm-jit", target_arch = "wasm32")
+                        ))]
+                        return Self::run_value_program(
+                            &mut vm,
+                            &model_entry.program,
+                            #[cfg(feature = "native")]
+                            native,
+                            #[cfg(feature = "native")]
+                            NativeValueEntry::Jacobian {
+                                stamp: program_idx,
+                                entry: jacobian_entry.jacobian_idx,
+                            },
+                            #[cfg(all(
+                                not(feature = "native"),
+                                feature = "wasm-jit",
+                                target_arch = "wasm32"
+                            ))]
+                            wasm,
+                            #[cfg(all(
+                                not(feature = "native"),
+                                feature = "wasm-jit",
+                                target_arch = "wasm32"
+                            ))]
+                            WasmJitExecutableEntry::Jacobian {
+                                stamp: program_idx,
+                                entry: jacobian_entry.jacobian_idx,
+                            },
+                        );
+                    })?;
                 let deriv = Self::finite_result(deriv * scale, || {
                     format!("Jacobian {}:{}", program_idx, jacobian_entry.jacobian_idx)
                 })?;
@@ -15420,6 +15458,7 @@ endmodule
 
         let mut device = VerilogADevice {
             name: SmolStr::new("NTEST"),
+            jacobian_cache: None,
             digital_event_rounds: None,
             facts: model_facts::ModelFacts::of(&model),
             delay_inputs: None,

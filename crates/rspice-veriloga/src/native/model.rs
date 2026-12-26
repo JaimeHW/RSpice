@@ -411,6 +411,7 @@ pub struct NativeModel {
     periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
     evaluated_variables: Option<Vec<usize>>,
     nonzero_jacobians: Option<Vec<Vec<usize>>>,
+    pub(crate) jacobian_dependencies: crate::device::linear::JacobianDependencies,
     pub num_terminals: usize,
     pub num_internal_nodes: usize,
     pub num_variables: usize,
@@ -619,6 +620,7 @@ impl NativeModel {
             periodic_frame_defect: None,
             evaluated_variables: None,
             nonzero_jacobians: None,
+            jacobian_dependencies: Default::default(),
             // Every image, including a reloaded image, is constructed here.
             // Freeze the requirements, never an instance's mutable buffer lengths.
             prelude_only: required_storage.with_prelude_slots(0)

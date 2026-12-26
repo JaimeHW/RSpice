@@ -2013,6 +2013,41 @@ mod repeated_evaluation_tests {
         }
     }
 
+    #[test]
+    fn a_mixed_jacobian_follows_parameter_changes_and_rollback() {
+        let mut devices = VerilogADevices::new();
+        devices.add(compiled(
+            "x1",
+            "module mixed(p,n); inout p,n; electrical p,n;
+             parameter real k=2;
+             analog begin
+               I(p) <+ k*V(p);
+               I(p,n) <+ V(p,n)*$limit(V(p,n),0.25);
+             end endmodule",
+        ));
+        let conductance = |devices: &mut VerilogADevices, bias| {
+            let stamp = step(devices, bias);
+            assert!(devices.devices.fixed.get(0).is_none());
+            stamp
+                .0
+                .iter()
+                .map(|entry| f64::from_bits(entry.2))
+                .sum::<f64>()
+        };
+        assert_eq!(conductance(&mut devices, 0.125), 2.25);
+        let original = devices.clone();
+        devices
+            .iter_mut()
+            .next()
+            .unwrap()
+            .try_set_parameter("k", 4.)
+            .unwrap();
+        assert_eq!(conductance(&mut devices, 0.25), 4.5);
+        assert_eq!(conductance(&mut devices, 0.375), 4.75);
+        devices.roll_back(original);
+        assert_eq!(conductance(&mut devices, 0.25), 2.5);
+    }
+
     /// Everything the stamp of a linear module is made from, changed one at a
     /// time: the next stamp is what an instance evaluated there finds, to the
     /// rounding of its source, and a copy put back brings the old one back.

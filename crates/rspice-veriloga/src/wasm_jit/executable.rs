@@ -46,6 +46,8 @@ pub(crate) struct WasmJitExecutable {
         allow(dead_code)
     )]
     nonzero_jacobians: Vec<Vec<usize>>,
+    #[cfg(all(not(feature = "native"), target_arch = "wasm32"))]
+    pub(crate) jacobian_dependencies: crate::device::linear::JacobianDependencies,
     cache_key: String,
     assignment_coverage: NativeAssignmentCoverage,
     /// The module assignment pass, when it has steps to run.
@@ -126,6 +128,8 @@ impl WasmJitExecutable {
             one_step_dae_split_safe: artifact.one_step_dae_split_safe,
             periodic_frame_defect: artifact.periodic_frame_defect,
             nonzero_jacobians: artifact.nonzero_jacobians.clone(),
+            #[cfg(all(not(feature = "native"), target_arch = "wasm32"))]
+            jacobian_dependencies: artifact.jacobian_dependencies.clone(),
             cache_key: artifact.cache_key().to_owned(),
             assignment_coverage: artifact.assignment_coverage,
             assignment_export: artifact.assignment_export().map(str::to_owned),

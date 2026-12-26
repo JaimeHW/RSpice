@@ -51,7 +51,8 @@ use std::sync::OnceLock;
 /// Version 20 preserves reversed-ground subtraction and scaled tangents.
 /// Version 21 rounds dynamic indices once and adds a remainder quotient call.
 /// Version 22 separates authored rates from compact terminal histories.
-const STORED_IMAGE_FORMAT: u32 = 22;
+/// Version 23 carries independent resistive and reactive Jacobian dependencies.
+const STORED_IMAGE_FORMAT: u32 = 23;
 
 /// A compiled native image another process can install.
 ///
@@ -99,6 +100,7 @@ pub(crate) struct StoredImageLayout {
     pub(crate) prelude_slots: usize,
     pub(crate) evaluated_variables: Vec<usize>,
     pub(crate) nonzero_jacobians: Vec<Vec<usize>>,
+    pub(crate) jacobian_dependencies: crate::device::linear::JacobianDependencies,
     pub(crate) assignment_coverage: NativeAssignmentCoverage,
     pub(crate) one_step_dae_split_safe: bool,
     pub(crate) periodic_frame_defect: Option<crate::jit::model_plan::PeriodicFrameDefect>,
