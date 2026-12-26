@@ -3,9 +3,13 @@ use super::{generated_parts, indent, runtime_host};
 use std::fmt::Write;
 
 fn host(devices: &[(&str, &str)], main: &str) -> String {
+    named_host("dut", devices, main)
+}
+
+fn named_host(module: &str, devices: &[(&str, &str)], main: &str) -> String {
     let mut code = include_str!("regression_host.rs").to_owned();
     for &(name, body) in devices {
-        let source = format!("module dut(x,y); inout x,y; electrical x,y; {body} endmodule");
+        let source = format!("module {module} (x,y); inout x,y; electrical x,y; {body} endmodule");
         let (state, stamp, noise) = generated_parts(&source, name);
         writeln!(
             code,
@@ -19,6 +23,27 @@ fn host(devices: &[(&str, &str)], main: &str) -> String {
     }
     writeln!(code, "fn main() {{\n{main}\n}}").unwrap();
     code
+}
+
+#[test]
+fn escaped_model_name_is_data_in_parameter_diagnostics() {
+    let code = named_host(
+        r"\dut{x}$",
+        &[
+            ("bare", "analog I(y)<+2.0*V(x);"),
+            ("card", "parameter real g=2.0; analog I(y)<+g*V(x);"),
+        ],
+        r#"
+        let message = "unknown parameter 'bad' for generated Verilog-A model 'dut{x}$'";
+        let mut bare = bare::Instance::new(&[1, 2]);
+        let mut card = card::Instance::new(&[1, 2]);
+        assert_eq!(bare.set_parameter("bad", 1.0).unwrap_err(), message);
+        assert_eq!(card.set_parameter("bad", 1.0).unwrap_err(), message);
+        check_stamp!(bare, 1.0, 2.0, 2.0);
+        check_stamp!(card, 1.0, 2.0, 2.0);
+        "#,
+    );
+    runtime_host::run_both("escaped-parameter-model", &code);
 }
 
 #[test]

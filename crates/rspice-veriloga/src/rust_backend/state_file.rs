@@ -1146,7 +1146,7 @@ pub(super) fn generate_state_file_with_extensions(
     if artifact.mir.parameters.is_empty() {
         out.push_str("        if let Some(assignment) = assignments.first() {\n");
         out.push_str(&format!(
-            "            return Err(format!(\"unknown parameter '{{}}' for generated Verilog-A model '{}'\", assignment.name));\n",
+            "            return Err(format!(\"unknown parameter '{{}}' for generated Verilog-A model '{{}}'\", assignment.name, {:?}));\n",
             artifact.mir.module_name
         ));
         out.push_str("        }\n");
@@ -1157,7 +1157,7 @@ pub(super) fn generate_state_file_with_extensions(
             "            let Some(index) = parameter_index_for_name(lower.as_str()) else {\n",
         );
         out.push_str(&format!(
-            "                return Err(format!(\"unknown parameter '{{}}' for generated Verilog-A model '{}'\", assignment.name));\n",
+            "                return Err(format!(\"unknown parameter '{{}}' for generated Verilog-A model '{{}}'\", assignment.name, {:?}));\n",
             artifact.mir.module_name
         ));
         out.push_str("            };\n");
