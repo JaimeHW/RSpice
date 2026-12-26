@@ -21,11 +21,70 @@ struct Turn {
 }
 
 impl Turn {
+    fn from_samples(
+        samples: impl Iterator<Item = (Value, Value, Value, Value, Value)> + Clone,
+    ) -> Self {
+        let mut turn = Self::default();
+        for (weight, a, b, c, tolerance) in samples.clone() {
+            turn.add(weight, a, b, c, tolerance);
+        }
+        if turn.resolved && (!turn.older.is_normal() || !turn.newer.is_normal()) {
+            return Self::rescaled(samples);
+        }
+        turn
+    }
+
+    // A common power of two cancels out of the angle and speed ratio.
+    // Keep it separate until after multiplication so even a weighted
+    // increment outside the f64 range contributes to the direction.
+    #[cold]
+    fn rescaled(
+        samples: impl Iterator<Item = (Value, Value, Value, Value, Value)> + Clone,
+    ) -> Self {
+        let chords = samples.map(|(weight, a, b, c, _)| {
+            let (mut u, mut v) = (b - a, c - b);
+            let (scale, mut exponent) = libm::frexp(weight);
+            if !u.is_finite() || !v.is_finite() {
+                u = b * 0.5 - a * 0.5;
+                v = c * 0.5 - b * 0.5;
+                exponent += 1;
+            }
+            let (_, shift) = libm::frexp(u.abs().max(v.abs()));
+            (
+                libm::scalbn(u, -shift) * scale,
+                libm::scalbn(v, -shift) * scale,
+                exponent + shift,
+            )
+        });
+        let Some(common) = chords
+            .clone()
+            .filter_map(|(u, v, exponent)| (u != 0. || v != 0.).then_some(exponent))
+            .max()
+        else {
+            return Self::default();
+        };
+        let mut turn = Self {
+            resolved: true,
+            ..Self::default()
+        };
+        for (u, v, exponent) in chords {
+            turn.accumulate(
+                libm::scalbn(u, exponent - common),
+                libm::scalbn(v, exponent - common),
+            );
+        }
+        turn
+    }
+
     #[inline]
     fn add(&mut self, scale: Value, a: Value, b: Value, c: Value, tolerance: Value) {
         let (u, v) = (b - a, c - b);
         self.resolved |= u.abs().max(v.abs()) > tolerance;
-        let (u, v) = (scale * u, scale * v);
+        self.accumulate(scale * u, scale * v);
+    }
+
+    #[inline]
+    fn accumulate(&mut self, u: Value, v: Value) {
         self.older += u * u;
         self.newer += v * v;
         self.dot += u * v;
@@ -156,25 +215,25 @@ impl Groups {
         self.groups
             .iter()
             .filter_map(|group| {
-                let mut turn = Turn::default();
-                for &(n, scale) in &group.caps {
-                    turn.add(
-                        scale,
+                let voltages = group.caps.iter().map(|&(n, weight)| {
+                    (
+                        weight,
                         caps.v_prev_prev_prev[n],
                         caps.v_prev_prev[n],
                         caps.v_prev[n],
                         self.voltage_tolerance,
-                    );
-                }
-                for &(n, scale) in &group.windings {
-                    turn.add(
-                        scale,
+                    )
+                });
+                let currents = group.windings.iter().map(|&(n, weight)| {
+                    (
+                        weight,
                         windings.i_prev_prev_prev[n],
                         windings.i_prev_prev[n],
                         windings.i_prev[n],
                         self.current_tolerance,
-                    );
-                }
+                    )
+                });
+                let turn = Turn::from_samples(voltages.chain(currents));
                 turn.step(previous, current, self.max_turn)
             })
             .reduce(Value::min)
@@ -184,6 +243,23 @@ impl Groups {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_common_energy_scale_does_not_change_the_turn() {
+        let width = |weight, size: f64| {
+            let samples = [
+                (weight, 0., size, 2. * size, 0.),
+                (weight, 0., 0., size, 0.),
+            ];
+            Turn::from_samples(samples.into_iter())
+                .step(1., 1., MAX_TURN)
+                .unwrap()
+        };
+        let reference = width(1., 1.);
+        for (weight, size) in [(1e150, 1e200), (1e-150, 1e-200), (1., 1e-160)] {
+            assert!((width(weight, size) / reference - 1.).abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn straight_motion_and_unresolved_changes_need_no_phase_limit() {
