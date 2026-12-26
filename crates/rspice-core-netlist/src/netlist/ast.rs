@@ -2974,6 +2974,12 @@ pub enum SourceSpec {
 }
 
 impl SourceSpec {
+    /// Apply a current source's multiplier to a newly supplied waveform.
+    /// Delays, phases and other non-current fields are unchanged.
+    pub fn scale_amplitudes(&mut self, multiplier: Value) {
+        super::flattener::scale_source_amplitudes(self, multiplier);
+    }
+
     /// An authored constant transient waveform, independently of its value
     /// or derivative at any sampled time. RF annotations may add a tone.
     #[doc(hidden)]

@@ -1176,7 +1176,7 @@ impl Engine {
                             SimulationError::Circuit("Internal step device index error".to_string())
                         })?;
                         Self::apply_device_step_value(
-                            &mut element.kind,
+                            element,
                             step_cmd.param_name.as_deref(),
                             value,
                         )
@@ -1373,7 +1373,7 @@ impl Engine {
             .expect("a copy of a definition has the definition's elements");
         let mut generated_definitions = Vec::new();
         if path.len() == 1 {
-            Self::apply_device_step_value(&mut element.kind, param_name, value)?;
+            Self::apply_device_step_value(element, param_name, value)?;
         } else {
             let child_subcircuit = match &held.kind {
                 ElementKind::Subcircuit { subckt_name, .. } => subckt_name.clone(),
@@ -1504,10 +1504,12 @@ impl Engine {
     /// from the deck, and every field this call does not name keeps its
     /// authored spelling.
     pub(in crate::engine) fn apply_device_step_value(
-        kind: &mut ElementKind,
+        element: &mut crate::netlist::Element,
         param_name: Option<&str>,
         value: Value,
     ) -> Result<(), SimulationError> {
+        let multiplier = element.current_source_multiplier();
+        let kind = &mut element.kind;
         let param_upper = param_name.map(|p| Self::canonical_device_parameter(kind, Some(p)));
         let matches_param = |aliases: &[&str]| -> bool {
             match &param_upper {
@@ -1744,6 +1746,21 @@ impl Engine {
                 Ok(())
             }
             ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
+                // SourceSpec holds effective levels. Overrides (and the replay
+                // overlay) carry the authored value, just like a .DC sweep.
+                let value = match param_upper.as_deref() {
+                    None | Some("DC" | "AC" | "ACMAG" | "V0" | "VA" | "VHI" | "VLO") => {
+                        let effective = value * multiplier;
+                        if !effective.is_finite() {
+                            return Err(SimulationError::Circuit(format!(
+                                "Source '{}' has a non-finite effective level after scaling {value:e} by {multiplier:e}",
+                                element.name
+                            )));
+                        }
+                        effective
+                    }
+                    _ => value,
+                };
                 Self::set_source_step_value(spec, param_upper.as_deref(), value)
             }
             ElementKind::Vcvs {
@@ -1895,8 +1912,8 @@ impl Engine {
     /// Give an independent source `waveform` as its transient function, in
     /// place of the one it has, keeping its DC and AC values.
     pub(in crate::engine) fn set_source_waveform(
-        kind: &mut ElementKind,
-        waveform: SourceSpec,
+        element: &mut crate::netlist::Element,
+        mut waveform: SourceSpec,
     ) -> Result<(), SimulationError> {
         fn replaced(spec: SourceSpec, waveform: SourceSpec) -> SourceSpec {
             match spec {
@@ -1950,7 +1967,11 @@ impl Engine {
                 _ => waveform,
             }
         }
-        match kind {
+        let multiplier = element.current_source_multiplier();
+        if multiplier != 1.0 {
+            waveform.scale_amplitudes(multiplier);
+        }
+        match &mut element.kind {
             ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
                 *spec = replaced(std::mem::replace(spec, SourceSpec::Dc(0.0)), waveform);
                 Ok(())
@@ -2992,6 +3013,66 @@ C3 in 0 C=32u M=2
             (capacitance - 32.0e-6).abs() < 1.0e-18,
             "resolved capacitance {capacitance}"
         );
+    }
+
+    #[test]
+    fn current_steps_scale_levels_once_and_leave_time_and_phase_unscaled() {
+        for m in [0., 1., 4.] {
+            for (field, index) in [
+                ("", 0),
+                (":AC", 1),
+                (":V0", 2),
+                (":VA", 3),
+                (":FREQ", 4),
+                (":ACPHASE", 5),
+            ] {
+                let deck = Netlist::parse(&format!(
+                    "current step\nI1 0 out DC 1 AC 1 SIN(1 1 1) M={m}\nR1 out 0 1\n.step I1{field} list 2 3\n.op\n.end"
+                )).unwrap();
+                let runs = Engine::default()
+                    .step_netlists_for_command(&deck, first_step_command(&deck), &[2., 3.])
+                    .unwrap();
+                assert_eq!(runs.len(), 2);
+                for (level, run) in runs {
+                    let ElementKind::CurrentSource(SourceSpec::DcAcTransient {
+                        dc_value,
+                        ac_magnitude,
+                        ac_phase,
+                        transient,
+                    }) = &run.elements[0].kind
+                    else {
+                        panic!("combined current source")
+                    };
+                    let SourceSpec::Sin {
+                        offset,
+                        amplitude,
+                        frequency,
+                        ..
+                    } = transient.as_ref()
+                    else {
+                        panic!("sine waveform")
+                    };
+                    let mut expected = [m, m, m, m, 1., 0.];
+                    expected[index] = match index {
+                        4 => level,
+                        5 => level.to_radians(),
+                        _ => level * m,
+                    };
+                    assert_eq!(
+                        [
+                            *dc_value,
+                            *ac_magnitude,
+                            *offset,
+                            *amplitude,
+                            *frequency,
+                            *ac_phase
+                        ],
+                        expected,
+                        "{field} M={m}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

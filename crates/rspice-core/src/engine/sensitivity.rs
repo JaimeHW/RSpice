@@ -822,16 +822,7 @@ impl Engine {
             let element = &mut netlist.elements[index];
             let canonical_parameter =
                 Self::canonical_device_parameter(&element.kind, Some(param_name));
-            let effective = if canonical_parameter == "DC" {
-                *value * element.current_source_multiplier()
-            } else {
-                *value
-            };
-            Self::apply_device_step_value(
-                &mut element.kind,
-                Some(&canonical_parameter),
-                effective,
-            )?;
+            Self::apply_device_step_value(element, Some(&canonical_parameter), *value)?;
             let key = (
                 element.name.to_ascii_uppercase(),
                 canonical_parameter.to_ascii_uppercase(),
@@ -863,7 +854,7 @@ impl Engine {
                         "retained waveform of '{device_name}' no longer resolves after source replay"
                     ))
                 })?;
-            Self::set_source_waveform(&mut element.kind, waveform.clone())?;
+            Self::set_source_waveform(element, waveform.clone())?;
         }
         for (index, ((device_name, parameter_name), value)) in
             overlay.device_parameters.iter().enumerate()
@@ -900,7 +891,7 @@ impl Engine {
             {
                 spec.set_dc_value(*value * multiplier);
             } else {
-                Self::apply_device_step_value(&mut element.kind, Some(parameter_name), *value)?;
+                Self::apply_device_step_value(element, Some(parameter_name), *value)?;
             }
         }
         for ((model_name, parameter_name), value) in &overlay.model_parameters {

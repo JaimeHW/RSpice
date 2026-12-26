@@ -1385,23 +1385,23 @@ impl ControlCircuit {
             .iter_mut()
             .find(|element| element.name.eq_ignore_ascii_case(name))
             .ok_or_else(|| command_error(line, format!("alter target '{name}' was not found")))?;
-        let mut candidate = element.kind.clone();
+        let mut candidate = element.clone();
         let element_name = element.name.to_ascii_uppercase();
         if let Some(waveform) = waveform {
             Engine::set_source_waveform(&mut candidate, waveform.clone())
                 .map_err(|error| simulation_error(line, error))?;
-            element.kind = candidate;
+            element.kind = candidate.kind;
             // The overlay keeps the waveform through later source replay.
             self.netlist.retain_device_waveform(element_name, waveform);
             return Ok(());
         }
         let value = scalar(value, variables, line, abort)?;
-        let canonical = Engine::canonical_device_parameter(&candidate, parameter);
+        let canonical = Engine::canonical_device_parameter(&candidate.kind, parameter);
         Engine::apply_device_step_value(&mut candidate, Some(&canonical), value)
             .map_err(|error| simulation_error(line, error))?;
         // Publish only after the value has validated and applied to a private
         // candidate. The overlay keeps the change through later source replay.
-        element.kind = candidate;
+        element.kind = candidate.kind;
         self.netlist
             .retain_device_parameter((element_name, canonical), value);
         Ok(())
