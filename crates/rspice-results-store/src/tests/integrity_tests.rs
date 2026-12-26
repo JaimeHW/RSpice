@@ -231,7 +231,7 @@ fn an_end_that_never_reached_the_disk_opens_the_rows_as_recovered() {
     // Each sector of it that was not written reads as zeros, or as what the disk held before.
     let sectors = (end_at / 512..clean.len().div_ceil(512))
         .map(|sector| (sector * 512).max(end_at)..(sector * 512 + 512).min(clean.len()));
-    for lost in sectors.chain([end_at..clean.len()]) {
+    for lost in sectors.chain(std::iter::once(end_at..clean.len())) {
         for held in [0x00, 0xa5] {
             let mut bytes = clean.clone();
             bytes[lost.clone()].fill(held);
