@@ -2213,6 +2213,12 @@ pub struct MatrixIndices {
 /// instances finds it where the last one left it.
 #[derive(Default)]
 struct StampScratch {
+    // Like the published entries, VM storage can be reused by the next
+    // device on this thread. A nested stamp borrows its own scratch.
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    operands: Vec<f64>,
+    #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+    locals: Vec<f64>,
     /// Every derivative compiled code writes, in model order.
     #[cfg(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32")))]
     jacobians: Vec<f64>,
@@ -11278,6 +11284,11 @@ impl VerilogADevice {
         context.currents.reserve(model.stamp_programs.len());
 
         let mut vm = Vm::new(context);
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        {
+            vm.stack = std::mem::take(&mut scratch.operands);
+            vm.locals = std::mem::take(&mut scratch.locals);
+        }
         Self::run_assignment_pass(
             &mut vm,
             model,
@@ -11468,6 +11479,14 @@ impl VerilogADevice {
         Self::run_post_assignment_pass(&mut vm, model, native)?;
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
         Self::run_post_assignment_pass(&mut vm, model, wasm)?;
+        #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
+        {
+            // A failed pass drops its buffers without exposing any entries.
+            vm.stack.clear();
+            vm.locals.clear();
+            scratch.operands = vm.stack;
+            scratch.locals = vm.locals;
+        }
         self.validate_discontinuity_state()?;
         Ok(())
     }
