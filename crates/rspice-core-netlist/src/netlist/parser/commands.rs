@@ -3929,7 +3929,7 @@ pub(super) fn parse_meas_command(
                 targ,
                 from,
                 to,
-                minval: statement_options.minval,
+                minval: statement_options.minval(),
             }
         }
         "PARAM" | "EQN" => {
@@ -4190,7 +4190,7 @@ pub(super) fn parse_meas_command(
                         from: options.from,
                         to: options.to,
                         td: options.td,
-                        minval: statement_options.minval,
+                        minval: statement_options.minval(),
                     }
                 }
                 "DUTY" | "ON_TIME" | "OFF_TIME" | "FREQ" => {
@@ -4208,7 +4208,7 @@ pub(super) fn parse_meas_command(
                         td: options.td,
                         on: options.on,
                         off: options.off,
-                        minval: statement_options.minval,
+                        minval: statement_options.minval(),
                     }
                 }
                 "FIND" => {
@@ -4227,7 +4227,7 @@ pub(super) fn parse_meas_command(
                         from: options.from,
                         to: options.to,
                         td: options.td,
-                        minval: statement_options.minval,
+                        minval: statement_options.point_minval(options.at, spice_dialect),
                     }
                 }
                 "DERIV" | "DERIVATIVE" => {
@@ -4246,7 +4246,7 @@ pub(super) fn parse_meas_command(
                         from: options.from,
                         to: options.to,
                         td: options.td,
-                        minval: statement_options.minval,
+                        minval: statement_options.point_minval(options.at, spice_dialect),
                     }
                 }
                 "WHEN" => {
@@ -4268,7 +4268,7 @@ pub(super) fn parse_meas_command(
                         from,
                         to,
                         td,
-                        minval: statement_options.minval,
+                        minval: statement_options.minval(),
                     }
                 }
                 _ => {
@@ -5155,7 +5155,32 @@ struct MeasStatementOptions {
     default_value: Option<Value>,
     fail_value: Option<Value>,
     print_policy: crate::netlist::measure::MeasurePrintPolicy,
-    minval: Value,
+    minval: Option<Value>,
+}
+
+impl MeasStatementOptions {
+    fn minval(&self) -> Value {
+        self.minval
+            .unwrap_or(crate::netlist::measure::XYCE_DEFAULT_MEASURE_MINVAL)
+    }
+
+    // FIND/DERIV AT compare an axis coordinate. Reusing the absolute signal
+    // threshold here selects a sample up to a picosecond early, even outside
+    // the record. Resolve the coordinate tolerance once for all consumers,
+    // including live and continuous measurements. Xyce and an explicit
+    // MINVAL keep their accepted-row equality semantics.
+    fn point_minval(&self, at: Option<Value>, dialect: crate::config::SpiceDialect) -> Value {
+        if let Some(target) = at
+            && dialect != crate::config::SpiceDialect::Xyce
+            && self.minval.is_none()
+        {
+            // Strict comparison in accepted_row_at_match requires a positive
+            // tolerance even for exact matches at zero.
+            return (target.abs() * (4.0 * Value::EPSILON))
+                .clamp(Value::from_bits(1), self.minval());
+        }
+        self.minval()
+    }
 }
 
 fn scan_meas_statement_options(
@@ -5170,7 +5195,7 @@ fn scan_meas_statement_options(
         default_value: None,
         fail_value: None,
         print_policy: crate::netlist::measure::MeasurePrintPolicy::All,
-        minval: crate::netlist::measure::XYCE_DEFAULT_MEASURE_MINVAL,
+        minval: None,
     };
     // The separator is optional for FAILVALUE, so top-level grammar context
     // distinguishes it from a node or branch named `FAILVALUE` inside a probe.
@@ -5194,7 +5219,7 @@ fn scan_meas_statement_options(
                     "TOL" => options.tolerance = Some(value),
                     "DEFAULT_VAL" => options.default_value = Some(value),
                     "FAILVALUE" => options.fail_value = Some(value),
-                    "MINVAL" => options.minval = value,
+                    "MINVAL" => options.minval = Some(value),
                     _ => unreachable!(),
                 },
                 ParsedMeasStatementQualifier::Print(policy) => options.print_policy = policy,

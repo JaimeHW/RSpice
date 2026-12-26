@@ -10516,8 +10516,56 @@ mod tests {
     }
 
     #[test]
+    fn point_measurements_resolve_coordinates_across_time_scales_and_adapters() {
+        use crate::config::SpiceDialect;
+        for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+            for unit in ["f", "p", "n", "m", ""] {
+                let scale = match unit {
+                    "f" => 1e-15,
+                    "p" => 1e-12,
+                    "n" => 1e-9,
+                    "m" => 1e-3,
+                    _ => 1.0,
+                };
+                let netlist = Netlist::parse_with_options(
+                    &format!(
+                        "* linear ramp\nV1 out 0 0\n.tran 1{unit} 10{unit}\n\
+                    .meas tran early FIND V(out) AT=0.5{unit} DEFAULT_VAL=-7\n\
+                    .meas tran live EQN early\n\
+                    .meas tran mid FIND V(out) AT=5{unit}\n\
+                    .meas tran tail FIND V(out) AT=10{unit}\n\
+                    .meas tran past FIND V(out) AT=10.25{unit}\n\
+                    .meas tran_cont mid_cont FIND V(out) AT=5{unit}\n\
+                    .meas tran_cont slope DERIV V(out) AT=5{unit}\n.end\n"
+                    ),
+                    crate::netlist::NetlistParseOptions {
+                        spice_dialect: Some(dialect),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let result = tran_waveform(
+                    vec![0., 4.5 * scale, 9.5 * scale, 10. * scale],
+                    vec![0., 0.45, 0.95, 1.],
+                );
+                let scalar = evaluate_tran_measurements(&netlist, &result);
+                for (m, expected) in scalar.iter().zip([0.05, 0.05, 0.5, 1.]) {
+                    assert!((m.value.unwrap() - expected).abs() < 1e-12, "{m:?}");
+                }
+                assert!(!scalar[4].passed, "{:?}", scalar[4]);
+                let live = evaluate_tran_equation_measurements(&netlist, &result).unwrap();
+                assert_eq!(live[0].values[0], -7.);
+                assert!((live[0].values[1] - 0.05).abs() < 1e-12);
+                let continuous = evaluate_tran_continuous_measurements(&netlist, &result);
+                assert!((continuous[0].records[0].value - 0.5).abs() < 1e-12);
+                assert!((continuous[1].records[0].value * scale - 0.1).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
     fn find_at_uses_authored_minval_in_scalar_continuous_and_live_paths() {
-        let netlist = Netlist::parse(
+        let netlist = Netlist::parse_with_options(
             "* FIND AT accepted-row MINVAL parity\n\
              V1 out 0 0\n\
              .tran 1 1\n\
@@ -10527,6 +10575,10 @@ mod tests {
              .measure tran small_live EQN small\n\
              .measure tran_cont small_cont FIND V(out) AT=5e-13 MINVAL=1e-14\n\
              .end\n",
+            crate::netlist::NetlistParseOptions {
+                spice_dialect: Some(crate::config::SpiceDialect::Xyce),
+                ..Default::default()
+            },
         )
         .expect("FIND AT MINVAL parity deck parses");
         let result = tran_waveform(vec![0.0, 1.0], vec![0.0, 1.0e12]);
