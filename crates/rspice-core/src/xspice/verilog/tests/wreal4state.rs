@@ -4,6 +4,32 @@ use super::*;
 use rspice_veriloga_runtime::real_net::RealSlot;
 
 #[test]
+fn real_state_macros_keep_their_semantics_without_a_four_state_net() {
+    let source = r#"module tb;
+  real z, x, fault;
+  function real plus_one(input real arg);
+    plus_one=arg+1.0;
+  endfunction
+  initial begin
+    z=`wrealZState;
+    x=`wrealXState;
+    fault=0.0/0.0;
+    $display("%g %b %b %b %g %g %g", z, z==`wrealZState, z!=`wrealZState, z<1.0, z+1.0, 1.0-z, -z);
+    $display("%g %b %b %b %g %g %g", x, x==`wrealXState, x!=z, 1.0>=x, x*2.0, 1.0/z, plus_one(z));
+    $display("%b %b %b %b %b", fault==fault, fault!=fault, fault==x, fault==z, fault<1.0);
+    $display("%g %g %b", plus_one(2.0), -1.5, -0.0==0.0);
+  end
+endmodule"#;
+    for declaration in ["", "wreal4state unused;"] {
+        let design = source.replace("module tb;", &format!("module tb; {declaration}"));
+        assert_eq!(
+            both_orders(&design),
+            "z 1 0 x x x x\nx 1 1 x x x x\n0 1 0 0 0\n3 -1.5 1\n"
+        );
+    }
+}
+
+#[test]
 fn numeric_undriven_and_z_are_distinct_from_ordinary_wreal_zero() {
     let source = "module dut(input d, output wreal4state n, output wreal4state open_net, output wreal ordinary); assign n=1.0; endmodule";
     let stimulus = DigitalStimulus {

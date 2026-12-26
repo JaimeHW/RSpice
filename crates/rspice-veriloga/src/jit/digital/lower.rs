@@ -53,18 +53,13 @@ pub(crate) struct LoweredKernel {
 }
 
 /// Lower `function`.
-pub(crate) fn lower(
-    plan: &CanonicalDigitalPlan,
-    function: &CfgFunction,
-    fourstate_reals: bool,
-) -> LoweredKernel {
-    let mut lowering = Lowering::new(plan, function, fourstate_reals);
+pub(crate) fn lower(plan: &CanonicalDigitalPlan, function: &CfgFunction) -> LoweredKernel {
+    let mut lowering = Lowering::new(plan, function);
     lowering.run();
     lowering.finish()
 }
 
 struct Lowering<'p> {
-    fourstate_reals: bool,
     plan: &'p CanonicalDigitalPlan,
     function: &'p CfgFunction,
     layout: Layout,
@@ -85,11 +80,7 @@ struct Lowering<'p> {
 }
 
 impl<'p> Lowering<'p> {
-    fn new(
-        plan: &'p CanonicalDigitalPlan,
-        function: &'p CfgFunction,
-        fourstate_reals: bool,
-    ) -> Self {
+    fn new(plan: &'p CanonicalDigitalPlan, function: &'p CfgFunction) -> Self {
         let mut wide = Vec::new();
         let slots = function
             .values
@@ -153,7 +144,6 @@ impl<'p> Lowering<'p> {
             flag_count,
         };
         Self {
-            fourstate_reals,
             plan,
             function,
             layout,
@@ -566,7 +556,7 @@ impl<'p> Lowering<'p> {
         else {
             unreachable!("an expression node")
         };
-        let lowered = lower(self.plan, function, self.fourstate_reals);
+        let lowered = lower(self.plan, function);
         let index = self.nested.len();
         self.nested.push(lowered);
         let result = *result;
@@ -926,15 +916,6 @@ impl<'p> Lowering<'p> {
                 self.part_select(id, *input, *msb, *lsb)
             }
             CfgValueKind::DigitalConcat { parts } => self.concat(id, parts),
-            // The tagged real domain needs the shared value helpers. Keep
-            // ordinary designs on their direct floating-point operations.
-            CfgValueKind::DigitalRealArithmetic { .. }
-            | CfgValueKind::DigitalRealCompare { .. }
-            | CfgValueKind::DigitalRealNegate { .. }
-                if self.fourstate_reals =>
-            {
-                false
-            }
             CfgValueKind::DigitalRealArithmetic { op, left, right } => {
                 self.real_arithmetic(id, *op, *left, *right)
             }
@@ -945,10 +926,11 @@ impl<'p> Lowering<'p> {
                 if !(self.real(id) && self.real(*input)) {
                     return false;
                 }
-                self.load(T0, *input, Half::A);
-                self.imm(T1, 1 << 63);
-                self.bin(BinOp::Xor, T0, T0, T1);
-                self.store(id, Half::A, T0);
+                self.inline_real(id, &[*input], |this| {
+                    this.imm(T1, 1 << 63);
+                    this.bin(BinOp::Xor, T0, T0, T1);
+                    this.store(id, Half::A, T0);
+                });
                 true
             }
             _ => false,
@@ -1523,6 +1505,57 @@ impl<'p> Lowering<'p> {
         true
     }
 
+    /// Load real operands into T0/T1. Even an ordinary real can carry a
+    /// state tag through `$bitstoreal`, a function argument or a host write.
+    /// Test the two reserved bit patterns before any floating operation.
+    /// All other values, including numeric NaNs, keep the IEEE fast path.
+    fn inline_real(&mut self, id: ValueId, operands: &[ValueId], numeric: impl FnOnce(&mut Self)) {
+        use rspice_veriloga_runtime::real_net::RealSlot;
+        let mask = !(RealSlot::X.to_bits() ^ RealSlot::Z.to_bits());
+        let mut checks = 0;
+        for (&input, reg) in operands.iter().zip([T0, T1]) {
+            self.load(reg, input, Half::A);
+            if let CfgValueKind::RealConstant(value) = self.function.value(input).kind
+                && RealSlot::from_abi(value).state().is_none()
+            {
+                continue;
+            }
+            if checks == 0 {
+                self.imm(T4, mask);
+                self.imm(T5, RealSlot::X.to_bits() & mask);
+            }
+            let dst = if checks == 0 { T2 } else { T3 };
+            self.bin(BinOp::And, dst, reg, T4);
+            self.op(Op::Cmp {
+                op: CmpOp::Eq,
+                dst,
+                a: dst,
+                b: T5,
+            });
+            checks += 1;
+        }
+        if checks == 0 {
+            numeric(self);
+            return;
+        }
+        if checks == 2 {
+            self.bin(BinOp::Or, T2, T2, T3);
+        }
+        let tagged = self.label();
+        let ordinary = self.label();
+        let join = self.label();
+        self.end(Terminator::Branch {
+            cond: T2,
+            nonzero: tagged,
+            zero: ordinary,
+        });
+        self.slow(id, &self.function.value(id).kind, tagged, join);
+        self.start(ordinary);
+        numeric(self);
+        self.end(Terminator::Jump(join));
+        self.start(join);
+    }
+
     fn real_arithmetic(
         &mut self,
         id: ValueId,
@@ -1540,15 +1573,15 @@ impl<'p> Lowering<'p> {
         if !(self.real(id) && self.real(left) && self.real(right)) {
             return false;
         }
-        self.load(T0, left, Half::A);
-        self.load(T1, right, Half::A);
-        self.op(Op::Float {
-            op,
-            dst: T0,
-            a: T0,
-            b: T1,
+        self.inline_real(id, &[left, right], |this| {
+            this.op(Op::Float {
+                op,
+                dst: T0,
+                a: T0,
+                b: T1,
+            });
+            this.store(id, Half::A, T0);
         });
-        self.store(id, Half::A, T0);
         true
     }
 
@@ -1562,8 +1595,6 @@ impl<'p> Lowering<'p> {
         if !(self.narrow_result(id, 1) && self.real(left) && self.real(right)) {
             return false;
         }
-        self.load(T0, left, Half::A);
-        self.load(T1, right, Half::A);
         let (cmp, a, b) = match op {
             RealCompareOp::Lt => (FloatCmp::Lt, T0, T1),
             RealCompareOp::Le => (FloatCmp::Le, T0, T1),
@@ -1572,13 +1603,15 @@ impl<'p> Lowering<'p> {
             RealCompareOp::Eq => (FloatCmp::Eq, T0, T1),
             RealCompareOp::Ne => (FloatCmp::Ne, T0, T1),
         };
-        self.op(Op::FloatCmp {
-            op: cmp,
-            dst: T2,
-            a,
-            b,
+        self.inline_real(id, &[left, right], |this| {
+            this.op(Op::FloatCmp {
+                op: cmp,
+                dst: T2,
+                a,
+                b,
+            });
+            this.store_known(id, T2, T3);
         });
-        self.store_known(id, T2, T3);
         true
     }
 

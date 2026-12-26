@@ -74,25 +74,21 @@ fn build(plan: &CanonicalDigitalPlan) -> JitResult<DigitalProgram> {
             });
         }
     }
-    let fourstate_reals = plan.signals.iter().any(|signal| {
-        signal.kind.resolution()
-            == Some(crate::canonical_ir::digital::DigitalRealResolution::FourState)
-    });
     let mut lowered: Vec<LoweredKernel> = plan
         .processes
         .iter()
-        .map(|process| lower::lower(plan, &process.function, fourstate_reals))
+        .map(|process| lower::lower(plan, &process.function))
         .chain(
             plan.routines
                 .iter()
-                .map(|routine| lower::lower(plan, &routine.function, fourstate_reals)),
+                .map(|routine| lower::lower(plan, &routine.function)),
         )
         .collect();
     let routine_base = plan.processes.len();
     let mut evaluators = FxHashMap::default();
     for_each_evaluator(plan, |site, function| {
         evaluators.entry(site).or_insert_with(|| {
-            lowered.push(lower::lower(plan, function, fourstate_reals));
+            lowered.push(lower::lower(plan, function));
             lowered.len() - 1
         });
     });
