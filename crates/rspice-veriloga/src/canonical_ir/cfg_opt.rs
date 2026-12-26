@@ -613,7 +613,16 @@ impl Optimizer {
         let dominators = dominators(&self.blocks, self.entry);
         let order = reverse_postorder(&self.blocks, self.entry);
 
-        let mut seen: HashMap<CseKey, Vec<(BlockId, ValueId)>> = HashMap::new();
+        // Borrow quotient operands for the duration of this pass. Definitions
+        // share one allocation instead of a heap allocation for every key.
+        // Definitions of a single key on sibling paths form a short chain.
+        struct Definition {
+            block: BlockId,
+            value: ValueId,
+            previous: usize,
+        }
+        let mut definitions: Vec<Definition> = Vec::new();
+        let mut seen: HashMap<CseKey<'_>, usize> = HashMap::new();
         let mut changed = false;
         for block in order {
             check_cancelled(control)?;
@@ -629,19 +638,26 @@ impl Optimizer {
                 if self.replacement[usize::from(result)].is_some() {
                     continue;
                 }
-                let Some(key) = self.cse_key(result) else {
+                let Some(key) = Self::cse_key(&self.values[usize::from(result)]) else {
                     continue;
                 };
-                let candidates = seen.entry(key).or_default();
-                match candidates
-                    .iter()
-                    .find(|(defined_in, _)| dominates(&dominators, *defined_in, block))
-                {
-                    Some((_, existing)) => {
-                        self.replacement[usize::from(result)] = Some(*existing);
+                let head = seen.entry(key).or_insert(usize::MAX);
+                let mut cursor = *head;
+                while let Some(definition) = definitions.get(cursor) {
+                    if dominates(&dominators, definition.block, block) {
+                        self.replacement[usize::from(result)] = Some(definition.value);
                         changed = true;
+                        break;
                     }
-                    None => candidates.push((block, result)),
+                    cursor = definition.previous;
+                }
+                if cursor == usize::MAX {
+                    let previous = std::mem::replace(head, definitions.len());
+                    definitions.push(Definition {
+                        block,
+                        value: result,
+                        previous,
+                    });
                 }
             }
         }
@@ -653,12 +669,12 @@ impl Optimizer {
     /// Stateful kinds are excluded: two `ddt`s that look alike own different
     /// history slots, and merging them would make one of them read the other's
     /// past.
-    fn cse_key(&self, value: ValueId) -> Option<CseKey> {
+    fn cse_key(value: &CfgValue) -> Option<CseKey<'_>> {
         // Packed keys carry the shape: two values built the same way over
         // different lane sets are different values, and merging them would move
         // a partial into another unknown's slot.
-        let shape = self.shape(value);
-        Some(match self.values[usize::from(value)].kind {
+        let shape = value.value_type.shape();
+        Some(match value.kind {
             CfgValueKind::RealConstant(constant) => CseKey::RealConstant(constant.to_bits()),
             CfgValueKind::BooleanConstant(constant) => CseKey::BooleanConstant(constant),
             CfgValueKind::Unary { op, input } => CseKey::Unary(op, input),
@@ -672,10 +688,10 @@ impl Optimizer {
                 }
             }
             CfgValueKind::SumProductsDiv { ref terms, divisor } => {
-                CseKey::SumProductsDiv(terms.clone(), divisor)
+                CseKey::SumProductsDiv(terms, divisor)
             }
             CfgValueKind::LaneSumProductsDiv { ref terms, divisor } => {
-                CseKey::LaneSumProductsDiv(terms.clone(), divisor, shape?)
+                CseKey::LaneSumProductsDiv(terms, divisor, shape?)
             }
             CfgValueKind::LaneSplat(constant) => CseKey::LaneSplat(constant.to_bits(), shape?),
             CfgValueKind::LaneWiden { input } => CseKey::LaneWiden(input, shape?),
@@ -982,7 +998,7 @@ impl Optimizer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum CseKey {
+enum CseKey<'a> {
     RealConstant(u64),
     BooleanConstant(bool),
     Unary(CfgUnaryOp, ValueId),
@@ -991,8 +1007,8 @@ enum CseKey {
     LaneWiden(ValueId, ShapeId),
     LaneBinary(CfgBinaryOp, ValueId, ValueId, ShapeId),
     LaneScalar(CfgBinaryOp, ValueId, ValueId, ShapeId),
-    SumProductsDiv(Vec<(ValueId, ValueId)>, ValueId),
-    LaneSumProductsDiv(Vec<(ValueId, ValueId)>, ValueId, ShapeId),
+    SumProductsDiv(&'a [(ValueId, ValueId)], ValueId),
+    LaneSumProductsDiv(&'a [(ValueId, ValueId)], ValueId, ShapeId),
     LaneExtract(ValueId, u32),
     Select(ValueId, ValueId, ValueId),
 }
