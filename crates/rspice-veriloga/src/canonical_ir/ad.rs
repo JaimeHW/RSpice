@@ -60,6 +60,7 @@
 
 mod activity;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::metrics::{NoPipelineControl, PipelineCancelled, PipelineControl, PipelinePhase};
@@ -248,6 +249,36 @@ impl LaneLiveness {
                 target.extend(source.iter().copied());
                 target.len() != previous_len
             }
+        }
+    }
+
+    /// Keep only requested directions and count the scalar partials the
+    /// intersection can need. Both matrices describe the same CFG and seeds.
+    /// Reuse the forward matrix instead of building a third matrix lane by lane.
+    fn intersect(&mut self, requested: &Self) -> usize {
+        debug_assert_eq!(self.lane_count, requested.lane_count);
+        match (&mut self.storage, &requested.storage) {
+            (LaneLivenessStorage::Dense(live), LaneLivenessStorage::Dense(wanted)) => {
+                debug_assert_eq!(live.len(), wanted.len());
+                live.iter_mut()
+                    .zip(wanted)
+                    .map(|(bits, mask)| {
+                        *bits &= *mask;
+                        bits.count_ones() as usize
+                    })
+                    .sum()
+            }
+            (LaneLivenessStorage::Sparse(live), LaneLivenessStorage::Sparse(wanted)) => {
+                debug_assert_eq!(live.len(), wanted.len());
+                live.iter_mut()
+                    .zip(wanted)
+                    .map(|(set, mask)| {
+                        set.retain(|lane| mask.contains(lane));
+                        set.len()
+                    })
+                    .sum()
+            }
+            _ => unreachable!("equal lane dimensions choose the same representation"),
         }
     }
 
@@ -607,12 +638,14 @@ fn outgoing(block: &CfgBlock) -> Vec<(BlockId, Vec<ValueId>)> {
 /// Each pass resolves the innermost readbacks; subsequent passes differentiate
 /// that scalar arithmetic, including its merge parameters. This supports finite
 /// higher derivatives without allocating a dense higher-order tensor.
-fn resolve_ddx_primal_with_control(
-    function: &CfgFunction,
+fn resolve_ddx_primal_with_control<'a>(
+    function: &'a CfgFunction,
     second_order_roots: Option<&[ValueId]>,
     control: &dyn PipelineControl,
-) -> Result<CfgFunction, DifferentiationError> {
-    let mut resolved = function.clone();
+) -> Result<Cow<'a, CfgFunction>, DifferentiationError> {
+    // The builders copy the graph they extend. Borrow it until a readback
+    // actually needs rewriting, including for the common case with no ddx.
+    let mut resolved = Cow::Borrowed(function);
     loop {
         if !resolved
             .values
@@ -624,17 +657,17 @@ fn resolve_ddx_primal_with_control(
         check_cancelled(control).map_err(DifferentiationError::Cancelled)?;
         // Even a report-only readback needs its inner readbacks materialized.
         // Its outermost derivative can still use the ordinary packed pass.
-        let second_order = match second_order_roots {
-            Some(roots) => derivative_ancestors(&resolved, roots),
-            None => vec![true; resolved.values.len()],
-        };
+        let second_order = second_order_roots.map(|roots| derivative_ancestors(&resolved, roots));
         let reaches =
             ddx_dependencies(&resolved, control).map_err(DifferentiationError::Cancelled)?;
         let mut selected = vec![false; resolved.values.len()];
         let mut pending = None;
         let mut seeds = Vec::new();
         for value in &resolved.values {
-            if !second_order[usize::from(value.id)] {
+            if second_order
+                .as_ref()
+                .is_some_and(|mask| !mask[usize::from(value.id)])
+            {
                 continue;
             }
             let CfgValueKind::Ddx {
@@ -663,29 +696,24 @@ fn resolve_ddx_primal_with_control(
                 CfgValidationError::RecursiveDdx(pending),
             ));
         }
-        let forward = lane_liveness_with_control(&resolved, &seeds, control)
+        let mut active = lane_liveness_with_control(&resolved, &seeds, control)
             .map_err(DifferentiationError::Cancelled)?;
         let requested = ddx_direction_liveness(&resolved, &seeds, &selected, control)
             .map_err(DifferentiationError::Cancelled)?;
-        let mut active = LaneLiveness::new(resolved.values.len(), seeds.len());
-        for value in &resolved.values {
-            for lane in requested.lanes(value.id) {
-                if forward.contains(value.id, lane) {
-                    active.insert(value.id, lane);
-                }
-            }
-        }
-        let mut builder = ScalarDdxBuilder::new(&resolved, seeds, active, selected);
+        let partials = active.intersect(&requested);
+        drop(requested);
+        check_cancelled(control).map_err(DifferentiationError::Cancelled)?;
+        let mut builder = ScalarDdxBuilder::new(&resolved, seeds, active, partials, selected);
         builder.add_block_parameters();
         builder
             .rewrite_blocks(control)
             .map_err(DifferentiationError::Cancelled)?;
-        resolved = CfgFunction {
+        resolved = Cow::Owned(CfgFunction {
             entry: resolved.entry,
             blocks: builder.blocks,
             values: builder.values,
             shapes: resolved.shapes.clone(),
-        };
+        });
         resolved
             .validate()
             .map_err(DifferentiationError::Validation)?;
@@ -1313,18 +1341,35 @@ fn ddx_dependencies(
     Ok(reaches_ddx)
 }
 
+/// Direct indexing is cheap for a small or dense set of directions. For
+/// many independent readbacks a value-by-direction table initializes mostly
+/// absent partials, once per nesting level. Allow room for hash keys and
+/// bucket overhead by requiring at most an eighth of the entries to be live.
+enum ScalarPartials {
+    Dense(Vec<Option<ValueId>>),
+    Sparse(HashMap<(ValueId, usize), ValueId>),
+}
+
+impl ScalarPartials {
+    fn new(values: usize, lanes: usize, active: usize) -> Self {
+        match values.checked_mul(lanes) {
+            Some(size) if size < 4096 || active > size / 8 => Self::Dense(vec![None; size]),
+            _ => Self::Sparse(HashMap::with_capacity(active)),
+        }
+    }
+}
+
 /// Sparse scalar forward mode used only to materialize `ddx` primals. The
 /// ordinary packed pass follows it and differentiates these expressions again.
 struct ScalarDdxBuilder<'a> {
     choices: activity::Choices,
     source: &'a CfgFunction,
-    seeds: Vec<AdSeed>,
     seed_indices: HashMap<AdSeed, usize>,
     live: LaneLiveness,
     second_order: Vec<bool>,
     values: Vec<CfgValue>,
     blocks: Vec<CfgBlock>,
-    derivatives: Vec<Option<ValueId>>,
+    derivatives: ScalarPartials,
     constants: HashMap<u64, ValueId>,
     one: ValueId,
     added_params: HashMap<BlockId, Vec<(usize, usize)>>,
@@ -1336,6 +1381,7 @@ impl<'a> ScalarDdxBuilder<'a> {
         source: &'a CfgFunction,
         seeds: Vec<AdSeed>,
         live: LaneLiveness,
+        partials: usize,
         second_order: Vec<bool>,
     ) -> Self {
         let mut values = source.values.clone();
@@ -1369,35 +1415,43 @@ impl<'a> ScalarDdxBuilder<'a> {
         let mut builder = Self {
             choices: activity::Choices::default(),
             source,
-            seeds,
             seed_indices,
             live,
             second_order,
             values,
             blocks: source.blocks.clone(),
-            derivatives: vec![None; source_value_count * lane_count],
+            derivatives: ScalarPartials::new(source_value_count, lane_count, partials),
             constants,
             one,
             added_params: HashMap::new(),
             emitted: Vec::new(),
         };
-        for (value, lane) in seed_lanes(source, &builder.seeds) {
+        for (value, lane) in seed_lanes(source, &seeds) {
             builder.set_derivative(value, lane, Some(one));
         }
         builder
     }
 
-    fn derivative_index(&self, value: ValueId, lane: usize) -> usize {
-        usize::from(value) * self.seeds.len() + lane
-    }
-
     fn derivative(&self, value: ValueId, lane: usize) -> Option<ValueId> {
-        self.derivatives[self.derivative_index(value, lane)]
+        match &self.derivatives {
+            ScalarPartials::Dense(table) => table[usize::from(value) * self.live.lane_count + lane],
+            ScalarPartials::Sparse(table) => table.get(&(value, lane)).copied(),
+        }
     }
 
     fn set_derivative(&mut self, value: ValueId, lane: usize, derivative: Option<ValueId>) {
-        let index = self.derivative_index(value, lane);
-        self.derivatives[index] = derivative;
+        match &mut self.derivatives {
+            ScalarPartials::Dense(table) => {
+                table[usize::from(value) * self.live.lane_count + lane] = derivative
+            }
+            ScalarPartials::Sparse(table) => {
+                if let Some(derivative) = derivative {
+                    table.insert((value, lane), derivative);
+                } else {
+                    table.remove(&(value, lane));
+                }
+            }
+        }
     }
 
     fn add_block_parameters(&mut self) {
@@ -2494,7 +2548,7 @@ pub(crate) fn resolve_ddx_readbacks(
     function: &CfgFunction,
 ) -> Result<CfgFunction, CfgValidationError> {
     match resolve_ddx_primal_with_control(function, None, &NoPipelineControl) {
-        Ok(function) => Ok(function),
+        Ok(function) => Ok(function.into_owned()),
         Err(DifferentiationError::Validation(error)) => Err(error),
         Err(DifferentiationError::Cancelled(error)) => {
             unreachable!("the no-op pipeline control cannot cancel: {error}")
@@ -4074,6 +4128,78 @@ mod tests {
     }
 
     #[test]
+    fn nested_readbacks_use_sparse_directions_and_preserve_primal_checks() {
+        use crate::canonical_ir::{
+            AdSeed, CfgEvalError, CfgEvalInputs, CfgModel, CfgValueKind, evaluate_cfg,
+        };
+
+        // One independent readback per terminal. Cross a bitset word boundary
+        // and exercise two scalar expansions followed by packed differentiation.
+        let n = 65usize;
+        let names = (0..n)
+            .map(|i| format!("p{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let terms = (0..n)
+            .map(|i| format!("ddx(ddx(V(p{i})*V(p{i})*V(p{i}),V(p{i})),V(p{i}))"))
+            .collect::<Vec<_>>()
+            .join("+");
+        let source = format!(
+            "module dut({names}); inout {names}; electrical {names}; analog I(p0)<+{terms}; endmodule"
+        );
+        let ir = crate::VerilogACompiler::default()
+            .compile_canonical_ir(&source)
+            .unwrap();
+        let cfg = CfgModel::from_hir(&ir.hir, &ir.mir).unwrap();
+        let lanes: Vec<_> = (0..n).map(|i| AdSeed::NodePotential(i.into())).collect();
+        let control = &super::NoPipelineControl;
+        let function = &cfg.function;
+        let reaches = super::ddx_dependencies(function, control).unwrap();
+        let selected: Vec<_> = function
+            .values
+            .iter()
+            .map(|v| {
+                matches!(
+                    v.kind,
+                    CfgValueKind::Ddx { value, .. } if !reaches[usize::from(value)]
+                )
+            })
+            .collect();
+        let mut active = super::lane_liveness_with_control(function, &lanes, control).unwrap();
+        let requested =
+            super::ddx_direction_liveness(function, &lanes, &selected, control).unwrap();
+        let count = active.intersect(&requested);
+        assert!(
+            count <= 4 * n,
+            "{count} active directions for {n} independent cubics"
+        );
+        assert!(matches!(
+            super::ScalarPartials::new(function.values.len(), n, count),
+            super::ScalarPartials::Sparse(_)
+        ));
+
+        let mut ad = super::differentiate(function, &lanes).unwrap();
+        let row = ad.derivative_row(cfg.residuals[0]);
+        let mut inputs = CfgEvalInputs {
+            node_potentials: vec![0.25; n],
+            multiplicity: 1.,
+            ..Default::default()
+        };
+        let values = evaluate_cfg(&ad.function, &inputs).unwrap();
+        assert_eq!(values.value(cfg.residuals[0]), Some(1.5 * n as f64));
+        for v in row {
+            assert_eq!(values.value(v.unwrap()), Some(6.));
+        }
+
+        // The second derivative is still finite, but its checked primal is not.
+        inputs.node_potentials[n - 1] = 1e150;
+        assert!(matches!(
+            evaluate_cfg(&ad.function, &inputs),
+            Err(CfgEvalError::InvalidDerivative { .. })
+        ));
+    }
+
+    #[test]
     fn compact_lane_liveness_crosses_word_boundaries() {
         let first = ValueId::from(0);
         let second = ValueId::from(1);
@@ -4103,6 +4229,11 @@ mod tests {
         let second = ValueId::from(1);
         assert!(live.insert(first, 9_999_999));
         assert!(live.union_from(second, first));
+        assert_eq!(live.lanes(second), [9_999_999]);
+        let mut requested = LaneLiveness::new(100, 10_000_000);
+        requested.insert(second, 9_999_999);
+        assert_eq!(live.intersect(&requested), 1);
+        assert!(live.is_empty(first));
         assert_eq!(live.lanes(second), [9_999_999]);
     }
 }
