@@ -668,6 +668,10 @@ queue settles. A blocking write is visible at that point. A nonblocking
 update scheduled for later in the tick is visible to a subsequent edge.
 Separate Active rounds at the same time can therefore produce distinct
 samples. A rejected step restores the pending edges and held output.
+At a coincident timer or crossing, an Active callback sees the state
+before the independent analog detector settles. A control that combines
+both triggers with `or` runs once for the coincident event. Ordinary
+random draws, prints and file writes are not repeated for each callback.
 The [mixed-signal fixtures](../rspice-core/tests/veriloga/analog_event_subscriptions.rs)
 exercise this behavior with a resistive divider and computed edges.
 
@@ -686,11 +690,23 @@ expressions and other contexts that require freedom from side effects.
 | :--- | :--- |
 | `$rtoi(-2.8)` | −2, truncated toward zero. Ordinary assignment of −2.8 to an `integer` gives −3, rounding to nearest with ties away from zero. |
 | `$itor(3)/2` | 1.5. The function converts a signed 32-bit integer to real before division. |
+| `abs(-3)/2` | 1. Integral arguments keep `abs`, `min` and `max` integral. Use `2.0` as the divisor for 1.5. |
 | `$clog2(9)` | 4. The integral operand is interpreted as unsigned at its width. Zero and one both return zero. |
 
 There is no built-in `round()`. Choose the conversion appropriate to
 the required rounding rule or define a function. See [conversion tests](tests/expression_semantics.rs)
 and [wide digital operands](../rspice-core/tests/veriloga/analog_change_events.rs).
+
+Parameter defaults can guard integer operations with `?:`, `&&` and `||`.
+For example, `parameter integer n=0, k=n ? 12/n : 0;` gives zero at the
+default and four when `n` is overridden to three. Both arms must be valid
+expressions. The selected path determines arithmetic errors.
+
+At equal arguments, `min` and `max` take the slope of the second argument.
+At zero, `abs(x)` takes the slope of `-x`. A `ddx` voltage direction
+needs distinct endpoints. A finite value can still have an unrepresentable
+derivative, in which case the solver rejects the stamp before publishing
+any entries. See [derivative checks](tests/scaled_derivatives.rs).
 
 Ground terminals in the containing circuit. Ground declarations on module
 ports are rejected. Pre-simulation initializers reject `$stop` and `$error`,
