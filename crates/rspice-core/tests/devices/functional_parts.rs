@@ -3037,11 +3037,12 @@ X1 a 0 RSPICE_FN_FUSE
 
 #[test]
 fn fuse_opens_at_its_melting_i2t_and_its_thermal_law() {
-    // The element melts after -tau ln(1 - (IRATED/I)^2), tau = I2T/IRATED^2:
+    // The rated current settles the element at 95 % of its melting heat, so
+    // it melts after -tau ln(1 - (IRATED/I)^2/0.95), tau = 0.95 I2T/IRATED^2:
     // within a few percent of I2T/I^2 at five and ten times the rating, and
-    // 15% slower than it at twice the rating, where the element cools while
+    // 16% slower than it at twice the rating, where the element cools while
     // it heats.
-    let tau = 0.5;
+    let tau = 0.95 * 0.5;
     for (overload, adiabatic_tolerance) in [(5.0, 0.03), (10.0, 0.01)] {
         let adiabatic = 0.5 / (overload * overload);
         let opened = fuse_opening_time(overload, adiabatic);
@@ -3052,7 +3053,7 @@ fn fuse_opens_at_its_melting_i2t_and_its_thermal_law() {
             adiabatic_tolerance * adiabatic,
         );
     }
-    let thermal = -tau * (1.0f64 - 0.25).ln();
+    let thermal = -tau * (1.0f64 - 0.25 / 0.95).ln();
     assert_close(
         "2x rating",
         fuse_opening_time(2.0, thermal),
@@ -3078,12 +3079,49 @@ X2 b 0 RSPICE_FN_FUSE
     let tran = transient(deck, 5.0, 2e-4);
     let a = waveform(&tran, "a");
     let opened = rising_crossing(&tran.time, a, 6.0);
-    let thermal = -0.5 * (1.0f64 - 1.0 / 9.0).ln();
+    let thermal = -0.475 * (1.0f64 - 1.0 / (9.0 * 0.95)).ln();
     assert_close("3x rating", opened, thermal, 0.02 * thermal);
     assert_close("open at 1 s", value_at(&tran.time, a, 1.0), 2.0, 1e-6);
     assert_close("open at 5 s", value_at(&tran.time, a, 5.0), 2.0, 1e-6);
     let b = waveform(&tran, "b");
     assert_close("closed at 5 s", value_at(&tran.time, b, 5.0), 0.095, 1e-6);
+}
+
+#[test]
+fn fuse_carries_its_rated_current_at_50_hz() {
+    // The heat ripples by IRATED^2/(2 w), 1.6 mA^2 s here, inside the 2.5
+    // that its settled value stays below the melting heat. Eight time
+    // constants.
+    let deck = "* rated current at 50 Hz
+V1 in 0 SIN(0 14.1421356 50)
+RL in a 9.9
+X1 a 0 RSPICE_FN_FUSE I2T=0.05
+.end
+";
+    let tran = transient(deck, 0.4, 2e-4);
+    let a = waveform(&tran, "a");
+    let largest = a.iter().fold(0.0f64, |largest, v| largest.max(v.abs()));
+    assert_close("across the fuse", largest, 0.1414, 1e-3);
+}
+
+#[test]
+fn fuse_melts_from_cold_under_an_overload_present_from_the_start() {
+    // The source stands before the run, so the operating point carries the
+    // overload; the element heats from t = 0 all the same.
+    let current: f64 = 12.0 / 1.3;
+    let expected = -0.475 * (1.0 - 1.0 / (current * current * 0.95)).ln();
+    let deck = "* overload from the start
+V1 in 0 12
+RL in a 1.2
+X1 a 0 RSPICE_FN_FUSE
+.end
+";
+    let tran = transient(deck, 2.0 * expected, expected / 2000.0);
+    let opened = rising_crossing(&tran.time, waveform(&tran, "a"), 6.0);
+    assert_close("opens", opened, expected, 0.01 * expected);
+    // An operating point shows it intact.
+    let intact = op_voltages(deck, &["a"])[0];
+    assert_close("intact", intact, 12.0 * 0.1 / 1.3, 1e-6);
 }
 
 #[test]
@@ -3826,4 +3864,110 @@ X2 i 0 o RSPICE_FN_SAMPLEHOLD
         0.0,
         1e-6,
     );
+}
+
+/// A gate driver switching its high side at 1 us, on fixed supplies.
+fn gate_driver(settings: &str) -> String {
+    format!(
+        "* gate driver
+VB hb hs 12
+VHS hs 0 0
+VHI hi 0 PULSE(0 5 1u 1p 1p 2u 10u)
+VLI li 0 0
+VDD vdd 0 12
+X1 hi li vdd 0 hb ho hs lo RSPICE_FN_GATEDRV {settings}
+CH ho hs 1p
+CL lo 0 1p
+.end
+"
+    )
+}
+
+#[test]
+fn gate_driver_output_follows_its_input_after_its_propagation_delay() {
+    for (settings, delay) in [
+        ("TPD=100n", 100e-9),
+        ("TPD=20n", 20e-9),
+        ("TPD=20n RSRC=0 RSNK=0", 20e-9),
+        ("TPD=20n UVON=0 UVBON=0", 20e-9),
+    ] {
+        let tran = transient(&gate_driver(settings), 3.5e-6, 5e-9);
+        let out = waveform(&tran, "ho");
+        let on = rising_crossing(&tran.time, out, 6.0) - 1e-6;
+        let off = falling_crossing(&tran.time, out, 6.0) - 3e-6;
+        assert_close(settings, on, delay, 2.5e-9);
+        assert_close(settings, off, delay, 2.5e-9);
+    }
+}
+
+#[test]
+fn gate_driver_draws_its_quiescent_current_with_an_output_high() {
+    let deck = "* high side on
+VDD vdd 0 12
+VB hb 0 12
+VHI hi 0 5
+VLI li 0 0
+X1 hi li vdd 0 hb ho 0 lo RSPICE_FN_GATEDRV
+.end
+";
+    // IQB is 65 uA; the output stage leaks through 100 Mohm.
+    assert_close("HB", op_currents(deck, &["VB"])[0], -65e-6, 0.3e-6);
+}
+
+#[test]
+fn shunt_regulator_carries_no_more_than_its_largest_current() {
+    for bandwidth in ["2Meg", "30Meg", "100Meg"] {
+        let deck = format!(
+            "* reference far above its threshold
+VK k 0 5
+VR r 0 12
+X1 k r 0 RSPICE_FN_SHUNTREG GBW={bandwidth}
+.end
+"
+        );
+        assert_close(bandwidth, op_currents(&deck, &["VK"])[0], -0.1, 1e-4);
+    }
+}
+
+#[test]
+fn protection_sensor_and_passive_parts_take_a_setting_at_its_limit() {
+    for (part, settings, expected) in [
+        // 10 kohm, whole on one side of the wiper.
+        ("POT", "POS=1.5", 1e-3),
+        ("POT", "POS=-0.5", 1e-3),
+        // 10 kohm at 25 C, without self-heating at the 27 C of the run.
+        ("THERMISTOR", "DISS=0", 1.0929e-3),
+    ] {
+        let pins = if part == "POT" { "a w 0" } else { "a 0" };
+        let deck = format!("* limit\nV1 a 0 10\nX1 {pins} RSPICE_FN_{part} {settings}\n.end\n");
+        let current = -op_currents(&deck, &["V1"])[0];
+        assert_close(settings, current, expected, 2e-3 * expected);
+    }
+    let regulator = "* no slope resistance
+VB b 0 12
+RS b k 1k
+R1 k r 10k
+R2 r 0 10k
+X1 k r 0 RSPICE_FN_SHUNTREG ZKA=0
+.end
+";
+    assert_close("ZKA=0", op_voltages(regulator, &["k"])[0], 5.0, 0.01);
+    // A drop-out voltage above the pull-in voltage counts as equal to it.
+    let relay = "* thresholds out of order
+V1 a 0 5
+X1 a 0 com no nc RSPICE_FN_RELAY VPULLIN=1
+VC com 0 1
+R1 no 0 1k
+R2 nc 0 1k
+.end
+";
+    assert_close("NO closed", op_voltages(relay, &["no"])[0], 1.0, 1e-3);
+}
+
+#[test]
+fn crystal_resonates_with_its_settings_at_zero() {
+    for settings in ["C1=0", "OVERTONE=0", "Q=10k ESR=0"] {
+        let impedance = crystal_impedance(settings, &[10e6]);
+        assert!(impedance[0].is_finite(), "{settings}: {impedance:?}");
+    }
 }

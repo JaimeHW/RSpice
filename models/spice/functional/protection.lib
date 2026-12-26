@@ -4,7 +4,9 @@
 * Varistor. Pins: A B.
 * A metal-oxide varistor on the native VARISTOR: it passes no current until
 * the voltage across it exceeds VBREAK either way, and then conducts the
-* excess through RCLAMP. CP is the disc's capacitance across it. The
+* excess through RCLAMP. A real disc's voltage rises ever more slowly with the
+* current, so RCLAMP holds near the current it was taken at. CP is the disc's
+* capacitance across it. The
 * defaults are a 275 VAC, 14 mm disc: 430 V at breakdown and 710 V at 50 A.
 .subckt RSPICE_FN_VARISTOR A B VBREAK=430 RCLAMP=5.6 CP=450p
 VBR NBR 0 {VBREAK}
@@ -14,19 +16,25 @@ CP A B {CP}
 
 * Fuse. Pins: A B.
 * The element heats as the square of its current and cools with the time
-* constant I2T/IRATED^2, so the rated current settles it just short of
-* melting and an overload I melts it after -I2T/IRATED^2*ln(1-(IRATED/I)^2),
-* which tends to I2T/I^2 as the overload grows. Once the heat reaches I2T
-* the element opens: over TARC its resistance rises from RCOLD to ROPEN, and
-* the integral that opens it never falls, so it stays open after the current
-* stops. The defaults are a 1 A fast-acting fuse.
+* constant T=0.95*I2T/IRATED^2, so the rated current settles it at 95 % of
+* melting and an overload I above 1.026*IRATED melts it after
+* -T*ln(1-(IRATED/I)^2/0.95), which tends to I2T/I^2 as the overload grows.
+* Once the heat reaches I2T the element opens: over TARC its resistance rises
+* from RCOLD to ROPEN, and the integral that opens it never falls, so it stays
+* open after the current stops. A transient starts with the element cold, and
+* .op, .dc and .ac take it as intact at any current. The heat ripples on AC, so
+* a fuse whose I2T is under 0.032 s times IRATED^2 melts just below its rated
+* current at 50 Hz. Nothing limits the voltage across the opening element. The
+* defaults are a 1 A fast-acting fuse.
 .subckt RSPICE_FN_FUSE A B IRATED=1 I2T=0.5 RCOLD=0.1 ROPEN=1G TARC=100u
+.param RC={max(RCOLD,1u)} QM={max(I2T,1p)}
 VS A N1 0
-BF N1 B I=V(N1,B)/(RCOLD*exp(min(max(V(NL),0),1)*ln(ROPEN/RCOLD)))
+BF N1 B I=V(N1,B)/(RC*exp(min(max(V(NL),0),1)*ln(ROPEN/RC)))
 BH 0 NTH I=I(VS)*I(VS)
+.ic V(NTH)=0
 CTH NTH 0 1
-RTH NTH 0 {I2T/IRATED^2}
-BL NL 0 V=idt(max(stp(V(NTH)-I2T), stp(V(NL))*stp(1-V(NL)))/TARC)
+RTH NTH 0 {0.95*QM/max(IRATED,1u)^2} NOISY=0
+BL NL 0 V=idt(max(stp(V(NTH)-QM), stp(V(NL))*stp(1-V(NL)))/{max(TARC,1n)})
 RNL NL 0 1Meg NOISY=0
 .ends RSPICE_FN_FUSE
 
@@ -39,15 +47,16 @@ RNL NL 0 1Meg NOISY=0
 * armature passes half travel. A closed contact is RON and an open one
 * ROFF, the resistance moving geometrically between them. FORM=1 is a
 * changeover (SPDT) contact, COM to NC at rest and COM to NO pulled in;
-* FORM=0 a make (SPST) contact, whose NC never closes. The defaults are a
+* FORM=0 a make (SPST) contact, whose NC never closes. A VDROPOUT above VPULLIN
+* counts as equal to it. An opening contact draws no arc. The defaults are a
 * 12 V, 400 Ohm general-purpose relay.
 .subckt RSPICE_FN_RELAY A1 A2 COM NO NC RCOIL=400 LCOIL=600m VPULLIN=9
 + VDROPOUT=1.2 TOP=5m TREL=2m RON=50m ROFF=1G FORM=1
 VS A1 N1 0
-RC N1 N2 {RCOIL}
+RC N1 N2 {max(RCOIL,1u)}
 LC N2 A2 {LCOIL}
-BI NI 0 V=abs(I(VS))*RCOIL
-A1 NI 0 0 0 0 0 NM 0 SCHMITT VT={(VPULLIN+VDROPOUT)/2} VH={(VPULLIN-VDROPOUT)/2}
+BI NI 0 V=abs(I(VS))*max(RCOIL,1u)
+A1 NI 0 0 0 0 0 NM 0 SCHMITT VT={(VPULLIN+min(VDROPOUT,VPULLIN))/2} VH={(VPULLIN-min(VDROPOUT,VPULLIN))/2}
 + VHIGH=1 VLOW=0 TRISE={2*TOP} TFALL={2*TREL}
 RNM NM 0 1Meg NOISY=0
 BNO COM NO I=V(COM,NO)*exp(-(0.5+0.5*tanh(500*(V(NM)-0.5)))*ln(RON)-(0.5-0.5*tanh(500*(V(NM)-0.5)))*ln(ROFF))

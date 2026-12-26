@@ -49,7 +49,7 @@ const POTENTIOMETER_PARAMETERS: &[FunctionalParameter] = &[
         "Wiper position",
         "",
         "0.5",
-        "Where the wiper sits along the travel: 0 at A, 1 at B.",
+        "Where the wiper sits along the travel: 0 at A, 1 at B. A value outside that range counts as the nearer end.",
     ),
     selector(
         "TAPER",
@@ -128,7 +128,7 @@ const THERMISTOR_PARAMETERS: &[FunctionalParameter] = &[
         "Temperature coefficient",
         "%/K",
         "16",
-        "How fast the resistance rises beyond the switching temperature.",
+        "How fast the resistance rises well above the switching temperature, in percent per kelvin. At the switching temperature it rises half as fast.",
     )
     .when("TYPE", &["PTC"]),
     number(
@@ -136,7 +136,7 @@ const THERMISTOR_PARAMETERS: &[FunctionalParameter] = &[
         "Largest resistance",
         "Ω",
         "1.4Meg",
-        "Resistance the rise levels off at.",
+        "Largest resistance of a PTC. It acts in parallel with the rest, so keep it far above R25.",
     )
     .when("TYPE", &["PTC"]),
     number(
@@ -144,7 +144,7 @@ const THERMISTOR_PARAMETERS: &[FunctionalParameter] = &[
         "Dissipation factor",
         "W/K",
         "7m",
-        "Power that warms the thermistor by one kelvin once settled.",
+        "Power that warms the part by one kelvin. 0 leaves self-heating out.",
     ),
     number(
         "TAU",
@@ -285,7 +285,7 @@ const CRYSTAL_PARAMETERS: &[FunctionalParameter] = &[
         "Quality factor",
         "",
         "0",
-        "When positive, sets the motional capacitance to 1/(2π·FS·Q·ESR) in place of C1.",
+        "When positive, sets the motional capacitance to 1/(2π·FS·Q·ESR) in place of C1. It needs a series resistance above 0.",
     ),
     number(
         "OVERTONE",
@@ -373,7 +373,7 @@ const VARISTOR_PARAMETERS: &[FunctionalParameter] = &[
         "Clamp resistance",
         "Ω",
         "5.6",
-        "Resistance the voltage beyond breakdown drives current through: the clamp voltage at current I is VBREAK + I·RCLAMP.",
+        "Resistance in series once the varistor conducts: at a current I it holds VBREAK + I·RCLAMP. Take it from the data sheet's clamping voltage at the surge current you expect.",
     ),
     number(
         "CP",
@@ -414,14 +414,14 @@ const FUSE_PARAMETERS: &[FunctionalParameter] = &[
         "Rated current",
         "A",
         "1",
-        "Current the fuse carries indefinitely: the element settles just short of melting.",
+        "Current the fuse carries indefinitely; it blows from about 1.03 times this. On 50 Hz AC, a fuse whose I²t is under 0.032 s times the square of this current blows just below it.",
     ),
     number(
         "I2T",
         "Melting I²t",
         "A²s",
         "0.5",
-        "Heat at which the element melts; an overload I melts it after about I2T/I², which it approaches as the overload grows.",
+        "Heat at which the element melts: a large overload I melts it after I2T/I². A transient starts with the element cold; an operating point, DC sweep or AC analysis takes the fuse as intact.",
     ),
     number(
         "RCOLD",
@@ -442,7 +442,7 @@ const FUSE_PARAMETERS: &[FunctionalParameter] = &[
         "Arcing time",
         "s",
         "100u",
-        "Time the element takes to go from intact to open once it melts.",
+        "Time the element takes to go from intact to open once it melts. No arc limits the voltage meanwhile, so an inductive circuit gives a high voltage.",
     ),
 ];
 
@@ -518,7 +518,7 @@ const RELAY_PARAMETERS: &[FunctionalParameter] = &[
         "Drop-out voltage",
         "V",
         "1.2",
-        "Coil voltage at which the armature drops out again; below the pull-in voltage, so the relay holds between them.",
+        "Coil voltage at which the armature drops out again; below the pull-in voltage, so the relay holds between them. At 0 it never drops out.",
     ),
     number(
         "TOP",
@@ -546,7 +546,7 @@ const RELAY_PARAMETERS: &[FunctionalParameter] = &[
         "Open resistance",
         "Ω",
         "1G",
-        "Resistance of an open contact.",
+        "Resistance of an open contact. An opening contact draws no arc.",
     ),
     selector(
         "FORM",
