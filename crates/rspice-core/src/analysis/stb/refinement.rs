@@ -195,7 +195,7 @@ mod tests {
         use super::super::{STENCIL_VISITS, StbAnalyzer};
         for n in [501, 1001, 2001] {
             for crossings in [false, true] {
-                // Same return ratio as RF_AUDIT/decks/cross.cir.
+                // Same return ratio as the RF regression deck cross.cir.
                 let gain = |frequency: f64| {
                     let modulation = if crossings {
                         (std::f64::consts::PI * frequency).cos()

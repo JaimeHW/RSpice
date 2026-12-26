@@ -1445,17 +1445,17 @@ fn a_one_iteration_budget_on_the_card_stops_a_rectifier_solve() {
 }
 
 #[test]
-fn rf_audit_r11_r12_shooting_conversion_retains_the_refined_orbit() {
+fn rf_shooting_conversion_retains_the_refined_orbit() {
     use rspice_core::analysis::PssConfig;
     let engine = Engine::default();
     for (points, deck) in [
         (
             16,
-            include_str!("../../../../RF_AUDIT/decks/casmix16_2.cir"),
+            include_str!("../../../../tools/rspice-conformance/testdata/rf/decks/casmix16_2.cir"),
         ),
         (
             32,
-            include_str!("../../../../RF_AUDIT/decks/casmix32_2.cir"),
+            include_str!("../../../../tools/rspice-conformance/testdata/rf/decks/casmix32_2.cir"),
         ),
     ] {
         let netlist = Netlist::parse(deck).unwrap();
@@ -1510,8 +1510,11 @@ fn rf_audit_r11_r12_shooting_conversion_retains_the_refined_orbit() {
 }
 
 #[test]
-fn rf_audit_g01_valid_shunt_survives_document_round_trip() {
-    let netlist = Netlist::parse(include_str!("../../../../RF_AUDIT/decks/shunt.cir")).unwrap();
+fn rf_valid_shunt_survives_document_round_trip() {
+    let netlist = Netlist::parse(include_str!(
+        "../../../../tools/rspice-conformance/testdata/rf/decks/shunt.cir"
+    ))
+    .unwrap();
     let run = Engine::new(SimulationConfig {
         temperature: 290.0,
         ..SimulationConfig::default()

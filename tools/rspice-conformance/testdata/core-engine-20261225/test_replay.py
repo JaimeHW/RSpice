@@ -1,4 +1,4 @@
-"""Mutation controls for the December core audit. No external tools required."""
+"""Mutation checks for the core regression suite. No external tools required."""
 import csv
 import io
 import json

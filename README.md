@@ -240,14 +240,12 @@ HSPICE `.ALTER` and `.DATA` expand into a plan of concrete decks, each parsed
 and solved independently, tagged so one run cannot overwrite another, and
 spread across workers with `-j`. `--spice-dialect` picks the expression,
 measurement and device semantics to match. Choose `ngspice`, `xyce` or
-`rspice`. Partial `ltspice` and `qspice` profiles cover
-[measured expression rules](docs/spice-expression-compatibility.md)
-and independent source defaults. The native `rspice` profile also accepts the spellings
-`best` and `BEST_AVAILABLE`.
+`rspice`. Partial `ltspice` and `qspice` profiles cover selected expression
+rules and independent source defaults. The native `rspice` profile also
+accepts `best` and `BEST_AVAILABLE`.
 
 All input profiles use the native solver by default. Use `--solver-policy`
-to select numerical algorithms separately. The [dialect and solver guide](docs/spice-dialects.md)
-covers scoped declarations, solver qualification, tolerances and HDL event timing.
+to select numerical algorithms separately.
 
 A file name in a deck or included library needs your permission to write.
 Use `--deck-output-dir results` for `.control` redirects, `.WAVE` or

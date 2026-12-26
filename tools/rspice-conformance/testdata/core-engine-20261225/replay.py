@@ -1,4 +1,4 @@
-"""Black-box SPICE audit. Run with Python 3.10+ and a path to rspice.
+"""Core SPICE regressions. Run with Python 3.10+ and a path to rspice.
 
 Each check invokes the isolated CLI on a fresh deck. --keep DIR retains all
 the decks, stdout, stderr and CSV files in a new directory. The TSV goes to
@@ -127,8 +127,7 @@ def rejected(name, result):
 
 def checked_cases(items):
     entries = list(items)
-    with Path(__file__).with_name("baseline").joinpath("observed.tsv").open() as stream:
-        names = [row["case"] for row in csv.DictReader(stream, delimiter="\t")]
+    names = Path(__file__).with_name("cases.txt").read_text(encoding="ascii").splitlines()
     require(len(set(names)) == len(names) == 44 and [row[0] for row in entries] == names,
             "incomplete or duplicated case inventory")
     require(all((expected == "reject" and reader is None) or

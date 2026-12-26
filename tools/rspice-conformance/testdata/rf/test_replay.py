@@ -1,4 +1,4 @@
-"""Mutation checks for the RF audit harness. No simulator or third-party packages."""
+"""Mutation checks for the RF regression harness. No simulator or third-party packages."""
 import contextlib
 import io
 import tempfile
@@ -8,7 +8,7 @@ from pathlib import Path
 import replay
 
 
-class AuditTest(unittest.TestCase):
+class ReplayTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -17,7 +17,7 @@ class AuditTest(unittest.TestCase):
 
     def test_missing_or_duplicate_id(self):
         path = replay.root / "manifest.tsv"
-        rows = (replay.HERE / "REGRESSIONS.tsv").read_text().splitlines()
+        rows = (replay.HERE / "checks.tsv").read_text().splitlines()
         for mutant in [rows[:-1], rows[:-1] + [rows[-2]]]:
             path.write_text("\n".join(mutant))
             with self.assertRaises(ValueError):

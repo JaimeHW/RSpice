@@ -1,0 +1,47 @@
+case	comparison	target	rel_tol	abs_tol	metric
+R01	~=	-1000	1e-6	0	rc pole (rad/s)
+R02	~=	0.00025	1e-6	0	sens divider (V/ohm)
+R03	~=	5e-07	1e-6	0	sq DISTO 2f peak (V)
+R04	~=	2.5e-10	1e-6	0	sq DISTO 3f peak (V)
+R05	~=	-0.5	1e-6	0	pac11 PAC Im upper sideband
+R06	~=	-0.5	1e-6	0	pac01 PAC Im upper sideband
+R07	~=	0.375	1e-6	0	chain pac H00 MAXSIDEBAND=0
+R08	~=	0.375	1e-6	0	chain pxf H00 MAXSIDEBAND=0
+R09	~=	0.375	1e-6	0	chain pac H00 MAXSIDEBAND=1
+R10	~=	0.375	1e-6	0	chain pxf H00 MAXSIDEBAND=1
+R11	~=	0	1e-6	1e-8	casmix16_2 PSS -> PXF H20
+R12	~=	0	1e-6	1e-8	casmix32_2 PSS -> PXF H20
+R13	~=	-0.0002	1e-6	0	jhb JFET Im fundamental (A)
+R14	~=	0.001005	1e-6	0	jhb JFET DC (A)
+R15	~=	-0.0002	1e-6	0	jflip JFET Im fundamental (A)
+R16	~=	0.001005	1e-6	0	jflip JFET DC (A)
+R17	~=	0.001005	1e-6	0	jpss JFET DC (A)
+R18	~=	0.001005	1e-6	0	jqpss JFET DC (A)
+R19	~=	-0.085825403569	1e-6	0	sffmtol QPSS Im carrier (V)
+R20	~=	-0.085825403569	1e-6	0	sffm16 QPSS Im carrier (V)
+R21	~=	120	1e-6	0.1	one501 phase margin (degrees)
+R22	~=	1732.0508076	1e-3	0	one501 unity crossing (Hz)
+R23	~=	120	1e-6	0.1	oneDec phase margin (degrees)
+R24	~=	1732.0508076	1e-3	0	oneDec unity crossing (Hz)
+R25	~=	120	1e-6	0.1	pone501 phase margin (degrees)
+R26	~=	1732.0508076	1e-3	0	pone501 unity crossing (Hz)
+R27	~=	120	1e-6	0.1	poneDec phase margin (degrees)
+R28	~=	1732.0508076	1e-3	0	poneDec unity crossing (Hz)
+R29	~=	-0.18393972059	1e-6	0	rg HB Im fundamental (V)
+R30	~=	4.1440179735e-19	1e-6	0	rg PNoise PSD (V^2/Hz)
+R31	~=	-0.18393972059	1e-6	0	rg_t HB Im fundamental (V)
+R32	~=	4.1440179735e-19	1e-6	0	rg_t PNoise PSD (V^2/Hz)
+R33	~=	4.1440179735e-19	1e-6	0	rgnoise NOISE PSD (V^2/Hz)
+R34	~=	5757.7898353	1e-6	0	tiny NOISE input ASD (V/sqrt(Hz))
+R35	~=	2	1e-6	0	noise1 / noise0 stationary power
+R36	~=	3.0102999566	1e-6	0.01	osc1 phase noise rise at 1 kHz (dB)
+R37	~=	3.0102999566	1e-6	0.01	oscd phase noise rise at 1 kHz (dB)
+R38	~=	1	1e-6	0	delay_gnd / delay_vss delay PSD (Xyce)
+R39	~=	4.1440179735e-19	1e-6	0	explicit_ref PNoise PSD (V^2/Hz)
+R40	<=	1	1e-6	0	pass enforced |S11| at 2.5 GHz
+R41	~=	5	1e-6	0	interp Rn at 1 GHz (ohm)
+R42	~=	5	1e-6	0	interp Rn at 1.5 GHz (ohm)
+R43	~=	5	1e-6	0	interp Rn at 2 GHz (ohm)
+R44	~=	0	1e-6	1e-8	PXF max central transfer discrepancy
+G01	~=	2	1e-6	0	shunt matched noise factor at 290 K
+G02	require	valid probe and sweep, loop margins available, PSS retains Floquet evidence			PSTB examples in both READMEs

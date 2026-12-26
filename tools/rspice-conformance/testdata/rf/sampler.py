@@ -32,7 +32,7 @@ def run(exe, folder, driver, kind):
 
 def qualify(exe, root):
     results = {}
-    source = Path(__file__).resolve().parent.parent / "tests/mixed-corpus/c11-sc"
+    source = Path(__file__).resolve().parents[4] / "tests/mixed-corpus/c11-sc"
     deck = shutil.copytree(source, root / "clock") / "deck"
     samples = run(exe, deck, "mx", "pss")
     results["verilog_pss_max_output_error_v"] = max(abs(float(r["V(OUT)"]) - .5) for r in samples)

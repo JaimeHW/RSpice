@@ -1,8 +1,6 @@
-# Core SPICE regression suite, 25 December 2026
+# Core SPICE regressions
 
-This suite retains the original 44 CLI circuits and 12 benchmark configurations from the audit of `4d3ea3b38f40013a80b2f209f0773f554d704e45`. The baseline directory records the original results and executable identity. An empty tolerance in the historical table marks a diagnostic or an observation that had no threshold during the audit. The replay now requires a numerical result or a specific rejection on every row.
-
-See the [qualification report](qualification/README.md) for the measured results and the oscillator accuracy cost.
+The [CLI replay](replay.py) checks all 44 circuits in [cases.txt](cases.txt) for a numerical result or a specific diagnostic. The [benchmark](bench.py) also verifies the simulated values for 12 larger workloads.
 
 ## Behavior changes
 
@@ -17,7 +15,7 @@ See the [qualification report](qualification/README.md) for the measured results
 
 ## Reproducing the checks
 
-Run from the repository root. Use the same build features for paired performance comparisons. The audit build and a full catalog shipping build have different model inventories.
+Run from the repository root. Use the same build features for paired performance comparisons.
 
 ~~~sh
 cargo build --locked --release -p rspice-cli -p rspice-conformance

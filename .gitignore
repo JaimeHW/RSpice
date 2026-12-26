@@ -54,7 +54,6 @@ __pycache__/
 *.zip
 /diagnostics/
 /design/
-/docs/
 # Application design notes are kept outside the public repository.
 /crates/rspice-app/docs/
 /.codex-tools/
@@ -87,15 +86,24 @@ __pycache__/
 # is local to one clone and so never travelled with the repository.
 .claude/
 
-# Working notes. Audits, implementation plans, and agent task contracts are
-# session scratch, not product documentation, and go stale the moment the code
-# moves. Shipped docs live in README.md, SECURITY.md, the per-crate READMEs,
-# and security/.
+# Keep working notes and audit output local. Put user guidance in the root
+# or crate README and reusable regression cases in the existing test suites.
+/docs/
 /audits/
+/*_AUDIT/
+/*-audit-*/
 /*_AUDIT.md
 /*_IMPLEMENTATION_PLAN.md
 /*_IMPLEMENTATION_PROMPT.md
 /*_PLAN.md
+/*_PLAN_*.md
+/*_ROADMAP.md
+/*_RESULTS_*.md
+/*_CHECKS*.tsv
+/*_TASKS_*.tsv
+/*_WORK_ITEMS_*.tsv
+/*_REGRESSIONS_*.tsv
+/*_CASES_*.tsv
 /*_DECISION.md
 /*_MATRIX.md
 /DEVICE_SUPPORT_RELEASE_MATRIX.md

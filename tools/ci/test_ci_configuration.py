@@ -624,7 +624,7 @@ class CiConfigurationTests(unittest.TestCase):
             ("quality", "core-engine-20261225/test_replay.py", "checkout"),
             ("test-linux", "--test core_engine --test core_engine_20261220 --test core_engine_20261225", "toolchain"),
             ("test-linux", "core-engine/replay.py target/debug/rspice", "engine-cli"),
-            ("test-linux", "RF_AUDIT/replay.py target/debug/rspice", "engine-cli"),
+            ("test-linux", "testdata/rf/replay.py target/debug/rspice", "engine-cli"),
             ("test-linux", "core-engine-20261220/replay.py target/debug/rspice", "engine-cli"),
             ("test-linux", "core-engine-20261225/replay.py target/debug/rspice", "engine-cli"),
         ):

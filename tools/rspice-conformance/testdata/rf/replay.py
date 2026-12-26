@@ -1,8 +1,8 @@
 """Independent numerical probes for RSpice. Python 3.10+, standard library only.
 
 Pass an absolute or relative path to a built rspice executable. The default
-exit code is 1 for discrepancies and 2 for incomplete runs. --bench adds
-scaling experiments. --out preserves raw files in a new directory.
+exit code is 1 for discrepancies and 2 for incomplete runs. --out preserves
+raw files in a new directory. Use benchmark.py for timing comparisons.
 """
 
 import argparse
@@ -18,6 +18,7 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
 IDS = {f"R{i:02}" for i in range(1, 45)} | {"G01", "G02"}
 
 
@@ -30,7 +31,7 @@ def inventory(path):
     return rules
 
 
-rules = inventory(HERE / "REGRESSIONS.tsv")
+rules = inventory(HERE / "checks.tsv")
 results = {}
 
 
@@ -246,7 +247,7 @@ def run_checks():
     check("shunt matched noise factor at 290 K", [p["noiseFactor"] for p in shunt], 2)
     for i, guide in enumerate(("README.md", "crates/rspice-core/README.md")):
         name = f"guide{i}"
-        document = (HERE.parent / guide).read_text(encoding="utf-8")
+        document = (ROOT / guide).read_text(encoding="utf-8")
         deck, = re.findall(r"```spice\n(\* Periodic loop gain\n.*?\.end)\n```", document, re.S)
         (root / (name + ".cir")).write_text(deck+"\n", encoding="utf-8")
         simulate(name, "json")
@@ -269,52 +270,20 @@ def run_checks():
                for a, b in zip(left, right))
     check("PXF max central transfer discrepancy", diff, 0, atol=1e-8)
 
-def benchmark():
-    def measure(name, fmt="csv"):
-        _, log = simulate(name, fmt)
-        return float(re.search(r"Simulation complete in ([0-9.]+)s", log)[1])
-
-    def compare(first, second, fmt="csv"):
-        a, b = [], []
-        for i in range(3):
-            for case in ((first, second) if i % 2 == 0 else (second, first)):
-                (a if case == first else b).append(measure(case, fmt))
-        for case, v in ((first, a), (second, b)):
-            print(f"TIME  {case:22} median {statistics.median(v):.3f} s    {v}")
-
-    compare("pxf_single", "pxf_many")
-    deck = (root / "cross.cir").read_text()
-    for n in (501, 1001, 2001):
-        high = deck.replace("lin 101 1 101", f"lin {n} 1 {n}")
-        (root / f"cross{n}.cir").write_text(high)
-        (root / f"none{n}.cir").write_text(high.replace("ctrl 0 -2", "ctrl 0 -1"))
-        compare(f"cross{n}", f"none{n}", "json")
-
-    for n in (64, 128, 256, 512):
-        name = f"fanout{n}"
-        legs = "".join(f"R{i} inp n{i} 1k\nC{i} n{i} 0 {101+(i-1)%64}n\n" for i in range(1, n+1))
-        (root / (name + ".cir")).write_text("RC fanout\nV1 inp 0 SIN(0 1 1k)\n" + legs +
-            ".PSS FUND=1k HARMS=8 POINTS=64 TSTABPERIODS=1\n.end\n")
-        times = [measure(name) for _ in range(3)]
-        print(f"TIME  {name:22} median {statistics.median(times):.3f} s    {times}")
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--out", type=Path, help="new directory to keep decks and generated results")
-    parser.add_argument("--bench", action="store_true")
     args = parser.parse_args()
     exe = args.executable.resolve(strict=True)
     print(subprocess.check_output([exe, "--version"], text=True).strip())
 
     with tempfile.TemporaryDirectory(prefix="rf-probes-") as tmp:
         root = args.out.resolve() if args.out else Path(tmp) / "run"
-        shutil.copytree(Path(__file__).resolve().parent / "decks", root)
+        shutil.copytree(HERE / "decks", root)
         try:
             run_checks()
-            if args.bench:
-                benchmark()
         except Exception as e:
             print(f"INCOMPLETE  {type(e).__name__}  {e}")
             raise SystemExit(2) from e

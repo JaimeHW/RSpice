@@ -1,6 +1,6 @@
 """Paired RF workload timings with process peak working sets on Windows.
 
-python RF_AUDIT/benchmark.py BASELINE CANDIDATE --runs 5 --out target/rf-cost.json
+python tools/rspice-conformance/testdata/rf/benchmark.py BASELINE CANDIDATE --runs 5 --out target/rf-cost.json
 Each simulation starts a cold CLI process. Timing excludes result parsing.
 """
 import argparse
