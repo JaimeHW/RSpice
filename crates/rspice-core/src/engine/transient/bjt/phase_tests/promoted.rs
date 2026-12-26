@@ -45,7 +45,7 @@ fn accepted_history(circuit: &crate::CircuitData, solution: &[Value]) -> BjtTran
         .legacy_forward_transport_branch(&history.dynamic_internal_prev[0])
         .unwrap()
         .current;
-    history.phase[0] = Some(delay_history(device, forward));
+    history.excess_phase[0] = Some(settled_network(device, forward));
     history
 }
 
@@ -310,14 +310,14 @@ fn one_promoted_pass_stamps_the_bits_of_the_newton_and_correction_passes() {
                                 tied,
                                 "{case}"
                             );
-                            history.phase[index] = phase.then(|| {
+                            history.excess_phase[index] = phase.then(|| {
                                 let forward = device
                                     .legacy_forward_transport_branch(
                                         &history.dynamic_internal_prev[index],
                                     )
                                     .unwrap()
                                     .current;
-                                delay_history(device, forward)
+                                settled_network(device, forward)
                             });
                         }
                         let mut raw = solution.clone();
@@ -645,31 +645,17 @@ fn gp_phase_promoted_one_step_includes_previous_physical_phase_current() {
         let mut solution = initial_state(&circuit, &previous);
         let mut history = accepted_history(&circuit, &solution);
         let delay = device.legacy_excess_phase_delay();
-        let forward = history.phase[0]
-            .as_ref()
-            .unwrap()
-            .accepted_samples()
-            .next_back()
-            .unwrap()
-            .1;
-        history.phase[0] = Some(
-            DelayBuffer::from_checkpoint(DelayCheckpoint {
-                event_orders: Vec::new(),
-                left_limits: Vec::new(),
-                configuration: Some(DelayConfiguration::Fixed { delay }),
-                samples: vec![(0.0, 0.8 * forward), (2.0 * delay, forward)],
-            })
-            .unwrap(),
-        );
+        let accepted = history.excess_phase[0].as_mut().unwrap();
+        let forward = accepted.input;
+        accepted.states = [0.9 * forward, 0.8 * forward];
         let mut without_phase = history.clone();
-        without_phase.phase[0] = None;
+        without_phase.excess_phase[0] = None;
         solution[1] += p * 0.01;
         let (_, internal, _) = circuit.bjts.devices[0].mna_charge_state_at_solution(&solution);
         let now = forward_reference(&device, p, &internal);
-        for (factor, correction) in [
-            (2.5, 0.95 * forward - now),
-            (4.0, 0.5 * forward - 0.5 * now),
-        ] {
+        for factor in [2.5, 4.0] {
+            let delayed =
+                integrated([0.9 * forward, 0.8 * forward], [forward, now], factor - 2.0)[1];
             let enabled = sample(
                 &mut circuit,
                 &solution,
@@ -686,7 +672,7 @@ fn gp_phase_promoted_one_step_includes_previous_physical_phase_current() {
                 factor * delay,
                 true,
             );
-            let expected = 0.5 * correction - 0.05 * forward;
+            let expected = 0.5 * (delayed - now) + 0.5 * (0.8 * forward - forward);
             for (row, sign) in [(0, 1.0), (1, 0.0), (2, -1.0)] {
                 let actual = enabled.residual[row] - disabled.residual[row];
                 assert!(
@@ -695,192 +681,6 @@ fn gp_phase_promoted_one_step_includes_previous_physical_phase_current() {
                     sign * expected
                 );
             }
-        }
-    }
-}
-
-#[test]
-fn gp_right_trial_promoted_stamp_matches_physical_current_and_tangent() {
-    for polarity in [1.0, -1.0] {
-        for private in [false, true] {
-            let device = transistor(polarity, private, 1.0);
-            let incoming = device.charge_snapshot(polarity * 2.0, polarity * 0.67, 0.0, 0.0);
-            let left = forward_reference(&device, polarity, &incoming.reduction.internal_voltages);
-            let delay = device.legacy_excess_phase_delay();
-            let mut history = DelayBuffer::new(0);
-            history
-                .accept_sample(0.0, 0.25 * left, delay, None)
-                .unwrap();
-            let accepted = history.clone();
-            let phase = BjtPhaseTrial {
-                history: (&history).into(),
-                time: 2.5 * delay,
-                left_limit: Some(left),
-                incoming_from: None,
-            };
-            let mut circuit = promoted_circuit(&device);
-            let right = device.charge_snapshot(polarity * 2.0, polarity * 0.69, 0.0, 0.0);
-            let solution = initial_state(&circuit, &right);
-            let collector = circuit.bjts.devices[0].mna_internal_node(BJT_VCX_STATE_INDEX) - 1;
-            let emitter = circuit.bjts.devices[0].mna_internal_node(BJT_VEI_STATE_INDEX) - 1;
-            for one_step in [false, true] {
-                let weight = if one_step { 0.5 } else { 1.0 };
-                let (_, internal, _) =
-                    circuit.bjts.devices[0].mna_charge_state_at_solution(&solution);
-                let expected =
-                    weight * (0.7 * left - forward_reference(&device, polarity, &internal));
-                let mut sample = |values: &[Value]| {
-                    let mut matrix = Engine::default().build_matrix(&circuit).unwrap();
-                    circuit.link_indices(&matrix);
-                    // The builder seeds a diagonal GMIN. This fixture reads
-                    // the phase stamp alone, so retain its pattern but clear
-                    // the unrelated baseline conductance before loading it.
-                    matrix.values_mut().fill(0.0);
-                    circuit.bjts.devices[0].update_mna_static_probe(values);
-                    let mut rhs = vec![0.0; values.len()];
-                    phase
-                        .stamp_promoted(
-                            &circuit.bjts.devices[0],
-                            &mut charge_stamper::BjtLoadTargets::single(
-                                &mut StaticMatrixChargeStamper {
-                                    matrix: &mut matrix,
-                                    rhs: &mut rhs,
-                                },
-                                None,
-                            ),
-                            one_step,
-                        )
-                        .unwrap();
-                    let residual = matrix.residual_vector(values, &rhs).unwrap();
-                    let mut a = vec![vec![0.0; values.len()]; values.len()];
-                    let positions: Vec<_> = matrix.stored_positions().collect();
-                    for (row, column) in positions {
-                        let offset = matrix.get_index(row, column).unwrap().offset();
-                        a[row][column] = matrix.values_mut()[offset];
-                    }
-                    Sample { a, residual }
-                };
-                let actual = sample(&solution);
-                for (row, sign) in [(collector, 1.0), (emitter, -1.0)] {
-                    assert!(
-                        (actual.residual[row] - sign * expected).abs() < 1e-14,
-                        "polarity={polarity} private={private} one_step={one_step} row={row}: {} != {}",
-                        actual.residual[row],
-                        sign * expected
-                    );
-                    for column in 0..solution.len() {
-                        let h = 1e-7;
-                        let mut plus = solution.clone();
-                        let mut minus = solution.clone();
-                        plus[column] += h;
-                        minus[column] -= h;
-                        let tangent = (sample(&plus).residual[row] - sample(&minus).residual[row])
-                            / (2.0 * h);
-                        assert!(
-                            (actual.a[row][column] - tangent).abs() < 2e-12 + 2e-7 * tangent.abs(),
-                            "polarity={polarity} private={private} one_step={one_step} row={row} column={column}"
-                        );
-                    }
-                }
-            }
-            assert_eq!(history, accepted);
-        }
-    }
-}
-
-#[test]
-fn gp_phase_event_context_reaches_complete_promoted_companion_assembly() {
-    let coeff = CompanionCoefficients::backward_euler();
-    for polarity in [1.0, -1.0] {
-        for private in [false, true] {
-            let device = transistor(polarity, private, 1.0);
-            let left_state = device.charge_snapshot(polarity * 2.0, polarity * 0.67, 0.0, 0.0);
-            let mut circuit = promoted_circuit(&device);
-            let initial = initial_state(&circuit, &left_state);
-            let mut history = accepted_history(&circuit, &initial);
-            let anchor = history.phase[0]
-                .as_ref()
-                .unwrap()
-                .accepted_samples()
-                .next_back()
-                .unwrap()
-                .1;
-            let delay = device.legacy_excess_phase_delay();
-            let mut buffer = DelayBuffer::new(0);
-            buffer.accept_sample(0.0, anchor, delay, None).unwrap();
-            buffer
-                .accept_discontinuity(2.0 * delay, anchor, 3.0 * anchor, delay, None)
-                .unwrap();
-            let arrival = buffer
-                .next_discontinuity_after(2.0 * delay)
-                .unwrap()
-                .unwrap();
-            history.phase[0] = Some(buffer);
-            let accepted = history.clone();
-            let right = device.charge_snapshot(polarity * 2.0, polarity * 0.69, 0.0, 0.0);
-            let solution = initial_state(&circuit, &right);
-            circuit.bjts.devices[0].update_mna_static_probe(&solution);
-            let (_, internal, _) = circuit.bjts.devices[0].mna_charge_state_at_solution(&solution);
-            let current = forward_reference(&device, polarity, &internal);
-            let collector = circuit.bjts.devices[0].mna_internal_node(BJT_VCX_STATE_INDEX) - 1;
-            let emitter = circuit.bjts.devices[0].mna_internal_node(BJT_VEI_STATE_INDEX) - 1;
-            let limits = [Some(anchor)];
-            for one_step in [false, true] {
-                let weight = if one_step { 0.5 } else { 1.0 };
-                for (time, context, difference) in [
-                    (
-                        arrival,
-                        BjtPhaseContext {
-                            incoming_from: Some(arrival),
-                            input_left_limits: None,
-                        },
-                        -2.0 * anchor,
-                    ),
-                    (
-                        4.5 * delay,
-                        BjtPhaseContext {
-                            incoming_from: None,
-                            input_left_limits: Some(&limits),
-                        },
-                        0.6 * (anchor - current),
-                    ),
-                ] {
-                    let ordinary = sample_cached_on_side(
-                        &mut circuit,
-                        &solution,
-                        &history,
-                        &coeff,
-                        time,
-                        one_step,
-                        Default::default(),
-                    );
-                    let sided = sample_cached_on_side(
-                        &mut circuit,
-                        &solution,
-                        &history,
-                        &coeff,
-                        time,
-                        one_step,
-                        context,
-                    );
-                    for row in 0..solution.len() {
-                        let sign = if row == collector {
-                            1.0
-                        } else if row == emitter {
-                            -1.0
-                        } else {
-                            0.0
-                        };
-                        let actual = sided.residual[row] - ordinary.residual[row];
-                        let expected = sign * weight * difference;
-                        assert!(
-                            (actual - expected).abs() < 1e-13,
-                            "polarity={polarity} private={private} order2={one_step} row={row}: {actual} != {expected}"
-                        );
-                    }
-                }
-            }
-            assert_eq!(history, accepted);
         }
     }
 }

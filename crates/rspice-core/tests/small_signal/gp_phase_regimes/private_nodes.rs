@@ -17,7 +17,9 @@ struct Forcing {
     initial: [f64; 3],
     cosine: Vec<[f64; 3]>,
     sine: Vec<[f64; 3]>,
-    delayed: Vec<f64>,
+    /// The cosine and the sine of the network's own decaying oscillation,
+    /// from rest before zero.
+    settling: [f64; 2],
 }
 
 fn undelayed_forcing(regime: Regime, time: f64, dialect: SpiceDialect) -> ([f64; 3], f64) {
@@ -42,21 +44,40 @@ impl Forcing {
             initial: std::array::from_fn(|i| initial[i] + Self::phase_weight(i) * phase),
             cosine: vec![[0.0; 3]; HARMONICS],
             sine: vec![[0.0; 3]; HARMONICS],
-            delayed: vec![0.0; HARMONICS],
+            settling: [0.0; 2],
         };
+        let mut transport = vec![0.0; HARMONICS];
         for sample in 0..SAMPLES {
             let theta = std::f64::consts::TAU * sample as f64 / SAMPLES as f64;
             let (current, forward) =
                 undelayed_forcing(regime, PERIOD * sample as f64 / SAMPLES as f64, dialect);
-            for harmonic in 0..HARMONICS {
+            for (harmonic, amplitude) in transport.iter_mut().enumerate() {
                 let (sin, cos) = ((harmonic + 1) as f64 * theta).sin_cos();
                 for (i, &value) in current.iter().enumerate() {
                     result.cosine[harmonic][i] += 2.0 / SAMPLES as f64 * value * cos;
                     result.sine[harmonic][i] += 2.0 / SAMPLES as f64 * value * sin;
                 }
-                result.delayed[harmonic] += 2.0 / SAMPLES as f64 * forward * cos;
+                *amplitude += 2.0 / SAMPLES as f64 * forward * cos;
             }
         }
+        // Each harmonic a*cos(n*w*t) of the transport current leaves the
+        // network as a*Re(H*exp(j*n*w*t)), and what those miss of a start at
+        // rest settles with the network's own poles, (-3 +- j sqrt 3)/(2T).
+        let [mut value, mut rate] = [0.0; 2];
+        for (harmonic, &amplitude) in transport.iter().enumerate() {
+            let x = std::f64::consts::TAU * (harmonic + 1) as f64 / PERIOD * DELAY;
+            let (re, im) = (1.0 - x * x / 3.0, x);
+            let size = re * re + im * im;
+            let [through, across] = [re / size, -im / size];
+            value += amplitude * (1.0 - through);
+            rate += amplitude * x * across;
+            for i in 0..3 {
+                let weight = Self::phase_weight(i) * amplitude;
+                result.cosine[harmonic][i] += weight * through;
+                result.sine[harmonic][i] -= weight * across;
+            }
+        }
+        result.settling = [value, (1.5 * value + rate) / 0.75f64.sqrt()];
         // Remove summation noise, with the total discarded amplitude far
         // below the independently checked forcing accuracy below.
         for coefficient in result
@@ -64,19 +85,18 @@ impl Forcing {
             .iter_mut()
             .flatten()
             .chain(result.sine.iter_mut().flatten())
-            .chain(&mut result.delayed)
         {
             if coefficient.abs() < 1e-16 {
                 *coefficient = 0.0;
             }
         }
-        // Off-grid checks also cover the constant delayed prehistory and its
-        // onset. This tolerance is orders tighter than the circuit accuracy
+        // Off-grid checks also cover the settling from rest. This tolerance is orders tighter than the circuit accuracy
         // gate; a truncated/aliased forcing cannot masquerade as solver error.
+        let mut network = Delayed::new(|time| regime.state(time, dialect).forward_transport);
         for sample in 0..1025 {
             let time = STOP * sample as f64 / 1024.0;
             let (current, _) = undelayed_forcing(regime, time, dialect);
-            let phase = regime.state(time - DELAY, dialect).forward_transport;
+            let phase = network.at(time);
             for (i, actual) in result.at(time).into_iter().enumerate() {
                 let expected = current[i] + Self::phase_weight(i) * phase;
                 assert!(
@@ -93,15 +113,17 @@ impl Forcing {
     }
 
     fn at(&self, time: f64) -> [f64; 3] {
-        let mut result = self.initial;
+        let (sin, cos) = (0.75f64.sqrt() * time / DELAY).sin_cos();
+        let decay = (-1.5 * time / DELAY).exp();
+        let [value, rate] = self.settling;
+        let settling = decay * (value * cos + rate * sin) - value;
+        let mut result: [f64; 3] =
+            std::array::from_fn(|i| self.initial[i] + Self::phase_weight(i) * settling);
         for harmonic in 0..HARMONICS {
             let omega = std::f64::consts::TAU * (harmonic + 1) as f64 / PERIOD;
             let (sin, cos) = (omega * time).sin_cos();
-            let delayed = self.delayed[harmonic] * ((omega * (time - DELAY).max(0.0)).cos() - 1.0);
             for (i, value) in result.iter_mut().enumerate() {
-                *value += self.cosine[harmonic][i] * (cos - 1.0)
-                    + self.sine[harmonic][i] * sin
-                    + Self::phase_weight(i) * delayed;
+                *value += self.cosine[harmonic][i] * (cos - 1.0) + self.sine[harmonic][i] * sin;
             }
         }
         result
@@ -122,25 +144,49 @@ fn deck(regime: Regime, polarity: f64, dialect: SpiceDialect) -> Netlist {
     );
     for (i, name) in ["c", "b", "e"].into_iter().enumerate() {
         writeln!(text, "V{name} {name} drive_{name} 0\nR{name} drive_{name} 0 {}\nI{name}dc 0 drive_{name} {:.17e}", LOAD[i], polarity * forcing.initial[i]).unwrap();
-        for harmonic in 0..HARMONICS {
-            for (suffix, coefficient, delay, cosine) in [
-                ("cos", forcing.cosine[harmonic][i], 0.0, true),
-                ("sin", forcing.sine[harmonic][i], 0.0, false),
-                (
-                    "delay",
-                    Forcing::phase_weight(i) * forcing.delayed[harmonic],
-                    DELAY,
-                    true,
-                ),
-            ] {
-                if coefficient == 0.0 {
-                    continue;
-                }
-                let amplitude = polarity * coefficient;
-                let offset = if cosine { -amplitude } else { 0.0 };
-                let phase = if cosine { 90 } else { 0 };
-                writeln!(text, "I{name}{suffix}{harmonic} 0 drive_{name} DC 0 SIN({offset:.17e} {amplitude:.17e} {:.17e} {delay:.17e} 0 {phase})", (harmonic + 1) as f64 / PERIOD).unwrap();
+        let mut source = |suffix: String,
+                          coefficient: f64,
+                          frequency: f64,
+                          damping: f64,
+                          cosine| {
+            if coefficient == 0.0 {
+                return;
             }
+            let amplitude = polarity * coefficient;
+            let offset = if cosine { -amplitude } else { 0.0 };
+            let phase = if cosine { 90 } else { 0 };
+            writeln!(text, "I{name}{suffix} 0 drive_{name} DC 0 SIN({offset:.17e} {amplitude:.17e} {frequency:.17e} 0 {damping:.17e} {phase})").unwrap();
+        };
+        for harmonic in 0..HARMONICS {
+            let frequency = (harmonic + 1) as f64 / PERIOD;
+            source(
+                format!("cos{harmonic}"),
+                forcing.cosine[harmonic][i],
+                frequency,
+                0.0,
+                true,
+            );
+            source(
+                format!("sin{harmonic}"),
+                forcing.sine[harmonic][i],
+                frequency,
+                0.0,
+                false,
+            );
+        }
+        let own = 0.75f64.sqrt() / (std::f64::consts::TAU * DELAY);
+        for (suffix, coefficient, cosine) in [
+            ("value", forcing.settling[0], true),
+            ("rate", forcing.settling[1], false),
+        ] {
+            let weight = Forcing::phase_weight(i);
+            source(
+                suffix.into(),
+                weight * coefficient,
+                own,
+                1.5 / DELAY,
+                cosine,
+            );
         }
     }
     text.push_str(".end\n");
@@ -158,7 +204,6 @@ struct PrivateError {
 
 fn run_private(regime: Regime, polarity: f64, dialect: SpiceDialect, step: f64) -> PrivateError {
     let mut config = SimulationConfig {
-        gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
         integration_method: IntegrationMethod::Trapezoidal,
         ..SimulationConfig::default().with_spice_dialect(dialect)
     };
@@ -177,9 +222,10 @@ fn run_private(regime: Regime, polarity: f64, dialect: SpiceDialect, step: f64) 
         voltage: [0.0; 3],
     };
     assert_eq!(result.time.last(), Some(&STOP));
+    let mut network = Delayed::new(|time| regime.state(time, dialect).forward_transport);
     for (index, &time) in result.time.iter().enumerate() {
         let state = regime.state(time, dialect);
-        let phase = regime.state(time - DELAY, dialect).forward_transport;
+        let phase = network.at(time);
         let (qbe_rate, qbc_rate) = ChargeLaw::BIASED.rates(&state);
         let ic = phase - state.reverse / state.charge_factor - state.reverse / BR - qbc_rate;
         let ib = state.forward / BF + state.reverse / BR + qbe_rate + qbc_rate;
@@ -223,7 +269,7 @@ fn run_private(regime: Regime, polarity: f64, dialect: SpiceDialect, step: f64) 
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn gp_exact_delay_solves_biased_charge_through_private_terminal_resistances() {
+fn gp_excess_phase_solves_biased_charge_through_private_terminal_resistances() {
     for dialect in [
         SpiceDialect::Ngspice,
         SpiceDialect::Xyce,

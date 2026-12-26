@@ -1,38 +1,18 @@
 //! Independent GP transport/charge laws under prescribed terminal voltages.
 //!
-//! The forward phase operator acts on I_BE / Q_B, including Early effect and
-//! both high-injection terms. Reverse transport remains instantaneous. These
-//! oracles use algebra and the published ngspice Weil recurrence, never core
-//! device, charge, phase or interpolation helpers.
-//!
-//! Local equation reference: ngspice-46 src/spicelib/devices/bjt/bjtload.c,
-//! base charge, excess phase and forward diffusion charge sections. The exact
-//! delay oracle evaluates the prescribed input at t - delay analytically;
-//! ngspice's discrete recurrence is a separate phase law.
+//! Excess phase filters I_BE / Q_B, including Early effect and both
+//! high-injection terms, by `1 / (1 + sT + (sT)^2 / 3)`. Reverse transport
+//! remains instantaneous. These references use algebra and their own
+//! integration of that filter, never core device, charge or phase helpers.
 
-use rspice_core::NoAbort;
-use rspice_core::engine::{TransientCheckpoint, TransientCheckpointEncoding, TransientResult};
+use rspice_core::engine::TransientResult;
 use rspice_core::numerics::integration::IntegrationMethod;
-use rspice_core::{Engine, GpTransientPhaseModel, Netlist, SimulationConfig, SpiceDialect};
+use rspice_core::{Engine, Netlist, SimulationConfig, SpiceDialect};
 
-#[path = "gp_phase_regimes/behavioral.rs"]
-mod behavioral;
-#[path = "gp_phase_regimes/capacitor_ic.rs"]
-mod capacitor_ic;
 #[path = "gp_phase_regimes/charge.rs"]
 mod charge;
-#[path = "gp_phase_regimes/controlled.rs"]
-mod controlled;
-#[path = "gp_phase_regimes/coverage_gaps.rs"]
-mod coverage_gaps;
-#[path = "gp_phase_regimes/current_controlled.rs"]
-mod current_controlled;
-#[path = "gp_phase_regimes/diodes.rs"]
-mod diodes;
 #[path = "gp_phase_regimes/magnetic.rs"]
 mod magnetic;
-#[path = "gp_phase_regimes/nodal_voltage.rs"]
-mod nodal_voltage;
 #[path = "gp_phase_regimes/private_nodes.rs"]
 mod private_nodes;
 #[path = "gp_phase_regimes/static_private.rs"]
@@ -112,56 +92,46 @@ fn diode(voltage: f64, vt: f64, dialect: SpiceDialect) -> (f64, f64) {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn gp_clamped_uic_preserves_tight_charge_tolerance() {
-    use rspice_core::engine::TransientStartupMode;
-    for dialect in [
-        SpiceDialect::Ngspice,
-        SpiceDialect::Xyce,
-        SpiceDialect::BestAvailable,
-    ] {
-        for polarity in [1.0, -1.0] {
-            let kind = if polarity > 0.0 { "NPN" } else { "PNP" };
-            let deck = Netlist::parse(&format!(
-                "clamped GP UIC\nVC c 0 {}\nVB b 0 DC {} SIN({} {} 1G)\nQ1 c b 0 qm\n.model qm {kind}(IS=1e-16 BF=100 BR=1 TF=1n PTF=57.29577951308232)\n.options GMIN=0 RELTOL=1e-7 ABSTOL=1e-16 VNTOL=1e-10 CHGTOL=1e-26\n.save v(b) i(vc) i(vb)\n.end\n",
-                2.0 * polarity, 0.7 * polarity, 0.7 * polarity, 1e-6 * polarity,
-            )).unwrap();
-            let mut config = SimulationConfig {
-                gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
-                ..SimulationConfig::default().with_spice_dialect(dialect)
-            };
-            config.convergence_config.gmin_target = 0.0;
-            let engine = Engine::new(config);
-            let result = engine
-                .run_tran_with_startup_mode_and_abort(
-                    &deck,
-                    2.5e-9,
-                    4e-12,
-                    TransientStartupMode::Uic,
-                    &NoAbort,
-                )
-                .unwrap_or_else(|error| panic!("{dialect:?}/{polarity}: {error}"));
-            behavioral::check(&result, dialect, polarity, None, "vb", true);
-            let impulse = result
-                .current_impulses
-                .as_ref()
-                .unwrap()
-                .iter()
-                .find(|trace| {
-                    matches!(&trace.owner, rspice_core::CurrentImpulseOwner::Branch { branch_name }
-                    if branch_name.eq_ignore_ascii_case("vb"))
-                })
-                .unwrap();
-            let startup = impulse
-                .points
-                .iter()
-                .find(|point| point.time == 0.0)
-                .unwrap();
-            let expected = -polarity * TF * diode(0.7, THERMAL_VOLTAGE, dialect).0;
-            assert!((startup.charge_coulombs - expected).abs() < 1e-26 + 1e-10 * expected.abs());
-            assert_eq!(engine.convergence_quality().force_accepted_points, 0);
+/// The output of the excess-phase network driven by a current that is given
+/// at every time and was steady before zero.
+pub(crate) struct Delayed<F: Fn(f64) -> f64> {
+    input: F,
+    time: f64,
+    states: [f64; 2],
+}
+
+impl<F: Fn(f64) -> f64> Delayed<F> {
+    pub(crate) fn new(input: F) -> Self {
+        let states = [input(0.0); 2];
+        Self {
+            input,
+            time: 0.0,
+            states,
         }
+    }
+
+    /// The output at `time`, which never goes back. The classical
+    /// Runge-Kutta rule in steps of a 250th of the delay keeps the error
+    /// below 1e-10 of the current, far inside every bound here.
+    pub(crate) fn at(&mut self, time: f64) -> f64 {
+        let steps = ((time - self.time) / DELAY * 250.0).ceil();
+        let (start, h) = (self.time, (time - self.time) / steps.max(1.0));
+        let slope =
+            |t: f64, [x1, x2]: [f64; 2]| [((self.input)(t) - x2) / DELAY, 3.0 * (x1 - x2) / DELAY];
+        let along = |x: [f64; 2], k: [f64; 2], h: f64| [x[0] + h * k[0], x[1] + h * k[1]];
+        let mut x = self.states;
+        for i in 0..steps as usize {
+            let t = start + i as f64 * h;
+            let k1 = slope(t, x);
+            let k2 = slope(t + 0.5 * h, along(x, k1, 0.5 * h));
+            let k3 = slope(t + 0.5 * h, along(x, k2, 0.5 * h));
+            let k4 = slope(t + h, along(x, k3, h));
+            for j in 0..2 {
+                x[j] += h / 6.0 * (k1[j] + 2.0 * (k2[j] + k3[j]) + k4[j]);
+            }
+        }
+        (self.time, self.states) = (time, x);
+        x[1]
     }
 }
 
@@ -233,7 +203,6 @@ fn compare(
     regime: Regime,
     polarity: f64,
     dialect: SpiceDialect,
-    model: GpTransientPhaseModel,
     charge: ChargeLaw,
 ) -> Error {
     let collector = result.try_branch_current_waveform_named("vc").unwrap();
@@ -247,36 +216,11 @@ fn compare(
         kcl: 0.0,
         kcl_budget_fraction: 0.0,
     };
-    let mut previous = regime.state(0.0, dialect).forward_transport;
-    let mut older = previous;
-    let mut previous_step = 0.0;
+    let mut network = Delayed::new(|time| regime.state(time, dialect).forward_transport);
     assert_eq!(result.time.last(), Some(&STOP));
     for (index, &time) in result.time.iter().enumerate() {
         let state = regime.state(time, dialect);
-        let delayed = if model == GpTransientPhaseModel::ExactDelay {
-            regime
-                .state((time - DELAY).max(0.0), dialect)
-                .forward_transport
-        } else if index == 0 {
-            previous
-        } else {
-            // ngspice-46 bjtload.c: the recurrence acts on the complete
-            // nonlinear I_BE/Q_B input, on this actual accepted interval.
-            let step = result.step_sizes[index];
-            let ratio = if previous_step == 0.0 {
-                1.0
-            } else {
-                step / previous_step
-            };
-            let a = step / DELAY;
-            let next = (previous * (1.0 + ratio + 3.0 * a) - older * ratio
-                + 3.0 * a * a * state.forward_transport)
-                / (1.0 + 3.0 * a + 3.0 * a * a);
-            older = previous;
-            previous = next;
-            previous_step = step;
-            next
-        };
+        let delayed = network.at(time);
         // Depletion capacitances are zero. Forward diffusion charge resides
         // between B and E; reverse transit charge resides between B and C.
         let (forward_rate, reverse_rate) = charge.rates(&state);
@@ -298,7 +242,7 @@ fn compare(
         error.kcl_budget_fraction = error.kcl_budget_fraction.max(kcl / kcl_budget);
         assert!(
             kcl < kcl_budget,
-            "{regime:?}/{dialect:?}/{model:?}/polarity={polarity}/t={time}/dt={}: terminal KCL {}, {}, {}; expected C={expected_collector}, B={expected_base}",
+            "{regime:?}/{dialect:?}/polarity={polarity}/t={time}/dt={}: terminal KCL {}, {}, {}; expected C={expected_collector}, B={expected_base}",
             result.step_sizes[index],
             collector[index],
             base[index],
@@ -308,46 +252,27 @@ fn compare(
     error
 }
 
-fn run(
-    regime: Regime,
-    polarity: f64,
-    dialect: SpiceDialect,
-    model: GpTransientPhaseModel,
-    step: f64,
-) -> Error {
-    run_with_charge(
-        regime,
-        polarity,
-        dialect,
-        model,
-        step,
-        ChargeLaw::UNMODULATED,
-    )
-}
-
 fn run_with_charge(
     regime: Regime,
     polarity: f64,
     dialect: SpiceDialect,
-    model: GpTransientPhaseModel,
     step: f64,
     charge: ChargeLaw,
 ) -> Error {
     let mut config = SimulationConfig {
-        gp_transient_phase_model: model,
         integration_method: IntegrationMethod::Trapezoidal,
         ..SimulationConfig::default().with_spice_dialect(dialect)
     };
     config.convergence_config.gmin_target = 0.0;
     let result = Engine::new(config)
         .run_tran(&regime.deck(polarity, charge), STOP, step)
-        .unwrap_or_else(|error| panic!("{regime:?}/{dialect:?}/{model:?}/{polarity}: {error}"));
-    compare(&result, regime, polarity, dialect, model, charge)
+        .unwrap_or_else(|error| panic!("{regime:?}/{dialect:?}/{polarity}: {error}"));
+    compare(&result, regime, polarity, dialect, charge)
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn gp_exact_phase_tracks_nonlinear_transport_and_instantaneous_reverse_current() {
+fn gp_excess_phase_filters_nonlinear_transport_and_leaves_reverse_current_alone() {
     for dialect in [
         SpiceDialect::Ngspice,
         SpiceDialect::Xyce,
@@ -355,20 +280,9 @@ fn gp_exact_phase_tracks_nonlinear_transport_and_instantaneous_reverse_current()
     ] {
         for polarity in [1.0, -1.0] {
             for regime in REGIMES {
-                let coarse = run(
-                    regime,
-                    polarity,
-                    dialect,
-                    GpTransientPhaseModel::ExactDelay,
-                    4e-11,
-                );
-                let fine = run(
-                    regime,
-                    polarity,
-                    dialect,
-                    GpTransientPhaseModel::ExactDelay,
-                    4e-12,
-                );
+                let run =
+                    |step| run_with_charge(regime, polarity, dialect, step, ChargeLaw::UNMODULATED);
+                let (coarse, fine) = (run(4e-11), run(4e-12));
                 eprintln!(
                     "{}/{dialect:?}/{polarity}: coarse={coarse:?}, fine={fine:?}",
                     regime.name
@@ -391,82 +305,6 @@ fn gp_exact_phase_tracks_nonlinear_transport_and_instantaneous_reverse_current()
                     assert!(fine.collector < 0.7 * coarse.collector);
                     assert!(fine.base < 0.7 * coarse.base);
                 }
-            }
-        }
-    }
-}
-
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-#[cfg_attr(not(target_arch = "wasm32"), test)]
-fn gp_weil_phase_tracks_the_nonlinear_recurrence_across_operating_regimes() {
-    for dialect in [
-        SpiceDialect::Ngspice,
-        SpiceDialect::Xyce,
-        SpiceDialect::BestAvailable,
-    ] {
-        for polarity in [1.0, -1.0] {
-            for regime in REGIMES {
-                let error = run(
-                    regime,
-                    polarity,
-                    dialect,
-                    GpTransientPhaseModel::NgspiceWeil,
-                    4e-12,
-                );
-                eprintln!("{}/{dialect:?}/{polarity}: {error:?}", regime.name);
-                assert!(
-                    error.collector < 1e-14 + 1e-8 * error.collector_peak,
-                    "{regime:?}/{dialect:?}/{polarity}: {error:?}"
-                );
-                assert!(
-                    error.base < 1e-14 + 0.02 * error.base_peak,
-                    "{regime:?}/{dialect:?}/{polarity}: {error:?}"
-                );
-            }
-        }
-    }
-}
-
-fn exact_restart(
-    engine: &Engine,
-    deck: &Netlist,
-    original: &TransientResult,
-    checkpoint: &TransientCheckpoint,
-    stop: f64,
-    step: f64,
-) {
-    let checkpoint = TransientCheckpoint::from_bytes(
-        &checkpoint
-            .to_bytes(TransientCheckpointEncoding::Packed)
-            .unwrap(),
-    )
-    .unwrap();
-    let (resumed, _) = engine
-        .run_tran_resume_with_abort(deck, &checkpoint, stop, step, &rspice_core::NoAbort)
-        .unwrap();
-    let seam = original
-        .time
-        .iter()
-        .position(|time| *time == resumed.time[0])
-        .unwrap();
-    assert_eq!(resumed.time, original.time[seam..]);
-    for (actual, expected) in resumed
-        .voltages
-        .iter()
-        .chain(&resumed.branch_currents)
-        .zip(original.voltages.iter().chain(&original.branch_currents))
-    {
-        if expected.is_empty() {
-            assert!(actual.is_empty());
-        } else {
-            assert_eq!(actual.len(), expected.len() - seam);
-            for (index, (&actual, &expected)) in actual.iter().zip(&expected[seam..]).enumerate() {
-                assert_eq!(
-                    actual.to_bits(),
-                    expected.to_bits(),
-                    "restart sample {index} at {:e}: {actual:e} != {expected:e}",
-                    resumed.time[index]
-                );
             }
         }
     }

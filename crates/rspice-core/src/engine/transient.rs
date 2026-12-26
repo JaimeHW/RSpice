@@ -7738,22 +7738,6 @@ impl Engine {
         let restored_accepted_junction_history = resume
             .map(|checkpoint| checkpoint.restore_accepted_junction_transient_history(&circuit))
             .transpose()?;
-        if let Some(restored) = &restored_accepted_junction_history {
-            let wrong_phase_model = match self.config.gp_transient_phase_model {
-                crate::config::GpTransientPhaseModel::ExactDelay => {
-                    restored.bjt.weil_phase.iter().any(Option::is_some)
-                }
-                crate::config::GpTransientPhaseModel::NgspiceWeil => {
-                    restored.bjt.phase.iter().any(Option::is_some)
-                }
-            };
-            if wrong_phase_model {
-                return Err(SimulationError::Circuit(
-                    "checkpoint GP phase history does not match the selected transient phase model"
-                        .into(),
-                ));
-            }
-        }
         let exact_runtime_resume_blockers = resume
             .filter(|checkpoint| {
                 matches!(
@@ -7998,20 +7982,13 @@ impl Engine {
             retained_result_values = retained_result_values.saturating_add(trace.record(&circuit)?);
         }
         self.ensure_transient_result_limits(retained_result_values)?;
-        if !circuit
-            .bjts
-            .devices
-            .iter()
-            .any(|bjt| bjt.legacy_excess_phase_delay() != 0.0)
-        {
-            abort.observe_transient_sample(result.observable_sample(
-                rows.observed(),
-                &digital_event_codes,
-                &sample_buses,
-                &real_snapshot,
-                Some(&event_changes),
-            ));
-        }
+        abort.observe_transient_sample(result.observable_sample(
+            rows.observed(),
+            &digital_event_codes,
+            &sample_buses,
+            &real_snapshot,
+            Some(&event_changes),
+        ));
 
         // OneStep's qHistory[0] is the accepted MutIndNonLin2 LOI vector,
         // not a value reconstructed from a later Newton iterate.  Seed the
@@ -8053,12 +8030,7 @@ impl Engine {
             Self::initialize_bjt_history(&circuit, &solution, reactive_seed)?
         };
         if restored_accepted_junction_history.is_none() {
-            Self::initialize_bjt_phase_history_for_model(
-                &circuit,
-                &mut bjt_history,
-                self.config.gp_transient_phase_model,
-                &self.config.resource_limits,
-            )?;
+            Self::initialize_bjt_excess_phase(&circuit, &mut bjt_history)?;
         }
         let mut vbic_snapshot_cache = vec![None; circuit.bjts.devices.len()];
         // On a fresh run, ngspice seeds CKTdeltaOld[] with maxstep before the
@@ -8094,7 +8066,7 @@ impl Engine {
 
         let has_line_events =
             charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
-                && bjt_history.weil_phase.iter().all(Option::is_none);
+                && bjt_history.excess_phase.iter().all(Option::is_none);
         let physical_sources = if bjt_history.phase.iter().any(Option::is_some)
             || has_line_events
             || has_linear_events
@@ -9119,9 +9091,7 @@ impl Engine {
         // Model membership is fixed, including after checkpoint restoration.
         // Ordinary zero-PTF circuits need no per-attempt phase-history scan.
         let has_bjt_delay_history = bjt_history.phase.iter().any(Option::is_some);
-        let has_exact_transient_history = has_bjt_delay_history
-            || bjt_history.weil_phase.iter().any(Option::is_some)
-            || has_line_events;
+        let has_exact_transient_history = has_bjt_delay_history || has_line_events;
         // A smooth native linear solve can test a proposed interval for
         // charge/flux truncation before deciding whether it crosses a
         // requested checkpoint. Keep external models and event histories
@@ -12903,6 +12873,16 @@ impl Engine {
                 Self::min_truncation_limit(ltra_truncation_limit, cpl_interpolation_limit),
                 Self::min_truncation_limit(arriving_wave_limit, activity_limit),
             );
+            let non_charge_truncation_limit = Self::min_truncation_limit(
+                non_charge_truncation_limit,
+                self.bjt_excess_phase_step_limit(
+                    &circuit,
+                    &bjt_history,
+                    &new_solution,
+                    step_time,
+                    dt,
+                ),
+            );
             // Filter output error is independent of charge LTE coverage.
             // Retain its limit for both retries and post-promotion growth.
             #[cfg(feature = "veriloga")]
@@ -12946,48 +12926,6 @@ impl Engine {
             {
                 self.record_convergence(|quality| quality.record_timestep_reduction());
                 trap_order = Self::trapezoidal_order_after_timestep_control_reject(step_trap_order);
-                restore_rejected_transient_nonlinear_state!();
-                total_middle_nanos += middle_phase_start.elapsed().as_nanos();
-                continue;
-            }
-
-            // Phase history must be accurate when its new interval is stored;
-            // a later delayed query cannot repair an already accepted bracket.
-            // Charge-LTE exemptions, fixed grids, startup, and retry-floor
-            // recovery therefore cannot silently waive this physical-current
-            // check. The acceptance barrier checks again after mixed settling.
-            let phase_step_control = if locked_replay_hidden_attempt {
-                // This replay-only Newton probe is unconditionally rejected
-                // below; it is not proposing an interval for stored history.
-                None
-            } else {
-                self.bjt_phase_step_control(
-                    &circuit,
-                    &bjt_history,
-                    AcceptedReactiveStep {
-                        accepted_solution: &new_solution,
-                        accepted_time: step_time,
-                        dt,
-                        coeff: &coeff,
-                        bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
-                    },
-                    &vbic_snapshot_cache,
-                    trial_phase_context,
-                )?
-            };
-            if let Some(control) = phase_step_control
-                && let Some(retry_dt) = control.retry_step(
-                    dt,
-                    timestep.hard_min_dt(),
-                    locked_grid.is_some(),
-                    retry_count >= MAX_RETRIES,
-                    &circuit,
-                )?
-            {
-                retry_count += 1;
-                self.record_convergence(|quality| quality.record_timestep_reduction());
-                trap_order = Self::trapezoidal_order_after_timestep_control_reject(step_trap_order);
-                timestep.force_step(retry_dt);
                 restore_rejected_transient_nonlinear_state!();
                 total_middle_nanos += middle_phase_start.elapsed().as_nanos();
                 continue;
@@ -15287,14 +15225,6 @@ impl Engine {
                 veriloga_chase_root_bound = None;
                 stagnant_root_landings = 0;
             }
-            if locked_grid.is_none()
-                && !physical_event
-                && let Some(control) = phase_step_control
-                && control.next_step.is_finite()
-                && control.next_step < timestep.dt()
-            {
-                timestep.force_step(control.next_step.max(timestep.hard_min_dt()));
-            }
             // Every device truncation limit opens at `2 * dt` — `CKTtrunc`'s
             // growth ceiling, which measures how far the controller may stretch
             // a width it chose itself. A scheduled event's landing did not
@@ -16064,9 +15994,6 @@ fn validate_transient_window(tstop: Value, max_step: Value) -> Result<(), Simula
 
 #[cfg(all(test, feature = "veriloga"))]
 mod hdl_run_ahead_tests;
-
-#[cfg(test)]
-mod physical_dispatch_tests;
 
 #[cfg(test)]
 mod tests {

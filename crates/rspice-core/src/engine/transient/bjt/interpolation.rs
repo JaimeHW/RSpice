@@ -24,25 +24,6 @@ impl PhaseInterpolationControl {
         }
         Ok(())
     }
-
-    /// A prescribed grid or exhausted retry budget cannot waive this error.
-    pub(in crate::engine::transient) fn retry_step(
-        self,
-        attempted: Value,
-        minimum: Value,
-        locked: bool,
-        exhausted: bool,
-        circuit: &crate::CircuitData,
-    ) -> Result<Option<Value>, SimulationError> {
-        if self.normalized_error <= 1.0 {
-            return Ok(None);
-        }
-        let retry = self.next_step.max(minimum);
-        if locked || exhausted || !retry.is_finite() || retry >= attempted {
-            self.ensure_acceptable(circuit)?;
-        }
-        Ok(Some(retry))
-    }
 }
 
 /// The budget one phase-history interval's interpolation error is held to.
@@ -58,6 +39,13 @@ pub(in crate::engine::transient) struct PhaseInterpolationTolerance {
     /// small-signal reading, so it applies to the smooth chord estimate only.
     /// Zero leaves only the current tolerance.
     pub input_referred: Value,
+}
+
+impl PhaseInterpolationTolerance {
+    /// The error a current of magnitude `scale` may have.
+    pub(in crate::engine::transient) fn current(self, scale: Value) -> Value {
+        (self.reltol * scale + self.abstol).max(self.input_referred)
+    }
 }
 
 /// Estimate the largest linear-interpolation error on the interval being

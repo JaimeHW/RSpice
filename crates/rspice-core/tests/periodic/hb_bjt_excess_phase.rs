@@ -1,6 +1,6 @@
 //! A legacy Gummel-Poon BJT's PTF excess phase in .HB and .QPSS: the
-//! forward transport current delayed by exactly TF*PTF*pi/180, as the
-//! transient's default exact-delay operator delays it.
+//! forward transport current delayed by exactly TF*PTF*pi/180, as .AC delays
+//! it. The transient and .PSS filter that current instead.
 
 use num_complex::Complex64;
 use rspice_core::abort_signal::NoAbort;
@@ -9,14 +9,14 @@ use rspice_core::engine::{Engine, HbAnalysisResult, QpssConfig, SimulationConfig
 use rspice_core::netlist::{AnalysisCommand, Netlist};
 use std::f64::consts::TAU;
 
-/// A common-emitter stage driven hard enough to make harmonics. With `rc`
-/// the model has collector resistance; without it the delayed transport
-/// current reaches the collector lead directly.
-fn stage(f0: f64, ptf: &str, rc: &str) -> Netlist {
+/// A common-emitter stage driven hard enough to make harmonics. Without
+/// collector resistance the delayed transport current reaches the collector
+/// lead directly.
+fn stage(f0: f64, ptf: &str) -> Netlist {
     Netlist::parse(&format!(
         "GP delayed amplifier\nVCC vcc 0 5\nRL vcc out 1k\nQ1 out b e QM\nRE e 0 20\n\
          VB in 0 DC 0.8 SIN(0.8 60m {f0})\nRB in b 100\nCL out 0 0.2p\n\
-         .model QM NPN(IS=1e-16 BF=100 BR=1 VAF=30 IKF=20m TF=1n CJE=0.5p CJC=.2p RB=20{rc}{ptf})\n\
+         .model QM NPN(IS=1e-16 BF=100 BR=1 VAF=30 IKF=20m TF=1n CJE=0.5p CJC=.2p RB=20{ptf})\n\
          .options reltol=1e-9 abstol=1e-15 vntol=1e-12\n.end\n"
     ))
     .expect("stage deck parses")
@@ -48,70 +48,32 @@ fn lead<'a>(hb: &'a HbAnalysisResult, probe: &str) -> &'a [Complex64] {
         .coefficients
 }
 
-/// HB keeps the DC term and peak phasors: x(t) = sum Re(c_k exp(jk w0 t)).
-fn at(coefficients: &[Complex64], f0: f64, time: f64) -> f64 {
-    coefficients
-        .iter()
-        .enumerate()
-        .map(|(k, c)| (c * Complex64::from_polar(1.0, TAU * f0 * k as f64 * time)).re)
-        .sum()
-}
-
-/// The largest gap between the HB output and the transient's over the last
-/// of `periods` periods, at the transient's own time points.
-fn transient_gap(
-    netlist: &Netlist,
-    hb: &HbAnalysisResult,
-    f0: f64,
-    periods: f64,
-    steps_per_period: f64,
-) -> f64 {
-    let period = f0.recip();
-    let tstop = periods * period;
-    let tran = Engine::default()
-        .run_tran(netlist, tstop, period / steps_per_period)
-        .expect("the transient runs");
-    let wave = tran.try_voltage_waveform_named("out").unwrap();
-    let coefficients = spectrum(hb, "out");
-    tran.time
-        .iter()
-        .zip(wave)
-        .filter(|(time, _)| **time >= tstop - period)
-        .map(|(&time, &value)| (value - at(coefficients, f0, time)).abs())
-        .fold(0.0, f64::max)
-}
-
-/// The transient delays the whole nonlinear forward current by TF*PTF*pi/180
-/// on its own time grid; HB delays each harmonic by its phase. Their steady
-/// states agree to 1e-5 of the fundamental, both for a delay of a twentieth
-/// of a period (measured 2.2e-7) and for one longer than the period, where
-/// each harmonic's phase wraps (measured 2.5e-6). At 1 GHz the transient
-/// runs 50 periods: after 20 it is still settling, 5e-3 away. Leaving the
-/// delay out moves the output by far more than either gap.
+/// With both junctions held by ideal sources the forward current does not
+/// depend on PTF, so the collector current is the one without PTF, turned by
+/// k*w0*tau at harmonic k. One delay is a twentieth of
+/// the period, the other is longer than it, where each phase wraps. The
+/// solver is held to 1e-10; the bound leaves it ten times that.
 #[test]
-fn hb_carries_the_ptf_delay_the_transient_carries() {
-    for (f0, ptf, periods, steps) in [
-        (1.0e8, " PTF=30", 20.0, 2000.0),
-        (1.0e9, " PTF=90", 50.0, 500.0),
-    ] {
-        let delayed = stage(f0, ptf, " RC=2");
-        let hb = steady_state(&delayed, f0);
-        let amplitude = spectrum(&hb, "out")[1].norm();
-        let gap = transient_gap(&delayed, &hb, f0, periods, steps);
-        assert!(
-            gap <= 1e-5 * amplitude,
-            "f0={f0:e}{ptf}: HB and the transient differ by {gap:e} V on {amplitude:e} V"
-        );
-        let undelayed = steady_state(&stage(f0, "", " RC=2"), f0);
-        let effect = spectrum(&hb, "out")
-            .iter()
-            .zip(spectrum(&undelayed, "out"))
-            .map(|(with, without)| (with - without).norm())
-            .fold(0.0, f64::max);
-        assert!(
-            effect >= 20.0 * gap,
-            "f0={f0:e}{ptf}: the delay moves the output by {effect:e} V, the oracle resolves {gap:e} V"
-        );
+fn hb_delays_every_harmonic_of_the_forward_current_exactly() {
+    for (f0, ptf) in [(1.0e8, 30.0_f64), (1.0e9, 90.0)] {
+        let collector = |ptf: f64| {
+            let netlist = Netlist::parse(&format!(
+                "held junctions\nVC c 0 3\nVB b 0 DC 0.7 SIN(0.7 20m {f0})\nQ1 c b 0 QM\n\
+                 .model QM NPN(IS=1e-16 BF=100 IKF=20m TF=1n CJE=0.5p PTF={ptf})\n\
+                 .options reltol=1e-9 abstol=1e-15 vntol=1e-12\n.end\n"
+            ))
+            .unwrap();
+            lead(&steady_state(&netlist, f0), "@Q1[ic]").to_vec()
+        };
+        let (prompt, delayed) = (collector(0.0), collector(ptf));
+        let delay = 1.0e-9 * ptf.to_radians();
+        for (k, (prompt_k, delayed_k)) in prompt.iter().zip(&delayed).enumerate() {
+            let turned = prompt_k * Complex64::from_polar(1.0, -TAU * f0 * k as f64 * delay);
+            assert!(
+                (delayed_k - turned).norm() <= 1e-9 * prompt[1].norm(),
+                "f0={f0:e} PTF={ptf} harmonic {k}: {delayed_k} is not {turned}"
+            );
+        }
     }
 }
 
@@ -122,7 +84,7 @@ fn hb_carries_the_ptf_delay_the_transient_carries() {
 #[test]
 fn the_delayed_transport_current_reaches_the_leads() {
     for (f0, ptf) in [(1.0e8, " PTF=30"), (1.0e9, " PTF=90")] {
-        let hb = steady_state(&stage(f0, ptf, ""), f0);
+        let hb = steady_state(&stage(f0, ptf), f0);
         let (ic, ib, ie) = (
             lead(&hb, "@Q1[ic]"),
             lead(&hb, "@Q1[ib]"),

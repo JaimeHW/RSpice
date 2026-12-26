@@ -60,7 +60,7 @@ pub(super) struct ReactiveBreakpointScheduling<'a> {
 #[derive(Clone)]
 struct AcceptedBjtValues {
     phase_sample: Option<AcceptedBjtPhaseSample>,
-    weil_phase: Option<bjt::weil::WeilHistory>,
+    excess_phase: Option<bjt::excess_phase::ExcessPhaseState>,
     charges: [Value; BJT_DYNAMIC_CHARGE_COUNT],
     currents: [Value; BJT_DYNAMIC_CHARGE_COUNT],
     internal: [Value; BJT_INTERNAL_STATE_DIM],
@@ -258,29 +258,34 @@ impl Engine {
         }
     }
 
-    pub(super) fn bjt_phase_step_control(
+    /// The step at which the curvature of a delayed transport current reaches
+    /// what that current is held to, where it is shorter than twice `dt`. An
+    /// excess-phase network takes the current for a straight line over the
+    /// step to `time`; the charges' truncation error does not see that.
+    pub(super) fn bjt_excess_phase_step_limit(
         &self,
         circuit: &crate::CircuitData,
         history: &BjtTransientHistory,
-        step: AcceptedReactiveStep<'_>,
-        snapshots: &[Option<BjtChargeSnapshot>],
-        phase_context: bjt::BjtPhaseContext<'_>,
-    ) -> Result<Option<bjt::interpolation::PhaseInterpolationControl>, SimulationError> {
-        phase_context.bind(history)?;
-        if !history.phase.iter().any(Option::is_some) {
-            return Ok(None);
-        }
-        Self::prepare_bjt_history(
-            circuit,
-            history,
-            step.accepted_solution,
-            step.coeff,
-            step.dt,
-            step.accepted_time,
-            Some(snapshots),
-            phase_context,
-        )?
-        .phase_step_control(circuit, history, self.phase_interpolation_budget())
+        solution: &[Value],
+        time: Value,
+        dt: Value,
+    ) -> Option<Value> {
+        let budget = self.phase_interpolation_budget();
+        let networks = circuit.bjts.devices.iter().zip(&history.excess_phase);
+        networks
+            .filter_map(|(bjt, network)| {
+                let network = network.as_ref().filter(|_| bjt.mna_promoted())?;
+                let internal = bjt.mna_internal_state_at_solution(solution);
+                let forward = bjt.legacy_forward_transport_branch(&internal)?;
+                let tolerance = budget
+                    .tolerance(crate::device::Bjt::legacy_forward_transport_input(
+                        &forward, &internal,
+                    ))
+                    .current(forward.current.abs().max(network.input.abs()));
+                let scale = network.straight_line_scale(time, forward.current, tolerance)?;
+                (scale < 2.0).then_some(dt * scale)
+            })
+            .reduce(Value::min)
     }
 
     /// Commit all accepted JFET charge and trap histories. Trial evaluations
@@ -684,27 +689,16 @@ impl Engine {
                 .map_err(|error| bjt::phase_acceptance_error(&bjt.name, error))?;
             values.push(AcceptedBjtValues {
                 phase_sample,
-                weil_phase: history.weil_phase[idx]
+                excess_phase: history.excess_phase[idx]
                     .as_ref()
-                    .map(|phase| {
-                        let forward =
-                            bjt.legacy_forward_transport_branch(&internal)
-                                .ok_or_else(|| {
-                                    format!("BJT '{}' has no GP forward transport", bjt.name)
-                                })?;
-                        phase.prepare(
-                            accepted_time,
-                            forward.current,
-                            bjt.legacy_excess_phase_delay(),
-                        )
+                    .map(|network| {
+                        let forward = bjt
+                            .legacy_forward_transport_branch(&internal)
+                            .ok_or("it has no forward transport current")?;
+                        network.advanced(accepted_time, forward.current)
                     })
                     .transpose()
-                    .map_err(|error| {
-                        SimulationError::Circuit(format!(
-                            "BJT '{}' accepted Weil history: {error}",
-                            bjt.name
-                        ))
-                    })?,
+                    .map_err(|error| bjt::excess_phase_error(bjt, &error))?,
                 charges,
                 currents,
                 internal,
@@ -732,7 +726,7 @@ impl Engine {
     /// [`Self::commit_bjt_history`] but for the width of the step.
     fn commit_bjt_point(history: &mut BjtTransientHistory, prepared: PreparedBjtHistory) {
         for (idx, value) in prepared.values.into_iter().enumerate() {
-            history.weil_phase[idx] = value.weil_phase;
+            history.excess_phase[idx] = value.excess_phase;
             history.phase_outgoing_slopes[idx] =
                 value.phase_sample.and_then(|sample| sample.outgoing_slope);
             if let Some(sample) = value.phase_sample {
@@ -1927,9 +1921,6 @@ impl Engine {
 }
 
 #[cfg(test)]
-mod phase_event_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1999,7 +1990,7 @@ mod tests {
         let mut bjt =
             Engine::initialize_bjt_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias)
                 .unwrap();
-        Engine::initialize_bjt_phase_history(&circuit, &mut bjt).unwrap();
+        Engine::initialize_bjt_excess_phase(&circuit, &mut bjt).unwrap();
         let before = bjt.clone();
         // Snapshot every mutable passive history generation.
         let capacitor_before = format!("{:?}", circuit.capacitors);
@@ -2046,17 +2037,6 @@ mod tests {
             .unwrap_err();
         solution[bad] = 0.0;
         solution[input] = 0.0;
-        let error = native_candidate(&engine, &mut circuit, &mut bjt, &solution, 2e-9).unwrap_err();
-        assert!(
-            error.to_string().contains("phase-history interpolation"),
-            "{error}"
-        );
-        assert_eq!(
-            bjt, before,
-            "inaccurate final phase samples crossed the commit barrier"
-        );
-        assert_eq!(format!("{:?}", circuit.capacitors), capacitor_before);
-        assert_eq!(format!("{:?}", circuit.inductors), inductor_before);
         solution[b1] = 0.0;
         solution[b2] = 0.0;
         native_candidate(&engine, &mut circuit, &mut bjt, &solution, 2e-9).unwrap();

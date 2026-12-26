@@ -6,7 +6,7 @@ use super::*;
 /// RB/RC/RE drops, calculated from the independent DC transport equations.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn gp_exact_phase_retains_a_small_reverse_charge_mode_at_private_dc_bias() {
+fn gp_excess_phase_retains_a_small_reverse_charge_mode_at_private_dc_bias() {
     for dialect in [
         SpiceDialect::Ngspice,
         SpiceDialect::Xyce,
@@ -27,7 +27,6 @@ fn gp_exact_phase_retains_a_small_reverse_charge_mode_at_private_dc_bias() {
                 drive[0], drive[1], drive[2], ChargeLaw::BIASED.parameters()
             )).unwrap();
             let mut config = SimulationConfig {
-                gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
                 integration_method: IntegrationMethod::Trapezoidal,
                 ..SimulationConfig::default().with_spice_dialect(dialect)
             };

@@ -103,33 +103,26 @@ fn gp_bias_dependent_forward_and_reverse_charge_remain_instantaneous() {
         SpiceDialect::Xyce,
         SpiceDialect::BestAvailable,
     ] {
-        for model in [
-            GpTransientPhaseModel::ExactDelay,
-            GpTransientPhaseModel::NgspiceWeil,
-        ] {
-            for polarity in [1.0, -1.0] {
-                for regime in REGIMES {
-                    let coarse =
-                        run_with_charge(regime, polarity, dialect, model, 4e-11, ChargeLaw::BIASED);
-                    let fine =
-                        run_with_charge(regime, polarity, dialect, model, 4e-12, ChargeLaw::BIASED);
-                    eprintln!(
-                        "biased charge {}/{dialect:?}/{model:?}/{polarity}: coarse={coarse:?}, fine={fine:?}",
-                        regime.name
-                    );
-                    // As with the unmodulated oracle, include first-order
-                    // startup/event-restart samples at the requested 1% RELTOL.
-                    assert!(
-                        fine.collector < 1e-14 + 0.02 * fine.collector_peak
-                            && fine.base < 1e-14 + 0.02 * fine.base_peak,
-                        "{regime:?}/{dialect:?}/{model:?}/{polarity}: accuracy {fine:?}"
-                    );
-                    assert!(
-                        fine.collector < 1e-14 + 0.7 * coarse.collector
-                            && fine.base < 1e-14 + 0.7 * coarse.base,
-                        "{regime:?}/{dialect:?}/{model:?}/{polarity}: refinement coarse={coarse:?}, fine={fine:?}"
-                    );
-                }
+        for polarity in [1.0, -1.0] {
+            for regime in REGIMES {
+                let coarse = run_with_charge(regime, polarity, dialect, 4e-11, ChargeLaw::BIASED);
+                let fine = run_with_charge(regime, polarity, dialect, 4e-12, ChargeLaw::BIASED);
+                eprintln!(
+                    "biased charge {}/{dialect:?}/{polarity}: coarse={coarse:?}, fine={fine:?}",
+                    regime.name
+                );
+                // As with the unmodulated oracle, include first-order
+                // startup/event-restart samples at the requested 1% RELTOL.
+                assert!(
+                    fine.collector < 1e-14 + 0.02 * fine.collector_peak
+                        && fine.base < 1e-14 + 0.02 * fine.base_peak,
+                    "{regime:?}/{dialect:?}/{polarity}: accuracy {fine:?}"
+                );
+                assert!(
+                    fine.collector < 1e-14 + 0.7 * coarse.collector
+                        && fine.base < 1e-14 + 0.7 * coarse.base,
+                    "{regime:?}/{dialect:?}/{polarity}: refinement coarse={coarse:?}, fine={fine:?}"
+                );
             }
         }
     }

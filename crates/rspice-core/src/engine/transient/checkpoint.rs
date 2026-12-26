@@ -52,8 +52,6 @@ mod mixed;
 mod mosfet;
 mod published_row;
 pub use fft_history::TransientFftHistory;
-#[cfg(test)]
-mod record_limit_tests;
 mod requested;
 mod solver_state;
 mod switch;
@@ -148,11 +146,9 @@ fn checkpoint_operation_result<T>(
 }
 
 /// Only a checkpoint inside a run of device-event landings needs the
-/// restart record in version 68. Keep ordinary images byte-compatible.
-const EVENT_RESTART_VERSION: u32 = 68;
-const FORMAT_VERSION: u32 = 67;
-/// Version 66 has no transient noise section.
-const BEFORE_TRANSIENT_NOISE: u32 = 66;
+/// restart record in version 70.
+const EVENT_RESTART_VERSION: u32 = 70;
+const FORMAT_VERSION: u32 = 69;
 
 /// Canonical text header. One owner, so the writer, the parser, and the
 /// format-version gate below cannot drift apart.
@@ -1164,7 +1160,8 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     // unchanged configuration resumes, so an image from before is refused.
     // v136 preserves order on target-only Newton recovery.
     // v137 separates historical T sampling from the integration policy.
-    hasher.update(b"rspice-transient-resolved-config-v137\0");
+    // v138 integrates excess phase as a network of two states.
+    hasher.update(b"rspice-transient-resolved-config-v138\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
     hash_field(&mut hasher, "gp_constants", config.gp_constants);
     hash_field(
@@ -2570,7 +2567,7 @@ fn allocate_bjt_transient_history(
     }
     Ok(BjtTransientHistory {
         phase: values!("accepted BJT phase"),
-        weil_phase: values!("accepted BJT Weil phase"),
+        excess_phase: values!("accepted BJT excess phase"),
         phase_outgoing_slopes: values!("accepted BJT outgoing phase slopes"),
         vbe_prev: values!("accepted BJT vbe_prev"),
         vbe_prev_prev: values!("accepted BJT vbe_prev_prev"),
@@ -2680,111 +2677,34 @@ fn read_history_bool(
     }
 }
 
-fn read_bjt_phase_history(
+fn read_bjt_excess_phase(
     lines: &mut CheckpointLines<'_>,
-    budget: &mut CheckpointParseBudget,
-) -> Result<Option<rspice_veriloga_runtime::transport_delay::DelayBuffer>, String> {
-    use rspice_veriloga_runtime::transport_delay::{
-        DelayBuffer, DelayCheckpoint, DelayConfiguration, MAX_DELAY_HISTORY_SAMPLES,
-    };
-    let line = lines.next().ok_or("missing accepted BJT phase history")?;
+    row: usize,
+) -> Result<Option<super::bjt::excess_phase::ExcessPhaseState>, String> {
+    let line = lines.next().ok_or("missing accepted BJT excess phase")?;
     let mut fields = line.split_whitespace();
-    if fields.next() != Some("accepted_bjt_transport") {
-        return Err("malformed accepted BJT phase history".into());
+    if fields.next() != Some("accepted_bjt_excess_phase") {
+        return Err("malformed accepted BJT excess phase".into());
     }
-    let count = fields
-        .next()
-        .ok_or("missing accepted BJT phase sample count")?
-        .parse::<usize>()
-        .map_err(|_| "invalid accepted BJT phase sample count")?;
-    if count > MAX_DELAY_HISTORY_SAMPLES || count > line.len() / 3 {
-        return Err(
-            "accepted BJT phase sample count exceeds available data or history limits".into(),
-        );
-    }
-    let result = if count == 0 {
-        None
+    let network = if read_history_bool(&mut fields, "BJT", row, "excess phase")? {
+        let mut value = |name| read_finite_value_field(&mut fields, "BJT excess phase", name);
+        let network = super::bjt::excess_phase::ExcessPhaseState {
+            time: value("time")?,
+            delay: value("delay")?,
+            input: value("input")?,
+            states: [value("first state")?, value("second state")?],
+            previous_dt: value("previous step")?,
+            previous_input: value("previous input")?,
+        };
+        network.validate()?;
+        Some(network)
     } else {
-        let delay = read_finite_value_field(&mut fields, "accepted BJT phase", "delay")?;
-        let mut samples =
-            allocate_checkpoint_capacity(count, "accepted BJT phase samples", budget)?;
-        for index in 0..count {
-            if index.is_multiple_of(CHECKPOINT_ABORT_POLL_INTERVAL)
-                && lines.abort.is_some_and(AbortSignal::is_aborted)
-            {
-                return Err("accepted BJT phase history parsing aborted".into());
-            }
-            let time = read_finite_value_field(&mut fields, "accepted BJT phase", "sample time")?;
-            let value =
-                read_finite_value_field(&mut fields, "accepted BJT phase", "sample current")?;
-            samples.push((time, value));
-        }
-        let left_count = fields
-            .next()
-            .ok_or("missing accepted BJT phase left-limit count")?
-            .parse::<usize>()
-            .map_err(|_| "invalid accepted BJT phase left-limit count")?;
-        if left_count > MAX_DELAY_HISTORY_SAMPLES - count || left_count > line.len() / 3 {
-            return Err(
-                "accepted BJT phase left-limit count exceeds available data or history limits"
-                    .into(),
-            );
-        }
-        let mut left_limits =
-            allocate_checkpoint_capacity(left_count, "accepted BJT phase left limits", budget)?;
-        for index in 0..left_count {
-            if index.is_multiple_of(CHECKPOINT_ABORT_POLL_INTERVAL)
-                && lines.abort.is_some_and(AbortSignal::is_aborted)
-            {
-                return Err("accepted BJT phase history parsing aborted".into());
-            }
-            left_limits.push((
-                read_finite_value_field(&mut fields, "accepted BJT phase", "left-limit time")?,
-                read_finite_value_field(&mut fields, "accepted BJT phase", "left-limit current")?,
-            ));
-        }
-        let order_count = fields
-            .next()
-            .ok_or("missing accepted BJT phase event-order count")?
-            .parse::<usize>()
-            .map_err(|_| "invalid accepted BJT phase event-order count")?;
-        if order_count > left_count
-            || order_count > MAX_DELAY_HISTORY_SAMPLES - count - left_count
-            || order_count > line.len() / 3
-        {
-            return Err(
-                "accepted BJT phase event-order count exceeds available data or history limits"
-                    .into(),
-            );
-        }
-        let mut event_orders =
-            allocate_checkpoint_capacity(order_count, "accepted BJT phase event orders", budget)?;
-        for index in 0..order_count {
-            if index.is_multiple_of(CHECKPOINT_ABORT_POLL_INTERVAL)
-                && lines.abort.is_some_and(AbortSignal::is_aborted)
-            {
-                return Err("accepted BJT phase history parsing aborted".into());
-            }
-            let time =
-                read_finite_value_field(&mut fields, "accepted BJT phase", "event-order time")?;
-            let order = fields
-                .next()
-                .ok_or("missing accepted BJT phase event order")?
-                .parse::<u32>()
-                .map_err(|_| "invalid accepted BJT phase event order")?;
-            event_orders.push((time, order));
-        }
-        Some(DelayBuffer::from_checkpoint(DelayCheckpoint {
-            event_orders,
-            left_limits,
-            configuration: Some(DelayConfiguration::Fixed { delay }),
-            samples,
-        })?)
+        None
     };
     if fields.next().is_some() {
-        return Err("accepted BJT phase history has extra fields".into());
+        return Err("extra accepted BJT excess phase field".into());
     }
-    Ok(result)
+    Ok(network)
 }
 
 fn read_accepted_junction_transient_history(
@@ -3077,59 +2997,11 @@ fn read_accepted_junction_transient_history(
             ));
         }
         vbic_snapshot_cache.push(snapshot);
+        bjt_history.phase.push(None);
+        bjt_history.phase_outgoing_slopes.push(None);
         bjt_history
-            .phase
-            .push(read_bjt_phase_history(lines, budget)?);
-        let slope = {
-            let line = lines.next().ok_or("missing outgoing GP phase slope")?;
-            let mut fields = line.split_whitespace();
-            if fields.next() != Some("accepted_bjt_transport_slope") {
-                return Err("malformed outgoing GP phase slope".into());
-            }
-            let present = read_history_bool(&mut fields, "BJT", row, "outgoing slope")?;
-            let slope = if present {
-                Some(read_finite_value_field(
-                    &mut fields,
-                    "BJT phase",
-                    "outgoing slope",
-                )?)
-            } else {
-                None
-            };
-            if fields.next().is_some() {
-                return Err("extra outgoing GP phase slope field".into());
-            }
-            slope
-        };
-        bjt_history.phase_outgoing_slopes.push(slope);
-        let weil = {
-            let line = lines.next().ok_or("missing accepted GP Weil history")?;
-            let mut fields = line.split_whitespace();
-            if fields.next() != Some("accepted_bjt_weil") {
-                return Err("malformed accepted GP Weil history".into());
-            }
-            let present = read_history_bool(&mut fields, "BJT", row, "Weil history")?;
-            let history = if present {
-                let mut value = |name| read_finite_value_field(&mut fields, "BJT Weil", name);
-                let history = super::bjt::weil::WeilHistory {
-                    time: value("time")?,
-                    previous_dt: value("previous_dt")?,
-                    delay: value("delay")?,
-                    input: value("input")?,
-                    output: value("output")?,
-                    previous_output: value("previous_output")?,
-                };
-                history.validate()?;
-                Some(history)
-            } else {
-                None
-            };
-            if fields.next().is_some() {
-                return Err("extra GP Weil history field".into());
-            }
-            history
-        };
-        bjt_history.weil_phase.push(weil);
+            .excess_phase
+            .push(read_bjt_excess_phase(lines, row)?);
     }
 
     let bjt_dt_line = lines
@@ -3385,7 +3257,7 @@ fn accepted_junction_history_payload_is_empty(
         && checkpoint.bjt_runtime_tags.is_empty()
         && checkpoint.vbic_snapshot_cache.is_empty()
         && bjt.phase.is_empty()
-        && bjt.weil_phase.is_empty()
+        && bjt.excess_phase.is_empty()
         && bjt.phase_outgoing_slopes.is_empty()
         && bjt.vbe_prev.is_empty()
         && bjt.vbe_prev_prev.is_empty()
@@ -3459,10 +3331,8 @@ fn validate_accepted_junction_transient_history_numeric_state(
         &[
             super::BJT_TRANSIENT_HISTORY_RUNTIME_TAG,
             super::GP_MNA_TRANSIENT_HISTORY_RUNTIME_TAG,
-            super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG,
-            super::GP_MNA_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG,
-            super::GP_WEIL_TRANSIENT_HISTORY_RUNTIME_TAG,
-            super::GP_MNA_WEIL_TRANSIENT_HISTORY_RUNTIME_TAG,
+            super::GP_EXCESS_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG,
+            super::GP_MNA_EXCESS_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG,
             super::VBIC_TRANSIENT_HISTORY_RUNTIME_TAG,
         ],
         budget,
@@ -3471,7 +3341,7 @@ fn validate_accepted_junction_transient_history_numeric_state(
     let bjt = &checkpoint.bjt_history;
     for (field, actual) in [
         ("phase", bjt.phase.len()),
-        ("weil_phase", bjt.weil_phase.len()),
+        ("excess_phase", bjt.excess_phase.len()),
         ("phase_outgoing_slopes", bjt.phase_outgoing_slopes.len()),
         ("vbe_prev", bjt.vbe_prev.len()),
         ("vbe_prev_prev", bjt.vbe_prev_prev.len()),
@@ -3515,20 +3385,8 @@ fn validate_accepted_junction_transient_history_numeric_state(
             ));
         }
     }
-    for (slope, phase) in bjt.phase_outgoing_slopes.iter().zip(&bjt.phase) {
-        if slope.is_some_and(|slope| !slope.is_finite() || phase.is_none()) {
-            return Err(
-                "outgoing GP phase slope requires a finite value and accepted history".into(),
-            );
-        }
-    }
-    for (phase, weil) in bjt.phase.iter().zip(&bjt.weil_phase) {
-        if let Some(weil) = weil {
-            if phase.is_some() {
-                return Err("GP history cannot contain both phase laws".into());
-            }
-            weil.validate()?;
-        }
+    for network in bjt.excess_phase.iter().flatten() {
+        network.validate()?;
     }
     if bjt
         .vbe_prev
@@ -5856,49 +5714,25 @@ impl TransientCheckpoint {
             &self.accepted_junction_history,
             &mut budget,
         )?;
-        for (index, phase) in self
-            .accepted_junction_history
-            .bjt_history
-            .phase
-            .iter()
-            .enumerate()
+        let junction = &self.accepted_junction_history;
+        for ((name, tag), network) in (junction.bjt_names.iter())
+            .zip(&junction.bjt_runtime_tags)
+            .zip(&junction.bjt_history.excess_phase)
         {
-            let tag = self.accepted_junction_history.bjt_runtime_tags[index].as_str();
-            let phase_tag = matches!(
-                tag,
-                super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG
-                    | super::GP_MNA_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG
+            let tagged = matches!(
+                tag.as_str(),
+                super::GP_EXCESS_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG
+                    | super::GP_MNA_EXCESS_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG
             );
-            let weil = self.accepted_junction_history.bjt_history.weil_phase[index].as_ref();
-            let weil_tag = matches!(
-                tag,
-                super::GP_WEIL_TRANSIENT_HISTORY_RUNTIME_TAG
-                    | super::GP_MNA_WEIL_TRANSIENT_HISTORY_RUNTIME_TAG
-            );
-            if phase.is_some() != phase_tag || weil.is_some() != weil_tag {
+            if network.is_some() != tagged {
                 return Err(format!(
-                    "BJT phase history {index} presence does not match its runtime tag"
+                    "the excess phase saved for BJT '{name}' does not match its model"
                 ));
             }
-            if let Some(weil) = weil
-                && weil.time != self.time
-            {
+            if network.is_some_and(|network| network.time != self.time) {
                 return Err(format!(
-                    "BJT Weil history {index} does not match the accepted clock"
+                    "the excess phase saved for BJT '{name}' belongs to another time"
                 ));
-            }
-            if let Some(phase) = phase {
-                if !matches!(
-                    phase.accepted_configuration(),
-                    Some(
-                        rspice_veriloga_runtime::transport_delay::DelayConfiguration::Fixed { .. }
-                    )
-                ) {
-                    return Err(format!("BJT phase history {index} requires a fixed delay"));
-                }
-                phase
-                    .validate_accepted_time(self.time)
-                    .map_err(|error| format!("BJT phase history {index}: {error}"))?;
             }
         }
         if !self.lte_signal_global_reference.is_finite()
@@ -7410,29 +7244,9 @@ impl TransientCheckpoint {
         }
         count = count
             .saturating_add(
-                bjt.phase
+                bjt.excess_phase
                     .iter()
-                    .map(|phase| {
-                        phase.as_ref().map_or(1usize, |phase| {
-                            // Delay, three record counts, and every time/value
-                            // or time/order pair in the retained transport image.
-                            4usize
-                                .saturating_add(phase.accepted_sample_count().saturating_mul(2))
-                                .saturating_add(
-                                    phase.accepted_left_limits().len().saturating_mul(2),
-                                )
-                                .saturating_add(
-                                    phase.accepted_event_orders().len().saturating_mul(2),
-                                )
-                        })
-                    })
-                    .fold(0usize, usize::saturating_add),
-            )
-            .saturating_add(bjt.phase_outgoing_slopes.len().saturating_mul(2))
-            .saturating_add(
-                bjt.weil_phase
-                    .iter()
-                    .map(|phase| if phase.is_some() { 7usize } else { 1 })
+                    .map(|network| if network.is_some() { 8usize } else { 1 })
                     .fold(0usize, usize::saturating_add),
             )
             .saturating_add(bjt.vbe_prev.len())
@@ -7961,57 +7775,24 @@ impl TransientCheckpoint {
                 }
                 None => out.push_str("accepted_bjt_charge_snapshot 0\n"),
             }
-            match &history.phase[index] {
-                Some(phase) => {
-                    let Some(rspice_veriloga_runtime::transport_delay::DelayConfiguration::Fixed {
-                        delay,
-                    }) = phase.accepted_configuration()
-                    else {
-                        unreachable!("validated GP phase definition")
-                    };
-                    out.push_str(&format!(
-                        "accepted_bjt_transport {} {delay}",
-                        phase.accepted_sample_count()
-                    ));
-                    for (sample_index, (time, current)) in phase.accepted_samples().enumerate() {
-                        poll_checkpoint_abort(abort, sample_index)?;
-                        push_values(&mut out, &[time, current]);
-                    }
-                    out.push_str(&format!(" {}", phase.accepted_left_limits().len()));
-                    for (sample_index, (time, left)) in phase.accepted_left_limits().enumerate() {
-                        poll_checkpoint_abort(abort, sample_index)?;
-                        push_values(&mut out, &[time, left]);
-                    }
-                    out.push_str(&format!(" {}", phase.accepted_event_orders().len()));
-                    for (sample_index, (time, order)) in phase.accepted_event_orders().enumerate() {
-                        poll_checkpoint_abort(abort, sample_index)?;
-                        out.push_str(&format!(" {time} {order}"));
-                    }
-                    out.push('\n');
-                }
-                None => out.push_str("accepted_bjt_transport 0\n"),
-            }
-            match history.phase_outgoing_slopes[index] {
-                Some(slope) => out.push_str(&format!("accepted_bjt_transport_slope 1 {slope}\n")),
-                None => out.push_str("accepted_bjt_transport_slope 0\n"),
-            }
-            match &history.weil_phase[index] {
-                Some(phase) => {
-                    out.push_str("accepted_bjt_weil 1");
+            match &history.excess_phase[index] {
+                Some(network) => {
+                    out.push_str("accepted_bjt_excess_phase 1");
                     push_values(
                         &mut out,
                         &[
-                            phase.time,
-                            phase.previous_dt,
-                            phase.delay,
-                            phase.input,
-                            phase.output,
-                            phase.previous_output,
+                            network.time,
+                            network.delay,
+                            network.input,
+                            network.states[0],
+                            network.states[1],
+                            network.previous_dt,
+                            network.previous_input,
                         ],
                     );
                     out.push('\n');
                 }
-                None => out.push_str("accepted_bjt_weil 0\n"),
+                None => out.push_str("accepted_bjt_excess_phase 0\n"),
             }
         }
         out.push_str(&format!(
@@ -8379,12 +8160,9 @@ impl TransientCheckpoint {
             .strip_prefix(TEXT_HEADER_PREFIX)
             .and_then(|v| v.trim().parse().ok())
             .ok_or_else(|| format!("not a checkpoint file (header: '{header}')"))?;
-        if !matches!(
-            version,
-            BEFORE_TRANSIENT_NOISE | FORMAT_VERSION | EVENT_RESTART_VERSION
-        ) {
+        if !matches!(version, FORMAT_VERSION | EVENT_RESTART_VERSION) {
             return Err(format!(
-                "unsupported checkpoint version {version} (this build reads {BEFORE_TRANSIENT_NOISE} through {EVENT_RESTART_VERSION})"
+                "unsupported checkpoint version {version} (this build reads {FORMAT_VERSION} through {EVENT_RESTART_VERSION})"
             ));
         }
 
@@ -8710,9 +8488,7 @@ impl TransientCheckpoint {
                 ));
             }
         }
-        let transient_noise_words = if version == BEFORE_TRANSIENT_NOISE {
-            Vec::new()
-        } else {
+        let transient_noise_words = {
             let header = lines.next().ok_or("missing transient noise section")?;
             let count = parse_count_header(header, "transient_noise_words")?;
             let mut words =
@@ -9039,14 +8815,11 @@ fn checkpoint_format_version_gate(bytes: &[u8]) -> Result<(), PersistenceIncompa
     else {
         return Ok(());
     };
-    if !matches!(
-        version,
-        BEFORE_TRANSIENT_NOISE | FORMAT_VERSION | EVENT_RESTART_VERSION
-    ) {
+    if !matches!(version, FORMAT_VERSION | EVENT_RESTART_VERSION) {
         return Err(PersistenceIncompatibleError::new(
             "transient checkpoint",
             Some(version),
-            format!("{BEFORE_TRANSIENT_NOISE} through {EVENT_RESTART_VERSION}"),
+            format!("{FORMAT_VERSION} through {EVENT_RESTART_VERSION}"),
         ));
     }
     Ok(())
@@ -9656,62 +9429,23 @@ mod tests {
     use super::*;
     use crate::engine::Engine;
 
+    /// The saved excess phase decides the first step after a resume, so it
+    /// has to come back bit for bit, and a damaged record has to be refused.
     #[test]
-    fn gp_phase_checkpoint_preserves_outgoing_slope() {
-        let mut original = sample();
-        *original.accepted_junction_history = sample_junction_history();
-        original.accepted_junction_history.bjt_runtime_tags[0] =
-            super::super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
-        let mut phase = rspice_veriloga_runtime::transport_delay::DelayBuffer::new(4);
-        phase.accept_sample(0.0, 0.5, original.time, None).unwrap();
-        phase
-            .accept_sample(original.time, 0.75, original.time, None)
-            .unwrap();
-        original.accepted_junction_history.bjt_history.phase[0] = Some(phase);
-        original
-            .accepted_junction_history
-            .bjt_history
-            .phase_outgoing_slopes[0] = Some(-1.25e7);
-        let text = original.to_text();
-        let restored = TransientCheckpoint::from_text(&text).unwrap();
-        assert_eq!(
-            restored.accepted_junction_history.bjt_history,
-            original.accepted_junction_history.bjt_history
-        );
-        for fields in ["1 NaN", "1 inf", "2 0", "1", "0 2"] {
-            assert!(
-                TransientCheckpoint::from_text(&text.replace(
-                    "accepted_bjt_transport_slope 1 -12500000",
-                    &format!("accepted_bjt_transport_slope {fields}")
-                ))
-                .is_err(),
-                "{fields}"
-            );
-        }
-        original.accepted_junction_history.bjt_history.phase[0] = None;
-        assert!(
-            original
-                .validate_numeric_state()
-                .unwrap_err()
-                .contains("slope")
-        );
-    }
-
-    #[test]
-    fn gp_weil_checkpoint_round_trip_and_wire_validation() {
-        use super::super::bjt::weil::WeilHistory;
+    fn excess_phase_checkpoint_round_trip_and_wire_validation() {
+        use super::super::bjt::excess_phase::ExcessPhaseState;
         let mut original = sample();
         *original.accepted_junction_history = sample_junction_history();
         let time = original.time;
         original.accepted_junction_history.bjt_runtime_tags[0] =
-            super::super::GP_WEIL_TRANSIENT_HISTORY_RUNTIME_TAG.into();
-        original.accepted_junction_history.bjt_history.weil_phase[0] = Some(WeilHistory {
+            super::super::GP_EXCESS_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
+        original.accepted_junction_history.bjt_history.excess_phase[0] = Some(ExcessPhaseState {
             time,
-            previous_dt: time / 4.0,
             delay: time * 0.75,
             input: 1e-4,
-            output: -3e-5,
-            previous_output: -0.0,
+            states: [-3e-5, -0.0],
+            previous_dt: time / 4.0,
+            previous_input: 2e-4 / 3.0,
         });
         for encoding in [
             TransientCheckpointEncoding::Unpacked,
@@ -9723,32 +9457,31 @@ mod tests {
                 restored.accepted_junction_history,
                 original.accepted_junction_history
             );
-            assert_eq!(
-                restored.accepted_junction_history.bjt_history.weil_phase[0]
-                    .as_ref()
-                    .unwrap()
-                    .previous_output
-                    .to_bits(),
-                (-0.0_f64).to_bits()
-            );
+            let network = restored.accepted_junction_history.bjt_history.excess_phase[0].unwrap();
+            assert_eq!(network.states[1].to_bits(), (-0.0_f64).to_bits());
         }
         let text = original.to_text();
         let row = text
             .lines()
-            .find(|line| line.starts_with("accepted_bjt_weil "))
+            .find(|line| line.starts_with("accepted_bjt_excess_phase "))
             .unwrap();
         let mut corrupt = vec![
-            "accepted_bjt_weil 0".to_owned(),
-            "accepted_bjt_weil 0 extra".into(),
-            "accepted_bjt_weil 2".into(),
-            "accepted_bjt_weil 1".into(),
+            "accepted_bjt_excess_phase 0".to_owned(),
+            "accepted_bjt_excess_phase 0 extra".into(),
+            "accepted_bjt_excess_phase 2".into(),
+            "accepted_bjt_excess_phase 1".into(),
             format!("{row} extra"),
-            format!("accepted_bjt_weil 1 {} {} 1 1 1 1", time / 2.0, time / 4.0),
-            format!("accepted_bjt_weil 1 {time} 0 1 1 1 1"),
-            format!("accepted_bjt_weil 1 {time} {} 1 1 1 1", time * 2.0),
-            format!("accepted_bjt_weil 1 {time} {time} 0 1 1 1"),
+            // Another time, no delay, a step before the run, a value without
+            // the step it belongs to.
+            format!("accepted_bjt_excess_phase 1 {} 1 1 1 1 0 0", time / 2.0),
+            format!("accepted_bjt_excess_phase 1 {time} 0 1 1 1 0 0"),
+            format!(
+                "accepted_bjt_excess_phase 1 {time} 1 1 1 1 {} 0",
+                time * 2.0
+            ),
+            format!("accepted_bjt_excess_phase 1 {time} 1 1 1 1 0 1"),
         ];
-        for index in 2..8 {
+        for index in 2..9 {
             let mut fields: Vec<_> = row.split_whitespace().collect();
             fields[index] = "NaN";
             corrupt.push(fields.join(" "));
@@ -9756,250 +9489,9 @@ mod tests {
         for replacement in corrupt {
             assert!(
                 TransientCheckpoint::from_text(&text.replacen(row, &replacement, 1)).is_err(),
-                "accepted malformed Weil row: {replacement}"
+                "accepted a malformed excess phase: {replacement}"
             );
         }
-    }
-
-    #[test]
-    fn gp_phase_checkpoint_round_trip_and_wire_validation() {
-        use rspice_veriloga_runtime::transport_delay::{
-            DelayBuffer, DelayCheckpoint, DelayConfiguration,
-        };
-        let mut original = sample();
-        let time = original.time;
-        assert!(time > 0.0);
-        *original.accepted_junction_history = sample_junction_history();
-        original.accepted_junction_history.bjt_runtime_tags[0] =
-            super::super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
-        original.accepted_junction_history.bjt_history.phase[0] = Some(
-            DelayBuffer::from_checkpoint(DelayCheckpoint {
-                event_orders: Vec::new(),
-                configuration: Some(DelayConfiguration::Fixed { delay: time * 0.75 }),
-                samples: vec![(0.0, -0.0), (time * 0.5, 1e-12), (time, -3e-4)],
-                left_limits: vec![(time * 0.5, -0.0), (time, 2e-4)],
-            })
-            .unwrap(),
-        );
-        let text = original.to_text();
-        for encoding in [
-            TransientCheckpointEncoding::Unpacked,
-            TransientCheckpointEncoding::Packed,
-        ] {
-            let restored =
-                TransientCheckpoint::from_bytes(&original.to_bytes(encoding).unwrap()).unwrap();
-            assert_eq!(
-                restored.accepted_junction_history,
-                original.accepted_junction_history
-            );
-            assert_eq!(
-                restored.accepted_junction_history.bjt_history.phase[0]
-                    .as_ref()
-                    .unwrap()
-                    .accepted_samples()
-                    .next()
-                    .unwrap()
-                    .1
-                    .to_bits(),
-                (-0.0f64).to_bits()
-            );
-        }
-        let row = text
-            .lines()
-            .find(|line| line.starts_with("accepted_bjt_transport "))
-            .unwrap();
-        for replacement in [
-            "accepted_bjt_transport 0 extra".to_owned(),
-            "accepted_bjt_transport 18446744073709551615".into(),
-            "accepted_bjt_transport 1048577".into(),
-            format!("accepted_bjt_transport 2 {} 0 1 0 2 0 0", time),
-            format!("accepted_bjt_transport 1 {} {} 1 0 0", time, time),
-            format!("accepted_bjt_transport 1 {} 0 NaN 0 0", time),
-            format!("accepted_bjt_transport 1 -1 {} 1 0 0", time),
-            format!("accepted_bjt_transport 1 {} 0 1 0 0", time),
-            format!("accepted_bjt_transport 2 {time} 0 1 {time} 2 2 {time} 2 {time} 3 0"),
-            format!(
-                "accepted_bjt_transport 2 {time} 0 1 {time} 2 1 {} 4 0",
-                time * 0.5
-            ),
-            "accepted_bjt_transport 0".into(),
-        ] {
-            let bad = text.replace(row, &replacement);
-            assert!(
-                TransientCheckpoint::from_text(&bad).is_err(),
-                "accepted malformed phase row: {replacement}"
-            );
-        }
-        let phase = original.accepted_junction_history.bjt_history.phase[0]
-            .as_mut()
-            .unwrap();
-        phase.eval(time * 1.1, 1.0, time * 0.75, None).unwrap();
-        assert!(
-            original
-                .to_bytes(TransientCheckpointEncoding::Unpacked)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn gp_phase_event_order_checkpoint_round_trip() {
-        use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayEvent, DelayEventOrder};
-        let mut original = sample();
-        let time = original.time;
-        *original.accepted_junction_history = sample_junction_history();
-        original.accepted_junction_history.bjt_runtime_tags[0] =
-            super::super::GP_PHASE_TRANSIENT_HISTORY_RUNTIME_TAG.into();
-        let mut phase = DelayBuffer::new(0);
-        let delay = time * 0.75;
-        phase
-            .accept_event(
-                0.0,
-                DelayEvent {
-                    left: -0.0,
-                    right: 0.0,
-                    order: DelayEventOrder::AtLeast(u32::MAX),
-                },
-                delay,
-                None,
-            )
-            .unwrap();
-        phase
-            .accept_event(
-                time * 0.5,
-                DelayEvent {
-                    left: 1e-12,
-                    right: 1e-12,
-                    order: DelayEventOrder::AtLeast(2),
-                },
-                delay,
-                None,
-            )
-            .unwrap();
-        phase.accept_sample(time, 2e-12, delay, None).unwrap();
-        let mut old_phase = phase.checkpoint();
-        old_phase.event_orders.clear();
-        original.accepted_junction_history.bjt_history.phase[0] = Some(phase);
-        for encoding in [
-            TransientCheckpointEncoding::Unpacked,
-            TransientCheckpointEncoding::Packed,
-        ] {
-            let restored =
-                TransientCheckpoint::from_bytes(&original.to_bytes(encoding).unwrap()).unwrap();
-            assert_eq!(
-                restored.accepted_junction_history,
-                original.accepted_junction_history
-            );
-            let restored_phase = restored.accepted_junction_history.bjt_history.phase[0]
-                .as_ref()
-                .unwrap();
-            assert_eq!(
-                restored_phase
-                    .next_event_after(time)
-                    .unwrap()
-                    .unwrap()
-                    .order,
-                DelayEventOrder::AtLeast(2)
-            );
-            assert_eq!(
-                restored_phase
-                    .accepted_left_limits()
-                    .next()
-                    .unwrap()
-                    .1
-                    .to_bits(),
-                (-0.0_f64).to_bits()
-            );
-        }
-        let text = original.to_text();
-        let row = text
-            .lines()
-            .find(|line| line.starts_with("accepted_bjt_transport "))
-            .unwrap();
-        let fields: Vec<_> = row.split_whitespace().collect();
-        let samples = fields[1].parse::<usize>().unwrap();
-        let left_index = 3 + 2 * samples;
-        let order_index = left_index + 1 + 2 * fields[left_index].parse::<usize>().unwrap();
-        let prefix = fields[..order_index].join(" ");
-        for tail in [
-            "18446744073709551615".to_owned(),
-            format!("1 {} 2", time * 0.25),
-            "1 0 4294967296".into(),
-            "2 0 1 0 2".into(),
-            "1 NaN 2".into(),
-        ] {
-            let bad = text.replace(row, &format!("{prefix} {tail}"));
-            assert!(
-                TransientCheckpoint::from_text(&bad).is_err(),
-                "accepted {tail}"
-            );
-        }
-    }
-
-    #[test]
-    fn gp_phase_checkpoint_sample_storage_is_bounded_and_parsing_is_cancellable() {
-        let mut text = String::from("accepted_bjt_transport 257 1");
-        for index in 0..257 {
-            text.push_str(&format!(" {} {}", index as Value * 0.001, index));
-        }
-        text.push_str(" 0 0\n");
-        let bytes = 257 * std::mem::size_of::<(Value, Value)>();
-        let mut budget = CheckpointParseBudget::new(bytes - 1);
-        let error =
-            read_bjt_phase_history(&mut CheckpointLines::new(&text), &mut budget).unwrap_err();
-        assert!(error.contains("parsed-memory limit"), "{error}");
-        let mut budget = CheckpointParseBudget::new(bytes);
-        let history = read_bjt_phase_history(&mut CheckpointLines::new(&text), &mut budget)
-            .unwrap()
-            .unwrap();
-        assert_eq!(history.accepted_sample_count(), 257);
-        assert_eq!(
-            budget.used, bytes,
-            "consuming restore must not allocate a second sample buffer"
-        );
-        let abort = crate::abort_signal::CountingAbort::new(3);
-        let mut lines = CheckpointLines::new(&text);
-        lines.abort = Some(&abort);
-        let mut budget = CheckpointParseBudget::new(bytes);
-        assert!(
-            read_bjt_phase_history(&mut lines, &mut budget)
-                .unwrap_err()
-                .contains("aborted")
-        );
-
-        let mut ordered = text.strip_suffix(" 0 0\n").unwrap().to_owned();
-        for orders in [false, true] {
-            ordered.push_str(" 257");
-            for index in 0..257 {
-                ordered.push_str(&format!(
-                    " {} {}",
-                    index as Value * 0.001,
-                    if orders { 2 } else { index }
-                ));
-            }
-        }
-        ordered.push('\n');
-        let all_bytes = 2 * bytes + 257 * std::mem::size_of::<(Value, u32)>();
-        let mut budget = CheckpointParseBudget::new(all_bytes - 1);
-        assert!(
-            read_bjt_phase_history(&mut CheckpointLines::new(&ordered), &mut budget)
-                .unwrap_err()
-                .contains("parsed-memory limit")
-        );
-        let mut budget = CheckpointParseBudget::new(all_bytes);
-        let history = read_bjt_phase_history(&mut CheckpointLines::new(&ordered), &mut budget)
-            .unwrap()
-            .unwrap();
-        assert_eq!(history.accepted_event_orders().len(), 257);
-        assert_eq!(budget.used, all_bytes);
-        let abort = crate::abort_signal::CountingAbort::new(6);
-        let mut lines = CheckpointLines::new(&ordered);
-        lines.abort = Some(&abort);
-        let mut budget = CheckpointParseBudget::new(all_bytes);
-        assert!(
-            read_bjt_phase_history(&mut lines, &mut budget)
-                .unwrap_err()
-                .contains("aborted")
-        );
     }
 
     fn sample_restart_normalized_runtime(
@@ -10489,7 +9981,7 @@ mod tests {
             bjt_runtime_tags: vec![super::super::BJT_TRANSIENT_HISTORY_RUNTIME_TAG.to_string()],
             bjt_history: BjtTransientHistory {
                 phase: vec![None],
-                weil_phase: vec![None],
+                excess_phase: vec![None],
                 phase_outgoing_slopes: vec![None],
                 vbe_prev: vec![0.61],
                 vbe_prev_prev: vec![0.60],
@@ -10701,7 +10193,7 @@ mod tests {
 
         let mut checkpoint = sample();
         let ordinary = checkpoint.to_text();
-        assert!(ordinary.starts_with("RSPICE-CHECKPOINT 67\n"));
+        assert!(ordinary.starts_with("RSPICE-CHECKPOINT 69\n"));
         assert!(!ordinary.contains("\nevent_restart "));
         assert_eq!(
             TransientCheckpoint::from_text(&ordinary).unwrap(),
@@ -10717,7 +10209,7 @@ mod tests {
                 Some(checkpoint.time),
             );
             assert_eq!(checkpoint.retained_value_count(), values + 4);
-            assert!(checkpoint.to_text().starts_with("RSPICE-CHECKPOINT 68\n"));
+            assert!(checkpoint.to_text().starts_with("RSPICE-CHECKPOINT 70\n"));
             for encoding in [
                 TransientCheckpointEncoding::Unpacked,
                 TransientCheckpointEncoding::Packed,
@@ -10733,7 +10225,7 @@ mod tests {
     #[test]
     fn device_event_restart_refuses_invalid_state() {
         let ordinary = sample().to_text();
-        let missing = ordinary.replacen("RSPICE-CHECKPOINT 67", "RSPICE-CHECKPOINT 68", 1);
+        let missing = ordinary.replacen("RSPICE-CHECKPOINT 69", "RSPICE-CHECKPOINT 70", 1);
         assert!(TransientCheckpoint::from_text(&missing).is_err());
         let insert = |text: &str, fields: &str| {
             text.replacen(
@@ -12089,9 +11581,7 @@ mod tests {
             ..AcceptedJunctionTransientHistoryCheckpoint::default()
         };
         let mandatory_bjt_values = 10
-            + 1 // optional exact transport phase presence
-            + 1 // optional legacy Weil phase presence
-            + 2 // optional outgoing phase slope, including its presence state
+            + 1 // optional excess-phase presence
             + 4 * BJT_DYNAMIC_CHARGE_COUNT
             + 2 * BJT_INTERNAL_STATE_DIM
             + 2 * BJT_TRANSIENT_LINEAR_BRANCH_VALUE_COUNT;
@@ -12109,97 +11599,6 @@ mod tests {
         assert_eq!(
             populated.retained_value_count(),
             empty.retained_value_count() + expected_delta
-        );
-    }
-
-    #[test]
-    fn exact_delay_checkpoint_records_cannot_bypass_the_public_result_budget() {
-        let deck = Netlist::parse("phase checkpoint budget\nVC c 0 2\nVB b 0 .7\nQ1 c b 0 qm\n.model qm NPN IS=1e-16 BF=100 TF=1n PTF=90\n.end\n").unwrap();
-        let config = SimulationConfig {
-            locked_time_grid: Some(std::sync::Arc::new(
-                (0..=1000).map(|index| f64::from(index) * 1e-12).collect(),
-            )),
-            ..SimulationConfig::default()
-        };
-        let engine = Engine::new(config.clone());
-        let (baseline, checkpoint) = engine
-            .run_tran_checkpointed_with_abort(&deck, 1e-9, 1e-12, &crate::NoAbort)
-            .unwrap();
-        let checkpoint = checkpoint.into_checkpoint().unwrap();
-        let phase = checkpoint.accepted_junction_history.bjt_history.phase[0]
-            .as_ref()
-            .unwrap();
-        assert!(phase.accepted_sample_count() >= 1000);
-        let mut without_transport = checkpoint.clone();
-        without_transport
-            .accepted_junction_history
-            .bjt_history
-            .phase
-            .fill(None);
-        let mut limited = config;
-        // The waveform and every other checkpoint component fit. Only the
-        // retained transport image makes this request exceed its budget.
-        limited.resource_limits.max_result_values = Engine::transient_result_value_count(&baseline)
-            + without_transport.retained_value_count();
-        let limit = limited.resource_limits.max_result_values;
-        let limited = Engine::new(limited);
-        let error = limited
-            .run_tran_checkpointed_with_abort(&deck, 1e-9, 1e-12, &crate::NoAbort)
-            .unwrap_err();
-        let SimulationError::ResourceLimit(error) = error else {
-            panic!("expected a typed result budget refusal, got {error}");
-        };
-        assert_eq!(error.resource, crate::ResourceKind::ResultValues);
-        assert_eq!(error.limit, limit);
-        assert_eq!(
-            error.requested,
-            Engine::transient_result_value_count(&baseline) + checkpoint.retained_value_count()
-        );
-        let rerun = limited.run_tran(&deck, 1e-9, 1e-12).unwrap();
-        assert_eq!(rerun.time, baseline.time);
-        assert_eq!(rerun.voltages, baseline.voltages);
-        assert_eq!(rerun.branch_currents, baseline.branch_currents);
-    }
-
-    #[test]
-    fn exact_delay_budget_includes_event_sides_and_order_provenance() {
-        use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayEvent, DelayEventOrder};
-        let mut checkpoint = sample();
-        let initial = checkpoint.retained_value_count();
-        let mut phase = DelayBuffer::new(0);
-        phase.accept_sample(0.0, 1.0, 4.0, None).unwrap();
-        checkpoint.accepted_junction_history.bjt_history.phase[0] = Some(phase);
-        let ordinary = checkpoint.retained_value_count();
-        assert!(ordinary > initial);
-        checkpoint.accepted_junction_history.bjt_history.phase[0]
-            .as_mut()
-            .unwrap()
-            .accept_discontinuity(1.0, 1.0, 2.0, 4.0, None)
-            .unwrap();
-        let jump = checkpoint.retained_value_count();
-        assert_eq!(
-            jump - ordinary,
-            4,
-            "both event sides retain a time and a value"
-        );
-        checkpoint.accepted_junction_history.bjt_history.phase[0]
-            .as_mut()
-            .unwrap()
-            .accept_event(
-                2.0,
-                DelayEvent {
-                    left: 2.0,
-                    right: 2.0,
-                    order: DelayEventOrder::AtLeast(2),
-                },
-                4.0,
-                None,
-            )
-            .unwrap();
-        assert_eq!(
-            checkpoint.retained_value_count() - jump,
-            6,
-            "a certified corner also retains its event time and derivative order"
         );
     }
 

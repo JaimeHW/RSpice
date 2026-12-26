@@ -50,7 +50,7 @@ impl BjtTransientHistory {
         }
         let mut history = Self {
             phase: lane(count)?,
-            weil_phase: lane(count)?,
+            excess_phase: lane(count)?,
             phase_outgoing_slopes: lane(count)?,
             vbe_prev: lane(count)?,
             vbe_prev_prev: lane(count)?,
@@ -75,7 +75,7 @@ impl BjtTransientHistory {
             accepted_dt_prev_prev: 0.0,
         };
         history.phase.resize_with(count, || None);
-        history.weil_phase.resize(count, None);
+        history.excess_phase.resize(count, None);
         history.phase_outgoing_slopes.resize(count, None);
         history.accepted_external_bc_current.resize(count, 0.0);
         Ok(history)
@@ -101,7 +101,7 @@ impl BjtTransientHistory {
         }
         Ok(Self {
             phase,
-            weil_phase: copy_values(&self.weil_phase)?,
+            excess_phase: copy_values(&self.excess_phase)?,
             phase_outgoing_slopes: copy_values(&self.phase_outgoing_slopes)?,
             vbe_prev: copy_values(&self.vbe_prev)?,
             vbe_prev_prev: copy_values(&self.vbe_prev_prev)?,

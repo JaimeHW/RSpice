@@ -18,7 +18,6 @@ mod control_sensitivity;
 mod control_transfer_scalars;
 mod forward_analyses;
 mod frequency_grid_errors;
-mod gp_history_resources;
 mod gp_phase_cancellation;
 mod gp_phase_regimes;
 mod pole_zero_descriptor_rank;

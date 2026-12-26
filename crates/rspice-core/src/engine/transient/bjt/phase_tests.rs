@@ -1,10 +1,10 @@
-//! Qualification of the exact forward-transport operator before admission.
+//! The excess-phase network in the device's own equations and histories.
 
+use super::excess_phase::ExcessPhaseState;
+use super::excess_phase::tests::integrated;
 use super::*;
 use crate::device::Bjt;
-use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayCheckpoint, DelayConfiguration};
 
-mod event_trials;
 mod promoted;
 
 #[test]
@@ -20,13 +20,10 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
     let mut history =
         Engine::initialize_bjt_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias)
             .unwrap();
-    Engine::initialize_bjt_phase_history(&circuit, &mut history).unwrap();
+    Engine::initialize_bjt_excess_phase(&circuit, &mut history).unwrap();
     let delay = circuit.bjts.devices[0].legacy_excess_phase_delay();
     let coeff = CompanionCoefficients::backward_euler();
-    for (index, time) in [0.7 * delay, 1.3 * delay, 4.2 * delay]
-        .into_iter()
-        .enumerate()
-    {
+    for time in [0.7 * delay, 1.3 * delay, 4.2 * delay] {
         solution[base] += 0.01;
         let before = history.clone();
         let phase = history.phase_trial(0, time).unwrap();
@@ -53,13 +50,15 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
         let forward = circuit.bjts.devices[0]
             .legacy_forward_transport_branch(&history.dynamic_internal_prev[0])
             .unwrap();
-        let buffer = history.phase[0].as_ref().unwrap();
         assert_eq!(
-            buffer.accepted_samples().next_back(),
-            Some((time, forward.current))
+            history.excess_phase[0],
+            Some(
+                before.excess_phase[0]
+                    .unwrap()
+                    .advanced(time, forward.current)
+                    .unwrap()
+            )
         );
-        buffer.validate_accepted_time(time).unwrap();
-        assert!(buffer.accepted_sample_count() <= index + 2);
         let accepted = history.clone();
         assert!(
             Engine::accept_bjt_history(
@@ -76,7 +75,7 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
         );
         assert_eq!(history, accepted, "duplicate acceptance rotated history");
     }
-    let accepted = history.phase.clone();
+    let accepted = history.excess_phase.clone();
     for restart in [
         AcceptedJunctionHistoryRestart::Preserve,
         AcceptedJunctionHistoryRestart::Reinitialize,
@@ -99,42 +98,10 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
         )
         .unwrap();
         assert_eq!(
-            history.phase, accepted,
+            history.excess_phase, accepted,
             "integration restart erased physical memory"
         );
     }
-}
-
-#[test]
-fn gp_phase_rejects_history_from_another_nominal_delay() {
-    let bjt = transistor(1.0, false, 1.0);
-    let snapshot = bjt.charge_snapshot(2.0, 0.68, 0.0, 0.0);
-    let delay = bjt.legacy_excess_phase_delay();
-    let mut history = DelayBuffer::new(0);
-    history
-        .restore_checkpoint(&DelayCheckpoint {
-            event_orders: Vec::new(),
-            left_limits: Vec::new(),
-            configuration: Some(DelayConfiguration::Fixed {
-                delay: delay.next_up(),
-            }),
-            samples: vec![(0.0, 1e-5)],
-        })
-        .unwrap();
-    let checkpoint = history.checkpoint();
-    let trial = BjtPhaseTrial {
-        history: (&history).into(),
-        time: delay,
-        left_limit: None,
-        incoming_from: None,
-    };
-    assert!(
-        trial
-            .correction(&bjt, &snapshot.reduction.internal_voltages)
-            .unwrap_err()
-            .contains("different nominal phase delay")
-    );
-    assert_eq!(history.checkpoint(), checkpoint);
 }
 
 fn transistor(p: Value, private: bool, scale: Value) -> Bjt {
@@ -180,18 +147,19 @@ fn forward_reference(bjt: &Bjt, p: Value, v: &[Value; BJT_INTERNAL_STATE_DIM]) -
     p * 2.0 * early * forward / (1.0 + (1.0 + 4.0 * (forward / bjt.ikf + reverse / bjt.ikr)).sqrt())
 }
 
-fn delay_history(bjt: &Bjt, anchor: Value) -> DelayBuffer {
+/// The network at rest, two time constants after the start.
+fn settled_network(bjt: &Bjt, forward: Value) -> ExcessPhaseState {
     let delay = bjt.legacy_excess_phase_delay();
-    let mut history = DelayBuffer::new(0);
-    history
-        .restore_checkpoint(&DelayCheckpoint {
-            event_orders: Vec::new(),
-            left_limits: Vec::new(),
-            configuration: Some(DelayConfiguration::Fixed { delay }),
-            samples: vec![(0.0, anchor), (2.0 * delay, anchor)],
-        })
-        .unwrap();
-    history
+    ExcessPhaseState::at_rest(2.0 * delay, delay, forward).unwrap()
+}
+
+fn trial(network: &ExcessPhaseState, time: Value) -> BjtPhaseTrial<'_> {
+    BjtPhaseTrial {
+        history: BjtPhaseHistoryRef::Network(network),
+        time,
+        left_limit: None,
+        incoming_from: None,
+    }
 }
 
 #[test]
@@ -234,8 +202,12 @@ fn gp_phase_forward_transport_has_full_junction_gradient() {
     }
 }
 
+/// The correction leaves the collector-side node of the transport current and
+/// enters its emitter-side node, with every derivative of that current.
 #[test]
 fn gp_phase_companion_has_conservative_current_and_matrix_incidence() {
+    // What x2 still lacks two time constants into a ramp of unit height.
+    let lag = 1.0 - integrated([0.0; 2], [0.0, 1.0], 2.0)[1];
     for p in [1.0, -1.0] {
         for private in [false, true] {
             let bjt = transistor(p, private, 1.0);
@@ -243,7 +215,7 @@ fn gp_phase_companion_has_conservative_current_and_matrix_incidence() {
             let internal = snapshot.reduction.internal_voltages;
             let forward = bjt.legacy_forward_transport_branch(&internal).unwrap();
             let anchor = p * 1e-5;
-            let history = delay_history(&bjt, anchor);
+            let network = settled_network(&bjt, anchor);
             let time = 4.0 * bjt.legacy_excess_phase_delay();
             let q = snapshot.branches.map(|branch| branch.charge);
             let zero = [0.0; BJT_DYNAMIC_CHARGE_COUNT];
@@ -258,12 +230,7 @@ fn gp_phase_companion_has_conservative_current_and_matrix_incidence() {
             };
             let base =
                 Engine::assemble_legacy_bjt_transient_linearization(&bjt, &snapshot, step).unwrap();
-            let phase = BjtPhaseTrial {
-                history: (&history).into(),
-                time,
-                left_limit: None,
-                incoming_from: None,
-            };
+            let phase = trial(&network, time);
             let changed = Engine::assemble_legacy_bjt_transient_linearization(
                 &bjt,
                 &snapshot,
@@ -273,9 +240,9 @@ fn gp_phase_companion_has_conservative_current_and_matrix_incidence() {
                 },
             )
             .unwrap();
-            let expected_current = 0.5 * (anchor - forward.current);
+            let expected_current = lag * (anchor - forward.current);
             let physical = phase.correction(&bjt, &internal).unwrap();
-            assert!((physical.current - expected_current).abs() < 1e-18);
+            assert!((physical.current - expected_current).abs() < 1e-11 * expected_current.abs());
             for (sign, irow, erow) in [
                 (1.0, forward.pos_internal, forward.pos_external),
                 (-1.0, forward.neg_internal, forward.neg_external),
@@ -301,7 +268,7 @@ fn gp_phase_companion_has_conservative_current_and_matrix_incidence() {
                 let mut current = -(source_after - source_before);
                 for index in 0..BJT_INTERNAL_STATE_DIM {
                     let derivative = after[index] - before[index];
-                    let expected = -0.5 * sign * forward.d_internal[index];
+                    let expected = -lag * sign * forward.d_internal[index];
                     assert!((derivative - expected).abs() < 2e-14);
                     current += derivative * internal[index];
                 }
@@ -324,17 +291,11 @@ fn gp_phase_reduced_jacobian_matches_resolved_terminal_currents() {
         let forward = bjt
             .legacy_forward_transport_branch(&previous.reduction.internal_voltages)
             .unwrap();
-        let history = delay_history(&bjt, forward.current);
-        let accepted = history.checkpoint();
+        let network = settled_network(&bjt, forward.current);
         let q = previous.branches.map(|branch| branch.charge);
         let zero = [0.0; BJT_DYNAMIC_CHARGE_COUNT];
         let coeff = CompanionCoefficients::backward_euler();
-        for (factor, left_limit) in [
-            (2.5, None),
-            (4.0, None),
-            (2.5, Some(1.2 * forward.current)),
-            (4.0, Some(1.2 * forward.current)),
-        ] {
+        for factor in [2.5, 4.0] {
             let time = factor * bjt.legacy_excess_phase_delay();
             let step = BjtChargeStep {
                 coeff: &coeff,
@@ -342,12 +303,7 @@ fn gp_phase_reduced_jacobian_matches_resolved_terminal_currents() {
                 q_prev: &q,
                 q_prev_prev: &q,
                 cq_prev: &zero,
-                phase: Some(BjtPhaseTrial {
-                    history: (&history).into(),
-                    time,
-                    left_limit,
-                    incoming_from: None,
-                }),
+                phase: Some(trial(&network, time)),
             };
             let solve = |external| {
                 Engine::resolve_legacy_bjt_transient_snapshot(
@@ -388,13 +344,11 @@ fn gp_phase_reduced_jacobian_matches_resolved_terminal_currents() {
                     let expected = (plus[row] - minus[row]) / (2.0 * h);
                     assert!(
                         (jacobian[row][column] - expected).abs() < 2e-9 + 5e-6 * expected.abs(),
-                        "p={p} factor={factor} left={left_limit:?} row={row} column={column}: {} != {expected}",
+                        "p={p} factor={factor} row={row} column={column}: {} != {expected}",
                         jacobian[row][column]
                     );
                 }
             }
-            assert_eq!(history.checkpoint(), accepted);
-            assert!(history.validate_checkpoint_ready().is_ok());
         }
     }
 }

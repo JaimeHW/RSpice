@@ -30,63 +30,49 @@ pub(super) fn phase_acceptance_error(
     }
 }
 
+pub(in crate::engine::transient) fn excess_phase_error(
+    bjt: &crate::device::Bjt,
+    error: &str,
+) -> SimulationError {
+    SimulationError::Circuit(format!("The excess phase of BJT '{}': {error}", bjt.name))
+}
+
 impl Engine {
+    /// Give each transistor with excess phase its network, at rest with the
+    /// forward current of the state the transient starts from.
+    pub(in crate::engine) fn initialize_bjt_excess_phase(
+        circuit: &crate::circuit::CircuitData,
+        history: &mut BjtTransientHistory,
+    ) -> Result<(), SimulationError> {
+        for (index, bjt) in circuit.bjts.devices.iter().enumerate() {
+            let delay = bjt.legacy_excess_phase_delay();
+            history.excess_phase[index] = if delay == 0.0 {
+                None
+            } else {
+                let internal = &history.dynamic_internal_prev[index];
+                let state = bjt
+                    .legacy_forward_transport_branch(internal)
+                    .ok_or_else(|| "it has no forward transport current".to_owned())
+                    .and_then(|forward| {
+                        excess_phase::ExcessPhaseState::at_rest(0.0, delay, forward.current)
+                    })
+                    .map_err(|error| excess_phase_error(bjt, &error))?;
+                Some(state)
+            };
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(in crate::engine) fn initialize_bjt_phase_history(
         circuit: &crate::circuit::CircuitData,
         history: &mut BjtTransientHistory,
     ) -> Result<(), SimulationError> {
-        Self::initialize_bjt_phase_history_for_model(
-            circuit,
-            history,
-            crate::config::GpTransientPhaseModel::ExactDelay,
-            &crate::ResourceLimits::unlimited(),
-        )
-    }
-
-    pub(in crate::engine::transient) fn initialize_bjt_phase_history_for_model(
-        circuit: &crate::circuit::CircuitData,
-        history: &mut BjtTransientHistory,
-        model: crate::config::GpTransientPhaseModel,
-        limits: &crate::ResourceLimits,
-    ) -> Result<(), SimulationError> {
-        if model == crate::config::GpTransientPhaseModel::ExactDelay {
-            let active = circuit
-                .bjts
-                .devices
-                .iter()
-                .filter(|bjt| bjt.legacy_excess_phase_delay() != 0.0)
-                .count();
-            let initial_bytes = rspice_veriloga_runtime::transport_delay::DelayBuffer::new(0)
-                .allocation_after_sample(None);
-            crate::resource::ResourceLimitError::ensure(
-                crate::ResourceKind::TransportHistoryBytes,
-                active
-                    .saturating_mul(initial_bytes)
-                    .saturating_add(history.transport_allocated_bytes()),
-                limits.max_transport_history_bytes,
-            )?;
-        }
-        let count = circuit.bjts.devices.len();
-        const OBJECT: &str = "BJT phase initialization";
         let mut phase = Vec::new();
-        let mut weil_phase = Vec::new();
-        let mut outgoing_slopes = Vec::new();
-        phase
-            .try_reserve_exact(count)
-            .map_err(|source| SimulationError::reserve_failed(&phase, count, OBJECT, source))?;
-        weil_phase.try_reserve_exact(count).map_err(|source| {
-            SimulationError::reserve_failed(&weil_phase, count, OBJECT, source)
-        })?;
-        outgoing_slopes.try_reserve_exact(count).map_err(|source| {
-            SimulationError::reserve_failed(&outgoing_slopes, count, OBJECT, source)
-        })?;
-        outgoing_slopes.resize(count, None);
         for (index, bjt) in circuit.bjts.devices.iter().enumerate() {
             let delay = bjt.legacy_excess_phase_delay();
             if delay == 0.0 {
                 phase.push(None);
-                weil_phase.push(None);
                 continue;
             }
             let forward = bjt
@@ -97,41 +83,21 @@ impl Engine {
                         bjt.name
                     ))
                 })?;
-            if model == crate::config::GpTransientPhaseModel::NgspiceWeil {
-                weil_phase.push(Some(
-                    weil::WeilHistory::new(delay, forward.current).map_err(|error| {
-                        SimulationError::Circuit(format!(
-                            "BJT '{}' phase initialization: {error}",
-                            bjt.name
-                        ))
-                    })?,
-                ));
-                phase.push(None);
-                continue;
-            }
-            weil_phase.push(None);
-            let mut buffer = rspice_veriloga_runtime::transport_delay::DelayBuffer::try_new(4)
-                .map_err(|source| SimulationError::Allocation {
-                    object: OBJECT,
-                    bytes: rspice_veriloga_runtime::transport_delay::DelayBuffer::new(0)
-                        .allocation_after_sample(None),
-                    source,
-                })?;
+            let mut buffer = rspice_veriloga_runtime::transport_delay::DelayBuffer::new(4);
             buffer
                 .accept_sample(0.0, forward.current, delay, None)
                 .map_err(|error| phase_acceptance_error(&bjt.name, error))?;
             phase.push(Some(buffer));
         }
-        history.phase_outgoing_slopes = outgoing_slopes;
+        history.phase_outgoing_slopes = vec![None; phase.len()];
         history.phase = phase;
-        history.weil_phase = weil_phase;
         Ok(())
     }
 
     /// Validate causality before startup effects or checkpoint publication.
-    /// Exact transport and the ngspice Weil operator both require a finite,
-    /// nonnegative nominal delay. Zero retains the ordinary GP equations.
-    /// HB and QPSS, which delay transport exactly, refuse the same decks.
+    /// The excess-phase network needs a finite, nonnegative nominal delay.
+    /// Zero retains the ordinary GP equations. HB and QPSS, which delay
+    /// transport exactly, refuse the same decks.
     pub(in crate::engine) fn ensure_bjt_phase_causality(
         circuit: &crate::circuit::CircuitData,
         abort: &dyn AbortSignal,
@@ -169,9 +135,9 @@ impl BjtTransientHistory {
             .as_ref()
             .map(BjtPhaseHistoryRef::Delay)
             .or_else(|| {
-                self.weil_phase[index]
+                self.excess_phase[index]
                     .as_ref()
-                    .map(BjtPhaseHistoryRef::Weil)
+                    .map(BjtPhaseHistoryRef::Network)
             });
         history.map(|history| BjtPhaseTrial {
             history,
@@ -218,7 +184,7 @@ pub(in crate::engine::transient) struct BjtPhaseTrial<'a> {
 #[derive(Clone, Copy)]
 pub(in crate::engine::transient) enum BjtPhaseHistoryRef<'a> {
     Delay(&'a rspice_veriloga_runtime::transport_delay::DelayBuffer),
-    Weil(&'a weil::WeilHistory),
+    Network(&'a excess_phase::ExcessPhaseState),
 }
 
 impl<'a> From<&'a rspice_veriloga_runtime::transport_delay::DelayBuffer>
@@ -236,10 +202,8 @@ impl BjtPhaseTrial<'_> {
     fn accepted_correction_current(self, bjt: &crate::device::Bjt) -> Result<Value, String> {
         let history = match self.history {
             BjtPhaseHistoryRef::Delay(history) => history,
-            BjtPhaseHistoryRef::Weil(history) => {
-                return Ok(history
-                    .evaluate(history.time, history.input, bjt.legacy_excess_phase_delay())?
-                    .correction);
+            BjtPhaseHistoryRef::Network(network) => {
+                return Ok(network.states[1] - network.input);
             }
         };
         let (time, forward) = history
@@ -314,14 +278,11 @@ impl BjtPhaseTrial<'_> {
         }
         let history = match self.history {
             BjtPhaseHistoryRef::Delay(history) => history,
-            BjtPhaseHistoryRef::Weil(history) => {
-                if self.incoming_from.is_some() || self.left_limit.is_some() {
-                    return Err("Weil filter cannot use an exact-delay event context".into());
-                }
-                let evaluation = history.evaluate(self.time, branch.current, delay)?;
-                branch.current = evaluation.correction;
+            BjtPhaseHistoryRef::Network(network) => {
+                let step = network.step(self.time, branch.current)?;
+                branch.current = step.correction;
                 for derivative in branch.d_internal.iter_mut().chain(&mut branch.d_external) {
-                    *derivative = evaluation.apply_correction_derivative(*derivative)?;
+                    *derivative *= step.correction_slope;
                 }
                 return Ok(branch);
             }
@@ -372,11 +333,11 @@ pub(in crate::engine::transient) struct BjtCompanionSystem<'a> {
 
 pub(in crate::engine::transient) mod arrival;
 mod event_context;
+pub(in crate::engine::transient) mod excess_phase;
 pub(in crate::engine::transient) mod interpolation;
 pub(in crate::engine) use event_context::BjtPhaseContext;
 mod linearization;
 mod snapshot;
-pub(in crate::engine::transient) mod weil;
 
 #[cfg(test)]
 mod phase_tests;

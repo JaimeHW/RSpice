@@ -306,7 +306,7 @@ impl Engine {
             }
             Some(mut replacement) => {
                 replacement.phase = std::mem::take(&mut bjt_history.phase);
-                replacement.weil_phase = std::mem::take(&mut bjt_history.weil_phase);
+                replacement.excess_phase = std::mem::take(&mut bjt_history.excess_phase);
                 *bjt_history = replacement;
                 bjt_history.accepted_dt_prev = hinted_max_step;
                 bjt_history.accepted_dt_prev_prev = hinted_max_step;
@@ -1253,7 +1253,7 @@ impl Engine {
             };
 
             if history.phase[idx].is_none()
-                && history.weil_phase[idx].is_none()
+                && history.excess_phase[idx].is_none()
                 && !snapshot.branches.iter().any(BjtChargeBranch::is_active)
             {
                 vbic_snapshot_cache[idx] = None;
@@ -2466,7 +2466,7 @@ mod tests {
         };
         let mut bjt_history = BjtTransientHistory {
             phase: vec![None],
-            weil_phase: vec![None],
+            excess_phase: vec![None],
             phase_outgoing_slopes: vec![None],
             vbe_prev: vec![1.0],
             vbe_prev_prev: vec![-1.0],

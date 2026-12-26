@@ -174,61 +174,6 @@ fn phase_interpolation_uses_the_post_jump_anchor_without_a_pre_jump_slope() {
     assert_eq!(corner.normalized_error, 0.0);
 }
 
-#[test]
-fn phase_interpolation_rejects_before_history_capture_and_cannot_waive_a_floor_or_grid() {
-    let netlist = Netlist::parse("phase check\nQ1 c b 0 qm\nRc c 0 1k\nRb b 0 1k\n.model qm NPN(IS=1e-16 TF=1n PTF=30)\n.end\n").unwrap();
-    let engine = Engine::default();
-    let circuit = engine.build_circuit(&netlist).unwrap();
-    let mut solution = vec![0.0; circuit.matrix_size()];
-    let bjt = &circuit.bjts.devices[0];
-    solution[bjt.node_collector - 1] = 2.0;
-    solution[bjt.node_base - 1] = 0.6;
-    let mut accepted =
-        Engine::initialize_bjt_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias)
-            .unwrap();
-    Engine::initialize_bjt_phase_history(&circuit, &mut accepted).unwrap();
-    let before = accepted.clone();
-    let coeff = CompanionCoefficients::backward_euler();
-    let time = 2.0 * bjt.legacy_excess_phase_delay();
-    solution[bjt.node_base - 1] = 0.7;
-    let control = engine
-        .bjt_phase_step_control(
-            &circuit,
-            &accepted,
-            AcceptedReactiveStep {
-                accepted_solution: &solution,
-                accepted_time: time,
-                dt: time,
-                coeff: &coeff,
-                bsim4_trnqs_coeff: &coeff,
-            },
-            &[],
-            Default::default(),
-        )
-        .unwrap()
-        .unwrap();
-    assert!(control.normalized_error > 100.0);
-    assert!(
-        control
-            .retry_step(time, time * 1e-6, false, false, &circuit)
-            .unwrap()
-            .unwrap()
-            < time
-    );
-    for (minimum, locked, exhausted) in [
-        (time, false, false),
-        (time * 1e-6, true, false),
-        (time * 1e-6, false, true),
-    ] {
-        let error = control
-            .retry_step(time, minimum, locked, exhausted, &circuit)
-            .unwrap_err();
-        assert!(error.to_string().contains("Q1"), "{error}");
-        assert!(error.to_string().contains("phase-history interpolation"));
-    }
-    assert_eq!(accepted, before);
-}
-
 fn smooth_grid(tolerance: Value, delay: Value, restore: bool) -> (Vec<Value>, Value, usize) {
     let f = |t: Value| 1e-3 * (2.0 + (std::f64::consts::TAU * t).sin());
     let mut buffer = DelayBuffer::new(4);

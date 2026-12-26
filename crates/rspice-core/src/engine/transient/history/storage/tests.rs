@@ -46,23 +46,6 @@ fn public_capture_and_restore_preserve_allocation_failures_and_accepted_state() 
         .unwrap();
     let checkpoint = checkpoint.into_checkpoint().unwrap();
     let encoded = checkpoint.to_text();
-    let mut limited_config = SimulationConfig::default();
-    limited_config.resource_limits.max_transport_history_bytes = 0;
-    let limited = Engine::new(limited_config);
-    let policy_error = fail_reservation_after(0, || {
-        let result = limited.run_tran_resume_with_abort(
-            &netlist,
-            &checkpoint,
-            2e-10,
-            1e-12,
-            &crate::NoAbort,
-        );
-        assert_eq!(HISTORY_RESERVATIONS_BEFORE_FAILURE.get(), Some(0));
-        result.unwrap_err()
-    });
-    assert!(matches!(policy_error, SimulationError::ResourceLimit(error)
-        if error.resource == crate::ResourceKind::TransportHistoryBytes));
-
     let (continued, _) = engine
         .run_tran_resume_with_abort(&netlist, &checkpoint, 2e-10, 1e-12, &crate::NoAbort)
         .unwrap();

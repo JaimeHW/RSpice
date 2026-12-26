@@ -122,7 +122,7 @@ fn assert_noise_checkpoint(netlist: &Netlist, nodes: &[&str]) -> TransientCheckp
 }
 
 #[test]
-fn checkpoint_preserves_native_transient_noise_and_the_old_noiseless_format() {
+fn checkpoint_preserves_native_transient_noise_and_refuses_an_older_format() {
     let deck = "checkpointed transient noise\nR1 out 0 1k\nC1 out 0 1p\n.TRAN 1n 32n NOISEFMAX=500meg NOISESEED=7\n.END\n";
     assert_noise_checkpoint(&Netlist::parse(deck).unwrap(), &["out"]);
 
@@ -131,16 +131,12 @@ fn checkpoint_preserves_native_transient_noise_and_the_old_noiseless_format() {
         .run_tran_checkpointed_with_abort(&quiet, 10e-9, 0.25e-9, &NoAbort)
         .unwrap();
     let text = saved.into_checkpoint().unwrap().to_text();
-    let legacy = text
-        .replace("RSPICE-CHECKPOINT 67", "RSPICE-CHECKPOINT 66")
-        .replace("transient_noise_words 0\n", "");
-    let restored = TransientCheckpoint::from_text(&legacy).unwrap();
-    assert_eq!(restored.to_text(), text);
-    let stale = legacy.replace("RSPICE-CHECKPOINT 66", "RSPICE-CHECKPOINT 65");
+    let older = text.replace("RSPICE-CHECKPOINT 69", "RSPICE-CHECKPOINT 67");
+    assert_ne!(older, text);
     assert!(
-        TransientCheckpoint::from_text(&stale)
+        TransientCheckpoint::from_text(&older)
             .unwrap_err()
-            .contains("version 65")
+            .contains("version 67")
     );
 }
 

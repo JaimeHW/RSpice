@@ -887,7 +887,7 @@ impl Engine {
                 )));
             }
             values.push(AcceptedBjtValues {
-                weil_phase: None,
+                excess_phase: None,
                 phase_sample,
                 charges,
                 currents,

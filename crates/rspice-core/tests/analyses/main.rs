@@ -40,7 +40,7 @@ mod frequency_data;
 mod frequency_data_expansion;
 mod frequency_data_temperature;
 mod frequency_data_zero;
-mod gp_feedback_weil;
+mod gp_excess_phase_feedback;
 mod meas_deriv_param;
 mod measure_bound_reference;
 mod measure_current_derivatives;
