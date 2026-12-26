@@ -605,6 +605,156 @@ fn va_white_noise_matches_native_resistor_thermal() {
     }
 }
 
+#[test]
+fn rc_and_square_law_stage_match_ac_charge_and_integrated_noise() {
+    use rspice_core::analysis::IntegratedNoise;
+    use std::f64::consts::TAU;
+
+    // Both stages see a 1 kΩ load. The common-source stage operates in
+    // saturation at Vov = 1 V, Id = 1 mA and Vd = 1.5 V.
+    // Its incremental capacitance is dQ/dV at that bias, not Q/V.
+    let gm = 2e-3;
+    let thermal = 4.0 * K_BOLTZMANN * T_NOM * 1e-3;
+    let channel = 4.0 * K_BOLTZMANN * T_NOM * (2.0 / 3.0) * gm;
+    for (name, body, gain, capacitance, channel_psd) in [
+        (
+            "rc_stage",
+            r#"I(d,g)<+V(d,g)/1000.0+white_noise(4.0*1.380649e-23*$temperature/1000.0,"load");
+               I(d,s)<+ddt(1e-6*V(d,s));"#,
+            1.0,
+            1e-6,
+            0.0,
+        ),
+        (
+            "square_law_stage",
+            r#"I(d,b)<+V(d,b)/1000.0+white_noise(4.0*1.380649e-23*$temperature/1000.0,"load");
+               I(d,s)<+0.001*(V(g,s)-0.5)*(V(g,s)-0.5);
+               I(d,s)<+white_noise(4.0*1.380649e-23*$temperature*(2.0/3.0)*0.002*(V(g,s)-0.5),"channel");
+               I(d,s)<+ddt(1e-6*V(d,s)+1e-7*V(d,s)*V(d,s));"#,
+            -gm * 1e3,
+            1e-6 + 2e-7 * 1.5,
+            channel,
+        ),
+    ] {
+        let path = write_model(
+            &format!("{name}.va"),
+            &format!(
+                "module {name}(d,g,s,b); inout d,g,s,b; electrical d,g,s,b; analog begin {body} end endmodule"
+            ),
+        );
+        let netlist = Netlist::parse(&format!(
+            "* {name}\nVG gate 0 DC 1.5 AC 1\nVB bias 0 DC 2.5\nX1 out gate 0 bias {name}\n.va \"{path}\" {name}\n.end\n"
+        )).unwrap();
+        let engine = Engine::new(SimulationConfig::default());
+        let corner = 1.0 / (TAU * 1e3 * capacitance);
+        let frequencies: Vec<_> = (-160..=160)
+            .map(|i| corner * 10f64.powf(f64::from(i) / 80.0))
+            .collect();
+        let ac = engine.run_ac(&netlist, &frequencies).unwrap();
+        let out = ac[0]
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("out"))
+            .unwrap();
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &netlist,
+                "out",
+                None,
+                "VG",
+                &frequencies,
+                T_NOM,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(ac.len(), frequencies.len());
+        assert_eq!(noise.len(), frequencies.len());
+        let load = NoiseContributionProbe::parse("DNO(X1,load)").unwrap();
+        let transistor = NoiseContributionProbe::parse("DNO(X1,channel)").unwrap();
+        let close = |value: f64, expected: f64, tolerance: f64| {
+            assert!(
+                (value / expected - 1.0).abs() < tolerance,
+                "{name}: {value:e}, expected {expected:e}"
+            );
+        };
+        let dc_output_psd = (thermal + channel_psd) * 1e6;
+        let input_psd = dc_output_psd / (gain * gain);
+        for ((point, spectrum), &frequency) in ac.iter().zip(&noise).zip(&frequencies) {
+            let x = frequency / corner;
+            let power_ratio = 1.0 / (1.0 + x * x);
+            let response = point.voltages[out];
+            close(response.re, gain * power_ratio, 1e-8);
+            close(response.im, -gain * x * power_ratio, 1e-8);
+            close(spectrum.input_gain_squared, gain * gain * power_ratio, 1e-8);
+            close(
+                spectrum.output_noise_density,
+                dc_output_psd * power_ratio,
+                1e-8,
+            );
+            close(spectrum.input_referred_density, input_psd, 1e-8);
+            close(
+                spectrum.contribution(&load).unwrap(),
+                thermal * 1e6 * power_ratio,
+                1e-8,
+            );
+            if channel_psd > 0.0 {
+                close(
+                    spectrum.contribution(&transistor).unwrap(),
+                    channel_psd * 1e6 * power_ratio,
+                    1e-8,
+                );
+            }
+        }
+        // Power-law interpolation on 80 samples per decade approximates
+        // the Lorentzian integral. Referred to the input the PSD is flat.
+        let integral = IntegratedNoise::new(noise);
+        let band = corner * (100f64.atan() - 0.01f64.atan());
+        close(
+            integral.total_output_noise().powi(2),
+            dc_output_psd * band,
+            1e-4,
+        );
+        close(
+            integral.total_input_referred_noise().powi(2),
+            input_psd * corner * 99.99,
+            1e-8,
+        );
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn a_floating_thermal_source_drives_equal_and_opposite_port_currents() {
+    let path = write_model("two_port_noise.va", NOISY_RES);
+    let netlist = Netlist::parse(&format!(
+        "* floating resistor\nVP p 0 DC 0 AC 1\nVN n 0 DC 0\nX1 p n nres\n.va \"{path}\" nres\n.end\n"
+    )).unwrap();
+    let points = Engine::new(SimulationConfig::default())
+        .run_port_noise_correlation_with_abort(
+            &netlist,
+            &["VP".into(), "VN".into()],
+            &[1.0, 1e3, 1e6],
+            T_NOM,
+            &NoAbort,
+        )
+        .unwrap();
+    let psd = 4.0 * K_BOLTZMANN * T_NOM / 1000.0;
+    assert_eq!(points.len(), 3);
+    for point in points {
+        for i in 0..2 {
+            for j in 0..2 {
+                let expected = if i == j { psd } else { -psd };
+                let actual = point.current_correlation[i][j];
+                assert!(
+                    (actual.re - expected).abs() < 1e-10 * psd && actual.im.abs() < 1e-10 * psd,
+                    "{i},{j}: {actual:?}, expected {expected:e}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
 /// A noise power may read its own branch's flow, a flow through an internal
 /// node, or a value an `@(initial_step)` fixed. Each is read at the operating
 /// point the analysis linearizes around, so a shot noise is 2qI at the solved
