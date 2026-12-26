@@ -1240,7 +1240,7 @@ mod quiet_step;
 mod state_advanced_mos;
 use bsim4_load::{Bsim4Charges, Bsim4TransientLoad};
 use network_load::{DeviceHistories, Junction, NetworkLoad};
-use quiet_step::{QuietPoint, QuietRun, QuietState, QuietSteps};
+use quiet_step::{QuietOutcome, QuietPoint, QuietRun, QuietState, QuietSteps};
 pub(in crate::engine) mod state_capture;
 mod state_commit;
 mod state_recovery;
@@ -8268,6 +8268,8 @@ impl Engine {
         // A plain Newton attempt that failed retries its step once with the
         // merit globalization before the timestep is cut.
         let mut merit_retry_pending = false;
+        // The step's first try ran out of iterations in the short loop.
+        let mut first_try_failed = false;
         let mut total_merit_retries: usize = 0;
         // The part of `retry_count` spent moving a converged candidate's
         // endpoint back onto a Verilog-A event root. Those rejections are
@@ -9312,10 +9314,14 @@ impl Engine {
                 && lte_warmup_skips == 0
                 && !restart_pending
                 && !merit_retry_pending
+                && !first_try_failed
                 && force_accept_cooldown == 0
                 && next_trapezoid_step == TrapezoidStep::Plain
             {
-                let taken = quiet.take(
+                let QuietOutcome {
+                    taken,
+                    next_is_unsolved,
+                } = quiet.take(
                     self,
                     QuietState {
                         device_steps: &mut device_steps,
@@ -9375,6 +9381,7 @@ impl Engine {
                         Ok(!rows.stopped())
                     },
                 )?;
+                first_try_failed = next_is_unsolved;
                 if taken > 0 {
                     published_row_is_not_restart_state = false;
                     stale_accept_count = 0;
@@ -10803,7 +10810,18 @@ impl Engine {
             // Newton-Raphson iteration for this timestep.
             // Classic SPICE transient analysis uses the transient-specific ITL4
             // budget, not the DC operating-point iteration limit.
-            let tran_max_iterations = self.transient_newton_iteration_budget(startup_recovery);
+            let first_try = self
+                .first_try_iterations(retry_count, &timestep)
+                .filter(|_| {
+                    locked_grid.is_none() && !startup_recovery && force_accept_cooldown == 0
+                });
+            let tran_max_iterations = match first_try {
+                // The short loop's solve is the one to be made here.
+                Some(_) if first_try_failed => 0,
+                Some(iterations) => iterations,
+                None => self.transient_newton_iteration_budget(startup_recovery),
+            };
+            first_try_failed = false;
             let uses_xyce_nox_status = numerical.nonlinear == NonlinearPolicy::Xyce
                 && self.config.transient_nonlinear_nox.unwrap_or(false);
             let mut xyce_nox_status = uses_xyce_nox_status.then(|| {
@@ -12113,7 +12131,7 @@ impl Engine {
             // A paired grid supplies its own replay intervals.
             if !converged
                 && !merit_globalization_retry
-                && (numerical.nonlinear == NonlinearPolicy::Native
+                && ((numerical.nonlinear == NonlinearPolicy::Native && first_try.is_none())
                     || (numerical.nonlinear == NonlinearPolicy::Ngspice
                         && locked_grid.is_some()
                         && locked_step_sizes.is_none()

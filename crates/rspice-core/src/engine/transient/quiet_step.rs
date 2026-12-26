@@ -129,8 +129,18 @@ enum Attempt {
     Quiet,
     /// Solved, with a truncation error that allows only a step so wide.
     TooWide(Value),
+    /// Not solved in the iterations a first try has. The loop has it cut.
+    Unsolved,
     /// It is the loop's to take.
     NotQuiet,
+}
+
+/// What came of the steps tried.
+pub(super) struct QuietOutcome {
+    /// How many were taken.
+    pub(super) taken: usize,
+    /// Whether the next has had its first try, and no solution came of it.
+    pub(super) next_is_unsolved: bool,
 }
 
 /// The iterations of the steps solved, which join the run's when the steps
@@ -184,7 +194,7 @@ impl QuietSteps {
     /// Take steps from an accepted point until one is not quiet, `watch` ends
     /// the run, or `record`, which writes each accepted point's row, says it is
     /// over. A step to a time at which a `checkpoint_due` is
-    /// the loop's too. The answer is how many were taken.
+    /// the loop's too.
     pub(super) fn take(
         &mut self,
         engine: &Engine,
@@ -193,10 +203,14 @@ impl QuietSteps {
         checkpoint_due: impl Fn(Value) -> bool,
         mut watch: impl FnMut(usize, Value, Value) -> Result<(), SimulationError>,
         mut record: impl FnMut(QuietPoint<'_, '_>) -> Result<bool, SimulationError>,
-    ) -> Result<usize, SimulationError> {
+    ) -> Result<QuietOutcome, SimulationError> {
+        let mut outcome = QuietOutcome {
+            taken: 0,
+            next_is_unsolved: false,
+        };
         #[cfg(test)]
         if tests::WITHHELD.get() {
-            return Ok(0);
+            return Ok(outcome);
         }
         let mut iterations = Iterations { engine, count: 0 };
         let mut step = Candidate {
@@ -206,7 +220,6 @@ impl QuietSteps {
             limit: 0.0,
             turns_from: None,
         };
-        let mut taken = 0;
         // Further retries have their Newton updates held back.
         while *state.retries < CONSERVATIVE_LIMITING_RETRY_THRESHOLD {
             watch(*state.step_attempts, *state.time, state.timestep.dt())?;
@@ -225,13 +238,19 @@ impl QuietSteps {
                     self.reject(engine, &mut state, limit);
                     continue;
                 }
+                Attempt::Unsolved => {
+                    iterations.count += solves;
+                    outcome.next_is_unsolved = true;
+                    self.give_up(&mut state)?;
+                    break;
+                }
                 Attempt::NotQuiet => {
                     self.give_up(&mut state)?;
                     break;
                 }
             }
             self.accept(engine, &mut state, &step)?;
-            taken += 1;
+            outcome.taken += 1;
             let goes_on = record(QuietPoint {
                 circuit: state.circuit,
                 histories: &state.histories,
@@ -245,8 +264,8 @@ impl QuietSteps {
             }
         }
         #[cfg(test)]
-        tests::TAKEN.set(tests::TAKEN.get() + taken);
-        Ok(taken)
+        tests::TAKEN.set(tests::TAKEN.get() + outcome.taken);
+        Ok(outcome)
     }
 
     /// Leave the devices and the solver as they were before the step that is
@@ -403,9 +422,15 @@ impl QuietSteps {
             vdmos: &*state.histories.vdmos,
             jfet: &*state.histories.jfet,
         };
+        let first_try = engine.first_try_iterations(*state.retries, state.timestep);
+        let budget = first_try.unwrap_or_else(|| engine.transient_newton_iteration_budget(false));
         loop {
-            if *iterations == engine.transient_newton_iteration_budget(false) {
-                return Ok(Attempt::NotQuiet);
+            if *iterations == budget {
+                return Ok(if first_try.is_some() {
+                    Attempt::Unsolved
+                } else {
+                    Attempt::NotQuiet
+                });
             }
             *iterations += 1;
             let assembled = load.assemble(
@@ -749,6 +774,22 @@ R2 a b 2k
 C2 b 0 20p
 .end
 ";
+    /// Where one transistor turns the other off, a step solves nothing until
+    /// it is cut.
+    const ASTABLE: &str = "\
+Astable oscillator
+VCC vcc 0 PULSE(0 5 0 20n 20n 1 2)
+RC1 vcc c1 1k
+RC2 vcc c2 1.1k
+RB1 vcc b1 10k
+RB2 vcc b2 10k
+C1 c1 b2 40p
+C2 c2 b1 40p
+Q1 c1 b1 0 small
+Q2 c2 b2 0 small
+.model small NPN IS=1e-14 BF=200 VAF=100 CJE=2p CJC=1p TF=100p
+.end
+";
     const BRIDGE: &str = "\
 Diode bridge
 V1 p n SIN(0 20 1meg)
@@ -971,6 +1012,7 @@ RF p f 3k
         for (deck, mostly_quiet) in [
             (FOLLOWER, true),
             (LADDER, true),
+            (ASTABLE, true),
             (BRIDGE, true),
             (MULTIPLIER, true),
             (FILTER, true),
@@ -1017,8 +1059,7 @@ RF p f 3k
                             .expect("deck runs");
                         WITHHELD.set(false);
                         FACTORS_WITHHELD.set(false);
-                        let quality = format!("{:?}", engine.convergence_quality());
-                        (run, TAKEN.get(), quality)
+                        (run, TAKEN.get(), engine.convergence_quality())
                     };
                     let ((quiet, saved), taken, quality) = run(false);
                     let ((plain, plain_saved), none, plain_quality) = run(true);
@@ -1031,6 +1072,11 @@ RF p f 3k
                         "{case}: {taken} of {points}"
                     );
                     assert!(taken > 0, "{case}");
+                    if deck.contains("Astable") {
+                        assert!(quality.timestep_reductions > 0, "{case}: no solve failed");
+                    }
+                    let [quality, plain_quality] =
+                        [quality, plain_quality].map(|q| format!("{q:?}"));
                     assert_eq!(quality, plain_quality, "{case}");
                     assert_eq!(bits(&quiet.time), bits(&plain.time), "{case}");
                     assert_eq!(bits(&quiet.step_sizes), bits(&plain.step_sizes), "{case}");

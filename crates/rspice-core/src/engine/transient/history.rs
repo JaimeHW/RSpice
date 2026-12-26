@@ -70,6 +70,15 @@ pub(super) const TRANSIENT_GMIN_RESCUE_MIN_RETRIES: usize = 2;
 pub(super) const SOURCE_ACTIVE_DELTA: Value = 1e-2;
 /// Maximum source movement per proactive ramp step for HFET charge models.
 pub(super) const HFET_SOURCE_RAMP_TRACKING_DELTA: Value = 5e-2;
+/// The part of a step whose Newton solve failed that is tried next, as in
+/// ngspice.
+pub(super) const NONCONVERGENCE_CUT: Value = 0.125;
+/// The iterations a first try at a step is given where its failure has the
+/// step cut. The cut has eight steps cover what the one was to, each solved in
+/// about three iterations. A try that has taken as many has cost what the cut
+/// does, and hardly a solve that succeeds takes half of them: one that has not
+/// by then most often wanders through all of the full budget.
+pub(super) const FIRST_TRY_ITERATIONS: usize = 3 * (1.0 / NONCONVERGENCE_CUT) as usize;
 /// Local ngspice `NIiter()` raises any smaller iteration limit to 100.
 pub(super) const NGSPICE_NIITER_MIN_ITERATIONS: usize = 100;
 pub(super) const BJT_VBIC_TRUNCATION_BRANCH_COUNT: usize = BJT_DYNAMIC_CHARGE_COUNT - 3;

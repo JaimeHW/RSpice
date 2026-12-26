@@ -104,7 +104,7 @@ impl Engine {
         } else {
             // Mirror ngspice's DCtran non-convergence recovery: retract the
             // failed timepoint and retry at one eighth of the rejected step.
-            (dt * 0.125).min(max_step)
+            (dt * NONCONVERGENCE_CUT).min(max_step)
         }
     }
 

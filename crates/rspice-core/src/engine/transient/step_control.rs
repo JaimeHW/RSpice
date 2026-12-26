@@ -195,6 +195,19 @@ impl Engine {
         }
     }
 
+    /// The iterations a try at a step is given before the step is cut, or None
+    /// where it has the whole budget and the merit search after it: a step
+    /// that was tried before, or that cannot be cut.
+    pub(super) fn first_try_iterations(
+        &self,
+        retries: usize,
+        timestep: &TimestepController,
+    ) -> Option<usize> {
+        let policy = self.config.resolved_transient_numerical_policy();
+        (policy.nonlinear == NonlinearPolicy::Native && retries == 0 && !timestep.is_at_minimum())
+            .then(|| FIRST_TRY_ITERATIONS.min(self.transient_newton_iteration_budget(false)))
+    }
+
     #[inline]
     pub(super) fn adaptive_transient_newton_delta_limit(
         base_limit: Value,
