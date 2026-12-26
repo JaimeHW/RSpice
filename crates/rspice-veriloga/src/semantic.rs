@@ -3860,9 +3860,10 @@ impl SemanticAnalyzer {
     /// Measured on `EPFL_HEMT_10a`, whose `core` nests three arms over five
     /// chained locals: 186,444 HIR expressions from an analog block holding 191
     /// assignments.
-    fn function_should_materialize(&self, func: &FunctionDef) -> bool {
+    fn function_should_materialize(&self, func: &FunctionDef, call: &CallExpr) -> bool {
         if self.function_needs_materialization(func)
-            || self.ordered_functions.copying.contains(&func.name)
+            || self.ordered_functions.materialize.contains(&func.name)
+            || call.args.iter().any(function_effects::argument_may_check)
         {
             return true;
         }
@@ -7653,19 +7654,11 @@ impl SemanticAnalyzer {
 
     fn materialize_output_function_call(
         &mut self,
-        expr: &Expression,
+        mut func: FunctionDef,
+        call: &CallExpr,
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
-    ) -> CompileResult<Option<Expression>> {
-        let Expression::Call(call) = expr else {
-            return Ok(None);
-        };
-        let Some(mut func) = self.user_function_for_call(call).cloned() else {
-            return Ok(None);
-        };
-        if !self.function_should_materialize(&func) {
-            return Ok(None);
-        }
+    ) -> CompileResult<Expression> {
         self.check_inline_call(&call.name, call.span)?;
         if call.args.len() != func.params.len() {
             return Err(CompileError::Semantic(SemanticError::new(
@@ -7848,10 +7841,10 @@ impl SemanticAnalyzer {
             self.analyze_assignment(&assignment, module, sink)?;
         }
 
-        Ok(Some(Expression::Identifier(Identifier {
+        Ok(Expression::Identifier(Identifier {
             name: return_name,
             span: call.span,
-        })))
+        }))
     }
 
     fn lower_expression_with_side_effects(
@@ -8195,7 +8188,7 @@ impl SemanticAnalyzer {
                     return self.materialize_resettable_integral(call, module, sink);
                 }
                 if let Some(func) = self.user_function_for_call(call).cloned()
-                    && self.function_should_materialize(&func)
+                    && self.function_should_materialize(&func, call)
                 {
                     let args = if call.args.len() == func.params.len() {
                         call.args
@@ -8211,23 +8204,13 @@ impl SemanticAnalyzer {
                     } else {
                         call.args.clone()
                     };
-                    let call = Expression::Call(CallExpr {
+                    let call = CallExpr {
                         resolved_builtin: call.resolved_builtin,
                         name: call.name.clone(),
                         args,
                         span: call.span,
-                    });
-                    return self
-                        .materialize_output_function_call(&call, module, sink)?
-                        .ok_or_else(|| {
-                            CompileError::Semantic(SemanticError::new(
-                                SemanticErrorKind::InvalidAnalogOperator(
-                                    "analog function output/inout call could not be materialized"
-                                        .into(),
-                                ),
-                                expr.span(),
-                            ))
-                        });
+                    };
+                    return self.materialize_output_function_call(func, &call, module, sink);
                 }
                 Expression::Call(CallExpr {
                     resolved_builtin: call.resolved_builtin,
@@ -8472,7 +8455,7 @@ impl SemanticAnalyzer {
                     || self.may_have_origin_pole(call)
                     || self
                         .user_function_for_call(call)
-                        .is_some_and(|func| self.function_should_materialize(func))
+                        .is_some_and(|func| self.function_should_materialize(func, call))
                     || call
                         .args
                         .iter()

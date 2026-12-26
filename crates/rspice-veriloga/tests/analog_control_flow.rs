@@ -621,6 +621,38 @@ fn analog_case_sizes_expressions_before_the_ordered_search() {
 }
 
 #[test]
+fn executed_checks_in_functions_survive_symbolic_substitution() {
+    for (body, argument) in [
+        ("integer k; begin k=1/z; k=2; f=k*a; end", "V(u)"),
+        ("real k; begin k=1%z; k=2; f=k*a; end", "V(u)"),
+        ("integer k; begin k=1e30*a; f=2*a; end", "V(u)"),
+        ("begin f=1/z; f=2*a; end", "V(u)"),
+        ("begin f=2; end", "1/z"),
+    ] {
+        let f = model(
+            &format!(
+                "parameter integer z=0; real result;
+                analog function real f; input a; real a; {body} endfunction
+                analog function real g; input b; real b; begin g=f(b); end endfunction"
+            ),
+            &format!("if (V(u)>0) result=g({argument}); else result=2*V(u); I(p)<+result;"),
+        );
+        let mut device = f.device("X", &[1, 2]);
+        check(&mut device, -1., -2., 2.);
+        device.update_voltages(&[1., 0.]);
+        assert!(device.try_evaluate().is_err(), "{body} {argument}");
+        let mut device = f.device("X", &[1, 2]);
+        assert!(
+            device
+                .try_stamp(&[1., 0.], |_, _, _| {}, |_, _| {})
+                .is_err(),
+            "{body} {argument}"
+        );
+        check(&mut device, -1., -2., 2.);
+    }
+}
+
+#[test]
 fn an_executed_integer_fault_survives_an_overwrite() {
     for statement in ["k=1/z;", "k=1%z;", "k=1e30*V(u);", "k=1/z; k=1%z;"] {
         for guard in ["", "if (V(u)>0.0)"] {

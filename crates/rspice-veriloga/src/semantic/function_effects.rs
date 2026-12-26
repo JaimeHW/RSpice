@@ -9,10 +9,9 @@ use super::*;
 pub(super) struct OrderedFunctions {
     /// Functions with effects, whose calls an expression cannot hold.
     pub effectful: HashSet<SmolStr>,
-    /// Functions with an operator that reads its operand more than once
-    /// (`analog_bitwise`). Written into an expression, each call would copy
-    /// its argument.
-    pub copying: HashSet<SmolStr>,
+    /// Calls whose symbolic substitution could copy or discard an operand
+    /// or an executed check. They can still appear in constant expressions.
+    pub materialize: HashSet<SmolStr>,
 }
 
 pub(super) fn ordered_functions(functions: &HashMap<SmolStr, FunctionDef>) -> OrderedFunctions {
@@ -35,11 +34,17 @@ pub(super) fn ordered_functions(functions: &HashMap<SmolStr, FunctionDef>) -> Or
         {
             found.effectful.insert(name.clone());
         }
-        if effects.copies {
-            found.copying.insert(name.clone());
+        if effects.materialize
+            || function.return_type == VarType::Integer
+            || function
+                .params
+                .iter()
+                .any(|param| param.param_type == VarType::Integer)
+        {
+            found.materialize.insert(name.clone());
         }
     }
-    for reached in [&mut found.effectful, &mut found.copying] {
+    for reached in [&mut found.effectful, &mut found.materialize] {
         let mut pending: Vec<SmolStr> = reached.iter().cloned().collect();
         while let Some(callee) = pending.pop() {
             for caller in callers.get(&callee).into_iter().flatten() {
@@ -52,17 +57,50 @@ pub(super) fn ordered_functions(functions: &HashMap<SmolStr, FunctionDef>) -> Or
     found
 }
 
+/// Operators are still untyped here. Division, remainder and power may
+/// resolve to checked integer arithmetic, even in a real assignment.
+fn may_check(expression: &Expression) -> bool {
+    match expression {
+        Expression::Binary(binary) => matches!(
+            binary.op,
+            BinaryOp::Div
+                | BinaryOp::Mod
+                | BinaryOp::Pow
+                | BinaryOp::IntDiv
+                | BinaryOp::IntMod
+                | BinaryOp::IntPow
+        ),
+        Expression::Unary(unary) => {
+            matches!(unary.op, UnaryOp::ToInteger | UnaryOp::ArrayIndex { .. })
+        }
+        Expression::ArrayAccess(_) => true,
+        Expression::SystemFunction(call) => matches!(call.name.as_str(), "$rtoi" | "$itor"),
+        _ => false,
+    }
+}
+
+pub(super) fn argument_may_check(argument: &Expression) -> bool {
+    let mut checked = false;
+    crate::ast::visit_expression_while(argument, &mut |node| {
+        checked |= may_check(node);
+        !checked
+    });
+    checked
+}
+
 #[derive(Default)]
 struct Effects {
     initialization_error: Option<(Span, &'static str)>,
     ordered: bool,
-    copies: bool,
+    materialize: bool,
     calls: std::collections::BTreeMap<SmolStr, Span>,
 }
 
 impl Effects {
     fn declarations(&mut self, declarations: &[VariableDecl]) {
         for declaration in declarations {
+            // Integer assignments can insert checked real-to-int conversions.
+            self.materialize |= declaration.var_type == VarType::Integer;
             for item in &declaration.items {
                 // Array writes need storage and statement order. Carry that
                 // requirement through callers just as for an output argument.
@@ -230,6 +268,7 @@ impl Effects {
     }
 
     fn expression(&mut self, expression: &Expression) {
+        self.materialize |= may_check(expression);
         match expression {
             Expression::Call(call) => {
                 if !call.resolved_builtin {
@@ -262,7 +301,7 @@ impl Effects {
             }
             Expression::ArrayLiteral(array) => self.elements(&array.elements),
             Expression::Digital(digital) => {
-                self.copies |= analog_bitwise::copies_operands(digital);
+                self.materialize |= analog_bitwise::copies_operands(digital);
                 for child in digital.children() {
                     self.expression(child);
                 }
