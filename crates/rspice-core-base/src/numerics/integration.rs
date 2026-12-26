@@ -24,6 +24,7 @@ mod breakpoint;
 mod charge;
 mod companion;
 mod lte;
+mod start_guess;
 mod step_root;
 mod timestep;
 

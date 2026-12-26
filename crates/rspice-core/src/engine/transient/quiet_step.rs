@@ -423,6 +423,7 @@ impl QuietSteps {
         load.begin_attempt(circuit, time, dt, &coeff, SourceTimeSide::Published);
         let candidate = &mut *state.candidate;
         if !(state.overshot).guess((from, dt), state.lte_estimator, candidate)
+            && !state.lte_estimator.start_into(dt, candidate)
             && !(state.lte_estimator).predict_solution_into(dt, method, 2, candidate)
         {
             return Ok(Attempt::NotQuiet);

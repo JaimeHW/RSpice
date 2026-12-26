@@ -5,6 +5,7 @@
 //! prediction built from the accepted history, so it needs the same companion
 //! coefficients the devices stamped with.
 
+use super::start_guess::StartGuess;
 use super::step_root::root_power;
 use crate::Value;
 use crate::numerics::integration::IntegrationMethod;
@@ -154,6 +155,8 @@ pub struct LteEstimator {
     xyce_attempt_prev_dt: Value,
     xyce_attempt_prev_prev_dt: Value,
     xyce_attempt_checkpoint: Option<(Value, Value, Value, u8)>,
+    /// Where the next step's solution is looked for.
+    start: StartGuess,
 }
 
 fn validate_finite_lte_values(values: &[Value], name: &str) -> Result<(), String> {
@@ -302,7 +305,23 @@ impl LteEstimator {
             xyce_attempt_prev_dt: 0.0,
             xyce_attempt_prev_prev_dt: 0.0,
             xyce_attempt_checkpoint: None,
+            start: StartGuess::default(),
         }
+    }
+
+    /// Keep what [`Self::start_into`] needs, for unknowns the first `nodes` of
+    /// which are held to these tolerances.
+    #[doc(hidden)]
+    pub fn enable_starts(&mut self, nodes: usize, relative: Value, absolute: Value) {
+        self.start.enable(nodes, relative, absolute);
+    }
+
+    /// Put where the solution `dt` after the last accepted point is best looked
+    /// for into `start`. False where [`Self::enable_starts`] was not called or
+    /// there is no accepted point.
+    #[doc(hidden)]
+    pub fn start_into(&self, dt: Value, start: &mut Vec<Value>) -> bool {
+        self.start.find(dt, start)
     }
 
     /// Configure the reference DAE domain before recording any history.
@@ -1171,6 +1190,7 @@ impl LteEstimator {
         std::mem::swap(&mut self.prev_prev_solution, &mut self.prev_solution);
         self.prev_solution.clear();
         self.prev_solution.extend_from_slice(solution);
+        self.start.record(solution, dt);
         // A timestep is an interval between two accepted solutions. The first
         // recorded solution therefore has no associated interval, and the
         // synthetic restart timestep attached to a one-solution history must
@@ -1539,6 +1559,7 @@ impl LteEstimator {
         self.xyce_attempt_prev_dt = 0.0;
         self.xyce_attempt_prev_prev_dt = 0.0;
         self.xyce_attempt_checkpoint = None;
+        self.start.clear();
     }
 
     /// Restart predictor history at an accepted breakpoint while retaining
@@ -1550,6 +1571,7 @@ impl LteEstimator {
         // update preserves historical maxima while including the new boundary.
         self.update_signal_reference_prefix(accepted_solution, accepted_solution.len());
         self.prev_solution.extend_from_slice(accepted_solution);
+        self.start.record(accepted_solution, 0.0);
         self.history_count = 1;
     }
 

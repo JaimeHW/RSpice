@@ -6709,6 +6709,11 @@ impl Engine {
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
+        // A linear step is solved from anywhere.
+        if numerical.nonlinear == NonlinearPolicy::Native && circuit.has_nonlinear_devices() {
+            let (relative, absolute) = (self.voltage_reltol(), self.voltage_abstol());
+            lte_estimator.enable_starts(num_nodes, relative, absolute);
+        }
         if lte_estimator.uses_accepted_solution_reference() {
             lte_estimator.seed_initial_solution(&solution[..size.min(solution.len())]);
         }
@@ -10678,7 +10683,9 @@ impl Engine {
                 &mut predicted_solution,
             );
             // A wider step just rejected tells more than what came before it.
-            if !overshot.guess((t, dt), &lte_estimator, &mut new_solution) {
+            if !overshot.guess((t, dt), &lte_estimator, &mut new_solution)
+                && !lte_estimator.start_into(dt, &mut new_solution)
+            {
                 new_solution.clone_from(if predicted {
                     &predicted_solution
                 } else {
