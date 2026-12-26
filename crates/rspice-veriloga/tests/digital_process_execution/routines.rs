@@ -541,6 +541,51 @@ fn executable_clog2_preserves_constant_width_and_signed_integral_arguments() {
 }
 
 #[test]
+fn ordinary_real_operands_preserve_tags_supplied_by_the_host() {
+    use rspice_veriloga_runtime::real_net::RealSlot;
+    // No macros, bit conversions or four-state nets hint at these tags.
+    // The same compiled routine sees numeric values and both states.
+    let mut harness = Harness::from_source(
+        r#"
+module dut;
+ wreal w;
+ real neg, added;
+ reg [2:0] q;
+ function real add_one(input real v);
+   add_one = v + 1.0;
+ endfunction
+ always @(w) begin
+   q = {w==w, w!=w, w<0.0};
+   neg = -w;
+   added = add_one(w);
+ end
+endmodule"#,
+    );
+    let mut state = expect_suspended(harness.start(0)).into_parts().1;
+    for (value, expected) in [
+        (RealSlot::Z.to_abi(), "10x"),
+        (-1.5, "101"),
+        (RealSlot::X.to_abi(), "10x"),
+        (f64::NAN, "010"),
+        (0.0, "100"),
+    ] {
+        harness.set_real("w", value);
+        state = expect_suspended(harness.resume(0, &state)).into_parts().1;
+        assert_eq!(harness.get("q"), expected);
+        for (name, numeric) in [("neg", -value), ("added", value + 1.0)] {
+            let answer = RealSlot::from_abi(harness.get_real(name));
+            if RealSlot::from_abi(value).state().is_some() {
+                assert_eq!(answer, RealSlot::X, "{name}");
+            } else if value.is_nan() {
+                assert!(answer.state().is_none() && answer.to_abi().is_nan());
+            } else {
+                assert_eq!(answer, RealSlot::from_abi(numeric), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn wreal4state_tag_comparisons_use_value_equality() {
     use rspice_veriloga_runtime::real_net::RealSlot;
     let mut harness = Harness::from_source(
