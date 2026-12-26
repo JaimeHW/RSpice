@@ -19,6 +19,39 @@ use rspice_core::solver::StaticMatrix;
 #[cfg(feature = "veriloga-model-ekv3-rf")]
 use rspice_core::{CircuitData, netlist::ParamContext};
 
+#[cfg(feature = "veriloga-model-diode-cmc")]
+#[test]
+fn generated_x_cards_use_the_instance_temperature_for_expressions_and_evaluation() {
+    use rspice_core::{Engine, Netlist};
+    let voltage = |ambient: i32, tail: &str| {
+        let deck = format!(
+            "diode temperature\n.options temp={ambient}\nV1 in 0 1\nR1 in out 1k\n\
+             X1 out 0 diode_cmc ls=0 lg=0 {tail}\n.op\n.end\n"
+        );
+        Engine::default()
+            .run_dc_op(&Netlist::parse(&deck).unwrap())
+            .unwrap_or_else(|error| panic!("{deck}\n{error}"))
+            .try_voltage_named("out")
+            .unwrap()
+    };
+    let ambient = voltage(27, "ab=1e-6");
+    let hot = voltage(100, "ab=1e-6");
+    assert!((ambient - hot).abs() > 1e-4, "{ambient} vs {hot}");
+    for tail in [
+        "temp=100 ab=1e-6",
+        "ab={TEMPER*1e-8} temp={27+73}",
+        // DTEMP is the module's alias for dta, so it shifts the physical
+        // temperature without changing TEMPER in the card expressions.
+        "dtemp=73 ab={TEMPER*1e-6/27}",
+    ] {
+        let actual = voltage(27, tail);
+        assert!(
+            (actual - hot).abs() < 1e-7,
+            "{tail} gave {actual}, expected {hot}"
+        );
+    }
+}
+
 #[cfg(feature = "veriloga-model-pspnqs104va")]
 #[test]
 fn generated_nqs_integrators_stamp_inverse_frequency_on_potential_rows() {

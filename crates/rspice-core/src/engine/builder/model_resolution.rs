@@ -295,10 +295,6 @@ impl<'a> InstanceParameterContext<'a> {
     /// Discards an already-built context only when the temperature actually
     /// moved, so the common instance — the one at the circuit temperature —
     /// builds nothing twice.
-    ///
-    /// Only the Verilog-A routes re-target: the generated route reads its
-    /// card's temperature keys as numbers and needs no second context.
-    #[cfg(feature = "veriloga")]
     pub(super) fn retarget(&mut self, temperature_kelvin: f64) {
         if temperature_kelvin != self.temperature_kelvin {
             self.temperature_kelvin = temperature_kelvin;

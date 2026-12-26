@@ -1,11 +1,73 @@
 use super::version_metadata::parse_dotted_version_metadata;
 use super::*;
 use crate::device::veriloga_builtins::{
-    BuiltinParameterAssignment, GeneratedTerminalCurrentAlias, builtins,
-    instantiate_builtin_scoped, unconnected_terminal_net,
+    BuiltinParameterAssignment, BuiltinVerilogAInstance, GeneratedTerminalCurrentAlias, builtins,
+    instantiate_builtin_in_environment, instantiate_builtin_scoped_in_environment,
+    unconnected_terminal_net,
 };
 use crate::netlist::{Element, ModelDef, ParametricValue};
 use rspice_veriloga_runtime::{GeneratedParameterOrigin, GeneratedVerilogAParameterScope};
+
+/// X cards use the same temperature keywords and expression context as an
+/// external module. Declared parameters and aliases own their names even
+/// when a keyword has the same spelling.
+pub(super) fn try_build_generated_x(
+    circuit: &mut CircuitData,
+    netlist: &Netlist,
+    element: &Element,
+    model: &str,
+    params: &[(String, ParametricValue)],
+    ambient: f64,
+) -> Result<Option<BuiltinVerilogAInstance>, SimulationError> {
+    if builtins::descriptor(model).is_none() {
+        return Ok(None);
+    }
+    let declares = |name: &str| builtins::parameter_scope(model, name).is_some();
+    let mut context = InstanceParameterContext::new(netlist, ambient);
+    let temperature = veriloga_instance_temperature(
+        &element.name,
+        model,
+        params,
+        &declares,
+        &mut context,
+        ambient,
+    )?;
+    context.retarget(temperature);
+    // The common numeric card can pass its original slice straight through.
+    let resolved;
+    let params = if params.iter().any(|(name, value)| {
+        !matches!(value, ParametricValue::Resolved(_))
+            || veriloga_instance_temperature_key(name, &declares).is_some()
+    }) {
+        let mut values = Vec::with_capacity(params.len());
+        for (name, value) in params {
+            if veriloga_instance_temperature_key(name, &declares).is_some() {
+                continue;
+            }
+            let number =
+                veriloga_instance_numeric_value(&element.name, model, name, value, &mut context)?;
+            values.push((name.clone(), ParametricValue::Resolved(number)));
+        }
+        resolved = values;
+        &resolved[..]
+    } else {
+        params
+    };
+    Ok(instantiate_builtin_in_environment(
+        model,
+        rspice_veriloga_runtime::GeneratedInstanceEnvironment {
+            instance_name: &element.name,
+            temperature,
+            thermal_voltage_per_kelvin: crate::constants::PhysicalConstants::CODATA_2018
+                .thermal_voltage_per_kelvin,
+            ..Default::default()
+        },
+        &element.nodes,
+        params,
+        &netlist.params,
+        circuit,
+    )?)
+}
 
 #[derive(Clone, Copy)]
 struct GeneratedTarget {
@@ -1138,15 +1200,21 @@ fn add_generated_instance(
             &mut params,
         )?;
     }
-    let Some(mut device) = instantiate_builtin_scoped(
+    let Some(mut device) = instantiate_builtin_scoped_in_environment(
         target.model_name,
-        &element.name,
+        rspice_veriloga_runtime::GeneratedInstanceEnvironment {
+            instance_name: &element.name,
+            temperature: keywords.temperature,
+            thermal_voltage_per_kelvin: crate::constants::PhysicalConstants::CODATA_2018
+                .thermal_voltage_per_kelvin,
+            connected_terminals: Some(terminals.authored),
+            ..Default::default()
+        },
         terminals.nodes,
         &params,
         &netlist.params,
         circuit,
         target.optional_internal_nodes,
-        terminals.authored,
     )?
     else {
         return Ok(());
@@ -1226,10 +1294,6 @@ fn add_generated_instance(
             safety.bjt_family = Some(crate::circuit::BjtModelSafetyFamily::Vbic);
         }
     }
-    device.set_temperature(keywords.temperature);
-    device.set_thermal_voltage_per_kelvin(
-        crate::constants::PhysicalConstants::CODATA_2018.thermal_voltage_per_kelvin,
-    );
     device.set_initially_off(keywords.initial_off);
     super::ground_reference::note_generated(circuit, &device);
     circuit.add_generated_veriloga_device(device);
@@ -1453,10 +1517,8 @@ fn generated_instance_key_role(target: GeneratedTarget, name: &str) -> Generated
             target.model_name
         ));
     }
-    // An instance temperature is the engine's to apply, not the module's: the
-    // generated device carries its own `set_temperature`, so a card naming one
-    // of these keys heats that device alone. A module declaring the name has
-    // already claimed it above.
+    // A temperature keyword heats only this instance, including its
+    // parameter setup. A module declaring the name has claimed it above.
     if matches_model_type(name, GENERATED_INSTANCE_ABSOLUTE_TEMPERATURE_KEYS) {
         return GeneratedInstanceKeyRole::AbsoluteTemperature;
     }
@@ -2674,7 +2736,7 @@ mod card_keyword_tests {
 
         let mut circuit = CircuitData::new();
         let nodes = ["d", "g", "0", "0"].map(str::to_string);
-        let message = instantiate_builtin_scoped(
+        let message = crate::device::veriloga_builtins::instantiate_builtin_scoped(
             "ekv_va",
             "M1",
             &nodes,

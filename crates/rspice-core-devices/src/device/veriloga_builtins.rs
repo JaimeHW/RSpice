@@ -53,7 +53,8 @@ pub use rspice_veriloga_runtime::{
 };
 #[cfg(feature = "veriloga-builtins-base")]
 use rspice_veriloga_runtime::{
-    ChargeBalance, GeneratedParameterAssignment, GeneratedParameterOrigin,
+    ChargeBalance, GeneratedInstanceEnvironment, GeneratedParameterAssignment,
+    GeneratedParameterOrigin,
 };
 
 #[cfg(feature = "veriloga-builtins-base")]
@@ -2836,9 +2837,7 @@ impl BuiltinVerilogAInstance {
     #[inline]
     #[doc(hidden)]
     pub fn set_temperature(&mut self, temperature: Value) {
-        if temperature.is_finite() && temperature > 0.0 {
-            self.temperature = temperature;
-        }
+        let _ = self.try_set_thermal_context(temperature, self.thermal_voltage_per_kelvin);
     }
 
     /// Give `$vt` the k/q the run's dialect gives Verilog-A (see
@@ -2847,9 +2846,21 @@ impl BuiltinVerilogAInstance {
     #[inline]
     #[doc(hidden)]
     pub fn set_thermal_voltage_per_kelvin(&mut self, thermal_voltage_per_kelvin: Value) {
-        if thermal_voltage_per_kelvin.is_finite() && thermal_voltage_per_kelvin > 0.0 {
-            self.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
-        }
+        let _ = self.try_set_thermal_context(self.temperature, thermal_voltage_per_kelvin);
+    }
+
+    /// Update the parameter setup and the values seen by the analog process
+    /// together. A failed range check leaves both at their previous values.
+    pub fn try_set_thermal_context(
+        &mut self,
+        temperature: Value,
+        thermal_voltage_per_kelvin: Value,
+    ) -> Result<(), String> {
+        self.kind
+            .set_thermal_context(temperature, thermal_voltage_per_kelvin)?;
+        self.temperature = temperature;
+        self.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
+        Ok(())
     }
 
     /// Start a fresh analysis without changing the model's configuration.
@@ -3213,6 +3224,31 @@ pub fn instantiate_builtin(
     param_ctx: &crate::netlist::ParamContext,
     circuit: &mut impl BuiltinTopology,
 ) -> Result<Option<BuiltinVerilogAInstance>, BuiltinInstantiationError> {
+    instantiate_builtin_in_environment(
+        model_name,
+        GeneratedInstanceEnvironment {
+            instance_name,
+            ..Default::default()
+        },
+        node_names,
+        params,
+        param_ctx,
+        circuit,
+    )
+}
+
+/// Instantiate a generated X card with its resolved physical inputs.
+#[cfg(feature = "veriloga-builtins-base")]
+#[doc(hidden)]
+pub fn instantiate_builtin_in_environment(
+    model_name: &str,
+    environment: GeneratedInstanceEnvironment<'_>,
+    node_names: &[String],
+    params: &[(String, crate::netlist::ParametricValue)],
+    param_ctx: &crate::netlist::ParamContext,
+    circuit: &mut impl BuiltinTopology,
+) -> Result<Option<BuiltinVerilogAInstance>, BuiltinInstantiationError> {
+    let instance_name = environment.instance_name;
     let scoped = params
         .iter()
         .map(|(name, value)| BuiltinParameterAssignment::instance(name, value.clone()))
@@ -3233,15 +3269,17 @@ pub fn instantiate_builtin(
             index,
         ));
     }
-    instantiate_builtin_scoped(
+    instantiate_builtin_scoped_in_environment(
         model_name,
-        instance_name,
+        GeneratedInstanceEnvironment {
+            connected_terminals: Some(node_names.len()),
+            ..environment
+        },
         &nodes,
         &scoped,
         param_ctx,
         circuit,
         &[],
-        node_names.len(),
     )
 }
 
@@ -3361,6 +3399,35 @@ pub fn instantiate_builtin_scoped(
     optional_internal_nodes: &[&str],
     connected_terminals: usize,
 ) -> Result<Option<BuiltinVerilogAInstance>, BuiltinInstantiationError> {
+    instantiate_builtin_scoped_in_environment(
+        model_name,
+        GeneratedInstanceEnvironment {
+            instance_name,
+            connected_terminals: Some(connected_terminals),
+            ..Default::default()
+        },
+        node_names,
+        params,
+        param_ctx,
+        circuit,
+        optional_internal_nodes,
+    )
+}
+
+/// Bind the same environment for parameter setup and evaluation, including
+/// any open terminals padded with solver nodes by the card route.
+#[cfg(feature = "veriloga-builtins-base")]
+#[doc(hidden)]
+pub fn instantiate_builtin_scoped_in_environment(
+    model_name: &str,
+    environment: GeneratedInstanceEnvironment<'_>,
+    node_names: &[String],
+    params: &[BuiltinParameterAssignment],
+    param_ctx: &crate::netlist::ParamContext,
+    circuit: &mut impl BuiltinTopology,
+    optional_internal_nodes: &[&str],
+) -> Result<Option<BuiltinVerilogAInstance>, BuiltinInstantiationError> {
+    let instance_name = environment.instance_name;
     let Some(descriptor_name) = builtins::builtin_names()
         .iter()
         .find(|name| name.eq_ignore_ascii_case(model_name))
@@ -3377,6 +3444,10 @@ pub fn instantiate_builtin_scoped(
     })?;
     let external_terminals = descriptor.terminals;
     let expected_nodes = external_terminals.len();
+    let connected_terminals = environment
+        .connected_terminals
+        .unwrap_or(expected_nodes)
+        .min(expected_nodes);
     let maximum_nodes = expected_nodes + optional_internal_nodes.len();
     if !(expected_nodes..=maximum_nodes).contains(&node_names.len()) {
         return Err(BuiltinInstantiationError(format!(
@@ -3505,19 +3576,17 @@ pub fn instantiate_builtin_scoped(
         });
     }
 
-    let Some(mut kind) = builtins::instantiate_scoped_with_simulation_parameters(
+    let Some(mut kind) = builtins::instantiate_scoped_in_environment(
         descriptor_name,
         &nodes,
         &branches,
         &resolved,
         circuit.generated_simulation_parameters(),
+        GeneratedInstanceEnvironment {
+            connected_terminals: Some(connected_terminals),
+            ..environment
+        },
     )
-    .and_then(|mut kind| {
-        if let Some(kind) = kind.as_mut() {
-            kind.set_connected_terminals(connected_terminals.min(expected_nodes))?;
-        }
-        Ok(kind)
-    })
     .map_err(|error| {
         BuiltinInstantiationError(format!(
             "Failed to instantiate generated Verilog-A instance '{}': {}",
@@ -3603,8 +3672,8 @@ pub fn instantiate_builtin_scoped(
         instance_name: instance_name.to_string(),
         nodes,
         branches,
-        temperature: crate::constants::TEMP_REFERENCE,
-        thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
+        temperature: environment.temperature,
+        thermal_voltage_per_kelvin: environment.thermal_voltage_per_kelvin,
         analysis_initial_step: false,
         analysis_phase: rspice_veriloga_runtime::AnalogAnalysisPhase::Point,
         analysis_final_step: false,

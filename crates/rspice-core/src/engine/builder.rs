@@ -221,7 +221,7 @@ fn at_instance_card(
 /// deliberately, because a deck author moving a module from one route to the
 /// other by adding a process must not see the same mistake reported in a
 /// different vocabulary.
-#[cfg(feature = "veriloga")]
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 fn refuse_veriloga_instance(
     instance: &str,
     module: &str,
@@ -264,7 +264,7 @@ fn artifact_fault(found: &[rspice_veriloga::canonical_ir::IrDiagnostic]) -> Stri
 
 /// What a Verilog-A instance's temperature key says, once the master has
 /// declined to claim the name.
-#[cfg(feature = "veriloga")]
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VerilogAInstanceTemperature {
     /// `TEMP=` — this instance's operating temperature in Celsius, absolute.
@@ -282,7 +282,7 @@ enum VerilogAInstanceTemperature {
 /// own — the same precedence the `m`/`$mfactor` carve-out has (pinned by
 /// `model_declared_m_parameter_takes_precedence`), because a module that
 /// models its own self-heating must not also be moved by the engine.
-#[cfg(feature = "veriloga")]
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 fn veriloga_instance_temperature_key(
     name: &str,
     declares: &dyn Fn(&str) -> bool,
@@ -305,7 +305,7 @@ fn veriloga_instance_temperature_key(
 /// for one. Two offset spellings that disagree are refused rather than
 /// silently ordered: they are one parameter, so a card giving both has said
 /// two things about it.
-#[cfg(feature = "veriloga")]
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 fn veriloga_instance_temperature(
     instance: &str,
     module: &str,
@@ -375,7 +375,7 @@ fn veriloga_instance_temperature(
 /// `.param`s, the temperature scalars and a statistical draw, and it may not
 /// read circuit state, which is a solution-dependent quantity and not a value
 /// an instance can be built with.
-#[cfg(feature = "veriloga")]
+#[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 fn veriloga_instance_numeric_value(
     instance: &str,
     module: &str,
@@ -11369,21 +11369,14 @@ impl Engine {
 
                     #[cfg(feature = "veriloga-builtins-base")]
                     {
-                        if let Some(mut device) =
-                            crate::device::veriloga_builtins::instantiate_builtin(
-                                subckt_name,
-                                &element.name,
-                                &element.nodes,
-                                params,
-                                &netlist.params,
-                                &mut circuit,
-                            )?
-                        {
-                            device.set_temperature(self.config.temperature);
-                            device.set_thermal_voltage_per_kelvin(
-                                crate::constants::PhysicalConstants::CODATA_2018
-                                    .thermal_voltage_per_kelvin,
-                            );
+                        if let Some(mut device) = generated_model_routing::try_build_generated_x(
+                            &mut circuit,
+                            netlist,
+                            element,
+                            subckt_name,
+                            params,
+                            self.config.temperature,
+                        )? {
                             device
                                 .set_voltage_limiting_enabled(self.config.device_voltage_limiting);
                             ground_reference::note_generated(&mut circuit, &device);
