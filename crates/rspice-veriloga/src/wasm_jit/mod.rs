@@ -224,7 +224,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 83 emits revised derivative programs and reuses proven frame
 /// lengths within a straight-line block.
 /// Version 84 separates authored rates from compact terminal histories.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 84;
+/// Version 85 uses pre-write guard values, corrected bounded exponential
+/// derivatives and tag-aware digital comparisons.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 85;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

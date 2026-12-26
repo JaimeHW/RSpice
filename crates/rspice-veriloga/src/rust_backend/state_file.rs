@@ -2151,7 +2151,9 @@ pub(super) fn finalize_checkpoint_identity(
 // Version 32 enforces all declared numeric intervals at instance setup.
 // Version 33 binds hierarchical names before evaluating model defaults.
 // Version 34 binds generated checkpoints to the revised setup and derivatives.
-const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 34;
+// Version 35 revises integer override evaluation, packed conversions and
+// the derivative of a bounded exponential inside its active range.
+const GENERATED_MODEL_SEMANTICS_VERSION: u32 = 35;
 
 fn generated_model_semantic_identity(device: &GeneratedRustDevice) -> String {
     let mut hasher = blake3::Hasher::new();

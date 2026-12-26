@@ -329,7 +329,9 @@ use smol_str::SmolStr;
 /// corrects conditional types, setup, probe and derivative semantics.
 /// Version 219 adds the exact real remainder quotient to differentiated code
 /// and revises integer call typing and parameter reachability.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 219;
+/// Version 220 retains signed driver indices, parent-scope parameter arithmetic,
+/// packed expression widths and guards for overwritten derivative operands.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 220;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
