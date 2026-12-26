@@ -2968,6 +2968,34 @@ fn absdelay_preserves_each_conditional_signal_arm() {
 }
 
 #[test]
+fn absdelay_samples_a_changing_enable_at_the_input_time() {
+    let model = write_model(
+        "enabled_pulses",
+        "module enabled_pulses(q,p,en); inout q,p,en; electrical q,p,en;
+         analog V(q) <+ absdelay(V(en)>0.5 ? V(p) : 0, 300p); endmodule",
+    );
+    // Only the first triangle is enabled. At the two arrival times the
+    // enable has the opposite value to the one at the corresponding input.
+    let deck = Netlist::parse(&format!(
+        "* changing enable\nX1 q p en enabled_pulses\nR1 q 0 1k\n\
+         Vp p 0 PWL(0 0 0.995n 0 1n 1 1.005n 0 1.495n 0 1.5n 1 1.505n 0 2n 0)\n\
+         Ven en 0 PWL(0 1 1.1n 1 1.11n 0 1.6n 0 1.61n 1)\n\
+         .va \"{}\" enabled_pulses\n.end\n",
+        deck_path(&model)
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 2e-9, 1e-9).unwrap();
+    let q = node_series(&result.node_names, &result.voltages, "q");
+    assert!((trace_at(&result.time, q, 1.3e-9) - 1.).abs() < 1e-9);
+    for (&t, &value) in result.time.iter().zip(q) {
+        if t > 1.4e-9 {
+            assert!(value.abs() < 1e-9, "spurious output {value} at {t}");
+        }
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
 fn absdelay_selects_the_duration_from_the_dc_guard() {
     assert_absdelay_pulse(
         "delay_dc_true",
