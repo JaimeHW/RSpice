@@ -32,7 +32,7 @@ use super::transistor_load::{
 };
 use super::*;
 use crate::NodeId;
-use crate::circuit::{CircuitData, TwoTerminalStamp};
+use crate::circuit::{Capacitors, CircuitData, Inductors, Resistors, TwoTerminalStamp};
 use crate::device::mosfet::Level1Record;
 use crate::device::semiconductor::PreparedDiode;
 use crate::device::{Diode, Jfet, NonlinearConvergenceCriteria, NonlinearDevice, Vdmos};
@@ -136,6 +136,69 @@ struct ExactValues {
     remainders: Vec<Value>,
 }
 
+/// The branches of a circuit other than its devices, over a step and at an
+/// iterate.
+struct Branches<'a> {
+    resistors: &'a Resistors,
+    capacitors: &'a Capacitors,
+    inductors: &'a Inductors,
+    inductions: &'a [Induction],
+    step: (&'a CompanionCoefficients, Value),
+    solution: &'a [Value],
+}
+
+impl Branches<'_> {
+    /// Take the currents through the resistors from the `first` on.
+    fn along_resistors(&self, first: usize, currents: &mut [Value]) {
+        let solution = self.solution;
+        for ((current, stamp), conductance) in (currents.iter_mut())
+            .zip(&self.resistors.stamps[first..])
+            .zip(&self.resistors.conductances[first..])
+        {
+            let (positive, negative) = ends(stamp);
+            *current = conductance * (at(solution, positive) - at(solution, negative));
+        }
+    }
+
+    /// Take the currents through the capacitors from the `first` on.
+    fn along_capacitors(&self, first: usize, currents: &mut [Value]) {
+        let ((coeff, dt), solution, capacitors) = (self.step, self.solution, self.capacitors);
+        for (((((current, stamp), &capacitance), &v_prev), &v_prev_prev), &i_prev) in (currents
+            .iter_mut())
+        .zip(&capacitors.stamps[first..])
+        .zip(&capacitors.capacitances[first..])
+        .zip(&capacitors.v_prev[first..])
+        .zip(&capacitors.v_prev_prev[first..])
+        .zip(&capacitors.i_prev[first..])
+        {
+            let (positive, negative) = ends(stamp);
+            let voltage = at(solution, positive) - at(solution, negative);
+            *current =
+                coeff.capacitor_current(capacitance, dt, voltage, v_prev, v_prev_prev, i_prev);
+        }
+    }
+
+    /// Take the voltages induced across the windings from the `first` on.
+    fn across_windings(&self, first: usize, voltages: &mut [Value]) {
+        let ((coeff, dt), inductors) = (self.step, self.inductors);
+        for (voltage, induction) in voltages.iter_mut().zip(&self.inductions[first..]) {
+            let winding = induction.winding;
+            let derivative = coeff.inductor_charge_derivative_correction(
+                induction.inductance,
+                dt,
+                self.solution[induction.current],
+                inductors.i_prev[winding],
+                inductors.i_prev_prev[winding],
+            );
+            *voltage = if induction.own && coeff.coeff_i_n != 0.0 {
+                derivative - coeff.coeff_i_n * inductors.v_prev[winding]
+            } else {
+                derivative
+            };
+        }
+    }
+}
+
 /// The load of one transient. See the module's documentation.
 pub(super) struct NetworkLoad {
     /// The threads a large circuit's work is shared among.
@@ -175,6 +238,9 @@ pub(super) struct NetworkLoad {
     /// [`TRANSISTORS_PER_BATCH`].
     charged: Vec<Range<usize>>,
     behavioral: BehavioralPlaces,
+    /// Whether the circuit is of resistors, capacitors, windings and
+    /// independent sources alone.
+    passive: bool,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
     /// Where the currents of the switches, the diodes and the transistors and
@@ -234,7 +300,6 @@ pub(super) struct NetworkLoad {
     limiter_shaped_matrix: bool,
     /// The residual `b - A*x` at `solution`, once formed.
     residual: Vec<Value>,
-    balances: Vec<Balance>,
     residual_formed: bool,
     /// What the accuracy test of an accepted step says of it, once asked.
     judged: Option<Balance>,
@@ -594,6 +659,7 @@ impl NetworkLoad {
             bipolars,
             channels,
             first_switch,
+            passive: branches == first_lead && conductances == 0,
             behavioral,
             first_junction,
             first_terminal,
@@ -633,7 +699,6 @@ impl NetworkLoad {
             },
             judged: None,
             residual: vec![0.0; size],
-            balances: vec![Balance::Within; size.div_ceil(ROWS_PER_BATCH)],
             residual_formed: false,
         })
     }
@@ -721,6 +786,12 @@ impl NetworkLoad {
         solution: &[Value],
     ) -> Result<(), SimulationError> {
         let clock = circuit.device_evaluation_started();
+        if self.passive {
+            self.evaluate_branches(circuit, solution);
+            self.switches_settled = criteria.is_some();
+            circuit.add_device_evaluation(clock);
+            return Ok(());
+        }
         let judged = std::mem::replace(&mut self.evaluated, false);
         self.behavioral_settled = self.behavioral.evaluate(
             circuit,
@@ -763,6 +834,14 @@ impl NetworkLoad {
         };
         let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
         let (inductors, inductions) = (&circuit.inductors, &self.inductions);
+        let branches = Branches {
+            resistors,
+            capacitors,
+            inductors,
+            inductions,
+            step: (step.coeff, step.dt),
+            solution,
+        };
         let prepared = &self.prepared;
         let evaluation = TransistorEvaluation {
             places: &self.transistors,
@@ -866,47 +945,6 @@ impl NetworkLoad {
                     },
                 )
         };
-        let along_resistors = |first: usize, currents: &mut [Value]| {
-            let stamps = resistors.stamps[first..].iter();
-            for ((current, stamp), conductance) in (currents.iter_mut())
-                .zip(stamps)
-                .zip(&resistors.conductances[first..])
-            {
-                let (positive, negative) = ends(stamp);
-                *current = conductance * (at(solution, positive) - at(solution, negative));
-            }
-        };
-        let along_capacitors = |first: usize, currents: &mut [Value]| {
-            let stamps = capacitors.stamps[first..].iter();
-            for ((index, current), stamp) in (first..).zip(currents).zip(stamps) {
-                let (positive, negative) = ends(stamp);
-                *current = step.coeff.capacitor_current(
-                    capacitors.capacitances[index],
-                    step.dt,
-                    at(solution, positive) - at(solution, negative),
-                    capacitors.v_prev[index],
-                    capacitors.v_prev_prev[index],
-                    capacitors.i_prev[index],
-                );
-            }
-        };
-        let across_windings = |first: usize, voltages: &mut [Value]| {
-            for (voltage, induction) in voltages.iter_mut().zip(&inductions[first..]) {
-                let winding = induction.winding;
-                let derivative = step.coeff.inductor_charge_derivative_correction(
-                    induction.inductance,
-                    step.dt,
-                    solution[induction.current],
-                    inductors.i_prev[winding],
-                    inductors.i_prev_prev[winding],
-                );
-                *voltage = if induction.own && step.coeff.coeff_i_n != 0.0 {
-                    derivative - step.coeff.coeff_i_n * inductors.v_prev[winding]
-                } else {
-                    derivative
-                };
-            }
-        };
         let across_diodes = |piece: DiodePiece<'_>| {
             let DiodePiece {
                 first,
@@ -973,9 +1011,9 @@ impl NetworkLoad {
                 .chain(capacitor_pieces)
                 .chain(induction_pieces);
             share(Some(team), pieces, |piece| match piece {
-                Piece::Resistors { first, currents } => along_resistors(first, currents),
-                Piece::Capacitors { first, currents } => along_capacitors(first, currents),
-                Piece::Inductions { first, voltages } => across_windings(first, voltages),
+                Piece::Resistors { first, currents } => branches.along_resistors(first, currents),
+                Piece::Capacitors { first, currents } => branches.along_capacitors(first, currents),
+                Piece::Inductions { first, voltages } => branches.across_windings(first, voltages),
                 Piece::Diodes(piece) => across_diodes(piece),
                 Piece::Bipolars(piece) => piece.run(places, step, history.bjt),
                 Piece::Vdmoses(piece) => piece.run(step, history.vdmos),
@@ -983,9 +1021,9 @@ impl NetworkLoad {
                 Piece::Transistors(piece) => evaluation.run(piece),
             });
         } else {
-            along_resistors(0, through_resistors);
-            along_capacitors(0, through_capacitors);
-            across_windings(0, induced);
+            branches.along_resistors(0, through_resistors);
+            branches.along_capacitors(0, through_capacitors);
+            branches.across_windings(0, induced);
             // Even to find that there are no pieces takes time.
             if has_diodes {
                 diode_pieces().for_each(across_diodes);
@@ -1005,6 +1043,30 @@ impl NetworkLoad {
         }
         circuit.add_device_evaluation(clock);
         Ok(())
+    }
+
+    /// [`Self::evaluate`] for a circuit that has nothing but branches.
+    fn evaluate_branches(&mut self, circuit: &CircuitData, solution: &[Value]) {
+        self.behavioral_settled = true;
+        self.solution.clear();
+        self.solution.extend_from_slice(solution);
+        self.residual_formed = false;
+        self.junctions_limited = false;
+        self.evaluated = true;
+        let (resistors, capacitors) = (&circuit.resistors, &circuit.capacitors);
+        let branches = Branches {
+            resistors,
+            capacitors,
+            inductors: &circuit.inductors,
+            inductions: &self.inductions,
+            step: (&self.coeff, self.dt),
+            solution,
+        };
+        let (through_resistors, others) = self.currents.split_at_mut(resistors.stamps.len());
+        let (through_capacitors, induced) = others.split_at_mut(capacitors.stamps.len());
+        branches.along_resistors(0, through_resistors);
+        branches.along_capacitors(0, through_capacitors);
+        branches.across_windings(0, induced);
     }
 
     /// Whether the value of every behavioral source at the last evaluated
@@ -1282,49 +1344,51 @@ impl NetworkLoad {
         }
     }
 
+    /// The sum of the currents of a row's `own` terms on top of what is `fixed`
+    /// of it. Those of the behavioral sources come last, and the linear part
+    /// keeps its rounding until they have canceled.
+    #[inline]
+    fn add_currents_to(&self, row: usize, fixed: (Value, Value), own: &[u32]) -> Value {
+        let behavioral = !self.behavioral.is_empty()
+            && (own.last())
+                .is_some_and(|term| (term & !LEAVES) as usize >= self.first_behavioral);
+        if !behavioral {
+            return add_currents(fixed.0 + fixed.1, own, &self.currents);
+        }
+        let tail = self.source_tails.get(&row).copied().unwrap_or_default();
+        with_behavioral_currents((fixed.0, fixed.1 + tail), own, &self.currents)
+    }
+
     /// Sum the residual of every row at the evaluated iterate and judge the
     /// worst by `tolerance`.
     fn form_residual(&mut self, tolerance: RowTolerance) -> Balance {
         let mut residual = std::mem::take(&mut self.residual);
-        let mut balances = std::mem::take(&mut self.balances);
-        let batches = (residual.chunks_mut(ROWS_PER_BATCH))
-            .zip(&mut balances)
-            .enumerate();
         let load = &*self;
-        share(
-            load.team.as_ref(),
-            batches,
-            |(batch, (residual, balance))| {
-                *balance = Balance::Within;
-                for (row, residual) in (batch * ROWS_PER_BATCH..).zip(residual) {
-                    let own = load.terms.row(row);
-                    let fixed =
-                        subtract_products(load.sources[row], load.fixed.row(row), &load.solution);
-                    // Behavioral terms are appended last in the incidence plan.
-                    // Preserve the linear tail until those terms have cancelled.
-                    let sum = if !load.behavioral.is_empty()
-                        && own
-                            .last()
-                            .is_some_and(|term| (term & !LEAVES) as usize >= load.first_behavioral)
-                    {
-                        let mut fixed = fixed;
-                        if !load.source_tails.is_empty()
-                            && let Some(tail) = load.source_tails.get(&row)
-                        {
-                            fixed.1 += tail;
-                        }
-                        with_behavioral_currents(fixed, own, &load.currents)
-                    } else {
-                        add_currents(fixed.0 + fixed.1, own, &load.currents)
-                    };
-                    *residual = sum;
-                    let found = tolerance.judge(row, sum, || load.assembled_products(row, own));
-                    *balance = (*balance).max(found);
-                }
-            },
-        );
-        let worst = balances.iter().copied().max().unwrap_or(Balance::Within);
-        (self.residual, self.balances) = (residual, balances);
+        let of_rows = |first: usize, residual: &mut [Value]| {
+            let mut worst = Balance::Within;
+            for ((row, residual), &source) in (first..).zip(residual).zip(&load.sources[first..]) {
+                let own = load.terms.row(row);
+                let fixed = subtract_products(source, load.fixed.row(row), &load.solution);
+                let sum = load.add_currents_to(row, fixed, own);
+                *residual = sum;
+                let found = tolerance.judge(row, sum, || load.assembled_products(row, own));
+                worst = worst.max(found);
+            }
+            worst
+        };
+        let worst = if let Some(team) = &load.team {
+            let mut balances = vec![Balance::Within; residual.len().div_ceil(ROWS_PER_BATCH)];
+            let batches = (residual.chunks_mut(ROWS_PER_BATCH))
+                .zip(&mut balances)
+                .enumerate();
+            share(Some(team), batches, |(batch, (residual, balance))| {
+                *balance = of_rows(batch * ROWS_PER_BATCH, residual);
+            });
+            balances.into_iter().max().unwrap_or(Balance::Within)
+        } else {
+            of_rows(0, &mut residual)
+        };
+        self.residual = residual;
         self.residual_formed = true;
         self.left_size = None;
         self.judged = None;

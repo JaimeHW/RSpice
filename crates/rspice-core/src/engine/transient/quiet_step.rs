@@ -158,9 +158,22 @@ impl Drop for Iterations<'_> {
     }
 }
 
+/// The families of devices a circuit has. A step passes over the others.
+struct Families {
+    diodes: bool,
+    bipolars: bool,
+    vdmoses: bool,
+    jfets: bool,
+    switches: bool,
+}
+
 pub(super) struct QuietSteps {
     run: QuietRun,
     activity: std::rc::Rc<ActivityTerminals>,
+    families: Families,
+    /// Whether the truncation errors of the circuit's charges and fluxes
+    /// answer for those of its voltages, where each family's could be formed.
+    charges_answer: bool,
     /// Every diode, transistor and switch as the last accepted point left it.
     settled: Vec<DiodeNonlinearState>,
     bipolars: Vec<JunctionStand>,
@@ -176,10 +189,25 @@ pub(super) struct QuietSteps {
 }
 
 impl QuietSteps {
-    pub(super) fn new(run: QuietRun, activity: std::rc::Rc<ActivityTerminals>) -> Self {
+    pub(super) fn new(
+        run: QuietRun,
+        activity: std::rc::Rc<ActivityTerminals>,
+        circuit: &CircuitData,
+    ) -> Self {
+        let formed = Some(Value::INFINITY);
         Self {
             run,
             activity,
+            families: Families {
+                diodes: !circuit.diodes.is_empty(),
+                bipolars: !circuit.bjts.is_empty(),
+                vdmoses: !circuit.vdmoses.is_empty(),
+                jfets: !circuit.jfets.is_empty(),
+                switches: !(circuit.vswitches.is_empty() && circuit.iswitches.is_empty()),
+            },
+            charges_answer: Engine::ngspice_device_truncation_covers_transient_lte(
+                circuit, formed, formed, formed, formed, formed, None, formed, None,
+            ),
             settled: Vec::new(),
             bipolars: Vec::new(),
             vdmoses: Vec::new(),
@@ -397,22 +425,28 @@ impl QuietSteps {
             self.pivots = Some((mark, pivots));
         }
         self.solver = Some(mark);
-        circuit
-            .diodes
-            .nonlinear_state_snapshot_into(&mut self.settled);
-        self.bipolars.clear();
-        (self.bipolars).extend(circuit.bjts.devices.iter().map(crate::device::Bjt::stand));
-        self.vdmoses.clear();
-        (self.vdmoses).extend(
+        let families = &self.families;
+        if families.diodes {
             circuit
-                .vdmoses
-                .devices
-                .iter()
-                .map(crate::device::Vdmos::stand),
-        );
-        self.jfets.clear();
-        (self.jfets).extend(circuit.jfets.iter().map(crate::device::Jfet::stand));
-        circuit.switch_states_into(&mut self.switches);
+                .diodes
+                .nonlinear_state_snapshot_into(&mut self.settled);
+        }
+        if families.bipolars {
+            self.bipolars.clear();
+            (self.bipolars).extend(circuit.bjts.devices.iter().map(crate::device::Bjt::stand));
+        }
+        if families.vdmoses {
+            self.vdmoses.clear();
+            let vdmoses = circuit.vdmoses.devices.iter();
+            (self.vdmoses).extend(vdmoses.map(crate::device::Vdmos::stand));
+        }
+        if families.jfets {
+            self.jfets.clear();
+            (self.jfets).extend(circuit.jfets.iter().map(crate::device::Jfet::stand));
+        }
+        if families.switches {
+            circuit.switch_states_into(&mut self.switches);
+        }
 
         let criteria = engine.transient_device_convergence_criteria();
         let history = DeviceHistories {
@@ -500,7 +534,10 @@ impl QuietSteps {
         let holds = state.conduction_changes.as_mut().is_none_or(|changes| {
             changes.junctions_hold(circuit, (from, state.solution), candidate)
         });
-        if !holds || !switch_crossing::switches_hold(circuit, state.solution, candidate) {
+        if !holds
+            || (families.switches
+                && !switch_crossing::switches_hold(circuit, state.solution, candidate))
+        {
             return Ok(Attempt::NotQuiet);
         }
 
@@ -512,93 +549,86 @@ impl QuietSteps {
         };
         let crosses_edge = state.breakpoints.crosses_edge_from(from);
         let interpolation = self.run.interpolation.filter(|_| !crosses_edge);
-        let usable = |limit: &Value| limit.is_finite() && *limit > 0.0;
-        let capacitor_limit = if circuit.capacitors.is_empty() {
-            None
-        } else {
-            Engine::capacitor_charge_truncation_limit(
+        if !self.charges_answer {
+            return Ok(Attempt::NotQuiet);
+        }
+        let mut limit: Option<Value> = None;
+        // Without the limit of a family the circuit has, the loop weighs the
+        // step by its estimate of the voltages.
+        let mut hold_to = |found: Option<Value>| {
+            let found = found.filter(|limit| limit.is_finite() && *limit > 0.0);
+            limit = Engine::min_truncation_limit(limit, found);
+            found.is_some()
+        };
+        let widths = (previous_dt, before_dt);
+        let has_capacitors = !circuit.capacitors.is_empty();
+        if has_capacitors
+            && !hold_to(Engine::capacitor_charge_truncation_limit(
                 circuit,
                 candidate,
                 interpolation,
                 &coeff,
-                (self.truncation).of(truncation, (previous_dt, before_dt), tolerances),
+                (self.truncation).of(truncation, widths, tolerances),
                 Some(state.capacitor_states),
-            )
-            .filter(usable)
-        };
-        let inductor_limit = if circuit.inductors.is_empty() {
-            None
-        } else {
-            Engine::inductor_flux_truncation_limit(
+            ))
+        {
+            return Ok(Attempt::NotQuiet);
+        }
+        let has_inductors = !circuit.inductors.is_empty();
+        if has_inductors
+            && !hold_to(Engine::inductor_flux_truncation_limit(
                 circuit,
                 candidate,
                 interpolation.map(|(relative, _)| (relative, self.run.current_abstol)),
                 &coeff,
-                (self.truncation).of(truncation, (previous_dt, before_dt), tolerances),
-            )
-            .filter(usable)
-        };
-        let diode_limit = if circuit.diodes.is_empty() {
-            None
-        } else {
-            let widths = (
-                history.diode.accepted_dt_prev,
-                history.diode.accepted_dt_prev_prev,
-            );
-            let truncation = (self.truncation).of(truncation, widths, tolerances);
-            load.diode_truncation_limit(candidate, dt, history.diode, truncation)
-                .flatten()
-                .filter(usable)
-        };
-        let bipolar_limit = if circuit.bjts.is_empty() {
-            None
-        } else {
-            let widths = (
-                history.bjt.accepted_dt_prev,
-                history.bjt.accepted_dt_prev_prev,
-            );
-            let truncation = (self.truncation).of(truncation, widths, tolerances);
-            load.bipolar_truncation_limit(candidate, dt, history.bjt, truncation)
-                .flatten()
-                .filter(usable)
-        };
-        let vdmos_limit = if circuit.vdmoses.is_empty() {
-            None
-        } else {
-            let widths = (
-                history.vdmos.accepted_dt_prev,
-                history.vdmos.accepted_dt_prev_prev,
-            );
-            let truncation = (self.truncation).of(truncation, widths, tolerances);
-            load.vdmos_truncation_limit(candidate, dt, history.vdmos, truncation)
-                .flatten()
-                .filter(usable)
-        };
-        let jfet_limit = if circuit.jfets.is_empty() {
-            None
-        } else {
-            let widths = (
-                history.jfet.accepted_dt_prev,
-                history.jfet.accepted_dt_prev_prev,
-            );
-            let truncation = (self.truncation).of(truncation, widths, tolerances);
-            load.jfet_truncation_limit(candidate, dt, history.jfet, truncation)
-                .flatten()
-                .filter(usable)
-        };
-        // Without it the loop weighs the step by its estimate of the voltages.
-        if !Engine::ngspice_device_truncation_covers_transient_lte(
-            circuit,
-            capacitor_limit,
-            inductor_limit,
-            bipolar_limit,
-            jfet_limit,
-            diode_limit,
-            None,
-            vdmos_limit,
-            None,
-        ) {
+                (self.truncation).of(truncation, widths, tolerances),
+            ))
+        {
             return Ok(Attempt::NotQuiet);
+        }
+        if families.diodes {
+            let history = history.diode;
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            if !hold_to(
+                load.diode_truncation_limit(candidate, dt, history, truncation)
+                    .flatten(),
+            ) {
+                return Ok(Attempt::NotQuiet);
+            }
+        }
+        if families.bipolars {
+            let history = history.bjt;
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            if !hold_to(
+                load.bipolar_truncation_limit(candidate, dt, history, truncation)
+                    .flatten(),
+            ) {
+                return Ok(Attempt::NotQuiet);
+            }
+        }
+        if families.vdmoses {
+            let history = history.vdmos;
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            if !hold_to(
+                load.vdmos_truncation_limit(candidate, dt, history, truncation)
+                    .flatten(),
+            ) {
+                return Ok(Attempt::NotQuiet);
+            }
+        }
+        if families.jfets {
+            let history = history.jfet;
+            let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);
+            let truncation = (self.truncation).of(truncation, widths, tolerances);
+            if !hold_to(
+                load.jfet_truncation_limit(candidate, dt, history, truncation)
+                    .flatten(),
+            ) {
+                return Ok(Attempt::NotQuiet);
+            }
         }
         let activity_limit = if crosses_edge {
             None
@@ -610,22 +640,13 @@ impl QuietSteps {
                 engine.config.transient_node_activity_bound,
             )
         };
-        let limit = Engine::min_truncation_limit(
-            Engine::min_truncation_limit(
-                Engine::min_truncation_limit(capacitor_limit, inductor_limit),
-                Engine::min_truncation_limit(
-                    diode_limit,
-                    Engine::min_truncation_limit(
-                        bipolar_limit,
-                        Engine::min_truncation_limit(vdmos_limit, jfet_limit),
-                    ),
-                ),
-            ),
-            Engine::min_truncation_limit(
-                activity_limit,
+        let mut limit = Engine::min_truncation_limit(limit, activity_limit);
+        if families.switches {
+            limit = Engine::min_truncation_limit(
+                limit,
                 Engine::switch_threshold_truncation_limit(circuit, state.solution, candidate, dt),
-            ),
-        );
+            );
+        }
         let Some(limit) = limit else {
             return Ok(Attempt::NotQuiet);
         };
@@ -640,8 +661,8 @@ impl QuietSteps {
         let turns = state.phase_groups.is_some()
             && method == IntegrationMethod::Trapezoidal
             && !crosses_edge
-            && capacitor_limit.is_some()
-            && inductor_limit.is_some();
+            && has_capacitors
+            && has_inductors;
         step.turns_from = turns.then_some(previous_dt);
         Ok(Attempt::Quiet)
     }
@@ -671,7 +692,9 @@ impl QuietSteps {
         }
         // The load may have them at the iterate before its sources' voltages
         // were set.
-        let bipolars = if (state.load).holds_bipolars_at(state.candidate, step.dt) {
+        let bipolars = if !self.families.bipolars
+            || (state.load).holds_bipolars_at(state.candidate, step.dt)
+        {
             None
         } else {
             Some(Engine::prepare_bjt_history(

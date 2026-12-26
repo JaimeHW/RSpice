@@ -9284,6 +9284,7 @@ impl Engine {
                         enforce_device_convergence,
                     },
                     activity_terminals.clone(),
+                    &circuit,
                 )
             });
 

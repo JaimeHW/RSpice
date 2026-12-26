@@ -965,13 +965,18 @@ impl Engine {
             circuit.update_coupled_inductor_pair_state(step.0);
         }
         circuit.commit_accepted_nonlinear_state();
-        let junctions = load.junctions_at(step.0, step.1);
-        Self::accept_diode_history(circuit, histories.diode, junctions, step);
+        if !circuit.diodes.is_empty() {
+            let junctions = load.junctions_at(step.0, step.1);
+            Self::accept_diode_history(circuit, histories.diode, junctions, step);
+        }
         match bipolars {
             Some(prepared) => Self::commit_bjt_point(histories.bjt, prepared),
+            None if circuit.bjts.is_empty() => {}
             None => load.accept_bipolars(circuit, histories.bjt),
         }
-        if load.holds_channels_at(step.0, step.1) {
+        if circuit.vdmoses.is_empty() && circuit.jfets.is_empty() {
+            // Even to find that the load holds none of them takes time.
+        } else if load.holds_channels_at(step.0, step.1) {
             load.accept_vdmoses(circuit, histories.vdmos);
             load.accept_jfets(circuit, histories.jfet);
         } else {
