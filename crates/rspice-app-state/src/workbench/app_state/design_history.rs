@@ -26,6 +26,7 @@ mod configuration_edit;
 mod design_policy_edit;
 mod hierarchy_extraction;
 mod instance_removal;
+mod library_device;
 mod library_operation;
 mod library_reference_edit;
 mod model_datasheet;
@@ -121,6 +122,7 @@ pub enum ProjectDesignBody {
     SymbolDefinition(Box<SymbolDefinitionRecord>),
     ModelDefinition(Box<ModelDefinitionRecord>),
     ModelLibraries(Box<ModelLibrariesRecord>),
+    LibraryDevice(Box<library_device::LibraryDeviceRecord>),
     VerilogABuildSettings(Box<veriloga_build::VerilogABuildSettingsRecord>),
     ConfigurationEdit(Box<configuration_edit::ConfigurationEditRecord>),
     ProjectPropertiesEdit(Box<project_properties_edit::ProjectPropertiesEditRecord>),
@@ -1445,6 +1447,7 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.after_design_matches(state),
             Self::ModelDefinition(record) => record.after_design_matches(state),
             Self::ModelLibraries(record) => record.after_design_matches(state),
+            Self::LibraryDevice(record) => record.after_design_matches(state),
             Self::VerilogABuildSettings(record) => record.after_design_matches(state),
             Self::ConfigurationEdit(record) => record.after_design_matches(state),
             Self::ProjectPropertiesEdit(record) => record.after_design_matches(state),
@@ -1463,6 +1466,7 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.before_design_matches(state),
             Self::ModelDefinition(record) => record.before_design_matches(state),
             Self::ModelLibraries(record) => record.before_design_matches(state),
+            Self::LibraryDevice(record) => record.before_design_matches(state),
             Self::VerilogABuildSettings(record) => record.before_design_matches(state),
             Self::ConfigurationEdit(record) => record.before_design_matches(state),
             Self::ProjectPropertiesEdit(record) => record.before_design_matches(state),
@@ -1481,6 +1485,7 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.validate_mutation(state, operation),
             Self::ModelDefinition(record) => record.validate_mutation(state, operation),
             Self::ModelLibraries(record) => record.validate_mutation(state, operation),
+            Self::LibraryDevice(record) => record.validate_mutation(state, operation),
             Self::VerilogABuildSettings(record) => record.validate_mutation(state, operation),
             Self::ConfigurationEdit(record) => record.validate_mutation(state, operation),
             Self::ProjectPropertiesEdit(record) => record.validate_mutation(state, operation),
@@ -1499,6 +1504,7 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => &record.description,
             Self::ModelDefinition(record) => &record.description,
             Self::ModelLibraries(record) => &record.description,
+            Self::LibraryDevice(record) => record.description(),
             Self::VerilogABuildSettings(record) => &record.description,
             Self::ConfigurationEdit(record) => record.description(),
             Self::ProjectPropertiesEdit(record) => record.description(),
@@ -1523,6 +1529,7 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.apply_before(state),
             Self::ModelDefinition(record) => record.apply_before(state, selected_model, effects),
             Self::ModelLibraries(record) => record.apply_before(state),
+            Self::LibraryDevice(record) => record.apply_before(state),
             Self::VerilogABuildSettings(record) => record.apply_before(state, effects),
             Self::ConfigurationEdit(record) => record.apply_before(state),
             Self::ProjectPropertiesEdit(record) => record.apply_before(state),
@@ -1547,6 +1554,7 @@ impl ProjectDesignBody {
             Self::SymbolDefinition(record) => record.apply_after(state),
             Self::ModelDefinition(record) => record.apply_after(state, selected_model, effects),
             Self::ModelLibraries(record) => record.apply_after(state),
+            Self::LibraryDevice(record) => record.apply_after(state),
             Self::VerilogABuildSettings(record) => record.apply_after(state, effects),
             Self::ConfigurationEdit(record) => record.apply_after(state),
             Self::ProjectPropertiesEdit(record) => record.apply_after(state),
