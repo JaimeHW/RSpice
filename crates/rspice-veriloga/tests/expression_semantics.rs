@@ -346,6 +346,49 @@ fn ddx_checked_value_can_be_the_only_native_helper() {
 }
 
 #[test]
+fn ddx_requires_distinct_endpoints_only_for_its_direction() {
+    use rspice_veriloga::{CompileError, VerilogACompiler};
+
+    let compiler = VerilogACompiler::default();
+    for (branch, axis) in [
+        ("", "V(p,p)"),
+        ("", "V(0,0)"),
+        ("branch (p,p) self_br;", "V(self_br)"),
+    ] {
+        let source = format!(
+            "module axis(p,q); inout p,q; electrical p,q;
+             {branch} analog I(p)<+ddx(V(p),{axis}); endmodule"
+        );
+        for result in [
+            compiler.compile_runtime(&source, None).map(|_| ()),
+            compiler.compile_canonical_ir(&source).map(|_| ()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                error.to_string().contains("distinct nets"),
+                "{axis}: {error}"
+            );
+            assert!(matches!(error, CompileError::Semantic(e) if e.span.start < e.span.end));
+        }
+    }
+    for (axis, expected) in [
+        ("V(p,0)", 1.0),
+        ("V(0,p)", -1.0),
+        ("V(p,q)", 0.5),
+        ("V(q,p)", -0.5),
+        ("V(pair)", 0.5),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module axis(p,q); inout p,q; electrical p,q; branch(p,q) pair;
+             analog I(p)<+V(p,p)+ddx(ddx(V(p)*V(p),{axis}),V(p)); endmodule"
+        ));
+        let mut device = fixture.device("X", &[1, 1]);
+        device.update_voltages(&[0.5]);
+        assert_eq!(device.try_evaluate().unwrap()[0], 2.0 * expected, "{axis}");
+    }
+}
+
+#[test]
 fn ddx_preserves_domain_errors_only_on_executed_paths() {
     for (expression, valid) in [
         ("ddx(V(p)%V(q),V(p))", 1.0),
