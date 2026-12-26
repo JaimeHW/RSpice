@@ -1123,14 +1123,6 @@ impl NegativeNoiseReports {
     }
 }
 
-/// The trailing `count` operands of a stack instruction that follows
-/// `before`, in push order, each as the instructions that push it, when
-/// every one reads only constants and parameters; `None` when any reads
-/// anything else or the operands do not resolve.
-fn parameter_only_operands(before: &[Instruction], count: usize) -> Option<Vec<&[Instruction]>> {
-    trailing_operands(before, count, |_| false)
-}
-
 fn pure_parameter_arity(op: &Instruction) -> Option<usize> {
     Some(match op {
         Instruction::PushConst(_) | Instruction::PushParam(_) | Instruction::PushParamGiven(_) => 0,
@@ -1183,26 +1175,36 @@ fn pure_parameter_arity(op: &Instruction) -> Option<usize> {
     })
 }
 
-fn trailing_operands(
-    before: &[Instruction],
-    count: usize,
+/// Recover operands in push order, retaining the original control flow so
+/// that the setup entry only evaluates the selected arm. `merges` counts
+/// the implicit selects at each PC of a structured program.
+fn trailing_operands<'m, const N: usize>(
+    before: &'m [Instruction],
+    merges: &[usize],
     leaf: impl Fn(&Instruction) -> bool,
-) -> Option<Vec<&[Instruction]>> {
+) -> Option<[&'m [Instruction]; N]> {
     let mut end = before.len();
-    let mut operands = Vec::with_capacity(count);
-    for _ in 0..count {
+    let mut operands = [&before[..0]; N];
+    for operand in operands.iter_mut().rev() {
         let mut needed = 1usize;
         let mut start = end;
         while needed > 0 {
+            // Each select replaces one result with a test and two arms.
+            needed += 2 * merges.get(start).copied().unwrap_or(0);
             start = start.checked_sub(1)?;
+            if matches!(
+                before[start],
+                Instruction::JumpIfFalse(_) | Instruction::Jump(_)
+            ) {
+                continue;
+            }
             let pops = pure_parameter_arity(&before[start])
                 .or_else(|| leaf(&before[start]).then_some(0))?;
             needed = needed - 1 + pops;
         }
-        operands.push(&before[start..end]);
+        *operand = &before[start..end];
         end = start;
     }
-    operands.reverse();
     Some(operands)
 }
 

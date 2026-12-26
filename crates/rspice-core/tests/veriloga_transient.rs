@@ -2855,6 +2855,57 @@ fn trace_at(times: &[f64], values: &[f64], time: f64) -> f64 {
     values[index - 1] + fraction * (values[index] - values[index - 1])
 }
 
+/// A 10 ps pulse would fit between accepted points without the delayed
+/// breakpoints. Isolate each expression so a correct site cannot supply
+/// missing breakpoints for another one.
+fn assert_absdelay_pulse(name: &str, expression: &str) {
+    let model = write_model(
+        name,
+        &format!(
+            "module {name}(q,p,en);
+             inout q,p,en;
+             electrical q,p,en;
+             analog V(q) <+ {expression};
+             endmodule"
+        ),
+    );
+    let netlist = Netlist::parse(&format!(
+        "* guarded transport delay\n\
+         X1 q p en {name}\n\
+         Vp p 0 PWL(0 0 1.125n 0 1.130n 1 1.135n 0 2n 0)\n\
+         Ven en 0 1\n\
+         R1 q 0 1k\n\
+         .va \"{}\" {name}\n.end\n",
+        deck_path(&model)
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&netlist, 2e-9, 1e-9).unwrap();
+    let q = node_series(&result.node_names, &result.voltages, "q");
+    for (time, expected) in [(1.425e-9, 0.), (1.430e-9, 1.), (1.435e-9, 0.)] {
+        assert!(
+            result.time.iter().any(|&t| (t - time).abs() < 1e-21),
+            "{expression} missed {time:e}: {:?}",
+            result.time
+        );
+        let actual = trace_at(&result.time, q, time);
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "{expression} at {time:e}: {actual}"
+        );
+    }
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
+fn absdelay_preserves_each_conditional_signal_arm() {
+    assert_absdelay_pulse("delay_then", "absdelay(V(en)>0.5 ? V(p) : 0, 300p)");
+    assert_absdelay_pulse("delay_else", "absdelay(V(en)<0.5 ? 0 : V(p), 300p)");
+    assert_absdelay_pulse(
+        "delay_nested",
+        "absdelay(2*(V(en)<0.5 ? 0 : V(en)>0.5 ? V(p) : 0)/2, 300p)",
+    );
+}
+
 const EVENT_STEP_MODEL: &str = r#"
 `include "disciplines.vams"
 module va_event_step(a, ti, tr, ad);

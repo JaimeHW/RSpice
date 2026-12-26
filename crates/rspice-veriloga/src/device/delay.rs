@@ -1,6 +1,6 @@
 //! Which transient clocks can affect a transport delay. This is per instance
 //! because ideal voltage sources pin different terminals in each circuit.
-use super::setup::{SetupValue, delay_operands, for_each_operand_site};
+use super::setup::{SetupValue, for_each_operand_site};
 use super::{Instruction, VerilogADevice, VmError, trailing_operands};
 use rspice_veriloga_runtime::transport_delay::DelayTrajectory;
 use std::sync::{Arc, OnceLock};
@@ -208,10 +208,8 @@ impl VerilogADevice {
                 AbsDelayStateMax(slot) => (*slot, 2),
                 _ => return,
             };
-            let (before, at) = (site.before, site.before.len());
-            let parts = delay_operands(before, args);
             if args == 2 {
-                let duration = parts.as_ref().and_then(|parts| {
+                let duration = site.delay.as_ref().and_then(|parts| {
                     let context = parameters.get_or_insert_with(|| self.context.clone());
                     let mut value = |(place, program): (usize, &[Instruction])| {
                         setup
@@ -222,7 +220,7 @@ impl VerilogADevice {
                     let maximum = value(maximum?)?;
                     match duration {
                         Some(duration) => value(duration).map(Clock::Constant),
-                        None => clock(parts[0], maximum, context, stop, driver),
+                        None => clock(parts.duration, maximum, context, stop, driver),
                     }
                 });
                 let entry = &mut bounds[slot];
@@ -232,20 +230,24 @@ impl VerilogADevice {
                     duration
                 });
             }
-            let input = parts
-                .and_then(|duration| {
-                    let end = at - duration.iter().map(|part| part.len()).sum::<usize>();
-                    let signal = &before[..end];
+            let input = site
+                .delay
+                .and_then(|parts| {
+                    let signal = parts.signal;
+                    // A direct read must be the entire signal, not just the
+                    // last instruction of a conditional's false arm.
+                    let direct = parts.merges.get(signal.len()).copied().unwrap_or(0) == 0;
                     match signal.last()? {
-                        AbsDelayState(upstream) | AbsDelayStateMax(upstream) => {
+                        AbsDelayState(upstream) | AbsDelayStateMax(upstream) if direct => {
                             Some(Input::Local(*upstream))
                         }
-                        DiscreteValue => Some(Input::Discrete),
+                        DiscreteValue if direct => Some(Input::Discrete),
                         _ => {
-                            let parts =
-                                trailing_operands(signal, 1, |op| matches!(op, PushVoltage(..)))?;
+                            let [part] = trailing_operands(signal, parts.merges, |op| {
+                                matches!(op, PushVoltage(..))
+                            })?;
                             let mut input = Input::Static;
-                            for op in parts[0] {
+                            for op in part {
                                 if let PushVoltage(p, n) = op {
                                     for node in [*p, *n] {
                                         input = input.with_terminal(driver(node))?;

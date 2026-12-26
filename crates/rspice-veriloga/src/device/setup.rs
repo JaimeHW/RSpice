@@ -5,8 +5,8 @@
 //! None of it is inside a solve. It still runs the code the evaluation runs
 //! on, so a build that compiles models interprets none of it.
 
+use super::trailing_operands;
 use super::{Instruction, VerilogADevice, VmContext, VmError};
-use super::{parameter_only_operands, trailing_operands};
 use crate::codegen::{BytecodeProgram, CompiledModel};
 use rspice_veriloga_runtime::AnalogEvaluationPhase;
 
@@ -166,11 +166,59 @@ fn setup_error(error: crate::native::NativeRuntimeError) -> VmError {
 /// one too.
 pub(super) struct OperandSite<'m> {
     pub(super) instruction: &'m Instruction,
-    /// What the program runs before the operator.
-    pub(super) before: &'m [Instruction],
+    pub(super) delay: Option<DelayOperands<'m>>,
     /// Each operand's place in [`parameter_operands`] and its instructions,
     /// in the order the operator takes them.
     pub(super) operands: [Option<(usize, &'m [Instruction])>; 2],
+}
+
+pub(super) struct DelayOperands<'m> {
+    /// The program prefix through the signal, before the duration.
+    pub(super) signal: &'m [Instruction],
+    pub(super) duration: &'m [Instruction],
+    pub(super) merges: &'m [usize],
+    bound: Option<&'m [Instruction]>,
+}
+
+fn dynamic(op: &Instruction) -> bool {
+    matches!(op, Instruction::PushTime | Instruction::PushVoltage(..))
+}
+
+impl<'m> DelayOperands<'m> {
+    fn parse(before: &'m [Instruction], merges: &'m [usize], bounded: bool) -> Option<Self> {
+        let (duration, bound) = if bounded {
+            let [duration, bound] = trailing_operands(before, merges, dynamic)?;
+            (duration, Some(bound))
+        } else {
+            let [duration] = trailing_operands(before, merges, dynamic)?;
+            (duration, None)
+        };
+        let end = before.len() - duration.len() - bound.map_or(0, <[_]>::len);
+        Some(Self {
+            signal: &before[..end],
+            duration,
+            merges,
+            bound,
+        })
+    }
+}
+
+/// Index control flow once per relevant program. Straight-line programs
+/// need no allocation. Unknown control flow proves no operands.
+fn select_merges(code: &[Instruction]) -> Option<Vec<usize>> {
+    use Instruction::*;
+    let mut counts = Vec::new();
+    let mut loops = false;
+    crate::codegen::visit_postfix(code, |pc, op| match op {
+        None => {
+            counts.resize(pc + 1, 0);
+            counts[pc] += 1;
+        }
+        Some(JumpBack(_)) => loops = true,
+        _ => {}
+    })
+    .ok()?;
+    (!loops).then_some(counts)
 }
 
 /// Visit every `idtmod` and `absdelay` of the module, in program order.
@@ -180,28 +228,47 @@ pub(super) fn for_each_operand_site(
 ) {
     let mut next = 0;
     VerilogADevice::for_each_bytecode_program(model, false, &mut |program, _| {
-        for (at, instruction) in program.instructions.iter().enumerate() {
-            let before = &program.instructions[..at];
+        use Instruction::*;
+        let code = &program.instructions;
+        let mut merges = None;
+        for (at, instruction) in code.iter().enumerate() {
+            if !matches!(
+                instruction,
+                IdtModState(_) | AbsDelayState(_) | AbsDelayStateMax(_)
+            ) {
+                continue;
+            }
+            let merges = merges.get_or_insert_with(|| select_merges(code)).as_deref();
+            let before = &code[..at];
+            let delay = if matches!(instruction, IdtModState(_)) {
+                None
+            } else {
+                merges.and_then(|m| {
+                    DelayOperands::parse(before, m, matches!(instruction, AbsDelayStateMax(_)))
+                })
+            };
             let (first, second) = match instruction {
-                Instruction::IdtModState(_) => {
-                    match parameter_only_operands(before, 2).as_deref() {
-                        Some(&[modulus, offset]) => (Some(modulus), Some(offset)),
+                IdtModState(_) => {
+                    match merges.and_then(|m| trailing_operands(before, m, |_| false)) {
+                        Some([modulus, offset]) => (Some(modulus), Some(offset)),
                         _ => (None, None),
                     }
                 }
-                Instruction::AbsDelayState(_) => (None, None),
-                Instruction::AbsDelayStateMax(_) => match delay_operands(before, 2).as_deref() {
-                    Some(&[delay, bound]) if parameter_only_operands(bound, 1).is_some() => (
-                        parameter_only_operands(delay, 1).map(|_| delay),
-                        Some(bound),
+                _ => match &delay {
+                    Some(DelayOperands {
+                        duration,
+                        bound: Some(bound),
+                        ..
+                    }) if !bound.iter().any(dynamic) => (
+                        (!duration.iter().any(dynamic)).then_some(*duration),
+                        Some(*bound),
                     ),
                     _ => (None, None),
                 },
-                _ => continue,
             };
             visit(OperandSite {
                 instruction,
-                before,
+                delay,
                 operands: [first, second].map(|operand| {
                     operand.map(|instructions| {
                         next += 1;
@@ -211,14 +278,6 @@ pub(super) fn for_each_operand_site(
             });
         }
     });
-}
-
-/// The last `count` operands before an `absdelay`, which may read time and
-/// the terminals.
-pub(super) fn delay_operands(before: &[Instruction], count: usize) -> Option<Vec<&[Instruction]>> {
-    trailing_operands(before, count, |op| {
-        matches!(op, Instruction::PushTime | Instruction::PushVoltage(..))
-    })
 }
 
 /// The programs of every operand an [`OperandSite`] places.

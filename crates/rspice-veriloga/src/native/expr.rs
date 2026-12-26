@@ -48,51 +48,9 @@ fn postfix_bytecode(
         return Ok(std::borrow::Cow::Borrowed(instructions));
     }
     let mut output = Vec::with_capacity(instructions.len());
-    let mut branches: Vec<(usize, usize)> = Vec::new();
-    for pc in 0..=instructions.len() {
-        while branches.last().is_some_and(|(_, end)| *end == pc) {
-            output.push(Instruction::IfElse);
-            branches.pop();
-        }
-        let Some(instruction) = instructions.get(pc) else {
-            break;
-        };
-        match *instruction {
-            Instruction::JumpIfFalse(skip) => {
-                let else_start = (pc + 1)
-                    .checked_add(skip)
-                    .filter(|end| *end <= instructions.len() && *end > pc + 1)
-                    .ok_or("invalid conditional branch target")?;
-                let jump = else_start - 1;
-                let Instruction::Jump(else_len) = instructions[jump] else {
-                    return Err("conditional branch is missing its merge jump");
-                };
-                let end = else_start
-                    .checked_add(else_len)
-                    .filter(|end| *end <= instructions.len())
-                    .ok_or("invalid conditional merge target")?;
-                if let Some(&(parent_jump, parent_end)) = branches.last() {
-                    let limit = if pc < parent_jump {
-                        parent_jump
-                    } else {
-                        parent_end
-                    };
-                    if end > limit {
-                        return Err("conditional branches cross arm boundaries");
-                    }
-                }
-                branches.push((jump, end));
-            }
-            Instruction::Jump(skip) => {
-                if !branches.last().is_some_and(|&(jump, end)| {
-                    pc == jump && (pc + 1).checked_add(skip) == Some(end)
-                }) {
-                    return Err("unpaired conditional merge jump");
-                }
-            }
-            _ => output.push(instruction.clone()),
-        }
-    }
+    crate::codegen::visit_postfix(instructions, |_, op| {
+        output.push(op.cloned().unwrap_or(Instruction::IfElse));
+    })?;
     Ok(std::borrow::Cow::Owned(output))
 }
 
