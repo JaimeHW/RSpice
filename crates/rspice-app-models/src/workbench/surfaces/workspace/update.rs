@@ -1,8 +1,9 @@
-//! Update…: what the RSpice library now writes for a functional part that
-//! the design keeps older text of, parameter by parameter, and giving the
-//! design the newer text. Nothing changes until Update is pressed, and Undo
-//! takes it back. A part whose pins changed cannot take the newer text in
-//! place: the sheet names the pins, says to place the new part, and closes.
+//! Update…: what the RSpice library now writes for a functional part or a
+//! named device that the design keeps older text of, parameter by parameter,
+//! and giving the design the newer text. Nothing changes until Update is
+//! pressed, and Undo takes it back. A part whose pins changed cannot take the
+//! newer text in place: the sheet names the pins, says to place the new part,
+//! and closes.
 
 use egui::{Context, Margin, RichText, Ui};
 
@@ -26,10 +27,11 @@ struct Changed {
 }
 
 /// The parameters `library` writes differently from `kept`, in the order
-/// the library writes them, then those only the kept text writes.
-fn changed_parameters(kept: &str, library: &str) -> Vec<Changed> {
-    let kept = card::read_card(kept, true).written;
-    let library = card::read_card(library, true).written;
+/// the library writes them, then those only the kept text writes. Both are a
+/// `subcircuit`'s text, or a device's.
+fn changed_parameters(kept: &str, library: &str, subcircuit: bool) -> Vec<Changed> {
+    let kept = card::read_card(kept, subcircuit).written;
+    let library = card::read_card(library, subcircuit).written;
     let find = |written: &[card::Written], name: &str| {
         written
             .iter()
@@ -237,6 +239,15 @@ pub(super) fn keeping(part: &PartRow) -> String {
     format!("{} {keep} {from}", name_list(&names))
 }
 
+/// The text this build writes for `part`. A device's own text is the one the
+/// project runs, which is the older one while the project keeps it.
+fn newest_text(part: &PartRow) -> Option<&str> {
+    if part.is_library_device() {
+        return rspice_core::builtin_lib::parts::named_part(&part.name).map(|part| part.text);
+    }
+    part.text.as_deref()
+}
+
 /// The Update sheet, while a part is waiting on it.
 pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let Some(key) = cx.state.workspace.updating.clone() else {
@@ -245,7 +256,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
     let Some((part, library)) = catalog
         .part(&key)
         .filter(|part| !part.older.is_empty())
-        .and_then(|part| Some((part, part.text.as_deref()?)))
+        .and_then(|part| Some((part, newest_text(part)?)))
     else {
         cx.state.workspace.updating = None;
         return;
@@ -253,7 +264,11 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
     let groups = kept_texts(part);
     let names = older_names(part);
     let version = rspice_core::library::LIBRARY_VERSION;
-    let rewire = rewiring(&part.name, &groups, library, version);
+    // A device's pins are its symbol's, whatever its model says.
+    let device = part.is_library_device();
+    let rewire = (!device)
+        .then(|| rewiring(&part.name, &groups, library, version))
+        .flatten();
     let description = match &rewire {
         Some(rewire) => format!("{}. {rewire}", keeping(part)),
         None => format!(
@@ -282,7 +297,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         words(ui, &description);
         for (index, group) in groups.iter().enumerate() {
-            let changed = changed_parameters(group.text, library);
+            let changed = changed_parameters(group.text, library, !device);
             let heading = if several {
                 format!(
                     "{}, from {}",
@@ -296,7 +311,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
             if !changed.is_empty() {
                 parameter_table(ui, index, &changed, version);
             }
-            let circuit = circuit_changed(group.text, library);
+            let circuit = !device && circuit_changed(group.text, library);
             match (changed.is_empty(), circuit) {
                 (true, true) => words(
                     ui,
@@ -310,8 +325,13 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
     });
     match choice {
         DialogChoice::Primary if updates => {
-            match cx.model.update_functional_part(&part.card) {
-                Ok(_) => cx.wb.prompt(format!(
+            let updated = if device {
+                cx.model.update_library_device(&part.name)
+            } else {
+                cx.model.update_functional_part(&part.card).map(drop)
+            };
+            match updated {
+                Ok(()) => cx.wb.prompt(format!(
                     "{} now {} the {} RSpice {version} writes.",
                     name_list(&names),
                     if names.len() == 1 { "runs" } else { "run" },
@@ -380,7 +400,7 @@ mod tests {
         let library =
             ".subckt AMP IN OUT\n+ GAIN=20 GBW=1Meg\n+ ROUT=50\nE1 OUT 0 IN 0 {GAIN}\n.ends AMP\n";
         assert_eq!(
-            changed_parameters(KEPT, library),
+            changed_parameters(KEPT, library, true),
             [
                 Changed {
                     name: "GAIN".to_owned(),
@@ -402,7 +422,21 @@ mod tests {
         assert!(!circuit_changed(KEPT, library));
         let rewired = KEPT.replace("E1 OUT 0 IN 0", "E1 OUT 0 0 IN");
         assert!(circuit_changed(KEPT, &rewired));
-        assert!(changed_parameters(KEPT, &rewired).is_empty());
+        assert!(changed_parameters(KEPT, &rewired, true).is_empty());
+    }
+
+    #[test]
+    fn the_sheet_lists_what_a_newer_device_changed() {
+        let library = "* An n-channel MOSFET.\n.model Q1 VDMOS(VTO=2.4\n+ KP=0.2 RG=10)\n";
+        let kept = library.replace("VTO=2.4", "VTO=2");
+        assert_eq!(
+            changed_parameters(&kept, library, false),
+            [Changed {
+                name: "VTO".to_owned(),
+                kept: Some("2".to_owned()),
+                library: Some("2.4".to_owned()),
+            }]
+        );
     }
 
     /// A newer part with other pins is never rebound in place: the sheet

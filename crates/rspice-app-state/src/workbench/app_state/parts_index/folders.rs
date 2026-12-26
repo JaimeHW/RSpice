@@ -801,7 +801,7 @@ mod tests {
             .collect()
     }
 
-    const DIODES: &str = ".model 1N4148 D(Is=2.52n Bv=100)\n.model 1N4007 D(Is=7n Bv=1000)\n";
+    const DIODES: &str = ".model 1N4151 D(Is=2.52n Bv=75)\n.model 1N4007 D(Is=7n Bv=1000)\n";
 
     /// A library folder's parts are found from a project that has never seen
     /// them, and stand in no order a run looks a name up in; copied in, the
@@ -811,15 +811,15 @@ mod tests {
         let folder = Folder::of(&[("diodes.lib", DIODES), ("notes.pdf", "nothing")]);
         let mut model = project(&[&folder.0]);
         let index = model.parts_index();
-        assert_eq!(found(&index, "1N4148"), ["1N4148"]);
-        assert_eq!(found(&index, "diode 100V"), ["1N4148"]);
+        assert_eq!(found(&index, "1N4151"), ["1N4151"]);
+        assert_eq!(found(&index, "diode 75V"), ["1N4151"]);
         assert!(!index.has_files(), "a run looks nothing up there");
-        assert!(index.parts.iter().all(|part| part.name != "1N4148"));
+        assert!(index.parts.iter().all(|part| part.name != "1N4151"));
         let [source] = index.folder_sources() else {
             panic!("one folder: {:?}", index.folder_sources());
         };
         assert_eq!((source.parts, source.order), (2, None));
-        let place = index.find(&source.key, &PartQuery::new("1N4148"), |_| true)[0].place;
+        let place = index.find(&source.key, &PartQuery::new("1N4151"), |_| true)[0].place;
         let part = index.at(place).expect("the part found");
         assert_eq!(index.place(&part.key), Some(place));
 
@@ -827,7 +827,7 @@ mod tests {
         let index = model.parts_index();
         assert_eq!(copied.library.as_deref(), Some("diodes"));
         assert_eq!(copied.source, SourceKey::File("diodes".to_owned()));
-        assert!(found(&index, "1N4148").is_empty());
+        assert!(found(&index, "1N4151").is_empty());
         assert_eq!(index.folder_sources()[0].parts, 0);
     }
 

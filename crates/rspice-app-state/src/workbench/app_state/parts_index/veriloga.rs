@@ -57,6 +57,7 @@ pub(super) fn parts(
             functional,
             older: Vec::new(),
             in_folder: None,
+            record: None,
             helper: false,
         }
     })

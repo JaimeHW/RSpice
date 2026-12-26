@@ -40,6 +40,14 @@ fn listed(shown: &[Control]) -> Vec<String> {
     rows.into_iter().map(|(_, name)| name).collect()
 }
 
+/// Those of [`listed`] that the project's own file defines: how many devices
+/// the RSpice library names in a range changes as it grows.
+fn of_the_file(shown: &[Control]) -> Vec<String> {
+    let mut names = listed(shown);
+    names.retain(|name| rspice_core::builtin_lib::parts::named_part(name).is_none());
+    names
+}
+
 fn ratings(shown: &[Control]) -> Option<&Control> {
     shown
         .iter()
@@ -68,10 +76,14 @@ fn a_range_of_a_rating_keeps_the_parts_whose_rating_is_that_size() {
     page.click("Ratings", Role::ComboBox);
     let shown = page.type_text("40");
     assert_eq!(
-        listed(&shown),
+        of_the_file(&shown),
         ["XFN530", "XFP9540"],
         "the P-channel part's -100 V is 100 V in size, and a part that \
          states no Vds is left out"
+    );
+    assert!(
+        listed(&shown).contains(&"2N7002".to_owned()),
+        "a named device of the RSpice library has ratings too, here 60 V"
     );
     let said = ratings(&shown).map(|control| control.value.clone());
     assert_eq!(said.as_deref(), Some("Vds from 40 V"));
@@ -80,11 +92,11 @@ fn a_range_of_a_rating_keeps_the_parts_whose_rating_is_that_size() {
     let shown = page.type_text("1k");
     let said = ratings(&shown).map(|control| control.value.clone());
     assert_eq!(said.as_deref(), Some("Vds 40 V to 1 kV"));
-    assert_eq!(listed(&shown), ["XFN530", "XFP9540"]);
+    assert_eq!(of_the_file(&shown), ["XFN530", "XFP9540"]);
 
     page.click("Rds(on) to", Role::TextInput);
     let shown = page.type_text("0.1");
-    assert_eq!(listed(&shown), ["XFN530"]);
+    assert_eq!(of_the_file(&shown), ["XFN530"]);
     let said = ratings(&shown).map(|control| control.value.clone());
     assert_eq!(said.as_deref(), Some("2 ratings"));
 

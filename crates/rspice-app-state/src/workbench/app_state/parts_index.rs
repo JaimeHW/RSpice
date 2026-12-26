@@ -8,12 +8,13 @@
 //! The Models page, the Design shelf and Choose model… list their parts from
 //! it, and find them with the one search, [`Catalog::find`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use rspice_design::schematic::component_palette::device_class_keywords;
 use rspice_model_library::DatasheetCurve;
+use rspice_model_library::shipped::{DeviceRecord, RSPICE_LIBRARY, device_record};
 
 use crate::state::model_library::{
     DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority,
@@ -38,9 +39,6 @@ pub use folders::{
 };
 pub use search::{Found, MatchRank, MatchTier, PartQuery, SearchTerms};
 pub use users::{DrawnIn, PartUser, by_drawing};
-
-/// What a list calls the source of the parts that ship with RSpice.
-const RSPICE_LIBRARY: &str = "RSpice library";
 
 /// Where parts come from, as the navigator lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -189,9 +187,13 @@ pub struct PartRow {
     /// The functional part the row is, for a part of the RSpice library
     /// placed from the Component shelf.
     pub functional: Option<&'static FunctionalPartDescriptor>,
-    /// The project's placements of a functional part that keep older text
-    /// than this build's library writes: a newer model is available.
+    /// The project's placements of a functional part or of a named device
+    /// that run older text than this build's library writes: a newer model
+    /// is available.
     pub older: Vec<OlderKeptPlacement>,
+    /// What is on record of a named device of the RSpice library: its maker,
+    /// the codes it is ordered by and its data sheet.
+    pub record: Option<&'static DeviceRecord>,
     /// The file of a library folder the part is in, which the project does
     /// not have: placing the part, or choosing it, copies the file in.
     pub in_folder: Option<Arc<FolderModelFile>>,
@@ -318,6 +320,32 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Which of the design's parts of the RSpice library run older text than
+    /// this build ships, as the log says it once when a project opens. None
+    /// when none does.
+    #[must_use]
+    pub fn older_models_line(&self) -> Option<String> {
+        let names = (self.parts.iter())
+            .filter(|part| !part.older.is_empty())
+            .map(|part| part.name.as_str())
+            .collect::<Vec<_>>();
+        let version = rspice_core::library::LIBRARY_VERSION;
+        let (last, rest) = names.split_last()?;
+        Some(if rest.is_empty() {
+            format!(
+                "The library model {last} in this project is older than the one RSpice {version} \
+                 ships. The project keeps its own."
+            )
+        } else {
+            format!(
+                "{} library models in this project are older than the ones RSpice {version} \
+                 ships: {} and {last}. The project keeps its own.",
+                names.len(),
+                rest.join(", ")
+            )
+        })
+    }
+
     /// Note every part's place and what a search reads of it, once the parts
     /// are listed.
     ///
@@ -492,6 +520,7 @@ impl PartRow {
             functional: None,
             older: Vec::new(),
             in_folder: None,
+            record: None,
             helper: false,
         }
     }
@@ -541,6 +570,12 @@ impl PartRow {
             }),
             PartForm::Generic | PartForm::VerilogA => false,
         }
+    }
+
+    /// Whether the part is a named device of the RSpice library.
+    #[must_use]
+    pub fn is_library_device(&self) -> bool {
+        self.source == SourceKey::RSpiceLibrary && self.library.is_some()
     }
 
     /// The subcircuit the part is, in the model file it comes from: the one
@@ -692,12 +727,13 @@ struct DrawingRead {
     older: Vec<OlderKeptPlacement>,
 }
 
-/// A placement of a functional part that keeps older text than this build's
-/// library writes for it.
+/// A placement of a functional part or of a named device that runs older text
+/// than this build's library writes for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OlderKeptPlacement {
-    /// The functional part, by the subcircuit its library writes.
-    pub subcircuit: String,
+    /// The part, by the subcircuit its library writes, or the device, by its
+    /// name.
+    pub definition: String,
     /// The placement's name in its drawing, `X3`.
     pub instance: String,
     /// The text it keeps.
@@ -871,7 +907,7 @@ impl DrawingRead {
                 let binding = component.library_cell.as_ref()?;
                 let kept = rspice_design::schematic::functional_catalog::older_kept_text(binding)?;
                 Some(OlderKeptPlacement {
-                    subcircuit: binding.builtin_functional.as_ref()?.subcircuit.clone(),
+                    definition: binding.builtin_functional.as_ref()?.subcircuit.clone(),
                     instance: component.name.clone(),
                     kept: kept.clone(),
                 })
@@ -946,12 +982,13 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         read_first: Arc::clone(&listing.first_source),
         ..Catalog::default()
     };
-    give_users(&mut catalog, &listing.copies, &used, &named, model);
-    // The RSpice library: the functional parts, each bare device, run at
-    // SPICE's defaults, then the Verilog-A models.
+    let left = give_users(&mut catalog, &listing.copies, &used, &named, model);
+    // The RSpice library: the named devices, the functional parts, each bare
+    // device, run at SPICE's defaults, then the Verilog-A models.
     let first_source = &listing.first_source;
     let placed = users::BuiltInPlacements::of(&drawings);
-    let mut library = functional_parts(model, &placed.functional, first_source);
+    let mut library = named_devices(model, &used, &left, first_source);
+    library.extend(functional_parts(model, &placed.functional, first_source));
     let generic = rspice_core::library::GenericDeviceFamily::ALL
         .iter()
         .map(|family| {
@@ -987,6 +1024,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 functional: None,
                 older: Vec::new(),
                 in_folder: None,
+                record: None,
                 helper: false,
             }
         })
@@ -1002,9 +1040,10 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         path: None,
         sections: Vec::new(),
         includes: Vec::new(),
-        about: "The functional parts placed from the Component shelf; the devices SPICE \
-                defines, each at the engine's defaults, for a part no model file defines; and \
-                the compact models RSpice compiles from their Verilog-A source."
+        about: "Named devices, each fitted to its maker's data sheet; the functional parts \
+                placed from the Component shelf; the devices SPICE defines, each at the engine's \
+                defaults, for a part no model file defines; and the compact models RSpice \
+                compiles from their Verilog-A source."
             .to_owned(),
         used: library.iter().map(|part| part.used_by.len()).sum(),
     });
@@ -1102,8 +1141,20 @@ fn listing(model: &Model) -> Listing {
         });
         listed.extend(parts);
     }
-    // The RSpice library's names: the functional parts, then each bare
-    // device.
+    // The RSpice library's names: the named devices, the functional parts,
+    // then each bare device.
+    for device in model
+        .model_library_manager
+        .devices()
+        .library()
+        .models
+        .values()
+    {
+        definitions
+            .entry(device.name.to_ascii_uppercase())
+            .or_default()
+            .push(RSPICE_LIBRARY.to_owned());
+    }
     for part in crate::state::functional_parts() {
         definitions
             .entry(part.subcircuit.to_ascii_uppercase())
@@ -1141,14 +1192,20 @@ fn listing(model: &Model) -> Listing {
 /// file a part names, when the test reads it, else the first copy the test
 /// reads, in lookup order. Where the test reads no copy, the named copy,
 /// else the first, so the parts still show where they point. Each file's
-/// count follows.
+/// count follows. Returns the names left to the RSpice library, whose device
+/// a run reads where a part names that library, or the test reads no copy.
 fn give_users(
     catalog: &mut Catalog,
     defined: &HashMap<String, Vec<usize>>,
     used: &BTreeMap<String, Vec<PartUser>>,
     named: &BTreeMap<String, String>,
     model: &Model,
-) {
+) -> BTreeSet<String> {
+    let devices = (model.model_library_manager.devices().library().models)
+        .values()
+        .map(|device| device.name.to_ascii_uppercase())
+        .collect::<BTreeSet<_>>();
+    let mut left = BTreeSet::new();
     let copies_of = |name: &str| {
         let copies = defined.get(&name.to_ascii_uppercase());
         copies.into_iter().flatten().copied()
@@ -1180,6 +1237,12 @@ fn give_users(
                     .is_some_and(|library| library.eq_ignore_ascii_case(named))
             })
         };
+        let library_named =
+            (named.get(name)).is_some_and(|named| named.eq_ignore_ascii_case(RSPICE_LIBRARY));
+        if devices.contains(name) && (library_named || !copies.iter().any(&read)) {
+            left.insert(name.clone());
+            continue;
+        }
         let copy = copies
             .iter()
             .find(|index| read(index) && in_named(index))
@@ -1200,6 +1263,60 @@ fn give_users(
     for source in &mut catalog.sources {
         source.used = counts.get(&source.key).copied().unwrap_or_default();
     }
+    left
+}
+
+/// The named devices of the RSpice library as the project has them, in name
+/// order. A device whose name is in `left` has the parts that name it as its
+/// users, and says when they run older text than this build ships.
+fn named_devices(
+    model: &Model,
+    used: &BTreeMap<String, Vec<PartUser>>,
+    left: &BTreeSet<String>,
+    first_source: &BTreeMap<String, String>,
+) -> Vec<PartRow> {
+    let devices = model.model_library_manager.devices();
+    let mut parts = library_parts(
+        devices.library(),
+        &SourceKey::RSpiceLibrary,
+        RSPICE_LIBRARY,
+        &[],
+    );
+    for part in &mut parts {
+        let upper = part.name.to_ascii_uppercase();
+        part.runs = !first_source.contains_key(&upper);
+        // The text is compiled in: no file of the computer holds it.
+        (part.path, part.site, part.line) = (None, None, None);
+        part.record = device_record(&part.name);
+        // The device's own line says what it is, then its ratings, which have
+        // columns of their own.
+        let (is, _) = (part.description.split_once(", ")).unwrap_or((&part.description, ""));
+        if !is.is_empty() {
+            part.kind = is.trim_end_matches('.').to_owned();
+        }
+        if left.contains(&upper) {
+            part.used_by = used.get(&upper).cloned().unwrap_or_default();
+        }
+        if let Some(kept) = devices
+            .kept_text(&part.name)
+            .filter(|kept| kept.has_newer())
+        {
+            part.older = (part.used_by.iter())
+                .map(|user| OlderKeptPlacement {
+                    definition: part.name.clone(),
+                    instance: user.name.clone(),
+                    kept: rspice_design::schematic::component::KeptPartText {
+                        text: kept.text.clone(),
+                        version: kept.version.clone(),
+                    },
+                })
+                .collect();
+        }
+    }
+    parts.sort_by(|left, right| {
+        rspice_vocabulary::natural_order::natural_cmp(&left.name, &right.name)
+    });
+    parts
 }
 
 /// The functional parts of the RSpice library, read from the one parse of
@@ -1248,10 +1365,11 @@ fn functional_parts(
                 functional: Some(descriptor),
                 older: older
                     .iter()
-                    .filter(|placement| placement.subcircuit.eq_ignore_ascii_case(&part.name))
+                    .filter(|placement| placement.definition.eq_ignore_ascii_case(&part.name))
                     .cloned()
                     .collect(),
                 in_folder: None,
+                record: None,
                 helper: false,
             }
         })
@@ -1525,6 +1643,7 @@ fn library_parts(
             functional: None,
             older: Vec::new(),
             in_folder: None,
+            record: None,
             helper: false,
         });
     }
@@ -1607,6 +1726,7 @@ fn library_parts(
             functional: None,
             older: Vec::new(),
             in_folder: None,
+            record: None,
             helper: helpers.contains(&interface.name.to_ascii_uppercase()),
         });
     }
@@ -1794,11 +1914,10 @@ fn generic_kind(spice_type: &str, level: Option<u32>) -> String {
 /// The ratings a card states, by the column they head.
 fn ratings(card: &DeviceModel) -> Vec<Rating> {
     let value = |names: &[&str]| {
-        card.parameters.iter().find_map(|(name, value)| {
-            names
-                .iter()
-                .any(|wanted| name.eq_ignore_ascii_case(wanted))
-                .then_some(*value)
+        names.iter().find_map(|wanted| {
+            (card.parameters.iter())
+                .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| *value)
         })
     };
     let mut ratings = Vec::new();
@@ -1809,7 +1928,9 @@ fn ratings(card: &DeviceModel) -> Vec<Rating> {
     };
     match card_class(card) {
         DeviceClass::Diode => {
-            put("Vr", &["bv"], Unit::Volt);
+            // The rating, where the card states one, and else its breakdown
+            // voltage.
+            put("Vr", &["vpk", "bv"], Unit::Volt);
         }
         DeviceClass::Bipolar => {
             put("Vceo", &["vceo"], Unit::Volt);
@@ -2606,5 +2727,120 @@ e1 out vss in vss 1
             .map(|part| part.name.as_str())
             .collect::<Vec<_>>();
         assert_eq!(op_amps, ["RSPICE_FN_OPAMP"]);
+    }
+
+    /// A named device's row has the parts that name it, says when the project
+    /// keeps older text of it than this build ships, and stops saying it once
+    /// the project takes the newer one, which is a step Undo can take back.
+    #[test]
+    fn a_named_devices_row_says_who_uses_it_and_whether_its_text_is_older() {
+        use rspice_model_library::shipped::{KeptDevice, ProjectDevices};
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        model.schematic.document_mut_for_test().components = ["2N7002", "2n7002", "BSS138"]
+            .iter()
+            .zip(1u64..)
+            .map(|(card, id)| {
+                crate::state::Component::new(
+                    id,
+                    ComponentType::Nmos,
+                    crate::state::Point::new(40 * id as i32, 0),
+                )
+                .with_name_value(format!("M{id}"), *card)
+            })
+            .collect();
+        let row = |model: &Model| {
+            let index = model.parts_index();
+            let row = (index.parts.iter())
+                .find(|part| part.name == "2N7002" && part.is_library_device())
+                .expect("the 2N7002 is listed");
+            (row.clone(), index.older_models_line())
+        };
+
+        let (part, line) = row(&model);
+        assert_eq!(part.kind, "N-channel MOSFET");
+        let users = part
+            .used_by
+            .iter()
+            .map(PartUser::spoken)
+            .collect::<Vec<_>>();
+        assert_eq!(users, ["M1", "M2"]);
+        assert!(part.runs && part.older.is_empty());
+        assert_eq!(line, None);
+        assert_eq!(part.key_ratings(), ["Vds 60 V", "Rds(on) 1.2 \u{03a9}"]);
+        assert!(matches!(
+            part.placement(&model.model_library_manager),
+            Some(Ok(PartPlacement::NativeDevice {
+                component_type: ComponentType::NVdmos,
+                ..
+            }))
+        ));
+
+        let older = KeptDevice {
+            name: "2N7002".to_owned(),
+            text: "* An older text.\n.model 2N7002 VDMOS(VTO=1.75 KP=0.3)\n".to_owned(),
+            version: "0.0.9".to_owned(),
+        };
+        let devices = ProjectDevices::keeping([older]).expect("the older text reads");
+        model.model_library_manager.set_devices(devices);
+        let (part, line) = row(&model);
+        assert_eq!(part.older.len(), 2);
+        assert!(part.text.is_some_and(|text| text.contains("VTO=1.75")));
+        assert_eq!(
+            line.as_deref(),
+            Some(
+                format!(
+                    "The library model 2N7002 in this project is older than the one RSpice {} \
+                     ships. The project keeps its own.",
+                    rspice_core::library::LIBRARY_VERSION
+                )
+                .as_str()
+            )
+        );
+
+        model
+            .update_library_device("2n7002")
+            .expect("the update applies");
+        assert!(row(&model).0.older.is_empty());
+        assert!(model.update_library_device("2N7002").is_err());
+        assert!(model.can_undo_project_design());
+    }
+
+    /// A project that defines a device's name runs its own, and the library's
+    /// row steps back, until a part names the library for it.
+    #[test]
+    fn a_projects_own_card_runs_in_place_of_the_librarys_device() {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        model
+            .model_library_manager
+            .load_library_bytes("own.lib", b".model 1N4148 D(Is=1n)\n".to_vec(), None)
+            .expect("the fixture source parses");
+        let diode = |params: &str| {
+            let mut diode = crate::state::Component::new(
+                1,
+                ComponentType::Diode,
+                crate::state::Point::new(0, 0),
+            )
+            .with_name_value("D1", "1N4148");
+            diode.params = params.to_owned();
+            diode
+        };
+        let library = |catalog: &Catalog| {
+            let row = (catalog.parts.iter())
+                .find(|part| part.is_library_device() && part.name == "1N4148");
+            let row = row.expect("the 1N4148 is listed");
+            (row.runs, row.also_in.clone(), row.used_by.len())
+        };
+        model.schematic.document_mut_for_test().components = vec![diode("")];
+        let index = build(&model);
+        assert_eq!(used_by(&index, "own", "1N4148"), ["D1"]);
+        assert_eq!(library(&index), (false, vec!["own.lib".to_owned()], 0));
+
+        model.schematic.document_mut_for_test().components =
+            vec![diode("model_library=\"RSpice library\"")];
+        let index = build(&model);
+        assert!(used_by(&index, "own", "1N4148").is_empty());
+        assert_eq!(library(&index).2, 1);
     }
 }

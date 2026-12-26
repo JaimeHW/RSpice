@@ -687,7 +687,7 @@ mod tests {
         let index = model.parts_index();
         index
             .find(&SourceKey::All, &PartQuery::new(typed), |part| {
-                part.library.is_some()
+                part.library.is_some() && !part.is_library_device()
             })
             .into_iter()
             .filter_map(|found| Some(index.at(found.place)?.name.clone()))
@@ -790,5 +790,97 @@ mod tests {
         assert_eq!(found("90m\u{2126}"), ["irf530"]);
         assert_eq!(found("26nC"), ["irf530"]);
         assert!(found("pmos").is_empty());
+    }
+
+    /// The names of the RSpice library's named devices `typed` finds.
+    fn devices(typed: &str) -> Vec<String> {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        let index = model.parts_index();
+        index
+            .find(
+                &SourceKey::All,
+                &PartQuery::new(typed),
+                PartRow::is_library_device,
+            )
+            .into_iter()
+            .filter_map(|found| Some(index.at(found.place)?.name.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_named_device_is_found_by_its_number_and_by_what_it_is() {
+        for typed in ["2n7002", "2N7002", "n-channel mosfet 60V", "nmos 60 V"] {
+            assert_eq!(devices(typed), ["2N7002"], "{typed}");
+        }
+        assert_eq!(devices("1n4"), ["1N4148", "1N4733A"]);
+        assert_eq!(devices("zener 5.1V"), ["1N4733A"]);
+    }
+
+    /// A search never guesses: a number the library has no device of lists
+    /// nothing, not a device like it. One of these that ships finds itself.
+    #[test]
+    fn a_number_the_library_has_no_device_of_finds_no_device() {
+        for wanted in [
+            "2N3904",
+            "2N2222A",
+            "2N2907A",
+            "BC547B",
+            "BC557B",
+            "BD139",
+            "BD140",
+            "2N3055",
+            "MJ2955",
+            "2N5551",
+            "2N5401",
+            "1N4007",
+            "1N4001",
+            "1N914",
+            "UF4007",
+            "1N5819",
+            "1N5822",
+            "BAT54",
+            "1N4728A",
+            "1N4735A",
+            "1N4739A",
+            "1N4742A",
+            "1N4744A",
+            "BSS138",
+            "BSS84",
+            "IRF540N",
+            "IRF9540N",
+            "IRLZ44N",
+            "AO3400A",
+            "AO3401A",
+            "J201",
+            "2N3819",
+            "2N5457",
+            "LM317",
+            "LM337",
+            "LM7805",
+            "LM7812",
+            "LM7905",
+            "LM7912",
+            "LM1117-3.3",
+            "TL431",
+            "LM358",
+            "TL072",
+            "NE5532",
+            "LM741",
+            "OP07",
+            "MCP6002",
+            "OPA2134",
+            "LMV358",
+            "LM393",
+            "LM311",
+            "NE555",
+            "TLC555",
+            "12AX7",
+            "2N7000",
+        ] {
+            let ships = rspice_core::builtin_lib::parts::named_part(wanted);
+            let itself = ships.map(|part| part.name.to_owned());
+            assert_eq!(devices(wanted), Vec::from_iter(itself), "{wanted}");
+        }
     }
 }
