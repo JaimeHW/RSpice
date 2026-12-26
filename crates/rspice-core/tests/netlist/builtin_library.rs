@@ -154,10 +154,21 @@ fn retired_built_in_part_names_are_unknown() {
 
 /// A deck that turns `part` on, naming it, with `cards` as its last lines.
 fn named_part_deck(part: &NamedPart, cards: &str) -> String {
-    let bias = match part.group {
-        "diodes" => format!("V1 a 0 5\nR1 a k 1k\nD1 k 0 {}\n", part.name),
-        "mosfets" => format!("V1 d 0 10\nV2 g 0 4\nM1 d g 0 {}\n", part.name),
-        group => panic!("no circuit is written here for the group {group}"),
+    // A folder can contain both polarities. Bias the device by its card,
+    // keeping the three-terminal placement of the library's power MOSFETs.
+    let card = part.card();
+    let kind = card
+        .split([' ', '\t', '('])
+        .filter(|s| !s.is_empty())
+        .nth(2)
+        .unwrap();
+    let bias = match kind.to_ascii_uppercase().as_str() {
+        "VDMOS" | "NVDMOS" => format!("V1 d 0 10\nV2 g 0 4\nM1 d g 0 {}\n", part.name),
+        "PVDMOS" => format!("V1 d 0 -10\nV2 g 0 -4\nM1 d g 0 {}\n", part.name),
+        kind => probe_bias(
+            GenericDeviceFamily::named(kind).unwrap_or_else(|| panic!("no bias for {card}")),
+            part.name,
+        ),
     };
     format!("* {}\n{bias}{cards}.op\n.end\n", part.name)
 }

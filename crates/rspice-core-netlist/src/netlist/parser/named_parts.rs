@@ -147,6 +147,9 @@ mod tests {
     fn device(group: &str, model: &str) -> String {
         match group {
             "diodes" => format!("D1 a 0 {model}"),
+            "bipolar" => format!("Q1 c b 0 {model}"),
+            "jfets" => format!("J1 d g 0 {model}"),
+            "mesfets" => format!("Z1 d g 0 {model}"),
             "mosfets" => format!("M1 a g 0 {model}"),
             group => panic!("no line is written here for the group {group}"),
         }
