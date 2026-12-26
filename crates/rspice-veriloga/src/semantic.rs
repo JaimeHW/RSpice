@@ -8614,43 +8614,99 @@ impl SemanticAnalyzer {
     /// Catch invalid analog integer operations before the digital constant
     /// evaluator assigns their result into a wrapping 32-bit slot.
     fn integer_default_error(&self, expression: &Expression) -> Option<(Span, String)> {
-        let mut found = None;
-        crate::ast::visit_expression(expression, &mut |expression| {
-            if found.is_none()
-                && let Expression::Binary(binary) = expression
-                && matches!(binary.op, BinaryOp::Div | BinaryOp::Mod)
-                && matches!(
-                    self.eval_const_invariant_value(&binary.right),
-                    Some(ConstantValue::Integer(0))
-                )
-                && matches!(self.infer_type(&binary.left), Ok(ValueType::Integer))
-            {
-                found = Some((
-                    binary.span,
-                    "divides an integer by zero, which has no value".into(),
-                ));
-            } else if found.is_none()
-                && let Expression::SystemFunction(function) = expression
-                && matches!(function.name.as_str(), "$rtoi" | "$itor")
-                && let [operand] = function.args.as_slice()
-                && let Some(value) = self.eval_const_invariant_value(operand)
-                && (function.name == "$rtoi" || matches!(value, ConstantValue::Real(_)))
-            {
-                let numeric = value.as_f64();
-                let converted = if function.name == "$rtoi" {
-                    numeric.trunc()
-                } else {
-                    numeric
-                };
-                if let Err(error) = real_to_integer(converted) {
-                    found = Some((
-                        function.span,
-                        format!("calls {} outside its integer range: {error}", function.name),
-                    ));
-                }
-            }
+        // Most defaults contain no faults. Avoid evaluating their conditions
+        // (including every prefix of a logical chain) in that common case.
+        let mut has_fault = false;
+        crate::ast::visit_expression_while(expression, &mut |expr| {
+            has_fault = has_fault || self.integer_default_fault(expr).is_some();
+            !has_fault
         });
-        found
+        if !has_fault {
+            return None;
+        }
+
+        // Only a guaranteed execution is a declaration error. Parameter
+        // overrides can change a guard, so leave those paths to the checked
+        // setup program. This traversal does not alter either arm for typing.
+        let mut pending = vec![expression];
+        while let Some(root) = pending.pop() {
+            let mut found = None;
+            crate::ast::visit_expression_while(root, &mut |expr| {
+                if found.is_some() {
+                    return false;
+                }
+                match expr {
+                    Expression::Conditional(c) => {
+                        if let Some(value) = self.eval_const_invariant_value(&c.condition) {
+                            pending.push(if value.is_truthy() {
+                                &c.then_expr
+                            } else {
+                                &c.else_expr
+                            });
+                        }
+                        pending.push(&c.condition);
+                        false
+                    }
+                    Expression::Binary(b)
+                        if matches!(b.op, BinaryOp::And | BinaryOp::Or)
+                            && self.logical_pass(expr, LogicalPass::Lower)
+                                != LogicalPass::Preserve =>
+                    {
+                        if self
+                            .eval_const_invariant_value(&b.left)
+                            .is_some_and(|v| v.is_truthy() == (b.op == BinaryOp::And))
+                        {
+                            pending.push(&b.right);
+                        }
+                        pending.push(&b.left);
+                        false
+                    }
+                    _ => {
+                        found = self.integer_default_fault(expr);
+                        found.is_none()
+                    }
+                }
+            });
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    fn integer_default_fault(&self, expression: &Expression) -> Option<(Span, String)> {
+        if let Expression::Binary(binary) = expression
+            && matches!(binary.op, BinaryOp::Div | BinaryOp::Mod)
+            && matches!(
+                self.eval_const_invariant_value(&binary.right),
+                Some(ConstantValue::Integer(0))
+            )
+            && matches!(self.infer_type(&binary.left), Ok(ValueType::Integer))
+        {
+            return Some((
+                binary.span,
+                "divides an integer by zero, which has no value".into(),
+            ));
+        } else if let Expression::SystemFunction(function) = expression
+            && matches!(function.name.as_str(), "$rtoi" | "$itor")
+            && let [operand] = function.args.as_slice()
+            && let Some(value) = self.eval_const_invariant_value(operand)
+            && (function.name == "$rtoi" || matches!(value, ConstantValue::Real(_)))
+        {
+            let numeric = value.as_f64();
+            let converted = if function.name == "$rtoi" {
+                numeric.trunc()
+            } else {
+                numeric
+            };
+            if let Err(error) = real_to_integer(converted) {
+                return Some((
+                    function.span,
+                    format!("calls {} outside its integer range: {error}", function.name),
+                ));
+            }
+        }
+        None
     }
 
     /// The real value an explicitly `integer` parameter's closed default

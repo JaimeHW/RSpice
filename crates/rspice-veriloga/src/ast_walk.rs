@@ -5,6 +5,17 @@ pub(crate) fn visit_expression<'a>(
     expression: &'a Expression,
     visit: &mut impl FnMut(&'a Expression),
 ) {
+    visit_expression_while(expression, &mut |expr| {
+        visit(expr);
+        true
+    });
+}
+
+/// As for `visit_expression`, but returning false prunes that node's children.
+pub(crate) fn visit_expression_while<'a>(
+    expression: &'a Expression,
+    visit: &mut impl FnMut(&'a Expression) -> bool,
+) {
     enum Pending<'a> {
         Expression(&'a Expression),
         Element(&'a ArrayLiteralElement),
@@ -20,7 +31,9 @@ pub(crate) fn visit_expression<'a>(
                 &replication.count
             }
         };
-        visit(expression);
+        if !visit(expression) {
+            continue;
+        }
         let child = below;
         match expression {
             Expression::Binary(expr) => {

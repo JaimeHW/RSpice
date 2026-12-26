@@ -344,6 +344,67 @@ fn delay_bounds_plan_the_same_arrivals() {
 }
 
 #[test]
+fn parameter_faults_require_an_executed_operand() {
+    for expr in [
+        "1 ? 3 : missing",
+        "0 && missing",
+        "0 ? 7 : 1/0",
+        "1 && (3%0)",
+    ] {
+        let source = format!(
+            "module invalid(x); inout x; electrical x; parameter real a={expr};
+             analog I(x)<+a*V(x); endmodule"
+        );
+        assert!(
+            rspice_veriloga::VerilogACompiler::default()
+                .compile(&source)
+                .is_err(),
+            "{expr}"
+        );
+    }
+    for kind in ["parameter", "localparam"] {
+        for (expr, expected) in [
+            ("0 && (1/0)", 0.),
+            ("1 || (1/0)", 1.),
+            ("1 ? 7 : 1/0", 7.),
+            ("0 ? 3%0 : 5", 5.),
+            ("1 ? 3 : $rtoi(1e20)", 3.),
+            ("abs(0 ? 1/0 : -3)", 3.),
+        ] {
+            let fixture = DeviceFixture::compile(&format!(
+                "module lazy(x); inout x; electrical x; {kind} real a={expr};
+                 analog I(x)<+a*V(x); endmodule"
+            ));
+            let mut d = fixture.device("X", &[1]);
+            d.try_resolve_parameter_defaults().unwrap();
+            let mut slope = 0.;
+            d.try_stamp(&[1.], |_, _, g| slope += g, |_, _| {}).unwrap();
+            assert_eq!(slope, expected, "{kind} {expr}");
+        }
+    }
+    for expr in [
+        "p ? 1/0 : 2",
+        "p && (1/0)",
+        "!p || (1/0)",
+        "p ? $rtoi(1e20) : 2",
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module guarded(x); inout x; electrical x; parameter integer p=0;
+             parameter real a={expr}; analog I(x)<+a*V(x); endmodule"
+        ));
+        let mut d = fixture.device("X", &[1]);
+        for p in [0., 1., 0.] {
+            assert!(d.try_set_parameter("p", p).unwrap());
+            assert_eq!(
+                d.try_resolve_parameter_defaults().is_err(),
+                p == 1.,
+                "{expr} at {p}"
+            );
+        }
+    }
+}
+
+#[test]
 fn parameter_programs_short_circuit_before_checked_arithmetic() {
     for (expr, expected) in [
         ("(p!=0 && 1/p>0) ? 1 : 2", 2.),
