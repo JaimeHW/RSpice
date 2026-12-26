@@ -3244,7 +3244,8 @@ impl Engine {
         // So is the body diode's RB: QSPICE's `rs` entry for M1's diode and
         // LTspice's `v(M1.rb)` both read 1.32002e-11 V/√Hz at 100 MHz on an
         // RB = 50 mΩ card, where the stage's whole output is 4.10502e-10.
-        // `vdmosnoi.c` leaves both out; a resistor is noisy in every dialect.
+        // `vdmosnoi.c` leaves both out. The RDS leakage path has no separate
+        // thermal source in either LTspice or QSPICE, even with explicit RDS.
         // The body diode's shot noise, 2q·|I|, is QSPICE's alone.
         for vdmos in &circuit.vdmoses.devices {
             Self::append_vdmos_noise_sources(

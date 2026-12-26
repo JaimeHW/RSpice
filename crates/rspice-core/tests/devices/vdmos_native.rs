@@ -3775,6 +3775,28 @@ fn vdmos_noise_at(
     (result.output_noise_density.sqrt(), parts)
 }
 
+/// LTspice 26.1.1 and QSPICE64 both load RDS in AC but assign it no
+/// independent noise. A physical resistor on the same pins does add 4kTR.
+#[test]
+fn vdmos_rds_is_a_noiseless_leakage_path() {
+    for (model, shunt, expected) in [("RDS=1k", "", 0.), ("", "R1 d 0 1k", 4.07137435e-9)] {
+        let deck = format!(
+            "off state\nVg g 0 DC 0 AC 1\nG1 0 d g 0 1\nM1 d 0 0 mm\n\
+             .model mm VDMOS(VTO=3 {model})\n{shunt}\n.end"
+        );
+        let circuit = Netlist::parse(&deck).unwrap();
+        let result = Engine::default().run_ac(&circuit, &[100.]).unwrap();
+        let i = result[0]
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("d"))
+            .unwrap();
+        assert!((result[0].voltages[i].re - 1000.).abs() < 1e-3);
+        let (noise, _) = vdmos_noise_at(&deck, SpiceDialect::BestAvailable, 100.);
+        assert!((noise - expected).abs() < 1e-14, "{deck}: {noise}");
+    }
+}
+
 /// A VDMOS body diode's RB is thermal noise in QSPICE and LTspice 26.1.1
 /// (QSPICE's `rs` entry for M1's diode, LTspice's `v(M1.rb)`), and QSPICE
 /// adds the junction's shot noise (its `id` entry); ngspice-46's
