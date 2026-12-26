@@ -407,7 +407,7 @@ impl Instance {
 	pub const INTERNAL_STATE_NODES: &[usize] = &[];
 	pub const BRANCH_COUNT: usize = 3;
 	pub const PARAMETER_COUNT: usize = 48;
-	pub const VARIABLE_COUNT: usize = 203;
+	pub const VARIABLE_COUNT: usize = 205;
 	pub const DDT_STATE_COUNT: usize = 1;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
@@ -419,7 +419,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "c90c6121945c009fd4b356095d2be212a81fb95c9d128933f7a380ea0f8580ac";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "99cfa692df7603f57e5aa0b7bebd0680b893a2a3b3cdd5d67b1ffb76d87eb3cd";
 	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {

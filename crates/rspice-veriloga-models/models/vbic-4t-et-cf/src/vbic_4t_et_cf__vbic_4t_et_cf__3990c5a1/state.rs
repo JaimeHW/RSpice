@@ -515,7 +515,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Conditional(rspice_veriloga_runtime::GroundReferenceGraph { group_count: 3, port_groups: &[1], joins: &[rspice_veriloga_runtime::GroundJoin { groups: [1, 2], guard: [0, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 2], guard: [1, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 2], guard: [2, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 2], guard: [3, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [4, 1] }], guards: &[rspice_veriloga_runtime::GroundGuardOp::PortConnected(0), rspice_veriloga_runtime::GroundGuardOp::PortConnected(1), rspice_veriloga_runtime::GroundGuardOp::PortConnected(2), rspice_veriloga_runtime::GroundGuardOp::PortConnected(3), rspice_veriloga_runtime::GroundGuardOp::PortConnected(4)] });
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "8849de8643c52f5aa4dab05dc449c67790df31fadd7f10ae42d8fb478108e872";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "3f335208af6c597a8d0c96c5fd3e7f3f1ed0455474a5253d450a5b060188274c";
 	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {

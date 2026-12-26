@@ -2,7 +2,7 @@
 #![allow(dead_code, non_snake_case, unused_imports, unused_mut, unused_parens, unused_variables)]
 
 use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
-use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, integer, arithmetic::product_div, arithmetic::product_sum_div, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
+use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, integer, arithmetic::product_div as muldiv, arithmetic::product_sum_div as dot2q, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes as lanesq, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 54] = [142, 7, 128, 64, 8, 85, 91, 132, 143, 0, 1, 2, 6, 22, 131, 186, 129, 26, 189, 190, 27, 28, 29, 195, 58, 63, 66, 206, 207, 95, 209, 96, 97, 208, 210, 98, 99, 219, 220, 221, 222, 223, 224, 225, 226, 217, 137, 218, 227, 228, 229, 230, 231, 232];
@@ -20,10 +20,10 @@ pub(super) fn canonical_model_preprocess(
     thermal_voltage_per_kelvin: f64,
 ) -> [f64; 54] {
 	let E=parameters[24];let S=parameters[14];let A=0f64;let AC=parameters[12];
-	let AG=parameters[34];let BQ=1.804851387e-35f64;let D=2f64;let AL=parameters[65];
+	let AG=parameters[34];let Aq=1.804851387e-35f64;let D=2f64;let AL=parameters[65];
 	let AP=parameters[252];let AR=parameters[173];let AS=parameters[48];let AV=parameters[255];
-	let BT=0f64;let BU=0f64;let BV=0f64;let BW=0f64;let BX=0f64;let BY=0f64;let BZ=0f64;let CA=0f64;
-	let CB=0f64;let CC=0f64;let CD=0f64;let CE=0f64;let CF=0f64;let CG=0f64;
+	let At=0f64;let Au=0f64;let Av=0f64;let Aw=0f64;let Ax=0f64;let Ay=0f64;let Az=0f64;let A0=0f64;
+	let A1=0f64;let A2=0f64;let A3=0f64;let A4=0f64;let A5=0f64;let A6=0f64;
 	let mut oL=false;
 	let mut oN=false;
 	let mut oAT=0.0;
@@ -46,18 +46,18 @@ pub(super) fn canonical_model_preprocess(
 	let G=0.6666666666666666f64*(AG.va_ln());let K=G>80f64;
 	let AH;
 	if K{
-	let BP=5.540622384e34f64*((1f64+G)-80f64);
-	AH=BP;
+	let Ap=5.540622384e34f64*((1f64+G)-80f64);
+	AH=Ap;
 	}else{
 	let L=G<(-80f64);
 	oL=L;
-	let BS=if L{
-	BQ
+	let As=if L{
+	Aq
 	}else{
-	let BR=G.va_exp();
-	BR
+	let Ar=G.va_exp();
+	Ar
 	};
-	AH=BS;
+	AH=As;
 	}
 	let AI=0.3333333333333333f64*parameters[33];let AJ=2.8284271247461903f64*AG;
 	let AK=parameters[31]==A;
@@ -89,12 +89,12 @@ pub(super) fn canonical_model_preprocess(
 	let AW=AV*0.5f64;
 	oAW=AW;
 	}
-	let AY=A+BT;let AZ=A+BU;let BA=A+BV;let BB=A+BW;let BC=A+BX;let BD=A+BY;let BE=A+BZ;let BF=A+CA;
-	let BG=parameters[93]!=A;
-	let BH=parameters[89]*D;
-	let BI=parameters[98]==A;
-	let BJ=A+CB;let BK=A+CC;let BL=A+CD;let BM=A+CE;let BN=A+CF;let BO=A+CG;
-    [R, H, B, I, C, J, F, U, V as u8 as f64, W, X, Y, Z, AA, AB, AD as u8 as f64, AE as u8 as f64, AF, K as u8 as f64, oL as u8 as f64, AH, AI, AJ, AK as u8 as f64, AM, AN, AO, M as u8 as f64, oN as u8 as f64, oAT, oP as u8 as f64, oAU, AQ, O as u8 as f64, oQ as u8 as f64, oAX, oAW, AY, AZ, BA, BB, BC, BD, BE, BF, BG as u8 as f64, BH, BI as u8 as f64, BJ, BK, BL, BM, BN, BO]
+	let AY=A+At;let AZ=A+Au;let Aa=A+Av;let Ab=A+Aw;let Ac=A+Ax;let Ad=A+Ay;let Ae=A+Az;let Af=A+A0;
+	let Ag=parameters[93]!=A;
+	let Ah=parameters[89]*D;
+	let Ai=parameters[98]==A;
+	let Aj=A+A1;let Ak=A+A2;let Al=A+A3;let Am=A+A4;let An=A+A5;let Ao=A+A6;
+    [R, H, B, I, C, J, F, U, V as u8 as f64, W, X, Y, Z, AA, AB, AD as u8 as f64, AE as u8 as f64, AF, K as u8 as f64, oL as u8 as f64, AH, AI, AJ, AK as u8 as f64, AM, AN, AO, M as u8 as f64, oN as u8 as f64, oAT, oP as u8 as f64, oAU, AQ, O as u8 as f64, oQ as u8 as f64, oAX, oAW, AY, AZ, Aa, Ab, Ac, Ad, Ae, Af, Ag as u8 as f64, Ah, Ai as u8 as f64, Aj, Ak, Al, Am, An, Ao]
 }
 
 pub(super) fn canonical_instance_preprocess(
@@ -107,69 +107,69 @@ pub(super) fn canonical_instance_preprocess(
     thermal_voltage: f64,
     thermal_voltage_per_kelvin: f64,
 ) -> [f64; 89] {
-	let L=parameters[14];let H=parameters[2];let FU=staged[143]!=0.0;let CT=parameters[48];
-	let CU=parameters[52];let A=1f64;let C=80f64;let J=1e-9f64;let F=5.540622384e34f64;
-	let G=1.804851387e-35f64;let E=0f64;let R=0.01f64;let N=0.5f64;let DA=staged[0];
-	let DB=staged[1];let M=2f64;let BA=parameters[24];let DN=parameters[8];let BK=parameters[9];
-	let BQ=staged[7];let EM=parameters[148];let EZ=parameters[6];let CM=parameters[172];
-	let FB=parameters[5];let FD=parameters[7];let JP=staged[206]!=0.0;let JQ=staged[207]!=0.0;
-	let JT=staged[208]!=0.0;let JX=staged[209]!=0.0;let KB=staged[210]!=0.0;let CS=parameters[3];
-	let KG=staged[217]!=0.0;
+	let L=parameters[14];let H=parameters[2];let Ca=staged[143]!=0.0;let BJ=parameters[48];
+	let BK=parameters[52];let A=1f64;let C=80f64;let J=1e-9f64;let F=5.540622384e34f64;
+	let G=1.804851387e-35f64;let E=0f64;let R=0.01f64;let N=0.5f64;let BQ=staged[0];
+	let BR=staged[1];let M=2f64;let Aa=parameters[24];let Bd=parameters[8];let Ak=parameters[9];
+	let Aq=staged[7];let B2=parameters[148];let CF=parameters[6];let BC=parameters[172];
+	let CH=parameters[5];let CJ=parameters[7];let EB=staged[206]!=0.0;let EC=staged[207]!=0.0;
+	let EF=staged[208]!=0.0;let EJ=staged[209]!=0.0;let EN=staged[210]!=0.0;let BI=parameters[3];
+	let ES=staged[217]!=0.0;
 	let mut oAG=false;
 	let mut oAK=false;
 	let mut oAZ=false;
-	let mut oBD=false;
-	let mut oBF=false;
-	let mut oBH=false;
-	let mut oBJ=false;
-	let mut oBO=false;
-	let mut oBS=false;
-	let mut oBV=false;
-	let mut oBX=false;
-	let mut oBY=false;
-	let mut oBZ=false;
-	let mut oCA=false;
-	let mut oCB=false;
-	let mut oCC=false;
-	let mut oCD=false;
-	let mut oCE=false;
-	let mut oCG=false;
-	let mut oCH=false;
-	let mut oCI=false;
-	let mut oCJ=false;
-	let mut oER=0.0;
-	let mut oES=0.0;
-	let mut oFA=0.0;
-	let mut oFC=0.0;
-	let mut oFE=0.0;
-	let mut oFT=0.0;
+	let mut oAd=false;
+	let mut oAf=false;
+	let mut oAh=false;
+	let mut oAj=false;
+	let mut oAo=false;
+	let mut oAs=false;
+	let mut oAv=false;
+	let mut oAx=false;
+	let mut oAy=false;
+	let mut oAz=false;
+	let mut oA0=false;
+	let mut oA1=false;
+	let mut oA2=false;
+	let mut oA3=false;
+	let mut oA4=false;
+	let mut oA6=false;
+	let mut oA7=false;
+	let mut oA8=false;
+	let mut oA9=false;
+	let mut oB7=0.0;
+	let mut oB8=0.0;
+	let mut oCG=0.0;
+	let mut oCI=0.0;
+	let mut oCK=0.0;
+	let mut oCZ=0.0;
 	let K=(parameters[0]*L)+parameters[15];let O=((parameters[1]/H)*L)+parameters[16];
 	let AH;
-	if FU{
-	let FV=(K+CT)+(CU/O);
-	AH=FV;
+	if Ca{
+	let Cb=(K+BJ)+(BK/O);
+	AH=Cb;
 	}else{
 	let P=parameters[55]*((A/K).va_ln());let AG=P>C;
 	oAG=AG;
-	let FX;
+	let Cd;
 	if AG{
-	let FW=F*((A+P)-C);
-	FX=FW;
+	let Cc=F*((A+P)-C);
+	Cd=Cc;
 	}else{
 	let AK=P<(-80f64);
 	oAK=AK;
-	let GA=if AK{
+	let Cg=if AK{
 	G
 	}else{
-	let FZ=P.va_exp();
-	FZ
+	let Cf=P.va_exp();
+	Cf
 	};
-	FX=GA;
+	Cd=Cg;
 	}
-	let FY=((K+CT)+(CU/O))-(parameters[54]*FX);
-	AH=FY;
+	let Ce=((K+BJ)+(BK/O))-(parameters[54]*Cd);
+	AH=Ce;
 	}
-	let AI=(O+parameters[50])+(parameters[53]/K);let CV=AH+parameters[49];let CW=AI+parameters[51];
+	let AI=(O+parameters[50])+(parameters[53]/K);let BL=AH+parameters[49];let BM=AI+parameters[51];
 	let AJ=AH>J;
 	let D=if AJ{
 	AH
@@ -182,381 +182,381 @@ pub(super) fn canonical_instance_preprocess(
 	}else{
 	J
 	};
-	let AM=CV>J;
-	let GB=if AM{
-	CV
+	let AM=BL>J;
+	let Ch=if AM{
+	BL
 	}else{
 	J
 	};
-	let AN=CW>J;
-	let GC=if AN{
-	CW
+	let AN=BM>J;
+	let Ci=if AN{
+	BM
 	}else{
 	J
 	};
-	let I=B*H;let AO=GC*H;let AP=B*D;let AQ=I*D;let Q=D*D;let CX=parameters[125]/B;let AR=A-CX;
-	let CY=CX/AR;let AS=1e6f64/(AQ.sqrt());let CZ=parameters[26]+(parameters[21]*AS);
-	let GD=parameters[28]+(parameters[22]*AS);let GE=parameters[35]*(A+(parameters[23]*AS));
-	let AT=(D/parameters[57]).va_ln();let GF=DA*(N*((AT+E)+(((AT*AT)+R).sqrt())));
-	let AU=(B/parameters[58]).va_ln();let GG=DA*(N*((AU+E)+(((AU*AU)+R).sqrt())));
-	let AV=(D/parameters[60]).va_ln();let GH=DB*(N*((AV+E)+(((AV*AV)+R).sqrt())));
-	let AW=(B/parameters[61]).va_ln();let GI=DB*(N*((AW+E)+(((AW*AW)+R).sqrt())));
-	let GJ=parameters[69]*(A+(parameters[113]/B));let GK=parameters[70]*(A+(parameters[114]/B));
-	let DC=parameters[36]*(A+(parameters[118]/B));let DD=parameters[37]*(A+(parameters[119]/B));
-	let GL=parameters[64]*(A+(parameters[115]/B));let DE=parameters[66]*(A+(parameters[116]/B));
-	let GM=parameters[77]*(A+(parameters[117]/B));let DF=parameters[154]*(A+(parameters[121]/B));
-	let GN=parameters[79]+(parameters[108]/D);let GO=parameters[80]*(A+(parameters[109]/D));
-	let GP=parameters[81]*(A+(parameters[110]/D));
-	let DG=((parameters[149]+(parameters[158]/B))+(parameters[157]/D))+(parameters[159]/AP);
+	let I=B*H;let AO=Ci*H;let AP=B*D;let AQ=I*D;let Q=D*D;let BN=parameters[125]/B;let AR=A-BN;
+	let BO=BN/AR;let AS=1e6f64/(AQ.sqrt());let BP=parameters[26]+(parameters[21]*AS);
+	let Cj=parameters[28]+(parameters[22]*AS);let Ck=parameters[35]*(A+(parameters[23]*AS));
+	let AT=(D/parameters[57]).va_ln();let Cl=BQ*(N*((AT+E)+(((AT*AT)+R).sqrt())));
+	let AU=(B/parameters[58]).va_ln();let Cm=BQ*(N*((AU+E)+(((AU*AU)+R).sqrt())));
+	let AV=(D/parameters[60]).va_ln();let Cn=BR*(N*((AV+E)+(((AV*AV)+R).sqrt())));
+	let AW=(B/parameters[61]).va_ln();let Co=BR*(N*((AW+E)+(((AW*AW)+R).sqrt())));
+	let Cp=parameters[69]*(A+(parameters[113]/B));let Cq=parameters[70]*(A+(parameters[114]/B));
+	let BS=parameters[36]*(A+(parameters[118]/B));let BT=parameters[37]*(A+(parameters[119]/B));
+	let Cr=parameters[64]*(A+(parameters[115]/B));let BU=parameters[66]*(A+(parameters[116]/B));
+	let Cs=parameters[77]*(A+(parameters[117]/B));let BV=parameters[154]*(A+(parameters[121]/B));
+	let Ct=parameters[79]+(parameters[108]/D);let Cu=parameters[80]*(A+(parameters[109]/D));
+	let Cv=parameters[81]*(A+(parameters[110]/D));
+	let BW=((parameters[149]+(parameters[158]/B))+(parameters[157]/D))+(parameters[159]/AP);
 	let AX=D/(parameters[68]+(parameters[112]/B));let S=(-AX)*AX;let AY=S>C;
-	let GR;
+	let Cx;
 	if AY{
-	let GQ=F*((A+S)-C);
-	GR=GQ;
+	let Cw=F*((A+S)-C);
+	Cx=Cw;
 	}else{
 	let AZ=S<(-80f64);
 	oAZ=AZ;
-	let GW=if AZ{
+	let C2=if AZ{
 	G
 	}else{
-	let GV=S.va_exp();
-	GV
+	let C1=S.va_exp();
+	C1
 	};
-	GR=GW;
+	Cx=C2;
 	}
-	let DH=(M*(A-GR))/(BA*AX);let GS=GJ*DH;let DI=A+(GK*DH);let GT=DI.sqrt();
-	let GU=staged[2]*(DI.va_ln());let BB=B/GN;let T=(-BB)*BB;let BC=T>C;
-	let GY;
-	if BC{
-	let GX=F*((A+T)-C);
-	GY=GX;
+	let BX=(M*(A-Cx))/(Aa*AX);let Cy=Cp*BX;let BY=A+(Cq*BX);let Cz=BY.sqrt();
+	let C0=staged[2]*(BY.va_ln());let Ab=B/Ct;let T=(-Ab)*Ab;let Ac=T>C;
+	let C4;
+	if Ac{
+	let C3=F*((A+T)-C);
+	C4=C3;
 	}else{
-	let BD=T<(-80f64);
-	oBD=BD;
-	let HC=if BD{
+	let Ad=T<(-80f64);
+	oAd=Ad;
+	let C8=if Ad{
 	G
 	}else{
-	let HB=T.va_exp();
-	HB
+	let C7=T.va_exp();
+	C7
 	};
-	GY=HC;
+	C4=C8;
 	}
-	let DJ=(M*(A-GY))/(BA*BB);let GZ=(-GO)*DJ;let HA=A/((A+(GP*DJ)).sqrt());let DK=D/parameters[41];
-	let DL=D/parameters[42];let U=-DK;let BE=U>C;
-	let HE;
-	if BE{
-	let HD=F*((A+U)-C);
-	HE=HD;
+	let BZ=(M*(A-C4))/(Aa*Ab);let C5=(-Cu)*BZ;let C6=A/((A+(Cv*BZ)).sqrt());let Ba=D/parameters[41];
+	let Bb=D/parameters[42];let U=-Ba;let Ae=U>C;
+	let DA;
+	if Ae{
+	let C9=F*((A+U)-C);
+	DA=C9;
 	}else{
-	let BF=U<(-80f64);
-	oBF=BF;
-	let HG=if BF{
+	let Af=U<(-80f64);
+	oAf=Af;
+	let DC=if Af{
 	G
 	}else{
-	let HF=U.va_exp();
-	HF
+	let DB=U.va_exp();
+	DB
 	};
-	HE=HG;
+	DA=DC;
 	}
-	let V=-DL;let BG=V>C;
-	let HI;
-	if BG{
-	let HH=F*((A+V)-C);
-	HI=HH;
+	let V=-Bb;let Ag=V>C;
+	let DE;
+	if Ag{
+	let DD=F*((A+V)-C);
+	DE=DD;
 	}else{
-	let BH=V<(-80f64);
-	oBH=BH;
-	let HL=if BH{
+	let Ah=V<(-80f64);
+	oAh=Ah;
+	let DH=if Ah{
 	G
 	}else{
-	let HK=V.va_exp();
-	HK
+	let DG=V.va_exp();
+	DG
 	};
-	HI=HL;
+	DE=DH;
 	}
-	let HJ=A/((A+((parameters[43]/DK)*(A-HE)))+((parameters[44]/DL)*(A-HI)));
-	let DM=((B/parameters[45]).va_ln())/parameters[47];let W=(-DM)*DM;let BI=W>C;
-	let HN;
-	if BI{
-	let HM=F*((A+W)-C);
-	HN=HM;
+	let DF=A/((A+((parameters[43]/Ba)*(A-DA)))+((parameters[44]/Bb)*(A-DE)));
+	let Bc=((B/parameters[45]).va_ln())/parameters[47];let W=(-Bc)*Bc;let Ai=W>C;
+	let DJ;
+	if Ai{
+	let DI=F*((A+W)-C);
+	DJ=DI;
 	}else{
-	let BJ=W<(-80f64);
-	oBJ=BJ;
-	let HQ=if BJ{
+	let Aj=W<(-80f64);
+	oAj=Aj;
+	let DM=if Aj{
 	G
 	}else{
-	let HP=W.va_exp();
-	HP
+	let DL=W.va_exp();
+	DL
 	};
-	HN=HQ;
+	DJ=DM;
 	}
-	let HO=A+(parameters[46]*HN);let X=!((DN>E));
-	let BL=if X{
+	let DK=A+(parameters[46]*DJ);let X=!((Bd>E));
+	let Al=if X{
 	E
 	}else{
-	let HR=!((!((BK>E))));
-	(HR as u8 as f64)
+	let DN=!((!((Ak>E))));
+	(DN as u8 as f64)
 	};
-	let DO;
-	let HT;
-	let BP;
-	let HU;
-	let HV;
+	let Be;
 	let DP;
-	let HW;
-	let HX;
-	let HY;
-	let HZ;
-	if BL!=0.0{
-	let Y=N*K;let BM=DN+Y;let BN=BK+Y;let HS=parameters[10]+K;let BO=H==A;
-	oBO=BO;
-	let DY;
-	let DZ;
-	if BO{
-	let IB=A/BM;let IC=A/BN;
-	DY=IB;DZ=IC;
+	let Ap;
+	let DQ;
+	let DR;
+	let Bf;
+	let DS;
+	let DT;
+	let DU;
+	let DV;
+	if Al!=0.0{
+	let Y=N*K;let Am=Bd+Y;let An=Ak+Y;let DO=parameters[10]+K;let Ao=H==A;
+	oAo=Ao;
+	let Bo;
+	let Bp;
+	if Ao{
+	let DX=A/Am;let DY=A/An;
+	Bo=DX;Bp=DY;
 	}else{
-	let BS=H>A;
-	oBS=BS;
-	let IF;
-	let IG;
-	if BS{
-	let ID=A/BM;let IE=A/BN;
-	let mut BW=A;
-	let mut EB=ID;
-	let mut EC=IE;
+	let As=H>A;
+	oAs=As;
+	let Db;
+	let Dc;
+	if As{
+	let DZ=A/Am;let Da=A/An;
+	let mut Aw=A;
+	let mut Br=DZ;
+	let mut Bs=Da;
 	loop{
-	let BX=BW<H;
-	oBX=BX;
-	if !BX{
+	let Ax=Aw<H;
+	oAx=Ax;
+	if !Ax{
 	break;
 	}
-	let ED=BW*HS;let IH=EB+(A/(BM+ED));let II=EC+(A/(BN+ED));let IJ=BW+A;
-	BW=IJ;EB=IH;EC=II;
+	let Bt=Aw*DO;let Dd=Br+(A/(Am+Bt));let De=Bs+(A/(An+Bt));let Df=Aw+A;
+	Aw=Df;Br=Dd;Bs=De;
 	}
-	let IK=EB/H;let IL=EC/H;
-	IF=IK;IG=IL;
+	let Dg=Br/H;let Dh=Bs/H;
+	Db=Dg;Dc=Dh;
 	}else{
-	IF=A;IG=A;
+	Db=A;Dc=A;
 	}
-	DY=IF;DZ=IG;
+	Bo=Db;Bp=Dc;
 	}
-	let BT=A/(parameters[128]+Y);let BU=A/(parameters[129]+Y);let EA=K.va_ln();
-	let Z=(-parameters[136])*EA;let BV=Z>C;
-	oBV=BV;
-	let EE;
-	if BV{
-	let IM=F*((A+Z)-C);
-	EE=IM;
+	let At=A/(parameters[128]+Y);let Au=A/(parameters[129]+Y);let Bq=K.va_ln();
+	let Z=(-parameters[136])*Bq;let Av=Z>C;
+	oAv=Av;
+	let Bu;
+	if Av{
+	let Di=F*((A+Z)-C);
+	Bu=Di;
 	}else{
-	let BY=Z<(-80f64);
-	oBY=BY;
-	let IO=if BY{
+	let Ay=Z<(-80f64);
+	oAy=Ay;
+	let Dk=if Ay{
 	G
 	}else{
-	let IN=Z.va_exp();
-	IN
+	let Dj=Z.va_exp();
+	Dj
 	};
-	EE=IO;
+	Bu=Dk;
 	}
-	let EF=(O+parameters[130]).va_ln();let AA=(-parameters[137])*EF;let BZ=AA>C;
-	oBZ=BZ;
-	let EG;
-	if BZ{
-	let IP=F*((A+AA)-C);
-	EG=IP;
+	let Bv=(O+parameters[130]).va_ln();let AA=(-parameters[137])*Bv;let Az=AA>C;
+	oAz=Az;
+	let Bw;
+	if Az{
+	let Dl=F*((A+AA)-C);
+	Bw=Dl;
 	}else{
-	let CA=AA<(-80f64);
-	oCA=CA;
-	let IT=if CA{
+	let A0=AA<(-80f64);
+	oA0=A0;
+	let Dp=if A0{
 	G
 	}else{
-	let IS=AA.va_exp();
-	IS
+	let Do=AA.va_exp();
+	Do
 	};
-	EG=IT;
+	Bw=Dp;
 	}
-	let EH=((A+(parameters[132]*EE))+(parameters[133]*EG))+((parameters[134]*EE)*EG);
-	let EI=parameters[131]/EH;let EJ=DY+DZ;let EK=EI*EJ;let EL=EI*(BT+BU);let IQ=(A+EK)/(A+EL);
-	let IR=(A+(EM*EK))/(A+(EM*EL));let AB=(-parameters[142])*EA;let CB=AB>C;
-	oCB=CB;
-	let EN;
-	if CB{
-	let IU=F*((A+AB)-C);
-	EN=IU;
+	let Bx=((A+(parameters[132]*Bu))+(parameters[133]*Bw))+((parameters[134]*Bu)*Bw);
+	let By=parameters[131]/Bx;let Bz=Bo+Bp;let B0=By*Bz;let B1=By*(At+Au);let Dm=(A+B0)/(A+B1);
+	let Dn=(A+(B2*B0))/(A+(B2*B1));let AB=(-parameters[142])*Bq;let A1=AB>C;
+	oA1=A1;
+	let B3;
+	if A1{
+	let Dq=F*((A+AB)-C);
+	B3=Dq;
 	}else{
-	let CC=AB<(-80f64);
-	oCC=CC;
-	let IW=if CC{
+	let A2=AB<(-80f64);
+	oA2=A2;
+	let Ds=if A2{
 	G
 	}else{
-	let IV=AB.va_exp();
-	IV
+	let Dr=AB.va_exp();
+	Dr
 	};
-	EN=IW;
+	B3=Ds;
 	}
-	let AC=(-parameters[143])*EF;let CD=AC>C;
-	oCD=CD;
-	let EO;
-	if CD{
-	let IX=F*((A+AC)-C);
-	EO=IX;
+	let AC=(-parameters[143])*Bv;let A3=AC>C;
+	oA3=A3;
+	let B4;
+	if A3{
+	let Dt=F*((A+AC)-C);
+	B4=Dt;
 	}else{
-	let CE=AC<(-80f64);
-	oCE=CE;
-	let JA=if CE{
+	let A4=AC<(-80f64);
+	oA4=A4;
+	let Dw=if A4{
 	G
 	}else{
-	let IZ=AC.va_exp();
-	IZ
+	let Dv=AC.va_exp();
+	Dv
 	};
-	EO=JA;
+	B4=Dw;
 	}
-	let EP=((A+(parameters[139]*EN))+(parameters[140]*EO))+((parameters[141]*EN)*EO);
-	let CF=(EJ-BT)-BU;let IY=(parameters[138]/EP)*CF;let EQ=EP.va_ln();let AD=parameters[145]*EQ;
-	let CG=AD>C;
+	let B5=((A+(parameters[139]*B3))+(parameters[140]*B4))+((parameters[141]*B3)*B4);
+	let A5=(Bz-At)-Au;let Du=(parameters[138]/B5)*A5;let B6=B5.va_ln();let AD=parameters[145]*B6;
+	let A6=AD>C;
+	oA6=A6;
+	let Dy;
+	if A6{
+	let Dx=F*((A+AD)-C);
+	Dy=Dx;
+	}else{
+	let A7=AD<(-80f64);
+	oA7=A7;
+	let D1=if A7{
+	G
+	}else{
+	let D0=AD.va_exp();
+	D0
+	};
+	Dy=D1;
+	}
+	let Dz=(parameters[144]/Dy)*A5;let AE=parameters[147]*B6;let A8=AE>C;
+	oA8=A8;
+	let D3;
+	if A8{
+	let D2=F*((A+AE)-C);
+	D3=D2;
+	}else{
+	let A9=AE<(-80f64);
+	oA9=A9;
+	let D6=if A9{
+	G
+	}else{
+	let D5=AE.va_exp();
+	D5
+	};
+	D3=D6;
+	}
+	let D4=(parameters[146]/D3)*A5;
+	Be=Du;DP=Dz;Ap=Dm;DQ=D4;DR=Dn;Bf=Bx;DS=Bo;DT=Bp;
+	DU=At;DV=Au;
+	}else{
+	Be=E;DP=E;Ap=A;DQ=E;DR=A;Bf=A;DS=A;DT=A;
+	DU=A;DV=A;
+	}
+	let Bg=((Cl+Cm)+Cy)+C5;let Bh=((((Cj*Cz)*C6)+DP)+Cn)+Co;let Bi=parameters[27]+C0;
+	let Bj=((Ck*DF)*DK)*Ap;let DW=Cs+DQ;let Bk=Cr*DR;
+	let Bl=(parameters[72]+(parameters[73]/D))+(parameters[74]/Q);
+	let Bm=parameters[30]+(staged[6]*Bl);let Bn=Bl*Aq;let Ar=(parameters[75]/B)*Aq;
+	let BA=if X{
+	E
+	}else{
+	let D7=!((!((Ak>E))));
+	(D7 as u8 as f64)
+	};
+	if BA!=0.0{
+	let B7=DS+DT;
+	oB7=B7;
+	let B8=DU+DV;
+	oB8=B8;
+	}
+	let B9=AO*Aa;let CA=-Ch;
+	let CB=A+Ar;
+	let CC=DW*Aq;
+	let AF=staged[64]/(D-staged[66]);let CD=M*AF;let CE=AF+A;
+	let BB=!((CF==E));
+	let BD=if BB{
+	E
+	}else{
+	let D8=!((!((BC>E))));
+	(D8 as u8 as f64)
+	};
+	if BD==0.0{
+	let CG=CF*L;
 	oCG=CG;
-	let JC;
-	if CG{
-	let JB=F*((A+AD)-C);
-	JC=JB;
-	}else{
-	let CH=AD<(-80f64);
-	oCH=CH;
-	let JF=if CH{
-	G
-	}else{
-	let JE=AD.va_exp();
-	JE
-	};
-	JC=JF;
 	}
-	let JD=(parameters[144]/JC)*CF;let AE=parameters[147]*EQ;let CI=AE>C;
+	let BE=!((CH==E));
+	let BF=if BE{
+	E
+	}else{
+	let D9=!((!((BC>E))));
+	(D9 as u8 as f64)
+	};
+	if BF==0.0{
+	let CI=(CH*L)*L;
 	oCI=CI;
-	let JH;
-	if CI{
-	let JG=F*((A+AE)-C);
-	JH=JG;
-	}else{
-	let CJ=AE<(-80f64);
-	oCJ=CJ;
-	let JK=if CJ{
-	G
-	}else{
-	let JJ=AE.va_exp();
-	JJ
-	};
-	JH=JK;
 	}
-	let JI=(parameters[146]/JH)*CF;
-	DO=IY;HT=JD;BP=IQ;HU=JI;HV=IR;DP=EH;HW=DY;HX=DZ;
-	HY=BT;HZ=BU;
-	}else{
-	DO=E;HT=E;BP=A;HU=E;HV=A;DP=A;HW=A;HX=A;
-	HY=A;HZ=A;
-	}
-	let DQ=((GF+GG)+GS)+GZ;let DR=((((GD*GT)*HA)+HT)+GH)+GI;let DS=parameters[27]+GU;
-	let DT=((GE*HJ)*HO)*BP;let IA=GM+HU;let DU=GL*HV;
-	let DV=(parameters[72]+(parameters[73]/D))+(parameters[74]/Q);
-	let DW=parameters[30]+(staged[6]*DV);let DX=DV*BQ;let BR=(parameters[75]/B)*BQ;
-	let CK=if X{
+	let BG=!((CJ==E));
+	let BH=if BG{
 	E
 	}else{
-	let JL=!((!((BK>E))));
-	(JL as u8 as f64)
+	let EA=!((!((BC>E))));
+	(EA as u8 as f64)
 	};
-	if CK!=0.0{
-	let ER=HW+HX;
-	oER=ER;
-	let ES=HY+HZ;
-	oES=ES;
+	if BH==0.0{
+	let CK=CJ*L;
+	oCK=CK;
 	}
-	let ET=AO*BA;let EU=-GB;
-	let EV=A+BR;
-	let EW=IA*BQ;
-	let AF=staged[64]/(D-staged[66]);let EX=M*AF;let EY=AF+A;
-	let CL=!((EZ==E));
-	let CN=if CL{
-	E
+	let ED;
+	let EE;
+	if EB{
+	let EI=if EC{
+	let EG=staged[95]/I;
+	EG
 	}else{
-	let JM=!((!((CM>E))));
-	(JM as u8 as f64)
+	let EH=parameters[178]/I;
+	EH
 	};
-	if CN==0.0{
-	let FA=EZ*L;
-	oFA=FA;
-	}
-	let CO=!((FB==E));
-	let CP=if CO{
-	E
+	let EM=if EJ{
+	let EK=staged[96]/I;
+	EK
 	}else{
-	let JN=!((!((CM>E))));
-	(JN as u8 as f64)
+	let EL=parameters[179]/I;
+	EL
 	};
-	if CP==0.0{
-	let FC=(FB*L)*L;
-	oFC=FC;
-	}
-	let CQ=!((FD==E));
-	let CR=if CQ{
-	E
+	ED=EI;EE=EM;
 	}else{
-	let JO=!((!((CM>E))));
-	(JO as u8 as f64)
+	let CL=parameters[177]/I;
+	ED=CL;EE=CL;
+	}
+	let CM=A+(parameters[120]/B);let CN=ED*CM;let CO=EE*CM;
+	let CP=((parameters[251]*B)/((staged[97]*H)*D))*(A+(parameters[253]*Q));
+	let CQ;
+	if EF{
+	let ER=if EN{
+	let EP=staged[98]/B;
+	EP
+	}else{
+	let EQ=A/(((B*M)/parameters[255])+(H/parameters[256]));
+	EQ
 	};
-	if CR==0.0{
-	let FE=FD*L;
-	oFE=FE;
+	CQ=ER;
+	}else{
+	let EO=staged[99]/B;
+	CQ=EO;
 	}
-	let JR;
-	let JS;
-	if JP{
-	let JW=if JQ{
-	let JU=staged[95]/I;
-	JU
-	}else{
-	let JV=parameters[178]/I;
-	JV
-	};
-	let KA=if JX{
-	let JY=staged[96]/I;
-	JY
-	}else{
-	let JZ=parameters[179]/I;
-	JZ
-	};
-	JR=JW;JS=KA;
-	}else{
-	let FF=parameters[177]/I;
-	JR=FF;JS=FF;
+	let CR=(parameters[254]*D)/I;
+	let CS=BI*I;let CT=parameters[165]*CS;let CU=parameters[166]*CS;
+	let CV=(((parameters[167]*BI)*M)*D)*H;let CW=BI*M;
+	let CX=parameters[126]*(A+(parameters[124]/AP));
+	let CY=((parameters[127]*(A+(parameters[111]/D)))*(A+(parameters[122]/B)))*(A+(parameters[123]/AP));
+	if ES{
+	let CZ=(parameters[92]*I)*parameters[93];
+	oCZ=CZ;
 	}
-	let FG=A+(parameters[120]/B);let FH=JR*FG;let FI=JS*FG;
-	let FJ=((parameters[251]*B)/((staged[97]*H)*D))*(A+(parameters[253]*Q));
-	let FK;
-	if JT{
-	let KF=if KB{
-	let KD=staged[98]/B;
-	KD
-	}else{
-	let KE=A/(((B*M)/parameters[255])+(H/parameters[256]));
-	KE
-	};
-	FK=KF;
-	}else{
-	let KC=staged[99]/B;
-	FK=KC;
-	}
-	let FL=(parameters[254]*D)/I;
-	let FM=CS*I;let FN=parameters[165]*FM;let FO=parameters[166]*FM;
-	let FP=(((parameters[167]*CS)*M)*D)*H;let FQ=CS*M;
-	let FR=parameters[126]*(A+(parameters[124]/AP));
-	let FS=((parameters[127]*(A+(parameters[111]/D)))*(A+(parameters[122]/B)))*(A+(parameters[123]/AP));
-	if KG{
-	let FT=(parameters[92]*I)*parameters[93];
-	oFT=FT;
-	}
-    [oAG as u8 as f64, oAK as u8 as f64, AJ as u8 as f64, D, AL as u8 as f64, B, AM as u8 as f64, AN as u8 as f64, I, AO, AQ, Q, AR, CY, CZ, DC, DD, DE, DF, DG, AY as u8 as f64, oAZ as u8 as f64, BC as u8 as f64, oBD as u8 as f64, BE as u8 as f64, oBF as u8 as f64, BG as u8 as f64, oBH as u8 as f64, BI as u8 as f64, oBJ as u8 as f64, X as u8 as f64, BL, oBO as u8 as f64, oBS as u8 as f64, oBX as u8 as f64, oBV as u8 as f64, oBY as u8 as f64, oBZ as u8 as f64, oCA as u8 as f64, oCB as u8 as f64, oCC as u8 as f64, oCD as u8 as f64, oCE as u8 as f64, oCG as u8 as f64, oCH as u8 as f64, oCI as u8 as f64, oCJ as u8 as f64, DQ, DO, DR, DS, BP, DT, DU, DW, DX, BR, CK, DP, oER, oES, ET, EU, EV, EW, AF, EX, EY, CL as u8 as f64, CN, oFA, CO as u8 as f64, CP, oFC, CQ as u8 as f64, CR, oFE, FH, FI, FJ, FL, FK, FN, FO, FP, FQ, FR, FS, oFT]
+    [oAG as u8 as f64, oAK as u8 as f64, AJ as u8 as f64, D, AL as u8 as f64, B, AM as u8 as f64, AN as u8 as f64, I, AO, AQ, Q, AR, BO, BP, BS, BT, BU, BV, BW, AY as u8 as f64, oAZ as u8 as f64, Ac as u8 as f64, oAd as u8 as f64, Ae as u8 as f64, oAf as u8 as f64, Ag as u8 as f64, oAh as u8 as f64, Ai as u8 as f64, oAj as u8 as f64, X as u8 as f64, Al, oAo as u8 as f64, oAs as u8 as f64, oAx as u8 as f64, oAv as u8 as f64, oAy as u8 as f64, oAz as u8 as f64, oA0 as u8 as f64, oA1 as u8 as f64, oA2 as u8 as f64, oA3 as u8 as f64, oA4 as u8 as f64, oA6 as u8 as f64, oA7 as u8 as f64, oA8 as u8 as f64, oA9 as u8 as f64, Bg, Be, Bh, Bi, Ap, Bj, Bk, Bm, Bn, Ar, BA, Bf, oB7, oB8, B9, CA, CB, CC, AF, CD, CE, BB as u8 as f64, BD, oCG, BE as u8 as f64, BF, oCI, BG as u8 as f64, BH, oCK, CN, CO, CP, CR, CQ, CT, CU, CV, CW, CX, CY, oCZ]
 }
 
 pub(super) fn canonical_temperature_preprocess(
@@ -569,257 +569,257 @@ pub(super) fn canonical_temperature_preprocess(
     thermal_voltage: f64,
     thermal_voltage_per_kelvin: f64,
 ) -> [f64; 92] {
-	let EL=staged[161];let EM=staged[162]!=0.0;let P=temperature;let BZ=staged[8];
-	let EO=staged[163]!=0.0;let EP=staged[165]!=0.0;let EQ=staged[177];let A=1f64;let C=80f64;
+	let B1=staged[161];let B2=staged[162]!=0.0;let P=temperature;let Az=staged[8];
+	let B4=staged[163]!=0.0;let B5=staged[165]!=0.0;let B6=staged[177];let A=1f64;let C=80f64;
 	let K=5.540622384e34f64;let L=1.804851387e-35f64;let AB=3f64;let E=2f64;let AX=0f64;
-	let AY=0.5f64;let AE=staged[25];let CJ=staged[7];let FM=staged[186]!=0.0;
-	let BB=staged[129]!=0.0;let BC=1.4142135623730951f64;let CP=0.6666666666666666f64;
-	let GD=staged[195]!=0.0;let BR=staged[39];let W=staged[58];let DN=staged[64];let F=1e-3f64;
-	let GK=staged[217]!=0.0;
+	let AY=0.5f64;let AE=staged[25];let A9=staged[7];let CS=staged[186]!=0.0;
+	let Ab=staged[129]!=0.0;let Ac=1.4142135623730951f64;let BF=0.6666666666666666f64;
+	let Cj=staged[195]!=0.0;let Ar=staged[39];let W=staged[58];let Bd=staged[64];let F=1e-3f64;
+	let Cq=staged[217]!=0.0;
 	let mut oAN=false;
 	let mut oAP=false;
 	let mut oAR=false;
 	let mut oAT=false;
-	let mut oBE=false;
-	let mut oBH=false;
-	let mut oBK=false;
-	let mut oDF=0.0;
-	let mut oDG=0.0;
-	let mut oDH=0.0;
-	let mut oDQ=0.0;
-	let mut oEH=0.0;
-	let mut oEI=0.0;
-	if EL!=0.0{
-	if !EM{
-	if EO{
+	let mut oAe=false;
+	let mut oAh=false;
+	let mut oAk=false;
+	let mut oBV=0.0;
+	let mut oBW=0.0;
+	let mut oBX=0.0;
+	let mut oBg=0.0;
+	let mut oBx=0.0;
+	let mut oBy=0.0;
+	if B1!=0.0{
+	if !B2{
+	if B4{
 	loop{
-	if !EP{
+	if !B5{
 	break;
 	}
 	}
 	}
 	}
 	}
-	let AL=1.3807e-23f64*P;let B=AL/1.602e-19f64;let H=P-BZ;let EN=H*H;let G=P/BZ;let J=G.va_ln();
-	let S=B*B;let CA=B*S;let Q=B.sqrt();
-	let ES=if EQ!=0.0{
-	let CB=parameters[131]/(staged[9]*(A+(parameters[135]*(G-A))));
-	let ER=((A+(CB*staged[10]))/(A+(CB*staged[11])))/staged[12];
-	ER
+	let AL=1.3807e-23f64*P;let B=AL/1.602e-19f64;let H=P-Az;let B3=H*H;let G=P/Az;let J=G.va_ln();
+	let S=B*B;let A0=B*S;let Q=B.sqrt();
+	let B8=if B6!=0.0{
+	let A1=parameters[131]/(staged[9]*(A+(parameters[135]*(G-A))));
+	let B7=((A+(A1*staged[10]))/(A+(A1*staged[11])))/staged[12];
+	B7
 	}else{
 	A
 	};
-	let CC=staged[13]*H;let X=parameters[150]*J;let AM=X>C;
-	let EU;
+	let A2=staged[13]*H;let X=parameters[150]*J;let AM=X>C;
+	let CA;
 	if AM{
-	let ET=K*((A+X)-C);
-	EU=ET;
+	let B9=K*((A+X)-C);
+	CA=B9;
 	}else{
 	let AN=X<(-80f64);
 	oAN=AN;
-	let EW=if AN{
+	let CC=if AN{
 	L
 	}else{
-	let EV=X.va_exp();
-	EV
+	let CB=X.va_exp();
+	CB
 	};
-	EU=EW;
+	CA=CC;
 	}
-	let CD=(staged[15]*EU)*ES;let CE=parameters[38]+(parameters[153]*H);let Y=parameters[151]*J;
+	let A3=(staged[15]*CA)*B8;let A4=parameters[38]+(parameters[153]*H);let Y=parameters[151]*J;
 	let AO=Y>C;
-	let EY;
+	let CE;
 	if AO{
-	let EX=K*((A+Y)-C);
-	EY=EX;
+	let CD=K*((A+Y)-C);
+	CE=CD;
 	}else{
 	let AP=Y<(-80f64);
 	oAP=AP;
-	let FB=if AP{
+	let CH=if AP{
 	L
 	}else{
-	let FA=Y.va_exp();
-	FA
+	let CG=Y.va_exp();
+	CG
 	};
-	EY=FB;
+	CE=CH;
 	}
-	let EZ=staged[16]*EY;let Z=parameters[152]*J;let AQ=Z>C;
-	let FD;
+	let CF=staged[16]*CE;let Z=parameters[152]*J;let AQ=Z>C;
+	let CJ;
 	if AQ{
-	let FC=K*((A+Z)-C);
-	FD=FC;
+	let CI=K*((A+Z)-C);
+	CJ=CI;
 	}else{
 	let AR=Z<(-80f64);
 	oAR=AR;
-	let FG=if AR{
+	let CM=if AR{
 	L
 	}else{
-	let FF=Z.va_exp();
-	FF
+	let CL=Z.va_exp();
+	CL
 	};
-	FD=FG;
+	CJ=CM;
 	}
-	let FE=staged[17]*FD;let AA=staged[18]*J;let AS=AA>C;
-	let FI;
+	let CK=staged[17]*CJ;let AA=staged[18]*J;let AS=AA>C;
+	let CO;
 	if AS{
-	let FH=K*((A+AA)-C);
-	FI=FH;
+	let CN=K*((A+AA)-C);
+	CO=CN;
 	}else{
 	let AT=AA<(-80f64);
 	oAT=AT;
-	let FO=if AT{
+	let CU=if AT{
 	L
 	}else{
-	let FN=AA.va_exp();
-	FN
+	let CT=AA.va_exp();
+	CT
 	};
-	FI=FO;
+	CO=CU;
 	}
-	let AU=G-A;let FJ=staged[20]+(parameters[155]*AU);let CF=parameters[88]*(A+(parameters[156]*H));
+	let AU=G-A;let CP=staged[20]+(parameters[155]*AU);let A5=parameters[88]*(A+(parameters[156]*H));
 	let AV=1.16f64-(((7.02e-4f64*P)*P)/(P+1108f64));
 	let AW=((staged[21]*G)+((((((-B)*AB)*J)+AV)-(staged[22]*G))/E))/B;
 	let AZ=AY*((AW+AX)+(((AW*AW)+0.01f64).sqrt()));let D=staged[24]/Q;let AC=parameters[29]/Q;
-	let AD=parameters[160]/Q;let CG=parameters[161]/Q;let CH=parameters[162]/B;
-	let FK=(staged[19]*FI)/(B/AE);let CI=parameters[90]/B;let CK=B/(EZ*CJ);let CL=FE*CJ;
-	let CM=S/(CL*CL);let R=AZ.sqrt();let FL=D*D;let BA=AC*AC;
-	let M=if FM{
-	let FP=FL/BA;
-	FP
+	let AD=parameters[160]/Q;let A6=parameters[161]/Q;let A7=parameters[162]/B;
+	let CQ=(staged[19]*CO)/(B/AE);let A8=parameters[90]/B;let BA=B/(CF*A9);let BB=CK*A9;
+	let BC=S/(BB*BB);let R=AZ.sqrt();let CR=D*D;let Aa=AC*AC;
+	let M=if CS{
+	let CV=CR/Aa;
+	CV
 	}else{
 	AX
 	};
-	let CN=AD*AD;
-	let T=if BB{
-	let FQ=(A/(A+((((M*E)*BC)*R)/D)))+(D/(2.8284271247461903f64*R));
-	FQ
+	let BD=AD*AD;
+	let T=if Ab{
+	let CW=(A/(A+((((M*E)*Ac)*R)/D)))+(D/(2.8284271247461903f64*R));
+	CW
 	}else{
-	let FR=A+(D/(2.8284271247461903f64*R));
-	FR
+	let CX=A+(D/(2.8284271247461903f64*R));
+	CX
 	};
-	let AF=0.3333333333333333f64*((staged[26]/B).va_ln());let BD=AF>C;
-	let FT;
-	if BD{
-	let FS=K*((A+AF)-C);
-	FT=FS;
+	let AF=0.3333333333333333f64*((staged[26]/B).va_ln());let Ad=AF>C;
+	let CZ;
+	if Ad{
+	let CY=K*((A+AF)-C);
+	CZ=CY;
 	}else{
-	let BE=AF<(-80f64);
-	oBE=BE;
-	let FW=if BE{
+	let Ae=AF<(-80f64);
+	oAe=Ae;
+	let Cc=if Ae{
 	L
 	}else{
-	let FV=AF.va_exp();
-	FV
+	let Cb=AF.va_exp();
+	Cb
 	};
-	FT=FW;
+	CZ=Cc;
 	}
-	let FU=parameters[32]*FT;
-	let BF=FU*staged[27];let CO=D*parameters[24];let AG=CP*(((CO*AY)/(Q*AZ)).va_ln());let BG=AG>C;
-	let FY;
-	if BG{
-	let FX=K*((A+AG)-C);
-	FY=FX;
+	let Ca=parameters[32]*CZ;
+	let Af=Ca*staged[27];let BE=D*parameters[24];let AG=BF*(((BE*AY)/(Q*AZ)).va_ln());let Ag=AG>C;
+	let Ce;
+	if Ag{
+	let Cd=K*((A+AG)-C);
+	Ce=Cd;
 	}else{
-	let BH=AG<(-80f64);
-	oBH=BH;
-	let GA=if BH{
+	let Ah=AG<(-80f64);
+	oAh=Ah;
+	let Cg=if Ah{
 	L
 	}else{
-	let FZ=AG.va_exp();
-	FZ
+	let Cf=AG.va_exp();
+	Cf
 	};
-	FY=GA;
+	Ce=Cg;
 	}
-	let BI=A/(A+((staged[28]*FY)*((((staged[29]*T)*R)/D)-A)));let AH=CP*(((CO*BC)*R).va_ln());
-	let BJ=AH>C;
-	let GC;
-	if BJ{
-	let GB=K*((A+AH)-C);
-	GC=GB;
+	let Ai=A/(A+((staged[28]*Ce)*((((staged[29]*T)*R)/D)-A)));let AH=BF*(((BE*Ac)*R).va_ln());
+	let Aj=AH>C;
+	let Ci;
+	if Aj{
+	let Ch=K*((A+AH)-C);
+	Ci=Ch;
 	}else{
-	let BK=AH<(-80f64);
-	oBK=BK;
-	let GF=if BK{
+	let Ak=AH<(-80f64);
+	oAk=Ak;
+	let Cl=if Ak{
 	L
 	}else{
-	let GE=AH.va_exp();
-	GE
+	let Ck=AH.va_exp();
+	Ck
 	};
-	GC=GF;
+	Ci=Cl;
 	}
-	let N=((AZ*E)+(((((4f64*T)*R)*BC)/D).va_ln()))+(parameters[33]*GC);let U=N.sqrt();
-	let BL;
-	let CR;
-	if GD{
-	let GG=N+AB;
-	BL=GG;CR=AB;
+	let N=((AZ*E)+(((((4f64*T)*R)*Ac)/D).va_ln()))+(parameters[33]*Ci);let U=N.sqrt();
+	let Al;
+	let BH;
+	if Cj{
+	let Cm=N+AB;
+	Al=Cm;BH=AB;
 	}else{
-	let CQ=parameters[31]/B;let GH=CQ-N;
-	BL=CQ;CR=GH;
+	let BG=parameters[31]/B;let Cn=BG-N;
+	Al=BG;BH=Cn;
 	}
-	let GI=BL.sqrt();let CS=(staged[30]*B)*BI;let BM=(staged[31]*CS)*staged[32];
-	let CT=parameters[163]*CS;
-	let BN=staged[33]/D;let BO=(staged[36]*U)/D;let BP=BO+BO;let CU=(BN*E)*GI;let BQ=A-CU;
-	let CV=BR+(M*((BQ-CU)+BP));let CW=D*BQ;let V=CW/BR;let CX=V*V;let CY=BQ+BO;
-	let CZ=N*(BR+((M*CY)*CY));let DA=CW*U;let DB=AB*(A+(V*0.7071067811865476f64));
-	let AI=staged[48]*(((E*U)/D).sqrt());let DC=4f64+((40f64*AI)/AE);let DD=DC*DC;let BS=AI==AX;
-	if !BS{
-	let DE=AE/(AI+AI);let DF=(-DE).va_exp();
-	oDF=DF;
-	let DG=parameters[78]*DE;
-	oDG=DG;
-	let DH=E*N;
-	oDH=DH;
+	let Co=Al.sqrt();let BI=(staged[30]*B)*Ai;let Am=(staged[31]*BI)*staged[32];
+	let BJ=parameters[163]*BI;
+	let An=staged[33]/D;let Ao=(staged[36]*U)/D;let Ap=Ao+Ao;let BK=(An*E)*Co;let Aq=A-BK;
+	let BL=Ar+(M*((Aq-BK)+Ap));let BM=D*Aq;let V=BM/Ar;let BN=V*V;let BO=Aq+Ao;
+	let BP=N*(Ar+((M*BO)*BO));let BQ=BM*U;let BR=AB*(A+(V*0.7071067811865476f64));
+	let AI=staged[48]*(((E*U)/D).sqrt());let BS=4f64+((40f64*AI)/AE);let BT=BS*BS;let As=AI==AX;
+	if !As{
+	let BU=AE/(AI+AI);let BV=(-BU).va_exp();
+	oBV=BV;
+	let BW=parameters[78]*BU;
+	oBW=BW;
+	let BX=E*N;
+	oBX=BX;
 	}
-	let I=E/FK;let AJ=I*I;let DI=E*I;let AK=E+I;let DJ=AK*AK;let DK=(AJ*W)*W;let DL=I*W;
-	let DM=((E*AJ)*W)*W;let DO=((AY*I)*AE)/DN;let DP=FJ*DN;
-	if BB{
-	let DQ=A+M;
-	oDQ=DQ;
+	let I=E/CQ;let AJ=I*I;let BY=E*I;let AK=E+I;let BZ=AK*AK;let Ba=(AJ*W)*W;let Bb=I*W;
+	let Bc=((E*AJ)*W)*W;let Be=((AY*I)*AE)/Bd;let Bf=CP*Bd;
+	if Ab{
+	let Bg=A+M;
+	oBg=Bg;
 	}
-	let DR=4f64*BF;
-	let DS=G/(B*parameters[183]);let DT=G/(B*parameters[220]);
-	let O=(A+(parameters[180]*H))+(parameters[181]*EN);let DU=staged[100]*O;let DV=staged[101]*O;
-	let DW=staged[102]*O;let DX=staged[103]*O;let DY=staged[105]*O;let BT=DU>F;
-	let DZ=if BT{
-	DU
-	}else{
-	F
-	};
-	let BU=DV>F;
-	let EA=if BU{
-	DV
+	let Bh=4f64*Af;
+	let Bi=G/(B*parameters[183]);let Bj=G/(B*parameters[220]);
+	let O=(A+(parameters[180]*H))+(parameters[181]*B3);let Bk=staged[100]*O;let Bl=staged[101]*O;
+	let Bm=staged[102]*O;let Bn=staged[103]*O;let Bo=staged[105]*O;let At=Bk>F;
+	let Bp=if At{
+	Bk
 	}else{
 	F
 	};
-	let BV=DW>F;
-	let EB=if BV{
-	DW
+	let Au=Bl>F;
+	let Bq=if Au{
+	Bl
 	}else{
 	F
 	};
-	let BW=DX>F;
-	let EC=if BW{
-	DX
+	let Av=Bm>F;
+	let Br=if Av{
+	Bm
 	}else{
 	F
 	};
-	let BX=DY>F;
-	let GJ=if BX{
-	DY
+	let Aw=Bn>F;
+	let Bs=if Aw{
+	Bn
 	}else{
 	F
 	};
-	let ED=staged[113]/GJ;let EE=BM*staged[115];let BY=staged[116]/Q;let EF=staged[117]/B;
-	let EG=-BY;
-	if BB{
-	let EH=A+M;
-	oEH=EH;
+	let Ax=Bo>F;
+	let Cp=if Ax{
+	Bo
+	}else{
+	F
+	};
+	let Bt=staged[113]/Cp;let Bu=Am*staged[115];let Ay=staged[116]/Q;let Bv=staged[117]/B;
+	let Bw=-Ay;
+	if Ab{
+	let Bx=A+M;
+	oBx=Bx;
 	}
-	if GK{
-	let EI=(staged[135]*S)/staged[132];
-	oEI=EI;
+	if Cq{
+	let By=(staged[135]*S)/staged[132];
+	oBy=By;
 	}
-	let EJ=(540f64*T)*T;let EK=18f64*T;
-    [AL, B, H, G, J, S, CA, CC, AM as u8 as f64, oAN as u8 as f64, CD, CE, AO as u8 as f64, oAP as u8 as f64, AQ as u8 as f64, oAR as u8 as f64, AS as u8 as f64, oAT as u8 as f64, AU, CF, AV, D, AC, AD, CG, CH, CI, CK, CM, BA, M, CN, BD as u8 as f64, oBE as u8 as f64, BF, BG as u8 as f64, oBH as u8 as f64, BI, BJ as u8 as f64, oBK as u8 as f64, N, U, BL, BM, CT, BN, BP, CV, V, CX, CZ, DA, DB, DD, BS as u8 as f64, oDF, oDG, oDH, CR, I, AJ, DI, AK, DJ, DK, DL, DM, DO, DP, oDQ, DR, DS, DT, O, BT as u8 as f64, DZ, BU as u8 as f64, EA, BV as u8 as f64, EB, BW as u8 as f64, EC, BX as u8 as f64, ED, EE, BY, EF, EG, oEH, oEI, EJ, EK]
+	let Bz=(540f64*T)*T;let B0=18f64*T;
+    [AL, B, H, G, J, S, A0, A2, AM as u8 as f64, oAN as u8 as f64, A3, A4, AO as u8 as f64, oAP as u8 as f64, AQ as u8 as f64, oAR as u8 as f64, AS as u8 as f64, oAT as u8 as f64, AU, A5, AV, D, AC, AD, A6, A7, A8, BA, BC, Aa, M, BD, Ad as u8 as f64, oAe as u8 as f64, Af, Ag as u8 as f64, oAh as u8 as f64, Ai, Aj as u8 as f64, oAk as u8 as f64, N, U, Al, Am, BJ, An, Ap, BL, V, BN, BP, BQ, BR, BT, As as u8 as f64, oBV, oBW, oBX, BH, I, AJ, BY, AK, BZ, Ba, Bb, Bc, Be, Bf, oBg, Bh, Bi, Bj, O, At as u8 as f64, Bp, Au as u8 as f64, Bq, Av as u8 as f64, Br, Aw as u8 as f64, Bs, Ax as u8 as f64, Bt, Bu, Ay, Bv, Bw, oBx, oBy, Bz, B0]
 }
 
 
@@ -1012,1484 +1012,1442 @@ impl Instance {
             }
         };
 		let Y=parameters[2];let I=2f64;let AE=parameters[3];let Z=parameters[11];let B=1f64;
-		let BJJ=staged[161];let BJK=staged[162]!=0.0;let BJM=staged[163]!=0.0;let BJN=staged[165]!=0.0;
-		let N=staged[23];let CH=staged[129]!=0.0;let JW=node_potentials[5];let DT=node_potentials[7];
-		let DU=1f64;let JX=node_potentials[4];let JY=node_potentials[6];let H=0f64;let BJQ=-1f64;
-		let TF=staged[34];let A=1f64;let JZ=1e-6f64;let G=2f64;let C=0.5f64;let AIL=staged[35];
-		let J=-1f64;let DG=staged[38];let GF=staged[39];let AIQ=staged[40];
+		let Z4=staged[161];let Z5=staged[162]!=0.0;let Z7=staged[163]!=0.0;let Z8=staged[165]!=0.0;
+		let N=staged[23];let A7=staged[129]!=0.0;let EI=node_potentials[5];let Bj=node_potentials[7];
+		let Bk=1f64;let EJ=node_potentials[4];let EK=node_potentials[6];let H=0f64;let AAB=-1f64;
+		let ID=staged[34];let A=1f64;let EL=1e-6f64;let G=2f64;let C=0.5f64;let Om=staged[35];
+		let J=-1f64;let BW=staged[38];let Cl=staged[39];let Or=staged[40];
 		let D=2.2250738585072014e-308f64;let E=1.552518092300709e231f64;let F=6.441148769597133e-232f64;
-		let AIU=staged[43];let BZ=0.7071067811865476f64;let S=3f64;let AA=6f64;let TP=staged[45];
-		let K=-709f64;let L=1.216780750623423e-308f64;let O=0.25f64;let CN=1e-4f64;let GL=0.01f64;
-		let TS=staged[47];let AJV=staged[49];let BKI=staged[196]!=0.0;let W=L4([0f64;4]);
-		let AJZ=staged[50];let AKA=staged[51];let AKB=staged[52];let AKD=staged[53];let T=staged[54];
-		let KL=1.4f64;let KM=0.394036f64;let KN=9.662671f64;let CP=0.07f64;let KO=0.201491f64;
-		let KP=0.402982f64;let KQ=2.446562f64;let CQ=0.483f64;let KT=staged[55];let BF=4f64;
-		let ALF=staged[59];let KW=staged[60];let ALI=staged[61];let KX=staged[62];let ALM=staged[63];
-		let ALX=staged[65];let ALY=staged[68];let AMA=staged[69];let AMC=staged[70];let P=staged[72];
-		let AND=2.121320343559643f64;let ANH=staged[73];let LO=0.6666666666666666f64;let CV=80f64;
-		let EG=5.540622384e34f64;let VW=1.804851387e-35f64;let ANT=staged[74];let ANU=L3([0f64;3]);
-		let X=staged[75];let BI=0.3333333333333333f64;let BJ=0.8f64;let CW=1.2f64;
-		let AOK=parameters[40];let AOO=parameters[39];let WC=staged[76];let AOT=2.6666666666666665f64;
-		let LS=staged[77];let AOY=staged[78];let LT=staged[79];let APD=staged[81];let HD=staged[82];
-		let AT=staged[83];let HE=staged[25];let APH=staged[32];let WR=parameters[83];
-		let XL=parameters[12];let APU=parameters[85];let EM=staged[84];let APY=staged[22];
-		let AQA=staged[87];let EN=staged[88];let HO=staged[89];let EP=staged[90];let AQT=parameters[4];
-		let AQY=parameters[86];let ARD=parameters[14];let CX=staged[91];let AJ=staged[92];
-		let BON=staged[198];let BOP=staged[199];let BOV=staged[201];let BOX=staged[202];
-		let BPC=staged[204];let BPE=staged[205];let YI=node_potentials[9];let YJ=node_potentials[8];
-		let MI=staged[93];let ARG=parameters[184];let YO=parameters[195];let AK=1e-3f64;
-		let YP=L2([0f64;2]);let YR=parameters[196];let YT=parameters[197];let MM=parameters[182];
-		let MN=staged[94];let ARV=parameters[221];let ZA=parameters[232];let ZB=L2([0f64;2]);
-		let ZD=parameters[233];let ZF=parameters[234];let ASM=parameters[204];let ASP=parameters[205];
-		let ASS=parameters[206];let ATE=parameters[241];let ATH=parameters[242];let ATK=parameters[243];
-		let BRG=staged[208]!=0.0;let ATW=staged[104];let MZ=parameters[258];let ES=parameters[257];
-		let ATZ=parameters[260];let ZT=parameters[259];let AUE=staged[106];let AUG=staged[107];
-		let AUI=staged[108];let AUK=staged[109];let AUM=staged[110];let AUO=staged[111];
-		let ZU=node_potentials[3];let AUQ=staged[112];let ND=staged[114];let AUW=staged[115];
-		let AUY=staged[118];let AAJ=staged[120];let FE=staged[122];let DA=parameters[164];
-		let CE=staged[123];let BN=staged[124];let NX=staged[216];let AZM=parameters[171];
-		let AZU=parameters[97];let ADQ=parameters[94];let PB=staged[127];let BBB=staged[128];
-		let BBD=parameters[95];let BBH=parameters[96];let DF=staged[130];let CF=staged[131];
-		let BDI=parameters[92];let AGP=staged[132];let BXA=staged[217]!=0.0;let BDQ=staged[137];
-		let BDV=staged[133];let BDX=staged[134];let QG=staged[136];let AHH=staged[138];
-		let BFF=parameters[87];let BFI=parameters[24];let BFJ=staged[139];let BFU=staged[140];
-		let BFW=staged[141];let FZ=1e-54f64;let JT=node_potentials[10];let QQ=parameters[17];let M=0f64;
-		let BJG=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Div, Y, I));
-		let DS=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, BJG, I));
-		let BYV=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Y, AE));
-		let BYW=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, Y));
+		let Ov=staged[43];let Az=0.7071067811865476f64;let S=3f64;let AA=6f64;let IN=staged[45];
+		let K=-709f64;let L=1.216780750623423e-308f64;let O=0.25f64;let BD=1e-4f64;let Cr=0.01f64;
+		let IQ=staged[47];let PM=staged[49];let AAT=staged[196]!=0.0;let W=L4([0f64;4]);
+		let PQ=staged[50];let PR=staged[51];let PS=staged[52];let PU=staged[53];let T=staged[54];
+		let EX=1.4f64;let EY=0.394036f64;let EZ=9.662671f64;let BF=0.07f64;let Ea=0.201491f64;
+		let Eb=0.402982f64;let Ec=2.446562f64;let BG=0.483f64;let Ef=staged[55];let Af=4f64;
+		let Pw=staged[59];let Ei=staged[60];let Pz=staged[61];let Ej=staged[62];let P3=staged[63];
+		let QE=staged[65];let QF=staged[68];let QH=staged[69];let QJ=staged[70];let P=staged[72];
+		let Qk=2.121320343559643f64;let Qo=staged[73];let E0=0.6666666666666666f64;let BL=80f64;
+		let Bw=5.540622384e34f64;let JK=1.804851387e-35f64;let Q0=staged[74];let Q1=L3([0f64;3]);
+		let X=staged[75];let Ai=0.3333333333333333f64;let Aj=0.8f64;let BM=1.2f64;let RH=parameters[40];
+		let RL=parameters[39];let JQ=staged[76];let RQ=2.6666666666666665f64;let E4=staged[77];
+		let RV=staged[78];let E5=staged[79];let Ra=staged[81];let C9=staged[82];let AT=staged[83];
+		let DA=staged[25];let Re=staged[32];let Jf=parameters[83];let Jz=parameters[12];
+		let Rr=parameters[85];let B2=staged[84];let Rv=staged[22];let Rx=staged[87];let B3=staged[88];
+		let DK=staged[89];let B5=staged[90];let SG=parameters[4];let SL=parameters[86];
+		let SQ=parameters[14];let BN=staged[91];let AJ=staged[92];let ACE=staged[198];
+		let ACG=staged[199];let ACM=staged[201];let ACO=staged[202];let ACT=staged[204];
+		let ACV=staged[205];let KM=node_potentials[9];let KN=node_potentials[8];let FK=staged[93];
+		let ST=parameters[184];let KS=parameters[195];let AK=1e-3f64;let KT=L2([0f64;2]);
+		let KV=parameters[196];let KX=parameters[197];let FO=parameters[182];let FP=staged[94];
+		let Si=parameters[221];let Ke=parameters[232];let Kf=L2([0f64;2]);let Kh=parameters[233];
+		let Kj=parameters[234];let Sz=parameters[204];let S2=parameters[205];let S5=parameters[206];
+		let TH=parameters[241];let TK=parameters[242];let TN=parameters[243];let ADN=staged[208]!=0.0;
+		let TZ=staged[104];let Fb=parameters[258];let B8=parameters[257];let Tc=parameters[260];
+		let Kx=parameters[259];let Th=staged[106];let Tj=staged[107];let Tl=staged[108];
+		let Tn=staged[109];let Tp=staged[110];let Tr=staged[111];let Ky=node_potentials[3];
+		let Tt=staged[112];let Ff=staged[114];let Tz=staged[115];let T1=staged[118];let LD=staged[120];
+		let CK=staged[122];let BQ=parameters[164];let A4=staged[123];let An=staged[124];
+		let Fz=staged[216];let Vv=parameters[171];let V3=parameters[97];let Mk=parameters[94];
+		let GT=staged[127];let Wa=staged[128];let Wc=parameters[95];let Wg=parameters[96];
+		let BV=staged[130];let A5=staged[131];let XX=parameters[92];let Nz=staged[132];
+		let AFn=staged[217]!=0.0;let Xf=staged[137];let Xk=staged[133];let Xm=staged[134];
+		let Gy=staged[136];let OH=staged[138];let YK=parameters[87];let YN=parameters[24];
+		let YO=staged[139];let YZ=staged[140];let Yb=staged[141];let Cf=1e-54f64;
+		let EF=node_potentials[10];let G8=parameters[17];let M=0f64;
+		let Z1=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Div, Y, I));
+		let Bi=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z1, I));
+		let AGY=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Y, AE));
+		let AGZ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, Y));
 		let AW=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
-		let BJH=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, Y, B));
-		let BJI=parameters[62]*(((BJH*parameters[63])+B).va_log10());
-		if BJJ!=0.0{
-		if !BJK{
-		if BJM{
+		let Z2=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, Y, B));
+		let Z3=parameters[62]*(((Z2*parameters[63])+B).va_log10());
+		if Z4!=0.0{
+		if !Z5{
+		if Z7{
 		loop{
-		if !BJN{
+		if !Z8{
 		break;
 		}
 		}
 		}
 		}
 		}
-		let BJL=staged[5]+(Z*((staged[3]+BJI)+staged[4]));
-		let TC=BJL-staged[14];
-		let BJO=(Z*TC)/N;
-		let TD=JW-DT;let AHZ=L2([1f64,0.0])- L2([0.0,DU]);let TE=JX-DT;
-		let AIA=L2([1f64,0.0])- L2([0.0,DU]);let AIB=JY-DT;let AIC=L2([1f64,0.0])- L2([0.0,DU]);
-		let BJP=(Z*TE)>=(Z*TD);
+		let Z6=staged[5]+(Z*((staged[3]+Z3)+staged[4]));
+		let IA=Z6-staged[14];
+		let Z9=(Z*IA)/N;
+		let IB=EI-Bj;let OZ=L2([1f64,0.0])- L2([0.0,Bk]);let IC=EJ-Bj;
+		let Oa=L2([1f64,0.0])- L2([0.0,Bk]);let Ob=EK-Bj;let Oc=L2([1f64,0.0])- L2([0.0,Bk]);
+		let AAA=(Z*IC)>=(Z*IB);
 		let AF;
 		let AG;
-		let BJR;
-		if BJP{
-		AF=B;AG=H;BJR=B;
+		let AAC;
+		if AAA{
+		AF=B;AG=H;AAC=B;
 		}else{
-		AF=H;AG=B;BJR=BJQ;
+		AF=H;AG=B;AAC=AAB;
 		}
-		let AID=AIA* AF;let AIE=AHZ* AG;let BP=(Z*((AF*TE)+(AG*TD)))/N;
-		let BE=((L3([AID[0],0.0,AID[1]])+ L3([0.0,AIE[0],AIE[1]]))* Z)/ N;let AIF=AHZ* AF;
-		let AIG=AIA* AG;let R=(Z*((AF*TD)+(AG*TE)))/N;
-		let AI=((L3([0.0,AIF[0],AIF[1]])+ L3([AIG[0],0.0,AIG[1]]))* Z)/ N;let BY=(Z*AIB)/N;
-		let DV=(AIC* Z)/ N;let GD=TF+R;let AIH=((GD*GD)+JZ).sqrt();let AII=(C*((GD+H)+AIH)).sqrt();
-		let GE=TF+BP;let AIJ=((GE*GE)+JZ).sqrt();let AIK=(C*((GE+H)+AIJ)).sqrt();
-		let BJS=(((AI+ (((AI).product_sum_div(GD,AI,GD,A))/ (G*AIH)))* C)/ (G*AII))+ (((BE+ (((BE).product_sum_div(GE,BE,GE,A))/ (G*AIJ)))* C)/ (G*AIK));
-		let AIM=AIL*(AII+AIK);let AIN=BJS* AIL;let AIO=B-AIM;let AIP=AIN* J;let KA=(AIP- AIN)* DG;
-		let DH=GF+(DG*((AIO-AIM)+staged[37]));let GG=AIQ*AIO;let KB=AIP* AIQ;let AH=GG/GF;let AN=KB/ GF;
-		let AX=GG/DH;let TG=(AX.abs())<D;
-		let DI=(KB).product_sum_div(A,(KA* (if TG{F}else{A})),(-(if TG{((GG*(if TG{E}else{A}))/DH)}else{AX})),DH);
-		let BJT=AH*AH;let BJU=(AN).product_sum_div(AH,AN,AH,A);let AIR=AX*AX;
-		let AIS=(DI).product_sum_div(AX,DI,AX,A);let TH=(BJO-staged[41])-staged[42];let GH=BY-TH;
-		let DJ=GH/GF;let CI=DV/ GF;let TI=GH/DH;let TJ=(TI.abs())<D;let AIT=KA* (if TJ{F}else{A});
-		let CJ=L4([0.0,0.0,DV[0],DV[1]]);
-		let BJV=(CJ).product_sum_div(A,L4([AIT[0],AIT[1],0.0,AIT[2]]),(-(if TJ{((GH*(if TJ{E}else{A}))/DH)}else{TI})),DH);
-		let BJW=GH/AIU;let BJX=DV/ AIU;let AIV=DJ*C;let GI=CI* C;let AIW=(AN* BZ)* S;
-		let GJ=AIV-(S*(B+(AH*BZ)));let TK=L4([0.0,0.0,GI[0],GI[1]])- L4([AIW[0],AIW[1],0.0,AIW[2]]);
-		let AIX=AA*DJ;let TL=CI* AA;let AIY=((GJ*GJ)+AIX).sqrt();let KC=GJ+AIY;
-		let KD=TK+ ((((TK).product_sum_div(GJ,TK,GJ,A))+ L4([0.0,0.0,TL[0],TL[1]]))/ (G*AIY));
-		let GK=AIV-staged[44];let AIZ=((GK*GK)+AIX).sqrt();let TM=GK+AIZ;
-		let TN=GI+ ((((GI).product_sum_div(GK,GI,GK,A))+ TL)/ (G*AIZ));let AJA=GH<H;
+		let Od=Oa* AF;let Oe=OZ* AG;let Ap=(Z*((AF*IC)+(AG*IB)))/N;
+		let Ae=((L3([Od[0],0.0,Od[1]])+ L3([0.0,Oe[0],Oe[1]]))* Z)/ N;let Of=OZ* AF;let Og=Oa* AG;
+		let R=(Z*((AF*IB)+(AG*IC)))/N;let AI=((L3([0.0,Of[0],Of[1]])+ L3([Og[0],0.0,Og[1]]))* Z)/ N;
+		let Ay=(Z*Ob)/N;let Bl=(Oc* Z)/ N;let Cj=ID+R;let Oh=((Cj*Cj)+EL).sqrt();
+		let Oi=(C*((Cj+H)+Oh)).sqrt();let Ck=ID+Ap;let Oj=((Ck*Ck)+EL).sqrt();
+		let Ol=(C*((Ck+H)+Oj)).sqrt();
+		let AAD=(((AI+ (AI.dot2q(Cj,AI,Cj,A)/ (G*Oh)))* C)/ (G*Oi))+ (((Ae+ (Ae.dot2q(Ck,Ae,Ck,A)/ (G*Oj)))* C)/ (G*Ol));
+		let On=Om*(Oi+Ol);let Oo=AAD* Om;let Op=B-On;let Oq=Oo* J;let EM=(Oq- Oo)* BW;
+		let BX=Cl+(BW*((Op-On)+staged[37]));let Cm=Or*Op;let EN=Oq* Or;let AH=Cm/Cl;let AN=EN/ Cl;
+		let AX=Cm/BX;let IE=(AX.abs())<D;
+		let BY=EN.dot2q(A,(EM* (if IE{F}else{A})),(-(if IE{((Cm*(if IE{E}else{A}))/BX)}else{AX})),BX);
+		let AAE=AH*AH;let AAF=AN.dot2q(AH,AN,AH,A);let Os=AX*AX;let Ot=BY.dot2q(AX,BY,AX,A);
+		let IF=(Z9-staged[41])-staged[42];let Cn=Ay-IF;let BZ=Cn/Cl;let A8=Bl/ Cl;let IG=Cn/BX;
+		let IH=(IG.abs())<D;let Ou=EM* (if IH{F}else{A});let A9=L4([0.0,0.0,Bl[0],Bl[1]]);
+		let AAG=A9.dot2q(A,L4([Ou[0],Ou[1],0.0,Ou[2]]),(-(if IH{((Cn*(if IH{E}else{A}))/BX)}else{IG})),BX);
+		let AAH=Cn/Ov;let AAI=Bl/ Ov;let Ow=BZ*C;let Co=A8* C;let Ox=(AN* Az)* S;
+		let Cp=Ow-(S*(B+(AH*Az)));let II=L4([0.0,0.0,Co[0],Co[1]])- L4([Ox[0],Ox[1],0.0,Ox[2]]);
+		let Oy=AA*BZ;let IJ=A8* AA;let Oz=((Cp*Cp)+Oy).sqrt();let EO=Cp+Oz;
+		let EP=II+ ((II.dot2q(Cp,II,Cp,A)+ L4([0.0,0.0,IJ[0],IJ[1]]))/ (G*Oz));let Cq=Ow-staged[44];
+		let O0=((Cq*Cq)+Oy).sqrt();let IK=Cq+O0;let IL=Co+ ((Co.dot2q(Cq,Co,Cq,A)+ IJ)/ (G*O0));
+		let O1=Cn<H;
 		let AO;
-		let BKG;
+		let AAR;
 		let AP;
-		let BKH;
-		if AJA{
-		let AJB=KC-DJ;let DW=AJB/AH;let TO=(DW.abs())<D;let AJC=AN* (if TO{F}else{A});
-		let AJD=((KD- L4([0.0,0.0,CI[0],CI[1]]))).product_sum_div(A,L4([AJC[0],AJC[1],0.0,AJC[2]]),(-(if TO{((AJB*(if TO{E}else{A}))/AH)}else{DW})),AH);
-		let AJE=(B-KC)+(DW*DW);let BJY=-(AJE.va_ln());
-		let BJZ=(((KD* J)+ ((AJD).product_sum_div(DW,AJD,DW,A)))/ AJE)* J;let KE=(TM-DJ)/TP;
-		let AJF=(TN- CI)/ TP;let AJG=(B-TM)+(KE*KE);let BKA=-(AJG.va_ln());
-		let BKB=(((TN* J)+ ((AJF).product_sum_div(KE,AJF,KE,A)))/ AJG)* J;
-		AO=BJY;BKG=BKA;AP=BJZ;BKH=BKB;
+		let AAS;
+		if O1{
+		let O2=EO-BZ;let Bm=O2/AH;let IM=(Bm.abs())<D;let O3=AN* (if IM{F}else{A});
+		let O4=(EP- L4([0.0,0.0,A8[0],A8[1]])).dot2q(A,L4([O3[0],O3[1],0.0,O3[2]]),(-(if IM{((O2*(if IM{E}else{A}))/AH)}else{Bm})),AH);
+		let O5=(B-EO)+(Bm*Bm);let AAJ=-(O5.va_ln());let AAK=(((EP* J)+ O4.dot2q(Bm,O4,Bm,A))/ O5)* J;
+		let EQ=(IK-BZ)/IN;let O6=(IL- A8)/ IN;let O7=(B-IK)+(EQ*EQ);let AAL=-(O7.va_ln());
+		let AAM=(((IL* J)+ O6.dot2q(EQ,O6,EQ,A))/ O7)* J;
+		AO=AAJ;AAR=AAL;AP=AAK;AAS=AAM;
 		}else{
-		let TQ=-KC;let AJH=TQ.va_exp();let AJI=B-AJH;
-		let AJJ=(((KD* J)* (if (TQ<K){L}else{A}))* (if TQ< -709.0{(TQ+709.0).va_exp()}else{AJH}))* J;
-		let AJK=AIS* O;let AJL=((TI-AJI)+(AIR*O)).sqrt();let AJM=DI* C;let KF=AJL-(AX*C);
-		let AJN=(((BJV- AJJ)+ L4([AJK[0],AJK[1],0.0,AJK[2]]))/ (G*AJL))- L4([AJM[0],AJM[1],0.0,AJM[2]]);
-		let BKC=(KF*KF)+AJI;let BKD=((AJN).product_sum_div(KF,AJN,KF,A))+ AJJ;let TR=-TM;
-		let AJO=TR.va_exp();let AJP=B-AJO;
-		let AJQ=(((TN* J)* (if (TR<K){L}else{A}))* (if TR< -709.0{(TR+709.0).va_exp()}else{AJO}))* J;
-		let AJR=((BJW-AJP)+(staged[46]*O)).sqrt();let AJS=(BJX- AJQ)/ (G*AJR);let KG=AJR-(TP*C);
-		let BKE=(KG*KG)+AJP;let BKF=((AJS).product_sum_div(KG,AJS,KG,A))+ AJQ;
-		AO=BKC;BKG=BKE;AP=BKD;BKH=BKF;
+		let IO=-EO;let O8=IO.va_exp();let O9=B-O8;
+		let PA=(((EP* J)* (if (IO<K){L}else{A}))* (if IO< -709.0{(IO+709.0).va_exp()}else{O8}))* J;
+		let PB=Ot* O;let PC=((IG-O9)+(Os*O)).sqrt();let PD=BY* C;let ER=PC-(AX*C);
+		let PE=(((AAG- PA)+ L4([PB[0],PB[1],0.0,PB[2]]))/ (G*PC))- L4([PD[0],PD[1],0.0,PD[2]]);
+		let AAN=(ER*ER)+O9;let AAO=PE.dot2q(ER,PE,ER,A)+ PA;let IP=-IK;let PF=IP.va_exp();let PG=B-PF;
+		let PH=(((IL* J)* (if (IP<K){L}else{A}))* (if IP< -709.0{(IP+709.0).va_exp()}else{PF}))* J;
+		let PI=((AAH-PG)+(staged[46]*O)).sqrt();let PJ=(AAI- PH)/ (G*PI);let ES=PI-(IN*C);
+		let AAP=(ES*ES)+PG;let AAQ=PJ.dot2q(ES,PJ,ES,A)+ PH;
+		AO=AAN;AAR=AAP;AP=AAO;AAS=AAQ;
 		}
-		let KH=AO-CN;let AJT=((KH*KH)+GL).sqrt();let DK=(C*((AO+CN)+AJT)).sqrt();
-		let GM=((AP+ (((AP).product_sum_div(KH,AP,KH,A))/ (G*AJT)))* C)/ (G*DK);let KI=AO-TS;
-		let TT=I*DK;let TU=GG/TT;let TV=(TU.abs())<D;let GN=DH+TU;
-		let TW=L4([KA[0],KA[1],0.0,KA[2]])+ ((L4([KB[0],KB[1],0.0,KB[2]])).product_sum_div(A,((GM* I)* (if TV{F}else{A})),(-(if TV{((GG*(if TV{E}else{A}))/TT)}else{TU})),TT));
-		let KJ=R-BP;let AJU=AI- BE;let AJW=((KJ*KJ)+AJV).sqrt();let AJX=C*((R+BP)-AJW);
-		let DX=((AI+ BE)- (((AJU).product_sum_div(KJ,AJU,KJ,A))/ (G*AJW)))* C;let KK=KI-AJX;
-		let AJY=((KK*KK)+AJV).sqrt();let TX=C*((KI+AJX)-AJY);
-		let TY=((AP+ L4([DX[0],DX[1],0.0,DX[2]]))- ((((AP- L4([DX[0],DX[1],0.0,DX[2]]))).product_sum_div(KK,(AP- L4([DX[0],DX[1],0.0,DX[2]])),KK,A))/ (G*AJY)))* C;
-		let BKL;
-		let BKM;
-		if BKI{
-		BKL=H;BKM=W;
+		let ET=AO-BD;let PK=((ET*ET)+Cr).sqrt();let Ba=(C*((AO+BD)+PK)).sqrt();
+		let Cs=((AP+ (AP.dot2q(ET,AP,ET,A)/ (G*PK)))* C)/ (G*Ba);let EU=AO-IQ;let IR=I*Ba;let IS=Cm/IR;
+		let IT=(IS.abs())<D;let Ct=BX+IS;
+		let IU=L4([EM[0],EM[1],0.0,EM[2]])+ L4([EN[0],EN[1],0.0,EN[2]]).dot2q(A,((Cs* I)* (if IT{F}else{A})),(-(if IT{((Cm*(if IT{E}else{A}))/IR)}else{IS})),IR);
+		let EV=R-Ap;let PL=AI- Ae;let PN=((EV*EV)+PM).sqrt();let PO=C*((R+Ap)-PN);
+		let Bn=((AI+ Ae)- (PL.dot2q(EV,PL,EV,A)/ (G*PN)))* C;let EW=EU-PO;let PP=((EW*EW)+PM).sqrt();
+		let IV=C*((EU+PO)-PP);
+		let IW=((AP+ L4([Bn[0],Bn[1],0.0,Bn[2]]))- ((AP- L4([Bn[0],Bn[1],0.0,Bn[2]])).dot2q(EW,(AP- L4([Bn[0],Bn[1],0.0,Bn[2]])),EW,A)/ (G*PP)))* C;
+		let AAW;
+		let AAX;
+		if AAT{
+		AAW=H;AAX=W;
 		}else{
-		let AKC=AKB*(I+((AJZ*TX)/AKA));let AKE=(AKD+R)-TX;let AKF=(AKD+BP)-TX;let TZ=(AKE*AKF).sqrt();
-		let BKJ=AKC*TZ;
-		let BKK=((((TY* AJZ)/ AKA)* AKB)).product_sum_div(TZ,((((L4([AI[0],AI[1],0.0,AI[2]])- TY)).product_sum_div(AKF,(L4([BE[0],BE[1],0.0,BE[2]])- TY),AKE,A))/ (G*TZ)),AKC,A);
-		BKL=BKJ;BKM=BKK;
+		let PT=PS*(I+((PQ*IV)/PR));let PV=(PU+R)-IV;let PW=(PU+Ap)-IV;let IX=(PV*PW).sqrt();
+		let AAU=PT*IX;
+		let AAV=(((IW* PQ)/ PR)* PS).dot2q(IX,((L4([AI[0],AI[1],0.0,AI[2]])- IW).dot2q(PW,(L4([Ae[0],Ae[1],0.0,Ae[2]])- IW),PV,A)/ (G*IX)),PT,A);
+		AAW=AAU;AAX=AAV;
 		}
-		let GO=KI+BKL;let GP=AP+ BKM;let UA=GO-R;let CA=L4([AI[0],AI[1],0.0,AI[2]]);let BQ=UA/T;
-		let CO=(GP- CA)/ T;let BKN=BQ>(-0.6f64);
+		let Cu=EU+AAW;let Cv=AP+ AAX;let IY=Cu-R;let A0=L4([AI[0],AI[1],0.0,AI[2]]);let Aq=IY/T;
+		let BE=(Cv- A0)/ T;let AAY=Aq>(-0.6f64);
 		let Q;
 		let AB;
-		if BKN{
-		let AKG=BQ-KM;let AKH=((BQ*AKG)+KN).sqrt();let GQ=O*((BQ-KL)+AKH);
-		let UB=(CO+ (((CO).product_sum_div(AKG,CO,BQ,A))/ (G*AKH)))* O;let AKI=I*GQ;let AKJ=UB* I;
-		let AKK=BQ-(AKI+(GQ.va_ln()));let UC=AKI+B;let GR=AKK/UC;let UD=(GR.abs())<D;
-		let AKL=((CO- (AKJ+ (UB/ GQ)))).product_sum_div(A,(AKJ* (if UD{F}else{A})),(-(if UD{((AKK*(if UD{E}else{A}))/UC)}else{GR})),UC);
-		let AKM=B+(CP*GR);let AKN=B+(GR*AKM);let BKO=(GQ*AKN)*T;
-		let BKP=((UB).product_sum_div(AKN,((AKL).product_sum_div(AKM,(AKL* CP),GR,A)),GQ,A))* T;
-		Q=BKO;AB=BKP;
+		if AAY{
+		let PX=Aq-EY;let PY=((Aq*PX)+EZ).sqrt();let Cw=O*((Aq-EX)+PY);
+		let IZ=(BE+ (BE.dot2q(PX,BE,Aq,A)/ (G*PY)))* O;let PZ=I*Cw;let Pa=IZ* I;
+		let Pb=Aq-(PZ+(Cw.va_ln()));let Ia=PZ+B;let Cx=Pb/Ia;let Ib=(Cx.abs())<D;
+		let Pc=(BE- (Pa+ (IZ/ Cw))).dot2q(A,(Pa* (if Ib{F}else{A})),(-(if Ib{((Pb*(if Ib{E}else{A}))/Ia)}else{Cx})),Ia);
+		let Pd=B+(BF*Cx);let Pe=B+(Cx*Pd);let AAZ=(Cw*Pe)*T;
+		let AAa=IZ.dot2q(Pe,Pc.dot2q(Pd,(Pc* BF),Cx,A),Cw,A)* T;
+		Q=AAZ;AB=AAa;
 		}else{
-		let AKO=BQ+KP;let AKP=((BQ*AKO)+KQ).sqrt();let KR=C*((BQ-KO)-AKP);
-		let AKQ=(CO- (((CO).product_sum_div(AKO,CO,BQ,A))/ (G*AKP)))* C;let KS=KR.va_exp();
-		let AKR=(AKQ* (if (KR<K){L}else{A}))* (if KR< -709.0{(KR+709.0).va_exp()}else{KS});let AKS=I*KS;
-		let AKT=AKR* I;let AKU=BQ-(AKS+KR);let UE=AKS+B;let GS=AKU/UE;let UF=(GS.abs())<D;
-		let AKV=((CO- (AKT+ AKQ))).product_sum_div(A,(AKT* (if UF{F}else{A})),(-(if UF{((AKU*(if UF{E}else{A}))/UE)}else{GS})),UE);
-		let AKW=B+(CQ*GS);let AKX=B+(GS*AKW);let BKQ=(KS*AKX)*T;
-		let BKR=((AKR).product_sum_div(AKX,((AKV).product_sum_div(AKW,(AKV* CQ),GS,A)),KS,A))* T;
-		Q=BKQ;AB=BKR;
+		let Pf=Aq+Eb;let Pg=((Aq*Pf)+Ec).sqrt();let Ed=C*((Aq-Ea)-Pg);
+		let Ph=(BE- (BE.dot2q(Pf,BE,Aq,A)/ (G*Pg)))* C;let Ee=Ed.va_exp();
+		let Pi=(Ph* (if (Ed<K){L}else{A}))* (if Ed< -709.0{(Ed+709.0).va_exp()}else{Ee});let Pj=I*Ee;
+		let Pk=Pi* I;let Pl=Aq-(Pj+Ed);let Ic=Pj+B;let Cy=Pl/Ic;let Id=(Cy.abs())<D;
+		let Pm=(BE- (Pk+ Ph)).dot2q(A,(Pk* (if Id{F}else{A})),(-(if Id{((Pl*(if Id{E}else{A}))/Ic)}else{Cy})),Ic);
+		let Pn=B+(BG*Cy);let Po=B+(Cy*Pn);let AAb=(Ee*Po)*T;
+		let AAc=Pi.dot2q(Po,Pm.dot2q(Pn,(Pm* BG),Cy,A),Ee,A)* T;
+		Q=AAb;AB=AAc;
 		}
-		let UG=Q*Q;let DY=UG+Q;let AY=((AB).product_sum_div(Q,AB,Q,A))+ AB;let AZ=DY+O;let CR=Q+C;
-		let AKY=KT*Q;let AKZ=AB* KT;let ALA=KT*DY;let ALB=(staged[57]+(BF*AKY)).sqrt();
-		let UH=(staged[56]+AKY)+ALB;let DL=ALA/UH;let UI=(DL.abs())<D;
-		let KU=((AY* KT)).product_sum_div(A,((AKZ+ ((AKZ* BF)/ (G*ALB)))* (if UI{F}else{A})),(-(if UI{((ALA*(if UI{E}else{A}))/UH)}else{DL})),UH);
-		let DZ=Q-DL;let KV=AB- KU;let ALC=DZ*DZ;let ALD=(KV).product_sum_div(DZ,KV,DZ,A);
-		let ALE=(I*DL)+(DL.va_ln());let ALG=B+(ALF*DZ);let ALH=ALE*ALG;let UJ=0.1f64+(KW*DZ);
-		let ALJ=ALI*ALC;let UK=ALJ/UJ;let UL=(UK.abs())<D;let KY=((B+UK)+(KX*ALC)).sqrt();
-		let BKS=((((ALD* ALI)).product_sum_div(A,((KV* KW)* (if UL{F}else{A})),(-(if UL{((ALJ*(if UL{E}else{A}))/UJ)}else{UK})),UJ))+ (ALD* KX))/ (G*KY);
-		let UM=ALH/KY;let UN=(UM.abs())<D;
-		let BKT=(((((KU* I)+ (KU/ DL))).product_sum_div(ALG,(KV* ALF),ALE,A))).product_sum_div(A,(BKS* (if UN{F}else{A})),(-(if UN{((ALH*(if UN{E}else{A}))/KY)}else{UM})),KY);
-		let ALK=(KI-UM)-R;let UO=(AP- BKT)- CA;let KZ=ALK-S;let ALL=((KZ*KZ)+BF).sqrt();
-		let BA=C*((ALK+S)+ALL);let CS=(UO+ (((UO).product_sum_div(KZ,UO,KZ,A))/ (G*ALL)))* C;
-		let ALN=ALM*((BF*DL)+parameters[65]);let GT=Q+B;let UP=ALN/GT;let UQ=(UP.abs())<D;let EA=BP-R;
-		let UR=BE- AI;let LA=BF*UP;
-		let ALO=((((KU* BF)* ALM)).product_sum_div(A,(AB* (if UQ{F}else{A})),(-(if UQ{((ALN*(if UQ{E}else{A}))/GT)}else{UP})),GT))* BF;
-		let US=LA/BA;let UT=(US.abs())<D;let UU=(B+US).sqrt();let ALP=EA*UU;
-		let LB=L4([UR[0],UR[1],0.0,UR[2]]);
-		let ALQ=(LB).product_sum_div(UU,(((ALO).product_sum_div(A,(CS* (if UT{F}else{A})),(-(if UT{((LA*(if UT{E}else{A}))/BA)}else{US})),BA))/ (G*UU)),EA,A);
-		let LC=ALP+BA;let ALR=ALQ+ CS;let ALS=LA*BA;let ALT=(ALO).product_sum_div(BA,CS,LA,A);
-		let ALU=((LC*LC)+ALS).sqrt();let LD=ALP-BA;let ALV=ALQ- CS;let ALW=((LD*LD)+ALS).sqrt();
-		let BB=(C*(ALU-ALW))+R;
-		let CB=((((((ALR).product_sum_div(LC,ALR,LC,A))+ ALT)/ (G*ALU))- ((((ALV).product_sum_div(LD,ALV,LD,A))+ ALT)/ (G*ALW)))* C)+ CA;
-		let LE=L4([BE[0],BE[1],0.0,BE[2]]);let EB=ALX*(BP-BB);let LF=(LE- CB)* ALX;
-		let ALZ=(((EB*EB)+(ALY*EB))+B).sqrt();let AMB=((staged[67]+EB)+ALZ)/AMA;
-		let BKU=AMC*(AMB.va_ln());
-		let BKV=(((LF+ ((((LF).product_sum_div(EB,LF,EB,A))+ (LF* ALY))/ (G*ALZ)))/ AMA)/ AMB)* AMC;
-		let BR=(GO-BB)/T;let CT=(GP- CB)/ T;let BKW=BR>(-0.6f64);
+		let Ie=Q*Q;let Bo=Ie+Q;let AY=AB.dot2q(Q,AB,Q,A)+ AB;let AZ=Bo+O;let BH=Q+C;let Pp=Ef*Q;
+		let Pq=AB* Ef;let Pr=Ef*Bo;let Ps=(staged[57]+(Af*Pp)).sqrt();let If=(staged[56]+Pp)+Ps;
+		let Bb=Pr/If;let Ig=(Bb.abs())<D;
+		let Eg=(AY* Ef).dot2q(A,((Pq+ ((Pq* Af)/ (G*Ps)))* (if Ig{F}else{A})),(-(if Ig{((Pr*(if Ig{E}else{A}))/If)}else{Bb})),If);
+		let Bp=Q-Bb;let Eh=AB- Eg;let Pt=Bp*Bp;let Pu=Eh.dot2q(Bp,Eh,Bp,A);let Pv=(I*Bb)+(Bb.va_ln());
+		let Px=B+(Pw*Bp);let Py=Pv*Px;let Ih=0.1f64+(Ei*Bp);let P0=Pz*Pt;let Ii=P0/Ih;
+		let Ij=(Ii.abs())<D;let Ek=((B+Ii)+(Ej*Pt)).sqrt();
+		let AAd=((Pu* Pz).dot2q(A,((Eh* Ei)* (if Ij{F}else{A})),(-(if Ij{((P0*(if Ij{E}else{A}))/Ih)}else{Ii})),Ih)+ (Pu* Ej))/ (G*Ek);
+		let Ik=Py/Ek;let Il=(Ik.abs())<D;
+		let AAe=((Eg* I)+ (Eg/ Bb)).dot2q(Px,(Eh* Pw),Pv,A).dot2q(A,(AAd* (if Il{F}else{A})),(-(if Il{((Py*(if Il{E}else{A}))/Ek)}else{Ik})),Ek);
+		let P1=(EU-Ik)-R;let Im=(AP- AAe)- A0;let El=P1-S;let P2=((El*El)+Af).sqrt();
+		let Aa=C*((P1+S)+P2);let BI=(Im+ (Im.dot2q(El,Im,El,A)/ (G*P2)))* C;
+		let P4=P3*((Af*Bb)+parameters[65]);let Cz=Q+B;let In=P4/Cz;let Io=(In.abs())<D;let Bq=Ap-R;
+		let Ip=Ae- AI;let Em=Af*In;
+		let P5=((Eg* Af)* P3).dot2q(A,(AB* (if Io{F}else{A})),(-(if Io{((P4*(if Io{E}else{A}))/Cz)}else{In})),Cz)* Af;
+		let Iq=Em/Aa;let Ir=(Iq.abs())<D;let Is=(B+Iq).sqrt();let P6=Bq*Is;
+		let En=L4([Ip[0],Ip[1],0.0,Ip[2]]);
+		let P7=En.dot2q(Is,(P5.dot2q(A,(BI* (if Ir{F}else{A})),(-(if Ir{((Em*(if Ir{E}else{A}))/Aa)}else{Iq})),Aa)/ (G*Is)),Bq,A);
+		let Eo=P6+Aa;let P8=P7+ BI;let P9=Em*Aa;let QA=P5.dot2q(Aa,BI,Em,A);let QB=((Eo*Eo)+P9).sqrt();
+		let Ep=P6-Aa;let QC=P7- BI;let QD=((Ep*Ep)+P9).sqrt();let Ab=(C*(QB-QD))+R;
+		let A1=((((P8.dot2q(Eo,P8,Eo,A)+ QA)/ (G*QB))- ((QC.dot2q(Ep,QC,Ep,A)+ QA)/ (G*QD)))* C)+ A0;
+		let Eq=L4([Ae[0],Ae[1],0.0,Ae[2]]);let Br=QE*(Ap-Ab);let Er=(Eq- A1)* QE;
+		let QG=(((Br*Br)+(QF*Br))+B).sqrt();let QI=((staged[67]+Br)+QG)/QH;let AAf=QJ*(QI.va_ln());
+		let AAg=(((Er+ ((Er.dot2q(Br,Er,Br,A)+ (Er* QF))/ (G*QG)))/ QH)/ QI)* QJ;let Ar=(Cu-Ab)/T;
+		let BJ=(Cv- A1)/ T;let AAh=Ar>(-0.6f64);
 		let AD;
 		let AQ;
-		if BKW{
-		let AMD=BR-KM;let AME=((BR*AMD)+KN).sqrt();let GU=O*((BR-KL)+AME);
-		let UV=(CT+ (((CT).product_sum_div(AMD,CT,BR,A))/ (G*AME)))* O;let AMF=I*GU;let AMG=UV* I;
-		let AMH=BR-(AMF+(GU.va_ln()));let UW=AMF+B;let GV=AMH/UW;let UX=(GV.abs())<D;
-		let AMI=((CT- (AMG+ (UV/ GU)))).product_sum_div(A,(AMG* (if UX{F}else{A})),(-(if UX{((AMH*(if UX{E}else{A}))/UW)}else{GV})),UW);
-		let AMJ=B+(CP*GV);let AMK=B+(GV*AMJ);let BKX=(GU*AMK)*T;
-		let BKY=((UV).product_sum_div(AMK,((AMI).product_sum_div(AMJ,(AMI* CP),GV,A)),GU,A))* T;
-		AD=BKX;AQ=BKY;
+		if AAh{
+		let QK=Ar-EY;let QL=((Ar*QK)+EZ).sqrt();let C0=O*((Ar-EX)+QL);
+		let It=(BJ+ (BJ.dot2q(QK,BJ,Ar,A)/ (G*QL)))* O;let QM=I*C0;let QN=It* I;
+		let QO=Ar-(QM+(C0.va_ln()));let Iu=QM+B;let C1=QO/Iu;let Iv=(C1.abs())<D;
+		let QP=(BJ- (QN+ (It/ C0))).dot2q(A,(QN* (if Iv{F}else{A})),(-(if Iv{((QO*(if Iv{E}else{A}))/Iu)}else{C1})),Iu);
+		let QQ=B+(BF*C1);let QR=B+(C1*QQ);let AAi=(C0*QR)*T;
+		let AAj=It.dot2q(QR,QP.dot2q(QQ,(QP* BF),C1,A),C0,A)* T;
+		AD=AAi;AQ=AAj;
 		}else{
-		let AML=BR+KP;let AMM=((BR*AML)+KQ).sqrt();let LG=C*((BR-KO)-AMM);
-		let AMN=(CT- (((CT).product_sum_div(AML,CT,BR,A))/ (G*AMM)))* C;let LH=LG.va_exp();
-		let AMO=(AMN* (if (LG<K){L}else{A}))* (if LG< -709.0{(LG+709.0).va_exp()}else{LH});let AMP=I*LH;
-		let AMQ=AMO* I;let AMR=BR-(AMP+LG);let UY=AMP+B;let GW=AMR/UY;let UZ=(GW.abs())<D;
-		let AMS=((CT- (AMQ+ AMN))).product_sum_div(A,(AMQ* (if UZ{F}else{A})),(-(if UZ{((AMR*(if UZ{E}else{A}))/UY)}else{GW})),UY);
-		let AMT=B+(CQ*GW);let AMU=B+(GW*AMT);let BKZ=(LH*AMU)*T;
-		let BLA=((AMO).product_sum_div(AMU,((AMS).product_sum_div(AMT,(AMS* CQ),GW,A)),LH,A))* T;
-		AD=BKZ;AQ=BLA;
+		let QS=Ar+Eb;let QT=((Ar*QS)+Ec).sqrt();let Es=C*((Ar-Ea)-QT);
+		let QU=(BJ- (BJ.dot2q(QS,BJ,Ar,A)/ (G*QT)))* C;let Et=Es.va_exp();
+		let QV=(QU* (if (Es<K){L}else{A}))* (if Es< -709.0{(Es+709.0).va_exp()}else{Et});let QW=I*Et;
+		let QX=QV* I;let QY=Ar-(QW+Es);let Iw=QW+B;let C2=QY/Iw;let Ix=(C2.abs())<D;
+		let QZ=(BJ- (QX+ QU)).dot2q(A,(QX* (if Ix{F}else{A})),(-(if Ix{((QY*(if Ix{E}else{A}))/Iw)}else{C2})),Iw);
+		let Qa=B+(BG*C2);let Qb=B+(C2*Qa);let AAk=(Et*Qb)*T;
+		let AAl=QV.dot2q(Qb,QZ.dot2q(Qa,(QZ* BG),C2,A),Et,A)* T;
+		AD=AAk;AQ=AAl;
 		}
-		let VA=AD*AD;let GX=VA+AD;let BG=((AQ).product_sum_div(AD,AQ,AD,A))+ AQ;let AR=GX+O;let CU=AD+C;
-		let DM=Q+AD;let AS=AB+ AQ;let DN=Q-AD;let LI=AB- AQ;let CK=DN*DN;
-		let EC=(LI).product_sum_div(DN,LI,DN,A);let BH=DM+B;let VB=BH*BH;let ED=B/VB;
-		let VC=(ED.abs())<D;
-		let AMV=((((AS).product_sum_div(BH,AS,BH,A))* (if VC{F}else{A}))).product_div((-(if VC{((if VC{E}else{A})/VB)}else{ED})),VB);
-		let LJ=DY-GX;let BLB=AY- BG;let AMW=(AO-Q)-AD;let VD=(AP- AB)- AQ;let LK=AMW-CN;
-		let AMX=((LK*LK)+GL).sqrt();let LL=(C*((AMW+CN)+AMX)).sqrt();
-		let VE=((VD+ (((VD).product_sum_div(LK,VD,LK,A))/ (G*AMX)))* C)/ (G*LL);
-		let CC;
-		let EE;
-		if CH{
-		let VF=DK+LL;let VG=AH/VF;let VH=(VG.abs())<D;
-		let AMY=(L4([AN[0],AN[1],0.0,AN[2]])).product_sum_div(A,((GM+ VE)* (if VH{F}else{A})),(-(if VH{((AH*(if VH{E}else{A}))/VF)}else{VG})),VF);
-		let LM=staged[71]+VG;let AMZ=DG*LL;let VI=AMZ/AH;let VJ=(VI.abs())<D;
-		let ANA=AN* (if VJ{F}else{A});
-		let VK=((VE* DG)).product_sum_div(A,L4([ANA[0],ANA[1],0.0,ANA[2]]),(-(if VJ{((AMZ*(if VJ{E}else{A}))/AH)}else{VI})),AH);
-		let GY=C+VI;let ANB=((GY*GY)+((LM*DM)/P)).sqrt();let VL=GY+ANB;let VM=LM/VL;let VN=(VM.abs())<D;
-		let BLC=(AMY).product_sum_div(A,((VK+ ((((VK).product_sum_div(GY,VK,GY,A))+ (((AMY).product_sum_div(DM,AS,LM,A))/ P))/ (G*ANB)))* (if VN{F}else{A})),(-(if VN{((LM*(if VN{E}else{A}))/VL)}else{VM})),VL);
-		CC=VM;EE=BLC;
+		let Iy=AD*AD;let C3=Iy+AD;let Ag=AQ.dot2q(AD,AQ,AD,A)+ AQ;let AR=C3+O;let BK=AD+C;let Bc=Q+AD;
+		let AS=AB+ AQ;let Bd=Q-AD;let Eu=AB- AQ;let BA=Bd*Bd;let Bs=Eu.dot2q(Bd,Eu,Bd,A);let Ah=Bc+B;
+		let Iz=Ah*Ah;let Bt=B/Iz;let I0=(Bt.abs())<D;
+		let Qc=(AS.dot2q(Ah,AS,Ah,A)* (if I0{F}else{A})).product_div((-(if I0{((if I0{E}else{A})/Iz)}else{Bt})),Iz);
+		let Ev=Bo-C3;let AAm=AY- Ag;let Qd=(AO-Q)-AD;let I1=(AP- AB)- AQ;let Ew=Qd-BD;
+		let Qe=((Ew*Ew)+Cr).sqrt();let Ex=(C*((Qd+BD)+Qe)).sqrt();
+		let I2=((I1+ (I1.dot2q(Ew,I1,Ew,A)/ (G*Qe)))* C)/ (G*Ex);
+		let A2;
+		let Bu;
+		if A7{
+		let I3=Ba+Ex;let I4=AH/I3;let I5=(I4.abs())<D;
+		let Qf=L4([AN[0],AN[1],0.0,AN[2]]).dot2q(A,((Cs+ I2)* (if I5{F}else{A})),(-(if I5{((AH*(if I5{E}else{A}))/I3)}else{I4})),I3);
+		let Ey=staged[71]+I4;let Qg=BW*Ex;let I6=Qg/AH;let I7=(I6.abs())<D;let Qh=AN* (if I7{F}else{A});
+		let I8=(I2* BW).dot2q(A,L4([Qh[0],Qh[1],0.0,Qh[2]]),(-(if I7{((Qg*(if I7{E}else{A}))/AH)}else{I6})),AH);
+		let C4=C+I6;let Qi=((C4*C4)+((Ey*Bc)/P)).sqrt();let I9=C4+Qi;let JA=Ey/I9;let JB=(JA.abs())<D;
+		let AAn=Qf.dot2q(A,((I8+ ((I8.dot2q(C4,I8,C4,A)+ (Qf.dot2q(Bc,AS,Ey,A)/ P))/ (G*Qi)))* (if JB{F}else{A})),(-(if JB{((Ey*(if JB{E}else{A}))/I9)}else{JA})),I9);
+		A2=JA;Bu=AAn;
 		}else{
-		let VO=DK+LL;let VP=AH/VO;let VQ=(VP.abs())<D;
-		let BLD=(L4([AN[0],AN[1],0.0,AN[2]])).product_sum_div(A,((GM+ VE)* (if VQ{F}else{A})),(-(if VQ{((AH*(if VQ{E}else{A}))/VO)}else{VP})),VO);
-		let BLE=B+VP;
-		CC=BLE;EE=BLD;
+		let JC=Ba+Ex;let JD=AH/JC;let JE=(JD.abs())<D;
+		let AAo=L4([AN[0],AN[1],0.0,AN[2]]).dot2q(A,((Cs+ I2)* (if JE{F}else{A})),(-(if JE{((AH*(if JE{E}else{A}))/JC)}else{JD})),JC);
+		let AAp=B+JD;
+		A2=AAp;Bu=AAo;
 		}
-		let BLF=DJ-BKG;let ANC=CI- BKH;let GZ=AND*AH;let VR=AN* AND;
-		let LN;
-		let VS;
-		if AJA{
-		let BLG=DJ-AO;let BLH=L4([0.0,0.0,CI[0],CI[1]])- AP;
-		LN=BLG;VS=BLH;
+		let AAq=BZ-AAR;let Qj=A8- AAS;let C5=Qk*AH;let JF=AN* Qk;
+		let Ez;
+		let JG;
+		if O1{
+		let AAr=BZ-AO;let AAs=L4([0.0,0.0,A8[0],A8[1]])- AP;
+		Ez=AAr;JG=AAs;
 		}else{
-		let ANE=B+DG;let ANF=CI/ ANE;let BLI=(DJ/ANE)-KC;let BLJ=L4([0.0,0.0,ANF[0],ANF[1]])- KD;
-		LN=BLI;VS=BLJ;
+		let Ql=B+BW;let Qm=A8/ Ql;let AAt=(BZ/Ql)-EO;let AAu=L4([0.0,0.0,Qm[0],Qm[1]])- EP;
+		Ez=AAt;JG=AAu;
 		}
-		let ANG=O*LN;let ANI=ANH*BJT;let VT=BJU* ANH;let HA=(ANG*LN)+ANI;
-		let VU=(((VS* O)).product_sum_div(LN,VS,ANG,A))+ L4([VT[0],VT[1],0.0,VT[2]]);
-		let ANJ=((HA*HA)+JZ).sqrt();let ANK=(C*((HA+H)+ANJ)).sqrt();let ANL=ANK-(C*LN);
-		let EF=LO*(ANL.va_ln());
-		let ANM=(((((VU+ (((VU).product_sum_div(HA,VU,HA,A))/ (G*ANJ)))* C)/ (G*ANK))- (VS* C))/ ANL)* LO;
-		let BLK=EF>CV;
-		let BLO;
-		let BLP;
-		if BLK{
-		let BLL=EG*((B+EF)-CV);let BLM=ANM* EG;
-		BLO=BLL;BLP=BLM;
+		let Qn=O*Ez;let Qp=Qo*AAE;let JH=AAF* Qo;let C6=(Qn*Ez)+Qp;
+		let JI=(JG* O).dot2q(Ez,JG,Qn,A)+ L4([JH[0],JH[1],0.0,JH[2]]);let Qq=((C6*C6)+EL).sqrt();
+		let Qr=(C*((C6+H)+Qq)).sqrt();let Qs=Qr-(C*Ez);let Bv=E0*(Qs.va_ln());
+		let Qt=(((((JI+ (JI.dot2q(C6,JI,C6,A)/ (G*Qq)))* C)/ (G*Qr))- (JG* C))/ Qs)* E0;let AAv=Bv>BL;
+		let AAz;
+		let AA0;
+		if AAv{
+		let AAw=Bw*((B+Bv)-BL);let AAx=Qt* Bw;
+		AAz=AAw;AA0=AAx;
 		}else{
-		let BLN=EF<(-80f64);
-		let BLS;
-		let BLT;
-		if BLN{
-		BLS=VW;BLT=W;
+		let AAy=Bv<(-80f64);
+		let AA3;
+		let AA4;
+		if AAy{
+		AA3=JK;AA4=W;
 		}else{
-		let ANR=EF.va_exp();
-		let BLR=(ANM* (if (EF<K){L}else{A}))* (if EF< -709.0{(EF+709.0).va_exp()}else{ANR});
-		BLS=ANR;BLT=BLR;
+		let Qy=Bv.va_exp();
+		let AA2=(Qt* (if (Bv<K){L}else{A}))* (if Bv< -709.0{(Bv+709.0).va_exp()}else{Qy});
+		AA3=Qy;AA4=AA2;
 		}
-		BLO=BLS;BLP=BLT;
+		AAz=AA3;AA0=AA4;
 		}
-		let HB=(GZ*GZ)+ANI;let VV=((VR).product_sum_div(GZ,VR,GZ,A))+ VT;let ANN=((HB*HB)+JZ).sqrt();
-		let ANO=(C*((HB+H)+ANN)).sqrt();let ANP=ANO-GZ;let EH=LO*(ANP.va_ln());
-		let ANQ=(((((VV+ (((VV).product_sum_div(HB,VV,HB,A))/ (G*ANN)))* C)/ (G*ANO))- VR)/ ANP)* LO;
-		let BLQ=EH>CV;
-		let BLX;
-		let ANS;
-		if BLQ{
-		let BLU=EG*((B+EH)-CV);let BLV=ANQ* EG;
-		BLX=BLU;ANS=BLV;
+		let C7=(C5*C5)+Qp;let JJ=JF.dot2q(C5,JF,C5,A)+ JH;let Qu=((C7*C7)+EL).sqrt();
+		let Qv=(C*((C7+H)+Qu)).sqrt();let Qw=Qv-C5;let Bx=E0*(Qw.va_ln());
+		let Qx=(((((JJ+ (JJ.dot2q(C7,JJ,C7,A)/ (G*Qu)))* C)/ (G*Qv))- JF)/ Qw)* E0;let AA1=Bx>BL;
+		let AA8;
+		let Qz;
+		if AA1{
+		let AA5=Bw*((B+Bx)-BL);let AA6=Qx* Bw;
+		AA8=AA5;Qz=AA6;
 		}else{
-		let BLW=EH<(-80f64);
-		let BLZ;
-		let BMA;
-		if BLW{
-		BLZ=VW;BMA=ANU;
+		let AA7=Bx<(-80f64);
+		let ABA;
+		let ABB;
+		if AA7{
+		ABA=JK;ABB=Q1;
 		}else{
-		let ANV=EH.va_exp();
-		let BLY=(ANQ* (if (EH<K){L}else{A}))* (if EH< -709.0{(EH+709.0).va_exp()}else{ANV});
-		BLZ=ANV;BMA=BLY;
+		let Q2=Bx.va_exp();
+		let AA9=(Qx* (if (Bx<K){L}else{A}))* (if Bx< -709.0{(Bx+709.0).va_exp()}else{Q2});
+		ABA=Q2;ABB=AA9;
 		}
-		BLX=BLZ;ANS=BMA;
+		AA8=ABA;Qz=ABB;
 		}
-		let U=BLF+(ANT*(BLO-BLX));
-		let AC=L4([0.0,0.0,ANC[0],ANC[1]])+ ((BLP- L4([ANS[0],ANS[1],0.0,ANS[2]]))* ANT);let VX=AO>I;
-		let AOA;
-		let AOB;
-		if VX{
-		let ANW=(X*CC)*BI;let ANX=C*((B+(BJ*Q))+(CW*AD));let ANY=ANX*CK;let ANZ=(DM+Q)+(ANY*ED);
-		let BMB=ANW*ANZ;
-		let BMC=(((EE* X)* BI)).product_sum_div(ANZ,((AS+ AB)+ (((((((AB* BJ)+ (AQ* CW))* C)).product_sum_div(CK,EC,ANX,A))).product_sum_div(ED,AMV,ANY,A))),ANW,A);
-		AOA=BMB;AOB=BMC;
+		let U=AAq+(Q0*(AAz-AA8));
+		let AC=L4([0.0,0.0,Qj[0],Qj[1]])+ ((AA0- L4([Qz[0],Qz[1],0.0,Qz[2]]))* Q0);let JL=AO>I;
+		let Q7;
+		let Q8;
+		if JL{
+		let Q3=(X*A2)*Ai;let Q4=C*((B+(Aj*Q))+(BM*AD));let Q5=Q4*BA;let Q6=(Bc+Q)+(Q5*Bt);let ABC=Q3*Q6;
+		let ABD=((Bu* X)* Ai).dot2q(Q6,((AS+ AB)+ (((AB* Aj)+ (AQ* BM))* C).dot2q(BA,Bs,Q4,A).dot2q(Bt,Qc,Q5,A)),Q3,A);
+		Q7=ABC;Q8=ABD;
 		}else{
-		AOA=H;AOB=W;
+		Q7=H;Q8=W;
 		}
-		let AOG;
-		let AOH;
-		if VX{
-		let AOC=(X*CC)*BI;let AOD=C*((B+(BJ*AD))+(CW*Q));let AOE=AOD*CK;let AOF=(DM+AD)+(AOE*ED);
-		let BMD=AOC*AOF;
-		let BME=(((EE* X)* BI)).product_sum_div(AOF,((AS+ AQ)+ (((((((AQ* BJ)+ (AB* CW))* C)).product_sum_div(CK,EC,AOD,A))).product_sum_div(ED,AMV,AOE,A))),AOC,A);
-		AOG=BMD;AOH=BME;
+		let RD;
+		let RE;
+		if JL{
+		let Q9=(X*A2)*Ai;let RA=C*((B+(Aj*AD))+(BM*Q));let RB=RA*BA;let RC=(Bc+AD)+(RB*Bt);
+		let ABE=Q9*RC;
+		let ABF=((Bu* X)* Ai).dot2q(RC,((AS+ AQ)+ (((AQ* Aj)+ (AB* BM))* C).dot2q(BA,Bs,RA,A).dot2q(Bt,Qc,RB,A)),Q9,A);
+		RD=ABE;RE=ABF;
 		}else{
-		AOG=H;AOH=W;
+		RD=H;RE=W;
 		}
-		let AOI;
-		let AOJ;
-		if VX{
-		let BMT;
-		let BMU;
-		if CH{
-		let WS=U+((I*Q)*X);let API=AC+ ((AB* I)* X);let WT=U+((I*AD)*X);let APJ=AC+ ((AQ* I)* X);
-		let HG=(O+(WS/P)).sqrt();let WU=(API/ P)/ (G*HG);let HH=(O+(WT/P)).sqrt();
-		let WV=(APJ/ P)/ (G*HH);let EK=HG+HH;let WW=WU+ WV;let WX=EK*EK;
-		let APK=(WW).product_sum_div(EK,WW,EK,A);let WY=WX*EK;let WZ=B+(I*HG);let XA=WS/WZ;
-		let XB=(XA.abs())<D;let XC=B+(I*HH);let XD=WT/XC;let XE=(XD.abs())<D;
-		let BMN=((API).product_sum_div(A,((WU* I)* (if XB{F}else{A})),(-(if XB{((WS*(if XB{E}else{A}))/WZ)}else{XA})),WZ))+ ((APJ).product_sum_div(A,((WV* I)* (if XE{F}else{A})),(-(if XE{((WT*(if XE{E}else{A}))/XC)}else{XD})),XC));
-		let APL=X*BI;let XF=CK/WY;let XG=(XF.abs())<D;let APM=APL*XF;let APN=BJ*(WX+(HG*HH));
-		let XH=APN/BH;let XI=(XH.abs())<D;let APO=XH+(I/P);
-		let BMO=((((EC).product_sum_div(A,(((APK).product_sum_div(EK,WW,WX,A))* (if XG{F}else{A})),(-(if XG{((CK*(if XG{E}else{A}))/WY)}else{XF})),WY))* APL)).product_sum_div(APO,((((APK+ ((WU).product_sum_div(HH,WV,HG,A)))* BJ)).product_sum_div(A,(AS* (if XI{F}else{A})),(-(if XI{((APN*(if XI{E}else{A}))/BH)}else{XH})),BH)),APM,A);
-		let BMP=(XA+XD)+(APM*APO);let BMQ=BMN+ BMO;
-		BMT=BMP;BMU=BMQ;
+		let RF;
+		let RG;
+		if JL{
+		let ABU;
+		let ABV;
+		if A7{
+		let Jg=U+((I*Q)*X);let Rf=AC+ ((AB* I)* X);let Jh=U+((I*AD)*X);let Rg=AC+ ((AQ* I)* X);
+		let DC=(O+(Jg/P)).sqrt();let Ji=(Rf/ P)/ (G*DC);let DD=(O+(Jh/P)).sqrt();let Jj=(Rg/ P)/ (G*DD);
+		let B0=DC+DD;let Jk=Ji+ Jj;let Jl=B0*B0;let Rh=Jk.dot2q(B0,Jk,B0,A);let Jm=Jl*B0;
+		let Jn=B+(I*DC);let Jo=Jg/Jn;let Jp=(Jo.abs())<D;let Jq=B+(I*DD);let Jr=Jh/Jq;
+		let Js=(Jr.abs())<D;
+		let ABO=Rf.dot2q(A,((Ji* I)* (if Jp{F}else{A})),(-(if Jp{((Jg*(if Jp{E}else{A}))/Jn)}else{Jo})),Jn)+ Rg.dot2q(A,((Jj* I)* (if Js{F}else{A})),(-(if Js{((Jh*(if Js{E}else{A}))/Jq)}else{Jr})),Jq);
+		let Ri=X*Ai;let Jt=BA/Jm;let Ju=(Jt.abs())<D;let Rj=Ri*Jt;let Rk=Aj*(Jl+(DC*DD));let Jv=Rk/Ah;
+		let Jw=(Jv.abs())<D;let Rl=Jv+(I/P);
+		let ABP=(Bs.dot2q(A,(Rh.dot2q(B0,Jk,Jl,A)* (if Ju{F}else{A})),(-(if Ju{((BA*(if Ju{E}else{A}))/Jm)}else{Jt})),Jm)* Ri).dot2q(Rl,((Rh+ Ji.dot2q(DD,Jj,DC,A))* Aj).dot2q(A,(AS* (if Jw{F}else{A})),(-(if Jw{((Rk*(if Jw{E}else{A}))/Ah)}else{Jv})),Ah),Rj,A);
+		let ABQ=(Jo+Jr)+(Rj*Rl);let ABR=ABO+ ABP;
+		ABU=ABQ;ABV=ABR;
 		}else{
-		let APP=X*BI;let APQ=APP*CK;let XJ=APQ/BH;let XK=(XJ.abs())<D;let BMR=((U+Q)+AD)+XJ;
-		let BMS=((AC+ AB)+ AQ)+ (((EC* APP)).product_sum_div(A,(AS* (if XK{F}else{A})),(-(if XK{((APQ*(if XK{E}else{A}))/BH)}else{XJ})),BH));
-		BMT=BMR;BMU=BMS;
+		let Rm=X*Ai;let Rn=Rm*BA;let Jx=Rn/Ah;let Jy=(Jx.abs())<D;let ABS=((U+Q)+AD)+Jx;
+		let ABT=((AC+ AB)+ AQ)+ (Bs* Rm).dot2q(A,(AS* (if Jy{F}else{A})),(-(if Jy{((Rn*(if Jy{E}else{A}))/Ah)}else{Jx})),Ah);
+		ABU=ABS;ABV=ABT;
 		}
-		AOI=BMT;AOJ=BMU;
+		RF=ABU;RG=ABV;
 		}else{
-		let BMF=AO>H;
-		let BMW;
-		let BMX;
-		if BMF{
-		let BMZ;
-		let BNA;
-		if CH{
-		let APR=(O+(U/P)).sqrt();let XM=C+APR;let XN=U/XM;let XO=(XN.abs())<D;
-		let BMY=(AC).product_sum_div(A,(((AC/ P)/ (G*APR))* (if XO{F}else{A})),(-(if XO{((U*(if XO{E}else{A}))/XM)}else{XN})),XM);
-		BMZ=XN;BNA=BMY;
+		let ABG=AO>H;
+		let ABX;
+		let ABY;
+		if ABG{
+		let ABa;
+		let ABb;
+		if A7{
+		let Ro=(O+(U/P)).sqrt();let J0=C+Ro;let J1=U/J0;let J2=(J1.abs())<D;
+		let ABZ=AC.dot2q(A,(((AC/ P)/ (G*Ro))* (if J2{F}else{A})),(-(if J2{((U*(if J2{E}else{A}))/J0)}else{J1})),J0);
+		ABa=J1;ABb=ABZ;
 		}else{
-		BMZ=U;BNA=AC;
+		ABa=U;ABb=AC;
 		}
-		BMW=BMZ;BMX=BNA;
+		ABX=ABa;ABY=ABb;
 		}else{
-		let BMV=XL>H;
-		let BNC;
-		let BND;
-		if BMV{
-		let APS=(O-(U/P)).sqrt();let XP=C+APS;let XQ=U/XP;let XR=(XQ.abs())<D;
-		let BNB=(AC).product_sum_div(A,((((AC/ P)* J)/ (G*APS))* (if XR{F}else{A})),(-(if XR{((U*(if XR{E}else{A}))/XP)}else{XQ})),XP);
-		BNC=XQ;BND=BNB;
+		let ABW=Jz>H;
+		let ABd;
+		let ABe;
+		if ABW{
+		let Rp=(O-(U/P)).sqrt();let J3=C+Rp;let J4=U/J3;let J5=(J4.abs())<D;
+		let ABc=AC.dot2q(A,((((AC/ P)* J)/ (G*Rp))* (if J5{F}else{A})),(-(if J5{((U*(if J5{E}else{A}))/J3)}else{J4})),J3);
+		ABd=J4;ABe=ABc;
 		}else{
-		BNC=U;BND=AC;
+		ABd=U;ABe=AC;
 		}
-		BMW=BNC;BMX=BND;
+		ABX=ABd;ABY=ABe;
 		}
-		AOI=BMW;AOJ=BMX;
+		RF=ABX;RG=ABY;
 		}
-		let LP=AOA+AOG;let VY=AOB+ AOH;let LQ=GN*AOK;let AOL=TW* AOK;let AOM=B+(LQ*Q);let AON=B+(LQ*AD);
-		let VZ=AOM*AON;let WA=AOO/VZ;let WB=(WA.abs())<D;
-		let BMG=((((((AOL).product_sum_div(Q,AB,LQ,A))).product_sum_div(AON,((AOL).product_sum_div(AD,AQ,LQ,A)),AOM,A))* (if WB{F}else{A}))).product_div((-(if WB{((AOO*(if WB{E}else{A}))/VZ)}else{WA})),VZ);
-		let AOP=B-WC;let LR=TW* AOP;let EI=(GN*AOP)-B;let EJ=(AX*DK)+EI;
-		let WD=((L4([DI[0],DI[1],0.0,DI[2]])).product_sum_div(DK,GM,AX,A))+ LR;let AOQ=WC*GN;
-		let AOR=EI*EI;let AOS=(((B+DY)+DY)+GX)+GX;let AOU=AOT*EI;let AOV=AOU*EJ;let DO=CR*CU;
-		let HC=(AB).product_sum_div(CU,AQ,CR,A);let AOW=(AZ+DO)+AR;let AOX=AOV*AOW;let BC=CR+CU;
-		let WE=AOX/BC;let WF=(WE.abs())<D;
-		let BMH=((((((LR* AOT)).product_sum_div(EJ,WD,AOU,A))).product_sum_div(AOW,((AY+ HC)+ BG),AOV,A))).product_sum_div(A,(AS* (if WF{F}else{A})),(-(if WF{((AOX*(if WF{E}else{A}))/BC)}else{WE})),BC);
-		let AOZ=(B+((LS*AX)*AOY))+((LT*AIR)*TS);let APA=((DI* LS)* AOY)+ ((AIS* LT)* TS);
-		let BMI=(((AOJ- VY)+ (((TW* WC)).product_sum_div(LP,VY,AOQ,A)))* LS)+ (((((WD).product_sum_div(EJ,WD,EJ,A))+ ((((LR).product_sum_div(EI,LR,EI,A))).product_sum_div(AOS,(((AY+ AY)+ BG)+ BG),AOR,A)))- BMH)* LT);
-		let WG=((B+(LS*((AOI-LP)+(AOQ*LP))))+(LT*(((EJ*EJ)+(AOR*AOS))-WE)))+WA;let APB=I*staged[80];
-		let APC=APB*CK;let WH=0.1f64+(KW*DN);let WI=APC/WH;let WJ=(WI.abs())<D;
-		let LU=((B+WI)+(KX*CK)).sqrt();
-		let BMJ=((((EC* APB)).product_sum_div(A,((LI* KW)* (if WJ{F}else{A})),(-(if WJ{((APC*(if WJ{E}else{A}))/WH)}else{WI})),WH))+ (EC* KX))/ (G*LU);
-		let WK=AOZ/WG;let WL=(WK.abs())<D;let APE=APD*WK;let DP=APE/LU;let WM=(DP.abs())<D;
-		let APF=((((L4([APA[0],APA[1],0.0,APA[2]])).product_sum_div(A,((BMI+ BMG)* (if WL{F}else{A})),(-(if WL{((AOZ*(if WL{E}else{A}))/WG)}else{WK})),WG))* APD)).product_sum_div(A,(BMJ* (if WM{F}else{A})),(-(if WM{((APE*(if WM{E}else{A}))/LU)}else{DP})),LU);
-		let WN=I*CC;let LV=WN*HD;let WO=(LV*DP)*X;let APG=WO*AT;let HF=HE-BKU;let WP=APG/HF;
-		let WQ=(WP.abs())<D;
-		let BMK=(((((((EE* I)* HD)).product_sum_div(DP,APF,LV,A))* X)* AT)).product_sum_div(A,((BKV* J)* (if WQ{F}else{A})),(-(if WQ{((APG*(if WQ{E}else{A}))/HF)}else{WP})),HF);
-		let LW=WP*APH;let BML=BMK* APH;let BMM=WR==H;
-		let APW;
-		let BNG;
-		if BMM{
-		APW=B;BNG=W;
+		let E1=Q7+RD;let JM=Q8+ RE;let E2=Ct*RH;let RI=IU* RH;let RJ=B+(E2*Q);let RK=B+(E2*AD);
+		let JN=RJ*RK;let JO=RL/JN;let JP=(JO.abs())<D;
+		let ABH=(RI.dot2q(Q,AB,E2,A).dot2q(RK,RI.dot2q(AD,AQ,E2,A),RJ,A)* (if JP{F}else{A})).product_div((-(if JP{((RL*(if JP{E}else{A}))/JN)}else{JO})),JN);
+		let RM=B-JQ;let E3=IU* RM;let By=(Ct*RM)-B;let Bz=(AX*Ba)+By;
+		let JR=L4([BY[0],BY[1],0.0,BY[2]]).dot2q(Ba,Cs,AX,A)+ E3;let RN=JQ*Ct;let RO=By*By;
+		let RP=(((B+Bo)+Bo)+C3)+C3;let RR=RQ*By;let RS=RR*Bz;let Be=BH*BK;let C8=AB.dot2q(BK,AQ,BH,A);
+		let RT=(AZ+Be)+AR;let RU=RS*RT;let Ac=BH+BK;let JS=RU/Ac;let JT=(JS.abs())<D;
+		let ABI=(E3* RQ).dot2q(Bz,JR,RR,A).dot2q(RT,((AY+ C8)+ Ag),RS,A).dot2q(A,(AS* (if JT{F}else{A})),(-(if JT{((RU*(if JT{E}else{A}))/Ac)}else{JS})),Ac);
+		let RW=(B+((E4*AX)*RV))+((E5*Os)*IQ);let RX=((BY* E4)* RV)+ ((Ot* E5)* IQ);
+		let ABJ=(((RG- JM)+ (IU* JQ).dot2q(E1,JM,RN,A))* E4)+ (((JR.dot2q(Bz,JR,Bz,A)+ E3.dot2q(By,E3,By,A).dot2q(RP,(((AY+ AY)+ Ag)+ Ag),RO,A))- ABI)* E5);
+		let JU=((B+(E4*((RF-E1)+(RN*E1))))+(E5*(((Bz*Bz)+(RO*RP))-JS)))+JO;let RY=I*staged[80];
+		let RZ=RY*BA;let JV=0.1f64+(Ei*Bd);let JW=RZ/JV;let JX=(JW.abs())<D;
+		let E6=((B+JW)+(Ej*BA)).sqrt();
+		let ABK=((Bs* RY).dot2q(A,((Eu* Ei)* (if JX{F}else{A})),(-(if JX{((RZ*(if JX{E}else{A}))/JV)}else{JW})),JV)+ (Bs* Ej))/ (G*E6);
+		let JY=RW/JU;let JZ=(JY.abs())<D;let Rb=Ra*JY;let Bf=Rb/E6;let Ja=(Bf.abs())<D;
+		let Rc=(L4([RX[0],RX[1],0.0,RX[2]]).dot2q(A,((ABJ+ ABH)* (if JZ{F}else{A})),(-(if JZ{((RW*(if JZ{E}else{A}))/JU)}else{JY})),JU)* Ra).dot2q(A,(ABK* (if Ja{F}else{A})),(-(if Ja{((Rb*(if Ja{E}else{A}))/E6)}else{Bf})),E6);
+		let Jb=I*A2;let E7=Jb*C9;let Jc=(E7*Bf)*X;let Rd=Jc*AT;let DB=DA-AAf;let Jd=Rd/DB;
+		let Je=(Jd.abs())<D;
+		let ABL=((((Bu* I)* C9).dot2q(Bf,Rc,E7,A)* X)* AT).dot2q(A,((AAg* J)* (if Je{F}else{A})),(-(if Je{((Rd*(if Je{E}else{A}))/DB)}else{Jd})),DB);
+		let E8=Jd*Re;let ABM=ABL* Re;let ABN=Jf==H;
+		let Rt;
+		let ABh;
+		if ABN{
+		Rt=B;ABh=W;
 		}else{
-		let APT=parameters[82]*(HE.sqrt());let XS=LP+I;let XT=APT/XS;let XU=(XT.abs())<D;let XV=B+XT;
-		let XW=B/XV;let XX=(XW.abs())<D;
-		let BNE=(((((VY* (if XU{F}else{A}))).product_div((-(if XU{((APT*(if XU{E}else{A}))/XS)}else{XT})),XS))* (if XX{F}else{A}))).product_div((-(if XX{((if XX{E}else{A})/XV)}else{XW})),XV);
-		let EL=(APU*EA)*N;let APV=(UR* APU)* N;let BNF=EL>CV;
-		let BNX;
-		let BNY;
-		if BNF{
-		let BNU=EG*((B+EL)-CV);let BNV=APV* EG;
-		BNX=BNU;BNY=BNV;
+		let Rq=parameters[82]*(DA.sqrt());let J6=E1+I;let J7=Rq/J6;let J8=(J7.abs())<D;let J9=B+J7;
+		let KA=B/J9;let KB=(KA.abs())<D;
+		let ABf=((JM* (if J8{F}else{A})).product_div((-(if J8{((Rq*(if J8{E}else{A}))/J6)}else{J7})),J6)* (if KB{F}else{A})).product_div((-(if KB{((if KB{E}else{A})/J9)}else{KA})),J9);
+		let B1=(Rr*Bq)*N;let Rs=(Ip* Rr)* N;let ABg=B1>BL;
+		let ABy;
+		let ABz;
+		if ABg{
+		let ABv=Bw*((B+B1)-BL);let ABw=Rs* Bw;
+		ABy=ABv;ABz=ABw;
 		}else{
-		let BNW=EL<(-80f64);
-		let BOC;
-		let BOD;
-		if BNW{
-		BOC=VW;BOD=ANU;
+		let ABx=B1<(-80f64);
+		let AB3;
+		let AB4;
+		if ABx{
+		AB3=JK;AB4=Q1;
 		}else{
-		let ARC=EL.va_exp();
-		let BOB=(APV* (if (EL<K){L}else{A}))* (if EL< -709.0{(EL+709.0).va_exp()}else{ARC});
-		BOC=ARC;BOD=BOB;
+		let SP=B1.va_exp();
+		let AB2=(Rs* (if (B1<K){L}else{A}))* (if B1< -709.0{(B1+709.0).va_exp()}else{SP});
+		AB3=SP;AB4=AB2;
 		}
-		BNX=BOC;BNY=BOD;
+		ABy=AB3;ABz=AB4;
 		}
-		let AQU=XW/WR;let AQV=B+(parameters[84]*HE);let AQW=BNY* AQV;let AQX=B+(AQV*BNX);let YE=AQU*AQX;
-		let YF=CS- LB;let HP=(BA-EA)-AQY;let AQZ=BF*AQY;let ARA=((HP*HP)+(AQZ*BA)).sqrt();
-		let ARB=EA-(BA-(C*((HP+H)+ARA)));let YG=ARB/YE;let YH=(YG.abs())<D;
-		let BNZ=((LB- (CS- ((YF+ ((((YF).product_sum_div(HP,YF,HP,A))+ (CS* AQZ))/ (G*ARA)))* C)))).product_sum_div(A,((((BNE/ WR)).product_sum_div(AQX,L4([AQW[0],AQW[1],0.0,AQW[2]]),AQU,A))* (if YH{F}else{A})),(-(if YH{((ARB*(if YH{E}else{A}))/YE)}else{YG})),YE);
-		let BOA=B+YG;
-		APW=BOA;BNG=BNZ;
+		let SH=KA/Jf;let SI=B+(parameters[84]*DA);let SJ=ABz* SI;let SK=B+(SI*ABy);let KI=SH*SK;
+		let KJ=BI- En;let DL=(Aa-Bq)-SL;let SM=Af*SL;let SN=((DL*DL)+(SM*Aa)).sqrt();
+		let SO=Bq-(Aa-(C*((DL+H)+SN)));let KK=SO/KI;let KL=(KK.abs())<D;
+		let AB0=(En- (BI- ((KJ+ ((KJ.dot2q(DL,KJ,DL,A)+ (BI* SM))/ (G*SN)))* C))).dot2q(A,((ABf/ Jf).dot2q(SK,L4([SJ[0],SJ[1],0.0,SJ[2]]),SH,A)* (if KL{F}else{A})),(-(if KL{((SO*(if KL{E}else{A}))/KI)}else{KK})),KI);
+		let AB1=B+KK;
+		Rt=AB1;ABh=AB0;
 		}
-		let HI=LW*APW;let APX=(BML).product_sum_div(APW,BNG,LW,A);let HJ=AOA*EM;let HK=AOB* EM;
-		let HL=AOG*EM;let HM=AOH* EM;let XY=(-AOI)*EM;let XZ=(AOJ* J)* EM;let YA=((-HJ)-HL)-XY;
-		let YB=((HK* J)- HM)- XZ;let HN=LJ*HI;let LX=(BLB).product_sum_div(HI,APX,LJ,A);
-		let APZ=(APY/staged[85])-(staged[86]/N);
-		let YC=((APZ+(parameters[207]*AQA))/parameters[183]).va_exp();
-		let YD=((APZ+(parameters[244]*AQA))/parameters[220]).va_exp();let BNH=parameters[186]*YC;
-		let BNI=parameters[187]*YC;let BNJ=parameters[188]*YC;let BNK=parameters[223]*YD;
-		let BNL=parameters[224]*YD;let BNM=parameters[225]*YD;let AQB=B+(parameters[214]*EN);
-		let AQC=parameters[198]*AQB;let AQD=B+(parameters[215]*EN);let AQE=parameters[199]*AQD;
-		let AQF=B+(parameters[216]*EN);let AQG=parameters[200]*AQF;let AQH=parameters[235]*AQB;
-		let AQI=parameters[236]*AQD;let AQJ=parameters[237]*AQF;let AQK=parameters[217]*EN;
-		let LY=parameters[201]-AQK;let AQL=parameters[218]*EN;let LZ=parameters[202]-AQL;
-		let AQM=parameters[219]*EN;let MA=parameters[203]-AQM;let MB=parameters[238]-AQK;
-		let MC=parameters[239]-AQL;let MD=parameters[240]-AQM;let EO=((-APY)/N)*(B-HO);
-		let BNN=parameters[189]*((EO*parameters[208]).va_exp());
-		let BNO=parameters[190]*((EO*parameters[209]).va_exp());
-		let BNP=parameters[191]*((EO*parameters[210]).va_exp());
-		let BNQ=parameters[226]*((EO*parameters[245]).va_exp());
-		let BNR=parameters[227]*((EO*parameters[246]).va_exp());
-		let BNS=parameters[228]*((EO*parameters[247]).va_exp());
-		let AQN=parameters[192]*(B+(EP*parameters[211]));
-		let AQO=parameters[193]*(B+(EP*parameters[212]));
-		let AQP=parameters[194]*(B+(EP*parameters[213]));
-		let AQQ=parameters[229]*(B+(EP*parameters[248]));
-		let AQR=parameters[230]*(B+(EP*parameters[249]));
-		let AQS=parameters[231]*(B+(EP*parameters[250]));let BNT=!((AQT==H));
-		let BOF=if BNT{
+		let DE=E8*Rt;let Ru=ABM.dot2q(Rt,ABh,E8,A);let DF=Q7*B2;let DG=Q8* B2;let DH=RD*B2;
+		let DI=RE* B2;let KC=(-RF)*B2;let KD=(RG* J)* B2;let KE=((-DF)-DH)-KC;let KF=((DG* J)- DI)- KD;
+		let DJ=Ev*DE;let E9=AAm.dot2q(DE,Ru,Ev,A);let Rw=(Rv/staged[85])-(staged[86]/N);
+		let KG=((Rw+(parameters[207]*Rx))/parameters[183]).va_exp();
+		let KH=((Rw+(parameters[244]*Rx))/parameters[220]).va_exp();let ABi=parameters[186]*KG;
+		let ABj=parameters[187]*KG;let ABk=parameters[188]*KG;let ABl=parameters[223]*KH;
+		let ABm=parameters[224]*KH;let ABn=parameters[225]*KH;let Ry=B+(parameters[214]*B3);
+		let Rz=parameters[198]*Ry;let R0=B+(parameters[215]*B3);let R1=parameters[199]*R0;
+		let R2=B+(parameters[216]*B3);let R3=parameters[200]*R2;let R4=parameters[235]*Ry;
+		let R5=parameters[236]*R0;let R6=parameters[237]*R2;let R7=parameters[217]*B3;
+		let FA=parameters[201]-R7;let R8=parameters[218]*B3;let FB=parameters[202]-R8;
+		let R9=parameters[219]*B3;let FC=parameters[203]-R9;let FD=parameters[238]-R7;
+		let FE=parameters[239]-R8;let FF=parameters[240]-R9;let B4=((-Rv)/N)*(B-DK);
+		let ABo=parameters[189]*((B4*parameters[208]).va_exp());
+		let ABp=parameters[190]*((B4*parameters[209]).va_exp());
+		let ABq=parameters[191]*((B4*parameters[210]).va_exp());
+		let ABr=parameters[226]*((B4*parameters[245]).va_exp());
+		let ABs=parameters[227]*((B4*parameters[246]).va_exp());
+		let ABt=parameters[228]*((B4*parameters[247]).va_exp());
+		let SA=parameters[192]*(B+(B5*parameters[211]));let SB=parameters[193]*(B+(B5*parameters[212]));
+		let SC=parameters[194]*(B+(B5*parameters[213]));let SD=parameters[229]*(B+(B5*parameters[248]));
+		let SE=parameters[230]*(B+(B5*parameters[249]));let SF=parameters[231]*(B+(B5*parameters[250]));
+		let ABu=!((SG==H));
+		let AB6=if ABu{
 		H
 		}else{
-		let BOE=!((!((parameters[172]>H))));
-		(BOE as u8 as f64)
+		let AB5=!((!((parameters[172]>H))));
+		(AB5 as u8 as f64)
 		};
-		let ME;
-		if BOF!=0.0{
-		let BOG=DS==Y;
-		let BOM=if BOG{
-		let BOI=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, I));
-		let BOJ=(CX*AJ)*BOI;
-		BOJ
+		let FG;
+		if AB6!=0.0{
+		let AB7=Bi==Y;
+		let ACD=if AB7{
+		let AB9=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, I));
+		let ACA=(BN*AJ)*AB9;
+		ACA
 		}else{
-		let BOK=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
-		let BOL=(CX*AJ)*BOK;
-		BOL
+		let ACB=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
+		let ACC=(BN*AJ)*ACB;
+		ACC
 		};
-		ME=BOM;
+		FG=ACD;
 		}else{
-		let BOH=(AQT*ARD)*ARD;
-		ME=BOH;
+		let AB8=(SG*SQ)*SQ;
+		FG=AB8;
 		}
+		let FH;
+		if ACE!=0.0{
+		let ACF=Bi==Y;
+		let ACL=if ACF{
+		let ACH=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, I));
+		let ACI=I*((BN*ACH)+AJ);
+		ACI
+		}else{
+		let ACJ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
+		let ACK=((I*BN)*ACJ)+AJ;
+		ACK
+		};
+		FH=ACL;
+		}else{
+		FH=ACG;
+		}
+		let FI;
+		if ACM!=0.0{
+		let ACN=Bi==Y;
+		let ACS=if ACN{
+		let ACP=(BN*AJ)*Y;
+		ACP
+		}else{
+		let ACQ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
+		let ACR=(BN*AJ)*ACQ;
+		ACR
+		};
+		FI=ACS;
+		}else{
+		FI=ACO;
+		}
+		let FJ;
+		if ACT!=0.0{
+		let ACU=Bi==Y;
+		let ACj=if ACU{
+		let ACg=(I*BN)*Y;
+		ACg
+		}else{
+		let ACh=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
+		let ACi=((I*BN)*ACh)+AJ;
+		ACi
+		};
+		FJ=ACj;
+		}else{
+		FJ=ACV;
+		}
+		let AU=Z*(EI-KM);let As=(L2([1f64,0.0])- L2([0.0,1f64]))* Z;let AV=Z*(EJ-KN);
+		let At=(L2([1f64,0.0])- L2([0.0,1f64]))* Z;let SR=((ABi*FG)+(ABj*FH))+(ABk*AT);let DM=-AU;
+		let DN=As* J;let KO=DM*FK;let KP=(-(DM+parameters[185]))*FK;let SS=KP.va_exp();let SU=B+(ST*SS);
+		let SV=KO.va_exp();let SW=SR*(B-SV);
+		let ACW=(((((DN* FK)* (if (KO<K){L}else{A}))* (if KO< -709.0{(KO+709.0).va_exp()}else{SV}))* J)* SR).dot2q(SU,(((((DN* J)* FK)* (if (KP<K){L}else{A}))* (if KP< -709.0{(KP+709.0).va_exp()}else{SS}))* ST),SW,A);
+		let KQ=(AU*DK)/N;let KR=(As* DK)/ N;let SX=FG*ABo;let SY=(KQ/SA)*KS;
+		let FL=if !((KS+AU)).is_nan()&&((KS+AU)>=AK||(AK).is_nan()){(KS+AU)}else{AK};let DO=SY/FL;
+		let KU=(DO.abs())<D;let SZ=DO.va_exp();
+		let ACX=((KR/ SA)* KS).dot2q(A,((if (FL==AK){KT}else{As})* (if KU{F}else{A})),(-(if KU{((SY*(if KU{E}else{A}))/FL)}else{DO})),FL)* (if (DO<K){L}else{A});
+		let Sa=FH*ABp;let Sb=(KQ/SB)*KV;
+		let FM=if !((KV+AU)).is_nan()&&((KV+AU)>=AK||(AK).is_nan()){(KV+AU)}else{AK};let DP=Sb/FM;
+		let KW=(DP.abs())<D;let Sc=DP.va_exp();
+		let ACY=((KR/ SB)* KV).dot2q(A,((if (FM==AK){KT}else{As})* (if KW{F}else{A})),(-(if KW{((Sb*(if KW{E}else{A}))/FM)}else{DP})),FM)* (if (DP<K){L}else{A});
+		let Sd=AT*ABq;let Se=(KQ/SC)*KX;
+		let FN=if !((KX+AU)).is_nan()&&((KX+AU)>=AK||(AK).is_nan()){(KX+AU)}else{AK};let DQ=Se/FN;
+		let KY=(DQ.abs())<D;let Sf=DQ.va_exp();
+		let ACZ=((KR/ SC)* KX).dot2q(A,((if (FN==AK){KT}else{As})* (if KY{F}else{A})),(-(if KY{((Se*(if KY{E}else{A}))/FN)}else{DQ})),FN)* (if (DQ<K){L}else{A});
+		let KZ=((SW*SU)+(AU*FO))+(((SX*(SZ-B))+(Sa*(Sc-B)))+(Sd*(Sf-B)));
+		let ACa=(ACW+ (As* FO))+ ((((ACX* (if DO< -709.0{(DO+709.0).va_exp()}else{SZ}))* SX)+ ((ACY* (if DP< -709.0{(DP+709.0).va_exp()}else{Sc}))* Sa))+ ((ACZ* (if DQ< -709.0{(DQ+709.0).va_exp()}else{Sf}))* Sd));
+		let Sg=((ABl*FI)+(ABm*FJ))+(ABn*AT);let DR=-AV;let DS=At* J;let Ka=DR*FP;
+		let Kb=(-(DR+parameters[222]))*FP;let Sh=Kb.va_exp();let Sj=B+(Si*Sh);let Sk=Ka.va_exp();
+		let Sl=Sg*(B-Sk);
+		let ACb=(((((DS* FP)* (if (Ka<K){L}else{A}))* (if Ka< -709.0{(Ka+709.0).va_exp()}else{Sk}))* J)* Sg).dot2q(Sj,(((((DS* J)* FP)* (if (Kb<K){L}else{A}))* (if Kb< -709.0{(Kb+709.0).va_exp()}else{Sh}))* Si),Sl,A);
+		let Kc=(AV*DK)/N;let Kd=(At* DK)/ N;let Sm=FI*ABr;let Sn=(Kc/SD)*Ke;
+		let FQ=if !((Ke+AV)).is_nan()&&((Ke+AV)>=AK||(AK).is_nan()){(Ke+AV)}else{AK};let DT=Sn/FQ;
+		let Kg=(DT.abs())<D;let So=DT.va_exp();
+		let ACc=((Kd/ SD)* Ke).dot2q(A,((if (FQ==AK){Kf}else{At})* (if Kg{F}else{A})),(-(if Kg{((Sn*(if Kg{E}else{A}))/FQ)}else{DT})),FQ)* (if (DT<K){L}else{A});
+		let Sp=FJ*ABs;let Sq=(Kc/SE)*Kh;
+		let FR=if !((Kh+AV)).is_nan()&&((Kh+AV)>=AK||(AK).is_nan()){(Kh+AV)}else{AK};let DU=Sq/FR;
+		let Ki=(DU.abs())<D;let Sr=DU.va_exp();
+		let ACd=((Kd/ SE)* Kh).dot2q(A,((if (FR==AK){Kf}else{At})* (if Ki{F}else{A})),(-(if Ki{((Sq*(if Ki{E}else{A}))/FR)}else{DU})),FR)* (if (DU<K){L}else{A});
+		let Ss=AT*ABt;let St=(Kc/SF)*Kj;
+		let FS=if !((Kj+AV)).is_nan()&&((Kj+AV)>=AK||(AK).is_nan()){(Kj+AV)}else{AK};let DV=St/FS;
+		let Kk=(DV.abs())<D;let Su=DV.va_exp();
+		let ACe=((Kd/ SF)* Kj).dot2q(A,((if (FS==AK){Kf}else{At})* (if Kk{F}else{A})),(-(if Kk{((St*(if Kk{E}else{A}))/FS)}else{DV})),FS)* (if (DV<K){L}else{A});
+		let Kl=((Sl*Sj)+(AV*FO))+(((Sm*(So-B))+(Sp*(Sr-B)))+(Ss*(Su-B)));
+		let Km=(ACb+ (At* FO))+ ((((ACc* (if DT< -709.0{(DT+709.0).va_exp()}else{So}))* Sm)+ ((ACd* (if DU< -709.0{(DU+709.0).va_exp()}else{Sr}))* Sp))+ ((ACe* (if DV< -709.0{(DV+709.0).va_exp()}else{Su}))* Ss));
+		let ACf=AU>H;
+		let ACw;
+		let ACx;
+		let ACy;
+		let ACz;
+		let AC0;
+		let AC1;
+		if ACf{
+		let Sv=B+(AU/FA);let Sw=B+(AU/FB);let Sx=B+(AU/FC);let Sy=(Rz*FG)*FA;let FT=B-Sz;
+		let Kn=FT*(Sv.va_ln());let S0=Kn.va_exp();let ACk=(Sy*(B-S0))/FT;
+		let ACl=(((((((As/ FA)/ Sv)* FT)* (if (Kn<K){L}else{A}))* (if Kn< -709.0{(Kn+709.0).va_exp()}else{S0}))* J)* Sy)/ FT;
+		let S1=(R1*FH)*FB;let FU=B-S2;let Ko=FU*(Sw.va_ln());let S3=Ko.va_exp();let ACm=(S1*(B-S3))/FU;
+		let ACn=(((((((As/ FB)/ Sw)* FU)* (if (Ko<K){L}else{A}))* (if Ko< -709.0{(Ko+709.0).va_exp()}else{S3}))* J)* S1)/ FU;
+		let S4=(R3*AT)*FC;let FV=B-S5;let Kp=FV*(Sx.va_ln());let S6=Kp.va_exp();let ACo=(S4*(B-S6))/FV;
+		let ACp=(((((((As/ FC)/ Sx)* FV)* (if (Kp<K){L}else{A}))* (if Kp< -709.0{(Kp+709.0).va_exp()}else{S6}))* J)* S4)/ FV;
+		ACw=ACk;ACx=ACm;ACy=ACo;ACz=ACl;AC0=ACn;AC1=ACp;
+		}else{
+		let S7=Rz*FG;let S8=R1*FH;let S9=R3*AT;let Kq=AU*AU;let Kr=As.dot2q(AU,As,AU,A);
+		let TA=(Sz*C)/FA;let ACq=S7*(DM+(TA*Kq));let ACr=(DN+ (Kr* TA))* S7;let TB=(S2*C)/FB;
+		let ACs=S8*(DM+(TB*Kq));let ACt=(DN+ (Kr* TB))* S8;let TC=(S5*C)/FC;let ACu=S9*(DM+(TC*Kq));
+		let ACv=(DN+ (Kr* TC))* S9;
+		ACw=ACq;ACx=ACs;ACy=ACu;ACz=ACr;AC0=ACt;AC1=ACv;
+		}
+		let AC2=-((ACw+ACx)+ACy);let AC3=((ACz+ AC0)+ AC1)* J;let AC4=AV>H;
+		let ADH;
+		let ADI;
+		let ADJ;
+		let ADK;
+		let ADL;
+		let ADM;
+		if AC4{
+		let TD=B+(AV/FD);let TE=B+(AV/FE);let TF=B+(AV/FF);let TG=(R4*FI)*FD;let FW=B-TH;
+		let Ks=FW*(TD.va_ln());let TI=Ks.va_exp();let AC5=(TG*(B-TI))/FW;
+		let AC6=(((((((At/ FD)/ TD)* FW)* (if (Ks<K){L}else{A}))* (if Ks< -709.0{(Ks+709.0).va_exp()}else{TI}))* J)* TG)/ FW;
+		let TJ=(R5*FJ)*FE;let FX=B-TK;let Kt=FX*(TE.va_ln());let TL=Kt.va_exp();let AC7=(TJ*(B-TL))/FX;
+		let AC8=(((((((At/ FE)/ TE)* FX)* (if (Kt<K){L}else{A}))* (if Kt< -709.0{(Kt+709.0).va_exp()}else{TL}))* J)* TJ)/ FX;
+		let TM=(R6*AT)*FF;let FY=B-TN;let Ku=FY*(TF.va_ln());let TO=Ku.va_exp();let AC9=(TM*(B-TO))/FY;
+		let ADA=(((((((At/ FF)/ TF)* FY)* (if (Ku<K){L}else{A}))* (if Ku< -709.0{(Ku+709.0).va_exp()}else{TO}))* J)* TM)/ FY;
+		ADH=AC5;ADI=AC7;ADJ=AC9;ADK=AC6;ADL=AC8;ADM=ADA;
+		}else{
+		let TP=R4*FI;let TQ=R5*FJ;let TR=R6*AT;let Kv=AV*AV;let Kw=At.dot2q(AV,At,AV,A);
+		let TS=(TH*C)/FD;let ADB=TP*(DR+(TS*Kv));let ADC=(DS+ (Kw* TS))* TP;let TT=(TK*C)/FE;
+		let ADD=TQ*(DR+(TT*Kv));let ADE=(DS+ (Kw* TT))* TQ;let TU=(TN*C)/FF;let ADF=TR*(DR+(TU*Kv));
+		let ADG=(DS+ (Kw* TU))* TR;
+		ADH=ADB;ADI=ADD;ADJ=ADF;ADK=ADC;ADL=ADE;ADM=ADG;
+		}
+		let TV=Km* AW;let B6=H+(AW*Kl);let TW=ACa* AW;let B7=H+(AW*KZ);let V=AW;
+		let FZ=V*(-((ADH+ADI)+ADJ));let TX=(((ADK+ ADL)+ ADM)* J)* V;let Fa=V*AC2;let TY=AC3* V;
+		let ADP;
+		let ADQ;
+		if ADN{
+		let ADR=Bi==Y;
+		let ADU;
+		let ADV;
+		if ADR{
+		let ADS=Fb==H;
+		let ADY=if ADS{
+		let ADW=(B8*C)/AJ;
+		ADW
+		}else{
+		let ADX=B/(((AJ*I)/B8)+(Y/Fb));
+		ADX
+		};
+		let ADZ=Tc==H;
+		let ADc=if ADZ{
+		let ADa=(Kx*C)/AJ;
+		ADa
+		}else{
+		let ADb=B/(((AJ*I)/Kx)+(Y/Tc));
+		ADb
+		};
+		ADU=ADY;ADV=ADc;
+		}else{
+		let ADT=Fb==H;
+		let Td=if ADT{
+		let ADd=B8/AJ;
+		ADd
+		}else{
+		let ADe=B/((AJ/B8)+(Y/Fb));
+		ADe
+		};
+		ADU=Td;ADV=Td;
+		}
+		ADP=ADU;ADQ=ADV;
+		}else{
+		let ADO=Bi==Y;
+		let ADh;
+		let ADi;
+		if ADO{
+		let ADf=(B8*C)/AJ;let ADg=(Kx*C)/AJ;
+		ADh=ADf;ADi=ADg;
+		}else{
+		let Te=B8/AJ;
+		ADh=Te;ADi=Te;
+		}
+		ADP=ADh;ADQ=ADi;
+		}
+		let Ta=ADP*TZ;let Tb=ADQ*TZ;
+		let ADj=Ta>AK;
+		let Tf=if ADj{
+		Ta
+		}else{
+		AK
+		};
+		let ADk=Tb>AK;
+		let Tg=if ADk{
+		Tb
+		}else{
+		AK
+		};
+		let Fc=Th*(EK-EI);let Ti=(L2([0.0,1f64])- L2([1f64,0.0]))* Th;let Fd=Tj*(EK-EJ);
+		let Tk=(L2([0.0,1f64])- L2([1f64,0.0]))* Tj;let Fe=Tl*Ob;let Tm=Oc* Tl;
+		let To=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ Tn;let B9=H+((AE*(node_potentials[2]-EI))/Tn);
+		let Tq=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ Tp;let CA=H+((AE*(node_potentials[0]-EJ))/Tp);
+		let Ts=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ Tr;let CB=H+((AE*(node_potentials[1]-EK))/Tr);
+		let Tu=((L2([1f64,0.0])- L2([0.0,Bk]))* AE)/ Tt;let CC=H+((AE*(Ky-Bj))/Tt);
+		let Tv=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ Tf;let CD=H+((AE*(Ky-KM))/Tf);
+		let Tw=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ Tg;let CE=H+((AE*(Ky-KN))/Tg);
+		let Tx=(L2([Bk,0.0])- L2([0.0,1f64]))* Ff;let CF=H+((Bj-KM)*Ff);
+		let Ty=(L2([Bk,0.0])- L2([0.0,1f64]))* Ff;let CG=H+((Bj-KN)*Ff);let T0=DE*Tz;let ADl=Ru* Tz;
+		let T2=T1*AO;let T3=BY* C;let CH=Ba+(C*AX);let T4=Cs+ L4([T3[0],T3[1],0.0,T3[2]]);let Kz=T2/CH;
+		let K0=(Kz.abs())<D;let T5=Cu+(Kz-staged[119]);
+		let T6=Cv+ (AP* T1).dot2q(A,(T4* (if K0{F}else{A})),(-(if K0{((T2*(if K0{E}else{A}))/CH)}else{Kz})),CH);
+		let Au=(T5-R)/T;let BO=(T6- A0)/ T;let ADm=Au>(-0.6f64);
+		let Ak;
+		let Av;
+		if ADm{
+		let T7=Au-EY;let T8=((Au*T7)+EZ).sqrt();let DW=O*((Au-EX)+T8);
+		let K1=(BO+ (BO.dot2q(T7,BO,Au,A)/ (G*T8)))* O;let T9=I*DW;let UA=K1* I;
+		let UB=Au-(T9+(DW.va_ln()));let K2=T9+B;let DX=UB/K2;let K3=(DX.abs())<D;
+		let UC=(BO- (UA+ (K1/ DW))).dot2q(A,(UA* (if K3{F}else{A})),(-(if K3{((UB*(if K3{E}else{A}))/K2)}else{DX})),K2);
+		let UD=B+(BF*DX);let UE=B+(DX*UD);let ADn=(DW*UE)*T;
+		let ADo=K1.dot2q(UE,UC.dot2q(UD,(UC* BF),DX,A),DW,A)* T;
+		Ak=ADn;Av=ADo;
+		}else{
+		let UF=Au+Eb;let UG=((Au*UF)+Ec).sqrt();let Fg=C*((Au-Ea)-UG);
+		let UH=(BO- (BO.dot2q(UF,BO,Au,A)/ (G*UG)))* C;let Fh=Fg.va_exp();
+		let UI=(UH* (if (Fg<K){L}else{A}))* (if Fg< -709.0{(Fg+709.0).va_exp()}else{Fh});let UJ=I*Fh;
+		let UK=UI* I;let UL=Au-(UJ+Fg);let K4=UJ+B;let DY=UL/K4;let K5=(DY.abs())<D;
+		let UM=(BO- (UK+ UH)).dot2q(A,(UK* (if K5{F}else{A})),(-(if K5{((UL*(if K5{E}else{A}))/K4)}else{DY})),K4);
+		let UN=B+(BG*DY);let UO=B+(DY*UN);let ADp=(Fh*UO)*T;
+		let ADq=UI.dot2q(UO,UM.dot2q(UN,(UM* BG),DY,A),Fh,A)* T;
+		Ak=ADp;Av=ADq;
+		}
+		let Aw=(T5-Ab)/T;let BP=(T6- A1)/ T;let ADr=Aw>(-0.6f64);
+		let Al;
+		let Ax;
+		if ADr{
+		let UP=Aw-EY;let UQ=((Aw*UP)+EZ).sqrt();let DZ=O*((Aw-EX)+UQ);
+		let K6=(BP+ (BP.dot2q(UP,BP,Aw,A)/ (G*UQ)))* O;let UR=I*DZ;let US=K6* I;
+		let UT=Aw-(UR+(DZ.va_ln()));let K7=UR+B;let Da=UT/K7;let K8=(Da.abs())<D;
+		let UU=(BP- (US+ (K6/ DZ))).dot2q(A,(US* (if K8{F}else{A})),(-(if K8{((UT*(if K8{E}else{A}))/K7)}else{Da})),K7);
+		let UV=B+(BF*Da);let UW=B+(Da*UV);let ADs=(DZ*UW)*T;
+		let ADt=K6.dot2q(UW,UU.dot2q(UV,(UU* BF),Da,A),DZ,A)* T;
+		Al=ADs;Ax=ADt;
+		}else{
+		let UX=Aw+Eb;let UY=((Aw*UX)+Ec).sqrt();let Fi=C*((Aw-Ea)-UY);
+		let UZ=(BP- (BP.dot2q(UX,BP,Aw,A)/ (G*UY)))* C;let Fj=Fi.va_exp();
+		let Ua=(UZ* (if (Fi<K){L}else{A}))* (if Fi< -709.0{(Fi+709.0).va_exp()}else{Fj});let Ub=I*Fj;
+		let Uc=Ua* I;let Ud=Aw-(Ub+Fi);let K9=Ub+B;let Db=Ud/K9;let LA=(Db.abs())<D;
+		let Ue=(BP- (Uc+ UZ)).dot2q(A,(Uc* (if LA{F}else{A})),(-(if LA{((Ud*(if LA{E}else{A}))/K9)}else{Db})),K9);
+		let Uf=B+(BG*Db);let Ug=B+(Db*Uf);let ADu=(Fj*Ug)*T;
+		let ADv=Ua.dot2q(Ug,Ue.dot2q(Uf,(Ue* BG),Db,A),Fj,A)* T;
+		Al=ADu;Ax=ADv;
+		}
+		let Uh=Ak+B;let Ui=Al+B;let Uj=(Ak*Uh)-(Al*Ui);let LB=T0*Uj;
+		let LC=ADl.dot2q(Uj,(Av.dot2q(Uh,Av,Ak,A)- Ax.dot2q(Ui,Ax,Al,A)),T0,A);let Uk=LD*AO;
+		let LE=Uk/CH;let LF=(LE.abs())<D;let Dc=AO-LE;
+		let Fk=AP- (AP* LD).dot2q(A,(T4* (if LF{F}else{A})),(-(if LF{((Uk*(if LF{E}else{A}))/CH)}else{LE})),CH);
+		let Fl=Dc-BD;let Ul=((Fl*Fl)+Cr).sqrt();let LG=(C*((Dc+BD)+Ul)).sqrt();
+		let Um=((Fk+ (Fk.dot2q(Fl,Fk,Fl,A)/ (G*Ul)))* C)/ (G*LG);let Bg=AH+LD;let Un=(Dc-Ak)-Al;
+		let LH=(Fk- Av)- Ax;let Fm=Un-BD;let Uo=((Fm*Fm)+Cr).sqrt();let Fn=(C*((Un+BD)+Uo)).sqrt();
+		let LI=((LH+ (LH.dot2q(Fm,LH,Fm,A)/ (G*Uo)))* C)/ (G*Fn);
+		let Uu;
+		let Uv;
+		if A7{
+		let LJ=LG+Fn;let LK=Bg/LJ;let LL=(LK.abs())<D;
+		let Up=L4([AN[0],AN[1],0.0,AN[2]]).dot2q(A,((Um+ LI)* (if LL{F}else{A})),(-(if LL{((Bg*(if LL{E}else{A}))/LJ)}else{LK})),LJ);
+		let Fo=staged[121]+LK;let Uq=BW*Fn;let LM=Uq/Bg;let LN=(LM.abs())<D;
+		let Ur=AN* (if LN{F}else{A});
+		let LO=(LI* BW).dot2q(A,L4([Ur[0],Ur[1],0.0,Ur[2]]),(-(if LN{((Uq*(if LN{E}else{A}))/Bg)}else{LM})),Bg);
+		let Dd=C+LM;let Us=Ak+Al;let Ut=((Dd*Dd)+((Fo*Us)/P)).sqrt();let LP=Dd+Ut;let LQ=Fo/LP;
+		let LR=(LQ.abs())<D;
+		let ADw=Up.dot2q(A,((LO+ ((LO.dot2q(Dd,LO,Dd,A)+ (Up.dot2q(Us,(Av+ Ax),Fo,A)/ P))/ (G*Ut)))* (if LR{F}else{A})),(-(if LR{((Fo*(if LR{E}else{A}))/LP)}else{LQ})),LP);
+		Uu=LQ;Uv=ADw;
+		}else{
+		let LS=LG+Fn;let LT=Bg/LS;let LU=(LT.abs())<D;
+		let ADx=L4([AN[0],AN[1],0.0,AN[2]]).dot2q(A,((Um+ LI)* (if LU{F}else{A})),(-(if LU{((Bg*(if LU{E}else{A}))/LS)}else{LT})),LS);
+		let ADy=B+LT;
+		Uu=ADy;Uv=ADx;
+		}
+		let LV=Ak+Al;let CI=Av+ Ax;let Fp=Ak-Al;let Uw=Av- Ax;let Bh=Fp*Fp;let Fq=Uw.dot2q(Fp,Uw,Fp,A);
+		let A3=LV+B;let LW=A3*A3;let CJ=B/LW;let LX=(CJ.abs())<D;
+		let Ux=(CI.dot2q(A3,CI,A3,A)* (if LX{F}else{A})).product_div((-(if LX{((if LX{E}else{A})/LW)}else{CJ})),LW);
+		let LY=Dc>I;
+		let AD1;
+		let AD2;
+		if LY{
+		let Uy=(X*Uu)*Ai;let Uz=C*((B+(Aj*Ak))+(BM*Al));let U0=Uz*Bh;let U1=(LV+Ak)+(U0*CJ);
+		let ADz=Uy*U1;
+		let AD0=((Uv* X)* Ai).dot2q(U1,((CI+ Av)+ (((Av* Aj)+ (Ax* BM))* C).dot2q(Bh,Fq,Uz,A).dot2q(CJ,Ux,U0,A)),Uy,A);
+		AD1=ADz;AD2=AD0;
+		}else{
+		AD1=H;AD2=W;
+		}
+		let AD5;
+		let AD6;
+		if LY{
+		let U2=(X*Uu)*Ai;let U3=C*((B+(Aj*Al))+(BM*Ak));let U4=U3*Bh;let U5=(LV+Al)+(U4*CJ);
+		let AD3=U2*U5;
+		let AD4=((Uv* X)* Ai).dot2q(U5,((CI+ Ax)+ (((Ax* Aj)+ (Av* BM))* C).dot2q(Bh,Fq,U3,A).dot2q(CJ,Ux,U4,A)),U2,A);
+		AD5=AD3;AD6=AD4;
+		}else{
+		AD5=H;AD6=W;
+		}
+		let AD8;
+		let AD9;
+		if LY{
+		let AEG;
+		let AEH;
+		if A7{
+		let Le=U+((I*Ak)*X);let U6=AC+ ((Av* I)* X);let Lf=U+((I*Al)*X);let U7=AC+ ((Ax* I)* X);
+		let Di=(O+(Le/P)).sqrt();let Lg=(U6/ P)/ (G*Di);let Dj=(O+(Lf/P)).sqrt();let Lh=(U7/ P)/ (G*Dj);
+		let CN=Di+Dj;let Li=Lg+ Lh;let Lj=CN*CN;let U8=Li.dot2q(CN,Li,CN,A);let Lk=Lj*CN;
+		let Ll=B+(I*Di);let Lm=Le/Ll;let Ln=(Lm.abs())<D;let Lo=B+(I*Dj);let Lp=Lf/Lo;
+		let Lq=(Lp.abs())<D;
+		let AEA=U6.dot2q(A,((Lg* I)* (if Ln{F}else{A})),(-(if Ln{((Le*(if Ln{E}else{A}))/Ll)}else{Lm})),Ll)+ U7.dot2q(A,((Lh* I)* (if Lq{F}else{A})),(-(if Lq{((Lf*(if Lq{E}else{A}))/Lo)}else{Lp})),Lo);
+		let U9=X*Ai;let Lr=Bh/Lk;let Ls=(Lr.abs())<D;let VA=U9*Lr;let VB=Aj*(Lj+(Di*Dj));let Lt=VB/A3;
+		let Lu=(Lt.abs())<D;let VC=Lt+(I/P);
+		let AEB=(Fq.dot2q(A,(U8.dot2q(CN,Li,Lj,A)* (if Ls{F}else{A})),(-(if Ls{((Bh*(if Ls{E}else{A}))/Lk)}else{Lr})),Lk)* U9).dot2q(VC,((U8+ Lg.dot2q(Dj,Lh,Di,A))* Aj).dot2q(A,(CI* (if Lu{F}else{A})),(-(if Lu{((VB*(if Lu{E}else{A}))/A3)}else{Lt})),A3),VA,A);
+		let AEC=(Lm+Lp)+(VA*VC);let AED=AEA+ AEB;
+		AEG=AEC;AEH=AED;
+		}else{
+		let VD=X*Ai;let VE=VD*Bh;let Lv=VE/A3;let Lw=(Lv.abs())<D;let AEE=((U+Ak)+Al)+Lv;
+		let AEF=((AC+ Av)+ Ax)+ (Fq* VD).dot2q(A,(CI* (if Lw{F}else{A})),(-(if Lw{((VE*(if Lw{E}else{A}))/A3)}else{Lv})),A3);
+		AEG=AEE;AEH=AEF;
+		}
+		AD8=AEG;AD9=AEH;
+		}else{
+		let AD7=Dc>H;
+		let AEJ;
+		let AEK;
+		if AD7{
+		let AEM;
+		let AEN;
+		if A7{
+		let VF=(O+(U/P)).sqrt();let Lx=C+VF;let Ly=U/Lx;let Lz=(Ly.abs())<D;
+		let AEL=AC.dot2q(A,(((AC/ P)/ (G*VF))* (if Lz{F}else{A})),(-(if Lz{((U*(if Lz{E}else{A}))/Lx)}else{Ly})),Lx);
+		AEM=Ly;AEN=AEL;
+		}else{
+		AEM=U;AEN=AC;
+		}
+		AEJ=AEM;AEK=AEN;
+		}else{
+		let AEI=Jz>H;
+		let AEP;
+		let AEQ;
+		if AEI{
+		let VG=(O-(U/P)).sqrt();let MA=C+VG;let MB=U/MA;let MC=(MB.abs())<D;
+		let AEO=AC.dot2q(A,((((AC/ P)* J)/ (G*VG))* (if MC{F}else{A})),(-(if MC{((U*(if MC{E}else{A}))/MA)}else{MB})),MA);
+		AEP=MB;AEQ=AEO;
+		}else{
+		AEP=U;AEQ=AC;
+		}
+		AEJ=AEP;AEK=AEQ;
+		}
+		AD8=AEJ;AD9=AEK;
+		}
+		let De=AD1*CK;let Df=AD2* CK;let Dg=AD5*CK;let Dh=AD6* CK;let LZ=(-AD8)*CK;let La=(AD9* J)* CK;
+		let Lb=((-De)-Dg)-LZ;let Lc=((Df* J)- Dh)- La;let CL=AW*AAC;let Ld=CL*LB;let Fr=LC* CL;
+		let CM=H+Ld;let Am=staged[142];let Fs=(V*Lb)*Am;let Ft=(Lc* V)* Am;let AL=AF;let AM=AG;
+		let Fu=(V*((AL*Dg)+(AM*De)))*Am;let Fv=(((Dh* AL)+ (Df* AM))* V)* Am;
+		let Fw=(V*((AL*De)+(AM*Dg)))*Am;let Fx=(((Df* AL)+ (Dh* AM))* V)* Am;
+		let AES;
+		let AET;
+		if A7{
+		let VH=AI* BQ;let VI=A9- L4([VH[0],VH[1],0.0,VH[2]]);let MD=(Ay-(BQ*R))-A4;let VJ=MD>H;
 		let MF;
-		if BON!=0.0{
-		let BOO=DS==Y;
-		let BOU=if BOO{
-		let BOQ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, I));
-		let BOR=I*((CX*BOQ)+AJ);
-		BOR
+		let F0;
+		let Dk;
+		let Dl;
+		if VJ{
+		MF=An;F0=Fz;Dk=MD;Dl=VI;
 		}else{
-		let BOS=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
-		let BOT=((I*CX)*BOS)+AJ;
-		BOT
-		};
-		MF=BOU;
-		}else{
-		MF=BOP;
+		let AEU=-MD;let AEV=VI* J;
+		MF=Fz;F0=An;Dk=AEU;Dl=AEV;
 		}
-		let MG;
-		if BOV!=0.0{
-		let BOW=DS==Y;
-		let BPB=if BOW{
-		let BOY=(CX*AJ)*Y;
-		BOY
+		let MG=B+(MF*Az);let VL=F0/MF;let VM=MG/(MG+VL);let MH=Dl* C;
+		let Dm=(Dk*C)-((S*VM)*((B+(F0*Az))+VL));let VN=AA*VM;let VO=((Dm*Dm)+(VN*Dk)).sqrt();
+		let VP=Dm+VO;let VQ=MH+ ((MH.dot2q(Dm,MH,Dm,A)+ (Dl* VN))/ (G*VO));
+		let MI=((4.242640687119286f64*MF)+Dk)-VP;let MJ=S/MI;let MK=(MJ.abs())<D;let Dn=F0*(C+MJ);
+		let ML=((Dl- VQ)* (if MK{F}else{A})).product_div((-(if MK{((S*(if MK{E}else{A}))/MI)}else{MJ})),MI)* F0;
+		let MM=-VP;let VR=MM.va_exp();let VS=B-VR;
+		let VT=(((VQ* J)* (if (MM<K){L}else{A}))* (if MM< -709.0{(MM+709.0).va_exp()}else{VR}))* J;
+		let MN=Dk-VS;let VU=Dl- VT;let VV=((Dn*Dn)+MN).sqrt();let MO=Dn+VV;let CO=MN/MO;
+		let MP=(CO.abs())<D;
+		let VW=VU.dot2q(A,((ML+ ((ML.dot2q(Dn,ML,Dn,A)+ VU)/ (G*VV)))* (if MP{F}else{A})),(-(if MP{((MN*(if MP{E}else{A}))/MO)}else{CO})),MO);
+		let MQ=Dk-((CO*CO)+VS);let MR=Dl- (VW.dot2q(CO,VW,CO,A)+ VT);let MS=MQ*C;let CP=MR* C;
+		let MT=S*MG;let BR=MS+MT;
+		let AEa;
+		let AEb;
+		if VJ{
+		let VX=((BR*BR)-(AA*MQ)).sqrt();let AEW=(MS-MT)+VX;
+		let AEX=CP+ ((CP.dot2q(BR,CP,BR,A)- (MR* AA))/ (G*VX));
+		AEa=AEW;AEb=AEX;
 		}else{
-		let BOZ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
-		let BPA=(CX*AJ)*BOZ;
-		BPA
-		};
-		MG=BPB;
-		}else{
-		MG=BOX;
+		let VY=((BR*BR)-(AA*MQ)).sqrt();let AEY=-((MS-MT)+VY);
+		let AEZ=(CP+ ((CP.dot2q(BR,CP,BR,A)- (MR* AA))/ (G*VY)))* J;
+		AEa=AEY;AEb=AEZ;
 		}
-		let MH;
-		if BPC!=0.0{
-		let BPD=DS==Y;
-		let BPS=if BPD{
-		let BPP=(I*CX)*Y;
-		BPP
+		AES=AEa;AET=AEb;
 		}else{
-		let BPQ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Y, B));
-		let BPR=((I*CX)*BPQ)+AJ;
-		BPR
-		};
-		MH=BPS;
+		let VK=AI* BQ;let ME=A9- L4([VK[0],VK[1],0.0,VK[2]]);let Fy=(Ay-(BQ*R))-A4;let AER=Fy>H;
+		let AEg;
+		let AEh;
+		if AER{
+		let VZ=B+(An*Az);let MU=ME* C;let MV=S*VZ;let Do=(Fy*C)-(MV*VZ);let Va=(Do*Do).sqrt();
+		let MW=-(Do+Va);let Vb=MW.va_exp();let Vc=Fy-(B-Vb);
+		let Vd=ME- (((((MU+ (MU.dot2q(Do,MU,Do,A)/ (G*Va)))* J)* (if (MW<K){L}else{A}))* (if MW< -709.0{(MW+709.0).va_exp()}else{Vb}))* J);
+		let Ve=Vc*C;let MX=Vd* C;let F1=Ve+MV;let Vf=((F1*F1)-(AA*Vc)).sqrt();let AEc=(Ve-MV)+Vf;
+		let AEd=MX+ ((MX.dot2q(F1,MX,F1,A)- (Vd* AA))/ (G*Vf));
+		AEg=AEc;AEh=AEd;
 		}else{
-		MH=BPE;
+		let F2=-Fy;let F3=ME* J;let MY=F3* C;let Dp=(F2*C)-(S*(B+(An*Az)));
+		let Vg=((Dp*Dp)+(AA*F2)).sqrt();let MZ=An*C;let Ma=-(Dp+Vg);let Vh=Ma.va_exp();let Vi=B-Vh;
+		let Vj=((((MY+ ((MY.dot2q(Dp,MY,Dp,A)+ (F3* AA))/ (G*Vg)))* J)* (if (Ma<K){L}else{A}))* (if Ma< -709.0{(Ma+709.0).va_exp()}else{Vh}))* J;
+		let Mb=F2-Vi;let Vk=F3- Vj;let Vl=((MZ*MZ)+Mb).sqrt();let Mc=MZ+Vl;let CQ=Mb/Mc;
+		let Md=(CQ.abs())<D;
+		let Vm=Vk.dot2q(A,((Vk/ (G*Vl))* (if Md{F}else{A})),(-(if Md{((Mb*(if Md{E}else{A}))/Mc)}else{CQ})),Mc);
+		let AEe=-(F2-((CQ*CQ)+Vi));let AEf=(F3- (Vm.dot2q(CQ,Vm,CQ,A)+ Vj))* J;
+		AEg=AEe;AEh=AEf;
 		}
-		let AU=Z*(JW-YI);let BS=(L2([1f64,0.0])- L2([0.0,1f64]))* Z;let AV=Z*(JX-YJ);
-		let BT=(L2([1f64,0.0])- L2([0.0,1f64]))* Z;let ARE=((BNH*ME)+(BNI*MF))+(BNJ*AT);let HQ=-AU;
-		let HR=BS* J;let YK=HQ*MI;let YL=(-(HQ+parameters[185]))*MI;let ARF=YL.va_exp();
-		let ARH=B+(ARG*ARF);let ARI=YK.va_exp();let ARJ=ARE*(B-ARI);
-		let BPF=((((((HR* MI)* (if (YK<K){L}else{A}))* (if YK< -709.0{(YK+709.0).va_exp()}else{ARI}))* J)* ARE)).product_sum_div(ARH,(((((HR* J)* MI)* (if (YL<K){L}else{A}))* (if YL< -709.0{(YL+709.0).va_exp()}else{ARF}))* ARG),ARJ,A);
-		let YM=(AU*HO)/N;let YN=(BS* HO)/ N;let ARK=ME*BNN;let ARL=(YM/AQN)*YO;
-		let MJ=if !((YO+AU)).is_nan()&&((YO+AU)>=AK||(AK).is_nan()){(YO+AU)}else{AK};let HS=ARL/MJ;
-		let YQ=(HS.abs())<D;let ARM=HS.va_exp();
-		let BPG=((((YN/ AQN)* YO)).product_sum_div(A,((if (MJ==AK){YP}else{BS})* (if YQ{F}else{A})),(-(if YQ{((ARL*(if YQ{E}else{A}))/MJ)}else{HS})),MJ))* (if (HS<K){L}else{A});
-		let ARN=MF*BNO;let ARO=(YM/AQO)*YR;
-		let MK=if !((YR+AU)).is_nan()&&((YR+AU)>=AK||(AK).is_nan()){(YR+AU)}else{AK};let HT=ARO/MK;
-		let YS=(HT.abs())<D;let ARP=HT.va_exp();
-		let BPH=((((YN/ AQO)* YR)).product_sum_div(A,((if (MK==AK){YP}else{BS})* (if YS{F}else{A})),(-(if YS{((ARO*(if YS{E}else{A}))/MK)}else{HT})),MK))* (if (HT<K){L}else{A});
-		let ARQ=AT*BNP;let ARR=(YM/AQP)*YT;
-		let ML=if !((YT+AU)).is_nan()&&((YT+AU)>=AK||(AK).is_nan()){(YT+AU)}else{AK};let HU=ARR/ML;
-		let YU=(HU.abs())<D;let ARS=HU.va_exp();
-		let BPI=((((YN/ AQP)* YT)).product_sum_div(A,((if (ML==AK){YP}else{BS})* (if YU{F}else{A})),(-(if YU{((ARR*(if YU{E}else{A}))/ML)}else{HU})),ML))* (if (HU<K){L}else{A});
-		let YV=((ARJ*ARH)+(AU*MM))+(((ARK*(ARM-B))+(ARN*(ARP-B)))+(ARQ*(ARS-B)));
-		let BPJ=(BPF+ (BS* MM))+ ((((BPG* (if HS< -709.0{(HS+709.0).va_exp()}else{ARM}))* ARK)+ ((BPH* (if HT< -709.0{(HT+709.0).va_exp()}else{ARP}))* ARN))+ ((BPI* (if HU< -709.0{(HU+709.0).va_exp()}else{ARS}))* ARQ));
-		let ART=((BNK*MG)+(BNL*MH))+(BNM*AT);let HV=-AV;let HW=BT* J;let YW=HV*MN;
-		let YX=(-(HV+parameters[222]))*MN;let ARU=YX.va_exp();let ARW=B+(ARV*ARU);let ARX=YW.va_exp();
-		let ARY=ART*(B-ARX);
-		let BPK=((((((HW* MN)* (if (YW<K){L}else{A}))* (if YW< -709.0{(YW+709.0).va_exp()}else{ARX}))* J)* ART)).product_sum_div(ARW,(((((HW* J)* MN)* (if (YX<K){L}else{A}))* (if YX< -709.0{(YX+709.0).va_exp()}else{ARU}))* ARV),ARY,A);
-		let YY=(AV*HO)/N;let YZ=(BT* HO)/ N;let ARZ=MG*BNQ;let ASA=(YY/AQQ)*ZA;
-		let MO=if !((ZA+AV)).is_nan()&&((ZA+AV)>=AK||(AK).is_nan()){(ZA+AV)}else{AK};let HX=ASA/MO;
-		let ZC=(HX.abs())<D;let ASB=HX.va_exp();
-		let BPL=((((YZ/ AQQ)* ZA)).product_sum_div(A,((if (MO==AK){ZB}else{BT})* (if ZC{F}else{A})),(-(if ZC{((ASA*(if ZC{E}else{A}))/MO)}else{HX})),MO))* (if (HX<K){L}else{A});
-		let ASC=MH*BNR;let ASD=(YY/AQR)*ZD;
-		let MP=if !((ZD+AV)).is_nan()&&((ZD+AV)>=AK||(AK).is_nan()){(ZD+AV)}else{AK};let HY=ASD/MP;
-		let ZE=(HY.abs())<D;let ASE=HY.va_exp();
-		let BPM=((((YZ/ AQR)* ZD)).product_sum_div(A,((if (MP==AK){ZB}else{BT})* (if ZE{F}else{A})),(-(if ZE{((ASD*(if ZE{E}else{A}))/MP)}else{HY})),MP))* (if (HY<K){L}else{A});
-		let ASF=AT*BNS;let ASG=(YY/AQS)*ZF;
-		let MQ=if !((ZF+AV)).is_nan()&&((ZF+AV)>=AK||(AK).is_nan()){(ZF+AV)}else{AK};let HZ=ASG/MQ;
-		let ZG=(HZ.abs())<D;let ASH=HZ.va_exp();
-		let BPN=((((YZ/ AQS)* ZF)).product_sum_div(A,((if (MQ==AK){ZB}else{BT})* (if ZG{F}else{A})),(-(if ZG{((ASG*(if ZG{E}else{A}))/MQ)}else{HZ})),MQ))* (if (HZ<K){L}else{A});
-		let ZH=((ARY*ARW)+(AV*MM))+(((ARZ*(ASB-B))+(ASC*(ASE-B)))+(ASF*(ASH-B)));
-		let ZI=(BPK+ (BT* MM))+ ((((BPL* (if HX< -709.0{(HX+709.0).va_exp()}else{ASB}))* ARZ)+ ((BPM* (if HY< -709.0{(HY+709.0).va_exp()}else{ASE}))* ASC))+ ((BPN* (if HZ< -709.0{(HZ+709.0).va_exp()}else{ASH}))* ASF));
-		let BPO=AU>H;
-		let BQF;
-		let BQG;
-		let BQH;
-		let BQI;
-		let BQJ;
-		let BQK;
-		if BPO{
-		let ASI=B+(AU/LY);let ASJ=B+(AU/LZ);let ASK=B+(AU/MA);let ASL=(AQC*ME)*LY;let MR=B-ASM;
-		let ZJ=MR*(ASI.va_ln());let ASN=ZJ.va_exp();let BPT=(ASL*(B-ASN))/MR;
-		let BPU=(((((((BS/ LY)/ ASI)* MR)* (if (ZJ<K){L}else{A}))* (if ZJ< -709.0{(ZJ+709.0).va_exp()}else{ASN}))* J)* ASL)/ MR;
-		let ASO=(AQE*MF)*LZ;let MS=B-ASP;let ZK=MS*(ASJ.va_ln());let ASQ=ZK.va_exp();
-		let BPV=(ASO*(B-ASQ))/MS;
-		let BPW=(((((((BS/ LZ)/ ASJ)* MS)* (if (ZK<K){L}else{A}))* (if ZK< -709.0{(ZK+709.0).va_exp()}else{ASQ}))* J)* ASO)/ MS;
-		let ASR=(AQG*AT)*MA;let MT=B-ASS;let ZL=MT*(ASK.va_ln());let AST=ZL.va_exp();
-		let BPX=(ASR*(B-AST))/MT;
-		let BPY=(((((((BS/ MA)/ ASK)* MT)* (if (ZL<K){L}else{A}))* (if ZL< -709.0{(ZL+709.0).va_exp()}else{AST}))* J)* ASR)/ MT;
-		BQF=BPT;BQG=BPV;BQH=BPX;BQI=BPU;BQJ=BPW;BQK=BPY;
-		}else{
-		let ASU=AQC*ME;let ASV=AQE*MF;let ASW=AQG*AT;let ZM=AU*AU;
-		let ZN=(BS).product_sum_div(AU,BS,AU,A);let ASX=(ASM*C)/LY;let BPZ=ASU*(HQ+(ASX*ZM));
-		let BQA=(HR+ (ZN* ASX))* ASU;let ASY=(ASP*C)/LZ;let BQB=ASV*(HQ+(ASY*ZM));
-		let BQC=(HR+ (ZN* ASY))* ASV;let ASZ=(ASS*C)/MA;let BQD=ASW*(HQ+(ASZ*ZM));
-		let BQE=(HR+ (ZN* ASZ))* ASW;
-		BQF=BPZ;BQG=BQB;BQH=BQD;BQI=BQA;BQJ=BQC;BQK=BQE;
+		AES=AEg;AET=AEh;
 		}
-		let BQL=-((BQF+BQG)+BQH);let BQM=((BQI+ BQJ)+ BQK)* J;let BQN=AV>H;
-		let BRA;
-		let BRB;
-		let BRC;
-		let BRD;
-		let BRE;
-		let BRF;
-		if BQN{
-		let ATA=B+(AV/MB);let ATB=B+(AV/MC);let ATC=B+(AV/MD);let ATD=(AQH*MG)*MB;let MU=B-ATE;
-		let ZO=MU*(ATA.va_ln());let ATF=ZO.va_exp();let BQO=(ATD*(B-ATF))/MU;
-		let BQP=(((((((BT/ MB)/ ATA)* MU)* (if (ZO<K){L}else{A}))* (if ZO< -709.0{(ZO+709.0).va_exp()}else{ATF}))* J)* ATD)/ MU;
-		let ATG=(AQI*MH)*MC;let MV=B-ATH;let ZP=MV*(ATB.va_ln());let ATI=ZP.va_exp();
-		let BQQ=(ATG*(B-ATI))/MV;
-		let BQR=(((((((BT/ MC)/ ATB)* MV)* (if (ZP<K){L}else{A}))* (if ZP< -709.0{(ZP+709.0).va_exp()}else{ATI}))* J)* ATG)/ MV;
-		let ATJ=(AQJ*AT)*MD;let MW=B-ATK;let ZQ=MW*(ATC.va_ln());let ATL=ZQ.va_exp();
-		let BQS=(ATJ*(B-ATL))/MW;
-		let BQT=(((((((BT/ MD)/ ATC)* MW)* (if (ZQ<K){L}else{A}))* (if ZQ< -709.0{(ZQ+709.0).va_exp()}else{ATL}))* J)* ATJ)/ MW;
-		BRA=BQO;BRB=BQQ;BRC=BQS;BRD=BQP;BRE=BQR;BRF=BQT;
+		let AEj;
+		let AEk;
+		if A7{
+		let Vn=Ae* BQ;let Vo=A9- L4([Vn[0],Vn[1],0.0,Vn[2]]);let Me=(Ay-(BQ*Ap))-A4;let Vp=Me>H;
+		let Ml;
+		let GP;
+		let Du;
+		let Dv;
+		if Vp{
+		Ml=An;GP=Fz;Du=Me;Dv=Vo;
 		}else{
-		let ATM=AQH*MG;let ATN=AQI*MH;let ATO=AQJ*AT;let ZR=AV*AV;
-		let ZS=(BT).product_sum_div(AV,BT,AV,A);let ATP=(ATE*C)/MB;let BQU=ATM*(HV+(ATP*ZR));
-		let BQV=(HW+ (ZS* ATP))* ATM;let ATQ=(ATH*C)/MC;let BQW=ATN*(HV+(ATQ*ZR));
-		let BQX=(HW+ (ZS* ATQ))* ATN;let ATR=(ATK*C)/MD;let BQY=ATO*(HV+(ATR*ZR));
-		let BQZ=(HW+ (ZS* ATR))* ATO;
-		BRA=BQU;BRB=BQW;BRC=BQY;BRD=BQV;BRE=BQX;BRF=BQZ;
+		let AEl=-Me;let AEm=Vo* J;
+		Ml=Fz;GP=An;Du=AEl;Dv=AEm;
 		}
-		let ATS=ZI* AW;let EQ=H+(AW*ZH);let ATT=BPJ* AW;let ER=H+(AW*YV);let V=AW;
-		let MX=V*(-((BRA+BRB)+BRC));let ATU=(((BRD+ BRE)+ BRF)* J)* V;let MY=V*BQL;let ATV=BQM* V;
-		let BRI;
-		let BRJ;
-		if BRG{
-		let BRK=DS==Y;
-		let BRN;
-		let BRO;
-		if BRK{
-		let BRL=MZ==H;
-		let BRR=if BRL{
-		let BRP=(ES*C)/AJ;
-		BRP
+		let Mm=B+(Ml*Az);let V5=GP/Ml;let V6=Mm/(Mm+V5);let Mn=Dv* C;
+		let Dw=(Du*C)-((S*V6)*((B+(GP*Az))+V5));let V7=AA*V6;let V8=((Dw*Dw)+(V7*Du)).sqrt();
+		let V9=Dw+V8;let WA=Mn+ ((Mn.dot2q(Dw,Mn,Dw,A)+ (Dv* V7))/ (G*V8));
+		let Mo=((4.242640687119286f64*Ml)+Du)-V9;let Mp=S/Mo;let Mq=(Mp.abs())<D;let Dx=GP*(C+Mp);
+		let Mr=((Dv- WA)* (if Mq{F}else{A})).product_div((-(if Mq{((S*(if Mq{E}else{A}))/Mo)}else{Mp})),Mo)* GP;
+		let Ms=-V9;let WB=Ms.va_exp();let WC=B-WB;
+		let WD=(((WA* J)* (if (Ms<K){L}else{A}))* (if Ms< -709.0{(Ms+709.0).va_exp()}else{WB}))* J;
+		let Mt=Du-WC;let WE=Dv- WD;let WF=((Dx*Dx)+Mt).sqrt();let Mu=Dx+WF;let CR=Mt/Mu;
+		let Mv=(CR.abs())<D;
+		let WG=WE.dot2q(A,((Mr+ ((Mr.dot2q(Dx,Mr,Dx,A)+ WE)/ (G*WF)))* (if Mv{F}else{A})),(-(if Mv{((Mt*(if Mv{E}else{A}))/Mu)}else{CR})),Mu);
+		let Mw=Du-((CR*CR)+WC);let Mx=Dv- (WG.dot2q(CR,WG,CR,A)+ WD);let My=Mw*C;let CS=Mx* C;
+		let Mz=S*Mm;let BS=My+Mz;
+		let AEr;
+		let AEs;
+		if Vp{
+		let WH=((BS*BS)-(AA*Mw)).sqrt();let AEn=(My-Mz)+WH;
+		let AEo=CS+ ((CS.dot2q(BS,CS,BS,A)- (Mx* AA))/ (G*WH));
+		AEr=AEn;AEs=AEo;
 		}else{
-		let BRQ=B/(((AJ*I)/ES)+(Y/MZ));
-		BRQ
-		};
-		let BRS=ATZ==H;
-		let BRV=if BRS{
-		let BRT=(ZT*C)/AJ;
-		BRT
-		}else{
-		let BRU=B/(((AJ*I)/ZT)+(Y/ATZ));
-		BRU
-		};
-		BRN=BRR;BRO=BRV;
-		}else{
-		let BRM=MZ==H;
-		let AUA=if BRM{
-		let BRW=ES/AJ;
-		BRW
-		}else{
-		let BRX=B/((AJ/ES)+(Y/MZ));
-		BRX
-		};
-		BRN=AUA;BRO=AUA;
+		let WI=((BS*BS)-(AA*Mw)).sqrt();let AEp=-((My-Mz)+WI);
+		let AEq=(CS+ ((CS.dot2q(BS,CS,BS,A)- (Mx* AA))/ (G*WI)))* J;
+		AEr=AEp;AEs=AEq;
 		}
-		BRI=BRN;BRJ=BRO;
+		AEj=AEr;AEk=AEs;
 		}else{
-		let BRH=DS==Y;
-		let BSA;
-		let BSB;
-		if BRH{
-		let BRY=(ES*C)/AJ;let BRZ=(ZT*C)/AJ;
-		BSA=BRY;BSB=BRZ;
+		let Vq=Ae* BQ;let Mf=A9- L4([Vq[0],Vq[1],0.0,Vq[2]]);let F4=(Ay-(BQ*Ap))-A4;let AEi=F4>H;
+		let AEx;
+		let AEy;
+		if AEi{
+		let WJ=B+(An*Az);let M0=Mf* C;let M1=S*WJ;let Dy=(F4*C)-(M1*WJ);let WK=(Dy*Dy).sqrt();
+		let M2=-(Dy+WK);let WL=M2.va_exp();let WM=F4-(B-WL);
+		let WN=Mf- (((((M0+ (M0.dot2q(Dy,M0,Dy,A)/ (G*WK)))* J)* (if (M2<K){L}else{A}))* (if M2< -709.0{(M2+709.0).va_exp()}else{WL}))* J);
+		let WO=WM*C;let M3=WN* C;let GQ=WO+M1;let WP=((GQ*GQ)-(AA*WM)).sqrt();let AEt=(WO-M1)+WP;
+		let AEu=M3+ ((M3.dot2q(GQ,M3,GQ,A)- (WN* AA))/ (G*WP));
+		AEx=AEt;AEy=AEu;
 		}else{
-		let AUB=ES/AJ;
-		BSA=AUB;BSB=AUB;
+		let GR=-F4;let GS=Mf* J;let M4=GS* C;let Dz=(GR*C)-(S*(B+(An*Az)));
+		let WQ=((Dz*Dz)+(AA*GR)).sqrt();let M5=An*C;let M6=-(Dz+WQ);let WR=M6.va_exp();let WS=B-WR;
+		let WT=((((M4+ ((M4.dot2q(Dz,M4,Dz,A)+ (GS* AA))/ (G*WQ)))* J)* (if (M6<K){L}else{A}))* (if M6< -709.0{(M6+709.0).va_exp()}else{WR}))* J;
+		let M7=GR-WS;let WU=GS- WT;let WV=((M5*M5)+M7).sqrt();let M8=M5+WV;let CT=M7/M8;
+		let M9=(CT.abs())<D;
+		let WW=WU.dot2q(A,((WU/ (G*WV))* (if M9{F}else{A})),(-(if M9{((M7*(if M9{E}else{A}))/M8)}else{CT})),M8);
+		let AEv=-(GR-((CT*CT)+WS));let AEw=(GS- (WW.dot2q(CT,WW,CT,A)+ WT))* J;
+		AEx=AEv;AEy=AEw;
 		}
-		BRI=BSA;BRJ=BSB;
+		AEj=AEx;AEk=AEy;
 		}
-		let ATX=BRI*ATW;let ATY=BRJ*ATW;
-		let BSC=ATX>AK;
-		let AUC=if BSC{
-		ATX
-		}else{
-		AK
-		};
-		let BSD=ATY>AK;
-		let AUD=if BSD{
-		ATY
-		}else{
-		AK
-		};
-		let NA=AUE*(JY-JW);let AUF=(L2([0.0,1f64])- L2([1f64,0.0]))* AUE;let NB=AUG*(JY-JX);
-		let AUH=(L2([0.0,1f64])- L2([1f64,0.0]))* AUG;let NC=AUI*AIB;let AUJ=AIC* AUI;
-		let AUL=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ AUK;let ET=H+((AE*(node_potentials[2]-JW))/AUK);
-		let AUN=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ AUM;let EU=H+((AE*(node_potentials[0]-JX))/AUM);
-		let AUP=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ AUO;let EV=H+((AE*(node_potentials[1]-JY))/AUO);
-		let AUR=((L2([1f64,0.0])- L2([0.0,DU]))* AE)/ AUQ;let EW=H+((AE*(ZU-DT))/AUQ);
-		let AUS=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ AUC;let EX=H+((AE*(ZU-YI))/AUC);
-		let AUT=((L2([1f64,0.0])- L2([0.0,1f64]))* AE)/ AUD;let EY=H+((AE*(ZU-YJ))/AUD);
-		let AUU=(L2([DU,0.0])- L2([0.0,1f64]))* ND;let EZ=H+((DT-YI)*ND);
-		let AUV=(L2([DU,0.0])- L2([0.0,1f64]))* ND;let FA=H+((DT-YJ)*ND);let AUX=HI*AUW;
-		let BSE=APX* AUW;let AUZ=AUY*AO;let AVA=DI* C;let FB=DK+(C*AX);
-		let AVB=GM+ L4([AVA[0],AVA[1],0.0,AVA[2]]);let ZV=AUZ/FB;let ZW=(ZV.abs())<D;
-		let AVC=GO+(ZV-staged[119]);
-		let AVD=GP+ (((AP* AUY)).product_sum_div(A,(AVB* (if ZW{F}else{A})),(-(if ZW{((AUZ*(if ZW{E}else{A}))/FB)}else{ZV})),FB));
-		let BU=(AVC-R)/T;let CY=(AVD- CA)/ T;let BSF=BU>(-0.6f64);
-		let BK;
-		let BV;
-		if BSF{
-		let AVE=BU-KM;let AVF=((BU*AVE)+KN).sqrt();let IA=O*((BU-KL)+AVF);
-		let ZX=(CY+ (((CY).product_sum_div(AVE,CY,BU,A))/ (G*AVF)))* O;let AVG=I*IA;let AVH=ZX* I;
-		let AVI=BU-(AVG+(IA.va_ln()));let ZY=AVG+B;let IB=AVI/ZY;let ZZ=(IB.abs())<D;
-		let AVJ=((CY- (AVH+ (ZX/ IA)))).product_sum_div(A,(AVH* (if ZZ{F}else{A})),(-(if ZZ{((AVI*(if ZZ{E}else{A}))/ZY)}else{IB})),ZY);
-		let AVK=B+(CP*IB);let AVL=B+(IB*AVK);let BSG=(IA*AVL)*T;
-		let BSH=((ZX).product_sum_div(AVL,((AVJ).product_sum_div(AVK,(AVJ* CP),IB,A)),IA,A))* T;
-		BK=BSG;BV=BSH;
-		}else{
-		let AVM=BU+KP;let AVN=((BU*AVM)+KQ).sqrt();let NE=C*((BU-KO)-AVN);
-		let AVO=(CY- (((CY).product_sum_div(AVM,CY,BU,A))/ (G*AVN)))* C;let NF=NE.va_exp();
-		let AVP=(AVO* (if (NE<K){L}else{A}))* (if NE< -709.0{(NE+709.0).va_exp()}else{NF});let AVQ=I*NF;
-		let AVR=AVP* I;let AVS=BU-(AVQ+NE);let AAA=AVQ+B;let IC=AVS/AAA;let AAB=(IC.abs())<D;
-		let AVT=((CY- (AVR+ AVO))).product_sum_div(A,(AVR* (if AAB{F}else{A})),(-(if AAB{((AVS*(if AAB{E}else{A}))/AAA)}else{IC})),AAA);
-		let AVU=B+(CQ*IC);let AVV=B+(IC*AVU);let BSI=(NF*AVV)*T;
-		let BSJ=((AVP).product_sum_div(AVV,((AVT).product_sum_div(AVU,(AVT* CQ),IC,A)),NF,A))* T;
-		BK=BSI;BV=BSJ;
-		}
-		let BW=(AVC-BB)/T;let CZ=(AVD- CB)/ T;let BSK=BW>(-0.6f64);
-		let BL;
-		let BX;
-		if BSK{
-		let AVW=BW-KM;let AVX=((BW*AVW)+KN).sqrt();let ID=O*((BW-KL)+AVX);
-		let AAC=(CZ+ (((CZ).product_sum_div(AVW,CZ,BW,A))/ (G*AVX)))* O;let AVY=I*ID;let AVZ=AAC* I;
-		let AWA=BW-(AVY+(ID.va_ln()));let AAD=AVY+B;let IE=AWA/AAD;let AAE=(IE.abs())<D;
-		let AWB=((CZ- (AVZ+ (AAC/ ID)))).product_sum_div(A,(AVZ* (if AAE{F}else{A})),(-(if AAE{((AWA*(if AAE{E}else{A}))/AAD)}else{IE})),AAD);
-		let AWC=B+(CP*IE);let AWD=B+(IE*AWC);let BSL=(ID*AWD)*T;
-		let BSM=((AAC).product_sum_div(AWD,((AWB).product_sum_div(AWC,(AWB* CP),IE,A)),ID,A))* T;
-		BL=BSL;BX=BSM;
-		}else{
-		let AWE=BW+KP;let AWF=((BW*AWE)+KQ).sqrt();let NG=C*((BW-KO)-AWF);
-		let AWG=(CZ- (((CZ).product_sum_div(AWE,CZ,BW,A))/ (G*AWF)))* C;let NH=NG.va_exp();
-		let AWH=(AWG* (if (NG<K){L}else{A}))* (if NG< -709.0{(NG+709.0).va_exp()}else{NH});let AWI=I*NH;
-		let AWJ=AWH* I;let AWK=BW-(AWI+NG);let AAF=AWI+B;let IF=AWK/AAF;let AAG=(IF.abs())<D;
-		let AWL=((CZ- (AWJ+ AWG))).product_sum_div(A,(AWJ* (if AAG{F}else{A})),(-(if AAG{((AWK*(if AAG{E}else{A}))/AAF)}else{IF})),AAF);
-		let AWM=B+(CQ*IF);let AWN=B+(IF*AWM);let BSN=(NH*AWN)*T;
-		let BSO=((AWH).product_sum_div(AWN,((AWL).product_sum_div(AWM,(AWL* CQ),IF,A)),NH,A))* T;
-		BL=BSN;BX=BSO;
-		}
-		let AWO=BK+B;let AWP=BL+B;let AWQ=(BK*AWO)-(BL*AWP);let AAH=AUX*AWQ;
-		let AAI=(BSE).product_sum_div(AWQ,(((BV).product_sum_div(AWO,BV,BK,A))- ((BX).product_sum_div(AWP,BX,BL,A))),AUX,A);
-		let AWR=AAJ*AO;let AAK=AWR/FB;let AAL=(AAK.abs())<D;let IG=AO-AAK;
-		let NI=AP- (((AP* AAJ)).product_sum_div(A,(AVB* (if AAL{F}else{A})),(-(if AAL{((AWR*(if AAL{E}else{A}))/FB)}else{AAK})),FB));
-		let NJ=IG-CN;let AWS=((NJ*NJ)+GL).sqrt();let AAM=(C*((IG+CN)+AWS)).sqrt();
-		let AWT=((NI+ (((NI).product_sum_div(NJ,NI,NJ,A))/ (G*AWS)))* C)/ (G*AAM);let DQ=AH+AAJ;
-		let AWU=(IG-BK)-BL;let AAN=(NI- BV)- BX;let NK=AWU-CN;let AWV=((NK*NK)+GL).sqrt();
-		let NL=(C*((AWU+CN)+AWV)).sqrt();
-		let AAO=((AAN+ (((AAN).product_sum_div(NK,AAN,NK,A))/ (G*AWV)))* C)/ (G*NL);
-		let AXB;
-		let AXC;
-		if CH{
-		let AAP=AAM+NL;let AAQ=DQ/AAP;let AAR=(AAQ.abs())<D;
-		let AWW=(L4([AN[0],AN[1],0.0,AN[2]])).product_sum_div(A,((AWT+ AAO)* (if AAR{F}else{A})),(-(if AAR{((DQ*(if AAR{E}else{A}))/AAP)}else{AAQ})),AAP);
-		let NM=staged[121]+AAQ;let AWX=DG*NL;let AAS=AWX/DQ;let AAT=(AAS.abs())<D;
-		let AWY=AN* (if AAT{F}else{A});
-		let AAU=((AAO* DG)).product_sum_div(A,L4([AWY[0],AWY[1],0.0,AWY[2]]),(-(if AAT{((AWX*(if AAT{E}else{A}))/DQ)}else{AAS})),DQ);
-		let IH=C+AAS;let AWZ=BK+BL;let AXA=((IH*IH)+((NM*AWZ)/P)).sqrt();let AAV=IH+AXA;let AAW=NM/AAV;
-		let AAX=(AAW.abs())<D;
-		let BSP=(AWW).product_sum_div(A,((AAU+ ((((AAU).product_sum_div(IH,AAU,IH,A))+ (((AWW).product_sum_div(AWZ,(BV+ BX),NM,A))/ P))/ (G*AXA)))* (if AAX{F}else{A})),(-(if AAX{((NM*(if AAX{E}else{A}))/AAV)}else{AAW})),AAV);
-		AXB=AAW;AXC=BSP;
-		}else{
-		let AAY=AAM+NL;let AAZ=DQ/AAY;let ABA=(AAZ.abs())<D;
-		let BSQ=(L4([AN[0],AN[1],0.0,AN[2]])).product_sum_div(A,((AWT+ AAO)* (if ABA{F}else{A})),(-(if ABA{((DQ*(if ABA{E}else{A}))/AAY)}else{AAZ})),AAY);
-		let BSR=B+AAZ;
-		AXB=BSR;AXC=BSQ;
-		}
-		let ABB=BK+BL;let FC=BV+ BX;let NN=BK-BL;let AXD=BV- BX;let DR=NN*NN;
-		let NO=(AXD).product_sum_div(NN,AXD,NN,A);let CD=ABB+B;let ABC=CD*CD;let FD=B/ABC;
-		let ABD=(FD.abs())<D;
-		let AXE=((((FC).product_sum_div(CD,FC,CD,A))* (if ABD{F}else{A}))).product_div((-(if ABD{((if ABD{E}else{A})/ABC)}else{FD})),ABC);
-		let ABE=IG>I;
-		let BSU;
-		let BSV;
-		if ABE{
-		let AXF=(X*AXB)*BI;let AXG=C*((B+(BJ*BK))+(CW*BL));let AXH=AXG*DR;let AXI=(ABB+BK)+(AXH*FD);
-		let BSS=AXF*AXI;
-		let BST=(((AXC* X)* BI)).product_sum_div(AXI,((FC+ BV)+ (((((((BV* BJ)+ (BX* CW))* C)).product_sum_div(DR,NO,AXG,A))).product_sum_div(FD,AXE,AXH,A))),AXF,A);
-		BSU=BSS;BSV=BST;
-		}else{
-		BSU=H;BSV=W;
-		}
-		let BSY;
-		let BSZ;
-		if ABE{
-		let AXJ=(X*AXB)*BI;let AXK=C*((B+(BJ*BL))+(CW*BK));let AXL=AXK*DR;let AXM=(ABB+BL)+(AXL*FD);
-		let BSW=AXJ*AXM;
-		let BSX=(((AXC* X)* BI)).product_sum_div(AXM,((FC+ BX)+ (((((((BX* BJ)+ (BV* CW))* C)).product_sum_div(DR,NO,AXK,A))).product_sum_div(FD,AXE,AXL,A))),AXJ,A);
-		BSY=BSW;BSZ=BSX;
-		}else{
-		BSY=H;BSZ=W;
-		}
-		let BTB;
-		let BTC;
-		if ABE{
-		let BTJ;
-		let BTK;
-		if CH{
-		let ABK=U+((I*BK)*X);let AXN=AC+ ((BV* I)* X);let ABL=U+((I*BL)*X);let AXO=AC+ ((BX* I)* X);
-		let IM=(O+(ABK/P)).sqrt();let ABM=(AXN/ P)/ (G*IM);let IN=(O+(ABL/P)).sqrt();
-		let ABN=(AXO/ P)/ (G*IN);let FH=IM+IN;let ABO=ABM+ ABN;let ABP=FH*FH;
-		let AXP=(ABO).product_sum_div(FH,ABO,FH,A);let ABQ=ABP*FH;let ABR=B+(I*IM);let ABS=ABK/ABR;
-		let ABT=(ABS.abs())<D;let ABU=B+(I*IN);let ABV=ABL/ABU;let ABW=(ABV.abs())<D;
-		let BTD=((AXN).product_sum_div(A,((ABM* I)* (if ABT{F}else{A})),(-(if ABT{((ABK*(if ABT{E}else{A}))/ABR)}else{ABS})),ABR))+ ((AXO).product_sum_div(A,((ABN* I)* (if ABW{F}else{A})),(-(if ABW{((ABL*(if ABW{E}else{A}))/ABU)}else{ABV})),ABU));
-		let AXQ=X*BI;let ABX=DR/ABQ;let ABY=(ABX.abs())<D;let AXR=AXQ*ABX;let AXS=BJ*(ABP+(IM*IN));
-		let ABZ=AXS/CD;let ACA=(ABZ.abs())<D;let AXT=ABZ+(I/P);
-		let BTE=((((NO).product_sum_div(A,(((AXP).product_sum_div(FH,ABO,ABP,A))* (if ABY{F}else{A})),(-(if ABY{((DR*(if ABY{E}else{A}))/ABQ)}else{ABX})),ABQ))* AXQ)).product_sum_div(AXT,((((AXP+ ((ABM).product_sum_div(IN,ABN,IM,A)))* BJ)).product_sum_div(A,(FC* (if ACA{F}else{A})),(-(if ACA{((AXS*(if ACA{E}else{A}))/CD)}else{ABZ})),CD)),AXR,A);
-		let BTF=(ABS+ABV)+(AXR*AXT);let BTG=BTD+ BTE;
-		BTJ=BTF;BTK=BTG;
-		}else{
-		let AXU=X*BI;let AXV=AXU*DR;let ACB=AXV/CD;let ACC=(ACB.abs())<D;let BTH=((U+BK)+BL)+ACB;
-		let BTI=((AC+ BV)+ BX)+ (((NO* AXU)).product_sum_div(A,(FC* (if ACC{F}else{A})),(-(if ACC{((AXV*(if ACC{E}else{A}))/CD)}else{ACB})),CD));
-		BTJ=BTH;BTK=BTI;
-		}
-		BTB=BTJ;BTC=BTK;
-		}else{
-		let BTA=IG>H;
-		let BTM;
-		let BTN;
-		if BTA{
-		let BTP;
-		let BTQ;
-		if CH{
-		let AXW=(O+(U/P)).sqrt();let ACD=C+AXW;let ACE=U/ACD;let ACF=(ACE.abs())<D;
-		let BTO=(AC).product_sum_div(A,(((AC/ P)/ (G*AXW))* (if ACF{F}else{A})),(-(if ACF{((U*(if ACF{E}else{A}))/ACD)}else{ACE})),ACD);
-		BTP=ACE;BTQ=BTO;
-		}else{
-		BTP=U;BTQ=AC;
-		}
-		BTM=BTP;BTN=BTQ;
-		}else{
-		let BTL=XL>H;
-		let BTS;
-		let BTT;
-		if BTL{
-		let AXX=(O-(U/P)).sqrt();let ACG=C+AXX;let ACH=U/ACG;let ACI=(ACH.abs())<D;
-		let BTR=(AC).product_sum_div(A,((((AC/ P)* J)/ (G*AXX))* (if ACI{F}else{A})),(-(if ACI{((U*(if ACI{E}else{A}))/ACG)}else{ACH})),ACG);
-		BTS=ACH;BTT=BTR;
-		}else{
-		BTS=U;BTT=AC;
-		}
-		BTM=BTS;BTN=BTT;
-		}
-		BTB=BTM;BTC=BTN;
-		}
-		let II=BSU*FE;let IJ=BSV* FE;let IK=BSY*FE;let IL=BSZ* FE;let ABF=(-BTB)*FE;
-		let ABG=(BTC* J)* FE;let ABH=((-II)-IK)-ABF;let ABI=((IJ* J)- IL)- ABG;let FF=AW*BJR;
-		let ABJ=FF*AAH;let NP=AAI* FF;let FG=H+ABJ;let BM=staged[142];let NQ=(V*ABH)*BM;
-		let NR=(ABI* V)* BM;let AL=AF;let AM=AG;let NS=(V*((AL*IK)+(AM*II)))*BM;
-		let NT=(((IL* AL)+ (IJ* AM))* V)* BM;let NU=(V*((AL*II)+(AM*IK)))*BM;
-		let NV=(((IJ* AL)+ (IL* AM))* V)* BM;
-		let BTV;
-		let BTW;
-		if CH{
-		let AXY=AI* DA;let AXZ=CJ- L4([AXY[0],AXY[1],0.0,AXY[2]]);let ACJ=(BY-(DA*R))-CE;let AYA=ACJ>H;
-		let ACL;
-		let NY;
-		let IO;
-		let IP;
-		if AYA{
-		ACL=BN;NY=NX;IO=ACJ;IP=AXZ;
-		}else{
-		let BTX=-ACJ;let BTY=AXZ* J;
-		ACL=NX;NY=BN;IO=BTX;IP=BTY;
-		}
-		let ACM=B+(ACL*BZ);let AYC=NY/ACL;let AYD=ACM/(ACM+AYC);let ACN=IP* C;
-		let IQ=(IO*C)-((S*AYD)*((B+(NY*BZ))+AYC));let AYE=AA*AYD;let AYF=((IQ*IQ)+(AYE*IO)).sqrt();
-		let AYG=IQ+AYF;let AYH=ACN+ ((((ACN).product_sum_div(IQ,ACN,IQ,A))+ (IP* AYE))/ (G*AYF));
-		let ACO=((4.242640687119286f64*ACL)+IO)-AYG;let ACP=S/ACO;let ACQ=(ACP.abs())<D;
-		let IR=NY*(C+ACP);
-		let ACR=((((IP- AYH)* (if ACQ{F}else{A}))).product_div((-(if ACQ{((S*(if ACQ{E}else{A}))/ACO)}else{ACP})),ACO))* NY;
-		let ACS=-AYG;let AYI=ACS.va_exp();let AYJ=B-AYI;
-		let AYK=(((AYH* J)* (if (ACS<K){L}else{A}))* (if ACS< -709.0{(ACS+709.0).va_exp()}else{AYI}))* J;
-		let ACT=IO-AYJ;let AYL=IP- AYK;let AYM=((IR*IR)+ACT).sqrt();let ACU=IR+AYM;let FI=ACT/ACU;
-		let ACV=(FI.abs())<D;
-		let AYN=(AYL).product_sum_div(A,((ACR+ ((((ACR).product_sum_div(IR,ACR,IR,A))+ AYL)/ (G*AYM)))* (if ACV{F}else{A})),(-(if ACV{((ACT*(if ACV{E}else{A}))/ACU)}else{FI})),ACU);
-		let ACW=IO-((FI*FI)+AYJ);let ACX=IP- (((AYN).product_sum_div(FI,AYN,FI,A))+ AYK);let ACY=ACW*C;
-		let FJ=ACX* C;let ACZ=S*ACM;let DB=ACY+ACZ;
-		let BUD;
-		let BUE;
-		if AYA{
-		let AYO=((DB*DB)-(AA*ACW)).sqrt();let BTZ=(ACY-ACZ)+AYO;
-		let BUA=FJ+ ((((FJ).product_sum_div(DB,FJ,DB,A))- (ACX* AA))/ (G*AYO));
-		BUD=BTZ;BUE=BUA;
-		}else{
-		let AYP=((DB*DB)-(AA*ACW)).sqrt();let BUB=-((ACY-ACZ)+AYP);
-		let BUC=(FJ+ ((((FJ).product_sum_div(DB,FJ,DB,A))- (ACX* AA))/ (G*AYP)))* J;
-		BUD=BUB;BUE=BUC;
-		}
-		BTV=BUD;BTW=BUE;
-		}else{
-		let AYB=AI* DA;let ACK=CJ- L4([AYB[0],AYB[1],0.0,AYB[2]]);let NW=(BY-(DA*R))-CE;let BTU=NW>H;
-		let BUJ;
-		let BUK;
-		if BTU{
-		let AYQ=B+(BN*BZ);let ADA=ACK* C;let ADB=S*AYQ;let IS=(NW*C)-(ADB*AYQ);let AYR=(IS*IS).sqrt();
-		let ADC=-(IS+AYR);let AYS=ADC.va_exp();let AYT=NW-(B-AYS);
-		let AYU=ACK- (((((ADA+ (((ADA).product_sum_div(IS,ADA,IS,A))/ (G*AYR)))* J)* (if (ADC<K){L}else{A}))* (if ADC< -709.0{(ADC+709.0).va_exp()}else{AYS}))* J);
-		let AYV=AYT*C;let ADD=AYU* C;let NZ=AYV+ADB;let AYW=((NZ*NZ)-(AA*AYT)).sqrt();
-		let BUF=(AYV-ADB)+AYW;let BUG=ADD+ ((((ADD).product_sum_div(NZ,ADD,NZ,A))- (AYU* AA))/ (G*AYW));
-		BUJ=BUF;BUK=BUG;
-		}else{
-		let OA=-NW;let OB=ACK* J;let ADE=OB* C;let IT=(OA*C)-(S*(B+(BN*BZ)));
-		let AYX=((IT*IT)+(AA*OA)).sqrt();let ADF=BN*C;let ADG=-(IT+AYX);let AYY=ADG.va_exp();
-		let AYZ=B-AYY;
-		let AZA=((((ADE+ ((((ADE).product_sum_div(IT,ADE,IT,A))+ (OB* AA))/ (G*AYX)))* J)* (if (ADG<K){L}else{A}))* (if ADG< -709.0{(ADG+709.0).va_exp()}else{AYY}))* J;
-		let ADH=OA-AYZ;let AZB=OB- AZA;let AZC=((ADF*ADF)+ADH).sqrt();let ADI=ADF+AZC;let FK=ADH/ADI;
-		let ADJ=(FK.abs())<D;
-		let AZD=(AZB).product_sum_div(A,((AZB/ (G*AZC))* (if ADJ{F}else{A})),(-(if ADJ{((ADH*(if ADJ{E}else{A}))/ADI)}else{FK})),ADI);
-		let BUH=-(OA-((FK*FK)+AYZ));let BUI=(OB- (((AZD).product_sum_div(FK,AZD,FK,A))+ AZA))* J;
-		BUJ=BUH;BUK=BUI;
-		}
-		BTV=BUJ;BTW=BUK;
-		}
-		let BUM;
-		let BUN;
-		if CH{
-		let AZE=BE* DA;let AZF=CJ- L4([AZE[0],AZE[1],0.0,AZE[2]]);let ADK=(BY-(DA*BP))-CE;let AZG=ADK>H;
-		let ADR;
-		let OX;
-		let IY;
-		let IZ;
-		if AZG{
-		ADR=BN;OX=NX;IY=ADK;IZ=AZF;
-		}else{
-		let BUO=-ADK;let BUP=AZF* J;
-		ADR=NX;OX=BN;IY=BUO;IZ=BUP;
-		}
-		let ADS=B+(ADR*BZ);let AZW=OX/ADR;let AZX=ADS/(ADS+AZW);let ADT=IZ* C;
-		let JA=(IY*C)-((S*AZX)*((B+(OX*BZ))+AZW));let AZY=AA*AZX;let AZZ=((JA*JA)+(AZY*IY)).sqrt();
-		let BAA=JA+AZZ;let BAB=ADT+ ((((ADT).product_sum_div(JA,ADT,JA,A))+ (IZ* AZY))/ (G*AZZ));
-		let ADU=((4.242640687119286f64*ADR)+IY)-BAA;let ADV=S/ADU;let ADW=(ADV.abs())<D;
-		let JB=OX*(C+ADV);
-		let ADX=((((IZ- BAB)* (if ADW{F}else{A}))).product_div((-(if ADW{((S*(if ADW{E}else{A}))/ADU)}else{ADV})),ADU))* OX;
-		let ADY=-BAA;let BAC=ADY.va_exp();let BAD=B-BAC;
-		let BAE=(((BAB* J)* (if (ADY<K){L}else{A}))* (if ADY< -709.0{(ADY+709.0).va_exp()}else{BAC}))* J;
-		let ADZ=IY-BAD;let BAF=IZ- BAE;let BAG=((JB*JB)+ADZ).sqrt();let AEA=JB+BAG;let FL=ADZ/AEA;
-		let AEB=(FL.abs())<D;
-		let BAH=(BAF).product_sum_div(A,((ADX+ ((((ADX).product_sum_div(JB,ADX,JB,A))+ BAF)/ (G*BAG)))* (if AEB{F}else{A})),(-(if AEB{((ADZ*(if AEB{E}else{A}))/AEA)}else{FL})),AEA);
-		let AEC=IY-((FL*FL)+BAD);let AED=IZ- (((BAH).product_sum_div(FL,BAH,FL,A))+ BAE);let AEE=AEC*C;
-		let FM=AED* C;let AEF=S*ADS;let DC=AEE+AEF;
-		let BUU;
-		let BUV;
-		if AZG{
-		let BAI=((DC*DC)-(AA*AEC)).sqrt();let BUQ=(AEE-AEF)+BAI;
-		let BUR=FM+ ((((FM).product_sum_div(DC,FM,DC,A))- (AED* AA))/ (G*BAI));
-		BUU=BUQ;BUV=BUR;
-		}else{
-		let BAJ=((DC*DC)-(AA*AEC)).sqrt();let BUS=-((AEE-AEF)+BAJ);
-		let BUT=(FM+ ((((FM).product_sum_div(DC,FM,DC,A))- (AED* AA))/ (G*BAJ)))* J;
-		BUU=BUS;BUV=BUT;
-		}
-		BUM=BUU;BUN=BUV;
-		}else{
-		let AZH=BE* DA;let ADL=CJ- L4([AZH[0],AZH[1],0.0,AZH[2]]);let OC=(BY-(DA*BP))-CE;let BUL=OC>H;
-		let BVA;
-		let BVB;
-		if BUL{
-		let BAK=B+(BN*BZ);let AEG=ADL* C;let AEH=S*BAK;let JC=(OC*C)-(AEH*BAK);let BAL=(JC*JC).sqrt();
-		let AEI=-(JC+BAL);let BAM=AEI.va_exp();let BAN=OC-(B-BAM);
-		let BAO=ADL- (((((AEG+ (((AEG).product_sum_div(JC,AEG,JC,A))/ (G*BAL)))* J)* (if (AEI<K){L}else{A}))* (if AEI< -709.0{(AEI+709.0).va_exp()}else{BAM}))* J);
-		let BAP=BAN*C;let AEJ=BAO* C;let OY=BAP+AEH;let BAQ=((OY*OY)-(AA*BAN)).sqrt();
-		let BUW=(BAP-AEH)+BAQ;let BUX=AEJ+ ((((AEJ).product_sum_div(OY,AEJ,OY,A))- (BAO* AA))/ (G*BAQ));
-		BVA=BUW;BVB=BUX;
-		}else{
-		let OZ=-OC;let PA=ADL* J;let AEK=PA* C;let JD=(OZ*C)-(S*(B+(BN*BZ)));
-		let BAR=((JD*JD)+(AA*OZ)).sqrt();let AEL=BN*C;let AEM=-(JD+BAR);let BAS=AEM.va_exp();
-		let BAT=B-BAS;
-		let BAU=((((AEK+ ((((AEK).product_sum_div(JD,AEK,JD,A))+ (PA* AA))/ (G*BAR)))* J)* (if (AEM<K){L}else{A}))* (if AEM< -709.0{(AEM+709.0).va_exp()}else{BAS}))* J;
-		let AEN=OZ-BAT;let BAV=PA- BAU;let BAW=((AEL*AEL)+AEN).sqrt();let AEO=AEL+BAW;let FN=AEN/AEO;
-		let AEP=(FN.abs())<D;
-		let BAX=(BAV).product_sum_div(A,((BAV/ (G*BAW))* (if AEP{F}else{A})),(-(if AEP{((AEN*(if AEP{E}else{A}))/AEO)}else{FN})),AEO);
-		let BUY=-(OZ-((FN*FN)+BAT));let BUZ=(PA- (((BAX).product_sum_div(FN,BAX,FN,A))+ BAU))* J;
-		BVA=BUY;BVB=BUZ;
-		}
-		BUM=BVA;BUN=BVB;
-		}
-		let OD=-staged[125];let OE=OD*BTV;let OF=BTW* OD;let OG=OD*BUM;let OH=BUN* OD;
-		let OI=V*((AL*OG)+(AM*OE));let OJ=((OH* AL)+ (OF* AM))* V;let OK=V*((AL*OE)+(AM*OG));
-		let OL=((OF* AL)+ (OH* AM))* V;let AZI=TF+(parameters[170]/N);let IU=I*Q;let OM=AB* I;
-		let AZJ=AP- OM;let IV=(AZI+R)-(AO-IU);let ADM=CA- AZJ;let ON=staged[126]*parameters[168];
-		let OO=parameters[169]*N;let AZK=ON*(B+(OO*R));let AZL=(AI* OO)* ON;
-		let AZN=((IV*IV)+AZM).sqrt();let ADN=(N*(C*((IV+H)+AZN))).sqrt();let OP=AZK*ADN;
-		let OQ=(L4([AZL[0],AZL[1],0.0,AZL[2]])).product_sum_div(ADN,((((ADM+ (((ADM).product_sum_div(IV,ADM,IV,A))/ (G*AZN)))* C)* N)/ (G*ADN)),AZK,A);
-		let AZO=I*AD;let AZP=AP- (AQ* I);let IW=(AZI+BB)-(AO-AZO);let ADO=CB- AZP;
-		let AZQ=ON*(B+(OO*BB));let AZR=((IW*IW)+AZM).sqrt();let ADP=(N*(C*((IW+H)+AZR))).sqrt();
-		let OR=AZQ*ADP;
-		let OS=(((CB* OO)* ON)).product_sum_div(ADP,((((ADO+ (((ADO).product_sum_div(IW,ADO,IW,A))/ (G*AZR)))* C)* N)/ (G*ADP)),AZQ,A);
-		let OT=V*((AL*OR)+(AM*OP));let OU=((OS* AL)+ (OQ* AM))* V;let OV=V*((AL*OP)+(AM*OR));
-		let OW=((OQ* AL)+ (OS* AM))* V;let AZS=TH+AO;let AZT=((CB- CA)- AZJ)* N;
-		let IX=(((BB-R)-(AZS-IU))*N)-AZU;let AZV=ADQ==H;
-		let BVD=if AZV{
+		let F5=-staged[125];let F6=F5*AES;let F7=AET* F5;let F8=F5*AEj;let F9=AEk* F5;
+		let GA=V*((AL*F8)+(AM*F6));let GB=((F9* AL)+ (F7* AM))* V;let GC=V*((AL*F6)+(AM*F8));
+		let GD=((F7* AL)+ (F9* AM))* V;let Vr=ID+(parameters[170]/N);let Dq=I*Q;let GE=AB* I;
+		let Vs=AP- GE;let Dr=(Vr+R)-(AO-Dq);let Mg=A0- Vs;let GF=staged[126]*parameters[168];
+		let GG=parameters[169]*N;let Vt=GF*(B+(GG*R));let Vu=(AI* GG)* GF;let Vw=((Dr*Dr)+Vv).sqrt();
+		let Mh=(N*(C*((Dr+H)+Vw))).sqrt();let GH=Vt*Mh;
+		let GI=L4([Vu[0],Vu[1],0.0,Vu[2]]).dot2q(Mh,((((Mg+ (Mg.dot2q(Dr,Mg,Dr,A)/ (G*Vw)))* C)* N)/ (G*Mh)),Vt,A);
+		let Vx=I*AD;let Vy=AP- (AQ* I);let Ds=(Vr+Ab)-(AO-Vx);let Mi=A1- Vy;let Vz=GF*(B+(GG*Ab));
+		let V0=((Ds*Ds)+Vv).sqrt();let Mj=(N*(C*((Ds+H)+V0))).sqrt();let GJ=Vz*Mj;
+		let GK=((A1* GG)* GF).dot2q(Mj,((((Mi+ (Mi.dot2q(Ds,Mi,Ds,A)/ (G*V0)))* C)* N)/ (G*Mj)),Vz,A);
+		let GL=V*((AL*GJ)+(AM*GH));let GM=((GK* AL)+ (GI* AM))* V;let GN=V*((AL*GH)+(AM*GJ));
+		let GO=((GI* AL)+ (GK* AM))* V;let V1=IF+AO;let V2=((A1- A0)- Vs)* N;
+		let Dt=(((Ab-R)-(V1-Dq))*N)-V3;let V4=Mk==H;
+		let AE0=if V4{
 		B
 		}else{
-		let BVC=!((!((IX<=H))));
-		(BVC as u8 as f64)
+		let AEz=!((!((Dt<=H))));
+		(AEz as u8 as f64)
 		};
-		let PC;
-		let PD;
-		if BVD!=0.0{
-		PC=H;PD=W;
+		let GU;
+		let GV;
+		if AE0!=0.0{
+		GU=H;GV=W;
 		}else{
-		let BAY=BB*BB;let AEQ=(BAY*BB)*PB;
-		let BAZ=((((CB).product_sum_div(BB,CB,BB,A))).product_sum_div(BB,CB,BAY,A))* PB;let BBA=ADQ*AT;
-		let AER=S*BBB;let BBC=BBA*(IX/AER);let BBE=-(AER*BBD);let JE=BBE/IX;let AES=(JE.abs())<D;
-		let AET=JE.va_exp();let BBF=BBC*AET;
-		let BVE=(((AZT/ AER)* BBA)).product_sum_div(AET,(((((AZT* (if AES{F}else{A}))).product_div((-(if AES{((BBE*(if AES{E}else{A}))/IX)}else{JE})),IX))* (if (JE<K){L}else{A}))* (if JE< -709.0{(JE+709.0).va_exp()}else{AET})),BBC,A);
-		let BBG=BBF*AEQ;let AEU=BBH+AEQ;let AEV=BBG/AEU;let AEW=(AEV.abs())<D;
-		let BVF=(((BVE).product_sum_div(AEQ,BAZ,BBF,A))).product_sum_div(A,(BAZ* (if AEW{F}else{A})),(-(if AEW{((BBG*(if AEW{E}else{A}))/AEU)}else{AEV})),AEU);
-		PC=AEV;PD=BVF;
+		let WX=Ab*Ab;let NA=(WX*Ab)*GT;let WY=A1.dot2q(Ab,A1,Ab,A).dot2q(Ab,A1,WX,A)* GT;let WZ=Mk*AT;
+		let NB=S*Wa;let Wb=WZ*(Dt/NB);let Wd=-(NB*Wc);let D0=Wd/Dt;let NC=(D0.abs())<D;
+		let ND=D0.va_exp();let We=Wb*ND;
+		let AE1=((V2/ NB)* WZ).dot2q(ND,(((V2* (if NC{F}else{A})).product_div((-(if NC{((Wd*(if NC{E}else{A}))/Dt)}else{D0})),Dt)* (if (D0<K){L}else{A}))* (if D0< -709.0{(D0+709.0).va_exp()}else{ND})),Wb,A);
+		let Wf=We*NA;let NE=Wg+NA;let NF=Wf/NE;let NG=(NF.abs())<D;
+		let AE2=AE1.dot2q(NA,WY,We,A).dot2q(A,(WY* (if NG{F}else{A})),(-(if NG{((Wf*(if NG{E}else{A}))/NE)}else{NF})),NE);
+		GU=NF;GV=AE2;
 		}
-		let BBI=((CA- CB)- AZP)* N;let JF=(((R-BB)-(AZS-AZO))*N)-AZU;
-		let BVH=if AZV{
+		let Wh=((A0- A1)- Vy)* N;let D1=(((R-Ab)-(V1-Vx))*N)-V3;
+		let AE4=if V4{
 		B
 		}else{
-		let BVG=!((!((JF<=H))));
-		(BVG as u8 as f64)
+		let AE3=!((!((D1<=H))));
+		(AE3 as u8 as f64)
 		};
-		let PE;
-		let BBQ;
-		if BVH!=0.0{
-		PE=H;BBQ=W;
+		let GW;
+		let Wp;
+		if AE4!=0.0{
+		GW=H;Wp=W;
 		}else{
-		let BBJ=R*R;let AEX=(BBJ*R)*PB;
-		let AEY=((((AI).product_sum_div(R,AI,R,A))).product_sum_div(R,AI,BBJ,A))* PB;let BBK=ADQ*AT;
-		let AEZ=S*BBB;let BBL=BBK*(JF/AEZ);let BBM=-(AEZ*BBD);let JG=BBM/JF;let AFA=(JG.abs())<D;
-		let AFB=JG.va_exp();let BBN=BBL*AFB;
-		let BVI=(((BBI/ AEZ)* BBK)).product_sum_div(AFB,(((((BBI* (if AFA{F}else{A}))).product_div((-(if AFA{((BBM*(if AFA{E}else{A}))/JF)}else{JG})),JF))* (if (JG<K){L}else{A}))* (if JG< -709.0{(JG+709.0).va_exp()}else{AFB})),BBL,A);
-		let BBO=BBN*AEX;let AFC=BBH+AEX;let AFD=BBO/AFC;let AFE=(AFD.abs())<D;
-		let BBP=AEY* (if AFE{F}else{A});
-		let BVJ=(((BVI).product_sum_div(AEX,L4([AEY[0],AEY[1],0.0,AEY[2]]),BBN,A))).product_sum_div(A,L4([BBP[0],BBP[1],0.0,BBP[2]]),(-(if AFE{((BBO*(if AFE{E}else{A}))/AFC)}else{AFD})),AFC);
-		PE=AFD;BBQ=BVJ;
+		let Wi=R*R;let NH=(Wi*R)*GT;let NI=AI.dot2q(R,AI,R,A).dot2q(R,AI,Wi,A)* GT;let Wj=Mk*AT;
+		let NJ=S*Wa;let Wk=Wj*(D1/NJ);let Wl=-(NJ*Wc);let D2=Wl/D1;let NK=(D2.abs())<D;
+		let NL=D2.va_exp();let Wm=Wk*NL;
+		let AE5=((Wh/ NJ)* Wj).dot2q(NL,(((Wh* (if NK{F}else{A})).product_div((-(if NK{((Wl*(if NK{E}else{A}))/D1)}else{D2})),D1)* (if (D2<K){L}else{A}))* (if D2< -709.0{(D2+709.0).va_exp()}else{NL})),Wk,A);
+		let Wn=Wm*NH;let NM=Wg+NH;let NN=Wn/NM;let NO=(NN.abs())<D;let Wo=NI* (if NO{F}else{A});
+		let AE6=AE5.dot2q(NH,L4([NI[0],NI[1],0.0,NI[2]]),Wm,A).dot2q(A,L4([Wo[0],Wo[1],0.0,Wo[2]]),(-(if NO{((Wn*(if NO{E}else{A}))/NM)}else{NN})),NM);
+		GW=NN;Wp=AE6;
 		}
-		let PF=((PD* AF)+ (BBQ* AG))* AW;let FO=H+(AW*((AF*PC)+(AG*PE)));
-		let PG=((BBQ* AF)+ (PD* AG))* AW;let FP=H+(AW*((AF*PE)+(AG*PC)));let BVK=!((AO>H));
-		let BVM=if BVK{
+		let GX=((GV* AF)+ (Wp* AG))* AW;let CU=H+(AW*((AF*GU)+(AG*GW)));let GY=((Wp* AF)+ (GV* AG))* AW;
+		let CV=H+(AW*((AF*GW)+(AG*GU)));let AE7=!((AO>H));
+		let AE9=if AE7{
 		H
 		}else{
-		let BVL=!((!(CH)));
-		(BVL as u8 as f64)
+		let AE8=!((!(A7)));
+		(AE8 as u8 as f64)
 		};
-		let BVO;
-		if BVM!=0.0{
-		BVO=B;
+		let AFB;
+		if AE9!=0.0{
+		AFB=B;
 		}else{
-		let BVN=!((AO<H));
-		let BVQ=if BVN{
+		let AFA=!((AO<H));
+		let AFD=if AFA{
 		H
 		}else{
-		let BVP=!((!((XL>H))));
-		(BVP as u8 as f64)
+		let AFC=!((!((Jz>H))));
+		(AFC as u8 as f64)
 		};
-		let BVR=!((!(BVQ!=0.0)));
-		BVO=(BVR as u8 as f64);
+		let AFE=!((!(AFD!=0.0)));
+		AFB=(AFE as u8 as f64);
 		}
-		let BO;
-		let DE;
-		let JI;
-		let PJ;
-		if BVO!=0.0{
-		let JH=U+IU;let AFF=AC+ OM;let AFG=(O+(JH/P)).sqrt();let PH=(AFF/ P)/ (G*AFG);let DD=C+AFG;
-		let AFH=JH/DD;let AFI=(AFH.abs())<D;
-		let BVS=(AFF).product_sum_div(A,(PH* (if AFI{F}else{A})),(-(if AFI{((JH*(if AFI{E}else{A}))/DD)}else{AFH})),DD);
-		let PI=I/DD;let AFJ=(PI.abs())<D;let BBR=I*AFG;let AFK=(BBR*DD)*P;let AFL=JH/AFK;
-		let AFM=(AFL.abs())<D;let BBS=B-AFL;
-		let BVT=((AFF).product_sum_div(A,(((((PH* I)).product_sum_div(DD,PH,BBR,A))* P)* (if AFM{F}else{A})),(-(if AFM{((JH*(if AFM{E}else{A}))/AFK)}else{AFL})),AFK))* J;
-		let BVU=PI*BBS;
-		let BVV=((((PH* (if AFJ{F}else{A}))).product_div((-(if AFJ{((I*(if AFJ{E}else{A}))/DD)}else{PI})),DD))).product_sum_div(BBS,BVT,PI,A);
-		BO=AFH;DE=BVU;JI=BVS;PJ=BVV;
+		let Ao;
+		let BU;
+		let D4;
+		let Gb;
+		if AFB!=0.0{
+		let D3=U+Dq;let NP=AC+ GE;let NQ=(O+(D3/P)).sqrt();let GZ=(NP/ P)/ (G*NQ);let BT=C+NQ;
+		let NR=D3/BT;let NS=(NR.abs())<D;
+		let AFF=NP.dot2q(A,(GZ* (if NS{F}else{A})),(-(if NS{((D3*(if NS{E}else{A}))/BT)}else{NR})),BT);
+		let Ga=I/BT;let NT=(Ga.abs())<D;let Wq=I*NQ;let NU=(Wq*BT)*P;let NV=D3/NU;let NW=(NV.abs())<D;
+		let Wr=B-NV;
+		let AFG=NP.dot2q(A,(((GZ* I).dot2q(BT,GZ,Wq,A)* P)* (if NW{F}else{A})),(-(if NW{((D3*(if NW{E}else{A}))/NU)}else{NV})),NU)* J;
+		let AFH=Ga*Wr;
+		let AFI=(GZ* (if NT{F}else{A})).product_div((-(if NT{((I*(if NT{E}else{A}))/BT)}else{Ga})),BT).dot2q(Wr,AFG,Ga,A);
+		Ao=NR;BU=AFH;D4=AFF;Gb=AFI;
 		}else{
-		let BVW=U+IU;let BVX=AC+ OM;
-		BO=BVW;DE=I;JI=BVX;PJ=W;
+		let AFJ=U+Dq;let AFK=AC+ GE;
+		Ao=AFJ;BU=I;D4=AFK;Gb=W;
 		}
-		let AFN=BO.abs();let BBT=JI* ((G*((BO>0f64) as u8 as f64))-A);let BD=AFN/DF;let CL=BBT/ DF;
-		let BBU=BD<B;
-		let PK;
-		let BCA;
-		if BBU{
-		let AFO=(B-BD).sqrt();let BBV=(CL* J)/ (G*AFO);let BBW=-CF;let AFP=B+AFO;let AFQ=B/AFP;
-		let AFR=(AFQ.abs())<D;let AFS=BBW*(AFQ+AFO);let BBX=AFS.va_exp();
-		let BVY=((((((BBV* (if AFR{F}else{A}))).product_div((-(if AFR{((if AFR{E}else{A})/AFP)}else{AFQ})),AFP))+ BBV)* BBW)* (if (AFS<K){L}else{A}))* (if AFS< -709.0{(AFS+709.0).va_exp()}else{BBX});
-		PK=BBX;BCA=BVY;
+		let NX=Ao.abs();let Ws=D4* ((G*((Ao>0f64) as u8 as f64))-A);let Ad=NX/BV;let BB=Ws/ BV;
+		let Wt=Ad<B;
+		let Gc;
+		let Wz;
+		if Wt{
+		let NY=(B-Ad).sqrt();let Wu=(BB* J)/ (G*NY);let Wv=-A5;let NZ=B+NY;let Na=B/NZ;
+		let Nb=(Na.abs())<D;let Nc=Wv*(Na+NY);let Ww=Nc.va_exp();
+		let AFL=((((Wu* (if Nb{F}else{A})).product_div((-(if Nb{((if Nb{E}else{A})/NZ)}else{Na})),NZ)+ Wu)* Wv)* (if (Nc<K){L}else{A}))* (if Nc< -709.0{(Nc+709.0).va_exp()}else{Ww});
+		Gc=Ww;Wz=AFL;
 		}else{
-		let BBY=-CF;let JJ=BBY/BD;let AFT=(JJ.abs())<D;let BBZ=JJ.va_exp();
-		let BVZ=((((CL* (if AFT{F}else{A}))).product_div((-(if AFT{((BBY*(if AFT{E}else{A}))/BD)}else{JJ})),BD))* (if (JJ<K){L}else{A}))* (if JJ< -709.0{(JJ+709.0).va_exp()}else{BBZ});
-		PK=BBZ;BCA=BVZ;
+		let Wx=-A5;let D5=Wx/Ad;let Nd=(D5.abs())<D;let Wy=D5.va_exp();
+		let AFM=((BB* (if Nd{F}else{A})).product_div((-(if Nd{((Wx*(if Nd{E}else{A}))/Ad)}else{D5})),Ad)* (if (D5<K){L}else{A}))* (if D5< -709.0{(D5+709.0).va_exp()}else{Wy});
+		Gc=Wy;Wz=AFM;
 		}
-		let BCB=Q*BO;let FQ=BCB*PK;
-		let AFU=(((AB).product_sum_div(BO,JI,Q,A))).product_sum_div(PK,BCA,BCB,A);let BWA=R==BP;
-		let BWC=if BWA{
+		let W0=Q*Ao;let CW=W0*Gc;let Ne=AB.dot2q(Ao,D4,Q,A).dot2q(Gc,Wz,W0,A);let AFN=R==Ap;
+		let AFP=if AFN{
 		B
 		}else{
-		let BWB=!((!((BO==H))));
-		(BWB as u8 as f64)
+		let AFO=!((!((Ao==H))));
+		(AFO as u8 as f64)
 		};
-		let BWG;
-		let BWH;
-		let BWI;
-		let BWJ;
-		if BWC!=0.0{
-		let BCC=FQ*CC;let BCD=(AFU).product_sum_div(CC,EE,FQ,A);let BWD=BCC*C;let BWE=BCD* C;
-		BWG=BCC;BWH=BWD;BWI=BCD;BWJ=BWE;
+		let AFT;
+		let AFU;
+		let AFV;
+		let AFW;
+		if AFP!=0.0{
+		let W1=CW*A2;let W2=Ne.dot2q(A2,Bu,CW,A);let AFQ=W1*C;let AFR=W2* C;
+		AFT=W1;AFU=AFQ;AFV=W2;AFW=AFR;
 		}else{
-		let BCE=GX-DY;let AFV=IU+B;let CM=BCE/AFV;let AFW=(CM.abs())<D;
-		let PL=((BG- AY)).product_sum_div(A,(OM* (if AFW{F}else{A})),(-(if AFW{((BCE*(if AFW{E}else{A}))/AFV)}else{CM})),AFV);
-		let AFX=B/Q;let AFY=(AFX.abs())<D;let AFZ=DE/BO;let AGA=(AFZ.abs())<D;let BCF=AFX+AFZ;
-		let BWF=(((AB* (if AFY{F}else{A}))).product_div((-(if AFY{((if AFY{E}else{A})/Q)}else{AFX})),Q))+ ((PJ).product_sum_div(A,(JI* (if AGA{F}else{A})),(-(if AGA{((DE*(if AGA{E}else{A}))/BO)}else{AFZ})),BO));
-		let BCG=CM*BCF;let BCH=(PL).product_sum_div(BCF,BWF,CM,A);
-		let BCJ;
-		let BWN;
-		if BBU{
-		let BWL=BO>H;
-		let BWT;
-		let BWU;
-		if BWL{
-		let BCT=CF/DF;let BCU=(CM*DE)*BCT;let BCV=S+BD;let BCW=BCU*BCV;let BCX=(B-BD).sqrt();
-		let BCY=I*BCX;let BCZ=I+BD;let AGJ=BF+(BCY*BCZ);let AGK=BCW/AGJ;let AGL=(AGK.abs())<D;
-		let BWR=((((((PL).product_sum_div(DE,PJ,CM,A))* BCT)).product_sum_div(BCV,CL,BCU,A))).product_sum_div(A,((((((CL* J)/ (G*BCX))* I)).product_sum_div(BCZ,CL,BCY,A))* (if AGL{F}else{A})),(-(if AGL{((BCW*(if AGL{E}else{A}))/AGJ)}else{AGK})),AGJ);
-		BWT=AGK;BWU=BWR;
+		let W3=C3-Bo;let Nf=Dq+B;let BC=W3/Nf;let Ng=(BC.abs())<D;
+		let Gd=(Ag- AY).dot2q(A,(GE* (if Ng{F}else{A})),(-(if Ng{((W3*(if Ng{E}else{A}))/Nf)}else{BC})),Nf);
+		let Nh=B/Q;let Ni=(Nh.abs())<D;let Nj=BU/Ao;let Nk=(Nj.abs())<D;let W4=Nh+Nj;
+		let AFS=(AB* (if Ni{F}else{A})).product_div((-(if Ni{((if Ni{E}else{A})/Q)}else{Nh})),Q)+ Gb.dot2q(A,(D4* (if Nk{F}else{A})),(-(if Nk{((BU*(if Nk{E}else{A}))/Ao)}else{Nj})),Ao);
+		let W5=BC*W4;let W6=Gd.dot2q(W4,AFS,BC,A);
+		let W8;
+		let AFa;
+		if Wt{
+		let AFY=Ao>H;
+		let AFg;
+		let AFh;
+		if AFY{
+		let XI=A5/BV;let XJ=(BC*BU)*XI;let XK=S+Ad;let XL=XJ*XK;let XM=(B-Ad).sqrt();let XN=I*XM;
+		let XO=I+Ad;let Nt=Af+(XN*XO);let Nu=XL/Nt;let Nv=(Nu.abs())<D;
+		let AFe=(Gd.dot2q(BU,Gb,BC,A)* XI).dot2q(XK,BB,XJ,A).dot2q(A,((((BB* J)/ (G*XM))* I).dot2q(XO,BB,XN,A)* (if Nv{F}else{A})),(-(if Nv{((XL*(if Nv{E}else{A}))/Nt)}else{Nu})),Nt);
+		AFg=Nu;AFh=AFe;
 		}else{
-		let BDA=-CM;let BDB=CF/DF;let BDC=(BDA*DE)*BDB;let BDD=S+BD;let BDE=BDC*BDD;
-		let BDF=(B-BD).sqrt();let BDG=I*BDF;let BDH=I+BD;let AGM=BF+(BDG*BDH);let AGN=BDE/AGM;
-		let AGO=(AGN.abs())<D;
-		let BWS=(((((((PL* J)).product_sum_div(DE,PJ,BDA,A))* BDB)).product_sum_div(BDD,CL,BDC,A))).product_sum_div(A,((((((CL* J)/ (G*BDF))* I)).product_sum_div(BDH,CL,BDG,A))* (if AGO{F}else{A})),(-(if AGO{((BDE*(if AGO{E}else{A}))/AGM)}else{AGN})),AGM);
-		BWT=AGN;BWU=BWS;
+		let XP=-BC;let XQ=A5/BV;let XR=(XP*BU)*XQ;let XS=S+Ad;let XT=XR*XS;let XU=(B-Ad).sqrt();
+		let XV=I*XU;let XW=I+Ad;let Nw=Af+(XV*XW);let Nx=XT/Nw;let Ny=(Nx.abs())<D;
+		let AFf=((Gd* J).dot2q(BU,Gb,XP,A)* XQ).dot2q(XS,BB,XR,A).dot2q(A,((((BB* J)/ (G*XU))* I).dot2q(XW,BB,XV,A)* (if Ny{F}else{A})),(-(if Ny{((XT*(if Ny{E}else{A}))/Nw)}else{Nx})),Nw);
+		AFg=Nx;AFh=AFf;
 		}
-		BCJ=BWT;BWN=BWU;
+		W8=AFg;AFa=AFh;
 		}else{
-		let BCI=(DE*CM)*CF;let AGB=BD*BO;let AGC=BCI/AGB;let AGD=(AGC.abs())<D;
-		let BWM=((((PJ).product_sum_div(CM,PL,DE,A))* CF)).product_sum_div(A,(((CL).product_sum_div(BO,JI,BD,A))* (if AGD{F}else{A})),(-(if AGD{((BCI*(if AGD{E}else{A}))/AGB)}else{AGC})),AGB);
-		BCJ=AGC;BWN=BWM;
+		let W7=(BU*BC)*A5;let Nl=Ad*Ao;let Nm=W7/Nl;let Nn=(Nm.abs())<D;
+		let AFZ=(Gb.dot2q(BC,Gd,BU,A)* A5).dot2q(A,(BB.dot2q(Ao,D4,Ad,A)* (if Nn{F}else{A})),(-(if Nn{((W7*(if Nn{E}else{A}))/Nl)}else{Nm})),Nl);
+		W8=Nm;AFa=AFZ;
 		}
-		let BCK=CC*FQ;let BCL=I+BCG;let BCM=BCK*BCL;let AGE=I-BCJ;let BCN=BWN* J;let PM=BCM/AGE;
-		let AGF=(PM.abs())<D;
-		let BCO=(((((EE).product_sum_div(FQ,AFU,CC,A))).product_sum_div(BCL,BCH,BCK,A))).product_sum_div(A,(BCN* (if AGF{F}else{A})),(-(if AGF{((BCM*(if AGF{E}else{A}))/AGE)}else{PM})),AGE);
-		let BCP=C*CC;let BCQ=BCP*FQ;let BCR=S+BCG;let BCS=BCQ*BCR;let AGG=S-BCJ;let AGH=BCS/AGG;
-		let AGI=(AGH.abs())<D;
-		let BWO=((((((EE* C)).product_sum_div(FQ,AFU,BCP,A))).product_sum_div(BCR,BCH,BCQ,A))).product_sum_div(A,(BCN* (if AGI{F}else{A})),(-(if AGI{((BCS*(if AGI{E}else{A}))/AGG)}else{AGH})),AGG);
-		let BWP=PM-AGH;let BWQ=BCO- BWO;
-		BWG=PM;BWH=BWP;BWI=BCO;BWJ=BWQ;
+		let W9=A2*CW;let XA=I+W5;let XB=W9*XA;let No=I-W8;let XC=AFa* J;let Ge=XB/No;
+		let Np=(Ge.abs())<D;
+		let XD=Bu.dot2q(CW,Ne,A2,A).dot2q(XA,W6,W9,A).dot2q(A,(XC* (if Np{F}else{A})),(-(if Np{((XB*(if Np{E}else{A}))/No)}else{Ge})),No);
+		let XE=C*A2;let XF=XE*CW;let XG=S+W5;let XH=XF*XG;let Nq=S-W8;let Nr=XH/Nq;let Ns=(Nr.abs())<D;
+		let AFb=(Bu* C).dot2q(CW,Ne,XE,A).dot2q(XG,W6,XF,A).dot2q(A,(XC* (if Ns{F}else{A})),(-(if Ns{((XH*(if Ns{E}else{A}))/Nq)}else{Nr})),Nq);
+		let AFc=Ge-Nr;let AFd=XD- AFb;
+		AFT=Ge;AFU=AFc;AFV=XD;AFW=AFd;
 		}
-		let BWK=BY>TH;
-		let AGQ;
-		let PO;
-		let PP;
-		let BWZ;
-		let BDO;
-		let PQ;
-		if BWK{
-		let PN=((((I*BDI)*AT)*HE)*HD)/AGP;let BDJ=PN*BWH;let BDK=BWJ* PN;let BWV=(PN*BWG)-BDJ;
-		let BWW=(BWI* PN)- BDK;
-		AGQ=H;PO=BWV;PP=BDJ;BWZ=W;BDO=BWW;PQ=BDK;
+		let AFX=Ay>IF;
+		let N0;
+		let Gg;
+		let Gh;
+		let AFm;
+		let Xd;
+		let Gi;
+		if AFX{
+		let Gf=((((I*XX)*AT)*DA)*C9)/Nz;let XY=Gf*AFU;let XZ=AFW* Gf;let AFi=(Gf*AFT)-XY;
+		let AFj=(AFV* Gf)- XZ;
+		N0=H;Gg=AFi;Gh=XY;AFm=W;Xd=AFj;Gi=XZ;
 		}else{
-		let BDL=(BDI*AT)*HE;let BDM=BDL*BO;let BDN=(BDM*AFN)*HD;let BWX=(BDN*PK)/AGP;
-		let BWY=((((((JI* BDL)).product_sum_div(AFN,BBT,BDM,A))* HD)).product_sum_div(PK,BCA,BDN,A))/ AGP;
-		AGQ=BWX;PO=H;PP=H;BWZ=BWY;BDO=W;PQ=W;
+		let Xa=(XX*AT)*DA;let Xb=Xa*Ao;let Xc=(Xb*NX)*C9;let AFk=(Xc*Gc)/Nz;
+		let AFl=((D4* Xa).dot2q(NX,Ws,Xb,A)* C9).dot2q(Gc,Wz,Xc,A)/ Nz;
+		N0=AFk;Gg=H;Gh=H;AFm=AFl;Xd=W;Gi=W;
 		}
-		let PS;
-		let PT;
-		let BDP;
-		let PU;
-		if BXA{
-		let PR=BY-R;let BXB=PR>CE;
-		let AGR;
-		let BEA;
-		if BXB{
-		let BDS=CJ- CA;let BDT=((PR-CE)+(P*O)).sqrt();let BDU=BDS/ (G*BDT);let QB=BDT-(BDV*C);
-		let BXD=PR-(QB*QB);let BXE=BDS- ((BDU).product_sum_div(QB,BDU,QB,A));
-		AGR=BXD;BEA=BXE;
+		let Gk;
+		let Gl;
+		let Xe;
+		let Gm;
+		if AFn{
+		let Gj=Ay-R;let AFo=Gj>A4;
+		let N1;
+		let Xp;
+		if AFo{
+		let Xh=A9- A0;let Xi=((Gj-A4)+(P*O)).sqrt();let Xj=Xh/ (G*Xi);let Gt=Xi-(Xk*C);
+		let AFq=Gj-(Gt*Gt);let AFr=Xh- Xj.dot2q(Gt,Xj,Gt,A);
+		N1=AFq;Xp=AFr;
 		}else{
-		let BDW=DV* J;let BDY=((((-BY)+R)+CE)+(BDX*O)).sqrt();
-		let BDZ=(L4([0.0,0.0,BDW[0],BDW[1]])+ CA)/ (G*BDY);let QC=BDY-(BN*C);let BXF=PR+(QC*QC);
-		let BXG=(CJ- CA)+ ((BDZ).product_sum_div(QC,BDZ,QC,A));
-		AGR=BXF;BEA=BXG;
+		let Xl=Bl* J;let Xn=((((-Ay)+R)+A4)+(Xm*O)).sqrt();
+		let Xo=(L4([0.0,0.0,Xl[0],Xl[1]])+ A0)/ (G*Xn);let Gu=Xn-(An*C);let AFs=Gj+(Gu*Gu);
+		let AFt=(A9- A0)+ Xo.dot2q(Gu,Xo,Gu,A);
+		N1=AFs;Xp=AFt;
 		}
-		let AGS=AGR.abs();let BEB=BEA* ((G*((AGR>0f64) as u8 as f64))-A);let JK=AGS/DF;let BEC=BEB/ DF;
-		let BXH=JK<B;
-		let BEI;
-		let BXK;
-		if BXH{
-		let AGT=(B-JK).sqrt();let BED=(BEC* J)/ (G*AGT);let BEE=-CF;let AGU=B+AGT;let AGV=B/AGU;
-		let AGW=(AGV.abs())<D;let AGX=BEE*(AGV+AGT);let BEF=AGX.va_exp();
-		let BXI=((((((BED* (if AGW{F}else{A}))).product_div((-(if AGW{((if AGW{E}else{A})/AGU)}else{AGV})),AGU))+ BED)* BEE)* (if (AGX<K){L}else{A}))* (if AGX< -709.0{(AGX+709.0).va_exp()}else{BEF});
-		BEI=BEF;BXK=BXI;
+		let N2=N1.abs();let Xq=Xp* ((G*((N1>0f64) as u8 as f64))-A);let D6=N2/BV;let Xr=Xq/ BV;
+		let AFu=D6<B;
+		let Xx;
+		let AFx;
+		if AFu{
+		let N3=(B-D6).sqrt();let Xs=(Xr* J)/ (G*N3);let Xt=-A5;let N4=B+N3;let N5=B/N4;
+		let N6=(N5.abs())<D;let N7=Xt*(N5+N3);let Xu=N7.va_exp();
+		let AFv=((((Xs* (if N6{F}else{A})).product_div((-(if N6{((if N6{E}else{A})/N4)}else{N5})),N4)+ Xs)* Xt)* (if (N7<K){L}else{A}))* (if N7< -709.0{(N7+709.0).va_exp()}else{Xu});
+		Xx=Xu;AFx=AFv;
 		}else{
-		let BEG=-CF;let JL=BEG/JK;let AGY=(JL.abs())<D;let BEH=JL.va_exp();
-		let BXJ=((((BEC* (if AGY{F}else{A}))).product_div((-(if AGY{((BEG*(if AGY{E}else{A}))/JK)}else{JL})),JK))* (if (JL<K){L}else{A}))* (if JL< -709.0{(JL+709.0).va_exp()}else{BEH});
-		BEI=BEH;BXK=BXJ;
+		let Xv=-A5;let D7=Xv/D6;let N8=(D7.abs())<D;let Xw=D7.va_exp();
+		let AFw=((Xr* (if N8{F}else{A})).product_div((-(if N8{((Xv*(if N8{E}else{A}))/D6)}else{D7})),D6)* (if (D7<K){L}else{A}))* (if D7< -709.0{(D7+709.0).va_exp()}else{Xw});
+		Xx=Xw;AFx=AFw;
 		}
-		let QD=BY-BP;let BXL=QD>CE;
-		let AGZ;
-		let BEP;
-		if BXL{
-		let BEJ=CJ- LE;let BEK=((QD-CE)+(P*O)).sqrt();let BEL=BEJ/ (G*BEK);let QE=BEK-(BDV*C);
-		let BXM=QD-(QE*QE);let BXN=BEJ- ((BEL).product_sum_div(QE,BEL,QE,A));
-		AGZ=BXM;BEP=BXN;
+		let Gv=Ay-Ap;let AFy=Gv>A4;
+		let N9;
+		let X4;
+		if AFy{
+		let Xy=A9- Eq;let Xz=((Gv-A4)+(P*O)).sqrt();let X0=Xy/ (G*Xz);let Gw=Xz-(Xk*C);
+		let AFz=Gv-(Gw*Gw);let AF0=Xy- X0.dot2q(Gw,X0,Gw,A);
+		N9=AFz;X4=AF0;
 		}else{
-		let BEM=DV* J;let BEN=((((-BY)+BP)+CE)+(BDX*O)).sqrt();
-		let BEO=(L4([0.0,0.0,BEM[0],BEM[1]])+ LE)/ (G*BEN);let QF=BEN-(BN*C);let BXO=QD+(QF*QF);
-		let BXP=(CJ- LE)+ ((BEO).product_sum_div(QF,BEO,QF,A));
-		AGZ=BXO;BEP=BXP;
+		let X1=Bl* J;let X2=((((-Ay)+Ap)+A4)+(Xm*O)).sqrt();
+		let X3=(L4([0.0,0.0,X1[0],X1[1]])+ Eq)/ (G*X2);let Gx=X2-(An*C);let AF1=Gv+(Gx*Gx);
+		let AF2=(A9- Eq)+ X3.dot2q(Gx,X3,Gx,A);
+		N9=AF1;X4=AF2;
 		}
-		let AHA=AGZ.abs();let BEQ=BEP* ((G*((AGZ>0f64) as u8 as f64))-A);let JM=AHA/DF;let BER=BEQ/ DF;
-		let BXQ=JM<B;
-		let BEX;
-		let BXT;
-		if BXQ{
-		let AHB=(B-JM).sqrt();let BES=(BER* J)/ (G*AHB);let BET=-CF;let AHC=B+AHB;let AHD=B/AHC;
-		let AHE=(AHD.abs())<D;let AHF=BET*(AHD+AHB);let BEU=AHF.va_exp();
-		let BXR=((((((BES* (if AHE{F}else{A}))).product_div((-(if AHE{((if AHE{E}else{A})/AHC)}else{AHD})),AHC))+ BES)* BET)* (if (AHF<K){L}else{A}))* (if AHF< -709.0{(AHF+709.0).va_exp()}else{BEU});
-		BEX=BEU;BXT=BXR;
+		let OA=N9.abs();let X5=X4* ((G*((N9>0f64) as u8 as f64))-A);let D8=OA/BV;let X6=X5/ BV;
+		let AF3=D8<B;
+		let YC;
+		let AF6;
+		if AF3{
+		let OB=(B-D8).sqrt();let X7=(X6* J)/ (G*OB);let X8=-A5;let OC=B+OB;let OD=B/OC;
+		let OE=(OD.abs())<D;let OF=X8*(OD+OB);let X9=OF.va_exp();
+		let AF4=((((X7* (if OE{F}else{A})).product_div((-(if OE{((if OE{E}else{A})/OC)}else{OD})),OC)+ X7)* X8)* (if (OF<K){L}else{A}))* (if OF< -709.0{(OF+709.0).va_exp()}else{X9});
+		YC=X9;AF6=AF4;
 		}else{
-		let BEV=-CF;let JN=BEV/JM;let AHG=(JN.abs())<D;let BEW=JN.va_exp();
-		let BXS=((((BER* (if AHG{F}else{A}))).product_div((-(if AHG{((BEV*(if AHG{E}else{A}))/JM)}else{JN})),JM))* (if (JN<K){L}else{A}))* (if JN< -709.0{(JN+709.0).va_exp()}else{BEW});
-		BEX=BEW;BXT=BXS;
+		let YA=-A5;let D9=YA/D8;let OG=(D9.abs())<D;let YB=D9.va_exp();
+		let AF5=((X6* (if OG{F}else{A})).product_div((-(if OG{((YA*(if OG{E}else{A}))/D8)}else{D9})),D8)* (if (D9<K){L}else{A}))* (if D9< -709.0{(D9+709.0).va_exp()}else{YB});
+		YC=YB;AF6=AF5;
 		}
-		let BEY=QG*AGR;let BEZ=BEY*AGS;let BXU=BEZ*BEI;
-		let BXV=((((BEA* QG)).product_sum_div(AGS,BEB,BEY,A))).product_sum_div(BEI,BXK,BEZ,A);
-		let BFA=QG*AGZ;let BFB=BFA*AHA;let BXW=BFB*BEX;
-		let BXX=((((BEP* QG)).product_sum_div(AHA,BEQ,BFA,A))).product_sum_div(BEX,BXT,BFB,A);
-		PS=BXU;PT=BXW;BDP=BXV;PU=BXX;
+		let YD=Gy*N1;let YE=YD*N2;let AF7=YE*Xx;let AF8=(Xp* Gy).dot2q(N2,Xq,YD,A).dot2q(Xx,AFx,YE,A);
+		let YF=Gy*N9;let YG=YF*OA;let AF9=YG*YC;let AGA=(X4* Gy).dot2q(OA,X5,YF,A).dot2q(YC,AF6,YG,A);
+		Gk=AF7;Gl=AF9;Xe=AF8;Gm=AGA;
 		}else{
-		PS=H;PT=H;BDP=W;PU=W;
+		Gk=H;Gl=H;Xe=W;Gm=W;
 		}
-		let CG=-AW;let PV=BWZ* CG;let FR=H+(CG*AGQ);let PW=((BDO* AF)+ (PQ* AG))* CG;
-		let FS=H+(CG*((AF*PO)+(AG*PP)));let PX=((PQ* AF)+ (BDO* AG))* CG;
-		let FT=H+(CG*((AF*PP)+(AG*PO)));let PY=((BDP* AF)+ (PU* AG))* CG;
-		let FU=H+(CG*((AF*PS)+(AG*PT)));let PZ=((PU* AF)+ (BDP* AG))* CG;
-		let FV=H+(CG*((AF*PT)+(AG*PS)));let QA=EA-(BDQ*BA);let BDR=LB- (CS* BDQ);let BXC=QA>H;
-		let QJ;
-		let QK;
-		if BXC{
-		let BFC=AHH*staged[64];let AHI=QA*N;let QH=BFC/AHI;let AHJ=(QH.abs())<D;
-		let AHK=(((BDR* N)* (if AHJ{F}else{A}))).product_div((-(if AHJ{((BFC*(if AHJ{E}else{A}))/AHI)}else{QH})),AHI);
-		let QI=QH-70f64;let BFD=((QI*QI)+GL).sqrt();let BFE=(HN*QA)*N;let AHL=-(C*((QH+70f64)-BFD));
-		let AHM=AHL.va_exp();
-		let BXY=((((LX).product_sum_div(QA,BDR,HN,A))* N)).product_sum_div(AHM,(((((AHK- (((AHK).product_sum_div(QI,AHK,QI,A))/ (G*BFD)))* C)* J)* (if (AHL<K){L}else{A}))* (if AHL< -709.0{(AHL+709.0).va_exp()}else{AHM})),BFE,A);
-		let BXZ=((BFE*AHM)*BFF)/AHH;let BYA=(BXY* BFF)/ AHH;
-		QJ=BXZ;QK=BYA;
+		let A6=-AW;let Gn=AFm* A6;let CX=H+(A6*N0);let Go=((Xd* AF)+ (Gi* AG))* A6;
+		let CY=H+(A6*((AF*Gg)+(AG*Gh)));let Gp=((Gi* AF)+ (Xd* AG))* A6;let CZ=H+(A6*((AF*Gh)+(AG*Gg)));
+		let Gq=((Xe* AF)+ (Gm* AG))* A6;let Ca=H+(A6*((AF*Gk)+(AG*Gl)));let Gr=((Gm* AF)+ (Xe* AG))* A6;
+		let Cb=H+(A6*((AF*Gl)+(AG*Gk)));let Gs=Bq-(Xf*Aa);let Xg=En- (BI* Xf);let AFp=Gs>H;
+		let G1;
+		let G2;
+		if AFp{
+		let YH=OH*staged[64];let OI=Gs*N;let Gz=YH/OI;let OJ=(Gz.abs())<D;
+		let OK=((Xg* N)* (if OJ{F}else{A})).product_div((-(if OJ{((YH*(if OJ{E}else{A}))/OI)}else{Gz})),OI);
+		let G0=Gz-70f64;let YI=((G0*G0)+Cr).sqrt();let YJ=(DJ*Gs)*N;let OL=-(C*((Gz+70f64)-YI));
+		let OM=OL.va_exp();
+		let AGB=(E9.dot2q(Gs,Xg,DJ,A)* N).dot2q(OM,(((((OK- (OK.dot2q(G0,OK,G0,A)/ (G*YI)))* C)* J)* (if (OL<K){L}else{A}))* (if OL< -709.0{(OL+709.0).va_exp()}else{OM})),YJ,A);
+		let AGC=((YJ*OM)*YK)/OH;let AGD=(AGB* YK)/ OH;
+		G1=AGC;G2=AGD;
 		}else{
-		QJ=H;QK=W;
+		G1=H;G2=W;
 		}
-		let BFG=AW*AF;let QL=QK* BFG;let FW=H+(BFG*QJ);let BFH=AW*AG;let QM=QK* BFH;let FX=H+(BFH*QJ);
-		let QN=((DP/BFI)*N)/BFJ;let BYB=((APF/ BFI)* N)/ BFJ;let BYC=QN!=H;
-		let JO;
-		let AHP;
-		if BYC{
-		let AHN=B/QN;let AHO=(AHN.abs())<D;
-		let BYD=((BYB* (if AHO{F}else{A}))).product_div((-(if AHO{((if AHO{E}else{A})/QN)}else{AHN})),QN);
-		JO=AHN;AHP=BYD;
+		let YL=AW*AF;let G3=G2* YL;let Cc=H+(YL*G1);let YM=AW*AG;let G4=G2* YM;let Cd=H+(YM*G1);
+		let G5=((Bf/YN)*N)/YO;let AGE=((Rc/ YN)* N)/ YO;let AGF=G5!=H;
+		let EA;
+		let OP;
+		if AGF{
+		let ON=B/G5;let OO=(ON.abs())<D;
+		let AGG=(AGE* (if OO{F}else{A})).product_div((-(if OO{((if OO{E}else{A})/G5)}else{ON})),G5);
+		EA=ON;OP=AGG;
 		}else{
-		JO=H;AHP=W;
+		EA=H;OP=W;
 		}
-		let QO=BC*BC;let BFK=(AS).product_sum_div(BC,AS,BC,A);let FY=QO*BC;
-		let BFL=(BFK).product_sum_div(BC,AS,QO,A);let BFM=I*(((AZ-(0.75f64*BC))+DO)+AR);let AHQ=S*BC;
-		let JP=BFM/AHQ;let AHR=(JP.abs())<D;
-		let BYE=(((((AY- (AS* 0.75f64))+ HC)+ BG)* I)).product_sum_div(A,((AS* S)* (if AHR{F}else{A})),(-(if AHR{((BFM*(if AHR{E}else{A}))/AHQ)}else{JP})),AHQ);
-		let BFN=JO*JO;let BFO=CV*DO;let BFP=AR+AZ;let BFQ=168f64*AZ;
-		let BYF=(((((AY).product_sum_div(AZ,AY,AZ,A))+ ((BG).product_sum_div(AR,BG,AR,A)))* 16f64)+ (((HC* CV)).product_sum_div(BFP,(BG+ AY),BFO,A)))+ (((AY* 168f64)).product_sum_div(AR,BG,BFQ,A));
-		let BFR=75f64*DO;
-		let BFS=((((16f64*((AZ*AZ)+(AR*AR)))+(BFO*BFP))+(BFQ*AR))-(15f64*((AZ*CR)+(AR*CU))))-(BFR*BC);
-		let BFT=BFN*BFS;
-		let BYG=(((AHP).product_sum_div(JO,AHP,JO,A))).product_sum_div(BFS,((BYF- ((((AY).product_sum_div(CR,AB,AZ,A))+ ((BG).product_sum_div(CU,AQ,AR,A)))* 15f64))- (((HC* 75f64)).product_sum_div(BC,AS,BFR,A))),BFN,A);
-		let BFV=BFU*FY;let AHS=BFV*QO;let JQ=BFT/AHS;let AHT=(JQ.abs())<D;
-		let BYH=(BYG).product_sum_div(A,((((BFL* BFU)).product_sum_div(QO,BFK,BFV,A))* (if AHT{F}else{A})),(-(if AHT{((BFT*(if AHT{E}else{A}))/AHS)}else{JQ})),AHS);
-		let BFX=JO/BFW;let BFY=CR-CU;let BFZ=(AZ+(BF*DO))+AR;let BGA=BFY*BFZ;let BGB=BFX*BGA;
-		let QP=BGB/FY;let AHU=(QP.abs())<D;
-		let BYI=((((AHP/ BFW)).product_sum_div(BGA,((LI).product_sum_div(BFZ,((AY+ (HC* BF))+ BG),BFY,A)),BFX,A))).product_sum_div(A,(BFL* (if AHU{F}else{A})),(-(if AHU{((BGB*(if AHU{E}else{A}))/FY)}else{QP})),FY);
-		let BYJ=JQ>FZ;
-		let JR;
-		let BGC;
-		if BYJ{
-		JR=JQ;BGC=BYH;
+		let G6=Ac*Ac;let YP=AS.dot2q(Ac,AS,Ac,A);let Ce=G6*Ac;let YQ=YP.dot2q(Ac,AS,G6,A);
+		let YR=I*(((AZ-(0.75f64*Ac))+Be)+AR);let OQ=S*Ac;let EB=YR/OQ;let OR=(EB.abs())<D;
+		let AGH=((((AY- (AS* 0.75f64))+ C8)+ Ag)* I).dot2q(A,((AS* S)* (if OR{F}else{A})),(-(if OR{((YR*(if OR{E}else{A}))/OQ)}else{EB})),OQ);
+		let YS=EA*EA;let YT=BL*Be;let YU=AR+AZ;let YV=168f64*AZ;
+		let AGI=(((AY.dot2q(AZ,AY,AZ,A)+ Ag.dot2q(AR,Ag,AR,A))* 16f64)+ (C8* BL).dot2q(YU,(Ag+ AY),YT,A))+ (AY* 168f64).dot2q(AR,Ag,YV,A);
+		let YW=75f64*Be;
+		let YX=((((16f64*((AZ*AZ)+(AR*AR)))+(YT*YU))+(YV*AR))-(15f64*((AZ*BH)+(AR*BK))))-(YW*Ac);
+		let YY=YS*YX;
+		let AGJ=OP.dot2q(EA,OP,EA,A).dot2q(YX,((AGI- ((AY.dot2q(BH,AB,AZ,A)+ Ag.dot2q(BK,AQ,AR,A))* 15f64))- (C8* 75f64).dot2q(Ac,AS,YW,A)),YS,A);
+		let Ya=YZ*Ce;let OS=Ya*G6;let EC=YY/OS;let OT=(EC.abs())<D;
+		let AGK=AGJ.dot2q(A,((YQ* YZ).dot2q(G6,YP,Ya,A)* (if OT{F}else{A})),(-(if OT{((YY*(if OT{E}else{A}))/OS)}else{EC})),OS);
+		let Yc=EA/Yb;let Yd=BH-BK;let Ye=(AZ+(Af*Be))+AR;let Yf=Yd*Ye;let Yg=Yc*Yf;let G7=Yg/Ce;
+		let OU=(G7.abs())<D;
+		let AGL=(OP/ Yb).dot2q(Yf,Eu.dot2q(Ye,((AY+ (C8* Af))+ Ag),Yd,A),Yc,A).dot2q(A,(YQ* (if OU{F}else{A})),(-(if OU{((Yg*(if OU{E}else{A}))/Ce)}else{G7})),Ce);
+		let AGM=EC>Cf;
+		let ED;
+		let Yh;
+		if AGM{
+		ED=EC;Yh=AGK;
 		}else{
-		JR=FZ;BGC=W;
+		ED=Cf;Yh=W;
 		}
-		let BYK=JP>FZ;
-		let JS;
-		let BGD;
-		if BYK{
-		JS=JP;BGD=BYE;
+		let AGN=EB>Cf;
+		let EE;
+		let Yi;
+		if AGN{
+		EE=EB;Yi=AGH;
 		}else{
-		JS=FZ;BGD=W;
+		EE=Cf;Yi=W;
 		}
-		let BYL=!((JS!=H));
-		let BYN=if BYL{
+		let AGO=!((EE!=H));
+		let AGQ=if AGO{
 		H
 		}else{
-		let BYM=!((!((JR!=H))));
-		(BYM as u8 as f64)
+		let AGP=!((!((ED!=H))));
+		(AGP as u8 as f64)
 		};
-		let BGF;
-		let BYP;
-		if BYN!=0.0{
-		let BGE=JS*JR;let AHV=BGE.sqrt();let AHW=QP/AHV;let AHX=(AHW.abs())<D;
-		let BYO=(BYI).product_sum_div(A,((((BGD).product_sum_div(JR,BGC,JS,A))/ (G*((if ((JP<FZ)&&(JQ<FZ)){A}else{BGE}).sqrt())))* (if AHX{F}else{A})),(-(if AHX{((QP*(if AHX{E}else{A}))/AHV)}else{AHW})),AHV);
-		BGF=AHW;BYP=BYO;
+		let Yk;
+		let AGS;
+		if AGQ!=0.0{
+		let Yj=EE*ED;let OV=Yj.sqrt();let OW=G7/OV;let OX=(OW.abs())<D;
+		let AGR=AGL.dot2q(A,((Yi.dot2q(ED,Yh,EE,A)/ (G*((if ((EB<Cf)&&(EC<Cf)){A}else{Yj}).sqrt())))* (if OX{F}else{A})),(-(if OX{((G7*(if OX{E}else{A}))/OV)}else{OW})),OV);
+		Yk=OW;AGS=AGR;
 		}else{
-		BGF=H;BYP=W;
+		Yk=H;AGS=W;
 		}
-		let BGG=BGF*JS;let BYQ=BGG>H;
-		let BGH;
-		let BYS;
-		if BYQ{
-		let BYR=(BYP).product_sum_div(JS,BGD,BGF,A);
-		BGH=BGG;BYS=BYR;
+		let Yl=Yk*EE;let AGT=Yl>H;
+		let Ym;
+		let AGV;
+		if AGT{
+		let AGU=AGS.dot2q(EE,Yi,Yk,A);
+		Ym=Yl;AGV=AGU;
 		}else{
-		BGH=H;BYS=W;
+		Ym=H;AGV=W;
 		}
-		let BYT=JR>H;
-		let BGI;
-		let BYU;
-		if BYT{
-		BGI=JR;BYU=BGC;
+		let AGW=ED>H;
+		let Yn;
+		let AGX;
+		if AGW{
+		Yn=ED;AGX=Yh;
 		}else{
-		BGI=H;BYU=W;
+		Yn=H;AGX=W;
 		}
-		let GA=H+JT;let BGJ=BYS* JT;
-		let JU=(L5([0.0,0.0,0.0,0.0,(1f64* BGH)])+ L5([BGJ[0],BGJ[1],BGJ[2],BGJ[3],0.0]))* QQ;
-		let GB=H+((JT*BGH)*QQ);let BGK=BYU* JT;let QR=(JT*BGI)*QQ;
-		let JV=(L5([0.0,0.0,0.0,0.0,(1f64* BGI)])+ L5([BGK[0],BGK[1],BGK[2],BGK[3],0.0]))* QQ;
-		let AHY=FF*HN;let QS=LX* FF;let GC=H+AHY;let QT=(V*YA)*BM;let QU=(YB* V)* BM;
-		let QV=(V*((AL*HL)+(AM*HJ)))*BM;let QW=(((HM* AL)+ (HK* AM))* V)* BM;
-		let QX=(V*((AL*HJ)+(AM*HL)))*BM;let QY=(((HK* AL)+ (HM* AM))* V)* BM;
-		let BGL=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
-		let BGM=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
-		let BYX=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
-		let BGN=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
-		let BGO=ATS[0];let BGP=ATS[1];let BGQ=ATT[0];let BGR=ATT[1];let BGS=AUL[0];let BGT=AUL[1];
-		let BGU=AUN[0];let BGV=AUN[1];let BGW=AUP[0];let BGX=AUP[1];let BGY=AUR[0];let BGZ=AUR[1];
-		let BHA=AUS[0];let BHB=AUS[1];let BHC=AUT[0];let BHD=AUT[1];let BHE=AUU[0];let BHF=AUU[1];
-		let BHG=AUV[0];let BHH=AUV[1];let BHI=NP[0];let BHJ=NP[1];let BHK=NP[2];let BHL=NP[3];
-		let BHM=PF[0];let BHN=PF[1];let BHO=PF[2];let BHP=PF[3];let BHQ=PG[0];let BHR=PG[1];
-		let BHS=PG[2];let BHT=PG[3];let BHU=PV[0];let BHV=PV[1];let BHW=PV[2];let BHX=PV[3];
-		let BHY=PW[0];let BHZ=PW[1];let BIA=PW[2];let BIB=PW[3];let BIC=PX[0];let BID=PX[1];
-		let BIE=PX[2];let BIF=PX[3];let BIG=PY[0];let BIH=PY[1];let BII=PY[2];let BIJ=PY[3];
-		let BIK=PZ[0];let BIL=PZ[1];let BIM=PZ[2];let BIN=PZ[3];let BIO=QL[0];let BIP=QL[1];
-		let BIQ=QL[2];let BIR=QL[3];let BIS=QM[0];let BIT=QM[1];let BIU=QM[2];let BIV=QM[3];
-		let BIW=1f64;let BIX=JU[0];let BIY=JU[1];let BIZ=JU[2];let BJA=JU[3];let BJB=JU[4];
-		let BJC=QS[0];let BJD=QS[1];let BJE=QS[2];let BJF=QS[3];let QZ=ATU[0];let RA=ATU[1];
-		let RB=ATV[0];let RC=ATV[1];let RD=AUF[0];let RE=AUF[1];let RF=AUH[0];let RG=AUH[1];
-		let RH=AUJ[0];let RI=AUJ[1];let RJ=NR[0];let RK=NR[1];let RL=NR[2];let RM=NR[3];let RN=NT[0];
-		let RO=NT[1];let RP=NT[2];let RQ=NT[3];let RR=NV[0];let RS=NV[1];let RT=NV[2];let RU=NV[3];
-		let RV=OJ[0];let RW=OJ[1];let RX=OJ[2];let RY=OJ[3];let RZ=OL[0];let SA=OL[1];let SB=OL[2];
-		let SC=OL[3];let SD=OU[0];let SE=OU[1];let SF=OU[2];let SG=OU[3];let SH=OW[0];let SI=OW[1];
-		let SJ=OW[2];let SK=OW[3];let SL=JV[0];let SM=JV[1];let SN=JV[2];let SO=JV[3];let SP=JV[4];
-		let SQ=QU[0];let SR=QU[1];let SS=QU[2];let ST=QU[3];let SU=QW[0];let SV=QW[1];let SW=QW[2];
-		let SX=QW[3];let SY=QY[0];let SZ=QY[1];let TA=QY[2];let TB=QY[3];
+		let Cg=H+EF;let Yo=AGV* EF;
+		let EG=(L5([0.0,0.0,0.0,0.0,(1f64* Ym)])+ L5([Yo[0],Yo[1],Yo[2],Yo[3],0.0]))* G8;
+		let Ch=H+((EF*Ym)*G8);let Yp=AGX* EF;let G9=(EF*Yn)*G8;
+		let EH=(L5([0.0,0.0,0.0,0.0,(1f64* Yn)])+ L5([Yp[0],Yp[1],Yp[2],Yp[3],0.0]))* G8;let OY=CL*DJ;
+		let HA=E9* CL;let Ci=H+OY;let HB=(V*KE)*Am;let HC=(KF* V)* Am;let HD=(V*((AL*DH)+(AM*DF)))*Am;
+		let HE=(((DI* AL)+ (DG* AM))* V)* Am;let HF=(V*((AL*DF)+(AM*DH)))*Am;
+		let HG=(((DG* AL)+ (DI* AM))* V)* Am;
+		let Yq=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
+		let Yr=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
+		let AGa=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
+		let Ys=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Mul, Z, AE));
+		let Yt=TV[0];let Yu=TV[1];let Yv=TW[0];let Yw=TW[1];let Yx=To[0];let Yy=To[1];let Yz=Tq[0];
+		let Y0=Tq[1];let Y1=Ts[0];let Y2=Ts[1];let Y3=Tu[0];let Y4=Tu[1];let Y5=Tv[0];let Y6=Tv[1];
+		let Y7=Tw[0];let Y8=Tw[1];let Y9=Tx[0];let ZA=Tx[1];let ZB=Ty[0];let ZC=Ty[1];let ZD=Fr[0];
+		let ZE=Fr[1];let ZF=Fr[2];let ZG=Fr[3];let ZH=GX[0];let ZI=GX[1];let ZJ=GX[2];let ZK=GX[3];
+		let ZL=GY[0];let ZM=GY[1];let ZN=GY[2];let ZO=GY[3];let ZP=Gn[0];let ZQ=Gn[1];let ZR=Gn[2];
+		let ZS=Gn[3];let ZT=Go[0];let ZU=Go[1];let ZV=Go[2];let ZW=Go[3];let ZX=Gp[0];let ZY=Gp[1];
+		let ZZ=Gp[2];let Za=Gp[3];let Zb=Gq[0];let Zc=Gq[1];let Zd=Gq[2];let Ze=Gq[3];let Zf=Gr[0];
+		let Zg=Gr[1];let Zh=Gr[2];let Zi=Gr[3];let Zj=G3[0];let Zk=G3[1];let Zl=G3[2];let Zm=G3[3];
+		let Zn=G4[0];let Zo=G4[1];let Zp=G4[2];let Zq=G4[3];let Zr=1f64;let Zs=EG[0];let Zt=EG[1];
+		let Zu=EG[2];let Zv=EG[3];let Zw=EG[4];let Zx=HA[0];let Zy=HA[1];let Zz=HA[2];let Z0=HA[3];
+		let HH=TX[0];let HI=TX[1];let HJ=TY[0];let HK=TY[1];let HL=Ti[0];let HM=Ti[1];let HN=Tk[0];
+		let HO=Tk[1];let HP=Tm[0];let HQ=Tm[1];let HR=Ft[0];let HS=Ft[1];let HT=Ft[2];let HU=Ft[3];
+		let HV=Fv[0];let HW=Fv[1];let HX=Fv[2];let HY=Fv[3];let HZ=Fx[0];let Ha=Fx[1];let Hb=Fx[2];
+		let Hc=Fx[3];let Hd=GB[0];let He=GB[1];let Hf=GB[2];let Hg=GB[3];let Hh=GD[0];let Hi=GD[1];
+		let Hj=GD[2];let Hk=GD[3];let Hl=GM[0];let Hm=GM[1];let Hn=GM[2];let Ho=GM[3];let Hp=GO[0];
+		let Hq=GO[1];let Hr=GO[2];let Hs=GO[3];let Ht=EH[0];let Hu=EH[1];let Hv=EH[2];let Hw=EH[3];
+		let Hx=EH[4];let Hy=HC[0];let Hz=HC[1];let H0=HC[2];let H1=HC[3];let H2=HE[0];let H3=HE[1];
+		let H4=HE[2];let H5=HE[3];let H6=HG[0];let H7=HG[1];let H8=HG[2];let H9=HG[3];
         if ctx.evaluation_failed() { return; }
         {
             let record = &mut *self.canonical_output_record;
-            record[0] = TC;
+            record[0] = IA;
             record[1] = R;
             record[2] = AX;
-            record[3] = GN;
-            record[4] = GO;
-            record[5] = UA;
+            record[3] = Ct;
+            record[4] = Cu;
+            record[5] = IY;
             record[6] = Q;
-            record[7] = UG;
+            record[7] = Ie;
             record[8] = AZ;
-            record[9] = CR;
-            record[10] = BA;
-            record[11] = GT;
+            record[9] = BH;
+            record[10] = Aa;
+            record[11] = Cz;
             record[12] = AD;
-            record[13] = VA;
+            record[13] = Iy;
             record[14] = AR;
-            record[15] = CU;
-            record[16] = DM;
-            record[17] = DN;
-            record[18] = BH;
-            record[19] = LJ;
-            record[20] = CC;
-            record[21] = DO;
-            record[22] = DP;
-            record[23] = WN;
-            record[24] = LV;
-            record[25] = WO;
-            record[26] = HF;
-            record[27] = LW;
-            record[28] = HI;
-            record[29] = HJ;
-            record[30] = HL;
-            record[31] = XY;
-            record[32] = YA;
-            record[33] = HN;
-            record[34] = YV;
-            record[35] = ZH;
-            record[36] = AAH;
-            record[37] = II;
-            record[38] = IK;
-            record[39] = ABF;
-            record[40] = ABH;
-            record[41] = FF;
-            record[42] = ABJ;
-            record[43] = OE;
-            record[44] = OG;
-            record[45] = OP;
-            record[46] = OR;
-            record[47] = PC;
-            record[48] = PE;
-            record[49] = AGQ;
-            record[50] = PO;
-            record[51] = PP;
-            record[52] = PS;
-            record[53] = PT;
-            record[54] = QJ;
-            record[55] = FY;
-            record[56] = AHY;
-            record[57] = BGL;
-            record[58] = BGM;
-            record[59] = BGN;
-            record[60] = PD.0[0];
-            record[61] = PD.0[1];
-            record[62] = PD.0[2];
-            record[63] = PD.0[3];
-            record[64] = PQ.0[0];
-            record[65] = PQ.0[1];
-            record[66] = PQ.0[2];
-            record[67] = PQ.0[3];
-            record[68] = PU.0[0];
-            record[69] = PU.0[1];
-            record[70] = PU.0[2];
-            record[71] = PU.0[3];
-            record[72] = QK.0[0];
-            record[73] = QK.0[1];
-            record[74] = QK.0[2];
-            record[75] = QK.0[3];
-            record[76] = GP.0[0];
-            record[77] = GP.0[1];
-            record[78] = GP.0[2];
-            record[79] = GP.0[3];
-            record[80] = HK.0[0];
-            record[81] = HK.0[1];
-            record[82] = HK.0[2];
-            record[83] = HK.0[3];
-            record[84] = HM.0[0];
-            record[85] = HM.0[1];
-            record[86] = HM.0[2];
-            record[87] = HM.0[3];
-            record[88] = XZ.0[0];
-            record[89] = XZ.0[1];
-            record[90] = XZ.0[2];
-            record[91] = XZ.0[3];
-            record[92] = YB.0[0];
-            record[93] = YB.0[1];
-            record[94] = YB.0[2];
-            record[95] = YB.0[3];
-            record[96] = LX.0[0];
-            record[97] = LX.0[1];
-            record[98] = LX.0[2];
-            record[99] = LX.0[3];
-            record[100] = ZI.0[0];
-            record[101] = ZI.0[1];
-            record[102] = AAI.0[0];
-            record[103] = AAI.0[1];
-            record[104] = AAI.0[2];
-            record[105] = AAI.0[3];
-            record[106] = IJ.0[0];
-            record[107] = IJ.0[1];
-            record[108] = IJ.0[2];
-            record[109] = IJ.0[3];
-            record[110] = IL.0[0];
-            record[111] = IL.0[1];
-            record[112] = IL.0[2];
-            record[113] = IL.0[3];
-            record[114] = ABG.0[0];
-            record[115] = ABG.0[1];
-            record[116] = ABG.0[2];
-            record[117] = ABG.0[3];
-            record[118] = ABI.0[0];
-            record[119] = ABI.0[1];
-            record[120] = ABI.0[2];
-            record[121] = ABI.0[3];
-            record[122] = OF.0[0];
-            record[123] = OF.0[1];
-            record[124] = OF.0[2];
-            record[125] = OF.0[3];
-            record[126] = OH.0[0];
-            record[127] = OH.0[1];
-            record[128] = OH.0[2];
-            record[129] = OH.0[3];
-            record[130] = OQ.0[0];
-            record[131] = OQ.0[1];
-            record[132] = OQ.0[2];
-            record[133] = OQ.0[3];
-            record[134] = OS.0[0];
-            record[135] = OS.0[1];
-            record[136] = OS.0[2];
-            record[137] = OS.0[3];
+            record[15] = BK;
+            record[16] = Bc;
+            record[17] = Bd;
+            record[18] = Ah;
+            record[19] = Ev;
+            record[20] = A2;
+            record[21] = Be;
+            record[22] = Bf;
+            record[23] = Jb;
+            record[24] = E7;
+            record[25] = Jc;
+            record[26] = DB;
+            record[27] = E8;
+            record[28] = DE;
+            record[29] = DF;
+            record[30] = DH;
+            record[31] = KC;
+            record[32] = KE;
+            record[33] = DJ;
+            record[34] = KZ;
+            record[35] = Kl;
+            record[36] = LB;
+            record[37] = De;
+            record[38] = Dg;
+            record[39] = LZ;
+            record[40] = Lb;
+            record[41] = CL;
+            record[42] = Ld;
+            record[43] = F6;
+            record[44] = F8;
+            record[45] = GH;
+            record[46] = GJ;
+            record[47] = GU;
+            record[48] = GW;
+            record[49] = N0;
+            record[50] = Gg;
+            record[51] = Gh;
+            record[52] = Gk;
+            record[53] = Gl;
+            record[54] = G1;
+            record[55] = Ce;
+            record[56] = OY;
+            record[57] = Yq;
+            record[58] = Yr;
+            record[59] = Ys;
+            record[60] = GV.0[0];
+            record[61] = GV.0[1];
+            record[62] = GV.0[2];
+            record[63] = GV.0[3];
+            record[64] = Gi.0[0];
+            record[65] = Gi.0[1];
+            record[66] = Gi.0[2];
+            record[67] = Gi.0[3];
+            record[68] = Gm.0[0];
+            record[69] = Gm.0[1];
+            record[70] = Gm.0[2];
+            record[71] = Gm.0[3];
+            record[72] = G2.0[0];
+            record[73] = G2.0[1];
+            record[74] = G2.0[2];
+            record[75] = G2.0[3];
+            record[76] = Cv.0[0];
+            record[77] = Cv.0[1];
+            record[78] = Cv.0[2];
+            record[79] = Cv.0[3];
+            record[80] = DG.0[0];
+            record[81] = DG.0[1];
+            record[82] = DG.0[2];
+            record[83] = DG.0[3];
+            record[84] = DI.0[0];
+            record[85] = DI.0[1];
+            record[86] = DI.0[2];
+            record[87] = DI.0[3];
+            record[88] = KD.0[0];
+            record[89] = KD.0[1];
+            record[90] = KD.0[2];
+            record[91] = KD.0[3];
+            record[92] = KF.0[0];
+            record[93] = KF.0[1];
+            record[94] = KF.0[2];
+            record[95] = KF.0[3];
+            record[96] = E9.0[0];
+            record[97] = E9.0[1];
+            record[98] = E9.0[2];
+            record[99] = E9.0[3];
+            record[100] = Km.0[0];
+            record[101] = Km.0[1];
+            record[102] = LC.0[0];
+            record[103] = LC.0[1];
+            record[104] = LC.0[2];
+            record[105] = LC.0[3];
+            record[106] = Df.0[0];
+            record[107] = Df.0[1];
+            record[108] = Df.0[2];
+            record[109] = Df.0[3];
+            record[110] = Dh.0[0];
+            record[111] = Dh.0[1];
+            record[112] = Dh.0[2];
+            record[113] = Dh.0[3];
+            record[114] = La.0[0];
+            record[115] = La.0[1];
+            record[116] = La.0[2];
+            record[117] = La.0[3];
+            record[118] = Lc.0[0];
+            record[119] = Lc.0[1];
+            record[120] = Lc.0[2];
+            record[121] = Lc.0[3];
+            record[122] = F7.0[0];
+            record[123] = F7.0[1];
+            record[124] = F7.0[2];
+            record[125] = F7.0[3];
+            record[126] = F9.0[0];
+            record[127] = F9.0[1];
+            record[128] = F9.0[2];
+            record[129] = F9.0[3];
+            record[130] = GI.0[0];
+            record[131] = GI.0[1];
+            record[132] = GI.0[2];
+            record[133] = GI.0[3];
+            record[134] = GK.0[0];
+            record[135] = GK.0[1];
+            record[136] = GK.0[2];
+            record[137] = GK.0[3];
         }
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(4),
             Some(8),
-            multiplicity * (EQ),
+            multiplicity * (B6),
             [4, 8],
-            [BGO, BGP],
+            [Yt, Yu],
             [],
             [],
             multiplicity,
@@ -2497,9 +2455,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(5),
             Some(9),
-            multiplicity * (ER),
+            multiplicity * (B7),
             [5, 9],
-            [BGQ, BGR],
+            [Yv, Yw],
             [],
             [],
             multiplicity,
@@ -2507,9 +2465,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(2),
             Some(5),
-            multiplicity * (ET),
+            multiplicity * (B9),
             [2, 5],
-            [BGS, BGT],
+            [Yx, Yy],
             [],
             [],
             multiplicity,
@@ -2527,9 +2485,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(0),
             Some(4),
-            multiplicity * (EU),
+            multiplicity * (CA),
             [0, 4],
-            [BGU, BGV],
+            [Yz, Y0],
             [],
             [],
             multiplicity,
@@ -2547,9 +2505,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(1),
             Some(6),
-            multiplicity * (EV),
+            multiplicity * (CB),
             [1, 6],
-            [BGW, BGX],
+            [Y1, Y2],
             [],
             [],
             multiplicity,
@@ -2567,9 +2525,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(3),
             Some(7),
-            multiplicity * (EW),
+            multiplicity * (CC),
             [3, 7],
-            [BGY, BGZ],
+            [Y3, Y4],
             [],
             [],
             multiplicity,
@@ -2587,9 +2545,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(3),
             Some(9),
-            multiplicity * (EX),
+            multiplicity * (CD),
             [3, 9],
-            [BHA, BHB],
+            [Y5, Y6],
             [],
             [],
             multiplicity,
@@ -2607,9 +2565,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(3),
             Some(8),
-            multiplicity * (EY),
+            multiplicity * (CE),
             [3, 8],
-            [BHC, BHD],
+            [Y7, Y8],
             [],
             [],
             multiplicity,
@@ -2627,9 +2585,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(7),
             Some(9),
-            multiplicity * (EZ),
+            multiplicity * (CF),
             [7, 9],
-            [BHE, BHF],
+            [Y9, ZA],
             [],
             [],
             multiplicity,
@@ -2647,9 +2605,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(7),
             Some(8),
-            multiplicity * (FA),
+            multiplicity * (CG),
             [7, 8],
-            [BHG, BHH],
+            [ZB, ZC],
             [],
             [],
             multiplicity,
@@ -2667,9 +2625,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(4),
             Some(5),
-            multiplicity * (FG),
+            multiplicity * (CM),
             [4, 5, 6, 7],
-            [BHI, BHJ, BHK, BHL],
+            [ZD, ZE, ZF, ZG],
             [],
             [],
             multiplicity,
@@ -2677,9 +2635,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(4),
             Some(7),
-            multiplicity * (FO),
+            multiplicity * (CU),
             [4, 5, 6, 7],
-            [BHM, BHN, BHO, BHP],
+            [ZH, ZI, ZJ, ZK],
             [],
             [],
             multiplicity,
@@ -2687,9 +2645,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(5),
             Some(7),
-            multiplicity * (FP),
+            multiplicity * (CV),
             [4, 5, 6, 7],
-            [BHQ, BHR, BHS, BHT],
+            [ZL, ZM, ZN, ZO],
             [],
             [],
             multiplicity,
@@ -2697,9 +2655,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(3),
             Some(6),
-            multiplicity * (FR),
+            multiplicity * (CX),
             [4, 5, 6, 7],
-            [BHU, BHV, BHW, BHX],
+            [ZP, ZQ, ZR, ZS],
             [],
             [],
             multiplicity,
@@ -2707,9 +2665,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(5),
             Some(6),
-            multiplicity * (FS),
+            multiplicity * (CY),
             [4, 5, 6, 7],
-            [BHY, BHZ, BIA, BIB],
+            [ZT, ZU, ZV, ZW],
             [],
             [],
             multiplicity,
@@ -2717,9 +2675,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(4),
             Some(6),
-            multiplicity * (FT),
+            multiplicity * (CZ),
             [4, 5, 6, 7],
-            [BIC, BID, BIE, BIF],
+            [ZX, ZY, ZZ, Za],
             [],
             [],
             multiplicity,
@@ -2727,9 +2685,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(5),
             Some(6),
-            multiplicity * (FU),
+            multiplicity * (Ca),
             [4, 5, 6, 7],
-            [BIG, BIH, BII, BIJ],
+            [Zb, Zc, Zd, Ze],
             [],
             [],
             multiplicity,
@@ -2737,9 +2695,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(4),
             Some(6),
-            multiplicity * (FV),
+            multiplicity * (Cb),
             [4, 5, 6, 7],
-            [BIK, BIL, BIM, BIN],
+            [Zf, Zg, Zh, Zi],
             [],
             [],
             multiplicity,
@@ -2747,9 +2705,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(4),
             Some(7),
-            multiplicity * (FW),
+            multiplicity * (Cc),
             [4, 5, 6, 7],
-            [BIO, BIP, BIQ, BIR],
+            [Zj, Zk, Zl, Zm],
             [],
             [],
             multiplicity,
@@ -2757,9 +2715,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(5),
             Some(7),
-            multiplicity * (FX),
+            multiplicity * (Cd),
             [4, 5, 6, 7],
-            [BIS, BIT, BIU, BIV],
+            [Zn, Zo, Zp, Zq],
             [],
             [],
             multiplicity,
@@ -2787,9 +2745,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<1, 0>(
             Some(10),
             None,
-            multiplicity * (GA),
+            multiplicity * (Cg),
             [10],
-            [BIW],
+            [Zr],
             [],
             [],
             multiplicity,
@@ -2807,9 +2765,9 @@ impl Instance {
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             Some(5),
-            multiplicity * (GB),
+            multiplicity * (Ch),
             [4, 5, 6, 7, 10],
-            [BIX, BIY, BIZ, BJA, BJB],
+            [Zs, Zt, Zu, Zv, Zw],
             [],
             [],
             multiplicity,
@@ -2847,21 +2805,21 @@ impl Instance {
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(4),
             Some(5),
-            multiplicity * (GC),
+            multiplicity * (Ci),
             [4, 5, 6, 7],
-            [BJC, BJD, BJE, BJF],
+            [Zx, Zy, Zz, Z0],
             [],
             [],
             multiplicity,
         );
-        let row_charge_0 = (MX) - (NB) + (NS) + (OI) + (OT) + (QV);
+        let row_charge_0 = (FZ) - (Fd) + (Fu) + (GA) + (GL) + (HD);
         let row_current_0 = ddt(0, row_charge_0);
         let row_scale_0 = ddt_derivative(0, row_current_0, 1.0);
-        let row_partial_0_4 = (QZ) - (RF) + (RN) + (RV) + (SD) + (SU);
-        let row_partial_0_5 = (RO) + (RW) + (SE) + (SV);
-        let row_partial_0_6 = -(RG) + (RP) + (RX) + (SF) + (SW);
-        let row_partial_0_7 = (RQ) + (RY) + (SG) + (SX);
-        let row_partial_0_8 = (RA);
+        let row_partial_0_4 = (HH) - (HN) + (HV) + (Hd) + (Hl) + (H2);
+        let row_partial_0_5 = (HW) + (He) + (Hm) + (H3);
+        let row_partial_0_6 = -(HO) + (HX) + (Hf) + (Hn) + (H4);
+        let row_partial_0_7 = (HY) + (Hg) + (Ho) + (H5);
+        let row_partial_0_8 = (HI);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(4),
             None,
@@ -2872,14 +2830,14 @@ impl Instance {
             [],
             multiplicity,
         );
-        let row_charge_1 = (MY) - (NA) + (NU) + (OK) + (OV) + (QX);
+        let row_charge_1 = (Fa) - (Fc) + (Fw) + (GC) + (GN) + (HF);
         let row_current_1 = ddt(1, row_charge_1);
         let row_scale_1 = ddt_derivative(1, row_current_1, 1.0);
-        let row_partial_1_4 = (RR) + (RZ) + (SH) + (SY);
-        let row_partial_1_5 = (RB) - (RD) + (RS) + (SA) + (SI) + (SZ);
-        let row_partial_1_6 = -(RE) + (RT) + (SB) + (SJ) + (TA);
-        let row_partial_1_7 = (RU) + (SC) + (SK) + (TB);
-        let row_partial_1_9 = (RC);
+        let row_partial_1_4 = (HZ) + (Hh) + (Hp) + (H6);
+        let row_partial_1_5 = (HJ) - (HL) + (Ha) + (Hi) + (Hq) + (H7);
+        let row_partial_1_6 = -(HM) + (Hb) + (Hj) + (Hr) + (H8);
+        let row_partial_1_7 = (Hc) + (Hk) + (Hs) + (H9);
+        let row_partial_1_9 = (HK);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(5),
             None,
@@ -2890,14 +2848,14 @@ impl Instance {
             [],
             multiplicity,
         );
-        let row_charge_2 = (NA) + (NB) + (NC) - (NQ) - (NS) - (NU) - (OI) - (OK) - (OT) - (OV) + (QR) - (QT) - (QV) - (QX);
+        let row_charge_2 = (Fc) + (Fd) + (Fe) - (Fs) - (Fu) - (Fw) - (GA) - (GC) - (GL) - (GN) + (G9) - (HB) - (HD) - (HF);
         let row_current_2 = ddt(2, row_charge_2);
         let row_scale_2 = ddt_derivative(2, row_current_2, 1.0);
-        let row_partial_2_4 = (RF) - (RJ) - (RN) - (RR) - (RV) - (RZ) - (SD) - (SH) + (SL) - (SQ) - (SU) - (SY);
-        let row_partial_2_5 = (RD) - (RK) - (RO) - (RS) - (RW) - (SA) - (SE) - (SI) + (SM) - (SR) - (SV) - (SZ);
-        let row_partial_2_6 = (RE) + (RG) + (RH) - (RL) - (RP) - (RT) - (RX) - (SB) - (SF) - (SJ) + (SN) - (SS) - (SW) - (TA);
-        let row_partial_2_7 = (RI) - (RM) - (RQ) - (RU) - (RY) - (SC) - (SG) - (SK) + (SO) - (ST) - (SX) - (TB);
-        let row_partial_2_10 = (SP);
+        let row_partial_2_4 = (HN) - (HR) - (HV) - (HZ) - (Hd) - (Hh) - (Hl) - (Hp) + (Ht) - (Hy) - (H2) - (H6);
+        let row_partial_2_5 = (HL) - (HS) - (HW) - (Ha) - (He) - (Hi) - (Hm) - (Hq) + (Hu) - (Hz) - (H3) - (H7);
+        let row_partial_2_6 = (HM) + (HO) + (HP) - (HT) - (HX) - (Hb) - (Hf) - (Hj) - (Hn) - (Hr) + (Hv) - (H0) - (H4) - (H8);
+        let row_partial_2_7 = (HQ) - (HU) - (HY) - (Hc) - (Hg) - (Hk) - (Ho) - (Hs) + (Hw) - (H1) - (H5) - (H9);
+        let row_partial_2_10 = (Hx);
         stamper.stamp_current_sparse_local::<5, 0>(
             Some(6),
             None,
@@ -2908,13 +2866,13 @@ impl Instance {
             [],
             multiplicity,
         );
-        let row_charge_3 = -(NC) + (NQ) + (QT);
+        let row_charge_3 = -(Fe) + (Fs) + (HB);
         let row_current_3 = ddt(3, row_charge_3);
         let row_scale_3 = ddt_derivative(3, row_current_3, 1.0);
-        let row_partial_3_4 = (RJ) + (SQ);
-        let row_partial_3_5 = (RK) + (SR);
-        let row_partial_3_6 = -(RH) + (RL) + (SS);
-        let row_partial_3_7 = -(RI) + (RM) + (ST);
+        let row_partial_3_4 = (HR) + (Hy);
+        let row_partial_3_5 = (HS) + (Hz);
+        let row_partial_3_6 = -(HP) + (HT) + (H0);
+        let row_partial_3_7 = -(HQ) + (HU) + (H1);
         stamper.stamp_current_sparse_local::<4, 0>(
             Some(7),
             None,
@@ -2925,11 +2883,11 @@ impl Instance {
             [],
             multiplicity,
         );
-        let row_charge_4 = -(MX);
+        let row_charge_4 = -(FZ);
         let row_current_4 = ddt(4, row_charge_4);
         let row_scale_4 = ddt_derivative(4, row_current_4, 1.0);
-        let row_partial_4_4 = -(QZ);
-        let row_partial_4_8 = -(RA);
+        let row_partial_4_4 = -(HH);
+        let row_partial_4_8 = -(HI);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(8),
             None,
@@ -2940,11 +2898,11 @@ impl Instance {
             [],
             multiplicity,
         );
-        let row_charge_5 = -(MY);
+        let row_charge_5 = -(Fa);
         let row_current_5 = ddt(5, row_charge_5);
         let row_scale_5 = ddt_derivative(5, row_current_5, 1.0);
-        let row_partial_5_5 = -(RB);
-        let row_partial_5_9 = -(RC);
+        let row_partial_5_5 = -(HJ);
+        let row_partial_5_9 = -(HK);
         stamper.stamp_current_sparse_local::<2, 0>(
             Some(9),
             None,
@@ -2964,114 +2922,114 @@ impl Instance {
                 &[ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10])],
             );
         }
-        self.canonical_reactive[0] = EQ;
-        self.canonical_reactive[1] = ER;
-        self.canonical_reactive[2] = MX;
-        self.canonical_reactive[3] = QZ;
-        self.canonical_reactive[4] = RA;
-        self.canonical_reactive[5] = MY;
-        self.canonical_reactive[6] = RB;
-        self.canonical_reactive[7] = RC;
-        self.canonical_reactive[8] = NA;
-        self.canonical_reactive[9] = RD;
-        self.canonical_reactive[10] = RE;
-        self.canonical_reactive[11] = NB;
-        self.canonical_reactive[12] = RF;
-        self.canonical_reactive[13] = RG;
-        self.canonical_reactive[14] = NC;
-        self.canonical_reactive[15] = RH;
-        self.canonical_reactive[16] = RI;
-        self.canonical_reactive[17] = ET;
+        self.canonical_reactive[0] = B6;
+        self.canonical_reactive[1] = B7;
+        self.canonical_reactive[2] = FZ;
+        self.canonical_reactive[3] = HH;
+        self.canonical_reactive[4] = HI;
+        self.canonical_reactive[5] = Fa;
+        self.canonical_reactive[6] = HJ;
+        self.canonical_reactive[7] = HK;
+        self.canonical_reactive[8] = Fc;
+        self.canonical_reactive[9] = HL;
+        self.canonical_reactive[10] = HM;
+        self.canonical_reactive[11] = Fd;
+        self.canonical_reactive[12] = HN;
+        self.canonical_reactive[13] = HO;
+        self.canonical_reactive[14] = Fe;
+        self.canonical_reactive[15] = HP;
+        self.canonical_reactive[16] = HQ;
+        self.canonical_reactive[17] = B9;
         self.canonical_reactive[18] = staged[219];
-        self.canonical_reactive[19] = EU;
+        self.canonical_reactive[19] = CA;
         self.canonical_reactive[20] = staged[220];
-        self.canonical_reactive[21] = EV;
+        self.canonical_reactive[21] = CB;
         self.canonical_reactive[22] = staged[221];
-        self.canonical_reactive[23] = EW;
+        self.canonical_reactive[23] = CC;
         self.canonical_reactive[24] = staged[222];
-        self.canonical_reactive[25] = EX;
+        self.canonical_reactive[25] = CD;
         self.canonical_reactive[26] = staged[223];
-        self.canonical_reactive[27] = EY;
+        self.canonical_reactive[27] = CE;
         self.canonical_reactive[28] = staged[224];
-        self.canonical_reactive[29] = EZ;
+        self.canonical_reactive[29] = CF;
         self.canonical_reactive[30] = staged[225];
-        self.canonical_reactive[31] = FA;
+        self.canonical_reactive[31] = CG;
         self.canonical_reactive[32] = staged[226];
-        self.canonical_reactive[33] = FG;
-        self.canonical_reactive[34] = NQ;
-        self.canonical_reactive[35] = RJ;
-        self.canonical_reactive[36] = RK;
-        self.canonical_reactive[37] = RL;
-        self.canonical_reactive[38] = RM;
-        self.canonical_reactive[39] = NS;
-        self.canonical_reactive[40] = RN;
-        self.canonical_reactive[41] = RO;
-        self.canonical_reactive[42] = RP;
-        self.canonical_reactive[43] = RQ;
-        self.canonical_reactive[44] = NU;
-        self.canonical_reactive[45] = RR;
-        self.canonical_reactive[46] = RS;
-        self.canonical_reactive[47] = RT;
-        self.canonical_reactive[48] = RU;
-        self.canonical_reactive[49] = OI;
-        self.canonical_reactive[50] = RV;
-        self.canonical_reactive[51] = RW;
-        self.canonical_reactive[52] = RX;
-        self.canonical_reactive[53] = RY;
-        self.canonical_reactive[54] = OK;
-        self.canonical_reactive[55] = RZ;
-        self.canonical_reactive[56] = SA;
-        self.canonical_reactive[57] = SB;
-        self.canonical_reactive[58] = SC;
-        self.canonical_reactive[59] = OT;
-        self.canonical_reactive[60] = SD;
-        self.canonical_reactive[61] = SE;
-        self.canonical_reactive[62] = SF;
-        self.canonical_reactive[63] = SG;
-        self.canonical_reactive[64] = OV;
-        self.canonical_reactive[65] = SH;
-        self.canonical_reactive[66] = SI;
-        self.canonical_reactive[67] = SJ;
-        self.canonical_reactive[68] = SK;
-        self.canonical_reactive[69] = FO;
-        self.canonical_reactive[70] = FP;
-        self.canonical_reactive[71] = FR;
-        self.canonical_reactive[72] = FS;
-        self.canonical_reactive[73] = FT;
-        self.canonical_reactive[74] = FU;
-        self.canonical_reactive[75] = FV;
-        self.canonical_reactive[76] = FW;
-        self.canonical_reactive[77] = FX;
+        self.canonical_reactive[33] = CM;
+        self.canonical_reactive[34] = Fs;
+        self.canonical_reactive[35] = HR;
+        self.canonical_reactive[36] = HS;
+        self.canonical_reactive[37] = HT;
+        self.canonical_reactive[38] = HU;
+        self.canonical_reactive[39] = Fu;
+        self.canonical_reactive[40] = HV;
+        self.canonical_reactive[41] = HW;
+        self.canonical_reactive[42] = HX;
+        self.canonical_reactive[43] = HY;
+        self.canonical_reactive[44] = Fw;
+        self.canonical_reactive[45] = HZ;
+        self.canonical_reactive[46] = Ha;
+        self.canonical_reactive[47] = Hb;
+        self.canonical_reactive[48] = Hc;
+        self.canonical_reactive[49] = GA;
+        self.canonical_reactive[50] = Hd;
+        self.canonical_reactive[51] = He;
+        self.canonical_reactive[52] = Hf;
+        self.canonical_reactive[53] = Hg;
+        self.canonical_reactive[54] = GC;
+        self.canonical_reactive[55] = Hh;
+        self.canonical_reactive[56] = Hi;
+        self.canonical_reactive[57] = Hj;
+        self.canonical_reactive[58] = Hk;
+        self.canonical_reactive[59] = GL;
+        self.canonical_reactive[60] = Hl;
+        self.canonical_reactive[61] = Hm;
+        self.canonical_reactive[62] = Hn;
+        self.canonical_reactive[63] = Ho;
+        self.canonical_reactive[64] = GN;
+        self.canonical_reactive[65] = Hp;
+        self.canonical_reactive[66] = Hq;
+        self.canonical_reactive[67] = Hr;
+        self.canonical_reactive[68] = Hs;
+        self.canonical_reactive[69] = CU;
+        self.canonical_reactive[70] = CV;
+        self.canonical_reactive[71] = CX;
+        self.canonical_reactive[72] = CY;
+        self.canonical_reactive[73] = CZ;
+        self.canonical_reactive[74] = Ca;
+        self.canonical_reactive[75] = Cb;
+        self.canonical_reactive[76] = Cc;
+        self.canonical_reactive[77] = Cd;
         self.canonical_reactive[78] = staged[227];
         self.canonical_reactive[79] = staged[228];
-        self.canonical_reactive[80] = GA;
+        self.canonical_reactive[80] = Cg;
         self.canonical_reactive[81] = staged[229];
-        self.canonical_reactive[82] = GB;
-        self.canonical_reactive[83] = QR;
-        self.canonical_reactive[84] = SL;
-        self.canonical_reactive[85] = SM;
-        self.canonical_reactive[86] = SN;
-        self.canonical_reactive[87] = SO;
-        self.canonical_reactive[88] = SP;
+        self.canonical_reactive[82] = Ch;
+        self.canonical_reactive[83] = G9;
+        self.canonical_reactive[84] = Ht;
+        self.canonical_reactive[85] = Hu;
+        self.canonical_reactive[86] = Hv;
+        self.canonical_reactive[87] = Hw;
+        self.canonical_reactive[88] = Hx;
         self.canonical_reactive[89] = staged[230];
         self.canonical_reactive[90] = staged[231];
         self.canonical_reactive[91] = staged[232];
-        self.canonical_reactive[92] = GC;
-        self.canonical_reactive[93] = QT;
-        self.canonical_reactive[94] = SQ;
-        self.canonical_reactive[95] = SR;
-        self.canonical_reactive[96] = SS;
-        self.canonical_reactive[97] = ST;
-        self.canonical_reactive[98] = QV;
-        self.canonical_reactive[99] = SU;
-        self.canonical_reactive[100] = SV;
-        self.canonical_reactive[101] = SW;
-        self.canonical_reactive[102] = SX;
-        self.canonical_reactive[103] = QX;
-        self.canonical_reactive[104] = SY;
-        self.canonical_reactive[105] = SZ;
-        self.canonical_reactive[106] = TA;
-        self.canonical_reactive[107] = TB;
+        self.canonical_reactive[92] = Ci;
+        self.canonical_reactive[93] = HB;
+        self.canonical_reactive[94] = Hy;
+        self.canonical_reactive[95] = Hz;
+        self.canonical_reactive[96] = H0;
+        self.canonical_reactive[97] = H1;
+        self.canonical_reactive[98] = HD;
+        self.canonical_reactive[99] = H2;
+        self.canonical_reactive[100] = H3;
+        self.canonical_reactive[101] = H4;
+        self.canonical_reactive[102] = H5;
+        self.canonical_reactive[103] = HF;
+        self.canonical_reactive[104] = H6;
+        self.canonical_reactive[105] = H7;
+        self.canonical_reactive[106] = H8;
+        self.canonical_reactive[107] = H9;
     }
 
     #[cold]
@@ -3166,126 +3124,126 @@ impl Instance {
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10])];
 		let B=0f64;let C=1f64;let G=parameters[24];let AX=parameters[2];let H=2f64;let A=parameters[3];
 		let Z=o4;let E=o28;let AA=o34;let AY=o37;let AB=node_potentials[2];let AZ=node_potentials[0];
-		let BA=node_potentials[1];let AC=node_potentials[3];let BB=o54;let AD=1e-24f64;let BM=o68;
-		let DD=5.5228e-23f64*temperature;
+		let Aa=node_potentials[1];let AC=node_potentials[3];let Ab=o54;let AD=1e-24f64;let Am=o68;
+		let BT=5.5228e-23f64*temperature;
 		let J=o36/staged[23];
-		let BC=C+(staged[59]*o26);let K=staged[59]*E;let BD=0.5f64*K;
-		let DE=(((0.3333333333333333f64*((o14+(o13*o21))+o22))+((K*K)*0.25f64))+((0.25f64*(K+C))*o25))+((((((K-C)*0.125f64)*staged[62])*E)*o27)*((if !(AD).is_nan()&&(AD>=(((o16-BD)/(o24-BD)).abs())||((((o16-BD)/(o24-BD)).abs())).is_nan()){AD}else{(((o16-BD)/(o24-BD)).abs())}).va_ln()));
-		let DF=(DD*J)*((H/((BC*BC)*o27))*DE);let DG=(J*o26)/o10;let DH=parameters[98]==B;
-		let DS;
-		if DH{
-		let DI=(parameters[99]*((parameters[101]*((if !(AD).is_nan()&&(AD>=(DG.abs())||((DG.abs())).is_nan()){AD}else{(DG.abs())}).va_ln())).va_exp()))/((staged[233]*G)*staged[75]);
-		DS=DI;
+		let Ac=C+(staged[59]*o26);let K=staged[59]*E;let Ad=0.5f64*K;
+		let BU=(((0.3333333333333333f64*((o14+(o13*o21))+o22))+((K*K)*0.25f64))+((0.25f64*(K+C))*o25))+((((((K-C)*0.125f64)*staged[62])*E)*o27)*((if !(AD).is_nan()&&(AD>=(((o16-Ad)/(o24-Ad)).abs())||((((o16-Ad)/(o24-Ad)).abs())).is_nan()){AD}else{(((o16-Ad)/(o24-Ad)).abs())}).va_ln()));
+		let BV=(BT*J)*((H/((Ac*Ac)*o27))*BU);let BW=(J*o26)/o10;let BX=parameters[98]==B;
+		let Bi;
+		if BX{
+		let BY=(parameters[99]*((parameters[101]*((if !(AD).is_nan()&&(AD>=(BW.abs())||((BW.abs())).is_nan()){AD}else{(BW.abs())}).va_ln())).va_exp()))/((staged[233]*G)*staged[75]);
+		Bi=BY;
 		}else{
-		let BE=(staged[234]*staged[83])*o35;let BF=G*staged[75];
-		let DJ=(6.586429491216e-86f64*(parameters[102]*1.6e25f64))/((((BE*BF)*BF)*o29)*o29);
-		let BG=((parameters[103]*(((o32*staged[23])*G)*staged[75]))*o31)/G;
-		let BH=(H*staged[23])/(parameters[106]*o35);let BI=E!=B;
-		let DL=if BI{
-		let M=C+(BH*o26);let BJ=(BH*E)/(H*M);let BK=BG/H;
-		let DK=((((C/((H*E)*E))*(E/((M*M)*M)))*((if !(AD).is_nan()&&(AD>=((o16-BJ)/(o24-BJ))||(((o16-BJ)/(o24-BJ))).is_nan()){AD}else{((o16-BJ)/(o24-BJ))}).va_ln()))+(BG/(o20+o21)))+(BK*BK);
-		DK
+		let Ae=(staged[234]*staged[83])*o35;let Af=G*staged[75];
+		let BZ=(6.586429491216e-86f64*(parameters[102]*1.6e25f64))/((((Ae*Af)*Af)*o29)*o29);
+		let Ag=((parameters[103]*(((o32*staged[23])*G)*staged[75]))*o31)/G;
+		let Ah=(H*staged[23])/(parameters[106]*o35);let Ai=E!=B;
+		let Bb=if Ai{
+		let M=C+(Ah*o26);let Aj=(Ah*E)/(H*M);let Ak=Ag/H;
+		let Ba=((((C/((H*E)*E))*(E/((M*M)*M)))*((if !(AD).is_nan()&&(AD>=((o16-Aj)/(o24-Aj))||(((o16-Aj)/(o24-Aj))).is_nan()){AD}else{((o16-Aj)/(o24-Aj))}).va_ln()))+(Ag/(o20+o21)))+(Ak*Ak);
+		Ba
 		}else{
 		B
 		};
-		let DM=((DJ*DL)*o42)*o42;
-		let DP;
-		let DQ;
-		if BI{
-		let DN=(parameters[104]*2.566404e-38f64)/(((BE*G)*staged[75])*o29);
-		let DO=(C/(o20+o21))*(C+(((o13/o21).va_ln())/(H*o26)));
-		DP=DN;DQ=DO;
+		let Bc=((BZ*Bb)*o42)*o42;
+		let Bf;
+		let Bg;
+		if Ai{
+		let Bd=(parameters[104]*2.566404e-38f64)/(((Ae*G)*staged[75])*o29);
+		let Be=(C/(o20+o21))*(C+(((o13/o21).va_ln())/(H*o26)));
+		Bf=Bd;Bg=Be;
 		}else{
-		DP=B;DQ=B;
+		Bf=B;Bg=B;
 		}
-		let BL=J/((C+((staged[109]*J)*o13))+((staged[110]*J)*o21));
-		let DR=(DM+(((DP*DQ)*o42)*o42))+((((((o14+o22)*BL)*BL)*parameters[107])*o42)*o42);
-		DS=DR;
+		let Al=J/((C+((staged[109]*J)*o13))+((staged[110]*J)*o21));
+		let Bh=(Bc+(((Bf*Bg)*o42)*o42))+((((((o14+o22)*Al)*Al)*parameters[107])*o42)*o42);
+		Bi=Bh;
 		}
-		let AE=DS/A;let AF=A*DF;let BN=(o10*o12)*staged[23];let BO=o19*staged[23];let BP=o36/o33;
+		let AE=Bi/A;let AF=A*BV;let An=(o10*o12)*staged[23];let Ao=o19*staged[23];let Ap=o36/o33;
 		let AG=staged[47]+o8;
-		let BQ=Z+((staged[23]*o9)*(((0.5f64*((AG+B)+(((AG*AG)+1e-6f64).sqrt()))).sqrt())-staged[78]));
-		let BR=AZ-AB;let BS=BA-AB;let BT=AC-AB;let BU=AZ-AC;let BV=BA-AC;let I=o42+o48;
-		let F=o69*(((((I+o66)-o63)-o65)-o44)+o59);let BW=o70*(((((-I)-o62)-o64)-o43)+o60);
-		let BX=o71*((((((-o44)-o43)-o61)-o66)-o59)-o60);let T=o81+ o83;
-		let DT=ctx.checked_derivative_value(I, T[1]);let AH=(o53*DT).abs();
-		let DU=ctx.checked_derivative_value(I, T[2]);let AI=(o53*DU).abs();
-		let DV=ctx.checked_derivative_value(I, T[0]);let AJ=(o53*DV).abs();
-		let DW=ctx.checked_derivative_value(I, T[3]);let AK=(o53*DW).abs();let DC=(o75- o73)- o74;
+		let Aq=Z+((staged[23]*o9)*(((0.5f64*((AG+B)+(((AG*AG)+1e-6f64).sqrt()))).sqrt())-staged[78]));
+		let Ar=AZ-AB;let As=Aa-AB;let At=AC-AB;let Au=AZ-AC;let Av=Aa-AC;let I=o42+o48;
+		let F=o69*(((((I+o66)-o63)-o65)-o44)+o59);let Aw=o70*(((((-I)-o62)-o64)-o43)+o60);
+		let Ax=o71*((((((-o44)-o43)-o61)-o66)-o59)-o60);let T=o81+ o83;
+		let Bj=ctx.checked_derivative_value(I, T[1]);let AH=(o53*Bj).abs();
+		let Bk=ctx.checked_derivative_value(I, T[2]);let AI=(o53*Bk).abs();
+		let Bl=ctx.checked_derivative_value(I, T[0]);let AJ=(o53*Bl).abs();
+		let Bm=ctx.checked_derivative_value(I, T[3]);let AK=(o53*Bm).abs();let BS=(o75- o73)- o74;
 		let N=(((o66-o63)-o65)-o44)+o59;
-		let U=(L5([DC[0],DC[1],DC[2],DC[3],0.0])- L5([o82[0],0.0,0.0,0.0,o82[1]]))+ L5([o72[0],o72[1],o72[2],o72[3],0.0]);
-		let DX=ctx.checked_derivative_value(N, U[2]);let DY=ctx.checked_derivative_value(N, U[1]);
-		let BY=AH+(A*(DY.abs()));let DZ=ctx.checked_derivative_value(N, U[0]);let BZ=AJ+(A*(DZ.abs()));
-		let EA=ctx.checked_derivative_value(N, U[3]);
-		let O=(C+((BZ*staged[110])/A))+((BY*staged[109])/A);let AL=BY/O;let D=(AI+(A*(DX.abs())))/O;
-		let L=BZ/O;let AM=(AK+(A*(EA.abs())))/O;let EB=ctx.checked_derivative_value(o11, o76[2]);
-		let CA=C/(staged[23]*(EB.abs()));let CB=o11*staged[23];let P=o40+o51;let V=o79+ o86;
-		let EC=ctx.checked_derivative_value(P, V[2]);let CC=A*(EC.abs());
-		let ED=ctx.checked_derivative_value(P, V[1]);let AN=A*(ED.abs());
-		let EE=ctx.checked_derivative_value(P, V[0]);let AO=A*(EE.abs());
-		let EF=ctx.checked_derivative_value(P, V[3]);let AP=A*(EF.abs());let Q=o38+o49;let W=o77+ o84;
-		let EG=ctx.checked_derivative_value(Q, W[2]);let CD=A*(EG.abs());
-		let EH=ctx.checked_derivative_value(Q, W[1]);let CE=A*(EH.abs());
-		let EI=ctx.checked_derivative_value(Q, W[0]);let CF=A*(EI.abs());
-		let EJ=ctx.checked_derivative_value(Q, W[3]);let CG=A*(EJ.abs());let R=o39+o50;let X=o78+ o85;
-		let EK=ctx.checked_derivative_value(R, X[2]);let CH=A*(EK.abs());
-		let EL=ctx.checked_derivative_value(R, X[1]);let CI=A*(EL.abs());
-		let EM=ctx.checked_derivative_value(R, X[0]);let CJ=A*(EM.abs());
-		let EN=ctx.checked_derivative_value(R, X[3]);let CK=A*(EN.abs());let S=o41+o52;let Y=o80+ o87;
-		let EO=ctx.checked_derivative_value(S, Y[2]);let CL=A*(EO.abs());
-		let EP=ctx.checked_derivative_value(S, Y[1]);let CM=A*(EP.abs());
-		let EQ=ctx.checked_derivative_value(S, Y[0]);let CN=A*(EQ.abs());
-		let ER=ctx.checked_derivative_value(S, Y[3]);let CO=A*(ER.abs());
-		let ES=ctx.checked_derivative_value(o55, o88[2]);let AQ=A*(ES.abs());
-		let ET=ctx.checked_derivative_value(o56, o89[2]);let AR=A*(ET.abs());
-		let EU=ctx.checked_derivative_value(o57, o90[2]);
-		let EV=ctx.checked_derivative_value(o58, o91[2]);
-		let AS=((AN+((parameters[165]*A)*staged[83]))+AQ)+(A*(EU.abs()));
-		let AT=((AO+((parameters[166]*A)*staged[83]))+AR)+(A*(EV.abs()));let AU=AP+staged[108];
-		let AV=(AS+AU)+AT;let CP=D/L;let CQ=F/L;let CR=D/(6.283185307179586f64*AV);let EW=F!=B;
-		let CX;
-		let CY;
-		let CZ;
-		let DA;
-		let DB;
-		if EW{
-		let CS=(D/F).abs();let EX=staged[23]*CS;let EY=staged[23]*((AL/F).abs());
-		let EZ=staged[23]*((AM/F).abs());let FA=staged[23]*((L/F).abs());
-		CX=EX;CY=EY;CZ=FA;DA=EZ;DB=CS;
+		let U=(L5([BS[0],BS[1],BS[2],BS[3],0.0])- L5([o82[0],0.0,0.0,0.0,o82[1]]))+ L5([o72[0],o72[1],o72[2],o72[3],0.0]);
+		let Bn=ctx.checked_derivative_value(N, U[2]);let Bo=ctx.checked_derivative_value(N, U[1]);
+		let Ay=AH+(A*(Bo.abs()));let Bp=ctx.checked_derivative_value(N, U[0]);let Az=AJ+(A*(Bp.abs()));
+		let Bq=ctx.checked_derivative_value(N, U[3]);
+		let O=(C+((Az*staged[110])/A))+((Ay*staged[109])/A);let AL=Ay/O;let D=(AI+(A*(Bn.abs())))/O;
+		let L=Az/O;let AM=(AK+(A*(Bq.abs())))/O;let Br=ctx.checked_derivative_value(o11, o76[2]);
+		let A0=C/(staged[23]*(Br.abs()));let A1=o11*staged[23];let P=o40+o51;let V=o79+ o86;
+		let Bs=ctx.checked_derivative_value(P, V[2]);let A2=A*(Bs.abs());
+		let Bt=ctx.checked_derivative_value(P, V[1]);let AN=A*(Bt.abs());
+		let Bu=ctx.checked_derivative_value(P, V[0]);let AO=A*(Bu.abs());
+		let Bv=ctx.checked_derivative_value(P, V[3]);let AP=A*(Bv.abs());let Q=o38+o49;let W=o77+ o84;
+		let Bw=ctx.checked_derivative_value(Q, W[2]);let A3=A*(Bw.abs());
+		let Bx=ctx.checked_derivative_value(Q, W[1]);let A4=A*(Bx.abs());
+		let By=ctx.checked_derivative_value(Q, W[0]);let A5=A*(By.abs());
+		let Bz=ctx.checked_derivative_value(Q, W[3]);let A6=A*(Bz.abs());let R=o39+o50;let X=o78+ o85;
+		let B0=ctx.checked_derivative_value(R, X[2]);let A7=A*(B0.abs());
+		let B1=ctx.checked_derivative_value(R, X[1]);let A8=A*(B1.abs());
+		let B2=ctx.checked_derivative_value(R, X[0]);let A9=A*(B2.abs());
+		let B3=ctx.checked_derivative_value(R, X[3]);let BA=A*(B3.abs());let S=o41+o52;let Y=o80+ o87;
+		let B4=ctx.checked_derivative_value(S, Y[2]);let BB=A*(B4.abs());
+		let B5=ctx.checked_derivative_value(S, Y[1]);let BC=A*(B5.abs());
+		let B6=ctx.checked_derivative_value(S, Y[0]);let BD=A*(B6.abs());
+		let B7=ctx.checked_derivative_value(S, Y[3]);let BE=A*(B7.abs());
+		let B8=ctx.checked_derivative_value(o55, o88[2]);let AQ=A*(B8.abs());
+		let B9=ctx.checked_derivative_value(o56, o89[2]);let AR=A*(B9.abs());
+		let CA=ctx.checked_derivative_value(o57, o90[2]);
+		let CB=ctx.checked_derivative_value(o58, o91[2]);
+		let AS=((AN+((parameters[165]*A)*staged[83]))+AQ)+(A*(CA.abs()));
+		let AT=((AO+((parameters[166]*A)*staged[83]))+AR)+(A*(CB.abs()));let AU=AP+staged[108];
+		let AV=(AS+AU)+AT;let BF=D/L;let BG=F/L;let BH=D/(6.283185307179586f64*AV);let CC=F!=B;
+		let BN;
+		let BO;
+		let BP;
+		let BQ;
+		let BR;
+		if CC{
+		let BI=(D/F).abs();let CD=staged[23]*BI;let CE=staged[23]*((AL/F).abs());
+		let CF=staged[23]*((AM/F).abs());let CG=staged[23]*((L/F).abs());
+		BN=CD;BO=CE;BP=CG;BQ=CF;BR=BI;
 		}else{
-		CX=B;CY=B;CZ=B;DA=B;DB=B;
+		BN=B;BO=B;BP=B;BQ=B;BR=B;
 		}
-		let CT=D!=B;
-		let CU=if CT{
-		let FB=AE/(D*D);
-		FB
+		let BJ=D!=B;
+		let BK=if BJ{
+		let CH=AE/(D*D);
+		CH
 		}else{
 		B
 		};
-		let CV=if CT{
-		let FC=AF/(D*D);
-		FC
+		let BL=if BJ{
+		let CI=AF/(D*D);
+		CI
 		}else{
 		B
 		};
 		let AW=(o35*o35)/(AA/((o29*staged[23])*G));
-		let CW=((AW*0.26666666666666666f64)*((o15+(3f64*o30))+o23))/o67;
-        outputs[0] = BR;
-        outputs[1] = BS;
-        outputs[2] = BT;
-        outputs[3] = BU;
-        outputs[4] = BV;
-        outputs[5] = BP;
-        outputs[6] = BM;
-        outputs[7] = BB;
+		let BM=((AW*0.26666666666666666f64)*((o15+(3f64*o30))+o23))/o67;
+        outputs[0] = Ar;
+        outputs[1] = As;
+        outputs[2] = At;
+        outputs[3] = Au;
+        outputs[4] = Av;
+        outputs[5] = Ap;
+        outputs[6] = Am;
+        outputs[7] = Ab;
         outputs[8] = F;
-        outputs[9] = BW;
-        outputs[10] = BX;
-        outputs[11] = CA;
-        outputs[12] = CB;
-        outputs[13] = BN;
-        outputs[14] = BO;
-        outputs[15] = BQ;
+        outputs[9] = Aw;
+        outputs[10] = Ax;
+        outputs[11] = A0;
+        outputs[12] = A1;
+        outputs[13] = An;
+        outputs[14] = Ao;
+        outputs[15] = Aq;
         outputs[16] = Z;
         outputs[17] = AX;
         outputs[18] = E;
@@ -3298,32 +3256,32 @@ impl Instance {
         outputs[25] = AL;
         outputs[26] = L;
         outputs[27] = AM;
-        outputs[28] = CX;
-        outputs[29] = CY;
-        outputs[30] = CZ;
-        outputs[31] = DA;
-        outputs[32] = CP;
-        outputs[33] = DB;
-        outputs[34] = CQ;
-        outputs[35] = CR;
+        outputs[28] = BN;
+        outputs[29] = BO;
+        outputs[30] = BP;
+        outputs[31] = BQ;
+        outputs[32] = BF;
+        outputs[33] = BR;
+        outputs[34] = BG;
+        outputs[35] = BH;
         outputs[36] = AW;
-        outputs[37] = CW;
-        outputs[38] = CC;
+        outputs[37] = BM;
+        outputs[38] = A2;
         outputs[39] = AN;
         outputs[40] = AO;
         outputs[41] = AP;
-        outputs[42] = CD;
-        outputs[43] = CF;
-        outputs[44] = CG;
-        outputs[45] = CE;
-        outputs[46] = CH;
-        outputs[47] = CJ;
-        outputs[48] = CK;
-        outputs[49] = CI;
-        outputs[50] = CL;
-        outputs[51] = CN;
-        outputs[52] = CO;
-        outputs[53] = CM;
+        outputs[42] = A3;
+        outputs[43] = A5;
+        outputs[44] = A6;
+        outputs[45] = A4;
+        outputs[46] = A7;
+        outputs[47] = A9;
+        outputs[48] = BA;
+        outputs[49] = A8;
+        outputs[50] = BB;
+        outputs[51] = BD;
+        outputs[52] = BE;
+        outputs[53] = BC;
         outputs[54] = AS;
         outputs[55] = AT;
         outputs[56] = AU;
@@ -3332,8 +3290,8 @@ impl Instance {
         outputs[59] = AR;
         outputs[60] = AE;
         outputs[61] = AF;
-        outputs[62] = CU;
-        outputs[63] = CV;
+        outputs[62] = BK;
+        outputs[63] = BL;
         outputs[64] = AA;
     }
 
