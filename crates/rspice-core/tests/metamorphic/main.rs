@@ -695,6 +695,92 @@ metamorphic! {
     subcircuit_split: subcircuit, Split;
 }
 
+/// A capacitive load sees the same Thévenin source from a star and its
+/// triangle. Check the independent port equations too, since both layouts
+/// can lose a weak current in the same direction. Set
+/// `RSPICE_METAMORPHIC_SEEDS` above 8 to extend the run.
+#[test]
+fn seeded_star_delta_preserves_ports_and_power() {
+    use num_complex::Complex64;
+    use rspice_core::netlist::expr::RandomState;
+
+    let seeds = std::env::var("RSPICE_METAMORPHIC_SEEDS")
+        .map_or(8, |n| n.parse::<u64>().expect("integer seed count").max(8));
+    let engine = Engine::default();
+    for seed in 0..seeds {
+        let rng = RandomState::new(seed);
+        let scale = 10_f64.powf(2. + 4. * rng.next_uniform());
+        let arm = || scale * (0.5 + rng.next_uniform());
+        let (mut a, b, mut c) = (arm(), arm(), arm());
+        // Alternate ordinary stars and links whose voltage drop approaches
+        // round-off. Move the short arm between the two driven ports.
+        match seed % 4 {
+            1 => a *= 2_f64.powi(-44),
+            3 => c *= 2_f64.powi(-50),
+            _ => {}
+        }
+        let d = a * b + b * c + c * a;
+        let gain = b / (a + b);
+        let rout = c + a * gain;
+        let cap = (0.5 + rng.next_uniform()) * 1e-4 / rout;
+        let drive = (1. + 9. * rng.next_uniform()) * if seed % 3 == 0 { -1. } else { 1. };
+        let solve = |arms: [(&str, f64); 3]| {
+            let source = format!("v1 in 0 dc {drive:e} ac 1");
+            let load = format!("c1 out 0 {cap:e}");
+            let mut deck = Deck::new(&[&source, &load], &[]);
+            for (i, (pair, r)) in arms.into_iter().enumerate() {
+                deck.elements.push(format!("r{i} {pair} {r:e}"));
+            }
+            let text = deck.text(Some(CONVERGED));
+            let net = Netlist::parse(&text).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
+            let mut actual = Samples::new("ports");
+            let mut expected = Samples::new("ports");
+            let mut record = |f: f64, vin: f64, v: Complex64, i: Complex64| {
+                let y = Complex64::new(0., std::f64::consts::TAU * f * cap);
+                let out = vin * gain / (1. + rout * y);
+                let current = -vin / (a + b) - gain * y * out;
+                // Real power delivered by V1 is dissipated in the three
+                // equivalent resistances. C takes no mean power.
+                let loss = (c * vin * vin + b * (vin - v).norm_sqr() + a * v.norm_sqr()) / d;
+                actual.real(format!("power@{f:e}"), -vin * i.re, AMP_FLOOR * vin.abs());
+                expected.real(format!("power@{f:e}"), loss, AMP_FLOOR * vin.abs());
+                for (name, value, want, floor) in [
+                    ("V(out)", v, out, VOLT_FLOOR),
+                    ("I(v1)", i, current, AMP_FLOOR),
+                ] {
+                    actual.complex(format!("{name}@{f:e}"), value.re, value.im, floor);
+                    expected.complex(format!("{name}@{f:e}"), want.re, want.im, floor);
+                }
+            };
+            let op = engine
+                .run_dc_op(&net)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
+            record(
+                0.,
+                drive,
+                op.try_voltage_named("out").unwrap().into(),
+                op.branch_current_named("v1").unwrap().into(),
+            );
+            let ac = engine
+                .run_ac(&net, &AC_FREQUENCIES)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{text}"));
+            assert_eq!(ac.len(), AC_FREQUENCIES.len());
+            for p in ac {
+                let v = p.voltages[index_of(&p.node_names, "out", "node")];
+                let i = p.currents[index_of(&p.branch_names, "v1", "branch")];
+                record(p.frequency, 1., v, i);
+            }
+            let failures = compare(&expected, &actual).failures;
+            assert!(failures.is_empty(), "seed {seed}: {failures:?}\n{text}");
+            actual
+        };
+        let star = solve([("in mid", a), ("mid 0", b), ("mid out", c)]);
+        let delta = solve([("in 0", d / c), ("in out", d / b), ("out 0", d / a)]);
+        let failures = compare(&star, &delta).failures;
+        assert!(failures.is_empty(), "seed {seed}: {failures:?}");
+    }
+}
+
 /// The rewrites themselves, on text alone.
 mod rewrites {
     use super::*;

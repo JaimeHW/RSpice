@@ -98,6 +98,11 @@ jobs:
         run: >-
           cargo test --locked --release -p rspice-core
           --test contracts --test no_panic_corpus -- --nocapture
+      - name: Extended star-delta and power checks (release)
+        if: ${{ !cancelled() }}
+        env:
+          RSPICE_METAMORPHIC_SEEDS: "128"
+        run: cargo test --locked --release -p rspice-core --test metamorphic seeded_star_delta
       - name: Xyce conformance suite (release)
         # The Xyce corpus runs in no per-push job; this step is its gate.
         if: ${{ !cancelled() }}
