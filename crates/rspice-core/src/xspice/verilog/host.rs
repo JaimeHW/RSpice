@@ -2665,7 +2665,11 @@ impl DigitalHost {
                 TransitionValues::FourState { previous, next },
             ) => any_term_is_satisfied(terms, transition.signal, previous, next),
             (ProcessStatus::AwaitingEvent(terms), TransitionValues::Real { previous, next }) => {
-                any_real_term_is_satisfied(terms, transition.signal, *previous, *next)
+                // A continuous RHS can observe every stored bit change, e.g.
+                // $realtobits(-0.0), even when a numeric @(x) would not wake.
+                self.plan.processes[self.slots[index].process].kind
+                    == DigitalProcessKind::ContinuousAssign
+                    || any_real_term_is_satisfied(terms, transition.signal, *previous, *next)
             }
             _ => false,
         }

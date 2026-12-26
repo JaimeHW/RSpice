@@ -4,6 +4,30 @@ use super::*;
 use rspice_veriloga_runtime::real_net::RealSlot;
 
 #[test]
+fn signed_zero_refreshes_continuous_assignments_without_firing_numeric_events() {
+    let source = r#"module tb;
+  real x;
+  wreal phase;
+  wire [63:0] bits;
+  integer wakes = 0;
+  assign bits = $realtobits(x);
+  assign phase = $atan2(x, -1.0);
+  always @(x) wakes = wakes + 1;
+  initial begin
+    x = 0.0;
+    #1 x = -0.0;
+    #1 $display("%h %b %0d", bits, phase < 0.0, wakes);
+    x = 0.0;
+    #1 $display("%h %b %0d", bits, phase < 0.0, wakes);
+  end
+endmodule"#;
+    assert_eq!(
+        both_orders(source),
+        "8000000000000000 1 0\n0000000000000000 0 0\n"
+    );
+}
+
+#[test]
 fn real_state_macros_keep_their_semantics_without_a_four_state_net() {
     let source = r#"module tb;
   real z, x, fault;
