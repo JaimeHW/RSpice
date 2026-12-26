@@ -478,6 +478,12 @@ jobs:
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-epfl-hemt-10a
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-r2-cmc
           cargo test --locked -p rspice-core-devices --lib --features veriloga-model-vbic13
+      - name: Verify generated Verilog-A source, size and generator identity
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require generated_output_audit=generated_veriloga_sources_stay_compact
+          --require generated_output_audit=generated_veriloga_bundle_passes_the_authoritative_generator_audit --
+          cargo test --locked -p rspice-veriloga --test generated_output_audit
       - name: Audit complete generated Verilog-A catalog
         run: cargo test --locked -p rspice-core --features veriloga-builtins --test veriloga_catalog_audit
       - name: Gate KLU correctness, fill, and relative kernel cost
@@ -572,6 +578,11 @@ jobs:
           -- --test-threads=1
       - name: Check that no suite above ran an interpreter
         run: python3 tools/ci/check_no_interpreter.py "$RUNNER_TEMP/vm-census.txt"
+      - name: Check native Jacobian cache invalidation and rollback
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require rspice_core=a_mixed_jacobian_follows_parameter_changes_and_rollback --
+          cargo test --locked -p rspice-core --features veriloga-native --lib -- repeated_evaluation_tests
       - name: Check the follow-up inventory and native numerical smoke cases
         run: python3 tools/ci/veriloga_audit.py --followup smoke
       # The generated-model half of the interpreter lane's pair, same reason.

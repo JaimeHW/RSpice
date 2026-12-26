@@ -372,6 +372,22 @@ jobs:
           cargo test --locked --release -p rspice-veriloga --features native --lib --
           branch_lowering_agrees_with_the_select_form_across_the_shipped_census
           --ignored --nocapture --test-threads=1
+      - name: Compare resistive, reactive and noise lowering on every model
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=3 --
+          cargo test --locked --release -p rspice-veriloga --features native --lib --
+          the_cfg_jacobian_route_agrees_with_the_interpreter_and_the_oracles
+          the_cfg_reactive_jacobian_route_agrees_with_the_interpreter_and_the_oracles
+          the_cfg_noise_route_agrees_with_the_interpreter_and_the_shipped_plan
+          --ignored --nocapture --test-threads=1
+      - name: Check AArch64 prelude encoding and measure fixed Jacobian reuse
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=2 --
+          cargo test --locked --release -p rspice-veriloga --features native --lib --
+          the_aarch64_prelude_encoding_census bipolar_stage_jacobian_timing
+          --ignored --nocapture --test-threads=1
       - name: Validate every canonical and bytecode state pair
         if: ${{ !cancelled() }}
         run: >-
