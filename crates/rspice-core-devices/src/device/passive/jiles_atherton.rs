@@ -465,6 +465,7 @@ impl JilesAthertonInductor {
     pub fn set_initial_current(&mut self, current: Value) {
         self.current = current;
         self.current_prev = current;
+        self.voltage_prev = 0.0;
         // MutIndNonLin2 retains the accepted branch-current sum as an
         // evaluation member. Seed the raw accumulator at the same source
         // boundary as the electrical initial condition so subsequent
@@ -2477,13 +2478,20 @@ impl JilesAthertonInductor {
         matrix: &mut impl MatrixStamper,
         _rhs: &mut [Value],
     ) -> Result<(), String> {
-        let Some(branch) = self.branch_index else {
+        let Some(branch) = self.branch_index.filter(|&index| index > 0) else {
             return Err(format!(
                 "Jiles-Atherton inductor '{}' cannot be stamped before its MNA branch index is assigned",
                 self.name
             ));
         };
         let req = self.req(dt);
+        let veq = super::inductor::trapezoidal_rhs(
+            &self.name,
+            dt,
+            req,
+            self.current_prev,
+            self.voltage_prev,
+        )?;
 
         // MNA stamp for inductor (voltage source with series resistance)
         matrix.stamp(branch, self.node_pos, 1.0);
@@ -2493,8 +2501,6 @@ impl JilesAthertonInductor {
         matrix.stamp(self.node_pos, branch, 1.0);
         matrix.stamp(self.node_neg, branch, -1.0);
 
-        // Equivalent voltage source
-        let veq = req * self.current_prev + self.voltage_prev;
         matrix.stamp_rhs(branch, veq);
         Ok(())
     }
@@ -2514,6 +2520,9 @@ impl DynamicDevice for JilesAthertonInductor {
     }
 
     fn step(&mut self, voltages: &[Value], dt: Value) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         let v_pos = if self.node_pos == 0 {
             0.0
         } else {
@@ -2526,27 +2535,31 @@ impl DynamicDevice for JilesAthertonInductor {
         };
         let v = v_pos - v_neg;
 
-        // Update flux linkage: Ψ = ∫v dt
-        self.flux_linkage += (dt / 2.0) * (v + self.voltage_prev);
+        // A full solution already contains the accepted branch current.
+        // Integrate from the last accepted current only for node-only callers.
+        let flux_change = (dt / 2.0) * (v + self.voltage_prev);
+        let current = self
+            .branch_index
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| voltages.get(index))
+            .copied()
+            .unwrap_or_else(|| self.current_prev + flux_change / self.l_eff);
+        if !current.is_finite() || !flux_change.is_finite() {
+            return;
+        }
+        self.flux_linkage += flux_change;
 
         // Calculate H from current and advance the canonical Core state only
         // at this accepted dynamic step.  Ordinary J-A devices retain their
         // standalone B-H integrator.
-        let h_new = self.current * self.params.n_turns / self.params.length;
         if self.params.xyce_core {
-            self.integrate_xyce_core(self.current, v, dt, false);
+            self.integrate_xyce_core(current, v, dt, false);
         } else {
-            self.integrate_magnetization(h_new);
+            self.integrate_magnetization(current * self.params.n_turns / self.params.length);
+            self.current = current;
+            self.l_eff = self.effective_inductance();
         }
-
-        // Update effective inductance
-        self.l_eff = self.effective_inductance();
-
-        // Update current using trapezoidal rule with current effective inductance
-        let l_eff = self.l_eff.max(self.params.base_inductance() * 0.01);
-        self.current_prev = self.current;
-        self.current = self.current_prev + (dt / (2.0 * l_eff)) * (v + self.voltage_prev);
-
+        self.current_prev = current;
         self.voltage_prev = v;
     }
 }
@@ -2596,7 +2609,62 @@ impl NonlinearDevice for JilesAthertonInductor {
 
 #[cfg(test)]
 mod tests {
-    use super::{JilesAthertonInductor, JilesAthertonParams, XyceCoreTrial};
+    use super::{
+        DynamicDevice, JilesAthertonInductor, JilesAthertonParams, MatrixStamper, NodeId, Value,
+        XyceCoreTrial,
+    };
+
+    #[test]
+    fn magnetic_companion_preserves_accepted_current_and_voltage() {
+        #[derive(Default)]
+        struct Branch {
+            diagonal: Value,
+            rhs: Value,
+        }
+        impl MatrixStamper for Branch {
+            fn stamp(&mut self, row: NodeId, column: NodeId, value: Value) {
+                if (row, column) == (2, 2) {
+                    self.diagonal += value;
+                }
+            }
+            fn stamp_rhs(&mut self, row: NodeId, value: Value) {
+                if row == 2 {
+                    self.rhs += value;
+                }
+            }
+        }
+        for sign in [-1.0, 1.0] {
+            let mut device = JilesAthertonInductor::new("Lcore".into(), 1, 0);
+            device.set_branch_index(2);
+            let mut current = sign * 0.01;
+            device.set_initial_current(current);
+            let mut previous = 0.0;
+            for (dt, voltage) in [(1e-6, 0.0), (1e-6, sign), (5e-7, -sign)] {
+                let mut row = Branch::default();
+                device
+                    .try_stamp_transient(&[], dt, &mut row, &mut [])
+                    .unwrap();
+                let solved = (row.rhs - voltage) / row.diagonal;
+                current += dt * (voltage + previous) / (2.0 * device.l_eff);
+                assert!((solved - current).abs() < 1e-12);
+                let flux = device.flux_linkage();
+                device.step(&[voltage, solved], dt);
+                assert_eq!(device.current_value(), solved);
+                assert_eq!(
+                    device.flux_linkage(),
+                    flux + 0.5 * dt * (voltage + previous)
+                );
+                previous = voltage;
+            }
+            let mut row = Branch::default();
+            assert!(
+                device
+                    .try_stamp_transient(&[], 0.0, &mut row, &mut [])
+                    .is_err()
+            );
+            assert_eq!(row.diagonal, 0.0);
+        }
+    }
 
     #[test]
     fn xyce_level2_trial_honors_orig_flag_magnetization_limiter() {

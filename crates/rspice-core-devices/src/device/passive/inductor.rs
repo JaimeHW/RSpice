@@ -3,6 +3,29 @@
 use crate::device::traits::{DynamicDevice, MatrixStamper};
 use crate::{NodeId, Value};
 
+/// The branch row is v − R·i = −R·i_prev − v_prev. Validate both
+/// coefficients before a checked stamp can partially write the matrix.
+pub(super) fn trapezoidal_rhs(
+    name: &str,
+    dt: Value,
+    resistance: Value,
+    current: Value,
+    voltage: Value,
+) -> Result<Value, String> {
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err(format!(
+            "Inductor '{name}' needs a finite positive time step"
+        ));
+    }
+    let rhs = -resistance * current - voltage;
+    if !resistance.is_finite() || !rhs.is_finite() {
+        return Err(format!(
+            "Inductor '{name}' has a non-finite transient companion"
+        ));
+    }
+    Ok(rhs)
+}
+
 /// Inductor with companion model for transient analysis
 #[derive(Debug, Clone)]
 pub struct Inductor {
@@ -34,6 +57,7 @@ impl Inductor {
     /// Set initial current
     pub fn set_initial_current(&mut self, current: Value) {
         self.current_prev = current;
+        self.voltage_prev = 0.0;
     }
 
     /// Set the branch index for MNA
@@ -58,13 +82,14 @@ impl Inductor {
         matrix: &mut impl MatrixStamper,
         _rhs: &mut [Value],
     ) -> Result<(), String> {
-        let Some(branch) = self.branch_index else {
+        let Some(branch) = self.branch_index.filter(|&index| index > 0) else {
             return Err(format!(
                 "Inductor '{}' cannot be stamped before its MNA branch index is assigned",
                 self.name
             ));
         };
         let req = self.req(dt);
+        let veq = trapezoidal_rhs(&self.name, dt, req, self.current_prev, self.voltage_prev)?;
 
         // Trapezoidal companion model for inductor
         // v = req * i + veq
@@ -80,8 +105,6 @@ impl Inductor {
         matrix.stamp(self.node_pos, branch, 1.0);
         matrix.stamp(self.node_neg, branch, -1.0);
 
-        // v - req*i = -req*i_prev - v_prev.
-        let veq = -req * self.current_prev - self.voltage_prev;
         matrix.stamp_rhs(branch, veq);
         Ok(())
     }
@@ -101,6 +124,21 @@ impl DynamicDevice for Inductor {
     }
 
     fn step(&mut self, voltages: &[Value], dt: Value) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let solved = self
+            .branch_index
+            .and_then(|branch| branch.checked_sub(1))
+            .and_then(|index| voltages.get(index))
+            .copied();
+        if self.inductance == 0.0 {
+            // A short has no voltage history. Only a branch solution
+            // determines its current, even at exactly zero voltage.
+            self.current_prev = solved.unwrap_or(self.current_prev);
+            self.voltage_prev = 0.0;
+            return;
+        }
         let v_pos = if self.node_pos == 0 {
             0.0
         } else {
@@ -113,9 +151,9 @@ impl DynamicDevice for Inductor {
         };
         let v = v_pos - v_neg;
 
-        // Update current for next step using trapezoidal rule
-        // i = i_prev + (dt / 2L) * (v + v_prev)
-        self.current_prev += (dt / (2.0 * self.inductance)) * (v + self.voltage_prev);
+        self.current_prev = solved.unwrap_or_else(|| {
+            self.current_prev + (dt / (2.0 * self.inductance)) * (v + self.voltage_prev)
+        });
         self.voltage_prev = v;
     }
 }
@@ -186,6 +224,28 @@ mod tests {
                 device.step(&[positive, negative, current], dt);
             }
         }
+    }
+
+    #[test]
+    fn a_short_carries_the_solved_current_without_a_reactive_history() {
+        let mut device = Inductor::new("Lzero".into(), 1, 0, 0.0);
+        device.set_branch_index(2);
+        device.step(&[0.0, -0.25], 1e-6);
+        device.step(&[0.0], 2e-6);
+        assert_eq!(device.current_prev, -0.25);
+        let mut stamp = RecordingStamper::default();
+        for dt in [0.0, -1.0, Value::NAN, Value::INFINITY] {
+            assert!(
+                device
+                    .try_stamp_transient(&[], dt, &mut stamp, &mut [])
+                    .is_err()
+            );
+        }
+        assert_eq!(stamp.stamps, 0);
+        device
+            .try_stamp_transient(&[], 1e-9, &mut stamp, &mut [])
+            .unwrap();
+        assert_eq!(stamp.rhs_stamps, 1);
     }
 
     #[test]
