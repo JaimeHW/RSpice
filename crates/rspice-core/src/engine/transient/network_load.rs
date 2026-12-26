@@ -1442,7 +1442,14 @@ impl NetworkLoad {
             || !self.behavioral_settled
             || self.limiter_shaped_matrix
             || !(self.settled.iter()).all(|settled| settled.foretold && settled.unlimited)
-            || self.balance(engine, circuit) != Balance::Within
+            // An open behavioral row can still be within its expression's
+            // rounding floor. Test the correction distance here and leave
+            // acceptance to the full residual proof in residual_converged.
+            || match self.balance(engine, circuit) {
+                Balance::Within => false,
+                Balance::Open => self.behavioral.is_empty(),
+                Balance::Outside => true,
+            }
         {
             return false;
         }
