@@ -330,9 +330,17 @@ pub fn resolve_materialized_definition_namespace(
         }
     }
     mask_all(&mut bindings, losers)?;
+    // A source whose every definition gave way leaves its comments, which
+    // would describe nothing in the deck.
+    let says_something = |cards: &str| {
+        cards
+            .lines()
+            .map(str::trim_start)
+            .any(|line| !line.is_empty() && !line.starts_with('*'))
+    };
     bindings
         .into_iter()
-        .filter(|binding| !binding.binding.materialized_model_cards.trim().is_empty())
+        .filter(|binding| says_something(&binding.binding.materialized_model_cards))
         .map(|binding| {
             binding.binding.validate()?;
             Ok(binding.binding)

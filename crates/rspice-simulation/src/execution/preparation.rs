@@ -394,7 +394,7 @@ where
         inputs.models,
         &inputs.analysis.sim_setup.model_file_choices,
         &inputs.analysis.sim_setup.run_set,
-        named_sources,
+        &named_sources,
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     PreparationError::check_abort(abort)?;
@@ -992,7 +992,7 @@ fn expand_manual_deck<R, A>(
         inputs.models,
         &inputs.analysis.sim_setup.model_file_choices,
         &inputs.analysis.sim_setup.run_set,
-        rspice_model_library::NamedModelSources::new(),
+        &crate::model_sources::PartNamedSources::default(),
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
     let mut composed = manual_deck::compose_manual_deck_file_source(source, manual.origin);

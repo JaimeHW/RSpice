@@ -492,8 +492,8 @@ struct DesignNetlist {
     /// The configured hierarchy with its design variables, its SPICE
     /// directive notes and provenance, and no model cards.
     source: String,
-    /// The model sources the design's components name.
-    named_sources: rspice_model_library::NamedModelSources,
+    /// What the design's components name for their models.
+    named_sources: rspice_simulation::model_sources::PartNamedSources,
     origin: Option<std::path::PathBuf>,
     warnings: Vec<String>,
     /// The simulation options the deck states.
@@ -515,7 +515,7 @@ impl DesignNetlist {
         run_set: &rspice_simulation_contract::run_set::RunSetState,
     ) -> Result<DesignRunDeck, PreparationError> {
         let sealed_models = model_libraries
-            .seal_named_execution_sources_for_plan(choices, run_set, self.named_sources)
+            .seal_named_execution_sources_for_plan(choices, run_set, &self.named_sources)
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
         // The cards of the model files the test reads, at the sections its
         // nominal point reads, as the run's own deck carries them: a part

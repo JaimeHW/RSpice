@@ -5,7 +5,7 @@
 use std::sync::{Arc, Weak};
 
 use rspice_design::projection::DesignProjection;
-use rspice_simulation::model_sources::{PartNamedSources, model_sources_named_by_parts};
+use rspice_simulation::model_sources::{PartNamedSources, named_model_sources};
 
 use super::Model;
 
@@ -37,8 +37,7 @@ impl Model {
             return named;
         }
         let named = Arc::new(
-            model_sources_named_by_parts(self.library_manager.catalog(), &projection)
-                .unwrap_or_default(),
+            named_model_sources(self.library_manager.catalog(), &projection).unwrap_or_default(),
         );
         NAMED.with_borrow_mut(|slot| {
             *slot = Some((Arc::downgrade(&projection), Arc::clone(&named)));

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use rspice_model_library::shipped::KeptDevice;
 use rspice_model_library::{
     DatasheetCurve, DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority,
     ModelSourceContent, ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface,
@@ -25,7 +26,7 @@ mod kept_reading;
 
 use kept_reading::{KEPT_READINGS, KeptReading};
 
-pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 38;
+pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 39;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +35,12 @@ pub struct ProjectExecutionContext {
     pub schema_version: u32,
     pub simulation_plan: SimulationSetup,
     pub model_libraries: Vec<ProjectModelLibrary>,
+    /// The text of each of the RSpice library's devices the project keeps.
+    /// The file holds one for every device its drawings name, each once for
+    /// the whole project ([`crate::ProjectFile::savable`]); the open project
+    /// holds those that are not this build's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_devices: Vec<KeptDevice>,
 }
 
 /// Serializable model-library data that affects model and section bindings.
@@ -95,6 +102,7 @@ impl ProjectExecutionContext {
             schema_version: PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
             simulation_plan,
             model_libraries,
+            library_devices: Vec::new(),
         };
         // The authenticated source closure is the persistence authority for
         // the complete section catalog. Rebuild these derived maps at the save

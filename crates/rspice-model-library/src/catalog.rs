@@ -3,6 +3,7 @@
 //! The serialized representation remains the library-name map used by projects.
 //! Host discovery, presentation selection, and execution services are separate.
 
+use crate::shipped::ProjectDevices;
 use crate::{
     ModelLibrary, ModelSourceAuthority, ProjectModelDefinition, ProjectModelRevisionDefinition,
 };
@@ -48,13 +49,20 @@ pub struct ModelCatalog {
     libraries: HashMap<String, ModelLibrary>,
     /// Every library's name, once, in the project's order.
     order: Vec<String>,
+    /// The RSpice library's named devices, as the project has them. They are
+    /// no library of the project's, so the map leaves them out.
+    devices: ProjectDevices,
 }
 
 impl From<HashMap<String, ModelLibrary>> for ModelCatalog {
     fn from(libraries: HashMap<String, ModelLibrary>) -> Self {
         let mut order = libraries.keys().cloned().collect::<Vec<_>>();
         order.sort();
-        Self { libraries, order }
+        Self {
+            libraries,
+            order,
+            devices: ProjectDevices::default(),
+        }
     }
 }
 
@@ -102,6 +110,16 @@ impl ModelCatalog {
         &self.order
     }
 
+    /// The RSpice library's named devices, as the project has them.
+    #[must_use]
+    pub const fn devices(&self) -> &ProjectDevices {
+        &self.devices
+    }
+
+    pub fn set_devices(&mut self, devices: ProjectDevices) {
+        self.devices = devices;
+    }
+
     pub fn get_library(&self, name: &str) -> Option<&ModelLibrary> {
         self.libraries.get(name)
     }
@@ -135,6 +153,7 @@ impl ModelCatalog {
     pub fn clear(&mut self) {
         self.libraries.clear();
         self.order.clear();
+        self.devices = ProjectDevices::default();
     }
 
     pub fn libraries_sorted(&self) -> Vec<&ModelLibrary> {

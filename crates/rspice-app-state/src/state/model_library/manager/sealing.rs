@@ -6,6 +6,8 @@
 //! source whose content no longer matches its stored digest fails the seal
 //! rather than being silently taken at its new bytes.
 
+use rspice_simulation::model_sources::PartNamedSources;
+
 use super::*;
 
 impl ModelLibraryManager {
@@ -41,21 +43,16 @@ impl ModelLibraryManager {
         choices: &[ModelFileChoice],
         run_set: &rspice_simulation_contract::run_set::RunSetState,
     ) -> Result<SealedModelExecutionSources, String> {
-        self.seal_named_execution_sources_for_plan(
-            choices,
-            run_set,
-            rspice_model_library::NamedModelSources::new(),
-        )
+        self.seal_named_execution_sources_for_plan(choices, run_set, &PartNamedSources::default())
     }
 
     /// Seal what a test making `choices`, with the run set `run_set`, runs
-    /// with, where the design's components name the sources `named` for
-    /// their models: the first step of the lookup order.
+    /// with, where the design's components name `named` for their models.
     pub fn seal_named_execution_sources_for_plan(
         &self,
         choices: &[ModelFileChoice],
         run_set: &rspice_simulation_contract::run_set::RunSetState,
-        named: rspice_model_library::NamedModelSources,
+        named: &PartNamedSources,
     ) -> Result<SealedModelExecutionSources, String> {
         rspice_simulation::model_sources::seal_plan_execution_sources(
             &self.catalog,

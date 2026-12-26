@@ -229,10 +229,19 @@ impl Model {
         }
     }
 
-    /// The model file a run reads `definition` from, when it finds it in one.
+    /// The model file a run reads `definition` from, when it finds it in one,
+    /// or the RSpice library's named devices, when it is one of them.
     #[must_use]
     pub fn library_defining(&self, definition: &PartDefinition) -> Option<&ModelLibrary> {
-        self.model_library_manager.library_found(&definition.lookup)
+        let manager = &self.model_library_manager;
+        manager.library_found(&definition.lookup).or_else(|| {
+            (definition.ships_with_rspice() && definition.kind == DefinitionKind::Model)
+                .then(|| manager.devices().library())
+                .filter(|library| {
+                    (library.models.values())
+                        .any(|model| model.name.eq_ignore_ascii_case(&definition.name))
+                })
+        })
     }
 
     /// The subcircuit `definition` is, when a run finds it as one.

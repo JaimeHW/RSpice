@@ -195,11 +195,19 @@ pub(super) fn simulation_plan_digest(
     digest(&(plan, payloads))
 }
 
-/// The model catalog, in the project's order.
+/// The model catalog, in the project's order, and the texts the project
+/// keeps of the RSpice library's devices that are not this build's: a text
+/// this build ships too is written with the drawing that names the device,
+/// and changes nothing here.
 pub(super) fn model_catalog_digest(
     context: Option<&ProjectExecutionContext>,
 ) -> Result<ContentDigest, String> {
-    digest(&context.map(|context| &context.model_libraries))
+    digest(&context.map(|context| {
+        let older = (context.library_devices.iter())
+            .filter(|device| !device.is_this_builds())
+            .collect::<Vec<_>>();
+        (&context.model_libraries, older)
+    }))
 }
 
 /// The stimulus definitions ride the project document rather than a

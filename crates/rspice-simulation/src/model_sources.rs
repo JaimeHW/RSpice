@@ -1,9 +1,7 @@
 //! Authentication and materialization of immutable model-source snapshots.
 
 mod named_sources;
-pub use named_sources::{
-    PartNamedSources, model_sources_named_by_parts, named_model_sources, symbol_model_library,
-};
+pub use named_sources::{PartNamedSources, named_model_sources, symbol_model_library};
 
 mod catalog_sealing;
 pub use catalog_sealing::{seal_catalog_execution_sources, seal_plan_execution_sources};
@@ -20,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_model_library::is_foreign_platform_absolute_path;
+use rspice_model_library::shipped::{KeptDevice, RSPICE_LIBRARY};
 use rspice_model_library::source_paths::{portable_dependency_target_key, portable_path_key};
 use rspice_model_library::{
     CornerModelBinding, MaterializedPlanBinding, ModelExecutionPlan, ModelLibrary,
@@ -41,6 +40,9 @@ pub struct SealedModelExecutionSources {
     libraries: Vec<SealedExecutionLibrary>,
     /// The source each component names for a definition.
     named_sources: NamedModelSources,
+    /// The RSpice library's devices the design names, each with the text the
+    /// project keeps of it: the last source of the lookup order.
+    library_devices: Vec<KeptDevice>,
     /// The linked files whose bytes are not the ones read when they were
     /// added: the run reads them as they are now, and its log says so.
     changed_files: Vec<PathBuf>,
@@ -468,6 +470,18 @@ impl SealedModelExecutionSources {
                         bindings.push(binding);
                     }
                 }
+            }
+            for device in &self.library_devices {
+                bindings.push(MaterializedPlanBinding::try_new(
+                    CornerModelBinding {
+                        sections: point_sections.clone(),
+                        source_label: RSPICE_LIBRARY.to_owned(),
+                        section: None,
+                        materialized_model_cards: device.text.clone(),
+                    },
+                    RSPICE_LIBRARY.to_owned(),
+                    false,
+                )?);
             }
         }
         Ok(MaterializedSelection { bindings, veriloga })
@@ -972,6 +986,7 @@ where
         edges,
         libraries: sealed_libraries,
         named_sources,
+        library_devices: Vec::new(),
         changed_files,
         nominal: ModelSections::chosen(),
     })
@@ -984,6 +999,13 @@ impl SealedModelExecutionSources {
     #[must_use]
     pub(crate) fn reading_nominal(mut self, nominal: ModelSections) -> Self {
         self.nominal = nominal;
+        self
+    }
+
+    /// These sources, with the RSpice library's devices `devices` after them.
+    #[must_use]
+    pub(crate) fn with_library_devices(mut self, devices: Vec<KeptDevice>) -> Self {
+        self.library_devices = devices;
         self
     }
 

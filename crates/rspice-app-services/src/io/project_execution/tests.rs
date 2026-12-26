@@ -897,6 +897,7 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
             declared_sections: Vec::new(),
             version: String::new(),
         }],
+        library_devices: Vec::new(),
     };
 
     context
@@ -971,6 +972,7 @@ fn source_ordering_is_enforced_for_either_desktop_path_syntax() {
                     declared_sections: Vec::new(),
                     version: String::new(),
                 }],
+                library_devices: Vec::new(),
             }
         };
 
@@ -1072,6 +1074,7 @@ fn disconnected_source_subgraph_is_rejected_even_when_every_member_has_an_edge()
             declared_sections: Vec::new(),
             version: String::new(),
         }],
+        library_devices: Vec::new(),
     };
 
     let error = context

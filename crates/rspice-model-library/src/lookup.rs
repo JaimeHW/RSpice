@@ -12,8 +12,10 @@
 //! definition a component runs.
 
 use crate::model_bin_family;
+use crate::shipped::RSPICE_LIBRARY;
 use crate::{ModelCatalog, ModelFileChoice, ModelLibrary, reads_model_file, sections_read};
 use rspice_core_base::builtin_lib::GenericDeviceFamily;
+use rspice_core_base::builtin_lib::parts::NAMED_PARTS;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -59,8 +61,8 @@ pub enum ModelSource {
     ProjectModels(String),
     /// One of the project's model files, by its name.
     File(String),
-    /// What ships with RSpice: the generic card a bare part runs, and the
-    /// functional parts.
+    /// What ships with RSpice: the generic card a bare part runs, the named
+    /// devices and the functional parts.
     RSpiceLibrary,
 }
 
@@ -70,14 +72,14 @@ impl ModelSource {
     pub fn name(&self) -> &str {
         match self {
             Self::ProjectModels(name) | Self::File(name) => name,
-            Self::RSpiceLibrary => "RSpice library",
+            Self::RSpiceLibrary => RSPICE_LIBRARY,
         }
     }
 
     fn is_named(&self, name: &str) -> bool {
         match self {
             Self::ProjectModels(own) | Self::File(own) => own.eq_ignore_ascii_case(name),
-            Self::RSpiceLibrary => false,
+            Self::RSpiceLibrary => RSPICE_LIBRARY.eq_ignore_ascii_case(name),
         }
     }
 }
@@ -158,8 +160,8 @@ impl SourceDefinitions {
         }
     }
 
-    /// The RSpice library: the generic card each bare part runs, and the
-    /// functional parts, which are the subcircuits of the one parse the
+    /// The RSpice library: the generic card each bare part runs, the named
+    /// devices, and the functional parts, which are the subcircuits of the one parse the
     /// engine runs them from and its Verilog-A modules.
     #[must_use]
     pub fn rspice_library() -> Self {
@@ -170,7 +172,8 @@ impl SourceDefinitions {
                     ModelSource::RSpiceLibrary,
                     GenericDeviceFamily::ALL
                         .iter()
-                        .map(|family| family.model_name()),
+                        .map(|family| family.model_name())
+                        .chain(NAMED_PARTS.iter().map(|part| part.name)),
                     rspice_core_netlist::netlist::functional_library()
                         .iter()
                         .map(|part| part.name.as_str())
@@ -284,7 +287,16 @@ impl ModelLookup {
                 ));
             }
         }
-        Self::new(project_models, files)
+        let mut lookup = Self::new(project_models, files);
+        // A device this build no longer ships is found in the text the
+        // project keeps of it.
+        if let Some(library) = lookup.sources.last_mut() {
+            let kept = catalog.devices().kept();
+            library
+                .models
+                .extend(kept.iter().map(|device| device.name.to_ascii_lowercase()));
+        }
+        lookup
     }
 
     /// The sources in lookup order; the RSpice library is last.

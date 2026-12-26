@@ -8,6 +8,8 @@ use rspice_design::{
     project_sources::{CanonicalCellViewOwnerKey, canonical_cell_view_owner_key},
 };
 use rspice_design_model::cell_view::{CellViewRef, validate_cell_view_name_segment};
+use rspice_model_library::lookup::NamedAs;
+use rspice_model_library::shipped::{KeptDevice, device_kept};
 use rspice_results::provenance::AnalysisResultSourceDomain;
 use rspice_vocabulary::hierarchy_path::{InstancePath, InstancePathPattern, PatternSegment};
 use rspice_vocabulary::product::{
@@ -1484,6 +1486,26 @@ pub struct SavableProject<'a> {
 }
 
 impl ProjectFile {
+    /// The RSpice library's devices the project's drawings name, each with the
+    /// text the project keeps of it, else this build's.
+    fn devices_named(&self) -> Vec<KeptDevice> {
+        let Some(context) = &self.execution_context else {
+            return Vec::new();
+        };
+        let mut names = std::collections::BTreeSet::new();
+        for schematic in self.workspace.schematic_buffers.values() {
+            names.extend(
+                (schematic.document().components.iter())
+                    .filter_map(|component| component.named_definition())
+                    .filter(|definition| definition.named_as != NamedAs::Subcircuit)
+                    .map(|definition| definition.name.to_ascii_uppercase()),
+            );
+        }
+        (names.iter())
+            .filter_map(|name| device_kept(name, &context.library_devices))
+            .collect()
+    }
+
     /// The project as its file holds it, once it passes every check a save
     /// makes, so nothing is written for a project that cannot be saved.
     pub fn savable(&self) -> Result<SavableProject<'_>, ProjectIoError> {
@@ -1503,6 +1525,18 @@ impl ProjectFile {
         project
             .validate_regression_baseline_eligibility()
             .map_err(ProjectIoError::InvalidData)?;
+        let devices = project.devices_named();
+        let project = if (project.execution_context.as_ref())
+            .is_some_and(|context| context.library_devices != devices)
+        {
+            let mut written = project.into_owned();
+            if let Some(context) = written.execution_context.as_mut() {
+                context.library_devices = devices;
+            }
+            std::borrow::Cow::Owned(written)
+        } else {
+            project
+        };
         // A linked model file is written by its path from the folder the
         // file is saved in, or under a path variable, so the project and its
         // files can move together.

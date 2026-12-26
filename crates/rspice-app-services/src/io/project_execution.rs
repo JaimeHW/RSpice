@@ -3,7 +3,7 @@
 //! The project crate owns persisted data and validation. These
 //! adapters capture workbench state and report host source availability.
 
-use crate::state::model_library::{ModelLibraryManager, ModelSourceAuthority};
+use crate::state::model_library::{ModelLibraryManager, ModelSourceAuthority, ProjectDevices};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::state::model_library::{first_unreachable_source, is_foreign_platform_absolute_path};
 
@@ -15,7 +15,7 @@ pub fn capture_execution_context(
     simulation_plan: &SimSetupState,
     model_libraries: &ModelLibraryManager,
 ) -> Result<ProjectExecutionContext, String> {
-    ProjectExecutionContext::from_setup(
+    let mut context = ProjectExecutionContext::from_setup(
         simulation_plan.setup.clone(),
         // In the project's order, which is the order a run reads the files.
         model_libraries
@@ -23,7 +23,9 @@ pub fn capture_execution_context(
             .libraries()
             .map(ProjectModelLibrary::from)
             .collect(),
-    )
+    )?;
+    context.library_devices = model_libraries.catalog().devices().kept().to_vec();
+    Ok(context)
 }
 
 /// Restore editor/catalog state after the schema check and validation succeed.
@@ -37,6 +39,7 @@ pub fn restore_execution_context(
     for library in context.model_libraries {
         manager.add_library(library.into_model_library());
     }
+    manager.set_devices(ProjectDevices::keeping(context.library_devices)?);
     let mut simulation_plan = SimSetupState {
         setup: context.simulation_plan,
         session: Default::default(),

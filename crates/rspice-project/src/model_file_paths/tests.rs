@@ -55,6 +55,7 @@ fn context(libraries: Vec<ProjectModelLibrary>) -> ProjectExecutionContext {
         schema_version: PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION,
         simulation_plan: SimulationSetup::default(),
         model_libraries: libraries,
+        library_devices: Vec::new(),
     }
 }
 

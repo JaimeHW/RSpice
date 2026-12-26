@@ -186,7 +186,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
         &catalog,
         &rows,
         &rspice_simulation_contract::run_set::RunSetState::default(),
-        rspice_model_library::NamedModelSources::new(),
+        &PartNamedSources::default(),
     )
     .expect("the test's file seals");
     let reference = ReferencePoint::default();
@@ -275,7 +275,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
         &catalog,
         &rows,
         &rspice_simulation_contract::run_set::RunSetState::default(),
-        rspice_model_library::NamedModelSources::new(),
+        &PartNamedSources::default(),
     )
     .expect("the test's file seals");
     let refusal = unchosen
@@ -452,5 +452,79 @@ fn a_linked_file_with_nothing_read_when_it_was_added_is_read_as_it_is_now() {
     assert!(
         sealed.changed_model_files().is_empty(),
         "nothing was read before, so nothing changed"
+    );
+}
+
+/// A named device a part names is written into the run's deck, after every
+/// source the project has: this build's text, or the older one the project
+/// keeps. A card of the project's own under the name runs in its place, unless
+/// a part names the RSpice library for it.
+#[test]
+fn a_named_devices_card_joins_the_sources_of_a_run() {
+    use rspice_model_library::lookup::DefinitionKind;
+    use rspice_model_library::shipped::{KeptDevice, ProjectDevices, RSPICE_LIBRARY};
+
+    const DECK: &str = "switch\nV1 d 0 DC 5\nV2 g 0 DC 4\nM1 d g 0 2N7002\n.op\n.end\n";
+    let deck = |catalog: &rspice_model_library::ModelCatalog, source: Option<&str>| {
+        let named = PartNamedSources {
+            sources: (source.into_iter())
+                .map(|source| {
+                    let name = (DefinitionKind::Model, "2n7002".to_owned());
+                    (name, source.to_owned())
+                })
+                .collect(),
+            cards: ["2n7002".to_owned(), "nowhere".to_owned()].into(),
+            ..Default::default()
+        };
+        let sealed = seal_plan_execution_sources(
+            catalog,
+            &[],
+            &rspice_simulation_contract::run_set::RunSetState::default(),
+            &named,
+        )
+        .expect("the sources seal");
+        let cards = sealed
+            .reference_model_execution_plan()
+            .expect("the run binds its models")
+            .model_cards();
+        crate::analysis_preparation::apply_reference_model_bindings_to_netlist(DECK, &cards)
+    };
+
+    let mut catalog = rspice_model_library::ModelCatalog::default();
+    let shipped = deck(&catalog, None);
+    assert_eq!(
+        shipped.matches(".model 2N7002 VDMOS").count(),
+        1,
+        "{shipped}"
+    );
+
+    let older = KeptDevice {
+        name: "2N7002".to_owned(),
+        text: "* An older text.\n.model 2N7002 VDMOS(VTO=1.75 KP=0.3)\n".to_owned(),
+        version: "0.0.9".to_owned(),
+    };
+    catalog.set_devices(ProjectDevices::keeping([older]).expect("the older text reads"));
+    let kept = deck(&catalog, None);
+    assert!(kept.contains("VDMOS(VTO=1.75 KP=0.3)"), "{kept}");
+    assert_eq!(kept.matches(".model 2N7002").count(), 1, "{kept}");
+
+    let own = ProjectModelDefinition {
+        name: "2N7002".to_owned(),
+        ..project_definition(0.48, "own")
+    };
+    create_project_model(&mut catalog, "own", &own).expect("the project's own model");
+    let project = deck(&catalog, None);
+    assert!(
+        project.contains("0.48") && !project.contains("VDMOS"),
+        "{project}"
+    );
+    assert!(
+        !project.contains("An older text"),
+        "a card that gave way leaves no comment: {project}"
+    );
+    let library = deck(&catalog, Some(RSPICE_LIBRARY));
+    assert!(
+        library.contains("VTO=1.75") && !library.contains("0.48"),
+        "{library}"
     );
 }

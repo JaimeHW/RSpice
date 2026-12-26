@@ -15,6 +15,7 @@ use rspice_design::{
     schematic::{component::LibraryCellInstance, owned::Schematic},
     stimulus_library::definition::StoredDataFile,
 };
+use rspice_model_library::shipped::ProjectDevices;
 use rspice_project::{ProjectFile, reference_from_key};
 use rspice_simulation::{
     analysis_preparation::AnalysisInputs,
@@ -148,6 +149,7 @@ pub(super) fn prepare(
         );
         models.add_library(library.into_model_library());
     }
+    models.set_devices(ProjectDevices::keeping(context.library_devices).map_err(invalid)?);
     let mut waivers = CheckWaivers::for_subject(&schematic.document().waivers);
     for (name, buffer) in &workspace.schematic_buffers {
         if name != key {
@@ -365,6 +367,7 @@ mod tests {
         for library in context.model_libraries {
             models.add_library(library.into_model_library());
         }
+        models.set_devices(ProjectDevices::keeping(context.library_devices).unwrap());
         let app = RunPreparationInputs::<Run, Analysis> {
             analysis: AnalysisInputs {
                 sim_setup: &context.simulation_plan,

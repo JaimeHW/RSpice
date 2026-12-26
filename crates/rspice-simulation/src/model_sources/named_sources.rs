@@ -6,6 +6,19 @@ use rspice_design::library::LibraryCatalog;
 use rspice_model_library::NamedModelSources;
 use rspice_model_library::lookup::DefinitionKind;
 
+/// What the parts of a design name for their models, as
+/// [`named_model_sources`] gathers it. Empty for a run with no drawing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartNamedSources {
+    /// The source each part that names one names, by the definition it names.
+    pub sources: NamedModelSources,
+    /// Every model card a part names, from a source or from none, in lower
+    /// case.
+    pub cards: std::collections::BTreeSet<String>,
+    /// The instance name of the first part naming each source.
+    pub parts: std::collections::BTreeMap<(DefinitionKind, String), String>,
+}
+
 /// The source each component of the frozen design names for its model or
 /// subcircuit: its `model_library`, else the library its model-bound symbol
 /// was made from, or the one it was placed from. A run reads one definition
@@ -14,25 +27,9 @@ use rspice_model_library::lookup::DefinitionKind;
 pub fn named_model_sources(
     libraries: &LibraryCatalog,
     projection: &rspice_design::projection::ConfigurationExecutionProjection,
-) -> Result<NamedModelSources, PreparationError> {
-    model_sources_named_by_parts(libraries, projection).map(|named| named.sources)
-}
-
-/// The sources the parts of a design name, as [`named_model_sources`]
-/// gathers them, with the first part that names each.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PartNamedSources {
-    pub sources: NamedModelSources,
-    /// The instance name of the first part naming each source.
-    pub parts: std::collections::BTreeMap<(DefinitionKind, String), String>,
-}
-
-/// [`named_model_sources`], with the first part that names each source.
-pub fn model_sources_named_by_parts(
-    libraries: &LibraryCatalog,
-    projection: &rspice_design::projection::ConfigurationExecutionProjection,
 ) -> Result<PartNamedSources, PreparationError> {
     let mut named = NamedModelSources::new();
+    let mut cards = std::collections::BTreeSet::new();
     let mut parts = std::collections::BTreeMap::<(DefinitionKind, String), String>::new();
     let mut named_by = std::collections::BTreeMap::<(DefinitionKind, String), String>::new();
     for (view, schematic) in projection.schematic_buffers() {
@@ -81,6 +78,9 @@ pub fn model_sources_named_by_parts(
             } else {
                 continue;
             };
+            if kind == DefinitionKind::Model {
+                cards.insert(definition.to_ascii_lowercase());
+            }
             let symbol_library = model_bound_cell
                 .map(|binding| {
                     symbol_model_library(libraries, binding).map_err(|error| {
@@ -147,6 +147,7 @@ pub fn model_sources_named_by_parts(
     }
     Ok(PartNamedSources {
         sources: named,
+        cards,
         parts,
     })
 }

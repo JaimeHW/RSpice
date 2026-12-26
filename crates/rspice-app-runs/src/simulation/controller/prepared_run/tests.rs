@@ -188,7 +188,7 @@ fn a_part_naming_its_model_library_names_the_source_the_run_reads() {
     let named = named_model_sources(state.model.library_manager.catalog(), &projection)
         .expect("one part names one source");
     assert_eq!(
-        named.get(&(DefinitionKind::Model, "shared_diode".to_owned())),
+        (named.sources).get(&(DefinitionKind::Model, "shared_diode".to_owned())),
         Some(&"beta".to_owned())
     );
 

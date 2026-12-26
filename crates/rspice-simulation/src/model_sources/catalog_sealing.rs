@@ -1,6 +1,6 @@
 //! Validate catalog selection and seal exact execution-source bytes.
 
-use super::{SealedModelExecutionSources, seal_model_sources};
+use super::{PartNamedSources, SealedModelExecutionSources, seal_model_sources};
 use rspice_model_library::{ModelCatalog, ModelFileChoice, NamedModelSources, corners_read};
 use std::path::Path;
 
@@ -30,21 +30,27 @@ pub fn seal_catalog_execution_sources(
 }
 
 /// Seal what a test making `choices`, with the run set `run_set`, runs with,
-/// where components name the sources `named` for their models: each file it
+/// where the design's components name `named` for their models: each file it
 /// reads under the sections it reads, the nominal point reading those the
-/// run set's rows give it.
+/// run set's rows give it, and then the text the project keeps of each of the
+/// RSpice library's devices a component names.
 pub fn seal_plan_execution_sources(
     catalog: &ModelCatalog,
     choices: &[ModelFileChoice],
     run_set: &rspice_simulation_contract::run_set::RunSetState,
-    named: NamedModelSources,
+    named: &PartNamedSources,
 ) -> Result<SealedModelExecutionSources, String> {
     Ok(seal_model_sources(
         catalog.sources_read(choices),
-        named,
+        named.sources.clone(),
         read_external_model_source,
     )?
-    .reading_nominal(run_set.nominal_sections()))
+    .reading_nominal(run_set.nominal_sections())
+    .with_library_devices(
+        (named.cards.iter())
+            .filter_map(|name| catalog.devices().as_kept(name))
+            .collect(),
+    ))
 }
 
 /// The bytes of an external model source, as the host has them now.

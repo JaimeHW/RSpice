@@ -44,6 +44,8 @@ pub use rspice_model_library::is_foreign_platform_absolute_path;
 #[cfg(any(test, feature = "test-support"))]
 pub use rspice_model_library::is_portable_absolute_path;
 pub use rspice_model_library::lookup::{DefinitionKind, ModelLookup, ModelSource};
+/// The RSpice library's named devices, as a project has them.
+pub use rspice_model_library::shipped::ProjectDevices;
 pub use rspice_model_library::{BinFamily, BindableModel, model_bin_family};
 pub use rspice_model_library::{
     ModelFileChoice, corners_read, model_file_choice, reads_model_file,

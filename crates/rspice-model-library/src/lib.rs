@@ -23,6 +23,7 @@ mod part_text_edit;
 mod project_revision;
 mod projection;
 mod section_overlap;
+pub mod shipped;
 pub mod source_bundle;
 pub mod source_paths;
 mod subcircuit_body;

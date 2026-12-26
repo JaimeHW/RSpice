@@ -23,6 +23,7 @@ use rspice_vocabulary::stamped::Stamped;
 
 use rspice_model_library::ModelFileChoice;
 use rspice_model_library::lookup::{Lookup, ModelLookup, ModelSource};
+use rspice_model_library::shipped::{ProjectDevices, RSPICE_LIBRARY};
 
 #[cfg(test)]
 use super::ModelSourceAuthority;
@@ -73,6 +74,16 @@ impl ModelLibraryManager {
         ModelLookup::for_test(&self.catalog, choices, rows)
     }
 
+    /// The RSpice library's named devices, as the project has them.
+    #[must_use]
+    pub fn devices(&self) -> &ProjectDevices {
+        self.catalog.devices()
+    }
+
+    pub fn set_devices(&mut self, devices: ProjectDevices) {
+        self.catalog.set_devices(devices);
+    }
+
     /// The library a lookup found its definition in, when it was a library
     /// of this project rather than the RSpice library.
     #[must_use]
@@ -121,9 +132,11 @@ impl ModelLibraryManager {
         listed
     }
 
-    /// Get a library
+    /// The project's library `name`, or the RSpice library's named devices.
     pub fn get_library(&self, name: &str) -> Option<&ModelLibrary> {
-        self.catalog.get_library(name)
+        self.catalog
+            .get_library(name)
+            .or_else(|| (name == RSPICE_LIBRARY).then(|| self.devices().library()))
     }
 
     /// Get mutable library

@@ -17,6 +17,7 @@ use rspice_model_library::lookup::DefinitionKind;
 use rspice_model_library::{NamedModelSources, model_bin_family};
 use rspice_results::run::SimulationRunLifecycle;
 use rspice_simulation::model_curves::{CurveModel, CurveRunError, CurveSet, Fixture};
+use rspice_simulation::model_sources::PartNamedSources;
 
 use crate::feature_tests::engineer::Scratch;
 use crate::feature_tests::replay::{Control, Replay, only};
@@ -294,7 +295,10 @@ fn a_gf180mcu_parts_curves_read_what_a_run_reads_and_draw_what_the_run_draws() {
         .seal_named_execution_sources_for_plan(
             &state.sim_setup.model_file_choices,
             &state.sim_setup.run_set,
-            named,
+            &PartNamedSources {
+                sources: named,
+                ..Default::default()
+            },
         )
         .expect("the project's files seal for a run");
     let plan = sealed
