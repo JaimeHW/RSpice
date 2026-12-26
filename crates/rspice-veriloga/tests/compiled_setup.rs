@@ -117,6 +117,8 @@ const INITIAL: &[&str] = &[
 const WRAPS: &[&str] = &[
     r#"both: [Some(("2.6997176151520064 400599058c8c1a96", "-0.09999999999999999 bfb9999999999999"))]"#,
     r#"both, k=1.7: [Some(("10.9478947834544 4025e552770df8a7", "-0.5666666666666667 bfe2222222222222"))]"#,
+    r#"guarded: [Some(("2.0 4000000000000000", "1.0 3ff0000000000000"))]"#,
+    r#"guarded, k=1.7: [Some(("3.0 4008000000000000", "0.0 0000000000000000"))]"#,
     "a moving modulus: [None]",
     "a moving modulus, k=1.7: [None]",
     r#"several, some moving: [None, Some(("1.5 3ff8000000000000", "0.3 3fd3333333333333")), None, Some(("0.5477225575051661 3fe186f174f88472", "0.0 0000000000000000"))]"#,
@@ -126,6 +128,7 @@ const WRAPS: &[&str] = &[
 ];
 const DELAYS: &[&str] = &[
     "constant: ..........*.*.................... 0 3ff0000000000000 4000000000000000",
+    "guarded: ..........*.*.................... 0 3ff0000000000000 4000000000000000",
     "varying: ................................. 0 3fec000000000000 3ffc000000000000 4000000000000000",
     "read from the solution:  invalid runtime operation: absdelay site 0 cannot certify the moving delay trajectory. Use an instance constant or affine time or inline PWL control. ",
 ];
@@ -301,6 +304,7 @@ fn idtmod_wraps_come_from_the_parameters_alone() {
     };
     for (label, body) in [
         ("both", "q=idtmod(V(p,n),0,exp(k)*2,-k/3);"),
+        ("guarded", "q=idtmod(V(p,n),0,k<1 ? 2 : 3,k<1 ? 1 : 0);"),
         ("a moving modulus", "x=V(p,n)+2; q=idtmod(V(p,n),0,x,k);"),
         (
             "several, some moving",
@@ -323,6 +327,10 @@ fn delay_bounds_plan_the_same_arrivals() {
     let mut lines = Vec::new();
     for (label, call) in [
         ("constant", "absdelay(V(p,n),k*2,k*3)"),
+        (
+            "guarded",
+            "absdelay(V(p,n), k>0.5 ? k*2 : k, k<1 ? k*3 : k*4)",
+        ),
         ("varying", "absdelay(V(p,n),k+$abstime/8,k*3)"),
         (
             "read from the solution",

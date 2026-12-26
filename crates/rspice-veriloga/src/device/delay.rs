@@ -48,8 +48,49 @@ fn clock<'a>(
     let times = [(0., 0.), (stop, stop)];
     let mut driver = None;
     let mut stack: Vec<(f64, f64)> = Vec::new();
-    for op in duration {
+    // A guard may select the trajectory only if it is fixed for the
+    // instance. Follow lazy branches so an unused arm needs no driver.
+    let constant = |(value, gain): (f64, f64)| (gain == 0. && value.is_finite()).then_some(value);
+    let boolean = |flag: bool| (f64::from(u8::from(flag)), 0.);
+    let mut pc = 0;
+    while let Some(op) = duration.get(pc) {
+        pc += 1;
         let item = match op {
+            JumpIfFalse(skip) => {
+                if constant(stack.pop()?)? == 0. {
+                    pc = pc.checked_add(*skip)?;
+                }
+                continue;
+            }
+            Jump(skip) => {
+                pc = pc.checked_add(*skip)?;
+                continue;
+            }
+            IfElse => {
+                let other = stack.pop()?;
+                let selected = stack.pop()?;
+                if constant(stack.pop()?)? != 0. {
+                    selected
+                } else {
+                    other
+                }
+            }
+            Not => boolean(constant(stack.pop()?)? == 0.),
+            Gt | Lt | Ge | Le | Eq | Ne | And | Or => {
+                let b = constant(stack.pop()?)?;
+                let a = constant(stack.pop()?)?;
+                boolean(match op {
+                    Gt => a > b,
+                    Lt => a < b,
+                    Ge => a >= b,
+                    Le => a <= b,
+                    Eq => a == b,
+                    Ne => a != b,
+                    And => a != 0. && b != 0.,
+                    Or => a != 0. || b != 0.,
+                    _ => unreachable!(),
+                })
+            }
             PushConst(value) => (*value, 0.0),
             PushParam(index) => (*context.parameters.get(*index)?, 0.0),
             PushParamGiven(index) => {
@@ -91,6 +132,9 @@ fn clock<'a>(
             _ => return None,
         };
         stack.push(item);
+    }
+    if pc != duration.len() || stack.len() != 1 {
+        return None;
     }
     let (offset, gain) = stack.pop()?;
     if gain == 0. {

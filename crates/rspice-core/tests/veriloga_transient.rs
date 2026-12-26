@@ -2906,6 +2906,22 @@ fn absdelay_preserves_each_conditional_signal_arm() {
     );
 }
 
+#[test]
+fn absdelay_selects_the_duration_from_the_dc_guard() {
+    assert_absdelay_pulse(
+        "delay_dc_true",
+        "absdelay(V(p), V(en)>0.5 ? 300p : 100p, 500p)",
+    );
+    assert_absdelay_pulse(
+        "delay_dc_false",
+        "absdelay(V(p), V(en)<0.5 ? 100p : 300p, 500p)",
+    );
+    assert_absdelay_pulse(
+        "delay_dc_nested",
+        "absdelay(V(p), V(en)==1 ? (V(en)>0 ? 300p : 200p) : 100p, 500p)",
+    );
+}
+
 const EVENT_STEP_MODEL: &str = r#"
 `include "disciplines.vams"
 module va_event_step(a, ti, tr, ad);
