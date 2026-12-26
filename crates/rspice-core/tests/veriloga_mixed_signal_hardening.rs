@@ -3819,6 +3819,60 @@ fn a_counter_beside_an_analog_cross_on_its_clock_counts_every_edge_once() {
 // Tick quantization
 //=============================================================================
 
+/// Both dividers drive a 10 pF capacitor through a 20 ohm converter and
+/// a 1k resistor. Superpose the exact RC responses to their 3.3 V steps.
+/// The analog solve at an edge still sees the drive's left limit.
+fn assert_divider_rc_response(
+    result: &TransientResult,
+    reactions: &[(f64, String)],
+    peak_limit: f64,
+    mean_limit: f64,
+) {
+    assert_eq!(reactions[0].0, 0.0);
+    for (i, (_, state)) in reactions.iter().enumerate() {
+        assert_eq!(state, if i.is_multiple_of(2) { "Zero" } else { "One" });
+    }
+    let voltage = |name: &str| {
+        let index = result
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+            .unwrap();
+        assert_eq!(result.voltages[index].len(), result.time.len());
+        &result.voltages[index]
+    };
+    let out = voltage("out");
+    let qdiv = voltage("qdiv");
+    let tau = 1020.0 * 10e-12;
+    let mut total = 0.0;
+    for (i, &time) in result.time.iter().enumerate() {
+        let mut exact = 0.0;
+        let mut drive = 0.0;
+        for (edge, state) in reactions
+            .iter()
+            .skip(1)
+            .take_while(|(edge, _)| *edge < time)
+        {
+            let step = if state == "One" { 3.3 } else { -3.3 };
+            exact -= step * ((edge - time) / tau).exp_m1();
+            drive += step;
+        }
+        // The loaded converter terminal must satisfy the resistor divider
+        // even on the edge itself, independently of integration error.
+        let loaded = (1000.0 * drive + 20.0 * out[i]) / 1020.0;
+        assert!(
+            (qdiv[i] - loaded).abs() < 1.0e-10,
+            "QDIV at {time:e} s: {} V, expected {loaded} V",
+            qdiv[i]
+        );
+        let error = (exact - out[i]).abs();
+        assert!(error < peak_limit, "OUT at {time:e} s: error {error:e} V");
+        total += error;
+    }
+    let mean = total / result.time.len() as f64;
+    assert!(mean < mean_limit, "OUT mean error {mean:e} V");
+}
+
 /// **Bound 3.** The other direction has no error: an event's tick seconds
 /// become an accepted analog timepoint bit-exactly, at every event of a long
 /// run that the analog side can see.
@@ -3863,6 +3917,18 @@ fn every_activation_the_analog_side_sees_becomes_a_bit_exact_accepted_timepoint(
     // Odd multiples of five ticks are rising clock edges, where QDIV moves.
     // The last falling edge is the stop, which is a point of its own.
     let (rising, falling): (Vec<u64>, Vec<u64>) = (1..events).partition(|index| index % 2 == 1);
+    let reactions = digital_points(&result, "qdiv");
+    assert_eq!(
+        reactions.len(),
+        rising.len() + 1,
+        "initial level and one toggle per rise"
+    );
+    for (index, (time, _)) in rising.iter().zip(reactions.iter().skip(1)) {
+        assert_eq!(
+            time.to_bits(),
+            tick_to_seconds(index * ACTIVATION_TICKS).to_bits()
+        );
+    }
     let missing: Vec<f64> = rising
         .iter()
         .map(|index| tick_to_seconds(index * ACTIVATION_TICKS))
@@ -3888,6 +3954,7 @@ fn every_activation_the_analog_side_sees_becomes_a_bit_exact_accepted_timepoint(
         falling.len(),
         &landed[..landed.len().min(5)]
     );
+    assert_divider_rc_response(&result, &reactions, 0.67e-3, 0.31e-3);
 }
 
 //=============================================================================
@@ -5072,7 +5139,14 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
     // instants plus the declared delay.
     let clk = digital_points(&result, "clk");
     let fromx = digital_points(&result, "fromx");
-    assert!(clk.len() >= 8, "the clock must run: {clk:?}");
+    assert_eq!(clk.len(), 9, "initial state and eight clock edges");
+    assert_eq!(fromx.len(), clk.len());
+    assert_eq!((clk[0].0, fromx[0].0), (0.0, 0.0));
+    let level = |i: usize| if i.is_multiple_of(2) { "Zero" } else { "One" };
+    for (i, ((_, clock), (_, inverted))) in clk.iter().zip(&fromx).enumerate() {
+        assert_eq!(clock, level(i));
+        assert_eq!(inverted, level(i + 1));
+    }
     for (index, (time, _)) in clk.iter().enumerate().skip(1) {
         let expected = index as f64 * PERIOD;
         assert!(
@@ -5101,10 +5175,7 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
         .map(|(time, _)| *time)
         .collect();
     let reactions = digital_points(&result, "qdiv");
-    assert!(
-        rising.len() >= 3,
-        "the fixture needs several code-model wakes: {fromx:?}"
-    );
+    assert_eq!(rising.len(), 5, "code-model wakes: {fromx:?}");
     assert_eq!(
         reactions.len(),
         rising.len() + 1,
@@ -5120,25 +5191,7 @@ fn an_off_grid_xspice_wake_is_dated_at_the_nearest_tick() {
         );
     }
 
-    // Superpose the 3.3 V steps through the 20 ohm driver and 1k load.
-    let out = result
-        .node_names
-        .iter()
-        .position(|name| name.eq_ignore_ascii_case("out"))
-        .expect("out is published");
-    assert_eq!(result.voltages[out].len(), result.time.len());
-    for (&time, &voltage) in result.time.iter().zip(&result.voltages[out]) {
-        let expected: f64 = reactions
-            .iter()
-            .skip(1)
-            .take_while(|(edge, _)| *edge <= time)
-            .map(|(edge, state)| {
-                let step = if state == "One" { 3.3 } else { -3.3 };
-                -step * ((edge - time) / (1020.0 * 10.0e-12)).exp_m1()
-            })
-            .sum();
-        assert!((voltage - expected).abs() < 5.0e-4, "OUT at {time:e} s");
-    }
+    assert_divider_rc_response(&result, &reactions, 0.5e-3, 0.25e-3);
 }
 
 //=============================================================================
