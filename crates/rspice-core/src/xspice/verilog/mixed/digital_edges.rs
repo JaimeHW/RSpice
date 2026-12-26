@@ -13,11 +13,11 @@
 //! discrete input carrying [`DiscreteAnalogInput::edge`]); this module raises
 //! it for exactly that trial.
 //!
-//! The event itself is classified where the value changed â€” one entry of the
+//! The event itself is classified where the value changed — one entry of the
 //! store's transition list, by the canonical IR's IEEE 1364-2005 section 9.7.2
 //! rule on the signal's least significant bit for an edge, and section 9.7.1's
 //! for a change: any difference of the value, into or out of `x` or `z`, or of
-//! a real net's value â€” so a pulse that rises and falls inside one settle is
+//! a real net's value — so a pulse that rises and falls inside one settle is
 //! still a rising edge, and still a change, as it is for a process.
 //!
 //! Every piece of this state is trial-scoped and none of it is checkpointed:
@@ -296,7 +296,7 @@ impl AnalogEdgeLatch {
         true
     }
 
-    /// Verilog-AMS 2023 Â§8.5.3.6. Sample after all blocking activity in
+    /// Verilog-AMS 2023 §8.5.3.6. Sample after all blocking activity in
     /// this Active round, before either Inactive (#0) or NBA runs. Never
     /// resample an earlier edge when the digital process resumes.
     pub(crate) fn finish_active(
