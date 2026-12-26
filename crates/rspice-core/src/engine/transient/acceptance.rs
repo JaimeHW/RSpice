@@ -17,7 +17,6 @@ impl From<crate::circuit::ThermalUpdateError> for SimulationError {
 /// Borrowed native state carried through the same validation barrier as HDL.
 /// Preparation owns only new values; accepted history storage stays in place.
 pub(super) struct NativeHistoryAcceptance<'state, 'inputs> {
-    pub retained_transport_bytes: usize,
     pub histories: TransientDeviceHistories<'state>,
     pub bsim4_trnqs_coeff: &'inputs CompanionCoefficients,
     pub snapshots: AcceptedReactiveSnapshots<'inputs>,
@@ -192,7 +191,6 @@ impl Engine {
                             },
                             &mut native.histories,
                             native.snapshots,
-                            native.retained_transport_bytes,
                         )
                     })
                     .transpose()?;
@@ -1018,7 +1016,6 @@ mod tests {
             false,
             false,
             Some(NativeHistoryAcceptance {
-                retained_transport_bytes: 0,
                 histories: TransientDeviceHistories {
                     bjt,
                     jfet: &mut JfetTransientHistory::default(),
@@ -1032,8 +1029,7 @@ mod tests {
                 bsim4_trnqs_coeff: &coefficients,
                 snapshots: AcceptedReactiveSnapshots {
                     physical_event: None,
-                    left_limit_observation: false,
-                    bjt_phase: Default::default(),
+
                     xyce_one_step_order2: false,
                     vbic_snapshots: None,
                     capacitor_accepted_states: Some(&capacitor_candidate),

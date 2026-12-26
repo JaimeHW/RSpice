@@ -1182,11 +1182,7 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
         "mixed_runtime_checkpoint_abi",
         crate::circuit::mixed_checkpoint::MIXED_RUNTIME_CHECKPOINT_ABI,
     );
-    hash_field(
-        &mut hasher,
-        "gp_transient_phase_model",
-        config.gp_transient_phase_model as u64,
-    );
+
     hash_field(&mut hasher, "temperature", config.temperature.to_bits());
     hash_field(&mut hasher, "ramptime", config.ramptime.to_bits());
     hash_field(&mut hasher, "digital_delay_type", config.digital_delay_type);
@@ -2566,9 +2562,7 @@ fn allocate_bjt_transient_history(
         };
     }
     Ok(BjtTransientHistory {
-        phase: values!("accepted BJT phase"),
         excess_phase: values!("accepted BJT excess phase"),
-        phase_outgoing_slopes: values!("accepted BJT outgoing phase slopes"),
         vbe_prev: values!("accepted BJT vbe_prev"),
         vbe_prev_prev: values!("accepted BJT vbe_prev_prev"),
         ibe_prev: values!("accepted BJT ibe_prev"),
@@ -2997,8 +2991,7 @@ fn read_accepted_junction_transient_history(
             ));
         }
         vbic_snapshot_cache.push(snapshot);
-        bjt_history.phase.push(None);
-        bjt_history.phase_outgoing_slopes.push(None);
+
         bjt_history
             .excess_phase
             .push(read_bjt_excess_phase(lines, row)?);
@@ -3256,9 +3249,7 @@ fn accepted_junction_history_payload_is_empty(
         && checkpoint.jfet_history.accepted_dt_prev_prev.to_bits() == 0.0_f64.to_bits()
         && checkpoint.bjt_runtime_tags.is_empty()
         && checkpoint.vbic_snapshot_cache.is_empty()
-        && bjt.phase.is_empty()
         && bjt.excess_phase.is_empty()
-        && bjt.phase_outgoing_slopes.is_empty()
         && bjt.vbe_prev.is_empty()
         && bjt.vbe_prev_prev.is_empty()
         && bjt.ibe_prev.is_empty()
@@ -3340,9 +3331,7 @@ fn validate_accepted_junction_transient_history_numeric_state(
     let bjt_count = checkpoint.bjt_names.len();
     let bjt = &checkpoint.bjt_history;
     for (field, actual) in [
-        ("phase", bjt.phase.len()),
         ("excess_phase", bjt.excess_phase.len()),
-        ("phase_outgoing_slopes", bjt.phase_outgoing_slopes.len()),
         ("vbe_prev", bjt.vbe_prev.len()),
         ("vbe_prev_prev", bjt.vbe_prev_prev.len()),
         ("ibe_prev", bjt.ibe_prev.len()),
@@ -6338,19 +6327,6 @@ impl TransientCheckpoint {
             circuit,
             &self.accepted_junction_history,
         )
-    }
-
-    /// Backing bytes retained by this checkpoint's transport records.
-    pub(super) fn transport_allocated_bytes(&self) -> usize {
-        self.accepted_junction_history
-            .bjt_history
-            .transport_allocated_bytes()
-    }
-
-    pub(super) fn transport_copy_bytes(&self) -> usize {
-        self.accepted_junction_history
-            .bjt_history
-            .transport_copy_bytes()
     }
 
     /// Validate and decode accepted engine-owned junction state without
@@ -9980,9 +9956,7 @@ mod tests {
             bjt_names: vec!["qcheck".to_string()],
             bjt_runtime_tags: vec![super::super::BJT_TRANSIENT_HISTORY_RUNTIME_TAG.to_string()],
             bjt_history: BjtTransientHistory {
-                phase: vec![None],
                 excess_phase: vec![None],
-                phase_outgoing_slopes: vec![None],
                 vbe_prev: vec![0.61],
                 vbe_prev_prev: vec![0.60],
                 ibe_prev: vec![-1.0e-9],

@@ -116,7 +116,7 @@ fn restart_bjt_initialization_failure_preserves_all_accepted_participants() {
     let mut history =
         Engine::initialize_bjt_history(&circuit, &solution, ReactiveHistorySeed::SolvedBias)
             .unwrap();
-    Engine::initialize_bjt_phase_history(&circuit, &mut history).unwrap();
+    Engine::initialize_bjt_excess_phase(&circuit, &mut history).unwrap();
     circuit.capacitors.v_prev.fill(0.37);
     circuit.inductors.i_prev.fill(0.002);
     let before = history.clone();

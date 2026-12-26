@@ -50,7 +50,6 @@ fn check_core_evaluation_ownership(shared: bool) {
     let ctx = TransientSystemContext {
         #[cfg(feature = "veriloga")]
         abort: &crate::abort_signal::NoAbort,
-        bjt_phase: Default::default(),
         source_time_side: crate::circuit::SourceTimeSide::Published,
         coeff: &coeff,
         xyce_one_step: true,

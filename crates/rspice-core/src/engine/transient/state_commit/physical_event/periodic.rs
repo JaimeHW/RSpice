@@ -17,11 +17,6 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SimulationError> {
         let options = self.pss_physical_event_options(solver);
-        let orders: Vec<_> = incoming_history
-            .phase
-            .iter()
-            .map(|phase| phase.as_ref().map(|_| DelayEventOrder::Unknown))
-            .collect();
         let point = self.prepare_physical_event(
             circuit,
             incoming_history,
@@ -31,7 +26,7 @@ impl Engine {
                 incoming,
                 time,
                 dt,
-                phase_events: PhysicalEventOrders::Declared(&orders),
+                causes: PhysicalEventCauses::PeriodBoundary,
             },
             &options,
             self.config.transient_event_flux_abstol,
@@ -48,16 +43,7 @@ impl Engine {
         }
         // Append the event to the history preceding the incoming interval.
         // The ordinary PSS acceptance may already have sampled its left limit.
-        self.ensure_transport_history_copy(incoming_history, history.transport_allocated_bytes())?;
-        let retained_transport_bytes = history
-            .transport_allocated_bytes()
-            .saturating_add(incoming_history.transport_allocated_bytes());
         let mut outgoing_history = incoming_history.try_clone()?;
-        point.bjt.reserve_phase_storage(
-            &mut outgoing_history,
-            retained_transport_bytes,
-            &self.config.resource_limits,
-        )?;
         Self::commit_bjt_history(&mut outgoing_history, point.bjt);
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);

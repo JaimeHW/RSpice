@@ -26,7 +26,7 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
     for time in [0.7 * delay, 1.3 * delay, 4.2 * delay] {
         solution[base] += 0.01;
         let before = history.clone();
-        let phase = history.phase_trial(0, time).unwrap();
+        let phase = history.trial(0, time).unwrap();
         phase
             .correction(&circuit.bjts.devices[0], &history.dynamic_internal_prev[0])
             .unwrap();
@@ -44,7 +44,6 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
             0.4 * delay,
             time,
             None,
-            &crate::ResourceLimits::unlimited(),
         )
         .unwrap();
         let forward = circuit.bjts.devices[0]
@@ -69,7 +68,6 @@ fn gp_phase_history_acceptance_uses_actual_time_and_survives_integration_restart
                 delay,
                 time,
                 None,
-                &crate::ResourceLimits::unlimited(),
             )
             .is_err()
         );
@@ -154,12 +152,7 @@ fn settled_network(bjt: &Bjt, forward: Value) -> ExcessPhaseState {
 }
 
 fn trial(network: &ExcessPhaseState, time: Value) -> BjtPhaseTrial<'_> {
-    BjtPhaseTrial {
-        history: BjtPhaseHistoryRef::Network(network),
-        time,
-        left_limit: None,
-        incoming_from: None,
-    }
+    BjtPhaseTrial { network, time }
 }
 
 #[test]

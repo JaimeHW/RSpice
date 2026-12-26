@@ -1,7 +1,7 @@
 use super::*;
 use crate::circuit::SourceTimeBasis;
 use crate::engine::transient::source_events::PhysicalSourceEvents;
-use rspice_veriloga_runtime::transport_delay::DelayEvent;
+use rspice_veriloga_runtime::transport_delay::DelayEventOrder;
 
 pub(super) fn roots(circuit: &mut crate::CircuitData, stop: Value) -> PhysicalSourceEvents {
     circuit.set_independent_source_context(
@@ -15,8 +15,16 @@ pub(super) fn roots(circuit: &mut crate::CircuitData, stop: Value) -> PhysicalSo
     Engine::collect_physical_source_events(circuit, stop, &options().limits, &NoAbort).unwrap()
 }
 
+fn forward_current(sampler: &PreparedEventCircuit<'_>, solution: &[Value]) -> Value {
+    let model = &sampler.models()[0];
+    model
+        .legacy_forward_transport_branch(&model.mna_internal_state_at_solution(solution))
+        .unwrap()
+        .current
+}
+
 #[test]
-fn causal_event_orders_preserve_coordinates_and_accept_finite_source_currents() {
+fn causal_events_preserve_coordinates_and_accept_finite_source_currents() {
     for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
         for rb in ["", "RB=100 RBM=20 IRB=1e-5"] {
             let (engine, mut circuit, mut matrix, incoming, mut history) = fixture(&format!(
@@ -38,11 +46,10 @@ fn causal_event_orders_preserve_coordinates_and_accept_finite_source_currents() 
                         incoming: &incoming,
                         time: 1.0,
                         dt: 1.0,
-                        phase_events: PhysicalEventOrders::FromCauses {
+                        causes: PhysicalEventCauses::Scheduled {
                             sources: &sources,
                             accepted_time: 0.0,
                             landing_from: 1.0,
-                            longest_step: Value::INFINITY,
                         },
                     },
                     &options(),
@@ -56,15 +63,6 @@ fn causal_event_orders_preserve_coordinates_and_accept_finite_source_currents() 
                 &incoming[..circuit.num_nodes()]
             );
             assert!(point.state.source_impulses.iter().all(|&q| q == 0.0));
-            assert_eq!(
-                point.bjt.values[0]
-                    .phase_sample
-                    .unwrap()
-                    .event
-                    .unwrap()
-                    .order,
-                DelayEventOrder::AtLeast(1)
-            );
             let base = circuit.get_node_by_name("b").unwrap() - 1;
             close(point.state.coordinate_rates[base].unwrap(), p * 0.04, 1e-14);
             let cap_current = point.capacitors[0].current;
@@ -79,17 +77,17 @@ fn causal_event_orders_preserve_coordinates_and_accept_finite_source_currents() 
                 &mut solution,
             )
             .unwrap();
-            assert_eq!(
-                history.phase[0].as_ref().unwrap().checkpoint().event_orders,
-                [(1.0, 1)]
-            );
+            // Nothing jumped, so a network at rest stays at rest.
+            let network = history.excess_phase[0].unwrap();
+            assert_eq!(network.states, [before.excess_phase[0].unwrap().input; 2]);
+            assert_eq!(network.input, network.states[1]);
             assert_eq!(circuit.capacitors.i_prev[0], cap_current);
         }
     }
 }
 
 #[test]
-fn causal_event_orders_keep_voltage_jumps_and_algebraic_current_feedback_at_zero() {
+fn causal_events_that_move_the_forward_current_leave_the_delayed_one_behind() {
     for (source, connection) in [
         ("Vb b bias PWL(0 0 1 0 1 .04)", "Vc c 0 2"),
         (
@@ -111,11 +109,10 @@ fn causal_event_orders_keep_voltage_jumps_and_algebraic_current_feedback_at_zero
                     incoming: &incoming,
                     time: 1.0,
                     dt: 1.0,
-                    phase_events: PhysicalEventOrders::FromCauses {
+                    causes: PhysicalEventCauses::Scheduled {
                         sources: &sources,
                         accepted_time: 0.0,
                         landing_from: 1.0,
-                        longest_step: Value::INFINITY,
                     },
                 },
                 &options(),
@@ -123,9 +120,9 @@ fn causal_event_orders_keep_voltage_jumps_and_algebraic_current_feedback_at_zero
                 &NoAbort,
             )
             .unwrap();
-        let sample = point.bjt.values[0].phase_sample.unwrap();
-        assert_eq!(sample.event.unwrap().order, DelayEventOrder::AtLeast(0));
-        assert_ne!(sample.current, sample.event.unwrap().left_limit);
+        let network = point.bjt.values[0].excess_phase.unwrap();
+        assert_eq!(network.states, [history.excess_phase[0].unwrap().input; 2]);
+        assert_ne!(network.input, network.states[1]);
         assert_ne!(
             &point.state.solution[..circuit.num_nodes()],
             &incoming[..circuit.num_nodes()]
@@ -134,172 +131,7 @@ fn causal_event_orders_keep_voltage_jumps_and_algebraic_current_feedback_at_zero
 }
 
 #[test]
-fn causal_event_orders_use_each_tied_delay_owner_before_merging() {
-    for jumping in [0, 1] {
-        let (engine, mut circuit, _, incoming, mut history) = fixture(
-            "causal tied GP arrivals\nVc c1 0 2\nVb b 0 .6\nVs supply 0 2\nRc supply c2 1k\nQ1 c1 b 0 qm\nQ2 c2 b 0 qm\n.model qm NPN(IS=1e-16 VAF=20 TF=1n PTF=30 CJE=1p CJC=0)\n.end\n",
-        );
-        let delay = circuit.bjts.devices[0].legacy_excess_phase_delay();
-        let accepted_time = delay * 0.75;
-        let sources = roots(&mut circuit, delay * 2.0);
-        for (index, phase) in history.phase.iter_mut().enumerate() {
-            let old = phase
-                .as_ref()
-                .unwrap()
-                .accepted_samples()
-                .next_back()
-                .unwrap()
-                .1;
-            let mut replacement = DelayBuffer::new(0);
-            replacement
-                .accept_event(
-                    0.0,
-                    DelayEvent {
-                        left: old,
-                        right: old + if jumping == index { 1e-10 } else { 0.0 },
-                        order: if jumping == index {
-                            DelayEventOrder::Unknown
-                        } else {
-                            DelayEventOrder::AtLeast(1)
-                        },
-                    },
-                    delay,
-                    None,
-                )
-                .unwrap();
-            // Retain a settled present input independently of the old event
-            // arriving now. The event operator does not qualify the earlier
-            // trajectory; its interpolation contract still uses these knots.
-            replacement
-                .accept_sample(delay * 0.5, old, delay, None)
-                .unwrap();
-            replacement
-                .accept_sample(accepted_time, old, delay, None)
-                .unwrap();
-            *phase = Some(replacement);
-        }
-        let before = history.clone();
-        let next = bjt::arrival::next(
-            &circuit,
-            &history,
-            accepted_time,
-            accepted_time,
-            delay,
-            IntegrationMethod::TrapGear,
-            &NoAbort,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(next.order, DelayEventOrder::Unknown);
-        let missed_time = delay.next_up();
-        let missed = engine
-            .prepare_physical_event(
-                &circuit,
-                &history,
-                PhysicalEventStep {
-                    diode_history: &EMPTY_DIODES,
-                    integration_coefficients: None,
-                    incoming: &incoming,
-                    time: missed_time,
-                    dt: missed_time - accepted_time,
-                    phase_events: PhysicalEventOrders::FromCauses {
-                        sources: &sources,
-                        accepted_time,
-                        landing_from: missed_time,
-                        longest_step: Value::INFINITY,
-                    },
-                },
-                &options(),
-                1e-20,
-                &NoAbort,
-            )
-            .err()
-            .unwrap();
-        assert!(
-            missed.to_string().contains("unprocessed physical delay"),
-            "{missed}"
-        );
-        let point = engine
-            .prepare_physical_event(
-                &circuit,
-                &history,
-                PhysicalEventStep {
-                    diode_history: &EMPTY_DIODES,
-                    integration_coefficients: None,
-                    incoming: &incoming,
-                    time: delay,
-                    dt: delay - accepted_time,
-                    phase_events: PhysicalEventOrders::FromCauses {
-                        sources: &sources,
-                        accepted_time,
-                        landing_from: delay,
-                        longest_step: Value::INFINITY,
-                    },
-                },
-                &options(),
-                1e-20,
-                &NoAbort,
-            )
-            .unwrap();
-        let expected = if jumping == 0 {
-            DelayEventOrder::AtLeast(1)
-        } else {
-            DelayEventOrder::Unknown
-        };
-        for value in &point.bjt.values {
-            assert_eq!(value.phase_sample.unwrap().event.unwrap().order, expected);
-        }
-        if jumping == 0 {
-            assert_eq!(
-                &point.state.solution[..circuit.num_nodes()],
-                &incoming[..circuit.num_nodes()]
-            );
-            let branch = circuit.num_nodes() + circuit.voltage_sources.branch_indices[0] - 1;
-            close(
-                point.state.solution[branch] - incoming[branch],
-                -1e-10,
-                1e-16,
-            );
-        } else {
-            let c2 = circuit.get_node_by_name("c2").unwrap() - 1;
-            close(point.state.solution[c2] - incoming[c2], -1e-7, 1e-10);
-        }
-        assert_eq!(history, before);
-        for phase in history.phase.iter_mut().flatten() {
-            *phase = DelayBuffer::from_checkpoint(phase.checkpoint()).unwrap();
-        }
-        let repeated = engine
-            .prepare_physical_event(
-                &circuit,
-                &history,
-                PhysicalEventStep {
-                    diode_history: &EMPTY_DIODES,
-                    integration_coefficients: None,
-                    incoming: &incoming,
-                    time: delay,
-                    dt: delay - accepted_time,
-                    phase_events: PhysicalEventOrders::FromCauses {
-                        sources: &sources,
-                        accepted_time,
-                        landing_from: delay,
-                        longest_step: Value::INFINITY,
-                    },
-                },
-                &options(),
-                1e-20,
-                &NoAbort,
-            )
-            .unwrap();
-        assert_eq!(repeated.state.solution, point.state.solution);
-        assert_eq!(
-            repeated.state.coordinate_rates,
-            point.state.coordinate_rates
-        );
-    }
-}
-
-#[test]
-fn causal_event_orders_refuse_skipped_clocks_and_an_inaccurate_continuous_limit() {
+fn causal_events_refuse_skipped_clocks_and_an_inaccurate_continuous_limit() {
     let (engine, mut circuit, _, incoming, history) = fixture(
         "causal limit audit\nVc c 0 2\nVoffset bias 0 .6\nVb b bias PWL(0 0 1 0 2 .04)\nQ1 c b 0 qm\n.model qm NPN(IS=1e-16 TF=1n PTF=30 CJE=1p CJC=.2p)\n.end\n",
     );
@@ -319,11 +151,10 @@ fn causal_event_orders_refuse_skipped_clocks_and_an_inaccurate_continuous_limit(
                     incoming: &incoming,
                     time,
                     dt: time,
-                    phase_events: PhysicalEventOrders::FromCauses {
+                    causes: PhysicalEventCauses::Scheduled {
                         sources: &sources,
                         accepted_time: 0.0,
                         landing_from: time,
-                        longest_step: Value::INFINITY,
                     },
                 },
                 &options(),
@@ -346,11 +177,10 @@ fn causal_event_orders_refuse_skipped_clocks_and_an_inaccurate_continuous_limit(
                 incoming: &bad,
                 time: 1.0,
                 dt: 1.0,
-                phase_events: PhysicalEventOrders::FromCauses {
+                causes: PhysicalEventCauses::Scheduled {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1.0,
-                    longest_step: Value::INFINITY,
                 },
             },
             &options(),
@@ -367,7 +197,7 @@ fn causal_event_orders_refuse_skipped_clocks_and_an_inaccurate_continuous_limit(
 }
 
 #[test]
-fn causal_event_orders_do_not_infer_regularity_from_equal_values_at_a_gp_join() {
+fn causal_events_do_not_infer_continuity_from_equal_values_at_a_gp_join() {
     let (engine, mut circuit, _, incoming, history) = fixture(
         "uncertified diffusion join\nVc c 0 0\nVb b 0 PWL(0 0 1 0 2 .04)\nQ1 c b 0 qm\n.model qm NPN(IS=1e-16 VAF=20 TF=1n PTF=30 CJE=1p CJC=.2p)\n.end\n",
     );
@@ -382,11 +212,10 @@ fn causal_event_orders_do_not_infer_regularity_from_equal_values_at_a_gp_join() 
                 incoming: &incoming,
                 time: 1.0,
                 dt: 1.0,
-                phase_events: PhysicalEventOrders::FromCauses {
+                causes: PhysicalEventCauses::Scheduled {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1.0,
-                    longest_step: Value::INFINITY,
                 },
             },
             &options(),
@@ -394,13 +223,16 @@ fn causal_event_orders_do_not_infer_regularity_from_equal_values_at_a_gp_join() 
             &NoAbort,
         )
         .unwrap();
-    let sample = point.bjt.values[0].phase_sample.unwrap();
-    assert_eq!(sample.current, sample.event.unwrap().left_limit);
-    assert_eq!(sample.event.unwrap().order, DelayEventOrder::AtLeast(0));
+    let network = point.bjt.values[0].excess_phase.unwrap();
+    assert_eq!(network.input, network.states[1]);
+    assert!(matches!(
+        point.device_impulses(),
+        PhysicalDeviceImpulses::Jumps { .. }
+    ));
 }
 
 #[test]
-fn causal_event_orders_preserve_history_on_resource_abort_and_clock_refusals() {
+fn causal_events_preserve_history_on_resource_abort_and_clock_refusals() {
     use crate::abort_signal::CountingAbort;
     let (engine, mut circuit, _, incoming, history) = fixture(
         "causal refusal ownership\nVc c 0 2\nVo bias 0 .6\nVb b bias PWL(0 0 1 0 2 .04)\nQ1 c b 0 qm\n.model qm NPN(IS=1e-16 TF=1n PTF=30 CJE=1p CJC=.2p)\n.end\n",
@@ -413,11 +245,10 @@ fn causal_event_orders_preserve_history_on_resource_abort_and_clock_refusals() {
         incoming: &incoming,
         time: 1.0,
         dt,
-        phase_events: PhysicalEventOrders::FromCauses {
+        causes: PhysicalEventCauses::Scheduled {
             sources: &sources,
             accepted_time: 0.0,
             landing_from: 1.0,
-            longest_step: Value::INFINITY,
         },
     };
     let count = CountingAbort::new(usize::MAX);
@@ -453,7 +284,7 @@ fn causal_event_orders_preserve_history_on_resource_abort_and_clock_refusals() {
 }
 
 #[test]
-fn causal_event_orders_do_not_reuse_waveform_continuity_for_the_dc_startup_transition() {
+fn causal_events_do_not_reuse_waveform_continuity_for_the_dc_startup_transition() {
     let (engine, mut circuit, _, incoming, history) = fixture(
         "causal startup owner\nVc c 0 2\nVo bias 0 .6\nVb b bias PWL(0 0 1 .04)\nQ1 c b 0 qm\n.model qm NPN(IS=1e-16 TF=1n PTF=30 CJE=1p CJC=.2p)\n.end\n",
     );
@@ -472,11 +303,10 @@ fn causal_event_orders_do_not_reuse_waveform_continuity_for_the_dc_startup_trans
                 incoming: &incoming,
                 time: 0.0,
                 dt: 1.0,
-                phase_events: PhysicalEventOrders::FromCauses {
+                causes: PhysicalEventCauses::Scheduled {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 0.0,
-                    longest_step: Value::INFINITY,
                 },
             },
             &options(),
@@ -494,7 +324,7 @@ fn causal_event_orders_do_not_reuse_waveform_continuity_for_the_dc_startup_trans
 }
 
 #[test]
-fn gp_startup_phase_seed_matches_the_physical_solution() {
+fn gp_startup_network_matches_the_physical_solution() {
     for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
         for rb in ["", "RC=2 RE=1 RB=100 RBM=100", "RB=100 RBM=20 IRB=1e-5"] {
             let (_, mut circuit, _, incoming, history) = fixture(&format!(
@@ -507,11 +337,11 @@ fn gp_startup_phase_seed_matches_the_physical_solution() {
             let mut sampler =
                 PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options(), &NoAbort)
                     .unwrap();
-            let actual = sampler.forward_inputs(&incoming, &NoAbort).unwrap()[0].unwrap();
-            let phase = history.phase[0].as_ref().unwrap();
-            let seeded = phase.accepted_samples().next_back().unwrap().1;
+            let actual = forward_current(&sampler, &incoming);
+            let network = history.excess_phase[0].unwrap();
+            assert_eq!(network.states, [network.input; 2]);
             assert_eq!(
-                seeded,
+                network.input,
                 actual,
                 "{kind} {rb}: seed internal {:?}, physical internal {:?}",
                 history.dynamic_internal_prev[0].map(Value::to_bits),
@@ -525,11 +355,7 @@ fn gp_startup_phase_seed_matches_the_physical_solution() {
                         0.0,
                         side,
                         &incoming,
-                        &[Some(EventPhase {
-                            history: phase,
-                            endpoint: actual,
-                            incoming_from: None,
-                        })],
+                        &[Some(DelayedCurrent::from(&network))],
                         &options(),
                         &NoAbort,
                     )
@@ -540,7 +366,7 @@ fn gp_startup_phase_seed_matches_the_physical_solution() {
 }
 
 #[test]
-fn gp_startup_phase_seed_respects_adjacent_biases_without_changing_newton_cache() {
+fn gp_startup_network_respects_adjacent_biases_without_changing_newton_cache() {
     for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
         for common in [0.0, 1024.0] {
             let (_, circuit, _, incoming, _) = fixture(&format!(
@@ -569,7 +395,7 @@ fn gp_startup_phase_seed_respects_adjacent_biases_without_changing_newton_cache(
                     ReactiveHistorySeed::SolvedBias,
                 )
                 .unwrap();
-                Engine::initialize_bjt_phase_history(&circuit, &mut history).unwrap();
+                Engine::initialize_bjt_excess_phase(&circuit, &mut history).unwrap();
                 let (charges, internal, _) =
                     sampler.models()[0].mna_charge_state_at_solution(&point);
                 assert_eq!(
@@ -577,17 +403,8 @@ fn gp_startup_phase_seed_respects_adjacent_biases_without_changing_newton_cache(
                     "{kind} at {common}"
                 );
                 assert_eq!(history.charge_q_prev[0], charges.map(|q| q.charge));
-                let expected = sampler.forward_inputs(&point, &NoAbort).unwrap()[0].unwrap();
-                assert_eq!(
-                    history.phase[0]
-                        .as_ref()
-                        .unwrap()
-                        .accepted_samples()
-                        .next_back()
-                        .unwrap()
-                        .1,
-                    expected
-                );
+                let expected = forward_current(&sampler, &point);
+                assert_eq!(history.excess_phase[0].unwrap().input, expected);
                 currents.push(expected);
                 assert_eq!(
                     circuit.bjts.devices[0]
@@ -602,7 +419,7 @@ fn gp_startup_phase_seed_respects_adjacent_biases_without_changing_newton_cache(
 }
 
 #[test]
-fn gp_startup_phase_seed_keeps_authored_uic_separate_from_solved_bias() {
+fn gp_startup_network_keeps_authored_uic_separate_from_solved_bias() {
     for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
         let (_, circuit, _, incoming, _) = fixture(&format!(
             "GP startup IC ownership\nVc c 0 {}\nVb b 0 {}\nQ1 c b 0 qm IC={},{}\n.model qm {kind}(IS=1e-16 TF=1n PTF=30 CJE=1p CJC=.2p)\n.end\n",
@@ -624,18 +441,9 @@ fn gp_startup_phase_seed_keeps_authored_uic_separate_from_solved_bias() {
                 expected_point[circuit.get_node_by_name("c").unwrap() - 1] = p * 1.1;
             }
             let mut history = Engine::initialize_bjt_history(&circuit, &incoming, seed).unwrap();
-            Engine::initialize_bjt_phase_history(&circuit, &mut history).unwrap();
-            let expected = sampler.forward_inputs(&expected_point, &NoAbort).unwrap()[0].unwrap();
-            assert_eq!(
-                history.phase[0]
-                    .as_ref()
-                    .unwrap()
-                    .accepted_samples()
-                    .next_back()
-                    .unwrap()
-                    .1,
-                expected
-            );
+            Engine::initialize_bjt_excess_phase(&circuit, &mut history).unwrap();
+            let expected = forward_current(&sampler, &expected_point);
+            assert_eq!(history.excess_phase[0].unwrap().input, expected);
             let (charges, internal, _) =
                 sampler.models()[0].mna_charge_state_at_solution(&expected_point);
             assert_eq!(history.dynamic_internal_prev[0], internal);

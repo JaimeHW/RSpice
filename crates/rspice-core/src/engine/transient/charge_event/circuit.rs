@@ -5,9 +5,8 @@ use super::*;
 use crate::circuit::SourceTimeSide;
 use crate::device::Bjt;
 use crate::engine::periodic_capability::PeriodicDeviceFamily;
-use crate::engine::transient::bjt::arrival::{self, IncomingClocks};
+use crate::engine::transient::bjt::excess_phase::ExcessPhaseState;
 use crate::engine::transient::source_events::PhysicalSourceOwner;
-use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayTimeSide};
 
 mod behavioral;
 mod ccvs;
@@ -19,33 +18,19 @@ mod sample;
 #[cfg(test)]
 mod tests;
 
+/// What the excess-phase network of a transistor holds through an event: the
+/// delayed forward current and its rate. Neither depends on the solved state.
 #[derive(Clone, Copy)]
-pub(in crate::engine::transient) struct EventPhase<'a> {
-    pub history: &'a DelayBuffer,
-    /// Forward current from the independently solved incoming state.
-    pub endpoint: Value,
-    /// The first physical clock the event serves, where that is before the
-    /// event's own ([`arrival::incoming_clocks`]). `None` reads the incoming
-    /// side of the event's own clock.
-    pub incoming_from: Option<Value>,
+pub(in crate::engine::transient) struct DelayedCurrent {
+    pub value: Value,
+    pub rate: Value,
 }
 
-impl EventPhase<'_> {
-    /// The clocks this device's delayed current is read at on `side` of an
-    /// event at `time`.
-    pub(in crate::engine::transient) fn clocks(
-        &self,
-        time: Value,
-        side: DelayTimeSide,
-    ) -> std::result::Result<IncomingClocks, String> {
-        match (side, self.incoming_from) {
-            (DelayTimeSide::Incoming, Some(from)) => {
-                arrival::incoming_clocks(self.history, from, time)
-            }
-            _ => Ok(IncomingClocks {
-                value: time,
-                slope: time,
-            }),
+impl From<&ExcessPhaseState> for DelayedCurrent {
+    fn from(network: &ExcessPhaseState) -> Self {
+        Self {
+            value: network.states[1],
+            rate: network.output_rate(),
         }
     }
 }
@@ -69,14 +54,13 @@ pub(in crate::engine::transient) struct PreparedEventCircuit<'a> {
     incoming_source_clocks: Vec<(PhysicalSourceOwner, Value)>,
 }
 
-fn side(side: SourceTimeSide) -> Result<DelayTimeSide> {
-    match side {
-        SourceTimeSide::LeftLimit => Ok(DelayTimeSide::Incoming),
-        SourceTimeSide::RightLimit => Ok(DelayTimeSide::Outgoing),
-        SourceTimeSide::Published => Err(error(
+fn require_event_side(side: SourceTimeSide) -> Result<()> {
+    if side == SourceTimeSide::Published {
+        return Err(error(
             "physical event equations require an incoming or outgoing source side",
-        )),
+        ));
     }
+    Ok(())
 }
 
 impl PreparedEventCircuit<'_> {
@@ -201,7 +185,7 @@ impl PreparedEventCircuit<'_> {
                 ),
             options.limits.max_result_values,
         )?;
-        side(source_side)?;
+        require_event_side(source_side)?;
         if !time.is_finite() || time < 0.0 {
             return Err(error("invalid physical event time"));
         }
@@ -272,39 +256,6 @@ impl PreparedEventCircuit<'_> {
             topology.install_flux_conservation(Arc::clone(prepared))?;
         }
         Ok(topology)
-    }
-
-    pub(in crate::engine::transient) fn forward_inputs(
-        &self,
-        state: &[Value],
-        abort: &dyn AbortSignal,
-    ) -> Result<Vec<Option<Value>>> {
-        self.validate_state(state)?;
-        let mut inputs = Vec::with_capacity(self.models.len());
-        for model in &self.models {
-            check_abort(abort)?;
-            let current = if model.legacy_excess_phase_delay() == 0.0 {
-                None
-            } else {
-                let branch = model
-                    .legacy_forward_transport_branch(&model.mna_internal_state_at_solution(state))
-                    .ok_or_else(|| {
-                        error(format!(
-                            "BJT '{}' has no GP forward-current equation",
-                            model.name
-                        ))
-                    })?;
-                if !branch.current.is_finite() {
-                    return Err(error(format!(
-                        "BJT '{}' has nonfinite forward current",
-                        model.name
-                    )));
-                }
-                Some(branch.current)
-            };
-            inputs.push(current);
-        }
-        Ok(inputs)
     }
 
     fn validate_state(&self, state: &[Value]) -> Result<()> {

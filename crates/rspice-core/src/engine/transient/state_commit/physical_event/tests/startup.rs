@@ -76,58 +76,6 @@ fn physical_startup_observation_preflight_refusal_preserves_all_model_targets() 
 }
 
 #[test]
-fn physical_startup_transport_budget_refusal_preserves_accepted_state() {
-    let (mut engine, mut circuit, _, mut solution, mut history) = fixture(
-        "startup history budget\nVc c 0 DC 0 PWL(0 1 1 1)\nC1 c 0 1p\nR1 c 0 1k\nVb b 0 .6\nQ1 0 b 0 qm\n.model qm NPN(IS=1e-16 TF=1n PTF=30)\n.end\n",
-    );
-    let before_solution = solution.clone();
-    let before_history = history.clone();
-    let before_caps = (
-        circuit.capacitors.v_prev.clone(),
-        circuit.capacitors.i_prev.clone(),
-    );
-    let before_models: Vec<_> = circuit
-        .bjts
-        .devices
-        .iter()
-        .map(|bjt| bjt.accepted_nonlinear_checkpoint().unwrap())
-        .collect();
-    let bytes = history.transport_allocated_bytes();
-    engine.config.resource_limits.max_transport_history_bytes = bytes;
-    let error = engine
-        .transition_physical_startup(
-            &mut circuit,
-            &mut solution,
-            &mut history,
-            &options(),
-            1e-20,
-            &NoAbort,
-        )
-        .err()
-        .expect("startup copy must exceed the history budget");
-    assert!(matches!(error, SimulationError::ResourceLimit(error)
-        if error.resource == crate::ResourceKind::TransportHistoryBytes && error.limit == bytes));
-    assert_eq!(solution, before_solution);
-    assert_eq!(history, before_history);
-    assert_eq!(
-        (
-            circuit.capacitors.v_prev.clone(),
-            circuit.capacitors.i_prev.clone()
-        ),
-        before_caps
-    );
-    assert_eq!(
-        circuit
-            .bjts
-            .devices
-            .iter()
-            .map(|bjt| bjt.accepted_nonlinear_checkpoint().unwrap())
-            .collect::<Vec<_>>(),
-        before_models
-    );
-}
-
-#[test]
 fn physical_startup_solves_coupled_rates_in_the_selected_gp_charge_chart() {
     for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
         for direction in [-1.0, 1.0] {
@@ -146,7 +94,7 @@ fn physical_startup_solves_coupled_rates_in_the_selected_gp_charge_chart() {
                 ReactiveHistorySeed::SolvedBias,
             )
             .unwrap();
-            Engine::initialize_bjt_phase_history(&circuit, &mut history).unwrap();
+            Engine::initialize_bjt_excess_phase(&circuit, &mut history).unwrap();
             let sampler =
                 PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options(), &NoAbort)
                     .unwrap();
@@ -316,7 +264,7 @@ fn physical_startup_preserves_selected_independent_capacitor_charges() {
 }
 
 #[test]
-fn physical_startup_publishes_one_sided_gp_anchor_and_finite_currents() {
+fn physical_startup_leaves_the_delayed_current_and_publishes_finite_currents() {
     for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
         for rb in ["", "RB=100 RBM=100", "RB=100 RBM=20 IRB=1e-5"] {
             let (engine, mut circuit, _, mut solution, mut history) = fixture(&format!(
@@ -326,13 +274,7 @@ fn physical_startup_publishes_one_sided_gp_anchor_and_finite_currents() {
                 p * 0.64,
                 p * 0.66,
             ));
-            let before = history.phase[0]
-                .as_ref()
-                .unwrap()
-                .accepted_samples()
-                .next()
-                .unwrap()
-                .1;
+            let before = history.excess_phase[0].unwrap().input;
             engine
                 .transition_physical_startup(
                     &mut circuit,
@@ -347,39 +289,9 @@ fn physical_startup_publishes_one_sided_gp_anchor_and_finite_currents() {
                 .legacy_forward_transport_branch(&history.dynamic_internal_prev[0])
                 .unwrap()
                 .current;
-            let phase = history.phase[0].as_ref().unwrap();
-            let delay = circuit.bjts.devices[0].legacy_excess_phase_delay();
-            assert_eq!(
-                phase.accepted_samples().collect::<Vec<_>>(),
-                vec![(0.0, after)]
-            );
-            assert_eq!(
-                phase.accepted_left_limits().collect::<Vec<_>>(),
-                vec![(0.0, before)]
-            );
-            assert_eq!(
-                phase.accepted_event_orders().collect::<Vec<_>>(),
-                vec![(0.0, 0)]
-            );
-            assert_eq!(phase.next_event_after(0.0).unwrap().unwrap().time, delay);
-            let restored = DelayBuffer::from_checkpoint(phase.checkpoint()).unwrap();
-            assert_eq!(&restored, phase);
-            close(
-                phase
-                    .difference_before_arrival(delay, after, delay, None)
-                    .unwrap()
-                    .output,
-                before - after,
-                1e-20,
-            );
-            close(
-                phase
-                    .difference_with_coefficients(delay, after, delay, None)
-                    .unwrap()
-                    .output,
-                0.0,
-                1e-20,
-            );
+            let network = history.excess_phase[0].unwrap();
+            assert_eq!((network.time, network.previous_dt), (0.0, 0.0));
+            assert_eq!((network.input, network.states), (after, [before; 2]));
             let lead = history.accepted_terminal_currents[0].unwrap();
             close(lead.iter().sum(), 0.0, 1e-13);
             assert!(lead.iter().all(|i| i.is_finite()));
@@ -530,22 +442,13 @@ fn physical_startup_failure_and_last_poll_abort_preserve_all_targets() {
             (circuit.clone(), solution.clone(), history.clone());
         let mut opts = options();
         match bad {
-            0 => history.phase[1] = None,
+            0 => history.excess_phase[1] = None,
             1 => history.charge_q_prev[1][0] = Value::NAN,
             2 => {
                 circuit.inductors.v_prev.clear();
             }
             3 => opts.limits.max_result_values = 1,
-            4 => history.phase[1]
-                .as_mut()
-                .unwrap()
-                .accept_sample(
-                    0.1,
-                    0.0,
-                    circuit.bjts.devices[1].legacy_excess_phase_delay(),
-                    None,
-                )
-                .unwrap(),
+            4 => history.excess_phase[1].as_mut().unwrap().delay *= 2.0,
             5 => history.dynamic_internal_prev[1][0] = Value::INFINITY,
             _ => unreachable!(),
         }
@@ -599,22 +502,18 @@ fn physical_startup_seed_charge_matches_all_physical_gp_storage_ports() {
                 &NoAbort,
             )
             .unwrap();
-            let phases = [Some(EventPhase {
-                history: history.phase[0].as_ref().unwrap(),
-                endpoint: seed.inputs[0].unwrap(),
-                incoming_from: None,
-            })];
+            let delayed = [history.excess_phase[0].as_ref().map(DelayedCurrent::from)];
             let physical = sampler
                 .sample(
                     0.0,
                     SourceTimeSide::LeftLimit,
                     &solution,
-                    &phases,
+                    &delayed,
                     &options(),
                     &NoAbort,
                 )
                 .unwrap();
-            for (&actual, &expected) in seed.charges.iter().zip(physical.charge_values()) {
+            for (&actual, &expected) in seed.iter().zip(physical.charge_values()) {
                 close(actual, expected, 1e-26);
             }
         }
@@ -647,13 +546,9 @@ fn original_bug805_startup(text: &str) {
         close(*a, *b, 1e-10);
     }
     assert!(report.impulses.iter().all(|(_, q)| q.abs() < 1e-23));
-    for phase in history.phase.iter().flatten() {
-        assert_eq!(phase.accepted_sample_count(), 1);
-        assert_eq!(phase.accepted_left_limits().count(), 1);
-        assert_eq!(
-            phase.accepted_event_orders().collect::<Vec<_>>(),
-            vec![(0.0, 0)]
-        );
+    for network in history.excess_phase.iter().flatten() {
+        assert_eq!(network.time, 0.0);
+        close(network.input, network.states[1], 1e-15);
     }
     assert_eq!(history.accepted_dt_prev, 0.0);
 }
@@ -695,15 +590,9 @@ fn physical_startup_uses_authored_bjt_ic_charge_and_transport_prehistory() {
         let mut history =
             Engine::initialize_bjt_history(&circuit, &solution, ReactiveHistorySeed::UicStartup)
                 .unwrap();
-        Engine::initialize_bjt_phase_history(&circuit, &mut history).unwrap();
+        Engine::initialize_bjt_excess_phase(&circuit, &mut history).unwrap();
         let before = history.charge_q_prev[0];
-        let prehistory = history.phase[0]
-            .as_ref()
-            .unwrap()
-            .accepted_samples()
-            .next()
-            .unwrap()
-            .1;
+        let prehistory = history.excess_phase[0].unwrap().input;
         let report = engine
             .transition_physical_startup(
                 &mut circuit,
@@ -735,9 +624,9 @@ fn physical_startup_uses_authored_bjt_ic_charge_and_transport_prehistory() {
             .sum::<Value>()),
             1e-24,
         );
-        let phase = history.phase[0].as_ref().unwrap();
-        assert_eq!(phase.accepted_left_limits().next(), Some((0.0, prehistory)));
-        assert_ne!(phase.accepted_samples().next().unwrap().1, prehistory);
+        let network = history.excess_phase[0].unwrap();
+        assert_eq!(network.states, [prehistory; 2]);
+        assert_ne!(network.input, prehistory);
     }
 }
 

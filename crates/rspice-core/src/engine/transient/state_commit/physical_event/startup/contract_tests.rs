@@ -51,48 +51,41 @@ fn startup_op_contract_requires_unchanged_conditioning_and_no_released_ic() {
     let (engine, circuit, contract, mut options) = fixture("V1 n 0 1");
     assert!(
         engine
-            .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
+            .starts_from_operating_point(&circuit, contract, &options, &NoAbort)
             .unwrap()
-            .unwrap()
-            .stationary
     );
     options.nodal_gmin = 1e-12;
     assert!(
-        engine
-            .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
+        !engine
+            .starts_from_operating_point(&circuit, contract, &options, &NoAbort)
             .unwrap()
-            .is_none()
     );
     options.nodal_gmin = 0.0;
     let mut changed = contract.unwrap();
     changed.junction_gmin = Some(1e-12);
     assert!(
-        engine
-            .physical_startup_operating_point(&circuit, Some(changed), &options, &NoAbort)
+        !engine
+            .starts_from_operating_point(&circuit, Some(changed), &options, &NoAbort)
             .unwrap()
-            .is_none()
     );
     changed = contract.unwrap();
     changed.linear_system = TransientOperatingPointLinearSystem::CurrentSeededInductors;
     assert!(
-        engine
-            .physical_startup_operating_point(&circuit, Some(changed), &options, &NoAbort)
+        !engine
+            .starts_from_operating_point(&circuit, Some(changed), &options, &NoAbort)
             .unwrap()
-            .is_none()
     );
     assert!(
-        engine
-            .physical_startup_operating_point(&circuit, None, &options, &NoAbort)
+        !engine
+            .starts_from_operating_point(&circuit, None, &options, &NoAbort)
             .unwrap()
-            .is_none()
     );
     let (engine, circuit, contract, options) = fixture(".ic V(n)=1");
     assert!(contract.is_none());
     assert!(
-        engine
-            .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
+        !engine
+            .starts_from_operating_point(&circuit, contract, &options, &NoAbort)
             .unwrap()
-            .is_none()
     );
 }
 
@@ -106,43 +99,22 @@ fn startup_op_contract_does_not_suppress_a_subtolerance_authored_source_jump() {
     assert_ne!(published, outgoing);
     assert!((published - outgoing).abs() < options.current_tolerance);
     assert!(
-        engine
-            .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
+        !engine
+            .starts_from_operating_point(&circuit, contract, &options, &NoAbort)
             .unwrap()
-            .is_none()
     );
 }
 
 #[test]
-fn startup_op_contract_retains_time_varying_forcing_provenance() {
-    let (engine, circuit, contract, options) = fixture("V1 n 0 PWL(0 0 1n 1)");
-    let point = engine
-        .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
-        .unwrap()
-        .unwrap();
-    assert!(!point.stationary);
-}
-
-#[test]
-fn startup_behavioral_stationarity_requires_constant_forcing_not_a_zero_initial_slope() {
-    for (source, stationary) in [
-        ("B1 n 0 V={1}", true),
-        ("B1 n 0 V={1+time^2}", false),
-        ("B1 0 n I={.001}", true),
-        ("B1 0 n I={.001+time^2}", false),
-    ] {
-        let (engine, circuit, contract, options) = fixture(source);
-        let point = engine
-            .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
-            .unwrap()
-            .unwrap();
-        assert_eq!(point.stationary, stationary, "{source}");
+fn startup_op_contract_needs_smooth_behavioral_forcing() {
+    for (source, expected) in [("V={1+time^2}", true), ("V={if(time>1,2,1)}", false)] {
+        let (engine, circuit, contract, options) = fixture(&format!("B1 n 0 {source}"));
+        assert_eq!(
+            engine
+                .starts_from_operating_point(&circuit, contract, &options, &NoAbort)
+                .unwrap(),
+            expected,
+            "{source}"
+        );
     }
-    let (engine, circuit, contract, options) = fixture("B1 n 0 V={if(time>1,2,1)}");
-    assert!(
-        engine
-            .physical_startup_operating_point(&circuit, contract, &options, &NoAbort)
-            .unwrap()
-            .is_none()
-    );
 }

@@ -150,6 +150,22 @@ impl ExcessPhaseState {
         Ok(next)
     }
 
+    /// This network with F jumping to `input` at its time. The states keep
+    /// their values, and what F did before says nothing about the next step.
+    pub(in crate::engine::transient) fn after_jump(&self, input: f64) -> Self {
+        Self {
+            input,
+            previous_dt: 0.0,
+            previous_input: 0.0,
+            ..*self
+        }
+    }
+
+    /// The rate of the delayed current x2, in amperes per second.
+    pub(in crate::engine::transient) fn output_rate(&self) -> f64 {
+        3.0 * (self.states[0] - self.states[1]) / self.delay
+    }
+
     /// The error the step to `time` makes in the states by taking F for a
     /// straight line, in amperes. None before a second step gives F a
     /// curvature.

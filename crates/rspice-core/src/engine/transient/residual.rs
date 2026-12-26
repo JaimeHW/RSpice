@@ -49,7 +49,6 @@ pub(super) struct TransientSystemContext<'a> {
     /// Independent-source equation convention for this trial, also used by
     /// physical residual proofs and source-constraint projection.
     pub(super) source_time_side: SourceTimeSide,
-    pub(super) bjt_phase: bjt::BjtPhaseContext<'a>,
     pub(super) coeff: &'a CompanionCoefficients,
     /// Xyce's OneStep method uses a backward-Euler reactive companion for
     /// both order-one and order-two steps. Order two additionally splits the
@@ -500,7 +499,6 @@ impl Engine {
             ctx.bjt_history,
             vbic_snapshot_cache,
             ctx.xyce_one_step_order2,
-            ctx.bjt_phase,
             defer_promoted,
         )?;
         Self::stamp_jfet_transient_companions(
@@ -807,7 +805,6 @@ impl Engine {
                     ctx.xyce_static_history,
                 );
             }
-            let phase = ctx.bjt_phase.bind(ctx.bjt_history)?;
             Self::stamp_promoted_bjt_loads_with_correction(
                 matrix,
                 rhs,
@@ -817,7 +814,7 @@ impl Engine {
                 &companion_coeff,
                 dt,
                 ctx.bjt_history,
-                |index| phase.trial(index, time),
+                |index| ctx.bjt_history.trial(index, time),
                 ctx.xyce_one_step_order2,
             )?;
             if generated_physical {
@@ -1691,7 +1688,6 @@ Q1 c b 0 QN
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
-            bjt_phase: Default::default(),
             source_time_side: SourceTimeSide::Published,
             coeff: &coeff,
             xyce_one_step: true,
@@ -1903,7 +1899,6 @@ Q1 C B E 0 QN
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
-            bjt_phase: Default::default(),
             source_time_side: crate::circuit::SourceTimeSide::Published,
             coeff: &coeff,
             xyce_one_step: false,

@@ -746,18 +746,6 @@ impl JunctionConstants {
     }
 }
 
-/// Transient phase operator for native Gummel–Poon TF/PTF models.
-/// Public transient APIs accept finite, nonnegative nominal phase delays.
-/// The selection is independent of the evaluator dialect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GpTransientPhaseModel {
-    /// Transport the complete nonlinear forward current by TF*PTF*pi/180.
-    #[default]
-    ExactDelay,
-    /// Reproduce ngspice's two-history Weil update on the accepted time grid.
-    NgspiceWeil,
-}
-
 /// Interpolation policy for lossless Xyce `TRA` delay history.
 ///
 /// Modern Xyce detects derivative corners and replaces the three-point
@@ -984,8 +972,6 @@ pub struct SimulationConfig {
     pub noise_reference: NoiseReference,
     /// Classic MOS noise law used by ordinary, transient and periodic analyses.
     pub mos_noise_model: MosNoiseModel,
-    /// Explicit GP transient phase law; independent of evaluator dialect.
-    pub gp_transient_phase_model: GpTransientPhaseModel,
     /// Lossless transmission-line delay interpolation used in Xyce mode.
     /// Other dialects retain their native interpolation policy.
     pub xyce_tra_interpolation: XyceTraInterpolation,
@@ -1796,7 +1782,6 @@ impl Default for SimulationConfig {
             classic_mos_model: ClassicMosModel::Native,
             noise_reference: NoiseReference::UnitSource,
             mos_noise_model: MosNoiseModel::Nlev,
-            gp_transient_phase_model: GpTransientPhaseModel::ExactDelay,
             xyce_tra_interpolation: XyceTraInterpolation::default(),
             jfet_level2_model: JfetLevel2Model::DialectDefault,
             matrix_solver: None,

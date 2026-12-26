@@ -29,7 +29,6 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
     let mut ctx = TransientSystemContext {
         #[cfg(feature = "veriloga")]
         abort: &crate::abort_signal::NoAbort,
-        bjt_phase: Default::default(),
         source_time_side: SourceTimeSide::Published,
         coeff: &coeff,
         xyce_one_step: false,

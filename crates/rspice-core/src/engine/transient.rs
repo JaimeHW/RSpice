@@ -717,6 +717,20 @@ fn reconciled_model_bound(
     }
 }
 
+/// The history of a line keeps the time its equations were solved at.
+fn validate_solved_clock(
+    has_exact_transient_history: bool,
+    solved: Value,
+    accepted: Value,
+) -> Result<(), SimulationError> {
+    if has_exact_transient_history && solved.to_bits() != accepted.to_bits() {
+        return Err(SimulationError::Circuit(
+            "transport history cannot be relabelled after its transient solve".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The clock a physical source, delay or line event lands on.
 ///
 /// Physical clocks are exact, and the solver lands on each one; but two owners
@@ -725,16 +739,11 @@ fn reconciled_model_bound(
 /// first leaves the second a sliver no interval can reach. So the landing is
 /// carried, by [`crate::numerics::integration::coincides_before`], onto every
 /// later physical clock less than one floor after it, and the events it passes
-/// are processed there with it (`PhysicalEventOrders::FromCauses` takes the
-/// first of them). Two transistors whose excess-phase delays differ, or one
-/// whose delayed event meets a source corner, make such pairs as lines do.
-/// The device reads its own arrival on the side it arrives from
-/// (`bjt::arrival::incoming_clocks`), so what the later landing changes is the
-/// delayed current's move over less than one floor.
+/// are processed there with it (`PhysicalEventCauses::Scheduled` takes the
+/// first of them).
 ///
 /// A clock less than one floor after the accepted point has no interval of its
-/// own either: a transistor whose delay is under the floor receives its event
-/// that close. It lands where a device's own scheduled event does
+/// own either. It lands where a device's own scheduled event does
 /// ([`landed_veriloga_event_time`]), one floor on.
 ///
 /// `next_after` yields the earliest physical clock strictly after its
@@ -1597,7 +1606,6 @@ struct ScheduledCheckpointHistories<'a> {
 struct ScheduledCheckpointSink<'a> {
     retained_result_values: usize,
     retained_scheduled_checkpoint_values: &'a mut usize,
-    retained_scheduled_transport_bytes: &'a mut usize,
     captured: &'a mut Vec<ScheduledTransientCheckpoint>,
     observer: Option<&'a TransientCheckpointObserver<'a>>,
 }
@@ -2726,16 +2734,7 @@ impl Engine {
         // An empty save set means the public engine API retains every vector.
         // Measurements are evaluated after integration and may reference a
         // current absent from .PRINT/.SAVE, so remain conservative for them.
-        // Physical impulse owners must remain named even when their finite
-        // current columns are not selected. The capture plan still controls
-        // per-sample analog storage independently.
-        let retain_all = netlist.saves.keeps_everything()
-            || !netlist.measurements.is_empty()
-            || circuit
-                .bjts
-                .devices
-                .iter()
-                .any(|model| model.legacy_excess_phase_delay() > 0.0);
+        let retain_all = netlist.saves.keeps_everything() || !netlist.measurements.is_empty();
         let requests_derived_current = netlist
             .saves
             .signals
@@ -5105,7 +5104,6 @@ impl Engine {
         let ScheduledCheckpointSink {
             retained_result_values,
             retained_scheduled_checkpoint_values,
-            retained_scheduled_transport_bytes,
             captured,
             observer,
         } = sink;
@@ -5169,7 +5167,6 @@ impl Engine {
         } else {
             integration_continuation
         };
-        self.ensure_transport_history_copy(bjt_history, *retained_scheduled_transport_bytes)?;
         let accepted_junction_history =
             Self::capture_accepted_junction_transient_history_checkpoint(
                 circuit,
@@ -5295,8 +5292,6 @@ impl Engine {
         if let Some(observer) = observer {
             observer(&point)?;
         } else {
-            *retained_scheduled_transport_bytes = retained_scheduled_transport_bytes
-                .saturating_add(point.checkpoint.transport_allocated_bytes());
             captured.push(point);
             *retained_scheduled_checkpoint_values =
                 retained_scheduled_checkpoint_values.saturating_add(retained_checkpoint_values);
@@ -5554,7 +5549,6 @@ impl Engine {
         });
         let mut scheduled_checkpoint_cursor = 0_usize;
         let mut retained_scheduled_checkpoint_values = 0_usize;
-        let mut retained_scheduled_transport_bytes = 0_usize;
         let record_xspice_event_traces = !matches!(
             netlist.options.xspice_event_trace_save,
             Some(crate::netlist::EventSaveSelection::None)
@@ -7732,9 +7726,6 @@ impl Engine {
         // runtime pieces before checkpoint injection mutates the circuit. An
         // image without junction history is admitted here only when the live
         // elaboration has no junction device.
-        if let Some(checkpoint) = resume {
-            self.ensure_transport_history_bytes(checkpoint.transport_copy_bytes())?;
-        }
         let restored_accepted_junction_history = resume
             .map(|checkpoint| checkpoint.restore_accepted_junction_transient_history(&circuit))
             .transpose()?;
@@ -8064,13 +8055,9 @@ impl Engine {
             vbic_snapshot_cache = restored.vbic_snapshot_cache;
         }
 
-        let has_line_events =
-            charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit)
-                && bjt_history.excess_phase.iter().all(Option::is_none);
-        let physical_sources = if bjt_history.phase.iter().any(Option::is_some)
-            || has_line_events
-            || has_linear_events
-        {
+        let has_exact_transient_history =
+            charge_event::circuit::PreparedEventCircuit::supports_scalar_line_events(&circuit);
+        let physical_sources = if has_exact_transient_history || has_linear_events {
             Some(Self::collect_physical_source_events(
                 &circuit,
                 tstop,
@@ -8698,7 +8685,6 @@ impl Engine {
             ScheduledCheckpointSink {
                 retained_result_values,
                 retained_scheduled_checkpoint_values: &mut retained_scheduled_checkpoint_values,
-                retained_scheduled_transport_bytes: &mut retained_scheduled_transport_bytes,
                 captured: &mut scheduled_checkpoints,
                 observer: checkpoint_observer,
             },
@@ -9088,10 +9074,6 @@ impl Engine {
         // four assignments that makes it finite is immediately followed by a
         // capture, which refreshes the buffer from the circuit as it stands now.
         let mut last_stamped_rollback: Option<TransientMeritRollback> = None;
-        // Model membership is fixed, including after checkpoint restoration.
-        // Ordinary zero-PTF circuits need no per-attempt phase-history scan.
-        let has_bjt_delay_history = bjt_history.phase.iter().any(Option::is_some);
-        let has_exact_transient_history = has_bjt_delay_history || has_line_events;
         // A smooth native linear solve can test a proposed interval for
         // charge/flux truncation before deciding whether it crosses a
         // requested checkpoint. Keep external models and event histories
@@ -9457,23 +9439,6 @@ impl Engine {
                     )?);
                 }
             }
-            // Rough or unknown transport arrivals are mandatory clocks. Source
-            // breakpoint tolerances do not own them.
-            let next_phase_arrival = |after: Value| -> Result<Option<Value>, SimulationError> {
-                if !has_bjt_delay_history {
-                    return Ok(None);
-                }
-                Ok(bjt::arrival::next(
-                    &circuit,
-                    &bjt_history,
-                    t,
-                    after,
-                    tstop,
-                    self.config.integration_method,
-                    abort,
-                )?
-                .map(|arrival| arrival.time))
-            };
             let next_source_event = |after: Value| {
                 physical_sources
                     .as_ref()
@@ -9483,7 +9448,7 @@ impl Engine {
             };
             let next_line_arrival = |after: Value| -> Result<Option<Value>, SimulationError> {
                 let mut earliest: Option<Value> = None;
-                if has_line_events {
+                if has_exact_transient_history {
                     for line in &circuit.tlines {
                         if abort.is_aborted() {
                             return Err(SimulationError::Aborted);
@@ -9499,10 +9464,8 @@ impl Engine {
                 }
                 Ok(earliest)
             };
-            let phase_arrival = next_phase_arrival(t)?;
             let physical_landing = next_source_event(t)?
                 .into_iter()
-                .chain(phase_arrival)
                 .chain(next_line_arrival(t)?)
                 .reduce(Value::min)
                 .map(|earliest| {
@@ -9515,7 +9478,6 @@ impl Engine {
                         |after| {
                             Ok(next_source_event(after)?
                                 .into_iter()
-                                .chain(next_phase_arrival(after)?)
                                 .chain(next_line_arrival(after)?)
                                 .reduce(Value::min))
                         },
@@ -9792,13 +9754,6 @@ impl Engine {
             });
             if locked_grid.is_some()
                 && pending_veriloga_event_time.is_none()
-                && phase_arrival.is_none_or(|arrival| {
-                    canonical_transient_step_time(
-                        t,
-                        timestep.dt().min(max_step).min(tstop - t),
-                        tstop,
-                    ) < arrival
-                })
                 && (retry_count > 0 || locked_contraction_replay)
                 && let (Some(grid), Some(steps)) =
                     (locked_grid.as_ref(), locked_step_sizes.as_ref())
@@ -9869,7 +9824,7 @@ impl Engine {
                     at_breakpoint = breakpoints.at_breakpoint(candidate_step_time);
                 }
             }
-            if locked_grid.is_none() && (model_min_dt > 0.0 || phase_arrival.is_some()) {
+            if locked_grid.is_none() && model_min_dt > 0.0 {
                 // A step already landing on an event is fitted to it. Only a
                 // step carried past a breakpoint onto the activation it
                 // coincides with (`breakpoint_before_activation`) has a
@@ -10107,12 +10062,6 @@ impl Engine {
                 BreakpointLanding::Smooth
             };
             let physical_event = physical_event_time == Some(step_time);
-            let trial_phase_context = bjt::BjtPhaseContext {
-                incoming_from: physical_landing
-                    .filter(|_| physical_event)
-                    .map(|landing| landing.from),
-                input_left_limits: None,
-            };
             let trial_source_side = if physical_event || left_limit_landing {
                 crate::circuit::SourceTimeSide::LeftLimit
             } else if has_exact_transient_history {
@@ -10942,7 +10891,6 @@ impl Engine {
                 let transient_system_context = residual::TransientSystemContext {
                     #[cfg(feature = "veriloga")]
                     abort,
-                    bjt_phase: trial_phase_context,
                     source_time_side: trial_source_side,
                     coeff: &coeff,
                     xyce_one_step,
@@ -11903,7 +11851,6 @@ impl Engine {
                                     &residual::TransientSystemContext {
                                         #[cfg(feature = "veriloga")]
                                         abort,
-                                        bjt_phase: trial_phase_context,
                                         source_time_side: trial_source_side,
                                         coeff: &coeff,
                                         xyce_one_step,
@@ -12119,7 +12066,6 @@ impl Engine {
                         &residual::TransientSystemContext {
                             #[cfg(feature = "veriloga")]
                             abort,
-                            bjt_phase: trial_phase_context,
                             source_time_side: trial_source_side,
                             coeff: &coeff,
                             xyce_one_step,
@@ -12440,7 +12386,6 @@ impl Engine {
                             &bjt_history,
                             &vbic_snapshot_cache,
                             tolerances,
-                            trial_phase_context,
                         )
                     })
                     .filter(|limit| limit.is_finite() && *limit > 0.0)
@@ -13462,7 +13407,7 @@ impl Engine {
                         stagnant_root_landings = 0;
                     }
 
-                    bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
+                    validate_solved_clock(has_exact_transient_history, step_time, t)?;
                     let method_after_step = current_integration_method(&trapgear);
                     let force_accept_bjt_truncation_limit = if has_bjts {
                         Self::bjt_ngspice_truncation_limit(
@@ -13478,7 +13423,6 @@ impl Engine {
                                 charge_abstol: self.charge_abstol(),
                                 trtol: self.transient_trtol(),
                             },
-                            trial_phase_context,
                         )
                         .filter(|limit| limit.is_finite() && *limit > 0.0)
                     } else {
@@ -13739,11 +13683,10 @@ impl Engine {
                                 diode_history: &diode_history,
                                 integration_coefficients: Some(&coeff),
                                 incoming: &new_solution, time: t, dt,
-                                phase_events: state_commit::physical_event::PhysicalEventOrders::FromCauses {
+                                causes: state_commit::physical_event::PhysicalEventCauses::Scheduled {
                                     sources: physical_sources.as_ref().expect("physical source owner"),
                                     accepted_time: step_started_at,
                                     landing_from: physical_landing.map_or(t, |landing| landing.from),
-                                    longest_step: max_step,
                                 },
                             },
                             &physical_options, physical_flux_tolerance, abort,
@@ -13767,7 +13710,6 @@ impl Engine {
                                 baseline_diag_gmin: transient_baseline_diag_gmin,
                                 initial_step: analysis_initial_step,
                                 final_step: analysis_final_step,
-                                retained_transport_bytes: retained_scheduled_transport_bytes,
                                 histories: TransientDeviceHistories {
                                     bjt: &mut bjt_history,
                                     jfet: &mut jfet_history,
@@ -13781,8 +13723,6 @@ impl Engine {
                                 bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                                 snapshots: AcceptedReactiveSnapshots {
                                     physical_event: None,
-                                    left_limit_observation: true,
-                                    bjt_phase: trial_phase_context,
                                     xyce_one_step_order2,
                                     vbic_snapshots: Some(vbic_snapshot_cache.as_slice()),
                                     capacitor_accepted_states: None,
@@ -13832,9 +13772,6 @@ impl Engine {
                                 )
                         })
                         .transpose()?;
-                    let accepted_phase_context = outgoing_event
-                        .as_ref()
-                        .map_or(trial_phase_context, |event| event.phase_context());
                     // A source corner here reaches an `absdelay` output one
                     // delay later; the delay lands a point on it.
                     if veriloga_source_corners.is_some() {
@@ -13854,7 +13791,6 @@ impl Engine {
                         analysis_initial_step,
                         analysis_final_step,
                         Some(acceptance::NativeHistoryAcceptance {
-                            retained_transport_bytes: retained_scheduled_transport_bytes,
                             histories: TransientDeviceHistories {
                                 bjt: &mut bjt_history,
                                 jfet: &mut jfet_history,
@@ -13868,8 +13804,6 @@ impl Engine {
                             bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                             snapshots: AcceptedReactiveSnapshots {
                                 physical_event: outgoing_event.as_ref(),
-                                left_limit_observation: false,
-                                bjt_phase: accepted_phase_context,
                                 xyce_one_step_order2,
                                 vbic_snapshots: Some(vbic_snapshot_cache.as_slice()),
                                 capacitor_accepted_states: None,
@@ -14351,8 +14285,6 @@ impl Engine {
                             retained_result_values,
                             retained_scheduled_checkpoint_values:
                                 &mut retained_scheduled_checkpoint_values,
-                            retained_scheduled_transport_bytes:
-                                &mut retained_scheduled_transport_bytes,
                             captured: &mut scheduled_checkpoints,
                             observer: checkpoint_observer,
                         },
@@ -14503,7 +14435,7 @@ impl Engine {
                     &mut breakpoints,
                 );
             }
-            bjt::arrival::validate_clock(has_exact_transient_history, step_time, t)?;
+            validate_solved_clock(has_exact_transient_history, step_time, t)?;
             let method_after_step = current_integration_method(&trapgear);
             if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution {
                 self.update_transient_nonlinear_devices(
@@ -14569,7 +14501,6 @@ impl Engine {
                             charge_abstol: self.charge_abstol(),
                             trtol: self.transient_trtol(),
                         },
-                        trial_phase_context,
                     )
                 }
             } else {
@@ -14618,13 +14549,11 @@ impl Engine {
                         incoming: &new_solution,
                         time: t,
                         dt,
-                        phase_events:
-                            state_commit::physical_event::PhysicalEventOrders::FromCauses {
-                                sources: physical_sources.as_ref().expect("physical source owner"),
-                                accepted_time: step_started_at,
-                                landing_from: physical_landing.map_or(t, |landing| landing.from),
-                                longest_step: max_step,
-                            },
+                        causes: state_commit::physical_event::PhysicalEventCauses::Scheduled {
+                            sources: physical_sources.as_ref().expect("physical source owner"),
+                            accepted_time: step_started_at,
+                            landing_from: physical_landing.map_or(t, |landing| landing.from),
+                        },
                     },
                     &physical_options,
                     physical_flux_tolerance,
@@ -14650,7 +14579,6 @@ impl Engine {
                             baseline_diag_gmin: transient_baseline_diag_gmin,
                             initial_step: analysis_initial_step,
                             final_step: analysis_final_step,
-                            retained_transport_bytes: retained_scheduled_transport_bytes,
                             histories: TransientDeviceHistories {
                                 bjt: &mut bjt_history,
                                 jfet: &mut jfet_history,
@@ -14664,8 +14592,6 @@ impl Engine {
                             bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                             snapshots: AcceptedReactiveSnapshots {
                                 physical_event: None,
-                                left_limit_observation: true,
-                                bjt_phase: trial_phase_context,
                                 xyce_one_step_order2,
                                 vbic_snapshots: Some(vbic_snapshot_cache.as_slice()),
                                 capacitor_accepted_states: capacitor_accepted_states_valid
@@ -14718,9 +14644,6 @@ impl Engine {
                         )
                 })
                 .transpose()?;
-            let accepted_phase_context = outgoing_event
-                .as_ref()
-                .map_or(trial_phase_context, |event| event.phase_context());
             // A source corner here reaches an `absdelay` output one delay
             // later; the delay lands a point on it.
             let delayed_corner = veriloga_source_corners.is_some()
@@ -14739,7 +14662,6 @@ impl Engine {
                 analysis_initial_step,
                 analysis_final_step,
                 Some(acceptance::NativeHistoryAcceptance {
-                    retained_transport_bytes: retained_scheduled_transport_bytes,
                     histories: TransientDeviceHistories {
                         bjt: &mut bjt_history,
                         jfet: &mut jfet_history,
@@ -14753,8 +14675,6 @@ impl Engine {
                     bsim4_trnqs_coeff: &bsim4_trnqs_coeff,
                     snapshots: AcceptedReactiveSnapshots {
                         physical_event: outgoing_event.as_ref(),
-                        left_limit_observation: false,
-                        bjt_phase: accepted_phase_context,
                         xyce_one_step_order2,
                         vbic_snapshots: Some(vbic_snapshot_cache.as_slice()),
                         capacitor_accepted_states: capacitor_accepted_states_valid
@@ -15521,7 +15441,6 @@ impl Engine {
                 ScheduledCheckpointSink {
                     retained_result_values,
                     retained_scheduled_checkpoint_values: &mut retained_scheduled_checkpoint_values,
-                    retained_scheduled_transport_bytes: &mut retained_scheduled_transport_bytes,
                     captured: &mut scheduled_checkpoints,
                     observer: checkpoint_observer,
                 },
@@ -15746,7 +15665,6 @@ impl Engine {
             if let Some(load) = &bsim4_load {
                 load.record_linearizations(&circuit, &mut bsim4_history);
             }
-            self.ensure_transport_history_copy(&bjt_history, retained_scheduled_transport_bytes)?;
             let final_runtime_resume_blockers =
                 Self::exact_integration_runtime_resume_blockers(&circuit, accepted_interval_count);
             let final_accepted_junction_history =

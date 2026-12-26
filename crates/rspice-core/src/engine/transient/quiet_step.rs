@@ -657,7 +657,6 @@ impl QuietSteps {
                 step.dt,
                 step.time,
                 None,
-                Default::default(),
             )?)
         };
         *state.time = step.time;

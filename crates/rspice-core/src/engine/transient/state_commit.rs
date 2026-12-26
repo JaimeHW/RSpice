@@ -1,9 +1,6 @@
 //! Accepted-step reactive-history commit logic.
 
 use super::*;
-use rspice_veriloga_runtime::transport_delay::{
-    DelayAcceptanceError, DelayBuffer, DelayEvent, DelayEventOrder,
-};
 
 pub(super) mod physical_event;
 pub(super) use physical_event::PreparedPhysicalEvent;
@@ -29,11 +26,6 @@ pub(super) struct AcceptedReactiveStep<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct AcceptedReactiveSnapshots<'a> {
     pub physical_event: Option<&'a PreparedPhysicalEvent>,
-    /// An observation copy accepting an event step's own (incoming) solution
-    /// to compose the row it publishes, the left limit. Nothing it commits
-    /// is integrated from, so an incoming GP phase trial is admitted.
-    pub left_limit_observation: bool,
-    pub bjt_phase: bjt::BjtPhaseContext<'a>,
     pub xyce_one_step_order2: bool,
     pub vbic_snapshots: Option<&'a [Option<BjtChargeSnapshot>]>,
     pub capacitor_accepted_states: Option<&'a [CapacitorAcceptedState]>,
@@ -59,7 +51,6 @@ pub(super) struct ReactiveBreakpointScheduling<'a> {
 /// until every BJT has reconstructed a valid candidate.
 #[derive(Clone)]
 struct AcceptedBjtValues {
-    phase_sample: Option<AcceptedBjtPhaseSample>,
     excess_phase: Option<bjt::excess_phase::ExcessPhaseState>,
     charges: [Value; BJT_DYNAMIC_CHARGE_COUNT],
     currents: [Value; BJT_DYNAMIC_CHARGE_COUNT],
@@ -69,135 +60,11 @@ struct AcceptedBjtValues {
     lead_currents: Option<[Value; BJT_EXTERNAL_STATE_DIM]>,
 }
 
-#[derive(Clone, Copy)]
-struct AcceptedBjtPhaseSample {
-    outgoing_slope: Option<Value>,
-    current: Value,
-    delay: Value,
-    event: Option<AcceptedBjtPhaseEvent>,
-    /// `Bjt::legacy_forward_transport_input` at this sample: the current's
-    /// base-emitter sensitivity and that voltage's magnitude.
-    input: (Value, Value),
-}
-
-/// Sided value and smoothness provenance belong to one accepted event. A
-/// numerical phase context alone supplies no derivative certificate.
-#[derive(Clone, Copy)]
-struct AcceptedBjtPhaseEvent {
-    left_limit: Value,
-    order: DelayEventOrder,
-}
-
-impl AcceptedBjtPhaseSample {
-    fn runtime_event(self) -> Option<DelayEvent> {
-        self.event.map(|event| DelayEvent {
-            left: event.left_limit,
-            right: self.current,
-            order: event.order,
-        })
-    }
-
-    fn validate(self, phase: &DelayBuffer, time: Value) -> Result<(), DelayAcceptanceError> {
-        if self.outgoing_slope.is_some_and(|slope| !slope.is_finite()) {
-            return Err("nonfinite outgoing GP input slope".into());
-        }
-        if let Some(event) = self.runtime_event() {
-            phase.validate_event(time, event, self.delay, None)
-        } else {
-            phase.validate_sample(time, self.current, self.delay, None)
-        }
-    }
-}
-
 #[derive(Clone)]
 #[must_use]
 pub(super) struct PreparedBjtHistory {
     values: Vec<AcceptedBjtValues>,
     dt: Value,
-    accepted_time: Value,
-}
-
-impl PreparedBjtHistory {
-    /// Storage reservation belongs to preparation, before any accepted state
-    /// is advanced. A failure can change capacity but no physical values.
-    fn reserve_phase_storage(
-        &self,
-        history: &mut BjtTransientHistory,
-        retained_transport_bytes: usize,
-        limits: &crate::ResourceLimits,
-    ) -> Result<(), SimulationError> {
-        let requested = self
-            .values
-            .iter()
-            .zip(&history.phase)
-            .map(|(value, phase)| {
-                phase.as_ref().map_or(0, |phase| {
-                    value.phase_sample.map_or_else(
-                        || phase.allocated_bytes(),
-                        |sample| {
-                            phase.allocation_after_sample(sample.event.map(|event| event.order))
-                        },
-                    )
-                })
-            })
-            .fold(retained_transport_bytes, usize::saturating_add);
-        crate::resource::ResourceLimitError::ensure(
-            crate::ResourceKind::TransportHistoryBytes,
-            requested,
-            limits.max_transport_history_bytes,
-        )?;
-        for (index, value) in self.values.iter().enumerate() {
-            if let Some(sample) = value.phase_sample {
-                let phase = history.phase[index].as_mut().expect("prepared phase owner");
-                let order = sample.event.map(|event| event.order);
-                phase
-                    .try_reserve_sample(order)
-                    .map_err(|source| SimulationError::Allocation {
-                        object: "BJT phase-history growth",
-                        bytes: phase.allocation_after_sample(order),
-                        source,
-                    })?;
-            }
-        }
-        Ok(())
-    }
-
-    fn phase_step_control(
-        &self,
-        circuit: &crate::CircuitData,
-        history: &BjtTransientHistory,
-        budget: PhaseInterpolationBudget,
-    ) -> Result<Option<bjt::interpolation::PhaseInterpolationControl>, SimulationError> {
-        let mut limiting: Option<bjt::interpolation::PhaseInterpolationControl> = None;
-        for (index, value) in self.values.iter().enumerate() {
-            let Some(sample) = value.phase_sample else {
-                continue;
-            };
-            let control = bjt::interpolation::phase_interpolation_control_with_slope(
-                history.phase[index]
-                    .as_ref()
-                    .expect("prepared phase history"),
-                history.phase_outgoing_slopes[index],
-                self.accepted_time,
-                sample
-                    .event
-                    .map_or(sample.current, |event| event.left_limit),
-                budget.tolerance(sample.input),
-                Some(sample.delay),
-                index,
-            )
-            .map_err(|error| {
-                SimulationError::Circuit(format!(
-                    "BJT '{}' phase interpolation: {error}",
-                    circuit.bjts.devices[index].name
-                ))
-            })?;
-            if limiting.is_none_or(|previous| control.next_step < previous.next_step) {
-                limiting = Some(control);
-            }
-        }
-        Ok(limiting)
-    }
 }
 
 /// Fallible native work evaluated before any accepted history is rotated.
@@ -213,48 +80,28 @@ pub(super) struct PreparedReactiveHistory<'engine> {
     engine: std::marker::PhantomData<&'engine Engine>,
 }
 
-/// What a GP phase-history interval's interpolation error is judged against.
-///
-/// The stored forward current is an exponential of the junction voltage it is
-/// delayed with, so a small current error is a voltage error of `|di| / gm`.
-/// The transient truncation tolerance holds that voltage itself to
-/// `lte_abstol + lte_reltol * |vbe|` (no `trtol`: the chord estimate is not an
-/// inflated divided difference). A delayed copy is held to no more than its
-/// original, and never to less than the current tolerance.
-#[derive(Clone, Copy)]
-pub(super) struct PhaseInterpolationBudget {
-    current_reltol: Value,
-    current_abstol: Value,
-    voltage_reltol: Value,
-    voltage_abstol: Value,
-}
-
-impl PhaseInterpolationBudget {
-    fn tolerance(
-        self,
-        (transconductance, junction_voltage): (Value, Value),
-    ) -> bjt::interpolation::PhaseInterpolationTolerance {
-        let input_referred =
-            transconductance * (self.voltage_abstol + self.voltage_reltol * junction_voltage);
-        bjt::interpolation::PhaseInterpolationTolerance {
-            reltol: self.current_reltol,
-            abstol: self.current_abstol,
-            input_referred: if input_referred.is_finite() {
-                input_referred
-            } else {
-                0.0
-            },
-        }
-    }
-}
-
 impl Engine {
-    pub(super) fn phase_interpolation_budget(&self) -> PhaseInterpolationBudget {
-        PhaseInterpolationBudget {
-            current_reltol: self.transient_lte_reltol(),
-            current_abstol: self.current_abstol(),
-            voltage_reltol: self.transient_lte_reltol(),
-            voltage_abstol: self.transient_lte_abstol(),
+    /// What the delayed current of a transistor may be wrong by in one step.
+    ///
+    /// The current is an exponential of the junction voltage it is delayed
+    /// with, so a small error of it is a voltage error of `|di| / gm`. The
+    /// truncation tolerance holds that voltage itself to
+    /// `lte_abstol + lte_reltol * |vbe|`, without `trtol`: the curvature is not
+    /// an inflated divided difference. A delayed copy is held to no more than
+    /// its original, and never to less than the current tolerance.
+    fn excess_phase_tolerance(
+        &self,
+        (transconductance, junction_voltage): (Value, Value),
+        current: Value,
+    ) -> Value {
+        let relative = self.transient_lte_reltol();
+        let voltage = self.transient_lte_abstol() + relative * junction_voltage;
+        let input_referred = transconductance * voltage;
+        let direct = relative * current + self.current_abstol();
+        if input_referred.is_finite() {
+            direct.max(input_referred)
+        } else {
+            direct
         }
     }
 
@@ -270,18 +117,16 @@ impl Engine {
         time: Value,
         dt: Value,
     ) -> Option<Value> {
-        let budget = self.phase_interpolation_budget();
         let networks = circuit.bjts.devices.iter().zip(&history.excess_phase);
         networks
             .filter_map(|(bjt, network)| {
                 let network = network.as_ref().filter(|_| bjt.mna_promoted())?;
                 let internal = bjt.mna_internal_state_at_solution(solution);
                 let forward = bjt.legacy_forward_transport_branch(&internal)?;
-                let tolerance = budget
-                    .tolerance(crate::device::Bjt::legacy_forward_transport_input(
-                        &forward, &internal,
-                    ))
-                    .current(forward.current.abs().max(network.input.abs()));
+                let tolerance = self.excess_phase_tolerance(
+                    crate::device::Bjt::legacy_forward_transport_input(&forward, &internal),
+                    forward.current.abs().max(network.input.abs()),
+                );
                 let scale = network.straight_line_scale(time, forward.current, tolerance)?;
                 (scale < 2.0).then_some(dt * scale)
             })
@@ -467,7 +312,6 @@ impl Engine {
         dt: Value,
         accepted_time: Value,
         vbic_snapshots: Option<&[Option<BjtChargeSnapshot>]>,
-        limits: &crate::ResourceLimits,
     ) -> Result<(), SimulationError> {
         let prepared = Self::prepare_bjt_history(
             circuit,
@@ -477,9 +321,7 @@ impl Engine {
             dt,
             accepted_time,
             vbic_snapshots,
-            Default::default(),
         )?;
-        prepared.reserve_phase_storage(history, 0, limits)?;
         Self::commit_bjt_history(history, prepared);
         Ok(())
     }
@@ -493,9 +335,7 @@ impl Engine {
         dt: Value,
         accepted_time: Value,
         vbic_snapshots: Option<&[Option<BjtChargeSnapshot>]>,
-        phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Result<PreparedBjtHistory, SimulationError> {
-        let phase_view = phase_context.bind(history)?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(circuit.bjts.devices.len())
@@ -546,7 +386,7 @@ impl Engine {
                     bjt,
                     external,
                     BjtChargeStep {
-                        phase: phase_view.trial(idx, accepted_time),
+                        phase: history.trial(idx, accepted_time),
                         coeff,
                         dt,
                         q_prev: &history.charge_q_prev[idx],
@@ -575,7 +415,7 @@ impl Engine {
                     bjt,
                     &snapshot,
                     BjtChargeStep {
-                        phase: phase_view.trial(idx, accepted_time),
+                        phase: history.trial(idx, accepted_time),
                         coeff,
                         dt,
                         q_prev: &history.charge_q_prev[idx],
@@ -617,7 +457,7 @@ impl Engine {
             });
             if let Some(branches) = promoted_branches {
                 let mut terminal = bjt.mna_terminal_currents_at_solution(solution);
-                if let Some(phase) = phase_view.trial(idx, accepted_time) {
+                if let Some(phase) = history.trial(idx, accepted_time) {
                     let correction = phase.correction(bjt, &internal).map_err(|error| {
                         SimulationError::Circuit(format!(
                             "BJT '{}' accepted phase current: {error}",
@@ -659,36 +499,7 @@ impl Engine {
                     bjt.name
                 )));
             }
-            let phase_sample = history.phase[idx]
-                .as_ref()
-                .map(|phase| {
-                    let forward = bjt
-                        .legacy_forward_transport_branch(&internal)
-                        .ok_or_else(|| format!("BJT '{}' has no GP forward transport", bjt.name))?;
-                    let delay = bjt.legacy_excess_phase_delay();
-                    let left_limit = phase_view
-                        .trial(idx, accepted_time)
-                        .expect("phase owner exists")
-                        .left_limit;
-                    let sample = AcceptedBjtPhaseSample {
-                        outgoing_slope: None,
-                        current: forward.current,
-                        delay,
-                        event: left_limit.map(|left_limit| AcceptedBjtPhaseEvent {
-                            left_limit,
-                            order: DelayEventOrder::Unknown,
-                        }),
-                        input: crate::device::Bjt::legacy_forward_transport_input(
-                            &forward, &internal,
-                        ),
-                    };
-                    sample.validate(phase, accepted_time)?;
-                    Ok::<_, DelayAcceptanceError>(sample)
-                })
-                .transpose()
-                .map_err(|error| bjt::phase_acceptance_error(&bjt.name, error))?;
             values.push(AcceptedBjtValues {
-                phase_sample,
                 excess_phase: history.excess_phase[idx]
                     .as_ref()
                     .map(|network| {
@@ -707,11 +518,7 @@ impl Engine {
                 lead_currents,
             });
         }
-        Ok(PreparedBjtHistory {
-            values,
-            dt,
-            accepted_time,
-        })
+        Ok(PreparedBjtHistory { values, dt })
     }
 
     pub(super) fn commit_bjt_history(
@@ -727,19 +534,6 @@ impl Engine {
     fn commit_bjt_point(history: &mut BjtTransientHistory, prepared: PreparedBjtHistory) {
         for (idx, value) in prepared.values.into_iter().enumerate() {
             history.excess_phase[idx] = value.excess_phase;
-            history.phase_outgoing_slopes[idx] =
-                value.phase_sample.and_then(|sample| sample.outgoing_slope);
-            if let Some(sample) = value.phase_sample {
-                // Preparation validated this exact sample against this unchanged
-                // accepted buffer; no model work runs during the commit.
-                let phase = history.phase[idx].as_mut().expect("prepared phase owner");
-                let result = if let Some(event) = sample.runtime_event() {
-                    phase.accept_event(prepared.accepted_time, event, sample.delay, None)
-                } else {
-                    phase.accept_sample(prepared.accepted_time, sample.current, sample.delay, None)
-                };
-                result.expect("prepared phase sample remains valid until commit");
-            }
             history.accepted_terminal_currents[idx] = value.lead_currents;
             history.charge_q_prev_prev_prev[idx] = history.charge_q_prev_prev[idx];
             history.charge_q_prev_prev[idx] = history.charge_q_prev[idx];
@@ -842,13 +636,7 @@ impl Engine {
         step: AcceptedReactiveStep<'_>,
         histories: &mut TransientDeviceHistories<'_>,
         snapshots: AcceptedReactiveSnapshots<'_>,
-        retained_transport_bytes: usize,
     ) -> Result<PreparedReactiveHistory<'engine>, SimulationError> {
-        if snapshots.bjt_phase.incoming_from.is_some() && !snapshots.left_limit_observation {
-            return Err(SimulationError::Circuit(
-                "an incoming GP phase trial cannot be accepted as the outgoing state".into(),
-            ));
-        }
         #[cfg(feature = "parallel")]
         let mos_workers = if (snapshots.network_load)
             .is_some_and(|load| load.is_at(step.accepted_solution, step.dt))
@@ -913,13 +701,7 @@ impl Engine {
             None
         };
         let bjt = if let Some(event) = snapshots.physical_event {
-            event.validate(
-                circuit,
-                histories.bjt,
-                histories.diode,
-                step,
-                snapshots.bjt_phase,
-            )?;
+            event.validate(circuit, histories.bjt, histories.diode, step)?;
             Some(event.bjt.clone())
         } else if (snapshots.network_load)
             .is_some_and(|load| load.holds_bipolars_at(step.accepted_solution, step.dt))
@@ -934,31 +716,12 @@ impl Engine {
                 step.dt,
                 step.accepted_time,
                 snapshots.vbic_snapshots,
-                snapshots.bjt_phase,
             )?)
         };
         let behavioral = circuit
             .behavioral_sources
             .prepare_transient_step(step.accepted_solution, step.accepted_time)
             .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-        // Settling can project a different final electrical solution after
-        // the stepper checked LTE. Recheck the prepared physical samples at
-        // the all-device barrier, before any accepted history is advanced.
-        if let Some(bjt) = &bjt {
-            if let Some(control) =
-                bjt.phase_step_control(circuit, histories.bjt, self.phase_interpolation_budget())?
-            {
-                control.ensure_acceptable(circuit)?;
-            }
-            // Reserve every growing transport buffer while failure can still
-            // reject the complete all-device transaction. The commit below must
-            // not allocate after another device has advanced its accepted state.
-            bjt.reserve_phase_storage(
-                histories.bjt,
-                retained_transport_bytes,
-                &self.config.resource_limits,
-            )?;
-        }
         Ok(PreparedReactiveHistory {
             bjt,
             behavioral,
@@ -980,8 +743,7 @@ impl Engine {
         scheduling: ReactiveBreakpointScheduling<'_>,
         sink: DynamicBreakpointSink<'_>,
     ) -> Result<(), SimulationError> {
-        let prepared =
-            self.prepare_reactive_history(circuit, step, &mut histories, snapshots, 0)?;
+        let prepared = self.prepare_reactive_history(circuit, step, &mut histories, snapshots)?;
         self.commit_reactive_history(
             circuit, step, histories, snapshots, scheduling, sink, prepared,
         );
@@ -1243,8 +1005,6 @@ impl Engine {
         } = scheduling;
         let AcceptedReactiveSnapshots {
             physical_event,
-            left_limit_observation: _,
-            bjt_phase: _,
             xyce_one_step_order2,
             vbic_snapshots: _,
             capacitor_accepted_states,
@@ -1953,8 +1713,6 @@ mod tests {
             },
             AcceptedReactiveSnapshots {
                 physical_event: None,
-                left_limit_observation: false,
-                bjt_phase: Default::default(),
                 xyce_one_step_order2: false,
                 vbic_snapshots: None,
                 capacitor_accepted_states: None,

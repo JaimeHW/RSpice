@@ -1243,7 +1243,6 @@ mod tests {
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
-            bjt_phase: Default::default(),
             source_time_side: SourceTimeSide::Published,
             coeff: &coeff,
             xyce_one_step: false,

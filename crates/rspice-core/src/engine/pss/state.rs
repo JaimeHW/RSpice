@@ -1825,7 +1825,6 @@ impl PssCircuit {
                 &self.bjt_history,
                 &mut self.bjt_snapshot_cache,
                 false,
-                Default::default(),
                 false,
             )?;
             Engine::stamp_jfet_transient_companions(

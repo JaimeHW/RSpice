@@ -18,11 +18,10 @@ fn integrated_event_does_not_erase_a_real_subtolerance_current_jump() {
                 incoming: &incoming,
                 time: 1e-9,
                 dt: 1e-9,
-                phase_events: PhysicalEventOrders::FromCauses {
+                causes: PhysicalEventCauses::Scheduled {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1e-9,
-                    longest_step: Value::INFINITY,
                 },
             },
             &options(),
@@ -57,24 +56,16 @@ fn integration_reference_requires_unchanged_authored_forcing_and_an_integration_
                 incoming: &incoming,
                 time: 1e-9,
                 dt: 1e-9,
-                phase_events: PhysicalEventOrders::FromCauses {
+                causes: PhysicalEventCauses::Scheduled {
                     sources: &sources,
                     accepted_time: 0.0,
                     landing_from: 1e-9,
-                    longest_step: Value::INFINITY,
                 },
             };
             assert!(
-                super::super::integration::currents(
-                    &circuit,
-                    &history,
-                    &step,
-                    &sampler,
-                    &[],
-                    &NoAbort
-                )
-                .unwrap()
-                .is_none()
+                super::super::integration::currents(&circuit, &history, &step, &sampler, &NoAbort)
+                    .unwrap()
+                    .is_none()
             );
         }
     }
@@ -149,18 +140,12 @@ fn integration_reference_conserves_capacitor_current_and_mutual_flux_for_each_co
                 incoming: &incoming,
                 time,
                 dt,
-                phase_events: PhysicalEventOrders::Declared(&[]),
+                causes: PhysicalEventCauses::PeriodBoundary,
             };
-            let reference = super::super::integration::currents(
-                &circuit,
-                &history,
-                &step,
-                &sampler,
-                &[],
-                &NoAbort,
-            )
-            .unwrap()
-            .unwrap();
+            let reference =
+                super::super::integration::currents(&circuit, &history, &step, &sampler, &NoAbort)
+                    .unwrap()
+                    .unwrap();
             close(reference[a], 2e-6 * 2.0 * at, 1e-18);
             close(reference[b], -2e-6 * 2.0 * at, 1e-18);
             let rates = rates(at);

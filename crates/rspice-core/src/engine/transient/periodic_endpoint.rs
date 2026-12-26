@@ -3,7 +3,7 @@
 use super::*;
 use crate::circuit::SourceTimeSide;
 use crate::device::TransmissionLineTimeSide;
-use charge_event::circuit::{EventPhase, PreparedEventCircuit};
+use charge_event::circuit::{DelayedCurrent, PreparedEventCircuit};
 
 impl Engine {
     pub(in crate::engine::transient) fn pss_physical_event_options(
@@ -40,7 +40,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        if edges.len() != circuit.tlines.len() || history.phase.len() != circuit.bjts.len() {
+        if edges.len() != circuit.tlines.len() || history.excess_phase.len() != circuit.bjts.len() {
             return Err(SimulationError::Circuit(
                 "PSS endpoint history population differs".into(),
             ));
@@ -74,23 +74,11 @@ impl Engine {
             &options,
             abort,
         )?;
-        let inputs = sampler.forward_inputs(solution, abort)?;
-        let phases = history
-            .phase
+        let delayed: Vec<_> = history
+            .excess_phase
             .iter()
-            .zip(&inputs)
-            .map(|(history, input)| match (history, input) {
-                (Some(history), Some(endpoint)) => Ok(Some(EventPhase {
-                    history,
-                    endpoint: *endpoint,
-                    incoming_from: None,
-                })),
-                (None, None) => Ok(None),
-                _ => Err(SimulationError::Circuit(
-                    "PSS endpoint GP history differs from its model".into(),
-                )),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|network| network.as_ref().map(DelayedCurrent::from))
+            .collect();
         let side = SourceTimeSide::RightLimit;
         let topology = sampler.topology(time, side, &options, abort)?;
         let mut trials = 0;
@@ -102,12 +90,12 @@ impl Engine {
             }
             trials += 1;
             let charge = sampler
-                .sample(time, side, solution, &phases, &options, abort)?
+                .sample(time, side, solution, &delayed, &options, abort)?
                 .charge_values()
                 .to_vec();
             let state =
                 topology.solve_continuous(solution, &charge, &options, abort, |state, abort| {
-                    sampler.sample(time, side, state, &phases, &options, abort)
+                    sampler.sample(time, side, state, &delayed, &options, abort)
                 })?;
             if !sampler.select_outgoing_charge_limits(&state, abort)? {
                 break state;

@@ -42,16 +42,14 @@ impl BjtTransientHistory {
     }
 
     /// Reserve every fixed lane before reading bias or changing accepted state.
-    /// Numeric lanes are filled by `seed_bjt_history`; phase owners and accepted
+    /// Numeric lanes are filled by `seed_bjt_history`; excess phase and accepted
     /// external current already have their zero/empty initial values.
     pub(in crate::engine) fn try_unseeded(count: usize) -> Result<Self, SimulationError> {
         fn lane<T>(count: usize) -> Result<Vec<T>, SimulationError> {
             reserve_values(count, "BJT state initialization")
         }
         let mut history = Self {
-            phase: lane(count)?,
             excess_phase: lane(count)?,
-            phase_outgoing_slopes: lane(count)?,
             vbe_prev: lane(count)?,
             vbe_prev_prev: lane(count)?,
             ibe_prev: lane(count)?,
@@ -74,35 +72,14 @@ impl BjtTransientHistory {
             accepted_dt_prev: 0.0,
             accepted_dt_prev_prev: 0.0,
         };
-        history.phase.resize_with(count, || None);
         history.excess_phase.resize(count, None);
-        history.phase_outgoing_slopes.resize(count, None);
         history.accepted_external_bc_current.resize(count, 0.0);
         Ok(history)
     }
 
     pub(in crate::engine::transient) fn try_clone(&self) -> Result<Self, SimulationError> {
-        let mut phase = reserve_values(self.phase.len(), "BJT phase-history owners")?;
-        for history in &self.phase {
-            phase.push(
-                history
-                    .as_ref()
-                    .map(|history| {
-                        history
-                            .try_clone()
-                            .map_err(|source| SimulationError::Allocation {
-                                object: "BJT phase-history copy",
-                                bytes: history.copy_allocation_bytes(),
-                                source,
-                            })
-                    })
-                    .transpose()?,
-            );
-        }
         Ok(Self {
-            phase,
             excess_phase: copy_values(&self.excess_phase)?,
-            phase_outgoing_slopes: copy_values(&self.phase_outgoing_slopes)?,
             vbe_prev: copy_values(&self.vbe_prev)?,
             vbe_prev_prev: copy_values(&self.vbe_prev_prev)?,
             ibe_prev: copy_values(&self.ibe_prev)?,

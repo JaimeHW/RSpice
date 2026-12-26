@@ -4,14 +4,12 @@
 //! budget, including the KCL row replaced by a floating-component sum.
 
 use super::*;
-use rspice_veriloga_runtime::transport_delay::DelayTimeSide;
 
 pub(super) fn currents(
     circuit: &crate::CircuitData,
     history: &BjtTransientHistory,
     step: &PhysicalEventStep<'_>,
     sampler: &PreparedEventCircuit<'_>,
-    phases: &[Option<EventPhase<'_>>],
     abort: &dyn AbortSignal,
 ) -> Result<Option<Vec<Value>>, SimulationError> {
     let Some(coeff) = step.integration_coefficients else {
@@ -41,30 +39,6 @@ pub(super) fn currents(
             return Ok(None);
         }
     }
-    for (model, phase) in sampler.models().iter().zip(phases) {
-        if abort.is_aborted() {
-            return Err(SimulationError::Aborted);
-        }
-        if let Some(phase) = phase {
-            let value = |side| {
-                phase
-                    .history
-                    .difference_at_discontinuity_on_side(
-                        phase.clocks(step.time, side).map_err(failure)?.value,
-                        phase.endpoint,
-                        0.0,
-                        model.legacy_excess_phase_delay(),
-                        None,
-                        side,
-                    )
-                    .map(|value| value.output)
-                    .map_err(failure)
-            };
-            if value(DelayTimeSide::Incoming)? != value(DelayTimeSide::Outgoing)? {
-                return Ok(None);
-            }
-        }
-    }
     // Use the same per-branch charge reconstruction as accepted history.
     // In a weighted static-history method this reference can differ from the
     // assembled endpoint equation; the rate solver checks rather than trusts it.
@@ -76,13 +50,6 @@ pub(super) fn currents(
         step.dt,
         step.time,
         None,
-        bjt::BjtPhaseContext {
-            incoming_from: Some(match &step.phase_events {
-                PhysicalEventOrders::FromCauses { landing_from, .. } => *landing_from,
-                _ => step.time,
-            }),
-            input_left_limits: None,
-        },
     )?;
     if abort.is_aborted() {
         return Err(SimulationError::Aborted);

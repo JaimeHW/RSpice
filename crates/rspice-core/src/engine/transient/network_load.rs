@@ -2249,7 +2249,6 @@ D1 0 far junction
         let ctx = TransientSystemContext {
             #[cfg(feature = "veriloga")]
             abort: &crate::abort_signal::NoAbort,
-            bjt_phase: Default::default(),
             source_time_side: side,
             coeff: &coeff,
             xyce_one_step: false,
@@ -2592,19 +2591,10 @@ D1 0 far junction
                 &history,
                 &[],
                 tolerances,
-                Default::default(),
             );
-            let prepared = Engine::prepare_bjt_history(
-                &circuit,
-                &history,
-                &solution,
-                &coeff,
-                dt,
-                0.0,
-                None,
-                Default::default(),
-            )
-            .expect("every charge is finite");
+            let prepared =
+                Engine::prepare_bjt_history(&circuit, &history, &solution, &coeff, dt, 0.0, None)
+                    .expect("every charge is finite");
             let mut general_history = history.clone();
             Engine::commit_bjt_history(&mut general_history, prepared);
             let widths = (history.accepted_dt_prev, history.accepted_dt_prev_prev);

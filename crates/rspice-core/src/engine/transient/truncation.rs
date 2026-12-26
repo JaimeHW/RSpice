@@ -1212,9 +1212,7 @@ impl Engine {
         history: &BjtTransientHistory,
         vbic_snapshot_cache: &[Option<BjtChargeSnapshot>],
         tolerances: NgspiceTruncationTolerances,
-        phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Option<Value> {
-        let phase = phase_context.bind(history).ok()?;
         let TruncationStep {
             method,
             trap_order,
@@ -1269,7 +1267,7 @@ impl Engine {
                     bjt,
                     candidate_external,
                     BjtChargeStep {
-                        phase: phase.trial(idx, time),
+                        phase: history.trial(idx, time),
                         coeff: &coeff,
                         dt,
                         q_prev: &history.charge_q_prev[idx],
@@ -1366,7 +1364,6 @@ impl Engine {
         history: &BjtTransientHistory,
         vbic_snapshot_cache: &[Option<BjtChargeSnapshot>],
         tolerances: NgspiceTruncationTolerances,
-        phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Option<Value> {
         let dt = step.dt;
         let NgspiceTruncationTolerances {
@@ -1407,7 +1404,6 @@ impl Engine {
                 charge_abstol,
                 trtol,
             },
-            phase_context,
         ) {
             limit = limit.min(legacy_limit);
             found_branch = true;
@@ -2925,7 +2921,6 @@ impl Engine {
         vdmos_history: &VdmosTransientHistory,
         suppress_gate_charge: bool,
         tolerances: NgspiceTruncationTolerances,
-        phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Option<Value> {
         let NgspiceTruncationTolerances {
             reltol,
@@ -2990,7 +2985,6 @@ impl Engine {
                     charge_abstol,
                     trtol,
                 },
-                phase_context,
             )
             .filter(|limit| limit.is_finite() && *limit > 0.0)
         } else {
@@ -3478,7 +3472,6 @@ impl Engine {
         voltage_lte: VoltageLteConfig<'_>,
         vbic_snapshot_cache: &[Option<BjtChargeSnapshot>],
         tolerances: NgspiceTruncationTolerances,
-        phase_context: bjt::BjtPhaseContext<'_>,
     ) -> Option<TrapezoidalOrderTrial> {
         let VoltageLteConfig {
             estimator: voltage_lte_estimator,
@@ -3527,7 +3520,6 @@ impl Engine {
                     charge_abstol,
                     trtol,
                 },
-                phase_context,
             );
             let b3soi_limit = circuit
                 .has_b3soi_devices()
@@ -4225,7 +4217,6 @@ Q1 n n 0 0 qmod
                     charge_abstol: 1.0e-14,
                     trtol: 7.0,
                 },
-                Default::default(),
             )
             .expect("charged legacy BJT branches report a limit");
             assert!(
@@ -4279,7 +4270,6 @@ Q1 n n 0 0 qmod
                 charge_abstol: 1.0e-14,
                 trtol: 7.0,
             },
-            Default::default(),
         )
         .expect("BJTtrunc walks CKTterr on a zero charge state too");
         assert!(
@@ -5046,7 +5036,6 @@ M1 d g s 0 VTRUNC W=1 L=1u
                 charge_abstol: 1.0e-14,
                 trtol: 7.0,
             },
-            Default::default(),
         );
 
         assert!(
@@ -5129,7 +5118,6 @@ VB b 0 -1
                 charge_abstol: 1.0e-14,
                 trtol: 7.0,
             },
-            Default::default(),
         );
 
         assert!(
@@ -5204,7 +5192,6 @@ J1 d g s PS area=1
                 charge_abstol: 1.0e-14,
                 trtol: 7.0,
             },
-            Default::default(),
         );
 
         assert!(

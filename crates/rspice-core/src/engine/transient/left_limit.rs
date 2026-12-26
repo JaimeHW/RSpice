@@ -38,7 +38,7 @@ pub(super) struct LeftLimitStep<'a> {
     pub baseline_diag_gmin: Value,
     pub initial_step: bool,
     pub final_step: bool,
-    pub retained_transport_bytes: usize,
+
     pub histories: TransientDeviceHistories<'a>,
     pub bsim4_trnqs_coeff: &'a CompanionCoefficients,
     /// The snapshots of the step's own trial; the event's are not used.
@@ -80,7 +80,6 @@ impl Engine {
             step.initial_step,
             step.final_step,
             Some(acceptance::NativeHistoryAcceptance {
-                retained_transport_bytes: step.retained_transport_bytes,
                 histories: TransientDeviceHistories {
                     bjt: &mut bjt,
                     jfet: &mut jfet,
@@ -94,7 +93,7 @@ impl Engine {
                 bsim4_trnqs_coeff: step.bsim4_trnqs_coeff,
                 snapshots: AcceptedReactiveSnapshots {
                     physical_event: None,
-                    left_limit_observation: true,
+
                     ..step.snapshots
                 },
                 scheduling: ReactiveBreakpointScheduling {

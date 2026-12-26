@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::device::semiconductor::AcceptedBjtChargeSnapshotCheckpoint;
-mod memory;
+
 mod storage;
 pub(super) use storage::reserve_values;
 
@@ -224,13 +224,10 @@ impl JfetTransientHistory {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(in crate::engine) struct BjtTransientHistory {
-    /// Physical transport memory is independent of Q/CQ integration epochs.
-    pub(super) phase: Vec<Option<rspice_veriloga_runtime::transport_delay::DelayBuffer>>,
     /// The excess-phase network of each transistor that has one. Restarts of
     /// the integration order leave it alone.
     pub(super) excess_phase: Vec<Option<bjt::excess_phase::ExcessPhaseState>>,
-    /// Analytic outgoing input slope at the latest physical event anchor.
-    pub(super) phase_outgoing_slopes: Vec<Option<Value>>,
+
     pub(super) vbe_prev: Vec<Value>,
     pub(super) vbe_prev_prev: Vec<Value>,
     pub(super) ibe_prev: Vec<Value>,
@@ -667,9 +664,7 @@ impl Engine {
             "BJT",
             bjt_count,
             &[
-                ("phase", bjt.phase.len()),
                 ("excess_phase", bjt.excess_phase.len()),
-                ("phase_outgoing_slopes", bjt.phase_outgoing_slopes.len()),
                 ("vbe_prev", bjt.vbe_prev.len()),
                 ("vbe_prev_prev", bjt.vbe_prev_prev.len()),
                 ("ibe_prev", bjt.ibe_prev.len()),
@@ -1707,9 +1702,7 @@ D1 b 0 DM
         let engine = Engine::default().resolved_for_netlist(&netlist);
         let circuit = engine.build_circuit(&netlist).expect("fixture builds");
         let bjt_history = BjtTransientHistory {
-            phase: vec![None],
             excess_phase: vec![None],
-            phase_outgoing_slopes: vec![None],
             vbe_prev: vec![1.0],
             vbe_prev_prev: vec![2.0],
             ibe_prev: vec![3.0],

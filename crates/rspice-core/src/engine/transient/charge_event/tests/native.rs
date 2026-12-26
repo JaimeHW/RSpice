@@ -1,9 +1,6 @@
 use super::*;
 use crate::device::Bjt;
-use crate::engine::transient::bjt::BjtPhaseTrial;
-use rspice_veriloga_runtime::transport_delay::{
-    DelayBuffer, DelayCheckpoint, DelayConfiguration, DelayTimeSide,
-};
+use crate::engine::transient::charge_event::circuit::DelayedCurrent;
 
 fn transistor(polarity: Value, private: bool) -> Bjt {
     let parameters = [
@@ -43,7 +40,7 @@ fn physical_sample(
     state: &[Value],
     options: &EventOptions,
     nodes: usize,
-    phase: Option<BjtPhaseTrial<'_>>,
+    delayed: Option<DelayedCurrent>,
 ) -> Result<EventSample> {
     let mut sample = EventSample::new(state.len(), options)?;
     bjt.stamp_periodic_fq(state, &mut sample.f, &mut sample.q);
@@ -55,45 +52,36 @@ fn physical_sample(
             sample.f.stamp(node, column, sign);
         }
     }
-    if let Some(phase) = phase {
+    if let Some(delayed) = delayed {
         let internal = bjt.mna_internal_state_at_solution(state);
-        let correction = phase.correction(bjt, &internal).map_err(error)?;
+        let forward = bjt.legacy_forward_transport_branch(&internal).unwrap();
         let terminals = [
             bjt.node_collector,
             bjt.node_base,
             bjt.node_emitter,
             bjt.node_substrate,
         ];
-        let super::super::super::bjt::BjtPhaseHistoryRef::Delay(history) = phase.history else {
-            panic!("physical event fixture requires exact-delay history");
-        };
-        let rate = history
-            .fixed_trajectory_slope(
-                phase.time,
-                phase.left_limit.unwrap(),
-                bjt.legacy_excess_phase_delay(),
-                DelayTimeSide::Outgoing,
-            )
-            .map_err(error)?;
         for (internal, external, sign) in [
-            (correction.pos_internal, correction.pos_external, 1.0),
-            (correction.neg_internal, correction.neg_external, -1.0),
+            (forward.pos_internal, forward.pos_external, 1.0),
+            (forward.neg_internal, forward.neg_external, -1.0),
         ] {
             let node = internal
                 .map(|index| bjt.mna_internal_node(index))
                 .or_else(|| external.map(|index| terminals[index]))
                 .unwrap_or(0);
-            sample.f.stamp_rhs(node, -sign * correction.current);
-            for (index, &derivative) in correction.d_internal.iter().enumerate() {
+            sample
+                .f
+                .stamp_rhs(node, -sign * (delayed.value - forward.current));
+            for (index, &derivative) in forward.d_internal.iter().enumerate() {
                 sample
                     .f
-                    .stamp(node, bjt.mna_internal_node(index), sign * derivative);
+                    .stamp(node, bjt.mna_internal_node(index), -sign * derivative);
             }
-            for (index, &derivative) in correction.d_external.iter().enumerate() {
-                sample.f.stamp(node, terminals[index], sign * derivative);
+            for (index, &derivative) in forward.d_external.iter().enumerate() {
+                sample.f.stamp(node, terminals[index], -sign * derivative);
             }
             if node != 0 {
-                sample.f_time[node - 1] += sign * rate;
+                sample.f_time[node - 1] += sign * delayed.rate;
             }
         }
     }
@@ -101,7 +89,7 @@ fn physical_sample(
 }
 
 #[test]
-fn charge_event_solves_native_coupled_bjt_charge_and_held_transport_history() {
+fn charge_event_solves_native_coupled_bjt_charge_and_a_held_delayed_current() {
     let options = options();
     for polarity in [1.0, -1.0] {
         let mut circuit = crate::CircuitData::new();
@@ -174,23 +162,10 @@ fn charge_event_solves_native_coupled_bjt_charge_and_held_transport_history() {
             .legacy_forward_transport_branch(&bjt.mna_internal_state_at_solution(&incoming))
             .unwrap()
             .current;
-        let delay = bjt.legacy_excess_phase_delay();
-        let mut history = DelayBuffer::new(0);
-        history
-            .restore_checkpoint(&DelayCheckpoint {
-                event_orders: Vec::new(),
-                configuration: Some(DelayConfiguration::Fixed { delay }),
-                samples: vec![(0.0, forward)],
-                left_limits: vec![],
-            })
-            .unwrap();
-        let checkpoint = history.checkpoint();
-        let phase = BjtPhaseTrial {
-            history: (&history).into(),
-            time: delay,
-            left_limit: Some(forward),
-            incoming_from: None,
-        };
+        let delayed = Some(DelayedCurrent {
+            value: forward,
+            rate: 0.0,
+        });
         let mut outgoing_sources = sources.clone();
         let EventVoltageEquation::Affine { value, .. } = &mut outgoing_sources[1].equation else {
             panic!("expected an affine base source");
@@ -212,17 +187,12 @@ fn charge_event_solves_native_coupled_bjt_charge_and_held_transport_history() {
                 &incoming_sample.q.values,
                 &options,
                 &NoAbort,
-                |state, _| physical_sample(&mut bjt, state, &options, nodes, Some(phase)),
+                |state, _| physical_sample(&mut bjt, state, &options, nodes, delayed),
             )
             .unwrap();
         close(outgoing.solution[1], 0.64 * polarity, 1e-12);
-        assert_eq!(
-            history.checkpoint(),
-            checkpoint,
-            "private event probes changed accepted delay history"
-        );
         let sample =
-            physical_sample(&mut bjt, &outgoing.solution, &options, nodes, Some(phase)).unwrap();
+            physical_sample(&mut bjt, &outgoing.solution, &options, nodes, delayed).unwrap();
         for row in 0..nodes {
             let mut charge = sample.q.values[row] - incoming_sample.q.values[row];
             let mut current = sample.f.values[row] + sample.q_time[row];
@@ -243,7 +213,7 @@ fn charge_event_solves_native_coupled_bjt_charge_and_held_transport_history() {
 }
 
 #[test]
-fn flux_event_retains_active_gp_transport_memory_in_finite_terminal_currents() {
+fn flux_event_retains_the_delayed_gp_current_in_finite_terminal_currents() {
     let options = options();
     for polarity in [1.0, -1.0] {
         let mut circuit = crate::CircuitData::new();
@@ -260,28 +230,17 @@ fn flux_event_retains_active_gp_transport_memory_in_finite_terminal_currents() {
         let mut incoming = [0.0; 8];
         incoming[..3].copy_from_slice(&[2.0 * polarity, 0.6 * polarity, 0.0]);
         // Before t=0, B is clamped at 0.55 V and the RL load is at DC.
-        // The first clamp jump to 0.6 V is still in flight through GP delay.
+        // The delayed current has not moved yet since the clamp went to 0.6 V.
         let mut previous = incoming;
         previous[1] = 0.55 * polarity;
         let delayed_forward = bjt
             .legacy_forward_transport_branch(&bjt.mna_internal_state_at_solution(&previous))
             .unwrap()
             .current;
-        let incoming_forward = bjt
-            .legacy_forward_transport_branch(&bjt.mna_internal_state_at_solution(&incoming))
-            .unwrap()
-            .current;
-        let mut history = DelayBuffer::new(0);
-        history
-            .accept_discontinuity(0.0, delayed_forward, incoming_forward, delay, None)
-            .unwrap();
-        let checkpoint = history.checkpoint();
-        let phase = BjtPhaseTrial {
-            history: (&history).into(),
-            time,
-            left_limit: Some(incoming_forward),
-            incoming_from: None,
-        };
+        let delayed = Some(DelayedCurrent {
+            value: delayed_forward,
+            rate: 0.0,
+        });
         let inductance = 2.5e-6;
         let resistance = 20.0;
         // Exact RL trajectory during the constant 0.6-V interval.
@@ -289,13 +248,13 @@ fn flux_event_retains_active_gp_transport_memory_in_finite_terminal_currents() {
             * (0.6 / resistance
                 + ((0.55 - 0.6) / resistance) * (-resistance * time / inductance).exp());
         incoming[3] = incoming[1] - resistance * incoming[4];
-        let sampler = |bjt: &mut Bjt, state: &[Value], phase| {
-            let mut sample = physical_sample(bjt, state, &options, nodes, phase)?;
+        let sampler = |bjt: &mut Bjt, state: &[Value], delayed| {
+            let mut sample = physical_sample(bjt, state, &options, nodes, delayed)?;
             branch(&mut sample.f, state, 2, 4, 1.0 / resistance);
             super::flux::inductor(&mut sample, state, 4, 0, 4, inductance);
             Ok::<_, SimulationError>(sample)
         };
-        let input = sampler(&mut bjt, &incoming, Some(phase)).unwrap();
+        let input = sampler(&mut bjt, &incoming, delayed).unwrap();
         for (index, &current) in input.f.values.iter().take(3).enumerate() {
             incoming[5 + index] = -current;
         }
@@ -356,7 +315,7 @@ fn flux_event_retains_active_gp_transport_memory_in_finite_terminal_currents() {
                 &input.q.values,
                 &options,
                 &NoAbort,
-                |state, _| sampler(&mut bjt, state, Some(phase)),
+                |state, _| sampler(&mut bjt, state, delayed),
             )
             .unwrap();
         let instantaneous = topology
@@ -417,6 +376,5 @@ fn flux_event_retains_active_gp_transport_memory_in_finite_terminal_currents() {
         {
             close(*actual, *expected, 1e-25);
         }
-        assert_eq!(history.checkpoint(), checkpoint);
     }
 }

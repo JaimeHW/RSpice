@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) fn prepare(
     circuit: &crate::CircuitData,
-    history: &BjtTransientHistory,
     step: &PhysicalEventStep<'_>,
     sampler: &PreparedEventCircuit<'_>,
     options: &charge_event::EventOptions,
@@ -17,20 +16,19 @@ pub(super) fn prepare(
             "nonlinear or delayed state in constant-linear transition",
         ));
     }
-    let startup = matches!(step.phase_events, PhysicalEventOrders::Startup(_));
+    let startup = matches!(step.causes, PhysicalEventCauses::Startup { .. });
     // The source clocks of the event's run are processed with it (see
-    // `PhysicalEventOrders::FromCauses`); an earlier one was skipped.
-    if let PhysicalEventOrders::FromCauses {
+    // `PhysicalEventCauses::Scheduled`); an earlier one was skipped.
+    if let PhysicalEventCauses::Scheduled {
         sources,
         accepted_time,
         landing_from,
-        ..
-    } = &step.phase_events
+    } = &step.causes
         && (!accepted_time.is_finite()
             || *accepted_time < 0.0
             || *accepted_time >= *landing_from
             || *landing_from > step.time
-            || !orders::interval_reaches(*accepted_time, step.dt, step.time)
+            || !causes::interval_reaches(*accepted_time, step.dt, step.time)
             || sources
                 .next_after(*accepted_time, step.time)?
                 .is_some_and(|time| time < *landing_from))
@@ -107,14 +105,12 @@ pub(super) fn prepare(
         bjt: PreparedBjtHistory {
             values: Vec::new(),
             dt: step.dt,
-            accepted_time: step.time,
         },
         capacitors,
         windings,
         diodes: Vec::new(),
         lines: Vec::new(),
-        left_limits: Vec::new(),
-        phase_anchors: phase_anchors(history),
+        excess_phase: Vec::new(),
         device_impulses,
         descriptor_impulses: Some(descriptor_impulses),
     })

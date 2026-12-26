@@ -227,11 +227,6 @@ macro_rules! physical_source {
                     }),
                 )
             }
-
-            #[doc(hidden)]
-            pub fn physical_time_is_stationary(&self) -> bool {
-                self.physical_time_program().is_some() && constant_over_time(&self.ast)
-            }
         }
     };
 }
@@ -274,7 +269,6 @@ mod tests {
                     .evaluate(&context, &NoAbort)
                     .is_ok()
             );
-            assert!(!source.physical_time_is_stationary());
         }
         for expression in [
             "v(n)",
@@ -291,8 +285,6 @@ mod tests {
             assert!(voltage.physical_time_program().is_none(), "{expression}");
             assert!(current.physical_time_program().is_none(), "{expression}");
         }
-        let source = BehavioralCurrentSource::new("b".into(), 1, 0, "sin(1)+temper/1000").unwrap();
-        assert!(source.physical_time_is_stationary());
     }
 
     fn nodal_source(expression: &str, dialect: ExpressionDialect) -> BehavioralCurrentSource {

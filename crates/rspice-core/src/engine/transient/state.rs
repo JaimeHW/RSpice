@@ -305,7 +305,6 @@ impl Engine {
                 jfet_history.normalize_for_order_one(hinted_max_step);
             }
             Some(mut replacement) => {
-                replacement.phase = std::mem::take(&mut bjt_history.phase);
                 replacement.excess_phase = std::mem::take(&mut bjt_history.excess_phase);
                 *bjt_history = replacement;
                 bjt_history.accepted_dt_prev = hinted_max_step;
@@ -1162,10 +1161,8 @@ impl Engine {
         history: &BjtTransientHistory,
         vbic_snapshot_cache: &mut [Option<BjtChargeSnapshot>],
         xyce_one_step_order2: bool,
-        phase_context: bjt::BjtPhaseContext<'_>,
         defer_promoted: bool,
     ) -> Result<(), SimulationError> {
-        let phase = phase_context.bind(history)?;
         let TransientCompanionStamp {
             circuit,
             matrix,
@@ -1209,7 +1206,7 @@ impl Engine {
                     coeff,
                     dt,
                     history,
-                    phase.trial(idx, time),
+                    history.trial(idx, time),
                     xyce_one_step_order2,
                 )?;
                 continue;
@@ -1230,7 +1227,7 @@ impl Engine {
                 bjt,
                 [vc, vb, ve, vs],
                 BjtChargeStep {
-                    phase: phase.trial(idx, time),
+                    phase: history.trial(idx, time),
                     coeff,
                     dt,
                     q_prev: &history.charge_q_prev[idx],
@@ -1252,8 +1249,7 @@ impl Engine {
                 )));
             };
 
-            if history.phase[idx].is_none()
-                && history.excess_phase[idx].is_none()
+            if history.excess_phase[idx].is_none()
                 && !snapshot.branches.iter().any(BjtChargeBranch::is_active)
             {
                 vbic_snapshot_cache[idx] = None;
@@ -1263,7 +1259,7 @@ impl Engine {
                 bjt,
                 &snapshot,
                 BjtChargeStep {
-                    phase: phase.trial(idx, time),
+                    phase: history.trial(idx, time),
                     coeff,
                     dt,
                     q_prev: &history.charge_q_prev[idx],
@@ -2465,9 +2461,7 @@ mod tests {
             vrs: 47.0,
         };
         let mut bjt_history = BjtTransientHistory {
-            phase: vec![None],
             excess_phase: vec![None],
-            phase_outgoing_slopes: vec![None],
             vbe_prev: vec![1.0],
             vbe_prev_prev: vec![-1.0],
             ibe_prev: vec![101.0],

@@ -2,33 +2,6 @@
 
 use super::*;
 use crate::device::BjtType;
-use rspice_veriloga_runtime::transport_delay::DelayAcceptanceError;
-
-pub(super) fn phase_acceptance_error(
-    instance: &str,
-    error: DelayAcceptanceError,
-) -> SimulationError {
-    match error {
-        DelayAcceptanceError::Validation(detail) => {
-            SimulationError::Circuit(format!("BJT '{instance}' phase history: {detail}"))
-        }
-        DelayAcceptanceError::RecordLimit { requested, limit } => {
-            SimulationError::DeviceResourceLimit {
-                instance: instance.into(),
-                source: crate::ResourceLimitError {
-                    resource: crate::ResourceKind::TransportHistoryRecords,
-                    requested,
-                    limit,
-                },
-            }
-        }
-        DelayAcceptanceError::Allocation { bytes, source } => SimulationError::Allocation {
-            object: "BJT phase-history growth",
-            bytes,
-            source,
-        },
-    }
-}
 
 pub(in crate::engine::transient) fn excess_phase_error(
     bjt: &crate::device::Bjt,
@@ -60,37 +33,6 @@ impl Engine {
                 Some(state)
             };
         }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub(in crate::engine) fn initialize_bjt_phase_history(
-        circuit: &crate::circuit::CircuitData,
-        history: &mut BjtTransientHistory,
-    ) -> Result<(), SimulationError> {
-        let mut phase = Vec::new();
-        for (index, bjt) in circuit.bjts.devices.iter().enumerate() {
-            let delay = bjt.legacy_excess_phase_delay();
-            if delay == 0.0 {
-                phase.push(None);
-                continue;
-            }
-            let forward = bjt
-                .legacy_forward_transport_branch(&history.dynamic_internal_prev[index])
-                .ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        "BJT '{}' has no GP forward transport",
-                        bjt.name
-                    ))
-                })?;
-            let mut buffer = rspice_veriloga_runtime::transport_delay::DelayBuffer::new(4);
-            buffer
-                .accept_sample(0.0, forward.current, delay, None)
-                .map_err(|error| phase_acceptance_error(&bjt.name, error))?;
-            phase.push(Some(buffer));
-        }
-        history.phase_outgoing_slopes = vec![None; phase.len()];
-        history.phase = phase;
         Ok(())
     }
 
@@ -126,25 +68,15 @@ impl BjtTransientHistory {
         self.accepted_dt_prev_prev = std::mem::replace(&mut self.accepted_dt_prev, dt);
     }
 
-    pub(in crate::engine::transient) fn phase_trial(
+    /// The excess phase of one transistor in a step that ends at `time`.
+    pub(in crate::engine::transient) fn trial(
         &self,
         index: usize,
         time: Value,
     ) -> Option<BjtPhaseTrial<'_>> {
-        let history = self.phase[index]
+        self.excess_phase[index]
             .as_ref()
-            .map(BjtPhaseHistoryRef::Delay)
-            .or_else(|| {
-                self.excess_phase[index]
-                    .as_ref()
-                    .map(BjtPhaseHistoryRef::Network)
-            });
-        history.map(|history| BjtPhaseTrial {
-            history,
-            time,
-            left_limit: None,
-            incoming_from: None,
-        })
+            .map(|network| BjtPhaseTrial { network, time })
     }
 }
 
@@ -163,60 +95,17 @@ pub(in crate::engine::transient) struct BjtChargeStep<'a> {
     pub phase: Option<BjtPhaseTrial<'a>>,
 }
 
-/// Accepted transport memory read by one speculative electrical timepoint.
-/// The nonlinear solve cannot append, replace, or prune that memory.
+/// The accepted excess-phase network one trial step to `time` starts from.
+/// The nonlinear solve cannot change it.
 #[derive(Clone, Copy)]
 pub(in crate::engine::transient) struct BjtPhaseTrial<'a> {
-    pub history: BjtPhaseHistoryRef<'a>,
+    pub network: &'a excess_phase::ExcessPhaseState,
     pub time: Value,
-    /// Forward transport from a separately solved incoming electrical state.
-    /// Right-side Newton probes hold this value fixed through every private
-    /// solve, reduction and promoted stamp. It is never a mutable history or
-    /// a value inferred from the current right-side iterate.
-    pub left_limit: Option<Value>,
-    /// Select the incoming side of delayed events during the left equation
-    /// solve: the first physical clock the solve's landing serves
-    /// (`arrival::incoming_clocks`). An incoming solve has no held outgoing
-    /// input endpoint.
-    pub incoming_from: Option<Value>,
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::engine::transient) enum BjtPhaseHistoryRef<'a> {
-    Delay(&'a rspice_veriloga_runtime::transport_delay::DelayBuffer),
-    Network(&'a excess_phase::ExcessPhaseState),
-}
-
-impl<'a> From<&'a rspice_veriloga_runtime::transport_delay::DelayBuffer>
-    for BjtPhaseHistoryRef<'a>
-{
-    fn from(history: &'a rspice_veriloga_runtime::transport_delay::DelayBuffer) -> Self {
-        Self::Delay(history)
-    }
 }
 
 impl BjtPhaseTrial<'_> {
-    /// The previous accepted phase current is a physical static DAE term.
-    /// OneStep's half-current history must include it even though the generic
-    /// static device sampler has no access to the engine's transport memory.
-    fn accepted_correction_current(self, bjt: &crate::device::Bjt) -> Result<Value, String> {
-        let history = match self.history {
-            BjtPhaseHistoryRef::Delay(history) => history,
-            BjtPhaseHistoryRef::Network(network) => {
-                return Ok(network.states[1] - network.input);
-            }
-        };
-        let (time, forward) = history
-            .accepted_samples()
-            .next_back()
-            .ok_or("GP phase has no accepted forward-current sample")?;
-        Ok(history
-            .difference_with_coefficients(time, forward, bjt.legacy_excess_phase_delay(), None)?
-            .output)
-    }
-
-    /// Stamp the phase companion into each of `targets` from one evaluation
-    /// of the transport history.
+    /// Stamp the phase companion into each of `targets` from one step of the
+    /// network.
     pub(in crate::engine::transient) fn stamp_promoted<
         N: crate::device::MatrixStamper,
         C: crate::device::MatrixStamper,
@@ -229,8 +118,10 @@ impl BjtPhaseTrial<'_> {
         let internal = bjt.mna_internal_state();
         let mut correction = self.correction(bjt, &internal)?;
         let weight = if xyce_one_step_order2 {
-            correction.current =
-                0.5 * correction.current + 0.5 * self.accepted_correction_current(bjt)?;
+            // OneStep's static term is half at each end of the step, and the
+            // generic static sampler does not know the accepted network.
+            let accepted = self.network.states[1] - self.network.input;
+            correction.current = 0.5 * correction.current + 0.5 * accepted;
             for derivative in correction
                 .d_internal
                 .iter_mut()
@@ -264,44 +155,13 @@ impl BjtPhaseTrial<'_> {
         bjt: &crate::device::Bjt,
         internal: &[Value; BJT_INTERNAL_STATE_DIM],
     ) -> Result<crate::device::semiconductor::BjtCurrentBranch, String> {
-        if self.incoming_from.is_some() && self.left_limit.is_some() {
-            return Err("incoming GP phase trial cannot hold an outgoing input endpoint".into());
-        }
         let mut branch = bjt
             .legacy_forward_transport_branch(internal)
-            .ok_or_else(|| {
-                "GP transport history was attached to a different BJT model".to_owned()
-            })?;
-        let delay = bjt.legacy_excess_phase_delay();
-        if !delay.is_finite() || delay <= 0.0 {
-            return Err("GP transport requires a finite positive nominal phase delay".into());
-        }
-        let history = match self.history {
-            BjtPhaseHistoryRef::Delay(history) => history,
-            BjtPhaseHistoryRef::Network(network) => {
-                let step = network.step(self.time, branch.current)?;
-                branch.current = step.correction;
-                for derivative in branch.d_internal.iter_mut().chain(&mut branch.d_external) {
-                    *derivative *= step.correction_slope;
-                }
-                return Ok(branch);
-            }
-        };
-        let retained_delay = history.small_signal_delay(self.time, branch.current, delay, None)?;
-        if retained_delay.to_bits() != delay.to_bits() {
-            return Err("GP transport history belongs to a different nominal phase delay".into());
-        }
-        let evaluation = if let Some(from) = self.incoming_from {
-            let clock = arrival::incoming_clocks(history, from, self.time)?.value;
-            history.difference_before_arrival(clock, branch.current, delay, None)?
-        } else if let Some(left) = self.left_limit {
-            history.difference_at_discontinuity(self.time, left, branch.current, delay, None)?
-        } else {
-            history.difference_with_coefficients(self.time, branch.current, delay, None)?
-        };
-        branch.current = evaluation.output;
+            .ok_or("an excess-phase network belongs to another BJT model")?;
+        let step = self.network.step(self.time, branch.current)?;
+        branch.current = step.correction;
         for derivative in branch.d_internal.iter_mut().chain(&mut branch.d_external) {
-            *derivative = evaluation.apply_input_derivative(*derivative)?;
+            *derivative *= step.correction_slope;
         }
         Ok(branch)
     }
@@ -331,11 +191,8 @@ pub(in crate::engine::transient) struct BjtCompanionSystem<'a> {
     pub z_e: &'a mut [Value; BJT_EXTERNAL_STATE_DIM],
 }
 
-pub(in crate::engine::transient) mod arrival;
-mod event_context;
 pub(in crate::engine::transient) mod excess_phase;
-pub(in crate::engine::transient) mod interpolation;
-pub(in crate::engine) use event_context::BjtPhaseContext;
+
 mod linearization;
 mod snapshot;
 

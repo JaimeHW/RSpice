@@ -28,13 +28,13 @@ impl PreparedEventCircuit<'_> {
         time: Value,
         source_side: SourceTimeSide,
         state: &[Value],
-        phase: &[Option<EventPhase<'_>>],
+        delayed: &[Option<DelayedCurrent>],
         options: &EventOptions,
         abort: &dyn AbortSignal,
     ) -> Result<EventSample> {
         let retained = self.retained_structure_values();
         with_retained_values(options, retained, |bounded| {
-            self.sample_inner(time, source_side, state, phase, bounded, abort)
+            self.sample_inner(time, source_side, state, delayed, bounded, abort)
         })
     }
 
@@ -43,7 +43,7 @@ impl PreparedEventCircuit<'_> {
         time: Value,
         source_side: SourceTimeSide,
         state: &[Value],
-        phase: &[Option<EventPhase<'_>>],
+        delayed: &[Option<DelayedCurrent>],
         options: &EventOptions,
         abort: &dyn AbortSignal,
     ) -> Result<EventSample> {
@@ -54,9 +54,9 @@ impl PreparedEventCircuit<'_> {
             state.len(),
             options.limits.max_matrix_unknowns,
         )?;
-        let history_side = side(source_side)?;
+        require_event_side(source_side)?;
         self.validate_state(state)?;
-        if !time.is_finite() || time < 0.0 || phase.len() != self.models.len() {
+        if !time.is_finite() || time < 0.0 || delayed.len() != self.models.len() {
             return Err(error("invalid event time or GP history population"));
         }
         let mut sample = EventSample::new(state.len(), options)?;
@@ -346,7 +346,7 @@ impl PreparedEventCircuit<'_> {
                 }
             }
         }
-        for (index, (model, history)) in self.models.iter_mut().zip(phase).enumerate() {
+        for (index, (model, delayed)) in self.models.iter_mut().zip(delayed).enumerate() {
             check_abort(abort)?;
             model.stamp_periodic_fq_with_forward_limit(
                 state,
@@ -363,18 +363,14 @@ impl PreparedEventCircuit<'_> {
                     column - 1,
                 );
             }
-            let delay = model.legacy_excess_phase_delay();
-            match (delay == 0.0, history) {
-                (true, None) => {}
-                (false, Some(history)) => {
-                    stamp_phase(model, state, time, *history, history_side, &mut sample)?
-                }
-                _ => {
-                    return Err(error(format!(
-                        "BJT '{}' GP history does not match its phase model",
-                        model.name
-                    )));
-                }
+            if delayed.is_some() != (model.legacy_excess_phase_delay() != 0.0) {
+                return Err(error(format!(
+                    "the excess phase of BJT '{}' does not match its model",
+                    model.name
+                )));
+            }
+            if let Some(delayed) = delayed {
+                stamp_delayed_current(model, state, *delayed, &mut sample)?;
             }
         }
         self.stamp_ccvs_current_rows(&mut sample, state, abort)?;
@@ -386,55 +382,18 @@ impl PreparedEventCircuit<'_> {
     }
 }
 
-fn stamp_phase(
+/// The delayed current flows where the model has stamped the prompt one.
+fn stamp_delayed_current(
     model: &Bjt,
     state: &[Value],
-    time: Value,
-    phase: EventPhase<'_>,
-    side: DelayTimeSide,
+    delayed: DelayedCurrent,
     sample: &mut EventSample,
 ) -> Result<()> {
-    let failure = |detail: String| error(format!("BJT '{}': {detail}", model.name));
-    let delay = model.legacy_excess_phase_delay();
-    if phase.history.accepted_sample_count() == 0 || !phase.endpoint.is_finite() {
-        return Err(failure(
-            "event history requires an accepted anchor and a finite incoming input".into(),
-        ));
-    }
-    let retained = phase
-        .history
-        .small_signal_delay(time, phase.endpoint, delay, None)
-        .map_err(&failure)?;
-    if retained.to_bits() != delay.to_bits() {
-        return Err(failure(
-            "event history belongs to another nominal delay".into(),
-        ));
-    }
-    let mut branch = model
+    let failure = |detail: &str| error(format!("BJT '{}': {detail}", model.name));
+    let forward = model
         .legacy_forward_transport_branch(&model.mna_internal_state_at_solution(state))
-        .ok_or_else(|| failure("missing GP forward-current equation".into()))?;
-    let clocks = phase.clocks(time, side).map_err(&failure)?;
-    let evaluation = phase
-        .history
-        .difference_at_discontinuity_on_side(
-            clocks.value,
-            phase.endpoint,
-            branch.current,
-            delay,
-            None,
-            side,
-        )
-        .map_err(&failure)?;
-    branch.current = evaluation.output;
-    for derivative in branch.d_internal.iter_mut().chain(&mut branch.d_external) {
-        *derivative = evaluation
-            .apply_input_derivative(*derivative)
-            .map_err(&failure)?;
-    }
-    let rate = phase
-        .history
-        .fixed_trajectory_slope(clocks.slope, phase.endpoint, delay, side)
-        .map_err(&failure)?;
+        .ok_or_else(|| failure("missing GP forward-current equation"))?;
+    let correction = delayed.value - forward.current;
     let terminals = [
         model.node_collector,
         model.node_base,
@@ -443,20 +402,20 @@ fn stamp_phase(
     ];
     let (positive, negative) = model
         .legacy_forward_transport_nodes()
-        .ok_or_else(|| failure("missing prepared GP current port".into()))?;
+        .ok_or_else(|| failure("missing prepared GP current port"))?;
     for (row, sign) in [(positive, 1.0), (negative, -1.0)] {
-        sample.f.stamp_rhs(row, -sign * branch.current);
-        for (index, &derivative) in branch.d_internal.iter().enumerate() {
+        sample.f.stamp_rhs(row, -sign * correction);
+        for (index, &derivative) in forward.d_internal.iter().enumerate() {
             sample
                 .f
-                .stamp(row, model.mna_internal_node(index), sign * derivative);
+                .stamp(row, model.mna_internal_node(index), -sign * derivative);
         }
-        for (index, &derivative) in branch.d_external.iter().enumerate() {
-            sample.f.stamp(row, terminals[index], sign * derivative);
+        for (index, &derivative) in forward.d_external.iter().enumerate() {
+            sample.f.stamp(row, terminals[index], -sign * derivative);
         }
         if row != 0 {
             sample.f_time[row - 1] =
-                sum([(sample.f_time[row - 1], 1.0), (rate, sign)].into_iter())?;
+                sum([(sample.f_time[row - 1], 1.0), (delayed.rate, sign)].into_iter())?;
         }
     }
     Ok(())

@@ -176,11 +176,11 @@ pub use engine::{
 pub use engine::{
     ContinuationAid, ContinuationFailure, ContinuationStage, ConvergenceConfig, ConvergencePreset,
     DampingStrategy, ElaborationError, ElaborationErrorKind, Engine, EngineHealthReport,
-    GpTransientPhaseModel, JfetLevel2Model, MaterializationMismatchError, OutputCommitError,
-    OutputCommitPhase, PersistenceIncompatibleError, RequestedSignalUnavailableError,
-    ResultSchemaMismatchError, SimulationConfig, SimulationConfigError, SimulationConfigOverrides,
-    SimulationError, SimulationErrorCategory, SimulationErrorCode, SimulationErrorDescriptor,
-    SpiceDialect, UnsupportedCapabilityError, XyceTraInterpolation, resolve_simulation_config,
+    JfetLevel2Model, MaterializationMismatchError, OutputCommitError, OutputCommitPhase,
+    PersistenceIncompatibleError, RequestedSignalUnavailableError, ResultSchemaMismatchError,
+    SimulationConfig, SimulationConfigError, SimulationConfigOverrides, SimulationError,
+    SimulationErrorCategory, SimulationErrorCode, SimulationErrorDescriptor, SpiceDialect,
+    UnsupportedCapabilityError, XyceTraInterpolation, resolve_simulation_config,
 };
 pub use netlist::Netlist;
 pub use resource::{ResourceKind, ResourceLimitError, ResourceLimits};

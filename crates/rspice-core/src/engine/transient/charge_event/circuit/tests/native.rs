@@ -2,6 +2,20 @@ use super::*;
 
 mod current_coupling;
 
+/// The forward current of the only transistor at `state`.
+fn forward_current(sampler: &PreparedEventCircuit<'_>, state: &[Value]) -> Value {
+    let model = &sampler.models()[0];
+    model
+        .legacy_forward_transport_branch(&model.mna_internal_state_at_solution(state))
+        .unwrap()
+        .current
+}
+
+/// A network that has settled at a forward current.
+fn settled(value: Value) -> [Option<DelayedCurrent>; 1] {
+    [Some(DelayedCurrent { value, rate: 0.0 })]
+}
+
 #[test]
 fn dependent_flux_keeps_every_original_storage_and_voltage_audit() {
     let (circuit, incoming) = dc(
@@ -86,31 +100,15 @@ fn prepared_event_circuit_solves_biased_gp_jump_with_canonical_rbi_ports() {
         let before = original.accepted_nonlinear_checkpoint().unwrap();
         let mut sampler =
             PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options, &NoAbort).unwrap();
-        let forward = sampler.forward_inputs(&incoming, &NoAbort).unwrap()[0].unwrap();
+        let forward = forward_current(&sampler, &incoming);
         assert!(forward.abs() > 1e-8);
-        let mut history = DelayBuffer::new(0);
-        history
-            .restore_checkpoint(&DelayCheckpoint {
-                event_orders: Vec::new(),
-                configuration: Some(DelayConfiguration::Fixed {
-                    delay: original.legacy_excess_phase_delay(),
-                }),
-                samples: vec![(0.0, forward)],
-                left_limits: vec![],
-            })
-            .unwrap();
-        let checkpoint = history.checkpoint();
-        let phase = [Some(EventPhase {
-            history: &history,
-            endpoint: forward,
-            incoming_from: None,
-        })];
+        let delayed = settled(forward);
         let left = sampler
             .sample(
                 1.0,
                 SourceTimeSide::LeftLimit,
                 &incoming,
-                &phase,
+                &delayed,
                 &options,
                 &NoAbort,
             )
@@ -143,7 +141,7 @@ fn prepared_event_circuit_solves_biased_gp_jump_with_canonical_rbi_ports() {
                     1.0,
                     SourceTimeSide::RightLimit,
                     state,
-                    &phase,
+                    &delayed,
                     &options,
                     &NoAbort,
                 )
@@ -151,7 +149,6 @@ fn prepared_event_circuit_solves_biased_gp_jump_with_canonical_rbi_ports() {
             .unwrap();
         let b = circuit.get_node_by_name("b").unwrap() - 1;
         close(outgoing.solution[b], 0.64 * polarity, 1e-12);
-        assert_eq!(history.checkpoint(), checkpoint);
         assert_eq!(original.accepted_nonlinear_checkpoint().unwrap(), before);
     }
 }
@@ -188,28 +185,14 @@ fn bug805(text: &str) {
     let options = options();
     let mut sampler =
         PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options, &NoAbort).unwrap();
-    let forward = sampler.forward_inputs(&incoming, &NoAbort).unwrap()[0].unwrap();
-    let mut history = DelayBuffer::new(0);
-    history
-        .restore_checkpoint(&DelayCheckpoint {
-            event_orders: Vec::new(),
-            configuration: Some(DelayConfiguration::Fixed { delay }),
-            samples: vec![(0.0, forward)],
-            left_limits: vec![],
-        })
-        .unwrap();
-    let checkpoint = history.checkpoint();
-    let phase = [Some(EventPhase {
-        history: &history,
-        endpoint: forward,
-        incoming_from: None,
-    })];
+    let forward = forward_current(&sampler, &incoming);
+    let delayed = settled(forward);
     let left = sampler
         .sample(
             0.0,
             SourceTimeSide::LeftLimit,
             &incoming,
-            &phase,
+            &delayed,
             &options,
             &NoAbort,
         )
@@ -247,7 +230,7 @@ fn bug805(text: &str) {
                 0.0,
                 SourceTimeSide::RightLimit,
                 state,
-                &phase,
+                &delayed,
                 &options,
                 &NoAbort,
             )
@@ -266,7 +249,6 @@ fn bug805(text: &str) {
         1e-5,
     );
     assert!(outgoing.source_impulses.iter().all(|q| q.abs() < 1e-23));
-    assert_eq!(history.checkpoint(), checkpoint);
     assert_eq!(model.accepted_nonlinear_checkpoint().unwrap(), before);
 }
 
@@ -293,7 +275,7 @@ fn prepared_event_circuit_bug805_original_alias_3_startup() {
 }
 
 #[test]
-fn prepared_event_circuit_gp_uses_held_physical_jacobian_and_both_history_sides() {
+fn prepared_event_circuit_gp_uses_held_physical_jacobian_on_both_sides() {
     for (kind, polarity) in [("NPN", 1.0), ("PNP", -1.0)] {
         let (circuit, mut state) = dc(&format!(
             "held GP event\nVc c 0 {}\nVb b 0 {}\nVe e 0 0\nQ1 c b e qm\n.model qm {kind}(IS=1e-16 BF=100 VAF=20 TF=1n PTF=30 CJE=1p CJC=.2p)\n.end\n",
@@ -303,78 +285,53 @@ fn prepared_event_circuit_gp_uses_held_physical_jacobian_and_both_history_sides(
         let options = options();
         let original = &circuit.bjts.devices[0];
         let before = original.accepted_nonlinear_checkpoint().unwrap();
-        let delay = original.legacy_excess_phase_delay();
         let mut sampler =
             PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options, &NoAbort).unwrap();
         let b = circuit.get_node_by_name("b").unwrap() - 1;
         let c = circuit.get_node_by_name("c").unwrap() - 1;
-        let mut input_at = |base| {
+        let mut forward_at = |base| {
             state[b] = polarity * base;
-            sampler.forward_inputs(&state, &NoAbort).unwrap()[0].unwrap()
+            forward_current(&sampler, &state)
         };
-        let start = input_at(0.55);
-        let left = input_at(0.57);
-        let right = input_at(0.60);
-        let endpoint = input_at(0.62);
-        let present = input_at(0.64);
-        let mut history = DelayBuffer::new(0);
-        history
-            .restore_checkpoint(&DelayCheckpoint {
-                event_orders: Vec::new(),
-                configuration: Some(DelayConfiguration::Fixed { delay }),
-                samples: vec![(0.0, start)],
-                left_limits: vec![],
-            })
-            .unwrap();
-        history
-            .accept_discontinuity(delay, left, right, delay, None)
-            .unwrap();
-        let checkpoint = history.checkpoint();
-        let phase = [Some(EventPhase {
-            history: &history,
-            endpoint,
-            incoming_from: None,
+        let earlier = forward_at(0.6);
+        let present = forward_at(0.64);
+        let rate = 2.5 * earlier;
+        let delayed = [Some(DelayedCurrent {
+            value: earlier,
+            rate,
         })];
-        let time = 2.0 * delay;
+        let time = 1e-9;
         let mut quasistatic = EventSample::new(state.len(), &options).unwrap();
         sampler.models[0].stamp_periodic_fq(&state, &mut quasistatic.f, &mut quasistatic.q);
-        for (side, delayed, rate) in [
-            (SourceTimeSide::LeftLimit, left, (left - start) / delay),
-            (
-                SourceTimeSide::RightLimit,
-                right,
-                (endpoint - right) / delay,
-            ),
-        ] {
+        for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
             let sample = sampler
-                .sample(time, side, &state, &phase, &options, &NoAbort)
+                .sample(time, side, &state, &delayed, &options, &NoAbort)
                 .unwrap();
             close(
                 sample.f.values[c] - quasistatic.f.values[c],
-                delayed - present,
+                earlier - present,
                 1e-16,
             );
-            close(sample.f_time[c], rate, 1e-6);
-            // Perturb the present input while independently holding the
-            // incoming endpoint fixed. This distinguishes -JF from (a-1)JF.
+            close(sample.f_time[c], rate, 1e-20);
+            // The delayed current is held, so the prompt one and its
+            // derivatives cancel out of the collector equation.
             let step = 1e-7;
             let mut plus = state.clone();
             let mut minus = state.clone();
             plus[b] += step;
             minus[b] -= step;
             let fp = sampler
-                .sample(time, side, &plus, &phase, &options, &NoAbort)
+                .sample(time, side, &plus, &delayed, &options, &NoAbort)
                 .unwrap()
                 .f
                 .values[c];
             let fm = sampler
-                .sample(time, side, &minus, &phase, &options, &NoAbort)
+                .sample(time, side, &minus, &delayed, &options, &NoAbort)
                 .unwrap()
                 .f
                 .values[c];
             close(entry(&sample.f, c, b), (fp - fm) / (2.0 * step), 1e-9);
         }
-        assert_eq!(history.checkpoint(), checkpoint);
         assert_eq!(original.accepted_nonlinear_checkpoint().unwrap(), before);
         assert!(
             sampler
@@ -387,34 +344,6 @@ fn prepared_event_circuit_gp_uses_held_physical_jacobian_and_both_history_sides(
                     &NoAbort
                 )
                 .is_err()
-        );
-        let mut wrong = DelayBuffer::new(0);
-        wrong
-            .restore_checkpoint(&DelayCheckpoint {
-                event_orders: Vec::new(),
-                configuration: Some(DelayConfiguration::Fixed { delay: 2.0 * delay }),
-                samples: vec![(0.0, start)],
-                left_limits: vec![],
-            })
-            .unwrap();
-        let failure = sampler
-            .sample(
-                time,
-                SourceTimeSide::RightLimit,
-                &state,
-                &[Some(EventPhase {
-                    history: &wrong,
-                    endpoint,
-                    incoming_from: None,
-                })],
-                &options,
-                &NoAbort,
-            )
-            .err()
-            .unwrap();
-        assert!(
-            failure.to_string().contains("another nominal delay"),
-            "{failure}"
         );
     }
 }

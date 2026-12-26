@@ -7,26 +7,23 @@ use crate::engine::convergence::{
     AcceptedTransientOperatingPointContract, TransientOperatingPointLinearSystem,
 };
 
-/// An unconstrained operating point still belongs to the outgoing equations.
-/// Construction checks source-side and conditioning identity; the event solve
-/// independently audits charge, algebraic constraints and finite-current KCL.
-pub(in crate::engine::transient) struct OperatingPointStartup {
-    pub(super) stationary: bool,
-}
-
 #[cfg(test)]
 mod contract_tests;
 
 impl Engine {
-    fn physical_startup_operating_point(
+    /// Whether the outgoing equations start from an unconstrained operating
+    /// point. This checks source-side and conditioning identity; the event
+    /// solve independently audits charge, algebraic constraints and
+    /// finite-current KCL.
+    fn starts_from_operating_point(
         &self,
         circuit: &crate::CircuitData,
         contract: Option<AcceptedTransientOperatingPointContract>,
         options: &charge_event::EventOptions,
         abort: &dyn AbortSignal,
-    ) -> Result<Option<OperatingPointStartup>, SimulationError> {
+    ) -> Result<bool, SimulationError> {
         let Some(contract) = contract else {
-            return Ok(None);
+            return Ok(false);
         };
         if contract.linear_system != TransientOperatingPointLinearSystem::IdealInductorShorts
             // A line owns incoming waves as well as electrical coordinates;
@@ -41,7 +38,7 @@ impl Engine {
                 gmin != self.effective_device_junction_gmin(self.config.convergence_config.gmin_target)
             })
         {
-            return Ok(None);
+            return Ok(false);
         }
         let voltage = &circuit.voltage_sources;
         let current = &circuit.current_sources;
@@ -58,39 +55,11 @@ impl Engine {
                     && current.value_at_time_on_side(i, 0.0, SourceTimeSide::Published)
                         != current.value_at_time_on_side(i, 0.0, SourceTimeSide::RightLimit))
             {
-                return Ok(None);
+                return Ok(false);
             }
         }
-        let mut stationary = circuit
-            .behavioral_sources
-            .voltage_sources
-            .iter()
-            .all(|source| source.physical_time_is_stationary())
-            && circuit
-                .behavioral_sources
-                .current_sources
-                .iter()
-                .all(|source| source.physical_time_is_stationary());
-        for (index, spec) in voltage
-            .source_specs
-            .iter()
-            .chain(&current.source_specs)
-            .enumerate()
-        {
-            if index.is_multiple_of(64) && abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            stationary &= spec
-                .as_ref()
-                .is_none_or(crate::netlist::SourceSpec::is_constant_in_transient);
-        }
-        Ok(Some(OperatingPointStartup { stationary }))
+        Ok(true)
     }
-}
-
-pub(super) struct StartupSeed {
-    pub charges: Vec<Value>,
-    pub inputs: Vec<Option<Value>>,
 }
 
 fn aligned(count: usize, lengths: &[usize]) -> Result<(), SimulationError> {
@@ -191,6 +160,7 @@ pub(super) fn startup_winding_currents(
     Ok(currents)
 }
 
+/// The incoming charges and fluxes of the selected DC/IC history.
 pub(super) fn seed(
     circuit: &crate::CircuitData,
     history: &BjtTransientHistory,
@@ -198,12 +168,11 @@ pub(super) fn seed(
     sampler: &PreparedEventCircuit<'_>,
     options: &charge_event::EventOptions,
     abort: &dyn AbortSignal,
-) -> Result<StartupSeed, SimulationError> {
+) -> Result<Vec<Value>, SimulationError> {
     aligned(
         circuit.bjts.len(),
         &[
-            history.phase.len(),
-            history.phase_outgoing_slopes.len(),
+            history.excess_phase.len(),
             history.vbe_prev.len(),
             history.vbe_prev_prev.len(),
             history.ibe_prev.len(),
@@ -263,7 +232,6 @@ pub(super) fn seed(
         add(diode.node_anode, charge)?;
         add(diode.node_cathode, -charge)?;
     }
-    let mut inputs = Vec::with_capacity(sampler.models().len());
     for (index, model) in sampler.models().iter().enumerate() {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -291,39 +259,13 @@ pub(super) fn seed(
                 add(*negative, -charge)?;
             }
         }
-        let delay = model.legacy_excess_phase_delay();
-        if delay == 0.0 {
-            if history.phase[index].is_some() {
-                return Err(failure("startup history belongs to another phase model"));
-            }
-            inputs.push(None);
-            continue;
+        // The history may have been seeded for another PTF or TF.
+        let delay = history.excess_phase[index].map_or(0.0, |network| network.delay);
+        if delay != model.legacy_excess_phase_delay() {
+            return Err(failure("startup excess phase belongs to another model"));
         }
-        let phase = history.phase[index]
-            .as_ref()
-            .ok_or_else(|| failure("missing initial phase history"))?;
-        let current = model
-            .legacy_forward_transport_branch(&history.dynamic_internal_prev[index])
-            .ok_or_else(|| failure("missing initial forward-current equation"))?
-            .current;
-        if !current.is_finite()
-            || phase.accepted_sample_count() != 1
-            || phase.accepted_samples().next() != Some((0.0, current))
-            || phase.accepted_left_limits().next().is_some()
-            || phase.accepted_event_orders().next().is_some()
-            || phase
-                .small_signal_delay(0.0, current, delay, None)
-                .map_err(failure)?
-                .to_bits()
-                != delay.to_bits()
-        {
-            return Err(failure(
-                "startup requires the selected unsided time-zero phase seed",
-            ));
-        }
-        inputs.push(Some(current));
     }
-    Ok(StartupSeed { charges, inputs })
+    Ok(charges)
 }
 
 /// Finite outgoing rates and integrated source currents remain separate
@@ -411,12 +353,14 @@ impl Engine {
                 incoming: solution,
                 time: 0.0,
                 dt: 0.0,
-                phase_events: PhysicalEventOrders::Startup(self.physical_startup_operating_point(
-                    circuit,
-                    operating_point,
-                    options,
-                    abort,
-                )?),
+                causes: PhysicalEventCauses::Startup {
+                    from_operating_point: self.starts_from_operating_point(
+                        circuit,
+                        operating_point,
+                        options,
+                        abort,
+                    )?,
+                },
             },
             options,
             flux_tolerance,
@@ -424,34 +368,7 @@ impl Engine {
         )?;
         let impulses: Vec<_> = point.impulses().collect();
         let observation = prepare_observation(&point)?;
-        self.ensure_transport_history_copy(history, 0)?;
-        let incoming_transport_bytes = history.transport_allocated_bytes();
         let mut outgoing = history.try_clone()?;
-        // The incoming anchor was a private prehistory seed. Build the first
-        // accepted sided knot in fresh buffers; appending another t=0 sample
-        // to the seed buffer would violate the transport ownership contract.
-        let mut outgoing_transport_bytes = outgoing.transport_allocated_bytes();
-        let fresh_bytes = DelayBuffer::new(0).allocation_after_sample(None);
-        for phase in outgoing.phase.iter_mut().flatten() {
-            self.ensure_transport_history_bytes(
-                incoming_transport_bytes
-                    .saturating_add(outgoing_transport_bytes)
-                    .saturating_add(fresh_bytes),
-            )?;
-            outgoing_transport_bytes = outgoing_transport_bytes
-                .saturating_sub(phase.allocated_bytes())
-                .saturating_add(fresh_bytes);
-            *phase = DelayBuffer::try_new(4).map_err(|source| SimulationError::Allocation {
-                object: "GP startup phase history",
-                bytes: fresh_bytes,
-                source,
-            })?;
-        }
-        point.bjt.reserve_phase_storage(
-            &mut outgoing,
-            incoming_transport_bytes,
-            &self.config.resource_limits,
-        )?;
         Self::commit_bjt_history(&mut outgoing, point.bjt);
         outgoing
             .charge_q_prev_prev

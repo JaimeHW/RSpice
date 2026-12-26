@@ -69,26 +69,6 @@ fn sample_cached(
     time: Value,
     one_step: bool,
 ) -> Sample {
-    sample_cached_on_side(
-        circuit,
-        solution,
-        history,
-        coeff,
-        time,
-        one_step,
-        Default::default(),
-    )
-}
-
-fn sample_cached_on_side(
-    circuit: &mut crate::CircuitData,
-    solution: &[Value],
-    history: &BjtTransientHistory,
-    coeff: &CompanionCoefficients,
-    time: Value,
-    one_step: bool,
-    phase_context: BjtPhaseContext<'_>,
-) -> Sample {
     let delay = circuit.bjts.devices[0].legacy_excess_phase_delay();
     let dt = time - 2.0 * delay;
     let mut matrix = Engine::default().build_matrix(circuit).unwrap();
@@ -123,7 +103,6 @@ fn sample_cached_on_side(
         history,
         &mut [None],
         one_step,
-        phase_context,
         false,
     )
     .unwrap();
@@ -179,7 +158,7 @@ fn gp_phase_promoted_companion_retains_the_limited_newton_anchor() {
                 weight: 1.0,
             };
             device.stamp_mna_correction(&mut stamper, &raw);
-            let phase = BjtPhaseContext::default().bind(&history).unwrap();
+            let phase = &history;
             Engine::stamp_promoted_bjt_companions(
                 &mut charge_stamper::BjtLoadTargets::single(&mut stamper, Some(&raw)),
                 device,
@@ -329,7 +308,7 @@ fn one_promoted_pass_stamps_the_bits_of_the_newton_and_correction_passes() {
                         let delay = device.legacy_excess_phase_delay();
                         let time = 2.5 * delay;
                         let dt = time - 2.0 * delay;
-                        let view = BjtPhaseContext::default().bind(&history).unwrap();
+                        let view = &history;
 
                         let mut prefilled = || {
                             let mut matrix = Engine::default().build_matrix(&circuit).unwrap();
@@ -537,7 +516,7 @@ fn gp_phase_promoted_newton_solution_matches_private_currents_and_reduced_jacobi
                             q_prev: &history.charge_q_prev[0],
                             q_prev_prev: &history.charge_q_prev_prev[0],
                             cq_prev: &history.charge_cq_prev[0],
-                            phase: history.phase_trial(0, time),
+                            phase: history.trial(0, time),
                         };
                         let snapshot = Engine::resolve_legacy_bjt_transient_snapshot(
                             &device,
@@ -614,7 +593,6 @@ fn gp_phase_promoted_newton_solution_matches_private_currents_and_reduced_jacobi
                             dt,
                             time,
                             None,
-                            &crate::ResourceLimits::unlimited(),
                         )
                         .unwrap();
                         let reported = accepted.accepted_terminal_currents[0].unwrap();
