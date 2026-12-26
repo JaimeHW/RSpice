@@ -1,0 +1,105 @@
+* RSpice functional parts: timers, counters, oscillators and sampling.
+* models/README.md says what all of them keep to.
+
+* 555 timer. Pins: TRIG THR RESET OUT DIS CTRL VCC GND.
+* The classic block diagram: three equal RDIV resistors put CTRL at 2/3 of
+* the supply and the trigger reference at 1/3 (half of CTRL when CTRL is
+* driven). THR above CTRL sets the latch and TRIG below the reference clears
+* it, the trigger winning when both act; RESET below 0.7 V sets it and holds
+* it set. The set latch drives OUT low and turns the DIS switch on: RDIS to
+* GND, passing at most IDIS. OUT swings from GND to DROP below VCC behind
+* ROUT, sourcing at most ISRC and sinking at most ISNK, its edges TEDGE long.
+* IQ is the quiescent current besides the divider's. The defaults are a
+* bipolar 555; the part's Process preset fills in a CMOS one. GND need not be
+* ground: it is the port VSS, which the latch and its comparators take as
+* their common and against which the output stage reads the latch. A port
+* named GND could never be off ground, as a deck read as ngspice reads it
+* takes a node of that name as ground everywhere, inside a subcircuit too.
+.subckt RSPICE_FN_555 TRIG THR RESET OUT DIS CTRL VCC VSS
++ DROP=1.4 ROUT=5 ISRC=200m ISNK=200m TEDGE=100n IQ=3m RDIV=5k RDIS=10 IDIS=50m
+R1 VCC CTRL {RDIV}
+R2 CTRL NREF {RDIV}
+R3 NREF VSS {RDIV}
+A1 THR CTRL VSS VSS VSS VSS NTH VSS SCHMITT VT=0 VH=0.1m VHIGH=1 VLOW=0 TRISE=1n
+A2 NREF TRIG VSS VSS VSS VSS NTR VSS SCHMITT VT=0 VH=0.1m VHIGH=1 VLOW=0 TRISE=1n
+A3 RESET VSS VSS VSS VSS NRA NRO VSS SCHMITT VT=0.7 VH=0.05 VHIGH=1 VLOW=0 TRISE=1n
+A4 NTH NRA VSS VSS VSS VSS NSET VSS OR VHIGH=1 VLOW=0 TRISE=1n
+A5 NTR NRO VSS VSS VSS VSS NCLR VSS AND VHIGH=1 VLOW=0 TRISE=1n
+A6 NSET NCLR VSS VSS VSS NQB NQ VSS SRFLOP VHIGH=1 VLOW=0 TRISE={TEDGE}
+EG NG 0 VSS 0 1
+EHI NXH 0 VCC 0 1
+VHI NXH NHI {DROP}
+A7 VSS NQB NHI VSS NG NG NT NG OTA G=1 LINEAR VHIGH=1e9 VLOW=-1e9
+RT NT NG 1 NOISY=0
+A8 OUT NT 0 0 0 0 NO 0 OTA G={1/ROUT} IOUT={ISRC} ISINK={-ISNK} ASYM VHIGH=1e9 VLOW=-1e9
+VSNS NO OUT 0
+BSRC VCC 0 I=0.5*(I(VSNS)+sqrt(I(VSNS)*I(VSNS)+1e-18))
+BSNK 0 VSS I=0.5*(sqrt(I(VSNS)*I(VSNS)+1e-18)-I(VSNS))
+A9 DIS VSS NQ VSS VSS VSS DIS VSS OTA G={1/RDIS} IOUT={IDIS} ISINK={-IDIS} VHIGH=1e9 VLOW=-1e9
+IQ VCC VSS {IQ}
+.ends RSPICE_FN_555
+
+* Phase-frequency detector. Pins: A B OUT.
+* A rising edge on A steps the state up and one on B steps it down, between
+* -1 and +1; OUT sources IOUT times the state, held between VLOW and VHIGH.
+.subckt RSPICE_FN_PHASEDET A B OUT IOUT=100u VTH=2.5 VHIGH=5 VLOW=0 ROUT=1G
+A1 A B 0 0 0 0 OUT 0 PHASEDET IOUT={IOUT} REF={VTH} VHIGH={VHIGH} VLOW={VLOW} ROUT={ROUT}
+.ends RSPICE_FN_PHASEDET
+
+* Divide-by-N counter. Pins: CLK RST OUT.
+* Counts rising CLK edges modulo N; OUT is high for the first DUTY*N counts
+* of each cycle. RST high holds the count at zero.
+.subckt RSPICE_FN_COUNTER CLK RST OUT N=2 DUTY=0.5 VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TRISE=5n
++ TFALL=5n ROUT=50
+A1 CLK RST 0 0 0 0 OUT 0 COUNTER CYCLES={N} DUTY={DUTY} VHIGH={VHIGH} VLOW={VLOW}
++ REF={VTH} TRISE={TRISE} TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_COUNTER
+
+* Voltage-controlled oscillator. Pins: CTRL SIN SQR TRI.
+* A quadrature oscillator at F0+KV*V(CTRL) hertz drives three outputs, each
+* between VLOW and VHIGH behind ROUT. SIN is a sine starting at the midpoint,
+* rising. SQR is high for DUTY of each cycle, centred on the sine's crest,
+* its edges TRISE and TFALL long. TRI rises for RISE of each cycle and falls
+* for the rest, and crosses the midpoint rising when SIN does. The cycle
+* starts PHASE degrees in, the oscillator's quadrature pair turned by that
+* angle: at 90 the sine starts at its crest. An operating point has every
+* output at its start. MODULATOR takes a CTRL on node 0 as no input and runs
+* at F0+KV, so a schematic gives a control wired to ground a node of its own
+* held at 0 V.
+.subckt RSPICE_FN_VCO CTRL SIN SQR TRI F0=1k KV=1k VHIGH=1 VLOW=-1 DUTY=0.5 RISE=0.5
++ TRISE=1n TFALL=1n ROUT=1 PHASE=0
+.func wrap(x) {x-floor(x)}
+.func ramp(w, r) {if(w<r, 2*w/r-1, 1-2*(w-r)/(1-r))}
+A1 CTRL 0 0 0 0 NC0 NS0 0 MODULATOR SPACE={F0} MARK={F0+KV}
+ESA NSA 0 NS0 0 {cos(PHASE*pi/180)}
+ESB NS NSA NC0 0 {sin(PHASE*pi/180)}
+ECA NCA 0 NC0 0 {cos(PHASE*pi/180)}
+ECB NC NCA NS0 0 {-sin(PHASE*pi/180)}
+ES NS1 0 NS 0 {(VHIGH-VLOW)/2}
+VS NS2 NS1 {(VHIGH+VLOW)/2}
+RS NS2 SIN {ROUT}
+A2 NS 0 0 0 0 0 SQR 0 BUF VHIGH={VHIGH} VLOW={VLOW} REF={cos(pi*DUTY)} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+BT NT 0 V=(VHIGH+VLOW)/2+(VHIGH-VLOW)/2*ramp(wrap(atan2(V(NS),V(NC))/(2*pi)+RISE/2), RISE)
+RT NT TRI {ROUT}
+.ends RSPICE_FN_VCO
+
+* Sample and hold. Pins: IN SAMPLE OUT.
+* While SAMPLE is above VTH the output tracks IN plus VOS; when it falls the
+* output holds the last value and droops from it, falling DROOP volts per
+* second (rising, for a negative DROOP) until SAMPLE rises again. The value is
+* driven through ROUT into COUT.
+* The droop is integrated on CD while holding and cleared while sampling. It
+* runs from the start of a transient: an operating point has held for no time.
+.subckt RSPICE_FN_SAMPLEHOLD IN SAMPLE OUT VTH=2.5 VOS=0 DROOP=0 ROUT=1 COUT=10p
+VOS NI IN {VOS}
+A1 NI 0 0 SAMPLE 0 0 NH 0 SAMPLEHOLD REF={VTH} ROUT=1
+A2 SAMPLE 0 0 0 0 NHLD NSMP 0 BUF VHIGH=1 VLOW=0 REF={VTH}
+VRUN NRUN 0 PWL(0 0 1n 1)
+A3 0 NHLD NRUN 0 0 0 ND 0 OTA G={DROOP*1u} LINEAR
+A4 ND 0 NSMP 0 0 0 ND 0 OTA G=1k LINEAR
+CD ND 0 1u
+EO NO 0 NH ND 1
+RO NO OUT {ROUT} NOISY=0
+COUT OUT 0 {COUT}
+.ends RSPICE_FN_SAMPLEHOLD

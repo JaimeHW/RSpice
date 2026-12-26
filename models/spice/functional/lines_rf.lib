@@ -1,0 +1,135 @@
+* RSpice functional parts: lines and RF parts.
+* models/README.md says what all of them keep to.
+
+* Directional coupler. Pins: IN THRU CPL ISO. Passes the power entering at IN
+* on to THRU and couples a set part of it to CPL, 90 degrees apart at F0;
+* each pin is a port against ground. A pair of coupled lines a quarter wave
+* long at F0, its even and odd modes each a delay line behind ideal
+* transformers; the finite directivity comes from the two modes travelling at
+* unequal speeds, as in a real one. Every path loses LOSS in matched pads at
+* the ports. The coupling is held just under 0 dB, so all of it is passive.
+.subckt RSPICE_FN_COUPLER IN THRU CPL ISO COUPLING=20 F0=1G DIRECTIVITY=100 LOSS=0 ZREF=50
+.param q={10**(-LOSS/40)} rs={2*max(ZREF*(1-q)/(1+q),1u)} rp={min(ZREF*q/max(1-q*q,1e-12),1e12)}
+.param d={10**(-DIRECTIVITY/20)} c={min(10**(-COUPLING/20),0.9999)} h={1/sqrt(2)}
+RA1 IN M1 {rs/2}
+RA2 THRU M2 {rs/2}
+RA3 CPL M3 {rs/2}
+RA4 ISO M4 {rs/2}
+RC1 M1 0 {2*rp}
+RC2 M2 0 {2*rp}
+RC3 M3 0 {2*rp}
+RC4 M4 0 {2*rp}
+RB1 M1 Q1 {rs/2}
+RB2 M2 Q2 {rs/2}
+RB3 M3 Q3 {rs/2}
+RB4 M4 Q4 {rs/2}
+* the coupled lines, from Q1 to Q2 and, beside it, from Q3 to Q4
+.param mm={d*c/(1-c*c)} ss={if(mm<1e-9,mm,(sqrt(1+4*mm*mm)-1)/(2*mm))} dl={asin(ss)*2/pi}
+EE1 E1 E1S POLY(2) Q1 0 Q3 0 0 {h} {h}
+VE1 E1S 0 0
+EE2 E2 E2S POLY(2) Q2 0 Q4 0 0 {h} {h}
+VE2 E2S 0 0
+EO1 O1 O1S POLY(2) Q1 0 Q3 0 0 {h} {-h}
+VO1 O1S 0 0
+EO2 O2 O2S POLY(2) Q2 0 Q4 0 0 {h} {-h}
+VO2 O2S 0 0
+FQ1 Q1 0 POLY(2) VE1 VO1 0 {-h} {-h}
+FQ3 Q3 0 POLY(2) VE1 VO1 0 {-h} {h}
+FQ2 Q2 0 POLY(2) VE2 VO2 0 {-h} {-h}
+FQ4 Q4 0 POLY(2) VE2 VO2 0 {-h} {h}
+TE E1 0 E2 0 Z0={ZREF*sqrt((1+c)/(1-c))} TD={(1+dl)/(4*F0)}
+TO O1 0 O2 0 Z0={ZREF*sqrt((1-c)/(1+c))} TD={(1-dl)/(4*F0)}
+.ends RSPICE_FN_COUPLER
+
+* Directional coupler. Pins: IN THRU CPL ISO. Passes the power entering at IN
+* on to THRU and couples a set part of it to CPL alike at every frequency, in
+* phase with THRU at PHASE=0 and opposite at PHASE=180; each pin is a port
+* against ground. The four modes of a real scattering matrix, each a
+* resistance behind ideal transformers. Every path loses LOSS in matched pads
+* at the ports. The waves into CPL and ISO are held to add up to less than the
+* one into IN, so all of it is passive.
+.subckt RSPICE_FN_COUPLER_FLAT IN THRU CPL ISO COUPLING=20 PHASE=0 DIRECTIVITY=100 LOSS=0 ZREF=50
+.param q={10**(-LOSS/40)} rs={2*max(ZREF*(1-q)/(1+q),1u)} rp={min(ZREF*q/max(1-q*q,1e-12),1e12)}
+.param d={10**(-DIRECTIVITY/20)} c={min(10**(-COUPLING/20),0.9999/(1+d))} h={1/sqrt(2)}
+RA1 IN M1 {rs/2}
+RA2 THRU M2 {rs/2}
+RA3 CPL M3 {rs/2}
+RA4 ISO M4 {rs/2}
+RC1 M1 0 {2*rp}
+RC2 M2 0 {2*rp}
+RC3 M3 0 {2*rp}
+RC4 M4 0 {2*rp}
+RB1 M1 F1 {rs/2}
+RB2 M2 F2 {rs/2}
+RB3 M3 F3 {rs/2}
+RB4 M4 F4 {rs/2}
+.param sg={if(PHASE==0,1,-1)} t={sqrt(1-(c*(1+d))**2)} r={sqrt(t*t+(c*(1-d))**2)}
+.param ca={h*sqrt((1+t)/2)} sa={sg*h*c*(1+d)/(2*sqrt((1+t)/2))}
+.param cb={h*sqrt((1+t/r)/2)} sb={sg*h*c*(1-d)/r/(2*sqrt((1+t/r)/2))}
+EF1 N1 0 POLY(4) F1 0 F2 0 F3 0 F4 0 0 {ca} {-ca} {-sa} {-sa}
+RN1 N1 S1 1u NOISY=0
+VF1 S1 0 0
+EF2 N2 0 POLY(4) F1 0 F2 0 F3 0 F4 0 0 {sb} {sb} {-cb} {cb}
+RN2 N2 S2 {max(ZREF*(1-r)/(1+r),1u)}
+VF2 S2 0 0
+EF3 N3 0 POLY(4) F1 0 F2 0 F3 0 F4 0 0 {cb} {cb} {sb} {-sb}
+RN3 N3 S3 {min(ZREF*(1+r)/max(1-r,1e-12),1e12)}
+VF3 S3 0 0
+FF1 F1 0 POLY(3) VF1 VF2 VF3 0 {ca} {sb} {cb}
+FF2 F2 0 POLY(3) VF1 VF2 VF3 0 {-ca} {sb} {cb}
+FF3 F3 0 POLY(3) VF1 VF2 VF3 0 {-sa} {-cb} {sb}
+FF4 F4 0 POLY(3) VF1 VF2 VF3 0 {-sa} {cb} {-sb}
+.ends RSPICE_FN_COUPLER_FLAT
+
+* Microstrip line. Pins: P1 G1 P2 G2.
+* A strip of width W and length L on a substrate of thickness H and relative
+* permittivity ER over a ground plane, each port between its strip pin and
+* its reference pin. It runs on the mlin code model: the substrate model
+* SUBSTRATE (0 Hammerstad and Jensen, 2 Wheeler, 3 Schneider) gives its
+* characteristic impedance and effective permittivity, the dispersion model
+* DISP (0 Kirschning and Jansen, 1 Kobayashi, 2 Yamashita, 3 Hammerstad and
+* Jensen, 4 Getsinger, 5 Schneider, 6 Pramanick and Bhartia) their change
+* with frequency, the strip thickness T, metal resistivity RHO and surface
+* roughness D its conductor loss, and the loss tangent TAND its dielectric
+* loss. Every analysis has the line's delay, losses and dispersion. A
+* transient follows the formulas up to 10 GHz where H is 1 mm, and in
+* proportion higher on a thinner substrate. Near 0.1 GHz its delay may be up
+* to about 3 % longer than in AC: a line with dielectric loss is slower at
+* low frequency, which the published formulas leave out. The defaults are the
+* code model's.
+.subckt RSPICE_FN_MLIN P1 G1 P2 G2 L=10m W=1m ER=9.8 H=1m T=35u TAND=0.2m RHO=0.022u
++ D=0.15u SUBSTRATE=0 DISP=0
+A1 %hd(P1 G1) %hd(P2 G2) %vd(P1 G1) %vd(P2 G2) MLIN l={L} w={W} er={ER} h={H} t={T}
++ tand={TAND} rho={RHO} d={D} disp={DISP}
+.model MLIN mlin model={SUBSTRATE}
+.ends RSPICE_FN_MLIN
+
+* Coupled microstrip lines. Pins: P1 P2 P3 P4 G1 G2 G3 G4.
+* Two strips of width W and length L, S apart, on the substrate of the
+* microstrip line: line 1 from port 1 to port 2, line 2 from port 4 to
+* port 3, each port between its strip pin and its reference pin. It runs on
+* the cpmlin code model, whose substrate models are 0 Hammerstad and Jensen
+* and 1 Kirschning and Jansen and whose dispersion models are 0 Kirschning
+* and Jansen and 4 Getsinger. A transient follows its formulas as the
+* microstrip line's does. The defaults are the code model's.
+.subckt RSPICE_FN_CPMLIN P1 P2 P3 P4 G1 G2 G3 G4 L=1 W=1m S=1m ER=9.8 H=1m T=35u
++ TAND=0.2m RHO=0.022u D=0.15u SUBSTRATE=0 DISP=0
+A1 %hd(P1 G1) %hd(P2 G2) %hd(P3 G3) %hd(P4 G4) %vd(P1 G1) %vd(P2 G2) %vd(P3 G3)
++ %vd(P4 G4) CPMLIN l={L} w={W} s={S} er={ER} h={H} t={T} tand={TAND} rho={RHO} d={D}
++ disp={DISP}
+.model CPMLIN cpmlin model={SUBSTRATE}
+.ends RSPICE_FN_CPMLIN
+
+* Microstrip open end. Pins: P1 G1.
+* The fringing capacitance at the open end of a strip of width W on the
+* substrate of the microstrip line, between its strip pin and its reference
+* pin. It runs on the msopen code model, whose open-end models are
+* 0 Kirschning, 1 Hammerstad and 2 Alexopoulos. The capacitance they give
+* falls above about 10 GHz where H is 1 mm. AC has that fall, and a transient
+* does not. The defaults are the code model's.
+.subckt RSPICE_FN_MSOPEN P1 G1 W=1m ER=9.8 H=1m T=35u TAND=0.2m RHO=0.022u D=0.15u
++ SUBSTRATE=0 DISP=0 OPEN=0
+A1 %gd(P1 G1) MSOPEN w={W} er={ER} h={H} t={T} tand={TAND} rho={RHO} d={D}
++ disp={DISP} msopen_model={OPEN}
+.model MSOPEN msopen model={SUBSTRATE}
+.ends RSPICE_FN_MSOPEN

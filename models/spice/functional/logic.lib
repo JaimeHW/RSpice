@@ -1,0 +1,192 @@
+* RSpice functional parts: logic.
+* models/README.md says what all of them keep to.
+
+* Analog-threshold logic. Inputs and outputs are voltages to ground: an input
+* is high at or above VTH, the midpoint of VHIGH and VLOW unless given, and an
+* output drives VHIGH or VLOW behind ROUT. A change reaches the output TD later (an input pulse
+* shorter than TD never does) and the edge takes TRISE or TFALL.
+* The gates take five inputs. An input on node 0 is no input at all, so a gate
+* drawn with fewer has the rest tied there: AND and OR read the inputs left. A
+* schematic gives a logic part's input wired to ground a node of its own held
+* at 0 V instead, where it reads low. XOR is high when an odd number of them
+* are and XNOR when an even number are. Each is a chain of native XOR stages,
+* because the native XOR is high when exactly one input is, as LTspice's XOR
+* is: each stage takes two inputs at most, where the two readings agree. The
+* inner stages switch between VTH-1 and VTH+1 at once, so only the last adds
+* TD and the edges, and the first takes a third input that is always low, so
+* no stage is left with none.
+* The Inverter's and the Buffer's OUTPUT is 0 for a push-pull output, 1 for
+* an open drain, which lets go instead of driving high, and 2 for an open
+* source, which lets go instead of driving low. An output let go leaves 1 GOhm
+* to its level.
+.subckt RSPICE_FN_INV A Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n TFALL=5n
++ ROUT=50 OUTPUT=0
+A1 A 0 0 0 0 Y 0 0 BUF VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} RHIGH={if(OUTPUT==1, 1e9, ROUT)} RLOW={if(OUTPUT==2, 1e9, ROUT)}
+.ends RSPICE_FN_INV
+.subckt RSPICE_FN_BUF A Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n TFALL=5n
++ ROUT=50 OUTPUT=0
+A1 A 0 0 0 0 0 Y 0 BUF VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} RHIGH={if(OUTPUT==1, 1e9, ROUT)} RLOW={if(OUTPUT==2, 1e9, ROUT)}
+.ends RSPICE_FN_BUF
+.subckt RSPICE_FN_AND A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50
+A1 A B C D E 0 Y 0 AND VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_AND
+.subckt RSPICE_FN_NAND A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50
+A1 A B C D E Y 0 0 AND VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_NAND
+.subckt RSPICE_FN_OR A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50
+A1 A B C D E 0 Y 0 OR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_OR
+.subckt RSPICE_FN_NOR A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50
+A1 A B C D E Y 0 0 OR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_NOR
+.subckt RSPICE_FN_XOR A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50
+VZ NZ 0 {VTH-1}
+A1 A B NZ 0 0 0 N1 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A2 N1 C 0 0 0 0 N2 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A3 N2 D 0 0 0 0 N3 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A4 N3 E 0 0 0 0 Y 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_XOR
+.subckt RSPICE_FN_XNOR A B C D E Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50
+VZ NZ 0 {VTH-1}
+A1 A B NZ 0 0 0 N1 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A2 N1 C 0 0 0 0 N2 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A3 N2 D 0 0 0 0 N3 0 XOR VHIGH={VTH+1} VLOW={VTH-1} REF={VTH}
+A4 N3 E 0 0 0 Y 0 0 XOR VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_XNOR
+
+* Tri-state buffer. Pins: A EN Y.
+* While EN is active the output follows A as the Buffer's does; while it is
+* not, the output lets go, leaving 1 GOhm to ground. EN is active high with
+* ENLEVEL=1 and active low with ENLEVEL=0: an active-low EN is read reflected
+* about VTH, so it is active at or below VTH. Enabling and disabling take TD
+* and the edge times, as a change of A does. The output is a pull-up and a
+* pull-down behind ROUT, each switched by a gate of A and EN, as a 74HC125's
+* are, so A changing as EN goes inactive turns neither on: the output just
+* lets go. Each takes the edge time of the output edge it makes.
+.subckt RSPICE_FN_TRISTATE A EN Y VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n TFALL=5n
++ ROUT=50 ENLEVEL=1
+EEN NEN 0 EN 0 {2*ENLEVEL-1}
+VEN NEA NEN {2*VTH*(1-ENLEVEL)}
+EEB NEBN 0 NEA 0 -1
+VEB NEB NEBN {2*VTH}
+A1 A NEA 0 0 0 0 NU 0 AND VHIGH=1 VLOW=0 REF={VTH} TD={TD} TRISE={TRISE} TFALL={TFALL}
+A2 A NEB 0 0 0 ND 0 0 OR VHIGH=1 VLOW=0 REF={VTH} TD={TD} TRISE={TFALL} TFALL={TRISE}
+VH NH 0 {VHIGH}
+VL NL 0 {VLOW}
+A3 Y NH NU 0 0 0 Y 0 OTA G={1/ROUT} LINEAR VHIGH=1e9 VLOW=-1e9
+A4 Y NL ND 0 0 0 Y 0 OTA G={1/ROUT} LINEAR VHIGH=1e9 VLOW=-1e9
+ROFF Y 0 1G
+.ends RSPICE_FN_TRISTATE
+
+* D flip-flop. Pins: D CLK PRE CLR Q QB.
+* Q takes D on each rising CLK edge and QB is its complement. While PRE is
+* active Q is held high, and while CLR is active it is held low. While both
+* are active Q and QB are both high, as a 74HC74's and a CD4013's are, and
+* the one released last decides the state they leave: released before PRE,
+* CLR leaves Q high, and released after it, low. Released at the same
+* instant, they leave Q low, because the flip-flop keeps CLR's state while
+* both are held. PRE and CLR are active high with PCLEVEL=1 and active low
+* with PCLEVEL=0: an active-low pin is read reflected about VTH, so it is
+* active at or below VTH. Q starts in the state IC names (0 low, 1 high) and
+* holds it through the operating point. Each output moves TD after the
+* change that calls for it, and its edge takes TRISE or TFALL.
+.subckt RSPICE_FN_DFF D CLK PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50 IC=0 PCLEVEL=1
+A1 D 0 CLK PRE CLR QB Q 0 DFF VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT} IC={IC} PCLEVEL={PCLEVEL}
+.ends RSPICE_FN_DFF
+
+* SR latch. Pins: S R Q QB.
+* S high sets Q and R high resets it; with both high R wins and Q is low.
+* QB is Q's complement. Q starts in the state IC names (0 low, 1 high) and
+* holds it through the operating point.
+.subckt RSPICE_FN_SRLATCH S R Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n TFALL=5n
++ ROUT=50 IC=0
+A1 S R 0 0 0 QB Q 0 SRFLOP VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT} IC={IC}
+.ends RSPICE_FN_SRLATCH
+
+* JK flip-flop. Pins: J CLK K PRE CLR Q QB.
+* On each rising CLK edge Q toggles with J and K both high, is set with J
+* alone high, is reset with K alone high and holds with both low. PRE, CLR,
+* PCLEVEL, IC and the timing act as the D flip-flop's do: while PRE and CLR
+* are both active Q and QB are both high. The flip-flop reads its own state
+* through a latch that follows Q and QB while CLK is low and holds while CLK
+* is high, as a master-slave flip-flop's input gates read its outputs: a
+* clock edge takes the state from before it, even with TD, TRISE and TFALL
+* all 0, and one that comes before an edge of Q has crossed the middle of
+* its swing takes the state from before that edge. The latch starts in the
+* state IC names, as the flip-flop does, and a load on Q or QB never reaches
+* it.
+.subckt RSPICE_FN_JKFF J CLK K PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n
++ TRISE=5n TFALL=5n ROUT=50 IC=0 PCLEVEL=1
+A1 J K CLK PRE CLR QB Q 0 JKFF VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT} IC={IC} PCLEVEL={PCLEVEL}
+.ends RSPICE_FN_JKFF
+
+* T flip-flop. Pins: T CLK PRE CLR Q QB.
+* On each rising CLK edge Q toggles with T high and holds with T low. It
+* reads its own state through the JK flip-flop's latch, and PRE, CLR,
+* PCLEVEL, IC and the timing act as the D flip-flop's do.
+.subckt RSPICE_FN_TFF T CLK PRE CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TD=10n TRISE=5n
++ TFALL=5n ROUT=50 IC=0 PCLEVEL=1
+A1 T 0 CLK PRE CLR QB Q 0 TFF VHIGH={VHIGH} VLOW={VLOW} REF={VTH} TD={TD} TRISE={TRISE}
++ TFALL={TFALL} ROUT={ROUT} IC={IC} PCLEVEL={PCLEVEL}
+.ends RSPICE_FN_TFF
+
+* One-shot. Pins: TRIG CLR Q QB.
+* A trigger, TRIG rising to VTH with EDGE=1 or falling to it with EDGE=0,
+* starts a pulse on Q: TD later Q starts to rise to VHIGH over TRISE, and it
+* falls back to VLOW over TFALL, high for PW from the middle of its rising
+* edge to the middle of its falling one, however long the trigger lasts. A
+* PW shorter than half of TRISE and TFALL together gives a pulse that long.
+* With RETRIG=0 a trigger during a pulse is ignored; with RETRIG=1 it starts
+* the pulse's time again, so the pulse ends as one that trigger started
+* would. While CLR is active Q is held low and triggers are ignored. CLR is
+* active high with CLRLEVEL=1 and active low with CLRLEVEL=0: an active-low
+* CLR is read reflected about VTH, so it is active below VTH. QB is Q's
+* complement, and both drive behind ROUT. It runs on the oneshot code model,
+* whose pulse width is a flat table of PW less half of each edge, with
+* clk_from_op set: the model takes TRIG's operating-point value as its level
+* before the first time point, so a TRIG resting past VTH is no trigger.
+.subckt RSPICE_FN_ONESHOT TRIG CLR Q QB VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} PW=1u TD=10n
++ TRISE=5n TFALL=5n ROUT=50 EDGE=1 RETRIG=0 CLRLEVEL=1
+ECL NCL 0 CLR 0 {2*CLRLEVEL-1}
+VCL NCLR NCL {2*VTH*(1-CLRLEVEL)}
+A1 TRIG NULL NCLR NQ ONESHOT cntl_array=[0 1]
++ pw_array=[{max(PW-(TRISE+TFALL)/2, 0)} {max(PW-(TRISE+TFALL)/2, 0)}]
++ clk_trig={VTH} pos_edge_trig={EDGE} retrig={RETRIG} out_low={VLOW} out_high={VHIGH}
++ rise_delay={TD} rise_time={TRISE} fall_delay=0 fall_time={TFALL}
+.model ONESHOT oneshot (clk_from_op=true)
+RQ NQ Q {ROUT} NOISY=0
+EQB NQB1 0 NQ 0 -1
+VQB NQB NQB1 {VHIGH+VLOW}
+RQB NQB QB {ROUT} NOISY=0
+.ends RSPICE_FN_ONESHOT
+
+* Schmitt triggers: the input rises through VT+HYST/2 to switch and falls
+* through VT-HYST/2 to switch back.
+.subckt RSPICE_FN_SCHMITT_INV A Y VT=2.5 HYST=0.5 VHIGH=5 VLOW=0 TD=10n TRISE=5n TFALL=5n
++ ROUT=50
+A1 A 0 0 0 0 Y 0 0 SCHMITT VT={VT} VH={HYST/2} VHIGH={VHIGH} VLOW={VLOW} TD={TD}
++ TRISE={TRISE} TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_SCHMITT_INV
+.subckt RSPICE_FN_SCHMITT_BUF A Y VT=2.5 HYST=0.5 VHIGH=5 VLOW=0 TD=10n TRISE=5n TFALL=5n
++ ROUT=50
+A1 A 0 0 0 0 0 Y 0 SCHMITT VT={VT} VH={HYST/2} VHIGH={VHIGH} VLOW={VLOW} TD={TD}
++ TRISE={TRISE} TFALL={TFALL} ROUT={ROUT}
+.ends RSPICE_FN_SCHMITT_BUF

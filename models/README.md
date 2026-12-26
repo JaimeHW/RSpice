@@ -4,8 +4,21 @@ The model libraries and model-format documents bundled with the repository.
 
 ## `spice/`
 
-`spice/functional/lib/functional.lib` is the RSpice-authored functional part
-library, the parts placed from the Component shelf, compiled into every build.
+`spice/functional/` is the RSpice-authored functional part library, the parts
+placed from the Component shelf, one file per group of parts and compiled into
+every build. A part here is a subcircuit written on the native special-function
+devices, and some are built from others. A deck names it with no include. Its
+pin order and parameter names are what the schematic binds: change them only
+together with the part's descriptor. The comment above a part, its name first
+and then `Pins:` with the pins in order, is what the pages say of it.
+
+Internal stages that carry no supply current of their own are referenced to the
+global ground, so a part's supply pins carry its quiescent current and the
+current its output delivers, and nothing else. An output's current is steered to
+the positive supply pin while sourced and to the negative one while sunk by a
+split that is smooth through zero (a 1 nA knee), which keeps Newton away from
+the corner a hard `max()` would put there.
+
 RSpice ships no SPICE model card: a diode, transistor or FET with no chosen
 model runs the standard SPICE defaults. The repository carries no third-party
 SPICE model libraries.

@@ -1,0 +1,55 @@
+* RSpice functional parts: protection and electromechanical parts.
+* models/README.md says what all of them keep to.
+
+* Varistor. Pins: A B.
+* A metal-oxide varistor on the native VARISTOR: it passes no current until
+* the voltage across it exceeds VBREAK either way, and then conducts the
+* excess through RCLAMP. CP is the disc's capacitance across it. The
+* defaults are a 275 VAC, 14 mm disc: 430 V at breakdown and 710 V at 50 A.
+.subckt RSPICE_FN_VARISTOR A B VBREAK=430 RCLAMP=5.6 CP=450p
+VBR NBR 0 {VBREAK}
+A1 NBR 0 0 0 0 0 A B VARISTOR RCLAMP={RCLAMP}
+CP A B {CP}
+.ends RSPICE_FN_VARISTOR
+
+* Fuse. Pins: A B.
+* The element heats as the square of its current and cools with the time
+* constant I2T/IRATED^2, so the rated current settles it just short of
+* melting and an overload I melts it after -I2T/IRATED^2*ln(1-(IRATED/I)^2),
+* which tends to I2T/I^2 as the overload grows. Once the heat reaches I2T
+* the element opens: over TARC its resistance rises from RCOLD to ROPEN, and
+* the integral that opens it never falls, so it stays open after the current
+* stops. The defaults are a 1 A fast-acting fuse.
+.subckt RSPICE_FN_FUSE A B IRATED=1 I2T=0.5 RCOLD=0.1 ROPEN=1G TARC=100u
+VS A N1 0
+BF N1 B I=V(N1,B)/(RCOLD*exp(min(max(V(NL),0),1)*ln(ROPEN/RCOLD)))
+BH 0 NTH I=I(VS)*I(VS)
+CTH NTH 0 1
+RTH NTH 0 {I2T/IRATED^2}
+BL NL 0 V=idt(max(stp(V(NTH)-I2T), stp(V(NL))*stp(1-V(NL)))/TARC)
+RNL NL 0 1Meg NOISY=0
+.ends RSPICE_FN_FUSE
+
+* Relay. Pins: A1 A2 COM NO NC.
+* The coil is RCOIL in series with LCOIL. The armature pulls in once the
+* coil current reaches VPULLIN/RCOIL either way and drops out once it falls
+* to VDROPOUT/RCOIL: a Schmitt trigger on the coil current, whose output
+* travels from rest to pulled in over 2*TOP and back over 2*TREL, so the
+* contacts change over TOP after pull-in and TREL after drop-out, as the
+* armature passes half travel. A closed contact is RON and an open one
+* ROFF, the resistance moving geometrically between them. FORM=1 is a
+* changeover (SPDT) contact, COM to NC at rest and COM to NO pulled in;
+* FORM=0 a make (SPST) contact, whose NC never closes. The defaults are a
+* 12 V, 400 Ohm general-purpose relay.
+.subckt RSPICE_FN_RELAY A1 A2 COM NO NC RCOIL=400 LCOIL=600m VPULLIN=9
++ VDROPOUT=1.2 TOP=5m TREL=2m RON=50m ROFF=1G FORM=1
+VS A1 N1 0
+RC N1 N2 {RCOIL}
+LC N2 A2 {LCOIL}
+BI NI 0 V=abs(I(VS))*RCOIL
+A1 NI 0 0 0 0 0 NM 0 SCHMITT VT={(VPULLIN+VDROPOUT)/2} VH={(VPULLIN-VDROPOUT)/2}
++ VHIGH=1 VLOW=0 TRISE={2*TOP} TFALL={2*TREL}
+RNM NM 0 1Meg NOISY=0
+BNO COM NO I=V(COM,NO)*exp(-(0.5+0.5*tanh(500*(V(NM)-0.5)))*ln(RON)-(0.5-0.5*tanh(500*(V(NM)-0.5)))*ln(ROFF))
+BNC COM NC I=V(COM,NC)*exp(-FORM*(0.5-0.5*tanh(500*(V(NM)-0.5)))*ln(RON)-(1-FORM*(0.5-0.5*tanh(500*(V(NM)-0.5))))*ln(ROFF))
+.ends RSPICE_FN_RELAY

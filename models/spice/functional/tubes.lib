@@ -1,0 +1,61 @@
+* RSpice functional parts: tubes.
+* models/README.md says what all of them keep to.
+
+* Triode. Pins: P G K.
+* Norman Koren's plate-current equation (Glass Audio 8/5, 1996), with the
+* contact potential VCT he adds to the grid voltage. The grid draws current
+* by the 3/2-power law with the factor KGI once it is positive. The noise is
+* that of a resistance 2.5/gm in series with the grid. The heater is taken as
+* hot. The defaults are a small high-gain triode.
+.subckt RSPICE_FN_TRIODE P G K MU=103.3 EX=1.42 KG1=1665 KP=743 KVB=754 VCT=0.553 KGI=4500
++ CGK=1.6p CGP=1.7p CPK=0.46p
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+BX NX 0 V=KP*(1/MU+(V(NG,K)+VCT)/sqrt(KVB+V(P,K)*V(P,K)))
+BE NE 0 V=uramp(V(P,K))/KP*sp(V(NX))
+BP P K I=2/KG1*pwr(V(NE)+1u,EX)
+BG G K I=pwr(0.2*sp(V(G,K)/0.2),1.5)/KGI
+BM NM 0 V=2/KG1*EX*pwr(V(NE)+1u,EX-1)*(0.5+0.5*tanh(V(NX)/2))*uramp(V(P,K))
++ /sqrt(KVB+V(P,K)*V(P,K))
+RN G NG R={min(2.5/max(V(NM),1u),1meg)}
+RNK NG K 1e12 NOISY=0
+RX NX 0 1meg NOISY=0
+RE NE 0 1meg NOISY=0
+RM NM 0 1meg NOISY=0
+RP P K 10G NOISY=0
+CGK G K {CGK}
+CGP G P {CGP}
+CPK P K {CPK}
+.ends RSPICE_FN_TRIODE
+
+* Pentode. Pins: P G2 G1 K.
+* Norman Koren's equation for a pentode or a beam tetrode, with a plate
+* current that keeps rising by LAMBDA per volt. The suppressor or the beam
+* plates are inside at K. What the plate does not take at a low plate voltage
+* the screen takes, on top of its share by KG2. Grid current and heater are
+* the triode's; the noise adds what the division between plate and screen
+* makes. The defaults are a 25 W power pentode.
+.subckt RSPICE_FN_PENTODE P G2 G1 K MU=14.26 EX=1.094 KG1=252.4 KP=54.22 KVB=24.71 KG2=1820
++ LAMBDA=0.426m KGI=2200 CGK=15.2p CGP=1.1p CPK=8.4p
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+BX NX 0 V=KP*(1/MU+V(NG,K)/max(V(G2,K),1))
+BE NE 0 V=uramp(V(G2,K))/KP*sp(V(NX))
+BC NC 0 V=2*pwr(V(NE)+1u,EX)
+BA NA 0 V=atan(uramp(V(P,K))/KVB)/KG1
+BP P K I=V(NC)*V(NA)*(1+LAMBDA*V(P,K))
+BS NS 0 V=V(NC)*(1/KG2+pi/2/KG1-V(NA))
+BSC G2 K I=V(NS)
+BG G1 K I=pwr(0.2*sp(V(G1,K)/0.2),1.5)/KGI
+BM NM 0 V=max(2*V(NA)*(1+LAMBDA*V(P,K))*EX*pwr(V(NE)+1u,EX-1)*(0.5+0.5*tanh(V(NX)/2)),1u)
+RN G1 NG R={min(V(NC)*V(NA)/(V(NC)*V(NA)+V(NS)+1n)*(2.5+20*V(NS)/V(NM))/V(NM)+1,1meg)}
+RNK NG K 1e12 NOISY=0
+RX NX 0 1meg NOISY=0
+RE NE 0 1meg NOISY=0
+RC NC 0 1meg NOISY=0
+RA NA 0 1meg NOISY=0
+RS NS 0 1meg NOISY=0
+RM NM 0 1meg NOISY=0
+RP P K 10G NOISY=0
+CGK G1 K {CGK}
+CGP G1 P {CGP}
+CPK P K {CPK}
+.ends RSPICE_FN_PENTODE

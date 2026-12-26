@@ -1,0 +1,121 @@
+* RSpice functional parts: semiconductors.
+* models/README.md says what all of them keep to.
+
+* Optocoupler. Pins: A K C E.
+* The LED conducts IFT at VF and, below VF, falls e-fold every 50 mV, as a
+* junction of emission coefficient 2 does, and above VF it rises through a
+* slope resistance of 50 mV*ln(2)/IFT. The phototransistor's collector current is CTR
+* times the LED current, settling with the time constant TAU, and saturates
+* as the collector-emitter voltage falls: at VCESAT it carries half that
+* current. CISO couples the LED's cathode to the emitter across the
+* isolation barrier. The defaults are a 4N25-class coupler.
+.subckt RSPICE_FN_OPTO A K C E CTR=0.2 VF=1.15 IFT=10m TAU=2u VCESAT=0.4 CISO=0.5p
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+VS A N1 0
+BD N1 K I=IFT/ln(2)*sp((V(N1,K)-VF)/50m)
+BP NP0 0 V=CTR*I(VS)
+RP NP0 NP 1
+CP NP 0 {TAU}
+BC C E I=V(NP)*tanh(0.549306*uramp(V(C,E))/VCESAT)
+CI K E {CISO}
+.ends RSPICE_FN_OPTO
+
+* Ideal diode. Pins: A K.
+* Three straight lines: below VFWD it leaks through ROFF, above it conducts
+* along RON, and with VREV above 0 it breaks down at that reverse voltage and
+* conducts along RON there too. EPSILON rounds each corner over that many
+* volts. It has no charge and no temperature dependence. RON is held at or
+* above 1 micro-ohm.
+.subckt RSPICE_FN_IDEAL_DIODE A K VFWD=0 RON=1m ROFF=1G VREV=0 EPSILON=0
+D1 A K DI
+.model DI D RON={max(RON, 1u)} ROFF={ROFF} VFWD={VFWD} VREV={if(VREV>0, VREV, 1e30)}
++ EPSILON={EPSILON} REVEPSILON={EPSILON}
+.ends RSPICE_FN_IDEAL_DIODE
+
+* DIAC. Pins: A1 A2.
+* Symmetric: below VBO either way it leaks VBO/IBO's worth, so IBO flows
+* at VBO. Past IBO it breaks over, over TON, to its on state, which sits
+* DV below VBO and rises through RON with its current; it returns to
+* blocking once its current falls under IBO/2. The defaults are a 32 V
+* trigger diode.
+.subckt RSPICE_FN_DIAC A1 A2 VBO=32 IBO=50u DV=5 RON=10 TON=100n
+VS A1 N1 0
+BM N1 A2 I=(1-V(NS))*V(N1,A2)*IBO/VBO+V(NS)*(uramp(V(N1,A2)-VBO+DV)-uramp(V(A2,N1)-VBO+DV))/RON
+BI NI 0 V=abs(I(VS))
+A1 NI 0 0 0 0 0 NS 0 SCHMITT VT={0.75*IBO} VH={0.25*IBO} VHIGH=1 VLOW=0 TRISE={TON}
++ TFALL={TON}
+RNS NS 0 1Meg NOISY=0
+.ends RSPICE_FN_DIAC
+
+* SCR. Pins: A G K.
+* The gate is a junction conducting IGT at VGT, falling e-fold every 26 mV
+* below it, with the gate charge IGT*TON stored on it at VGT. The thyristor
+* turns on, over TON, while its gate current exceeds IGT or its forward
+* voltage exceeds VDRM, and latches once its anode current reaches IL: it
+* then conducts with the gate removed until its current falls under IH.
+* Conducting, it drops VTM at ITM along a slope resistance RT from a
+* junction knee VTM-RT*ITM; off, it leaks IDRM at VDRM either way. The
+* defaults are a 2N5064-class sensitive-gate 200 V, 0.8 A thyristor.
+.subckt RSPICE_FN_SCR A G K VDRM=200 IDRM=10u VGT=0.8 IGT=200u IH=5m IL=6m
++ VTM=1.7 ITM=1.2 RT=0.6 TON=1u
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+VS A N1 0
+BA N1 K I=V(NS)*26m/RT*sp((V(N1,K)-VTM+RT*ITM)/26m)+V(N1,K)*IDRM/VDRM
+BG G K I=IGT/ln(2)*sp((V(G,K)-VGT)/26m)
+CG G K {IGT*TON/VGT}
+BI NI 0 V=I(VS)
+A1 G K 0 0 0 0 NTG 0 SCHMITT VT={VGT-0.5m} VH=0.5m VHIGH=1 VLOW=0
+A2 NI 0 0 0 0 0 NLT 0 SCHMITT VT={(IL+IH)/2} VH={(IL-IH)/2} VHIGH=1 VLOW=0
+A3 N1 K 0 0 0 0 NBO 0 SCHMITT VT={VDRM} VH=1m VHIGH=1 VLOW=0
+A4 NTG NLT NBO 0 0 0 NS 0 OR VHIGH=1 VLOW=0 TRISE={TON} TFALL={TON}
+RNS NS 0 1Meg NOISY=0
+.ends RSPICE_FN_SCR
+
+* TRIAC. Pins: MT2 G MT1.
+* An SCR either way round, in all four quadrants: the gate is a junction
+* each way, conducting IGT at VGT of either sign, and the triac turns on
+* while its gate current exceeds IGT either way or its voltage exceeds
+* VDRM either way, latching once its current reaches IL either way and
+* turning off once it falls under IH. Conducting, it drops VTM at ITM
+* either way along the slope resistance RT. The defaults are a
+* BT136-class 600 V, 4 A triac.
+.subckt RSPICE_FN_TRIAC MT2 G MT1 VDRM=600 IDRM=5u VGT=0.7 IGT=10m IH=15m
++ IL=20m VTM=1.4 ITM=5 RT=0.1 TON=2u
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+VS MT2 N1 0
+BA N1 MT1 I=V(NS)*26m/RT*(sp((V(N1,MT1)-VTM+RT*ITM)/26m)-sp((V(MT1,N1)-VTM+RT*ITM)/26m))+V(N1,MT1)*IDRM/VDRM
+BG G MT1 I=IGT/ln(2)*(sp((V(G,MT1)-VGT)/26m)-sp((V(MT1,G)-VGT)/26m))
+CG G MT1 {IGT*TON/VGT}
+BV NV 0 V=abs(V(N1,MT1))
+BGV NGV 0 V=abs(V(G,MT1))
+BI NI 0 V=abs(I(VS))
+A1 NGV 0 0 0 0 0 NTG 0 SCHMITT VT={VGT-0.5m} VH=0.5m VHIGH=1 VLOW=0
+A2 NI 0 0 0 0 0 NLT 0 SCHMITT VT={(IL+IH)/2} VH={(IL-IH)/2} VHIGH=1 VLOW=0
+A3 NV 0 0 0 0 0 NBO 0 SCHMITT VT={VDRM} VH=1m VHIGH=1 VLOW=0
+A4 NTG NLT NBO 0 0 0 NS 0 OR VHIGH=1 VLOW=0 TRISE={TON} TFALL={TON}
+RNS NS 0 1Meg NOISY=0
+.ends RSPICE_FN_TRIAC
+
+* IGBT. Pins: C G E.
+* A MOSFET channel feeding a PNP: the channel conducts above VTH with the
+* square-law transfer of a long channel, through the PNP emitter
+* junction's 0.7 V, and its transconductance is the one that puts VCESAT
+* across the device at ICR with 15 V on the gate. The PNP carries FTAIL of
+* the collector current; at turn-off that share decays with the stored
+* charge's time constant TAU, the current tail, while the channel's share
+* stops with the gate. CIES, COES and CRES are the input, output and
+* reverse-transfer capacitances. The defaults are a 600 V, 40 A part.
+.subckt RSPICE_FN_IGBT C G E VCESAT=1.8 ICR=40 VTH=5.5 CIES=2.2n COES=150p
++ CRES=50p TAU=150n FTAIL=0.25
+.func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
+.func ich(vov, vds) {vov*min(vds,vov)-min(vds,vov)^2/2}
+BM NM 0 V=ICR/((15-VTH)*(VCESAT-0.7)-(VCESAT-0.7)^2/2)*ich(0.1*sp((V(G,E)-VTH)/0.1), 26m*sp((V(C,E)-0.7)/26m))
+RNM NM 0 1Meg NOISY=0
+BT 0 NT I=1k*uramp(V(NM)-V(NT))
+CT NT 0 {TAU}
+RT NT 0 1
+BC C E I=(1-FTAIL)*V(NM)+FTAIL*V(NT)*tanh(sp((V(C,E)-0.7)/26m))
+CGE G E {CIES-CRES}
+CGC G C {CRES}
+CCE C E {COES-CRES}
+.ends RSPICE_FN_IGBT

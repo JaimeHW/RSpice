@@ -3,7 +3,8 @@
 //! no chosen model runs.
 //!
 //! The functional library is the `rspice-functional` pack authored in this
-//! repository, embedded so the same functional parts exist on every platform.
+//! repository, one file per group of parts, embedded so the same functional
+//! parts exist on every platform.
 //! This module hands out its bytes and nothing more: interpreting them is the
 //! parser's job, and `netlist::builtin_subcircuit` does it there. The generic
 //! cards carry no text at all; [`GenericDeviceFamily`] names them, and both
@@ -12,10 +13,20 @@
 /// The functional parts placed from the Component shelf: RSpice-authored
 /// subcircuits (op-amp, comparator, timer, gates, ...) built on the native
 /// special-function devices. Resolved by name, so a deck may instantiate
-/// them without an include.
+/// them without an include. Pages list the parts in the order they stand here.
 #[doc(hidden)]
-pub const FUNCTIONAL_LIB: &str =
-    include_str!("../../../models/spice/functional/lib/functional.lib");
+pub const FUNCTIONAL_LIB: &str = concat!(
+    include_str!("../../../models/spice/functional/amplifiers.lib"),
+    include_str!("../../../models/spice/functional/logic.lib"),
+    include_str!("../../../models/spice/functional/timing.lib"),
+    include_str!("../../../models/spice/functional/passives.lib"),
+    include_str!("../../../models/spice/functional/protection.lib"),
+    include_str!("../../../models/spice/functional/semiconductors.lib"),
+    include_str!("../../../models/spice/functional/sensors.lib"),
+    include_str!("../../../models/spice/functional/regulators.lib"),
+    include_str!("../../../models/spice/functional/tubes.lib"),
+    include_str!("../../../models/spice/functional/lines_rf.lib"),
+);
 
 /// A Verilog-A module placed from the Component shelf, as the functional
 /// parts are. A deck instantiates it by `name` with no source line, and the
