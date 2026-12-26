@@ -132,7 +132,6 @@ impl Groups {
     pub(super) fn new(
         circuit: &CircuitData,
         matrix: &StaticMatrix,
-        nonlinear_terminals: &[usize],
         relative: Value,
         voltage_tolerance: Value,
         current_tolerance: Value,
@@ -174,10 +173,30 @@ impl Groups {
             }
             groups[*id].windings.push((n, inductance.sqrt()));
         }
-        // Retain the established device truncation policy in components
-        // with nonlinear terminals. An unrelated diode has no such effect.
-        for &row in nonlinear_terminals {
-            ids[root(&mut parents, row)] = usize::MAX;
+        // The activity limiter's terminal list is policy-dependent and
+        // omits switches and diodes. Classify the actual load here once,
+        // leaving nonlinear components on their own device truncation.
+        let mut exclude = |node: usize| {
+            if let Some(row) = node.checked_sub(1) {
+                ids[root(&mut parents, row)] = usize::MAX;
+            }
+        };
+        circuit.visit_transistor_terminals(&mut exclude);
+        for diode in &circuit.diodes.devices {
+            exclude(diode.node_anode);
+            exclude(diode.node_cathode);
+        }
+        for switch in &circuit.vswitches {
+            exclude(switch.node_pos);
+            exclude(switch.node_neg);
+        }
+        for switch in &circuit.iswitches {
+            exclude(switch.node_pos);
+            exclude(switch.node_neg);
+        }
+        for switch in &circuit.generic_switches {
+            exclude(switch.node_pos);
+            exclude(switch.node_neg);
         }
         for (n, &capacitance) in caps.capacitances.iter().enumerate() {
             let node = caps.stamps[n].pp.row.max(caps.stamps[n].nn.row);
@@ -243,6 +262,27 @@ impl Groups {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connected_diodes_and_switches_keep_the_device_step_controller() {
+        let engine = crate::Engine::default();
+        for (load, active) in [
+            ("D1 a 0 dm", false),
+            ("S1 a 0 ctrl 0 sm", false),
+            ("D1 b 0 dm", true),
+            ("S1 b 0 ctrl 0 sm", true),
+        ] {
+            let deck = crate::Netlist::parse(&format!(
+                "LC phase eligibility\nL1 a 0 1m\nC1 a 0 1n\nV1 ctrl 0 1\nR1 b 0 1k\n\
+                 {load}\n.model dm D\n.model sm SW(Ron=1 Roff=1meg Vt=.5)\n.end\n"
+            ))
+            .unwrap();
+            let circuit = engine.build_circuit(&deck).unwrap();
+            let matrix = engine.build_matrix(&circuit).unwrap();
+            let groups = Groups::new(&circuit, &matrix, 1e-3, 1e-6, 1e-12);
+            assert_eq!(groups.is_some(), active, "{load}");
+        }
+    }
 
     #[test]
     fn a_common_energy_scale_does_not_change_the_turn() {

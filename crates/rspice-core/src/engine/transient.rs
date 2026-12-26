@@ -7587,7 +7587,6 @@ impl Engine {
             phase_step::Groups::new(
                 &circuit,
                 &matrix,
-                &nonlinear_terminal_solution_indices,
                 transient_lte_reltol,
                 transient_lte_abstol,
                 self.current_abstol(),
