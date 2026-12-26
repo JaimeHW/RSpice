@@ -441,8 +441,8 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .id_salt("workbench.design.component_shelf")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            let pinned = pinned_band(ui, cx.model, cx.commands, library_parts, &cells, symbols);
-            band = recent_band(ui, cx.model, library_parts, &cells, symbols).or(pinned);
+            let pinned = pinned_band(ui, cx.model, cx.commands, &parts, &cells, symbols);
+            band = recent_band(ui, cx.model, &parts, &cells, symbols).or(pinned);
             catalog = component_catalog(ui, cx.model, symbols);
             stimulus = stimulus_library_section(ui, cx.model);
             generated = generated_veriloga_catalog(ui, cx.model);
@@ -896,10 +896,11 @@ pub enum ShelfArm {
 /// `None` means the entry names nothing this session can place — a detached
 /// library, a part no loaded library holds, a code model this build does not carry. The
 /// stored key is untouched: the band simply does not paint a door that leads
-/// nowhere.
+/// nowhere. A caller whose entries are never parts of a library gives no
+/// `library_parts`.
 fn resolve_shelf_entry(
     model: &Model,
-    library_parts: &[LibraryPartRow],
+    library_parts: Option<&LibraryParts>,
     cells: &[CellCandidate],
     entry: &ShelfEntry,
 ) -> Option<ShelfEntryRow> {
@@ -936,7 +937,7 @@ fn resolve_shelf_entry(
             })
         }
         ShelfEntry::LibraryPart { library, part } => {
-            let row = library_parts.iter().find(|row| {
+            let row = library_parts?.pinnable().find(|row| {
                 row.part_id == *part && (library.is_empty() || row.library == *library)
             })?;
             // A refused part has no placement to offer, so it is absent here
@@ -1061,14 +1062,14 @@ fn pinned_band(
     ui: &mut Ui,
     model: &mut Model,
     commands: &crate::workbench::framework::command_registry::Registry,
-    library_parts: &[LibraryPartRow],
+    library_parts: &LibraryParts,
     cells: &[CellCandidate],
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     let rows = pinned_keys(model)
         .iter()
         .filter_map(|key| ShelfEntry::from_storage_key(key))
-        .filter_map(|entry| resolve_shelf_entry(model, library_parts, cells, &entry))
+        .filter_map(|entry| resolve_shelf_entry(model, Some(library_parts), cells, &entry))
         .collect::<Vec<_>>();
     if rows.is_empty() {
         return None;
@@ -1095,7 +1096,7 @@ fn pinned_band(
 fn recent_band(
     ui: &mut Ui,
     model: &mut Model,
-    library_parts: &[LibraryPartRow],
+    library_parts: &LibraryParts,
     cells: &[CellCandidate],
     symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
@@ -1107,7 +1108,7 @@ fn recent_band(
         .iter()
         .filter(|key| !pinned.contains(key))
         .filter_map(|key| ShelfEntry::from_storage_key(key))
-        .filter_map(|entry| resolve_shelf_entry(model, library_parts, cells, &entry))
+        .filter_map(|entry| resolve_shelf_entry(model, Some(library_parts), cells, &entry))
         .take(RECENT_SHOWN)
         .collect::<Vec<_>>();
     if rows.is_empty() {
@@ -1794,7 +1795,7 @@ fn nport_armed(pending: Option<&LibraryCellInstance>, file: Option<&str>) -> boo
 /// The row of the S-parameter block, or of one of the project's Touchstone
 /// files, which places the block that names it.
 fn nport_row(ui: &mut Ui, model: &mut Model, entry: &ShelfEntry, level: usize) -> Option<ShelfArm> {
-    let row = resolve_shelf_entry(model, &[], &[], entry)?;
+    let row = resolve_shelf_entry(model, None, &[], entry)?;
     let response = shelf_part_row(
         ui,
         row.glyph,
@@ -2371,7 +2372,7 @@ fn answers(
     let offer =
         |hits: &mut Vec<(MatchRank, ShelfHit)>, rank: Option<MatchRank>, entry: ShelfEntry| {
             if let Some(rank) = rank
-                && let Some(row) = resolve_shelf_entry(model, &[], cells, &entry)
+                && let Some(row) = resolve_shelf_entry(model, None, cells, &entry)
             {
                 let refusal = match row.arm {
                     ShelfArm::Supply(supply) => supply_refusal(model, supply),
@@ -2549,7 +2550,7 @@ fn library_hits(model: &Model, parts: &LibraryParts) -> BTreeMap<usize, ShelfHit
                 }
                 (None, None) => return None,
             };
-            let row = resolve_shelf_entry(model, &[], &[], &entry)?;
+            let row = resolve_shelf_entry(model, None, &[], &entry)?;
             Some((place, ShelfHit::of(row)))
         })
         .collect()

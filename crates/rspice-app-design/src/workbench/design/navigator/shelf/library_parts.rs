@@ -1,6 +1,7 @@
 //! The shelf's library parts: every part the project's model files hold, as
-//! the parts index lists it, armed on a click, and every part of the library
-//! folders, whose file a click copies into the project first.
+//! the parts index lists it, armed on a click; the RSpice library's named
+//! devices, which a search finds; and every part of the library folders,
+//! whose file a click copies into the project first.
 
 use super::*;
 
@@ -148,12 +149,13 @@ pub enum LibraryPartAction {
     Refused(String),
 }
 
-/// Every part of the project's model files and of the library folders that
-/// `filter` finds, as every list of parts finds it and in the same order.
+/// Every part of the project's model files, every named device of the RSpice
+/// library and every part of the library folders that `filter` finds, as every
+/// list of parts finds it and in the same order.
 ///
 /// The "Project library" section below reads the symbol-cell library, not the
 /// model files, so this section is the only door such a part has onto the
-/// canvas. The RSpice library's parts are the shelf's own rows.
+/// canvas. The RSpice library's other parts are the shelf's own rows.
 pub fn library_part_rows(model: &Model, filter: &str) -> Vec<LibraryPartRow> {
     let parts = LibraryParts::of(model, filter);
     parts
@@ -191,6 +193,8 @@ impl Rows {
 struct EveryPart {
     index: Arc<Catalog>,
     project: Arc<Rows>,
+    /// The RSpice library's named devices, which only a search lists.
+    devices: Arc<Rows>,
     folders: Arc<Rows>,
 }
 
@@ -217,6 +221,19 @@ impl EveryPart {
                 },
                 |last| Arc::clone(&last.project),
             ),
+            devices: project.map_or_else(
+                || {
+                    Rows::of(
+                        index
+                            .in_scope(&SourceKey::RSpiceLibrary)
+                            .filter(|(_, part)| part.is_library_device())
+                            .filter_map(|(place, part)| {
+                                Some((place, device_row(&index, manager, part)?))
+                            }),
+                    )
+                },
+                |last| Arc::clone(&last.devices),
+            ),
             folders: folders.map_or_else(
                 || {
                     Rows::of(index.folder_parts().map(|(place, part, placement)| {
@@ -232,10 +249,12 @@ impl EveryPart {
     /// The row of the part at `place` in the index, and the row as an answer
     /// to a search.
     fn row_at(&self, place: usize) -> Option<(&LibraryPartRow, &ShelfHit)> {
-        [&self.project, &self.folders].into_iter().find_map(|of| {
-            let row = of.places.binary_search(&place).ok()?;
-            Some((&of.rows[row], &of.hits[row]))
-        })
+        [&self.project, &self.devices, &self.folders]
+            .into_iter()
+            .find_map(|of| {
+                let row = of.places.binary_search(&place).ok()?;
+                Some((&of.rows[row], &of.hits[row]))
+            })
     }
 }
 
@@ -299,6 +318,16 @@ impl LibraryParts {
         &self.every.project.rows
     }
 
+    /// Every row a pin or a recent placement can stand for: a library
+    /// folder's part is the project's once it is placed.
+    pub(super) fn pinnable(&self) -> impl Iterator<Item = &LibraryPartRow> {
+        self.every
+            .project
+            .rows
+            .iter()
+            .chain(&self.every.devices.rows)
+    }
+
     /// Every row of the library folders, likewise.
     pub(super) fn folder_rows(&self) -> &[LibraryPartRow] {
         &self.every.folders.rows
@@ -312,8 +341,8 @@ impl LibraryParts {
     }
 
     /// The parts found as answers to the filter, best first: those of the
-    /// project's model files and the library folders, and those of the RSpice
-    /// library, which `library` holds by place.
+    /// project's model files, the named devices and the library folders, and
+    /// the RSpice library's others, which `library` holds by place.
     pub(super) fn hits<'a>(
         &'a self,
         library: &'a BTreeMap<usize, ShelfHit>,
@@ -400,6 +429,24 @@ fn library_part_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<Lib
         file,
         action,
     })
+}
+
+/// One row of a named device of the RSpice library. Where the project defines
+/// its name too, a part placed by that name would run the project's copy, so
+/// the row says to place that one.
+fn device_row(
+    index: &Catalog,
+    manager: &ModelLibraryManager,
+    part: &PartRow,
+) -> Option<LibraryPartRow> {
+    let mut row = library_part_row(manager, part)?;
+    if let Some(read) = index.part_read(&part.name).filter(|_| !part.runs) {
+        row.action = LibraryPartAction::Refused(format!(
+            "A run reads the copy in {}, so place that one.",
+            read.source_name
+        ));
+    }
+    Some(row)
 }
 
 /// One row of a library folder's part, which names its file: a click copies
