@@ -118,8 +118,47 @@ fn promoted_switches_keep_their_physical_rows_when_metered() {
             if observe {
                 let measured = dc.try_voltage_named("z").unwrap();
                 assert!(
-                    (measured.abs() - output / 1e8).abs() < 1e-12,
+                    (measured - output / 1e8).abs() < 1e-12,
                     "{name}: {measured}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn switch_lead_sign_is_independent_of_expression_readers() {
+    let engine = Engine::new(SimulationConfig::default());
+    let expected = 1.0 / 1001.0;
+    for (profile, sign) in [("rspice", 1.0), ("ltspice", -1.0)] {
+        for observer in ["", "Bobserver z 0 V=I(S1)\nRz z 0 1k\n"] {
+            let deck = Netlist::parse(&format!(
+                "Switch orientation\n.options rspice_dialect={profile}\n\
+                 V1 a 0 DC 1 AC 1\nS1 a x a 0 sm\n.model sm SW(ron=1 roff=1meg vt=.5)\n\
+                 R1 x 0 1k\n{observer}.save I(S1) V(x) I(V1)\n.tran 1u 2u\n.end\n"
+            ))
+            .unwrap();
+            let tran = engine.run_tran(&deck, 2e-6, 1e-6).unwrap();
+            let current = tran.try_branch_current_waveform_named("S1").unwrap();
+            let voltage = tran.try_voltage_waveform_named("x").unwrap();
+            for (&i, &v) in current.iter().zip(voltage.iter()) {
+                assert!((i - expected).abs() < 1e-10, "{profile}: {i}");
+                assert!(((1.0 - v) * i - expected * expected).abs() < 1e-12);
+            }
+            if !observer.is_empty() {
+                let dc = engine.run_dc_op(&deck).unwrap();
+                let observed = dc.try_voltage_named("z").unwrap();
+                assert!(
+                    (observed - sign * expected).abs() < 1e-10,
+                    "{profile}: {observed}"
+                );
+                let ac = engine.run_ac(&deck, &[1e3]).unwrap();
+                let point = &ac[0];
+                let index = point.branch_names.iter().position(|s| s == "S1").unwrap();
+                let current = point.currents[index];
+                assert!(
+                    (current.re - expected).abs() < 1e-10,
+                    "{profile}: {current}"
                 );
             }
         }

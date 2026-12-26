@@ -2,10 +2,9 @@
 //! controlled current source or a switch, `I(D1)`, in behavioral,
 //! switch-control and state-machine expressions. None of these has a branch
 //! current of its own, so a zero-volt meter goes in series with its first
-//! terminal and the device's name reads the meter's branch. LTspice reports a
-//! voltage-controlled switch's current from its second terminal to its first,
-//! the other way round from every other device, and that meter is turned to
-//! match. Xyce has no such lead current, and its dialect keeps refusing it.
+//! terminal and the device's name reads the meter's branch. Every meter
+//! measures current into the first terminal, including switches. Xyce has
+//! no such lead current, and its dialect keeps refusing it.
 
 use super::*;
 
@@ -32,26 +31,24 @@ pub(super) fn materialize(
         if element.nodes.len() != 2 || !operands.contains(&element.name.to_ascii_uppercase()) {
             continue;
         }
-        let reversed = match &element.kind {
+        if !matches!(
+            &element.kind,
             ElementKind::Diode { .. }
-            | ElementKind::BehavioralCurrent { .. }
-            | ElementKind::CurrentSource(_)
-            | ElementKind::Vccs { .. }
-            | ElementKind::ISwitch { .. } => false,
-            ElementKind::VSwitch { .. } => true,
-            _ => continue,
-        };
+                | ElementKind::BehavioralCurrent { .. }
+                | ElementKind::CurrentSource(_)
+                | ElementKind::Vccs { .. }
+                | ElementKind::ISwitch { .. }
+                | ElementKind::VSwitch { .. }
+        ) {
+            continue;
+        }
         let private = unused_name(&format!("{}.__LEAD", element.name), &mut nodes);
         let meter = unused_name(&format!("{}.__LEAD", element.name), known_device_names);
         let external = std::mem::replace(&mut element.nodes[0], private.clone());
         meters.push(Element {
             name: meter.clone(),
             kind: ElementKind::VoltageSource(SourceSpec::Dc(0.0)),
-            nodes: if reversed {
-                vec![private.clone(), external.clone()]
-            } else {
-                vec![external.clone(), private.clone()]
-            },
+            nodes: vec![external.clone(), private.clone()],
             provenance: Default::default(),
         });
         pairs.push(LeadMeter {

@@ -1057,6 +1057,7 @@ fn a_resistor_current_is_readable_in_expressions() {
 fn a_branchless_device_current_is_readable_in_expressions() {
     let netlist = parse(
         "lead currents of branchless devices\n\
+         .options rspice_dialect=ltspice\n\
          V1 a 0 1\n\
          R1 a b 100\n\
          D1 b 0 DX\n\

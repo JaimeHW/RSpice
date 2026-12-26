@@ -7684,7 +7684,10 @@ impl Engine {
         // Discover solution-dependent reads once, before inserting lead meters.
         let xyce = self.config.spice_dialect == SpiceDialect::Xyce;
         let current_reads = if !xyce || has_passive_helpers {
-            resistor_currents::current_reads(&flat_elements)
+            resistor_currents::current_reads(
+                &mut flat_elements,
+                netlist.ast_overlay().input_profile,
+            )
         } else {
             HashSet::new()
         };

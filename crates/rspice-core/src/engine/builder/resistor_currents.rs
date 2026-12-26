@@ -7,10 +7,26 @@ use super::*;
 
 /// Every current read by a solution-dependent expression, before any
 /// terminal is split or expression references are bound to matrix rows.
-pub(super) fn current_reads(elements: &[Element]) -> HashSet<String> {
+pub(super) fn current_reads(
+    elements: &mut [Element],
+    profile: crate::netlist::SpiceInputProfile,
+) -> HashSet<String> {
+    // LTspice reads an S switch backwards in expressions. Apply that
+    // source convention here, leaving the physical branch, saved current
+    // and power orientation independent of whether a reader exists.
+    let reversed = if profile == crate::netlist::SpiceInputProfile::Ltspice {
+        elements
+            .iter()
+            .filter(|element| matches!(element.kind, ElementKind::VSwitch { .. }))
+            .map(|element| element.name.to_ascii_uppercase())
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut operands = HashSet::new();
+    let mut read = |text: &mut String| current_operands(text, &mut operands, &reversed);
     for element in elements {
-        match &element.kind {
+        match &mut element.kind {
             ElementKind::Resistor {
                 value_expr: Some(expression),
                 ..
@@ -24,23 +40,23 @@ pub(super) fn current_reads(elements: &[Element]) -> HashSet<String> {
             | ElementKind::GenericSwitch {
                 control_expression: expression,
                 ..
-            } => current_operands(expression, &mut operands),
+            } => read(expression),
             // A flattened special function keeps only its noise densities here.
             ElementKind::SpecialFunction {
                 deferred_params, ..
             } => {
                 for (_, expression) in deferred_params {
-                    current_operands(expression, &mut operands);
+                    read(expression);
                 }
             }
             ElementKind::StateMachine(machine) => {
                 for text in machine
                     .rules
-                    .iter()
-                    .map(|rule| rule.condition.as_str())
-                    .chain(machine.outputs.iter().map(String::as_str))
+                    .iter_mut()
+                    .map(|rule| &mut rule.condition)
+                    .chain(machine.outputs.iter_mut())
                 {
-                    current_operands(text, &mut operands);
+                    read(text);
                 }
             }
             _ => {}
@@ -50,10 +66,12 @@ pub(super) fn current_reads(elements: &[Element]) -> HashSet<String> {
 }
 
 /// Adds the upper-case name of every single-operand `I(name)` in `text`.
-fn current_operands(text: &str, operands: &mut HashSet<String>) {
+fn current_operands(text: &mut String, operands: &mut HashSet<String>, reversed: &HashSet<String>) {
     let continues_name =
         |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '#' | ':' | '$' | '§');
     let mut previous = None;
+    let mut translated = String::new();
+    let mut copied = 0;
     for (index, c) in text.char_indices() {
         if c.eq_ignore_ascii_case(&'I') && !previous.is_some_and(continues_name) {
             let rest = text[index + 1..].trim_start();
@@ -62,11 +80,24 @@ fn current_operands(text: &str, operands: &mut HashSet<String>) {
             {
                 let name = inside[..end].trim();
                 if !name.is_empty() && !name.contains([',', '(']) {
-                    operands.insert(name.to_ascii_uppercase());
+                    let name = name.to_ascii_uppercase();
+                    if !reversed.is_empty() && reversed.contains(&name) {
+                        let after = text.len() - inside.len() + end + 1;
+                        translated.push_str(&text[copied..index]);
+                        translated.push_str("(-");
+                        translated.push_str(&text[index..after]);
+                        translated.push(')');
+                        copied = after;
+                    }
+                    operands.insert(name);
                 }
             }
         }
         previous = Some(c);
+    }
+    if copied != 0 {
+        translated.push_str(&text[copied..]);
+        *text = translated;
     }
 }
 
@@ -78,8 +109,9 @@ mod tests {
     fn single_operand_current_reads_are_found_outside_longer_names() {
         let mut operands = HashSet::new();
         current_operands(
-            "I(r1)*1k + i( X1.RA ) - maxi(R2) + I(a,b) + ii(R3)",
+            &mut "I(r1)*1k + i( X1.RA ) - maxi(R2) + I(a,b) + ii(R3)".to_owned(),
             &mut operands,
+            &HashSet::new(),
         );
         let mut found = operands.into_iter().collect::<Vec<_>>();
         found.sort();
