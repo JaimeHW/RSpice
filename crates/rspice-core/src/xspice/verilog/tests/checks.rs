@@ -113,6 +113,39 @@ fn stability_windows_follow_the_lrm_at_their_ends() {
     assert_eq!(warnings(&report), expected);
 }
 
+#[test]
+fn single_clock_checks_follow_edges_within_one_activation() {
+    let source = r#"`timescale 1ns/1ns
+module w(input c, input e);
+  reg n=0, m=0;
+  specify
+    $width(posedge c &&& e,5,0,n);
+    $period(posedge c &&& e,5,m);
+  endspecify
+endmodule
+module t;
+  reg c, e;
+  w u(c,e);
+  initial begin
+    c=0; e=1;
+    #10 c=1;
+    #10 c=0; c=1;
+    #2 c=0;
+    #10 c=1; c=0; c=1;
+    #10 c=0;
+    #1 e=0;
+    #1 c=1; c=0; c=1;
+    #2 c=0;
+    #1 $display("%b %b",u.n,u.m);
+  end
+endmodule"#;
+    let report = bench(source, &[]);
+    let mut expected = violations("$width(posedge c &&& e, 5, 0)", &[22]);
+    expected.extend(violations("$period(posedge c &&& e, 5)", &[32]));
+    assert_eq!(warnings(&report), expected);
+    assert_eq!(stdout(&report), "1 1\n");
+}
+
 const CLOCKS: &str = r#"`timescale 1ns/1ns
 module k(input c, input d, input s);
   specify

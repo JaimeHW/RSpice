@@ -6,7 +6,8 @@
 //! first checks the data's last event, then every event records its tick,
 //! then each data event checks the reference's last event. OVI Verilog LRM
 //! 1.0 B.9 has `$setup` and `$recovery` check before they record a
-//! simultaneous event, and `$hold` after.
+//! simultaneous event, and `$hold` after. Single-terminal checks keep the
+//! transition order of their own clock within the round.
 //!
 //! With `rel` a data event's tick less its reference event's, a check of a
 //! stability window is violated when:
@@ -628,9 +629,29 @@ fn step(check: &Check, state: &mut CheckState, events: Events, tick: u64, pass: 
         earlier.map(|at| i64::try_from(tick.saturating_sub(at)).unwrap_or(i64::MAX))
     };
     let [limit, second] = check.limits;
+    // A pulse can end and the next one start in a single activation. Check
+    // and stamp each edge together before looking at the next transition.
+    match check.kind {
+        Kind::Period => {
+            return pass == Pass::Reference
+                && events.reference
+                && since(state.reference.replace(tick)).is_some_and(|gap| gap < limit);
+        }
+        Kind::Width => {
+            if pass != Pass::Data {
+                return false;
+            }
+            if events.reference {
+                state.reference = Some(tick);
+            }
+            return events.data
+                && since(state.reference.take())
+                    .is_some_and(|width| second < width && width < limit);
+        }
+        _ => {}
+    }
     match pass {
         Pass::Reference if events.reference && events.checks => match check.kind {
-            Kind::Period => since(state.reference).is_some_and(|gap| gap < limit),
             Kind::NoChange => since(state.data).is_some_and(|gap| gap < limit),
             _ => check
                 .window
@@ -650,9 +671,6 @@ fn step(check: &Check, state: &mut CheckState, events: Events, tick: u64, pass: 
         }
         Pass::Data if events.data && events.checks => match check.kind {
             Kind::Skew => since(state.reference).is_some_and(|gap| gap > limit),
-            Kind::Width => {
-                since(state.reference.take()).is_some_and(|width| second < width && width < limit)
-            }
             Kind::NoChange => {
                 let Some(lead) = state.reference else {
                     return false;
