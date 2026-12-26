@@ -195,6 +195,10 @@ pub struct FlattenedNetlist {
     /// The nets functional logic parts drive, at the levels each instance
     /// drives, in expansion order.
     pub functional_drive_hints: Vec<FunctionalDriveHint>,
+    /// Independently stamped parallel sources, keyed by flattened name.
+    /// A sweep of the authored card drives every copy of that card.
+    #[doc(hidden)]
+    pub parallel_sources: HashMap<String, String>,
     /// Where each instance hierarchy expansion leaves to the builder (a
     /// Verilog-A module, a generated or shipped compact model) was written,
     /// keyed by its flattened name in upper case, so a refusal raised while
@@ -354,6 +358,11 @@ struct FlattenScope<'a> {
     prefix: &'a str,
     node_map: &'a HashMap<String, String>,
     scope: &'a ParamContext,
+    /// Parallel copies represented by a single set of branch unknowns.
+    /// This is independent of any parameter the author calls `M`.
+    copies: Value,
+    /// For an extra physical copy, the path of the authored instance.
+    authored_prefix: Option<&'a str>,
     depth: usize,
     /// The flattened netlist's card origins, which locate an expansion
     /// error at the card that raised it.
@@ -495,6 +504,7 @@ pub struct Flattener<'a> {
     xspice_auto_bridge_node_hints: Vec<XspiceAutoBridgeNodeHint>,
     /// See [`FlattenedNetlist::functional_drive_hints`].
     functional_drive_hints: Vec<FunctionalDriveHint>,
+    parallel_sources: HashMap<String, String>,
     /// See [`FlattenedNetlist::external_instance_origins`].
     external_instance_origins: HashMap<String, NetlistSourceLocation>,
     /// Scope parameter used for digital auto-bridge voltage levels.
@@ -615,6 +625,7 @@ impl<'a> Flattener<'a> {
             scoped_startup_cards: Vec::new(),
             xspice_auto_bridge_node_hints: Vec::new(),
             functional_drive_hints: Vec::new(),
+            parallel_sources: HashMap::new(),
             external_instance_origins: HashMap::new(),
             xspice_auto_bridge_digital_param_name: "vcc".to_string(),
             source_base_dir: None,
@@ -798,6 +809,7 @@ impl<'a> Flattener<'a> {
         self.scoped_startup_cards.clear();
         self.xspice_auto_bridge_node_hints.clear();
         self.functional_drive_hints.clear();
+        self.parallel_sources.clear();
         self.external_instance_origins.clear();
         self.flattened_element_names.clear();
         self.flattened_element_names.reserve(netlist.elements.len());
@@ -895,7 +907,12 @@ impl<'a> Flattener<'a> {
             let mut found = false;
             for (index, element) in flat_elements.iter_mut().enumerate() {
                 poll_parse_abort(abort, index)?;
-                if !element.name.eq_ignore_ascii_case(name) {
+                if !element.name.eq_ignore_ascii_case(name)
+                    && !self
+                        .parallel_sources
+                        .get(&element.name)
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(name))
+                {
                     continue;
                 }
                 let multiplier = element.current_source_multiplier();
@@ -911,7 +928,9 @@ impl<'a> Flattener<'a> {
                     }
                 }
                 found = true;
-                break;
+                if self.parallel_sources.is_empty() {
+                    break;
+                }
             }
             if !found {
                 return Err(
@@ -986,6 +1005,8 @@ impl<'a> Flattener<'a> {
                 prefix: "",
                 node_map: &HashMap::new(),
                 scope,
+                copies: 1.0,
+                authored_prefix: None,
                 depth: 0,
                 origins,
                 holder: None,
@@ -1043,6 +1064,8 @@ impl<'a> Flattener<'a> {
             prefix,
             node_map,
             scope,
+            copies,
+            authored_prefix,
             depth,
             origins,
             holder,
@@ -1062,7 +1085,7 @@ impl<'a> Flattener<'a> {
                 for mut generated in generated {
                     ensure_parse_not_aborted(abort)?;
                     apply_element_multiplicity(&mut generated, *multiplicity);
-                    let flattened = self.remap_element(&generated, prefix, node_map);
+                    let flattened = self.remap_element(&generated, prefix, node_map, copies);
                     self.push_flattened_element(output, flattened)?;
                 }
             }
@@ -1083,7 +1106,7 @@ impl<'a> Flattener<'a> {
                 for mut section in sections {
                     ensure_parse_not_aborted(abort)?;
                     apply_element_multiplicity(&mut section, line.multiplicity);
-                    let flattened = self.remap_element(&section, prefix, node_map);
+                    let flattened = self.remap_element(&section, prefix, node_map, copies);
                     self.push_flattened_element(output, flattened)?;
                 }
             }
@@ -1116,7 +1139,7 @@ impl<'a> Flattener<'a> {
                 )
                 .map_err(|error| in_instance(prefix, error))?;
                 for generated in realized {
-                    let flattened = self.remap_element(&generated, prefix, node_map);
+                    let flattened = self.remap_element(&generated, prefix, node_map, copies);
                     self.push_flattened_element(output, flattened)?;
                 }
             }
@@ -1136,6 +1159,8 @@ impl<'a> Flattener<'a> {
                             prefix,
                             node_map,
                             scope,
+                            copies,
+                            authored_prefix,
                             depth,
                             origins,
                             holder,
@@ -1149,12 +1174,12 @@ impl<'a> Flattener<'a> {
                     // An unselected import may declare a name absent from the
                     // deck; the builder must resolve every preserved leaf.
                     let element_path = self.qualify_hierarchy_name(prefix, &element.name);
-                    let mut new_element = self.resolve_external_subcircuit_params(
-                        self.remap_element(element, prefix, node_map),
-                        scope,
-                        &element_path,
-                        abort,
-                    )?;
+                    let mut leaf = self.remap_element(element, prefix, node_map, copies);
+                    if copies != 1.0 {
+                        apply_element_multiplicity(&mut leaf, copies);
+                    }
+                    let mut new_element =
+                        self.resolve_external_subcircuit_params(leaf, scope, &element_path, abort)?;
                     // A `.model` card written inside a subcircuit takes that
                     // instance's parameter values, as any scoped card does.
                     if let ElementKind::Subcircuit { subckt_name, .. } = &mut new_element.kind {
@@ -1199,7 +1224,18 @@ impl<'a> Flattener<'a> {
                     return Ok(());
                 }
                 // Regular element - remap nodes and add to output
-                let new_element = self.remap_element(element, prefix, node_map);
+                let new_element = self.remap_element(element, prefix, node_map, copies);
+                if let Some(authored) = authored_prefix
+                    && matches!(
+                        new_element.kind,
+                        ElementKind::VoltageSource(_) | ElementKind::CurrentSource(_)
+                    )
+                {
+                    self.parallel_sources.insert(
+                        new_element.name.clone(),
+                        self.qualify_hierarchy_name(authored, &element.name),
+                    );
+                }
                 if let ElementKind::Xspice { model, .. } = &new_element.kind {
                     let model_type = self.xspice_model_type(model);
                     if let Some(reason) = crate::codemodels::outside_program_refusal(&model_type) {
@@ -1741,6 +1777,8 @@ impl<'a> Flattener<'a> {
             prefix,
             node_map: parent_node_map,
             scope: caller_scope,
+            copies: inherited,
+            authored_prefix,
             depth,
             origins,
             holder: _,
@@ -1759,6 +1797,8 @@ impl<'a> Flattener<'a> {
 
         // Build new prefix for this instance
         let new_prefix = self.qualify_hierarchy_name(prefix, &instance.name);
+        let authored =
+            authored_prefix.map(|prefix| self.qualify_hierarchy_name(prefix, &instance.name));
 
         // Resolve every actual through the parent context before validating
         // repeated formal ports. Duplicate formals are legal only when every
@@ -1829,7 +1869,12 @@ impl<'a> Flattener<'a> {
         let formal_declares_m = subckt
             .params
             .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("M"));
+            .any(|(name, _)| name.eq_ignore_ascii_case("M"))
+            || subckt
+                .expr_params
+                .iter()
+                .chain(&subckt.string_params)
+                .any(|(name, _)| name.eq_ignore_ascii_case("M"));
         let xyce_implicit_multiplier = caller_scope.expression_dialect() == ExpressionDialect::Xyce;
         let applies_as_physical_multiplier = xyce_implicit_multiplier
             || (!formal_declares_m && !self.undeclared_subcircuit_m_is_ignored);
@@ -1865,7 +1910,15 @@ impl<'a> Flattener<'a> {
             }
         }
 
-        let scoped_instance_params = if xyce_implicit_multiplier {
+        let copies = inherited * multiplicity;
+        if !copies.is_finite() || copies <= 0.0 {
+            return Err(ParseError::Syntax {
+                line: 0,
+                message: format!("Subcircuit instance '{new_prefix}' has unrepresentable multiplicity {inherited} * {multiplicity}"),
+            }.into());
+        }
+
+        let scoped_instance_params = if applies_as_physical_multiplier {
             instance_params
                 .iter()
                 .filter(|(name, _)| !name.eq_ignore_ascii_case("M"))
@@ -1899,13 +1952,10 @@ impl<'a> Flattener<'a> {
                 .unreadable
                 .get_or_insert_with(|| (new_prefix.clone(), card.clone()));
         }
-        let InstanceBody {
-            cards: body,
-            taken,
-            scope: param_scope,
-        } = chosen?;
+        let selected = chosen?;
+        let param_scope = &selected.scope;
         if let Some(choices) = &mut self.instance_choices {
-            choices.take(prefix, &new_prefix, &subckt.name, &taken);
+            choices.take(prefix, &new_prefix, &subckt.name, &selected.taken);
             if subckt.body.has_blocks() {
                 choices.expanded.insert(subckt.name.clone());
             }
@@ -1996,8 +2046,62 @@ impl<'a> Flattener<'a> {
             None
         };
 
-        // Expand each element in the subcircuit
-        self.expansion_stack.push(subckt_name.to_owned());
+        let count = selected.expansions(&new_prefix, copies, abort)?;
+        let scope = FlattenScope {
+            metadata: instance_metadata,
+            prefix: &new_prefix,
+            node_map: &node_map,
+            scope: param_scope,
+            copies: if count == 1 { copies } else { 1.0 },
+            authored_prefix: authored.as_deref(),
+            depth: depth + 1,
+            origins,
+            holder: None,
+        };
+        self.expand_cards(subckt, &selected, scope, output, abort)?;
+        if count > 1 && !self.choices_alone {
+            // Every additional copy has at least one non-scalable leaf.
+            ResourceLimitError::ensure(
+                ResourceKind::FlattenedElements,
+                output.len().saturating_add(count - 1),
+                self.config.max_elements,
+            )
+            .map_err(ParseError::from)?;
+            for index in 2..=count {
+                ensure_parse_not_aborted(abort)?;
+                let prefix = format!("{new_prefix}#M{index}");
+                self.expanded_instance_paths.insert(prefix.clone());
+                // Only the original path is an authored instance.
+                self.expand_cards(
+                    subckt,
+                    &selected,
+                    FlattenScope {
+                        prefix: &prefix,
+                        metadata: None,
+                        authored_prefix: Some(authored.as_deref().unwrap_or(&new_prefix)),
+                        ..scope
+                    },
+                    output,
+                    abort,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn expand_cards(
+        &mut self,
+        subckt: &'a SubcircuitDef,
+        selected: &InstanceBody<'a>,
+        scope: FlattenScope<'_>,
+        output: &mut Vec<Element>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), ParseWithAbortError> {
+        let new_prefix = scope.prefix;
+        let param_scope = scope.scope;
+        let origins = scope.origins;
+        let body = &selected.cards;
+        self.expansion_stack.push(subckt.name.clone());
         let enclosing_names = self.taken_names.len();
         if let Some(names) = subckt.body.conditional_names.as_deref() {
             self.taken_names.push(TakenNames {
@@ -2031,7 +2135,7 @@ impl<'a> Flattener<'a> {
                     && subckt_name != written
                 {
                     choices
-                        .of(&new_prefix)
+                        .of(new_prefix)
                         .masters
                         .insert(element.name.to_ascii_uppercase(), subckt_name.clone());
                 }
@@ -2041,7 +2145,7 @@ impl<'a> Flattener<'a> {
             let names_len = self.taken_names.len();
             let branch_result = (|| -> Result<(), ParseWithAbortError> {
                 // Apply parameter substitution to element values.
-                let element_path = self.qualify_hierarchy_name(&new_prefix, &sub_element.name);
+                let element_path = self.qualify_hierarchy_name(new_prefix, &sub_element.name);
                 let label = statistical_draws::label(
                     statistical_draws::DrawOwner::Instance(element_path.clone()),
                     "value",
@@ -2053,19 +2157,24 @@ impl<'a> Flattener<'a> {
                 );
                 let local = if deferred {
                     self.deferred_readings
-                        .enter(Some(holder), &sub_element.name, &param_scope)
+                        .enter(Some(holder), &sub_element.name, param_scope)
                 } else {
                     None
                 };
-                let scope = local
+                let readings = local
                     .as_ref()
-                    .map_or(&param_scope, |(params, _)| params.as_ref());
-                let mut substituted =
-                    self.substitute_params(sub_element, scope, &element_path, &new_prefix, abort)?;
+                    .map_or(param_scope, |(params, _)| params.as_ref());
+                let mut substituted = self.substitute_params(
+                    sub_element,
+                    readings,
+                    &element_path,
+                    new_prefix,
+                    abort,
+                )?;
                 if deferred {
                     super::source_defaults::bind_local_defaults(
                         &mut substituted.kind,
-                        scope.source_rules,
+                        readings.source_rules,
                         self.root_source_rules,
                         &element_path,
                         0,
@@ -2074,19 +2183,16 @@ impl<'a> Flattener<'a> {
                 if let Some(label) = label {
                     label.commit();
                 }
-                if multiplicity != 1.0 {
-                    apply_element_multiplicity(&mut substituted, multiplicity);
+                if scope.copies != 1.0
+                    && !matches!(substituted.kind, ElementKind::Subcircuit { .. })
+                {
+                    apply_element_multiplicity(&mut substituted, scope.copies);
                 }
                 self.flatten_element(
                     &substituted,
                     FlattenScope {
-                        metadata: instance_metadata,
-                        prefix: &new_prefix,
-                        node_map: &node_map,
-                        scope: &param_scope,
-                        depth: depth + 1,
-                        origins,
                         holder: Some(holder),
+                        ..scope
                     },
                     output,
                     abort,
@@ -2095,26 +2201,26 @@ impl<'a> Flattener<'a> {
             if let Err(error) = branch_result {
                 self.expansion_stack.truncate(stack_len);
                 self.taken_names.truncate(names_len);
-                let error = name_untaken_definition(error, subckt, &new_prefix, &sub_element.name);
+                let error = name_untaken_definition(error, subckt, new_prefix, &sub_element.name);
                 let error =
                     Self::locate_expansion_error(origins, error, Some(holder), &sub_element.name);
                 self.handle_branch_error(
                     error,
                     &format!(
                         "element {element_path}",
-                        element_path = self.qualify_hierarchy_name(&new_prefix, &sub_element.name)
+                        element_path = self.qualify_hierarchy_name(new_prefix, &sub_element.name)
                     ),
                 )?;
             }
         }
         self.expansion_stack.pop();
         self.taken_names.truncate(enclosing_names);
-        let branches = taken.iter().map(|branch| branch.scope.as_str());
+        let branches = selected.taken.iter().map(|branch| branch.scope.as_str());
         self.collect_scoped_startup_directives(
             std::iter::once(subckt.name.as_str()).chain(branches),
-            &new_prefix,
-            &node_map,
-            &param_scope,
+            new_prefix,
+            scope.node_map,
+            param_scope,
             abort,
         )
     }
@@ -2299,8 +2405,10 @@ impl<'a> Flattener<'a> {
         element: &Element,
         prefix: &str,
         node_map: &HashMap<String, String>,
+        copies: Value,
     ) -> Element {
         let new_name = self.qualify_hierarchy_name(prefix, &element.name);
+        let remap = |expr: &str| self.remap_behavioral_expression(expr, prefix, node_map, copies);
 
         let new_nodes: Vec<String> = element
             .nodes
@@ -2327,9 +2435,7 @@ impl<'a> Flattener<'a> {
                 deferred_params,
             } => ElementKind::Resistor {
                 value: *value,
-                value_expr: value_expr
-                    .as_ref()
-                    .map(|expr| self.remap_behavioral_expression(expr, prefix, node_map)),
+                value_expr: value_expr.as_deref().map(remap),
                 model: model.clone(),
                 instance_params: instance_params.clone(),
                 deferred_params: deferred_params.clone(),
@@ -2343,9 +2449,7 @@ impl<'a> Flattener<'a> {
                 deferred_params,
             } => ElementKind::Capacitor {
                 value: *value,
-                value_expr: value_expr
-                    .as_ref()
-                    .map(|expr| self.remap_behavioral_expression(expr, prefix, node_map)),
+                value_expr: value_expr.as_deref().map(remap),
                 initial_voltage: *initial_voltage,
                 model: model.clone(),
                 instance_params: instance_params.clone(),
@@ -2360,9 +2464,7 @@ impl<'a> Flattener<'a> {
                 deferred_params,
             } => ElementKind::Inductor {
                 value: *value,
-                value_expr: value_expr
-                    .as_ref()
-                    .map(|expr| self.remap_behavioral_expression(expr, prefix, node_map)),
+                value_expr: value_expr.as_deref().map(remap),
                 initial_current: *initial_current,
                 model: model.clone(),
                 instance_params: instance_params.clone(),
@@ -2371,11 +2473,10 @@ impl<'a> Flattener<'a> {
             ElementKind::StateMachine(machine) => {
                 let mut machine = machine.clone();
                 for rule in &mut machine.rules {
-                    rule.condition =
-                        self.remap_behavioral_expression(&rule.condition, prefix, node_map);
+                    rule.condition = remap(&rule.condition);
                 }
                 for output in &mut machine.outputs {
-                    *output = self.remap_behavioral_expression(output, prefix, node_map);
+                    *output = remap(output);
                 }
                 ElementKind::StateMachine(machine)
             }
@@ -2386,7 +2487,7 @@ impl<'a> Flattener<'a> {
                 multiplicity,
                 jacobian,
             } => ElementKind::BehavioralVoltage {
-                expression: self.remap_behavioral_expression(expression, prefix, node_map),
+                expression: remap(expression),
                 tc1: *tc1,
                 tc2: *tc2,
                 multiplicity: multiplicity.clone(),
@@ -2399,7 +2500,7 @@ impl<'a> Flattener<'a> {
                 multiplicity,
                 jacobian,
             } => ElementKind::BehavioralCurrent {
-                expression: self.remap_behavioral_expression(expression, prefix, node_map),
+                expression: remap(expression),
                 tc1: *tc1,
                 tc2: *tc2,
                 multiplicity: multiplicity.clone(),
@@ -2482,11 +2583,7 @@ impl<'a> Flattener<'a> {
                 initial_state,
             } => ElementKind::GenericSwitch {
                 model: model.clone(),
-                control_expression: self.remap_behavioral_expression(
-                    control_expression,
-                    prefix,
-                    node_map,
-                ),
+                control_expression: remap(control_expression),
                 initial_state: *initial_state,
             },
             ElementKind::Coupling {
@@ -2565,12 +2662,7 @@ impl<'a> Flattener<'a> {
                 instance_params: instance_params.clone(),
                 deferred_params: deferred_params
                     .iter()
-                    .map(|(name, expression)| {
-                        (
-                            name.clone(),
-                            self.remap_behavioral_expression(expression, prefix, node_map),
-                        )
-                    })
+                    .map(|(name, expression)| (name.clone(), remap(expression)))
                     .collect(),
             },
             // All other kinds - clone as-is
@@ -2811,6 +2903,7 @@ impl<'a> Flattener<'a> {
         expression: &str,
         prefix: &str,
         node_map: &HashMap<String, String>,
+        copies: Value,
     ) -> String {
         let chars: Vec<char> = expression.chars().collect();
         let mut out = String::with_capacity(expression.len() + prefix.len());
@@ -2842,10 +2935,16 @@ impl<'a> Flattener<'a> {
                     } else {
                         remap_current_probe_arg(self, prefix, &inner)
                     };
-                    out.push_str(&ident);
-                    out.push('(');
-                    out.push_str(&remapped);
-                    out.push(')');
+                    if copies != 1.0 && ident.eq_ignore_ascii_case("I") {
+                        // The unknown is the sum over the parallel copies.
+                        // Divide before evaluating even a nonlinear law.
+                        out.push_str(&format!("(I({remapped})/{copies:e})"));
+                    } else {
+                        out.push_str(&ident);
+                        out.push('(');
+                        out.push_str(&remapped);
+                        out.push(')');
+                    }
                     i = end_idx + 1;
                     continue;
                 }
@@ -6366,8 +6465,7 @@ pub fn card_as_written(card: &str, element: &str) -> String {
 /// Multiply an element's effective parallel multiplicity by `m`.
 ///
 /// Composes an inherited X-line multiplicity into the element's own `M`
-/// instance parameter (devices), the child instance's `M` binding (nested
-/// subcircuits, so the next expansion level applies it recursively), or the
+/// instance parameter (devices), an external module's `M` binding, or the
 /// source amplitudes (current sources). Voltage-like elements are left
 /// untouched: parallel copies of an ideal voltage source are electrically
 /// identical to a single one.
@@ -6379,9 +6477,6 @@ fn apply_element_multiplicity(element: &mut Element, m: Value) {
             instance_params, ..
         }
         | ElementKind::Capacitor {
-            instance_params, ..
-        }
-        | ElementKind::Inductor {
             instance_params, ..
         }
         | ElementKind::Diode {
@@ -6399,6 +6494,24 @@ fn apply_element_multiplicity(element: &mut Element, m: Value) {
         | ElementKind::Mesfet {
             instance_params, ..
         } => {
+            scale_multiplicity_param(instance_params, m);
+        }
+        ElementKind::Inductor {
+            initial_current,
+            instance_params,
+            ..
+        } => {
+            // The aggregate winding holds the sum of the initial currents.
+            // An IC expression may still be a resolved instance parameter
+            // until materialize_passive_initial_condition runs.
+            if let Some(current) = initial_current {
+                *current *= m;
+            }
+            for (name, value) in instance_params.iter_mut() {
+                if name.eq_ignore_ascii_case("IC") {
+                    *value *= m;
+                }
+            }
             scale_multiplicity_param(instance_params, m);
         }
         ElementKind::Subcircuit { params, .. } => {
@@ -6441,16 +6554,28 @@ fn apply_element_multiplicity(element: &mut Element, m: Value) {
             }
             scale_source_amplitudes(spec, m);
         }
-        // ngspice folds a CCCS's `m` into its gain (cccspar.c).
-        ElementKind::Cccs {
-            gain, gain_expr, ..
+        // A local control branch already carries M times its current.
+        // F sums M identical outputs, cancelling that factor. H drives
+        // the same voltage in each copy. A device's own gain is separate.
+        ElementKind::Cccs { .. } => {}
+        ElementKind::Ccvs {
+            transresistance,
+            transresistance_expr,
+            ..
         } => {
-            if let Some(expression) = gain_expr {
-                *expression = format!("({expression})*({m})");
+            if let Some(expression) = transresistance_expr {
+                *expression = format!("({expression})/({m:e})");
             } else {
-                *gain *= m;
+                *transresistance /= m;
             }
         }
+        // The delayed waves have unchanged travel time and M times the
+        // port currents. Model-backed lines get separate copies instead.
+        ElementKind::TransmissionLine {
+            z0: Some(z0),
+            model: None,
+            ..
+        } => *z0 /= m,
         ElementKind::Vccs { multiplicity, .. }
         | ElementKind::BehavioralCurrent { multiplicity, .. } => {
             multiplicity.value *= m;
@@ -6717,6 +6842,7 @@ pub fn flatten_netlist_with_parameter_direction(
             scoped_startup_cards: flattener.scoped_startup_cards,
             xspice_auto_bridge_node_hints: flattener.xspice_auto_bridge_node_hints,
             functional_drive_hints: flattener.functional_drive_hints,
+            parallel_sources: flattener.parallel_sources,
             external_instance_origins: flattener.external_instance_origins,
             instance_choices: flattener.instance_choices,
         },

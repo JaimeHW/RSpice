@@ -421,6 +421,31 @@ fn hierarchy_expansion_enforces_element_budget() {
 }
 
 #[test]
+fn parallel_switches_obey_the_flattening_budget() {
+    let netlist = Netlist::parse(
+        "parallel switch limit\n\
+         X1 1 cell m=1000000\n\
+         .subckt cell a\n\
+         S1 a 0 a 0 sm\n\
+         .model sm SW(ron=1k roff=1meg vt=.5)\n\
+         .ends\n.end",
+    )
+    .unwrap();
+    let config = SimulationConfig {
+        resource_limits: limits_with(|limits| limits.max_flattened_elements = 2),
+        ..SimulationConfig::default()
+    };
+    assert!(matches!(
+        Engine::new(config).build_circuit(&netlist),
+        Err(SimulationError::ResourceLimit(ResourceLimitError {
+            resource: ResourceKind::FlattenedElements,
+            requested: 1_000_000,
+            limit: 2,
+        }))
+    ));
+}
+
+#[test]
 fn hierarchy_expansion_enforces_depth_budget() {
     let netlist = Netlist::parse(
         "limited depth\n\

@@ -384,6 +384,242 @@ r1 a b 6k
 }
 
 #[test]
+fn inherited_m_never_rebinds_an_inner_formal_m() {
+    for (binding, milliamps) in [("", 2.0), ("m=4", 0.5)] {
+        let body = format!(
+            ".subckt outer a\nX2 a inner {binding}\n.ends\n\
+             .subckt inner a m=1\nR1 a 0 {{1k*m}}\n.ends"
+        );
+        for instances in ["X1 d outer m=2", "X1 d outer\nX2 d outer"] {
+            let current = x_line_current("", &body, instances);
+            assert!(
+                (current * 1e3 - milliamps).abs() < 1e-9,
+                "{body}: {current}"
+            );
+        }
+    }
+}
+
+fn parallel_pair(body: &str, load: &str) -> [String; 2] {
+    ["X1 a b cell m=2", "X1 a b cell\nX2 a b cell"].map(|instances| {
+        format!(
+            "two parallel cells\nV1 a 0 1 AC 1\nRo b {load} 1k\n{instances}\n\
+             .subckt cell a b\n{body}\n.ends\n.end\n"
+        )
+    })
+}
+
+#[test]
+fn current_controls_read_one_copy_before_the_outputs_are_combined() {
+    // Each sense branch conducts 1 mA. A nonlinear read must square 1 mA,
+    // and a current switch with a 1.5 mA threshold stays off.
+    for (source, load, expected) in [
+        ("F1 b 0 VS 2", "0", -4.0),
+        ("H1 d 0 VS 1k\nRd d b 1k", "0", 2.0 / 3.0),
+        ("B1 b 0 I=I(VS)*I(VS)*1k", "0", -2.0),
+        ("B1 d 0 V=I(VS)*1k\nRd d b 1k", "0", 2.0 / 3.0),
+        (
+            "W1 b 0 VS sm\n.model sm CSW(ron=1k roff=1meg it=1.5m)",
+            "a",
+            1.0 / 1.002,
+        ),
+    ] {
+        let body = format!("R1 a c 1k\nVS c 0 0\n{source}");
+        for deck in parallel_pair(&body, load) {
+            let voltage = op_voltage(&deck, "b");
+            assert!((voltage - expected).abs() < 1e-7, "{deck}: {voltage}");
+        }
+    }
+}
+
+#[test]
+fn a_control_can_read_its_own_childs_independent_sense_branch() {
+    for control in ["F1 b 0 X3.VS 2", "B1 b 0 I=I(X3.VS)*2"] {
+        let body = format!("{control}\nX3 a inner");
+        for deck in parallel_pair(&body, "0") {
+            let deck = deck.replace("\n.end\n", "\n.subckt inner a\nS1 a c a 0 sm\n.model sm SW(ron=1k roff=1meg vt=.5)\nVS c 0 0\n.ends\n.end\n");
+            assert!((op_voltage(&deck, "b") + 4.0).abs() < 1e-8, "{deck}");
+        }
+    }
+}
+
+#[test]
+fn a_parallel_winding_starts_with_the_sum_of_its_initial_currents() {
+    for seed in ["1m", "{seed}"] {
+        let deck = format!(
+            "inductor startup\nX1 out cell m=2\nR1 out 0 1k\n.subckt cell b seed=1m\nL1 b 0 1m IC={seed}\n.ends\n.tran 10n 1u uic\n.end"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let result = Engine::default().run_tran(&netlist, 1e-6, 1e-8).unwrap();
+        let branch = result
+            .branch_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("X1.L1"))
+            .unwrap();
+        let current = result.branch_currents[branch][0];
+        assert!((current - 2e-3).abs() < 1e-12, "{deck}: {current}");
+    }
+}
+
+#[test]
+fn parallel_lines_and_nonlinear_controls_match_explicit_small_signal_response() {
+    for body in [
+        "T1 a 0 b 0 Z0=1000 TD=10u",
+        "R1 a c 1k\nVS c 0 0\nB1 b 0 I=I(VS)*I(VS)*1k",
+    ] {
+        let [combined, separate] = parallel_pair(body, "0").map(|deck| {
+            let netlist = Netlist::parse(&deck).unwrap();
+            let ac = Engine::default()
+                .run_ac(&netlist, &[1e4])
+                .unwrap()
+                .remove(0);
+            let index = ac
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("b"))
+                .unwrap();
+            ac.voltages[index]
+        });
+        assert!(
+            (combined - separate).norm() < 1e-8,
+            "{body}: {combined} vs {separate}"
+        );
+        if body.starts_with('R') {
+            assert!((combined.re + 4.0).abs() < 1e-8, "{combined}");
+        }
+    }
+}
+
+#[test]
+fn parallel_switches_preserve_the_authored_path_and_independent_state() {
+    let body = "S1 a c a 0 sm\nR1 c b 500\n.model sm SW(ron=500 roff=1meg vt=.5)";
+    let [combined, separate] = parallel_pair(body, "0");
+    for deck in [&combined, &separate] {
+        let netlist = Netlist::parse(&deck.replace("1 AC 1", "PWL(0 0 1u 1)")).unwrap();
+        let result = Engine::default().run_tran(&netlist, 1e-6, 1e-8).unwrap();
+        for (node, expected) in [("b", 2.0 / 3.0), ("X1.c", 5.0 / 6.0)] {
+            let index = result
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(node))
+                .unwrap();
+            let voltage = *result.voltages[index].last().unwrap();
+            assert!(
+                (voltage - expected).abs() < 1e-7,
+                "{deck}: {node}={voltage}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hierarchical_device_step_updates_each_copy_of_its_switch_cell() {
+    let body = "S1 a c a 0 sm\nR1 c b 500\n.model sm SW(ron=500 roff=1meg vt=.5)";
+    let [combined, _] = parallel_pair(body, "0");
+    let deck =
+        Netlist::parse(&combined.replace("\n.end\n", "\n.step X1:R1:R list 1500\n.end\n")).unwrap();
+    let rspice_core::netlist::AnalysisCommand::Step(step) = &deck.analyses[0] else {
+        panic!("missing .step")
+    };
+    let engine = Engine::default();
+    let stepped = engine
+        .step_netlists_for_command(&deck, step, &[1500.0])
+        .unwrap();
+    let result = engine.run_dc_op(&stepped[0].1).unwrap();
+    // Two paths of 500 Ω + 1.5 kΩ in parallel drive a 1 kΩ load.
+    assert!((result.try_voltage_named("b").unwrap() - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn replicated_controls_preserve_independent_thermal_noise() {
+    for body in [
+        "R1 a c 1k\nVS c 0 0\nF1 a 0 VS 2",
+        "S1 a b a 0 sm\n.model sm SW(ron=1k roff=1meg vt=.5)",
+    ] {
+        let [combined, separate] = parallel_pair(body, "0").map(|deck| {
+            Engine::default()
+                .run_port_noise_correlation_with_abort(
+                    &Netlist::parse(&deck).unwrap(),
+                    &["V1".into()],
+                    &[1e3],
+                    300.15,
+                    &rspice_core::NoAbort,
+                )
+                .unwrap()[0]
+                .current_correlation[0][0]
+                .re
+        });
+        assert!(
+            separate > 0.0 && (combined / separate - 1.0).abs() < 1e-9,
+            "{body}: {combined} vs {separate}"
+        );
+    }
+}
+
+#[test]
+fn hierarchical_sweep_drives_each_copy_of_the_authored_source() {
+    let deck = "swept source inside a replicated cell
+X1 out outer m=2
+Rout out 0 1k
+.subckt outer out
+X2 c inner
+S1 c out c 0 sm
+.model sm SW(ron=1k roff=1meg vt=-1)
+.ends
+.subckt inner c
+Vdrive d 0 0
+R1 d c 1k
+Itrim 0 c 0 m=3
+.ends
+.end";
+    let netlist = Netlist::parse(deck).unwrap();
+    // Each path is equivalent to 2k driven by Vdrive + 3*Itrim*1k.
+    for (source, stop, gain) in [("X1.X2.Vdrive", 1.0, 0.5), ("x1.x2.itrim", 1e-3, 1500.0)] {
+        let points = Engine::default()
+            .run_dc_sweep(&netlist, source, 0.0, stop, stop)
+            .unwrap();
+        assert_eq!(points.len(), 2);
+        for (level, result) in points {
+            let index = result
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("out"))
+                .unwrap();
+            let voltage = result.node_voltages[index];
+            assert!(
+                (voltage - gain * level).abs() < 1e-8,
+                "{source}={level}: {voltage}"
+            );
+        }
+    }
+}
+
+#[test]
+fn x_multiplier_must_be_positive_and_support_the_selected_body() {
+    let simple = ".subckt cell d\nR1 d 0 1k\n.ends";
+    assert!((x_line_current("", simple, "X1 d cell m=1.5") - 1.5e-3).abs() < 1e-12);
+    for (multiplier, body, expected) in [
+        ("0", simple, "invalid multiplicity"),
+        ("-1", simple, "invalid multiplicity"),
+        (
+            "1.5",
+            ".subckt cell d\nS1 d 0 d 0 sm\n.model sm SW(ron=1k roff=1meg vt=.5)\n.ends",
+            "whole number",
+        ),
+    ] {
+        let deck = format!("invalid M\nV1 d 0 1\nX1 d cell m={multiplier}\n{body}\n.end");
+        let error = Netlist::parse(&deck)
+            .and_then(|deck| flatten_netlist(&deck))
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains(expected) && message.to_ascii_uppercase().contains("X1"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn x_multiplicity_scales_current_sources() {
     let with_m = "\
 * current source inside multiplied subckt

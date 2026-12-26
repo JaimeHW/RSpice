@@ -13108,6 +13108,7 @@ impl Engine {
             circuit,
             rf_ports,
             rf_port_origin,
+            parallel_sources: flattened.parallel_sources,
         })))
     }
 }
@@ -13119,6 +13120,7 @@ impl Engine {
 /// passed over in favour of the deck's own `portnum=` annotations.
 pub(super) struct BuiltRfCircuit {
     pub(super) circuit: CircuitData,
+    pub(super) parallel_sources: HashMap<String, String>,
     pub(super) rf_ports: Vec<crate::analysis::s_param::MaterializedRfPort>,
     pub(super) rf_port_origin: crate::analysis::s_param::RfPortOrigin,
 }

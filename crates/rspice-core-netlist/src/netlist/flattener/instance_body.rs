@@ -4,8 +4,12 @@ use super::super::expr::{
     ExprError, ExpressionEvaluationError, eval_expression_complex_with_abort,
 };
 use super::super::subcircuit_body::{BodyBranch, ConditionalBlock, UnreadCard};
-use super::super::{BodyCards, ParamContext, ParseError, ParseWithAbortError, SubcircuitDef};
+use super::super::{
+    BodyCards, ElementKind, ParamContext, ParseError, ParseWithAbortError, SubcircuitDef,
+    poll_parse_abort,
+};
 use super::instance_scope::InstanceScope;
+use crate::Value;
 use crate::abort_signal::AbortSignal;
 
 /// The cards of a body one instance has: those outside its `.if` blocks, and
@@ -17,6 +21,90 @@ pub(super) struct InstanceBody<'a> {
     pub(super) taken: Vec<&'a BodyBranch>,
     /// The instance's parameters over all of `cards`.
     pub(super) scope: ParamContext,
+}
+
+impl InstanceBody<'_> {
+    /// Active cards with no equivalent parallel stamp need independent
+    /// internal nodes and state. Only inspect the selected branch and let
+    /// each nested X make its own decision in its resolved scope.
+    pub(super) fn expansions(
+        &self,
+        path: &str,
+        copies: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<usize, ParseWithAbortError> {
+        if copies == 1.0 {
+            return Ok(1);
+        }
+        let elements = self.cards.iter().flat_map(|(_, cards)| &cards.elements);
+        for (index, element) in elements.enumerate() {
+            poll_parse_abort(abort, index)?;
+            if reads_nested_current(&element.kind)
+                || matches!(
+                    element.kind,
+                    ElementKind::VSwitch { .. }
+                        | ElementKind::ISwitch { .. }
+                        | ElementKind::GenericSwitch { .. }
+                        | ElementKind::TransmissionLine { model: Some(_), .. }
+                        | ElementKind::JilesAthertonInductor { .. }
+                        | ElementKind::Coupling { model: Some(_), .. }
+                        | ElementKind::XyceMemristor { .. }
+                        | ElementKind::NPort { .. }
+                        | ElementKind::ElectronicLoad { .. }
+                        | ElementKind::SpecialFunction { .. }
+                        | ElementKind::Xspice { .. }
+                        | ElementKind::StateMachine(_)
+                )
+            {
+                if copies.fract() != 0.0 || copies >= usize::MAX as Value {
+                    return Err(ParseError::Syntax {
+                        line: 0,
+                        message: format!(
+                            "Subcircuit instance '{path}' has multiplicity M={copies}. Device '{}' needs a whole number of parallel copies",
+                            element.name
+                        ),
+                    }.into());
+                }
+                return Ok(copies as usize);
+            }
+        }
+        Ok(1)
+    }
+}
+
+/// A child can require separate stamps even when its parent would
+/// otherwise share a branch. Keep the enclosing control with its own
+/// child's branch in that case, regardless of card order.
+fn reads_nested_current(kind: &ElementKind) -> bool {
+    let nested = |name: &str| name.starts_with(['x', 'X']) && name.contains(['.', ':']);
+    let expression = match kind {
+        ElementKind::Cccs {
+            control_element, ..
+        }
+        | ElementKind::Ccvs {
+            control_element, ..
+        } => return nested(control_element),
+        ElementKind::BehavioralCurrent { expression, .. }
+        | ElementKind::BehavioralVoltage { expression, .. }
+        | ElementKind::DeferredTransfer {
+            input_expression: expression,
+            ..
+        }
+        | ElementKind::Resistor {
+            value_expr: Some(expression),
+            ..
+        }
+        | ElementKind::Capacitor {
+            value_expr: Some(expression),
+            ..
+        } => expression,
+        _ => return false,
+    };
+    expression.split(')').any(|part| {
+        part.rsplit_once('(').is_some_and(|(before, name)| {
+            before.trim_end().ends_with(['I', 'i']) && nested(name.trim())
+        })
+    })
 }
 
 /// Works out an [`InstanceBody`], reading each condition once, with the

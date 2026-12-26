@@ -606,6 +606,7 @@ fn populate_public_dc_solution(
 }
 
 enum DcSweepSource {
+    Parallel(Vec<Self>),
     Voltage {
         index: usize,
         original_value: Value,
@@ -763,8 +764,26 @@ fn checked_sweep_level(
 }
 
 impl DcSweepSource {
+    /// Capture all independent stamps of a swept card once, in circuit
+    /// order. The usual single stamp needs no allocation.
+    fn capture(mut stamps: impl Iterator<Item = Self>, parallel: bool) -> Option<Self> {
+        let first = stamps.next()?;
+        if parallel && let Some(next) = stamps.next() {
+            let mut all = vec![first, next];
+            all.extend(stamps);
+            Some(Self::Parallel(all))
+        } else {
+            Some(first)
+        }
+    }
+
     fn set_value(&self, circuit: &mut CircuitData, value: Value) -> Result<(), SimulationError> {
         match self {
+            Self::Parallel(sources) => {
+                for source in sources {
+                    source.set_value(circuit, value)?;
+                }
+            }
             Self::Voltage { index, .. } => {
                 circuit.voltage_sources.dc_values[*index] =
                     checked_sweep_level(&circuit.voltage_sources.names[*index], value, 1.0)?;
@@ -784,6 +803,11 @@ impl DcSweepSource {
 
     fn restore(self, circuit: &mut CircuitData) {
         match self {
+            Self::Parallel(sources) => {
+                for source in sources {
+                    source.restore(circuit);
+                }
+            }
             Self::Voltage {
                 index,
                 original_value,
@@ -2638,19 +2662,18 @@ impl Engine {
         debug_assert_eq!(coordinates.len(), sweep_points.len());
         // Choose the resistor layout once for all source values, before
         // resolving branch references and freezing the matrix structure.
-        let mut circuit = engine
-            .build_circuit_for_analysis(
-                netlist,
-                &[],
-                None,
-                None,
-                Some(super::builder::BranchRequest::DcSweep(
-                    source_name,
-                    sweep_points,
-                )),
-                abort,
-            )?
-            .circuit;
+        let built = engine.build_circuit_for_analysis(
+            netlist,
+            &[],
+            None,
+            None,
+            Some(super::builder::BranchRequest::DcSweep(
+                source_name,
+                sweep_points,
+            )),
+            abort,
+        )?;
+        let mut circuit = built.circuit;
         engine.apply_dc_mode_sources(netlist, &mut circuit);
         circuit.allocate_dc_line_branches();
         // Every point of this sweep publishes the same namespace, so a card
@@ -2674,35 +2697,49 @@ impl Engine {
 
         // Find source index (case-insensitive comparison - SPICE standard)
         let source_name_upper = source_name.to_uppercase();
-        let sweep_source = if let Some(index) = circuit
-            .voltage_sources
-            .names
-            .iter()
-            .position(|n| n.to_uppercase() == source_name_upper)
-        {
-            // Store original source state so the sweep is reversible even if a point fails.
-            DcSweepSource::Voltage {
-                index,
-                original_value: circuit.voltage_sources.dc_values[index],
-                original_source_spec: circuit.voltage_sources.source_specs[index].take(),
-            }
-        } else if let Some(index) = circuit
-            .current_sources
-            .names
-            .iter()
-            .position(|n| n.to_uppercase() == source_name_upper)
-        {
-            DcSweepSource::Current {
-                index,
-                multiplier: circuit
-                    .current_sources
-                    .dc_multipliers
-                    .get(&index)
-                    .copied()
-                    .unwrap_or(1.0),
-                original_value: circuit.current_sources.dc_values[index],
-                original_source_spec: circuit.current_sources.source_specs[index].take(),
-            }
+        let parallel = !built.parallel_sources.is_empty();
+        let matches = |name: &str| {
+            name.to_uppercase() == source_name_upper
+                || (parallel
+                    && built
+                        .parallel_sources
+                        .get(name)
+                        .is_some_and(|owner| owner.to_uppercase() == source_name_upper))
+        };
+        // Retain each stamp's own multiplier and waveform for retry and restore.
+        let voltage = &mut circuit.voltage_sources;
+        let current = &mut circuit.current_sources;
+        let selected = DcSweepSource::capture(
+            voltage
+                .names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| matches(name))
+                .map(|(index, _)| DcSweepSource::Voltage {
+                    index,
+                    original_value: voltage.dc_values[index],
+                    original_source_spec: voltage.source_specs[index].take(),
+                }),
+            parallel,
+        )
+        .or_else(|| {
+            DcSweepSource::capture(
+                current
+                    .names
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, name)| matches(name))
+                    .map(|(index, _)| DcSweepSource::Current {
+                        index,
+                        multiplier: current.dc_multipliers.get(&index).copied().unwrap_or(1.0),
+                        original_value: current.dc_values[index],
+                        original_source_spec: current.source_specs[index].take(),
+                    }),
+                parallel,
+            )
+        });
+        let sweep_source = if let Some(source) = selected {
+            source
         } else if let Some(index) = {
             // An electronic load's setpoint is the private voltage source
             // that carries its value and waveform.
