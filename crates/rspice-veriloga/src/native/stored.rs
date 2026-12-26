@@ -49,7 +49,8 @@ use std::sync::OnceLock;
 /// 18 preserves the sign of zero when rounding negative fractions up on x64.
 /// Version 19 adds expm1 and ln1p call targets and updates derivative lowering.
 /// Version 20 preserves reversed-ground subtraction and scaled tangents.
-const STORED_IMAGE_FORMAT: u32 = 20;
+/// Version 21 rounds dynamic indices once and adds a remainder quotient call.
+const STORED_IMAGE_FORMAT: u32 = 21;
 
 /// A compiled native image another process can install.
 ///

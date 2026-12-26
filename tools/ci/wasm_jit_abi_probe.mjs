@@ -1,6 +1,6 @@
-// Independent ABI 26 release fixture. Keep these bytes and opcodes explicit:
+// Independent ABI 27 release fixture. Keep these bytes and opcodes explicit:
 // deriving them from the compiler would let both sides drift together.
-const ABI = 26;
+const ABI = 27;
 const HEADER_BYTES = 176; // ABI 16 adds immutable evaluation-input pointer/length.
 const FRAME_BYTES = 8368; // Header plus the bounded 1,024-element operand region.
 const FRAME_ALIGNMENT = 16;
@@ -201,6 +201,10 @@ export async function qualifyAbi(wasm) {
       invokeSliceOp(405, 0, 2, [1.25, 1.5], 1025), 0, -1);
     reset();
     expect("hypot", instance.exports.math2(202, 3, 4), 5);
+    // The nearest binary64 value of 0.1 is slightly above one tenth.
+    expect("remainder below boundary", instance.exports.math2(204, 1, 0.1), 9);
+    expect("remainder negative divisor", instance.exports.math2(204, 1, -0.1), -9);
+    expect("remainder exact boundary", instance.exports.math2(204, 1, 0.125), 8);
     // ABI 23 SPICE expression functions: 4096 plus the function's number.
     // A SPICE min or max drops a NaN operand, where IEEE propagates it.
     expect("SPICE minimum", instance.exports.math2(4096 + 56, NaN, 2), 2);

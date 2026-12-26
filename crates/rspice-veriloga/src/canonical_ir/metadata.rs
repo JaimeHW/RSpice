@@ -327,7 +327,9 @@ use smol_str::SmolStr;
 /// Version 217 adds expm1 and ln1p in continuous and discrete expressions.
 /// Version 218 scopes discrete captures to their event controls and
 /// corrects conditional types, setup, probe and derivative semantics.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 218;
+/// Version 219 adds the exact real remainder quotient to differentiated code
+/// and revises integer call typing and parameter reachability.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 219;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

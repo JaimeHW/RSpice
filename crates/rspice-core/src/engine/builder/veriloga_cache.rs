@@ -621,7 +621,8 @@ use super::*;
 // Version 212 rebuilds the checked file-open sites in canonical IR 216.
 // Version 213 adds expm1 and ln1p and fixes derivative lowering.
 // Version 214 rebuilds event control bindings, numeric setup and operator plans.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 214;
+// Version 215 rebuilds typed parameter expressions and derivative programs.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 215;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

@@ -1470,7 +1470,8 @@ impl Clone for VerilogADevice {
 /// checkpoint file format.
 /// Version 20 records histories produced by ordered mixed Active rounds.
 /// Older images can have identical shapes and different accepted samples.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 20;
+/// Version 21 changes parameter, derivative and mixed-event evaluation.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 21;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
