@@ -60,7 +60,7 @@ class WasmTests(unittest.TestCase):
         self.assertEqual(command[command.index("--target") + 1], "wasm32-unknown-unknown")
 
     def test_core_annotations_reconcile_discovery_including_nested_modules(self):
-        self.assertIn("gp_phase_regimes::static_private::gp_exact_phase_retains_a_small_reverse_charge_mode_at_private_dc_bias",
+        self.assertIn("gp_phase_regimes::static_private::gp_excess_phase_retains_a_small_reverse_charge_mode_at_private_dc_bias",
                       wasm.core_annotations("small_signal"))
         for target in wasm.CORE:
             with self.subTest(target=target):
