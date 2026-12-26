@@ -2968,6 +2968,31 @@ fn absdelay_preserves_each_conditional_signal_arm() {
 }
 
 #[test]
+fn absdelay_parameter_guard_is_local_to_each_instance() {
+    let model = write_model(
+        "gated_delay",
+        "module gated_delay(q,p); inout q,p; electrical q,p;
+         parameter real k=0;
+         analog V(q) <+ absdelay(k>0 ? V(p) : 0, 300p); endmodule",
+    );
+    let deck = Netlist::parse(&format!(
+        "* opposite guards on one compiled model\n\
+         X1 a p gated_delay k=0\nX2 b p gated_delay k=1\n\
+         R1 a 0 1k\nR2 b 0 1k\n\
+         Vp p 0 PWL(0 0 1.125n 0 1.130n 1 1.135n 0 2n 0)\n\
+         .va \"{}\" gated_delay\n.end\n",
+        deck_path(&model)
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 2e-9, 1e-9).unwrap();
+    let a = node_series(&result.node_names, &result.voltages, "a");
+    let b = node_series(&result.node_names, &result.voltages, "b");
+    assert!(a.iter().all(|v| v.abs() < 1e-9));
+    assert!((trace_at(&result.time, b, 1.430e-9) - 1.).abs() < 1e-9);
+    let _ = std::fs::remove_file(model);
+}
+
+#[test]
 fn absdelay_samples_a_changing_enable_at_the_input_time() {
     let model = write_model(
         "enabled_pulses",
