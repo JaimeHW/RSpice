@@ -630,8 +630,10 @@ impl CircuitData {
                 .iswitches
                 .iter()
                 .all(CurrentSwitch::is_switched_resistor);
+        // Installing a JIT kernel must not change the residual summation
+        // or Newton stopping rule for the same stateless source.
         let behavioral = family == OrdinaryRcLoadFamily::DiodeAndClassicMos
-            && self.behavioral_sources.are_compiled_and_memoryless();
+            && self.behavioral_sources.are_memoryless();
 
         let bipolar = family == OrdinaryRcLoadFamily::GummelPoon
             || family == OrdinaryRcLoadFamily::DiodeAndClassicMos

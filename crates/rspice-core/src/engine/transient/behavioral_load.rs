@@ -1,6 +1,6 @@
 //! What [`NetworkLoad`] knows of behavioral sources: the rows that take the
 //! value of each, the unknowns its expression reads, and what one evaluation
-//! at an iterate gives. The sources it serves are compiled functions of the
+//! at an iterate gives. The sources it serves are functions of the
 //! unknowns and the time alone, so there is nothing else to them.
 
 use std::ops::Range;

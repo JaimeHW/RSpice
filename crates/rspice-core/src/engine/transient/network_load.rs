@@ -2020,8 +2020,7 @@ Rl amp 0 1k
 
     /// Voltages and currents worked out from node voltages, branch currents
     /// and the time, with a gain that rounds the rest of its row away, beside
-    /// a diode. The load serves these where they are compiled.
-    #[cfg(behavioral_kernels)]
+    /// a diode. The same test runs with and without compiled kernels.
     const BEHAVIORAL_NETWORK: &str = "\
 Behavioral network
 Vdd supply 0 5
@@ -2209,7 +2208,6 @@ D1 0 far junction
             (best, MAGNETIC_NETWORK),
             (best, SWITCHED_NETWORK),
             (best, TRANSISTOR_NETWORK),
-            #[cfg(behavioral_kernels)]
             (best, BEHAVIORAL_NETWORK),
             (best, BIPOLAR_NETWORK),
             (best, POWER_NETWORK),
@@ -2400,7 +2398,6 @@ D1 0 far junction
     /// The load takes a behavioral source for a function of the unknowns and
     /// the time, so one that remembers or draws noise is not its to serve.
     #[test]
-    #[cfg(behavioral_kernels)]
     fn a_behavioral_source_with_a_memory_is_left_to_the_general_path() {
         for (expression, served) in [
             ("V(in)*tanh(1e3*time)+I(Vin)", true),

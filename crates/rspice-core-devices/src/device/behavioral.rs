@@ -2910,12 +2910,10 @@ fn affine_rounding<'a>(
     bound.is_finite().then_some((bound, operations))
 }
 
-/// Whether `program` is compiled and its value depends on its inputs, the time
-/// and constants of the run alone: it holds no integral and draws no seeded
-/// noise.
-fn is_compiled_and_memoryless(program: &CompiledExpr) -> bool {
-    program.kernel().is_some()
-        && program.sdt_count == 0
+/// Only stateful operations require the general transient path. Both the
+/// interpreter and the compiled kernel supply a value and its partials.
+fn is_memoryless(program: &CompiledExpr) -> bool {
+    program.sdt_count == 0
         && !(program.instructions.iter())
             .any(|instruction| matches!(instruction, Instruction::SeededRandom(..)))
 }
@@ -3077,13 +3075,13 @@ impl BehavioralSources {
         Ok(true)
     }
 
-    /// Whether every source is a compiled expression of node voltages, branch
+    /// Whether every source is an expression of node voltages, branch
     /// currents and the time, without a memory of its own.
     #[doc(hidden)]
-    pub fn are_compiled_and_memoryless(&self) -> bool {
+    pub fn are_memoryless(&self) -> bool {
         (self.voltage_sources.iter().map(|source| &source.program))
             .chain(self.current_sources.iter().map(|source| &source.program))
-            .all(|program| is_compiled_and_memoryless(program))
+            .all(|program| is_memoryless(program))
     }
 
     /// Linearize every source at a transient iterate, as its stamp does: the

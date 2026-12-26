@@ -851,7 +851,6 @@ R2 dump 0 100
 .model rect D IS=1e-9 RS=0.02
 .end
 ";
-    #[cfg(behavioral_kernels)]
     const MIXER: &str = "\
 Mixer and rectifier
 V1 a 0 SIN(0 1 1meg)
@@ -869,7 +868,6 @@ R3 g 0 1k
 .model rect D IS=76.9p RS=42m BV=1k IBV=5u CJO=26.5p M=0.333 N=1.45 TT=1n
 .end
 ";
-    #[cfg(behavioral_kernels)]
     const TIMED: &str = "\
 Voltage and current of the time alone
 B1 in 0 V=1e6*time
@@ -980,9 +978,7 @@ RF p f 3k
             (BOOSTER, true),
             (RECTIFIER, true),
             (BUCK, true),
-            #[cfg(behavioral_kernels)]
             (MIXER, true),
-            #[cfg(behavioral_kernels)]
             (TIMED, true),
             (AMPLIFIER, true),
             (CHOPPER, true),
