@@ -9387,6 +9387,9 @@ impl Engine {
                                 || !device_model.real_vector_expr_params.is_empty()
                                 || !device_model.integer_vector_params.is_empty(),
                         )?;
+                        if self.config.spice_dialect == crate::config::SpiceDialect::Xyce {
+                            params_map.retain(|name, _| !xyce_ignores_bjt_parameter(name));
+                        }
                         bjt = rebuilt(bjt, |bjt| bjt.with_params(&params_map));
                     } else if let Some(card) = generic_model {
                         let mut effective_params = card.params.clone();

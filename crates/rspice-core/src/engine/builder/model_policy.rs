@@ -899,6 +899,17 @@ pub(super) fn effective_native_bjt_tnom_celsius(
     Ok(tnom_celsius)
 }
 
+/// The saturation currents ngspice's Gummel-Poon model gives each junction,
+/// and the emission coefficient of the substrate's.
+const LEGACY_SPLIT_JUNCTION_PARAMETERS: [&str; 4] = ["IBE", "IBC", "ISS", "NS"];
+
+/// Whether `name` is a Gummel-Poon setting Xyce does not have, which a run in
+/// its dialect leaves out of the card ([`validate_bjt_model_level`] says so).
+pub(super) fn xyce_ignores_bjt_parameter(name: &str) -> bool {
+    LEGACY_SPLIT_JUNCTION_PARAMETERS.contains(&name)
+        || crate::device::Bjt::legacy_temperature_parameter_names().any(|legacy| legacy == name)
+}
+
 pub(super) fn validate_bjt_model_level(
     element_name: &str,
     model: &str,
@@ -1043,6 +1054,9 @@ pub(super) fn validate_bjt_model_level(
             log::warn!("{line}");
         }
     }
+    // Xyce's transistor has none of the settings below. It warns and runs the
+    // card without them.
+    let mut ignored = Vec::new();
     let mut temperature_parameters_given = false;
     for name in crate::device::Bjt::legacy_temperature_parameter_names() {
         let authored = params.contains_key(name)
@@ -1053,12 +1067,16 @@ pub(super) fn validate_bjt_model_level(
         if !authored {
             continue;
         }
-        temperature_parameters_given = true;
-        if native_vbic_model || spice_dialect == SpiceDialect::Xyce {
+        if native_vbic_model {
             return Err(SimulationError::Circuit(format!(
                 "BJT '{element_name}': model '{model}' parameter {name} requires a native ngspice Gummel-Poon model"
             )));
         }
+        if spice_dialect == SpiceDialect::Xyce {
+            ignored.push(name);
+            continue;
+        }
+        temperature_parameters_given = true;
         if !params.get(name).is_some_and(|value| {
             value.is_finite()
                 && match name {
@@ -1126,7 +1144,7 @@ pub(super) fn validate_bjt_model_level(
             }
         }
     }
-    for name in ["IBE", "IBC", "ISS", "NS"] {
+    for name in LEGACY_SPLIT_JUNCTION_PARAMETERS {
         let authored = params.contains_key(name)
             || expr_params
                 .iter()
@@ -1135,10 +1153,14 @@ pub(super) fn validate_bjt_model_level(
         if !authored {
             continue;
         }
-        if native_vbic_model || spice_dialect == SpiceDialect::Xyce {
+        if native_vbic_model {
             return Err(SimulationError::Circuit(format!(
                 "BJT '{element_name}': model '{model}' parameter {name} requires a native ngspice Gummel-Poon model"
             )));
+        }
+        if spice_dialect == SpiceDialect::Xyce {
+            ignored.push(name);
+            continue;
         }
         if !params.get(name).is_some_and(|value| {
             value.is_finite()
@@ -1158,7 +1180,17 @@ pub(super) fn validate_bjt_model_level(
             )));
         }
     }
-    if params.contains_key("IBE") && params.contains_key("IBC") {
+    if !ignored.is_empty() {
+        let line = format!(
+            "BJT model '{}': Xyce has no {}, and this run ignores {} as Xyce does.",
+            name_without_branches(model),
+            ignored.join(", "),
+            if ignored.len() == 1 { "it" } else { "them" }
+        );
+        if crate::log_scope::first_saying(&line) {
+            log::warn!("{line}");
+        }
+    } else if params.contains_key("IBE") && params.contains_key("IBC") {
         for name in ["NF", "NR"] {
             if params
                 .get(name)

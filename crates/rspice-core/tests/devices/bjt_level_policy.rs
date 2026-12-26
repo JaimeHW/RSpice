@@ -674,6 +674,39 @@ fn legacy_gummel_poon_c2_c4_and_tref_follow_each_dialects_meaning() {
     }
 }
 
+/// Xyce 7.10's transistor has none of these settings: it warns "No model
+/// parameter TIKF1 found for model QA of type NPN, parameter ignored" for each
+/// and runs the card without it.
+#[test]
+fn the_xyce_dialect_ignores_the_gummel_poon_settings_xyce_lacks() {
+    let deck = |settings: &str| {
+        format!(
+            "* a transistor away from its nominal temperature\n\
+             .model qa NPN(IS=1f BF=100 IKF=10m ISE=10f {settings})\n\
+             VB b 0 0.6\nVC c 0 5\nQ1 c b 0 qa\n.temp 85\n.op\n.end\n"
+        )
+    };
+    let run = |settings: &str, dialect: SpiceDialect| {
+        branch_current_with_config(
+            &deck(settings),
+            "vc",
+            SimulationConfig::default().with_spice_dialect(dialect),
+        )
+    };
+    let settings =
+        "TLEV=1 TLEVC=1 CTE=900u CTC=1.3m TIKF1=-8m TBF1=5m TNF1=1m IBE=2f IBC=2f ISS=1f NS=1.2";
+    assert_eq!(
+        run(settings, SpiceDialect::Xyce).to_bits(),
+        run("", SpiceDialect::Xyce).to_bits()
+    );
+    // ngspice has them, and they matter in this circuit.
+    let (with, without) = (
+        run(settings, SpiceDialect::Ngspice),
+        run("", SpiceDialect::Ngspice),
+    );
+    assert!((with / without - 1.0).abs() > 0.05, "{with:e} {without:e}");
+}
+
 #[test]
 fn legacy_gummel_poon_quasi_saturation_matches_ngspice46() {
     // ngspice 46 (`set numdgt=12`): bjtload.c:504-561 adds the Kull epi
