@@ -7699,7 +7699,7 @@ impl Engine {
             )?
         };
         let mut metered_resistors = HashSet::new();
-        for meter in lead_current_meters::meter_loads_and_passives(
+        lead_meters.extend(lead_current_meters::meter_loads_and_passives(
             &mut flat_elements,
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
@@ -7709,16 +7709,16 @@ impl Engine {
                 Some(BranchRequest::TerminalCurrent(name)) => Some(name),
                 _ => None,
             },
-        )? {
-            // The meter's private node takes no GMIN floor, as a terminal
-            // probe's takes none: a floor there would leak around the meter.
+        )?);
+        for meter in &lead_meters {
+            // A numerical floor or global shunt here would add an extra
+            // load to the original node and leak current through the meter.
             let private = circuit.get_or_create_node(&meter.private);
             let external = circuit.get_or_create_node(&meter.external);
             circuit.terminal_probe_nodes.insert(private, external);
             if meter.shunted_resistor {
-                metered_resistors.insert(meter.load.to_ascii_uppercase());
+                metered_resistors.insert(meter.device.to_ascii_uppercase());
             }
-            lead_meters.push((meter.load, meter.meter));
         }
         validate_xyce_memristor_generated_namespaces(
             netlist,
@@ -12771,7 +12771,8 @@ impl Engine {
         }
 
         // A device read through its meter answers to its own name.
-        for (device, meter) in &lead_meters {
+        for lead in &lead_meters {
+            let (device, meter) = (&lead.device, &lead.meter);
             if circuit.get_branch_by_name(device).is_some() {
                 // The physical resistor, winding or plate keeps its own branch. Only
                 // the outside meter answers to I(device).

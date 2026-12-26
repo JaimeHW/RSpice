@@ -10,13 +10,13 @@
 use super::*;
 
 /// Puts a meter in series with each branchless device an expression reads
-/// the current of, and returns each `(device, meter)` name pair.
+/// the current of, preserving the split node for shunt exclusion.
 pub(super) fn materialize(
     elements: &mut Vec<Element>,
     known_device_names: &mut terminal_probes::KnownDeviceNames,
     max_elements: usize,
     operands: &HashSet<String>,
-) -> Result<Vec<(String, String)>, SimulationError> {
+) -> Result<Vec<LeadMeter>, SimulationError> {
     if operands.is_empty() {
         return Ok(Vec::new());
     }
@@ -48,13 +48,19 @@ pub(super) fn materialize(
             name: meter.clone(),
             kind: ElementKind::VoltageSource(SourceSpec::Dc(0.0)),
             nodes: if reversed {
-                vec![private, external]
+                vec![private.clone(), external.clone()]
             } else {
-                vec![external, private]
+                vec![external.clone(), private.clone()]
             },
             provenance: Default::default(),
         });
-        pairs.push((element.name.clone(), meter));
+        pairs.push(LeadMeter {
+            device: element.name.clone(),
+            meter,
+            shunted_resistor: false,
+            private,
+            external,
+        });
     }
     ResourceLimitError::ensure(
         ResourceKind::FlattenedElements,
@@ -65,15 +71,15 @@ pub(super) fn materialize(
     Ok(pairs)
 }
 
-/// The meter in series with an electronic load's positive terminal.
-pub(super) struct LoadMeter {
-    pub(super) load: String,
+/// The meter in series with a device's first terminal.
+pub(super) struct LeadMeter {
+    pub(super) device: String,
     pub(super) meter: String,
     /// A shunted resistor keeps its own current separate from the meter.
     pub(super) shunted_resistor: bool,
-    /// The node between the meter and the load.
+    /// The node between the meter and the device.
     pub(super) private: String,
-    /// The deck's node the meter carries the load's terminal to.
+    /// The deck's node the meter carries the device's terminal to.
     pub(super) external: String,
 }
 
@@ -87,7 +93,7 @@ pub(super) fn meter_loads_and_passives(
     passive_reads: Option<&HashSet<String>>,
     native_resistor_leads: bool,
     terminal_current: Option<&str>,
-) -> Result<Vec<LoadMeter>, SimulationError> {
+) -> Result<Vec<LeadMeter>, SimulationError> {
     let mut controls = HashSet::new();
     if passive_reads.is_some() {
         // A transfer probe needs an equation both to read its response
@@ -152,7 +158,7 @@ pub(super) fn meter_loads_and_passives(
         }
         let private = unused_name(&format!("{}.__LEAD", element.name), &mut nodes);
         let meter = unused_name(&format!("{}.__LEAD", element.name), known_device_names);
-        let load = element.name.clone();
+        let device = element.name.clone();
         let external = pins.split(elements, index, 0, &private);
         meters.push(Element {
             name: meter.clone(),
@@ -160,9 +166,9 @@ pub(super) fn meter_loads_and_passives(
             nodes: vec![external.clone(), private.clone()],
             provenance: Default::default(),
         });
-        pairs.push(LoadMeter {
+        pairs.push(LeadMeter {
             shunted_resistor,
-            load,
+            device,
             meter,
             private,
             external,

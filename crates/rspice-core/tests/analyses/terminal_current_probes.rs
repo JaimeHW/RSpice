@@ -55,6 +55,39 @@ fn passive_value_expressions_read_the_total_winding_current() {
 }
 
 #[test]
+fn branchless_meter_nodes_are_exempt_from_global_shunts() {
+    let engine = Engine::new(SimulationConfig::default());
+    for observer in ["", "Bobserver z 0 V=I(I1)\nRz z 0 1k\n"] {
+        for option in ["rshunt=1k", "gshunt=0.001"] {
+            let deck = Netlist::parse(&format!(
+                "Shunt\nV1 a 0 1\nI1 a 0 1m\n{observer}.options {option}\n.end\n"
+            ))
+            .unwrap();
+            let dc = engine.run_dc_op(&deck).unwrap();
+            let supply = dc.branch_current_named("V1").unwrap();
+            assert!((supply + 2e-3).abs() < 1e-10, "{option}: {supply}");
+            if !observer.is_empty() {
+                let measured = dc.try_voltage_named("z").unwrap();
+                assert!((measured - 1e-3).abs() < 1e-10, "{option}: {measured}");
+            }
+        }
+        let deck = Netlist::parse(&format!(
+            "Shunt\nV1 a 0 AC 1\nI1 a 0 AC 1m\n{observer}.options cshunt=1n\n.end\n"
+        ))
+        .unwrap();
+        let ac = engine.run_ac(&deck, &[1e6]).unwrap();
+        let point = &ac[0];
+        let index = point.branch_names.iter().position(|s| s == "V1").unwrap();
+        let current = point.currents[index];
+        assert!((current.re + 1e-3).abs() < 1e-10, "{current}");
+        assert!(
+            (current.im + std::f64::consts::TAU * 1e-3).abs() < 1e-10,
+            "{current}"
+        );
+    }
+}
+
+#[test]
 fn terminal_current_probes_preserve_hierarchy_replay_and_checkpoint_identity() {
     let original = Netlist::parse("Terminal meter\n.param RR=1k\nV1 in 0 PWL(0 0 1n 0 5n 1)\nX1 in out CELL\nC1 out 0 1p\n.subckt CELL a b\nR1 a b {RR}\n.ends CELL\n.options RSHUNT=10k CSHUNT=1p\n.end\n").unwrap();
     let flat = rspice_core::netlist::flatten_netlist_with_models(&original).unwrap();
