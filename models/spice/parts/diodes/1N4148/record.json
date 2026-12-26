@@ -1,0 +1,16 @@
+{
+  "maker": "onsemi",
+  "line": "Fairchild line",
+  "order_codes": ["1N4148", "1N4148TA", "1N4148TR", "1N4148-T26A", "1N4148-T50A", "1N4148-T50R"],
+  "sheet": {
+    "number": "1N914/D",
+    "revision": "Rev. 6",
+    "date": "September 2024",
+    "address": "https://www.onsemi.com/download/data-sheet/pdf/1n914-d.pdf"
+  },
+  "ratings": [
+    {"name": "Vr", "value": 100, "unit": "V"}
+  ],
+  "rated_temperature": [-55, 175],
+  "also_sold_as": []
+}

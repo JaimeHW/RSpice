@@ -1,0 +1,16 @@
+{
+  "maker": "Central Semiconductor",
+  "line": "1N4728A series",
+  "order_codes": ["1N4733A BK", "1N4733A TR"],
+  "sheet": {
+    "number": "1N4728A THRU 1N4764A",
+    "revision": "R2",
+    "date": "14 October 2013",
+    "address": "https://central.aeminc.com/datasheets/1N4728A-4764A.PDF"
+  },
+  "ratings": [
+    {"name": "Vr", "value": 5.1, "unit": "V"}
+  ],
+  "rated_temperature": [-65, 200],
+  "also_sold_as": []
+}

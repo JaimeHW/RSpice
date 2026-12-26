@@ -1,0 +1,17 @@
+{
+  "maker": "onsemi",
+  "line": "Fairchild line",
+  "order_codes": ["2N7002"],
+  "sheet": {
+    "number": "NDS7002A/D",
+    "revision": "Rev. 11",
+    "date": "March 2025",
+    "address": "https://www.onsemi.com/download/data-sheet/pdf/nds7002a-d.pdf"
+  },
+  "ratings": [
+    {"name": "Vds", "value": 60, "unit": "V"},
+    {"name": "Rds(on)", "value": 1.2, "unit": "ohm"}
+  ],
+  "rated_temperature": [-55, 150],
+  "also_sold_as": []
+}

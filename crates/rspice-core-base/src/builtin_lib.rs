@@ -1,6 +1,6 @@
-//! What is compiled into the binary: the functional part library, the
-//! Verilog-A modules shipped beside it, and the generic cards a device with
-//! no chosen model runs.
+//! What is compiled into the binary: the functional part library, the named
+//! devices ([`parts`]), the Verilog-A modules shipped beside them, and the
+//! generic cards a device with no chosen model runs.
 //!
 //! The functional library is the `rspice-functional` pack authored in this
 //! repository, one file per group of parts, embedded so the same functional
@@ -9,6 +9,8 @@
 //! parser's job, and `netlist::builtin_subcircuit` does it there. The generic
 //! cards carry no text at all; [`GenericDeviceFamily`] names them, and both
 //! the netlist's model-existence check and the engine read that one table.
+
+pub mod parts;
 
 /// The functional parts placed from the Component shelf: RSpice-authored
 /// subcircuits (op-amp, comparator, timer, gates, ...) built on the native

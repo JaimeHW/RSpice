@@ -1,0 +1,3 @@
+* Zener diode, 5.1 V, 1 W.
+.model 1N4733A D(IS=10f RS=1.414 BV=5.063 IBV=49m NBV=3.583 IBVL=15.24m NBVL=13.2 TBV1=170u
++ CJO=580p VJ=750m M=510m Vpk=5.1)

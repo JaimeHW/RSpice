@@ -19,9 +19,15 @@ the positive supply pin while sourced and to the negative one while sunk by a
 split that is smooth through zero (a 1 nA knee), which keeps Newton away from
 the corner a hard `max()` would put there.
 
-RSpice ships no SPICE model card: a diode, transistor or FET with no chosen
-model runs the standard SPICE defaults. The repository carries no third-party
-SPICE model libraries.
+`spice/parts/` holds the named devices, one folder per part number:
+`GROUP/NAME/` with the model in `NAME.lib` and the device's page in
+`record.json`. A model is fitted to the data sheet the page names. A deck that
+names a device and does not define it gets the model from here, and whatever the
+deck defines under that name wins. A new folder also needs a line in the list in
+`crates/rspice-core-base/src/builtin_lib/parts.rs`.
+
+A diode, transistor or FET with no chosen model runs the standard SPICE
+defaults. The repository carries no third-party SPICE model libraries.
 
 ## `veriloga/`
 
