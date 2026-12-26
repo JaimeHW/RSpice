@@ -448,13 +448,17 @@ mod tests {
         mos
     }
 
+    /// Whether all four transistors have converged, then for each the halves
+    /// of its gate's capacitances and its currents and conductances.
+    type UpdatedTogether = (bool, [[Value; 4]; 3], [[Value; 4]; 9]);
+
     #[target_feature(enable = "avx2")]
     fn update_together(
         records: [&Level1Record; 4],
         devices: &mut [Mosfet],
         raw: [[Value; 3]; 4],
         criteria: NonlinearConvergenceCriteria,
-    ) -> Option<(bool, [[Value; 4]; 3], [[Value; 4]; 9])> {
+    ) -> Option<UpdatedTogether> {
         let card = Level1Card::of(records);
         let raw = std::array::from_fn(|branch| Four::from_lanes(|lane| raw[lane][branch]));
         let updated = card.update(devices, ([0, 1, 2, 3], 4), raw)?;
