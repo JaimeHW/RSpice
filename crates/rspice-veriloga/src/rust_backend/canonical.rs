@@ -3197,28 +3197,36 @@ impl ModelPlan {
                 .flat_map(lane_runtime_types),
         );
         runtime_support.extend(lane_types);
-        if std::iter::once(&self.function)
-            .chain(self.stages.iter().map(|stage| &stage.function))
-            .chain(self.initialization.iter().map(|plan| &plan.function))
-            .chain(self.output_tail.iter().map(|tail| &tail.function))
-            .any(uses_checked_operations)
-        {
+        let stamp_functions = || {
+            std::iter::once(&self.function)
+                .chain(self.stages.iter().map(|stage| &stage.function))
+                .chain(self.initialization.iter().map(|plan| &plan.function))
+                .chain(self.output_tail.iter().map(|tail| &tail.function))
+        };
+        if stamp_functions().any(uses_checked_operations) {
             runtime_support.push("integer".to_string());
         }
-        if std::iter::once(&self.function)
-            .chain(self.stages.iter().map(|stage| &stage.function))
-            .chain(self.initialization.iter().map(|plan| &plan.function))
-            .chain(self.output_tail.iter().map(|tail| &tail.function))
-            .any(|function| {
-                function.values.iter().any(|value| {
-                    matches!(
-                        value.kind,
-                        CfgValueKind::SumProductsDiv { .. }
-                            | CfgValueKind::LaneSumProductsDiv { .. }
-                    )
-                })
-            })
-        {
+        let mut remainder = false;
+        let mut products = false;
+        for value in stamp_functions().flat_map(|function| &function.values) {
+            match value.kind {
+                CfgValueKind::Binary {
+                    op: CfgBinaryOp::RemainderQuotient,
+                    ..
+                } => remainder = true,
+                CfgValueKind::SumProductsDiv { .. } | CfgValueKind::LaneSumProductsDiv { .. } => {
+                    products = true
+                }
+                _ => {}
+            }
+            if remainder && products {
+                break;
+            }
+        }
+        if remainder {
+            runtime_support.push("arithmetic::remainder_quotient".to_string());
+        }
+        if products {
             runtime_support.extend([
                 "arithmetic::product_div".to_string(),
                 "arithmetic::product_sum_div".to_string(),

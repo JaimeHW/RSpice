@@ -14,6 +14,27 @@ fn compiler() -> VerilogACompiler {
 }
 
 #[test]
+#[cfg(feature = "rust-codegen")]
+fn a_live_remainder_divisor_imports_its_derivative_helper() {
+    use rspice_veriloga::rust_backend::{RustTranspileOptions, RustTranspiler};
+
+    let source = "module rem(p); inout p; electrical p; analog I(p)<+1.0%V(p); endmodule";
+    let ir = compiler().compile_canonical_ir(source).unwrap();
+    let generated = RustTranspiler::new(RustTranspileOptions {
+        runtime_path: "crate::runtime".into(),
+    })
+    .transpile(&ir)
+    .unwrap();
+    let stamp = generated
+        .files
+        .iter()
+        .find(|f| f.relative_path == "stamp.rs")
+        .unwrap();
+    assert!(stamp.contents.contains("arithmetic::remainder_quotient"));
+    assert!(stamp.contents.contains("remainder_quotient("));
+}
+
+#[test]
 fn ordinary_runtime_report_round_trips_without_emission() {
     let report = compiler().compile_runtime(SOURCE, None).unwrap();
     assert!(report.generated_rust.is_none());
