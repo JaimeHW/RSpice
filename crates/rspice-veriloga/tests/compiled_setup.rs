@@ -11,7 +11,9 @@
 mod support;
 use support::DeviceFixture;
 
-use rspice_veriloga::device::{DelayDriver, VerilogADevice, VerilogAEvaluationSnapshot};
+use rspice_veriloga::device::{
+    DelayDriver, DeviceBuilder, InstanceEnvironment, VerilogADevice, VerilogAEvaluationSnapshot,
+};
 use rspice_veriloga::vm::VmError;
 
 fn bits(value: f64) -> String {
@@ -53,13 +55,16 @@ fn parameter_defaults_use_the_configured_device_context() {
          analog I(p,n)<+(a+b+c+d+e)*V(p,n); endmodule",
     );
     let mut device = fixture.device("X", &[1, 0]);
-    device.try_resolve_parameter_defaults().unwrap();
     assert_eq!(device.parameter_state("d"), Some((3.0, false)));
     assert_eq!(device.parameter_state("e"), Some((2.0, false)));
     device.try_set_temperature(360.0).unwrap();
+    assert_eq!(device.parameter_state("a"), Some((362.0, false)));
     device.try_set_thermal_voltage_per_kelvin(0.125).unwrap();
+    assert_eq!(device.parameter_state("c"), Some((45.0, false)));
     device.try_set_multiplicity(5.0).unwrap();
+    assert_eq!(device.parameter_state("d"), Some((7.0, false)));
     device.try_set_terminals_unconnected(&[1]).unwrap();
+    assert_eq!(device.parameter_state("e"), Some((1.0, false)));
     assert!(device.set_parameter("g", 3.0));
     device.try_resolve_parameter_defaults().unwrap();
     for (name, expected) in [
@@ -75,6 +80,85 @@ fn parameter_defaults_use_the_configured_device_context() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn validate_only_the_complete_instance_and_roll_back_failed_updates() {
+    let fixture = DeviceFixture::compile(
+        "module setup(p,n); inout p,n; electrical p,n;
+         parameter real t=$temperature from [330:450];
+         parameter real scaled=t*$mfactor from [700:1100];
+         parameter real vt=$vt from [40:50];
+         parameter real connected=$port_connected(n)?1:0 from [0:0.5];
+         parameter real given_t=$temperature;
+         analog I(p,n)<+(t-$temperature)+(scaled-t*$mfactor)+(vt-$vt)+connected; endmodule",
+    );
+    let build = |environment| {
+        VerilogADevice::try_new_with_environment_and_control(
+            "X",
+            fixture.model.clone(),
+            Some(&fixture.canonical_ir),
+            &[1, 0],
+            &[("given_t", 999.0)],
+            environment,
+            &rspice_veriloga::NoPipelineControl,
+        )
+    };
+    let environment = InstanceEnvironment {
+        temperature: 360.0,
+        thermal_voltage_per_kelvin: 0.125,
+        multiplicity: 3.0,
+        unconnected_terminals: &[1],
+        ..Default::default()
+    };
+    assert!(matches!(
+        build(InstanceEnvironment {
+            multiplicity: 4.0,
+            ..environment
+        }),
+        Err(VmError::ParameterValue(_))
+    ));
+    let mut device = build(environment).unwrap();
+    assert!(device.try_set_temperature(370.0).is_err());
+    assert!(device.try_set_thermal_voltage_per_kelvin(0.25).is_err());
+    assert!(device.try_set_multiplicity(4.0).is_err());
+    assert_eq!(device.parameter_state("t"), Some((360.0, false)));
+    assert_eq!(device.parameter_state("scaled"), Some((1080.0, false)));
+    assert_eq!(device.parameter_state("vt"), Some((45.0, false)));
+    assert_eq!(device.multiplicity(), 3.0);
+    assert_eq!(device.try_evaluate().unwrap(), [0.0]);
+    device.try_set_multiplicity(2.0).unwrap();
+    device.try_set_temperature(370.0).unwrap();
+    assert_eq!(device.parameter_state("given_t"), Some((999.0, true)));
+    assert_eq!(device.parameter_state("scaled"), Some((740.0, false)));
+    assert_eq!(device.try_evaluate().unwrap(), [0.0]);
+}
+
+#[test]
+fn builder_installs_temperature_before_validation_and_disconnection_is_atomic() {
+    let fixture = DeviceFixture::compile(
+        "module setup(p,n); inout p,n; electrical p,n;
+         parameter real t=$temperature from [330:450];
+         parameter real connected=$port_connected(n)?1:0 from [0.5:1];
+         analog I(p,n)<+connected+$port_connected(n); endmodule",
+    );
+    let mut device = DeviceBuilder::new(fixture.model, "X")
+        .canonical_ir(fixture.canonical_ir)
+        .nodes(&[1, 0])
+        .temperature(360.0)
+        .try_build()
+        .unwrap();
+    assert_eq!(device.parameter_state("t"), Some((360.0, false)));
+    assert!(matches!(
+        device.try_set_terminals_unconnected(&[1, 2]),
+        Err(VmError::InvalidRuntimeConfiguration(_))
+    ));
+    assert_eq!(device.try_evaluate().unwrap(), [2.0]);
+    assert!(matches!(
+        device.try_set_terminals_unconnected(&[1]),
+        Err(VmError::ParameterValue(_))
+    ));
+    assert_eq!(device.try_evaluate().unwrap(), [2.0]);
 }
 
 const BOUNDS: &[&str] = &[

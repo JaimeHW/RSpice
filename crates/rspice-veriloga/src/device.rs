@@ -1226,6 +1226,69 @@ fn trailing_operands<'m, const N: usize>(
 #[doc(hidden)]
 pub type DigitalEventRounds = std::sync::Arc<Vec<Box<[(usize, f64)]>>>;
 
+/// Inputs that parameter defaults, ranges and setup expressions read before
+/// the first evaluation. Install them together, since an intermediate context
+/// can violate a constraint even when the intended instance is valid.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceEnvironment<'a> {
+    pub simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
+    /// Absolute temperature in kelvin.
+    pub temperature: f64,
+    /// The dialect's k/q for `$vt`.
+    pub thermal_voltage_per_kelvin: f64,
+    pub multiplicity: f64,
+    /// Additional terminals with solver nodes but no external connection.
+    /// Trailing omitted terminals are already unconnected.
+    pub unconnected_terminals: &'a [usize],
+}
+
+impl Default for InstanceEnvironment<'_> {
+    fn default() -> Self {
+        Self {
+            simulation_parameters: Default::default(),
+            temperature: 300.15,
+            thermal_voltage_per_kelvin: rspice_veriloga_runtime::THERMAL_VOLTAGE_PER_K,
+            multiplicity: 1.0,
+            unconnected_terminals: &[],
+        }
+    }
+}
+
+fn validate_instance_environment(context: &VmContext) -> Result<(), VmError> {
+    let temperature = context.temperature;
+    if !temperature.is_finite() || temperature <= 0.0 {
+        return Err(VmError::InvalidRuntimeConfiguration(format!(
+            "temperature must be finite and greater than zero kelvin, got {temperature}"
+        )));
+    }
+    let kq = context.thermal_voltage_per_kelvin;
+    if !kq.is_finite() || kq <= 0.0 {
+        return Err(VmError::InvalidRuntimeConfiguration(format!(
+            "k/q must be finite and greater than zero, got {kq}"
+        )));
+    }
+    let m = context.multiplicity;
+    if !m.is_finite() || m <= 0.0 {
+        return Err(VmError::InvalidRuntimeConfiguration(format!(
+            "multiplicity must be finite and greater than zero, got {m}"
+        )));
+    }
+    Ok(())
+}
+
+fn disconnect_terminals(context: &mut VmContext, terminals: &[usize]) -> Result<(), VmError> {
+    let available = context.port_connected.len();
+    for &terminal in terminals {
+        let connected = context.port_connected.get_mut(terminal).ok_or_else(|| {
+            VmError::InvalidRuntimeConfiguration(format!(
+                "unconnected terminal {terminal} is outside the device's {available} terminal(s)"
+            ))
+        })?;
+        *connected = 0;
+    }
+    Ok(())
+}
+
 /// A Verilog-A device instance in a circuit
 ///
 /// Holds the compiled model, runtime context, and circuit connectivity.
@@ -3713,6 +3776,30 @@ impl VerilogADevice {
         simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
         control: &dyn crate::PipelineControl,
     ) -> Result<Self, VmError> {
+        Self::try_new_with_environment_and_control(
+            name,
+            model,
+            artifact,
+            nodes,
+            parameters,
+            InstanceEnvironment {
+                simulation_parameters,
+                ..Default::default()
+            },
+            control,
+        )
+    }
+
+    /// Resolve the complete instance environment and all overrides together.
+    pub fn try_new_with_environment_and_control(
+        name: impl Into<SmolStr>,
+        model: impl Into<std::sync::Arc<CompiledModel>>,
+        artifact: Option<&CanonicalIrArtifact>,
+        nodes: &[usize],
+        parameters: &[(&str, f64)],
+        environment: InstanceEnvironment<'_>,
+        control: &dyn crate::PipelineControl,
+    ) -> Result<Self, VmError> {
         Self::try_new_inner(
             name,
             model.into(),
@@ -3720,7 +3807,7 @@ impl VerilogADevice {
             artifact,
             None,
             parameters,
-            simulation_parameters,
+            environment,
             control,
         )
     }
@@ -3740,6 +3827,30 @@ impl VerilogADevice {
         simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
         control: &dyn crate::PipelineControl,
     ) -> Result<Self, VmError> {
+        Self::try_new_shared_with_environment_and_control(
+            name,
+            model,
+            artifact,
+            nodes,
+            parameters,
+            InstanceEnvironment {
+                simulation_parameters,
+                ..Default::default()
+            },
+            control,
+        )
+    }
+
+    /// Shared-artifact form of [`Self::try_new_with_environment_and_control`].
+    pub fn try_new_shared_with_environment_and_control(
+        name: impl Into<SmolStr>,
+        model: std::sync::Arc<CompiledModel>,
+        artifact: Option<&VerifiedArtifact>,
+        nodes: &[usize],
+        parameters: &[(&str, f64)],
+        environment: InstanceEnvironment<'_>,
+        control: &dyn crate::PipelineControl,
+    ) -> Result<Self, VmError> {
         Self::try_new_inner(
             name,
             model,
@@ -3747,7 +3858,7 @@ impl VerilogADevice {
             artifact.map(|artifact| &**artifact),
             artifact.map(VerifiedArtifact::shared),
             parameters,
-            simulation_parameters,
+            environment,
             control,
         )
     }
@@ -3762,7 +3873,7 @@ impl VerilogADevice {
         canonical_artifact: Option<&CanonicalIrArtifact>,
         shared_artifact: Option<&std::sync::Arc<CanonicalIrArtifact>>,
         parameters: &[(&str, f64)],
-        simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
+        environment: InstanceEnvironment<'_>,
         control: &dyn crate::PipelineControl,
     ) -> Result<Self, VmError> {
         std::thread::scope(|scope| {
@@ -3774,7 +3885,7 @@ impl VerilogADevice {
                 canonical_artifact,
                 shared_artifact,
                 parameters,
-                simulation_parameters,
+                environment,
                 control,
             )
         })
@@ -3791,7 +3902,7 @@ impl VerilogADevice {
         canonical_artifact: Option<&'env CanonicalIrArtifact>,
         shared_artifact: Option<&std::sync::Arc<CanonicalIrArtifact>>,
         parameters: &[(&str, f64)],
-        simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
+        environment: InstanceEnvironment<'_>,
         control: &dyn crate::PipelineControl,
     ) -> Result<Self, VmError> {
         if control.is_cancelled() {
@@ -3887,10 +3998,15 @@ impl VerilogADevice {
         // Create context with terminal count and internal nodes
         let num_internal_nodes = model.internal_nodes;
         let mut context = VmContext::with_internal_nodes(num_terminals, num_internal_nodes);
-        context.simulation_parameters = simulation_parameters;
+        context.simulation_parameters = environment.simulation_parameters;
+        context.temperature = environment.temperature;
+        context.thermal_voltage_per_kelvin = environment.thermal_voltage_per_kelvin;
+        context.multiplicity = environment.multiplicity;
+        validate_instance_environment(&context)?;
         context.port_connected = (0..num_terminals)
             .map(|terminal| u8::from(terminal < supplied_terminals))
             .collect();
+        disconnect_terminals(&mut context, environment.unconnected_terminals)?;
 
         // Initialize parameters to their constant defaults; dependent
         // defaults are resolved after instance parameters are applied
@@ -4068,7 +4184,11 @@ impl VerilogADevice {
                 )));
             }
         }
-        device.try_resolve_parameter_defaults()?;
+        // A failed construction discards the device, so no rollback copy
+        // of the newly allocated context is needed.
+        if !Self::collecting_browser_models() {
+            device.resolve_parameter_defaults_inner()?;
+        }
         if control.is_cancelled() {
             return Err(VmError::CompilationCancelled);
         }
@@ -4321,27 +4441,39 @@ impl VerilogADevice {
         });
     }
 
-    /// Checked multiplicity update. The previous context remains intact when
-    /// validation or a dependent static-condition refresh fails.
-    pub fn try_set_multiplicity(&mut self, m: f64) -> Result<(), VmError> {
-        if !m.is_finite() || m <= 0.0 {
-            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "multiplicity must be finite and greater than zero, got {m}"
-            )));
+    /// Re-resolve non-overridden defaults, constraints and static guards as
+    /// one update. None of these setup expressions runs on the stamp path.
+    fn try_update_environment(
+        &mut self,
+        update: impl FnOnce(&mut VmContext) -> Result<(), VmError>,
+    ) -> Result<(), VmError> {
+        let previous = self.context.clone();
+        let result = (|| {
+            update(&mut self.context)?;
+            validate_instance_environment(&self.context)?;
+            self.context.analysis_initialized = false;
+            self.context.numerical_evaluation_valid = false;
+            if !Self::collecting_browser_models() {
+                self.resolve_parameter_defaults_inner()?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.context = previous;
         }
+        result
+    }
+
+    /// Checked multiplicity update. The previous context remains intact when
+    /// validation or a dependent setup expression fails.
+    pub fn try_set_multiplicity(&mut self, m: f64) -> Result<(), VmError> {
         if self.context.multiplicity == m {
             return Ok(());
         }
-
-        let previous = self.context.clone();
-        self.context.multiplicity = m;
-        self.context.analysis_initialized = false;
-        self.context.numerical_evaluation_valid = false;
-        if let Err(error) = self.try_refresh_static_conditions() {
-            self.context = previous;
-            return Err(error);
-        }
-        Ok(())
+        self.try_update_environment(|context| {
+            context.multiplicity = m;
+            Ok(())
+        })
     }
 
     /// Instance multiplicity ($mfactor)
@@ -5324,29 +5456,15 @@ impl VerilogADevice {
         });
     }
 
-    /// Checked temperature update for callers that can surface native static
-    /// guard refresh failures as diagnostics instead of panicking.
+    /// Checked temperature update, including dependent defaults and ranges.
     pub fn try_set_temperature(&mut self, temp_k: f64) -> Result<(), VmError> {
-        if !temp_k.is_finite() || temp_k <= 0.0 {
-            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "temperature must be finite and greater than zero kelvin, got {temp_k}"
-            )));
-        }
         if self.context.temperature == temp_k {
             return Ok(());
         }
-
-        let previous = self.context.clone();
-        self.context.temperature = temp_k;
-        self.context.analysis_initialized = false;
-        self.context.numerical_evaluation_valid = false;
-        // Static guards may reference $temperature
-        if let Err(error) = self.try_refresh_static_conditions() {
-            self.context = previous;
-            return Err(error);
-        }
-
-        Ok(())
+        self.try_update_environment(|context| {
+            context.temperature = temp_k;
+            Ok(())
+        })
     }
 
     /// Give `$vt` the k/q the run's dialect gives Verilog-A (see
@@ -5356,26 +5474,13 @@ impl VerilogADevice {
         &mut self,
         thermal_voltage_per_kelvin: f64,
     ) -> Result<(), VmError> {
-        if !thermal_voltage_per_kelvin.is_finite() || thermal_voltage_per_kelvin <= 0.0 {
-            return Err(VmError::InvalidRuntimeConfiguration(format!(
-                "k/q must be finite and greater than zero, got {thermal_voltage_per_kelvin}"
-            )));
-        }
         if self.context.thermal_voltage_per_kelvin == thermal_voltage_per_kelvin {
             return Ok(());
         }
-
-        let previous = self.context.clone();
-        self.context.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
-        self.context.analysis_initialized = false;
-        self.context.numerical_evaluation_valid = false;
-        // Static guards may reference $vt
-        if let Err(error) = self.try_refresh_static_conditions() {
-            self.context = previous;
-            return Err(error);
-        }
-
-        Ok(())
+        self.try_update_environment(|context| {
+            context.thermal_voltage_per_kelvin = thermal_voltage_per_kelvin;
+            Ok(())
+        })
     }
 
     /// Install the open trial's digital event operands. The owner appends
@@ -7820,20 +7925,13 @@ impl VerilogADevice {
     /// nothing and a port the card left out a net of the instance's own, and
     /// names those terminals here.
     pub fn try_set_terminals_unconnected(&mut self, terminals: &[usize]) -> Result<(), VmError> {
-        for &terminal in terminals {
-            let available = self.context.port_connected.len();
-            let connected = self
-                .context
-                .port_connected
-                .get_mut(terminal)
-                .ok_or_else(|| {
-                    VmError::InvalidRuntimeConfiguration(format!(
-                        "unconnected terminal {terminal} is outside the device's {available} terminal(s)"
-                    ))
-                })?;
-            *connected = 0;
+        if terminals
+            .iter()
+            .all(|&terminal| self.context.port_connected.get(terminal) == Some(&0))
+        {
+            return Ok(());
         }
-        Ok(())
+        self.try_update_environment(|context| disconnect_terminals(context, terminals))
     }
 
     /// Number of branch-current unknowns required by this device's
@@ -13840,17 +13938,18 @@ impl DeviceBuilder {
             .iter()
             .map(|(name, value)| (name.as_str(), *value))
             .collect::<Vec<_>>();
-        let mut device = VerilogADevice::try_new_with_parameters_and_control(
+        VerilogADevice::try_new_with_environment_and_control(
             name,
             model,
             canonical_ir.as_ref(),
             &nodes,
             &parameters,
+            InstanceEnvironment {
+                temperature,
+                ..Default::default()
+            },
             &crate::NoPipelineControl,
-        )?;
-        device.try_set_temperature(temperature)?;
-
-        Ok(device)
+        )
     }
 }
 
