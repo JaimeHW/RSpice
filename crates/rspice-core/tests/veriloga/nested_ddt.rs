@@ -473,7 +473,9 @@ fn settled_current(
 /// The last bits that move the rate of an input that settles are those of the
 /// unknowns, or of a constant the module adds to them, and they reach the
 /// outer `ddt` inside the module or through a node of it. The current goes
-/// below what the run takes for none.
+/// below what the run takes for none. The offset behind a node also exercises
+/// Newton recovery on the first ramp, where cutting the step just because the
+/// initial iteration budget ran out used to force sub-attosecond steps.
 #[test]
 fn a_settled_second_derivative_leaves_the_step_alone() {
     let folder = Fixture::new("va_settled");

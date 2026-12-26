@@ -3,8 +3,8 @@
 //! A `ddt` of a runtime Verilog-A instance differentiates another one's rate
 //! where its own module's expressions hold it, and where a net brings it, from
 //! this instance or another. The rates join the `ddt`s to chains, and
-//! [`third_derivatives`] tells before the first step where three stand in a
-//! row.
+//! [`classify`] identifies nested rates and the first third derivative of
+//! each instance before the first step.
 //!
 //! Only what the circuit proves counts. A net holds a rate where a branch that
 //! defines its voltage makes it one: a potential contribution, an E source, a
@@ -33,9 +33,14 @@ struct RateGraph {
     from: Vec<Vec<usize>>,
 }
 
-/// The slot of the first `ddt` of each runtime Verilog-A instance that takes a
-/// third derivative, in the order of the instances.
-pub(in crate::engine) fn third_derivatives(circuit: &CircuitData) -> Vec<Option<usize>> {
+#[derive(Default)]
+pub(super) struct DerivativeChains {
+    pub(super) nested: bool,
+    /// The first third-derivative slot per instance, in circuit order.
+    pub(super) third: Vec<Option<usize>>,
+}
+
+pub(super) fn classify(circuit: &CircuitData) -> DerivativeChains {
     let nets = circuit.num_nodes() + 1;
     let mut graph = RateGraph {
         nets,
@@ -70,24 +75,29 @@ pub(in crate::engine) fn third_derivatives(circuit: &CircuitData) -> Vec<Option<
         slots.push(own);
     }
     if slots.iter().all(Vec::is_empty) {
-        return Vec::new();
+        return DerivativeChains::default();
     }
     graph.add_sources(circuit, &mut branches);
     graph.define_nets(&branches, &inside);
     graph.cut_loops();
     let depth = graph.depths();
     let mut at = nets..;
-    slots
+    let mut nested = false;
+    let third = slots
         .into_iter()
         .map(|slots| {
-            let third: Vec<usize> = (slots.into_iter())
-                .zip(at.by_ref())
-                .filter(|&(_, at)| depth[at] >= 3)
-                .map(|(slot, _)| slot)
-                .collect();
-            third.first().copied()
+            let mut first = None;
+            // Visit every slot so the next device starts at its own offset.
+            for (slot, index) in slots.into_iter().zip(at.by_ref()) {
+                nested |= depth[index] >= 2;
+                if depth[index] >= 3 && first.is_none() {
+                    first = Some(slot);
+                }
+            }
+            first
         })
-        .collect()
+        .collect();
+    DerivativeChains { nested, third }
 }
 
 impl RateGraph {

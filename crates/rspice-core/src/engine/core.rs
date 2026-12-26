@@ -546,8 +546,11 @@ impl Engine {
     /// difference by the square of the step again, so a third derivative is
     /// off by a part of itself however short the steps are.
     #[cfg(feature = "veriloga")]
-    pub(super) fn warn_of_third_derivatives(&self, circuit: &CircuitData) {
-        let slots = super::transient::third_derivatives(circuit);
+    pub(super) fn warn_of_third_derivatives(
+        &self,
+        circuit: &CircuitData,
+        slots: Vec<Option<usize>>,
+    ) {
         for (device, slot) in circuit.veriloga_analog_devices().zip(slots) {
             let Some(slot) = slot else {
                 continue;

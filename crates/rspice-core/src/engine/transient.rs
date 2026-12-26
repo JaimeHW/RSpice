@@ -1255,8 +1255,6 @@ mod trapezoid_step;
 mod vdmos_load;
 mod wave_out;
 use carried_error::CarriedErrors;
-#[cfg(feature = "veriloga")]
-pub(in crate::engine) use derivative_chains::third_derivatives;
 use step_proposal::{
     PhysicalStepWindow, StepProposal, XYCE_FINISH_TOLERANCE, canonical_transient_step_time,
     canonical_transient_step_time_with_device_event, fit_physical_event_approach,
@@ -8372,14 +8370,15 @@ impl Engine {
         let mut next_trapezoid_step = TrapezoidStep::Plain;
         // The errors of nested `ddt`s that the trapezoid carries on and on.
         #[cfg(not(feature = "veriloga"))]
-        let carried_errors = CarriedErrors::default();
+        let (carried_errors, nested_rates) = (CarriedErrors::default(), false);
         #[cfg(feature = "veriloga")]
-        let mut carried_errors = {
-            self.warn_of_third_derivatives(&circuit);
+        let (mut carried_errors, nested_rates) = {
+            let chains = derivative_chains::classify(&circuit);
+            self.warn_of_third_derivatives(&circuit, chains.third);
             if resume_is_restart_normalized {
                 carried_error::release(&mut circuit);
             }
-            CarriedErrors::new(&circuit)
+            (CarriedErrors::new(&circuit), chains.nested)
         };
         // Whether the next step leaves a restart of the integration, which
         // backward Euler's order does not show ([`AcceptedStep::restart`]).
@@ -10838,7 +10837,13 @@ impl Engine {
             let first_try = self
                 .first_try_iterations(retry_count, &timestep)
                 .filter(|_| {
-                    locked_grid.is_none() && !startup_recovery && force_accept_cooldown == 0
+                    // A nested rate amplifies rounding by another factor of
+                    // 1/dt. Cutting the step early can make the solve harder.
+                    // Keep the full Newton budget and merit retry on these chains.
+                    !nested_rates
+                        && locked_grid.is_none()
+                        && !startup_recovery
+                        && force_accept_cooldown == 0
                 });
             let tran_max_iterations = match first_try {
                 // The short loop's solve is the one to be made here.
