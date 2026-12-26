@@ -1610,8 +1610,9 @@ pub fn restore_loaded_simulation(
     }
 }
 
-/// Report an opened project: remember the file it came from, then say what
-/// its load lost and what its plan's migration dropped.
+/// Report an opened project: remember the file it came from, then say which
+/// of its models RSpice has newer ones of, what its load lost and what its
+/// plan's migration dropped.
 pub fn report_opened_project(
     model: &mut Model,
     platform: &mut PlatformState,
@@ -1625,6 +1626,9 @@ pub fn report_opened_project(
             crate::services::recent_files::RecentKind::Project,
             path,
         );
+    }
+    if let Some(line) = model.parts_index().older_models_line() {
+        model.record(LogSeverity::Info, LogSource::Studio, line);
     }
     for warning in report
         .load_repair_warning
