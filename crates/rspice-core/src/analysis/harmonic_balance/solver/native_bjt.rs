@@ -203,7 +203,7 @@ fn record_native_terms(
 
 /// The unknown a legacy Gummel-Poon BJT's PTF excess phase adds: its
 /// undelayed forward transport current.
-fn bjt_transport_name(bjt: &crate::device::Bjt) -> String {
+pub(crate) fn bjt_transport_name(bjt: &crate::device::Bjt) -> String {
     format!("Q:{}:forward_transport", bjt.name)
 }
 

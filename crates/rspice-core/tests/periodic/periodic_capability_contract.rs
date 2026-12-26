@@ -361,7 +361,7 @@ fn pss_runs_a_gummel_poon_card_whose_td_is_inert_and_refuses_a_negative_ptf() {
         .to_string();
     assert!(
         message.contains("PSS state evolution is unavailable")
-            && message.contains("BJT 'q1', whose negative PTF"),
+            && message.contains("BJT 'Q1', whose negative PTF"),
         "{message}"
     );
 }

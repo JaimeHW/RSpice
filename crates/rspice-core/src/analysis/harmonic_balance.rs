@@ -45,6 +45,7 @@ pub use result::{
 };
 #[cfg(test)]
 pub(crate) use solver::DC_SHORT_CONDUCTANCE;
+pub(crate) use solver::bjt_transport_name;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(crate) use solver::generated_site_row_name;
 #[cfg(test)]

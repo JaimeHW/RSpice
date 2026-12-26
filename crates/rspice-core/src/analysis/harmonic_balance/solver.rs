@@ -66,6 +66,7 @@ pub(crate) enum HbOperatorTransfer {
 use generated_veriloga::HbGeneratedDevice;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(crate) use generated_veriloga::generated_site_row_name;
+pub(crate) use native_bjt::bjt_transport_name;
 #[cfg(feature = "veriloga")]
 use veriloga::HbVerilogADevice;
 #[cfg(feature = "veriloga")]

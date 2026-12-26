@@ -1438,6 +1438,16 @@ impl Engine {
             .map(|expression| format!("C:{}:voltage_rate", expression.name))
             .chain(phases.iter().map(|phase| phase.input_name()))
             .collect::<Vec<_>>();
+        let delayed_bjts = circuit
+            .bjts
+            .devices
+            .iter()
+            .filter(|bjt| bjt.legacy_excess_phase_delay() > 0.0)
+            .collect::<Vec<_>>();
+        let transport_names = delayed_bjts
+            .iter()
+            .map(|bjt| crate::analysis::harmonic_balance::bjt_transport_name(bjt))
+            .collect::<Vec<_>>();
         let response_names = circuit
             .bsim3v3
             .devices
@@ -1462,6 +1472,7 @@ impl Engine {
             .checked_sub(
                 integral_names.len()
                     + rate_names.len()
+                    + transport_names.len()
                     + response_names.len()
                     + mos_rate_names.len(),
             )
@@ -1475,6 +1486,7 @@ impl Engine {
         if !retained_integral_names.iter().eq(integral_names
             .iter()
             .chain(&rate_names)
+            .chain(&transport_names)
             .chain(&response_names)
             .chain(&mos_rate_names))
         {
@@ -1626,6 +1638,13 @@ impl Engine {
                 waveforms.push(&retained[source_index].values);
             }
         }
+        let physical_waveforms = waveforms.len();
+        let forward_currents = if missing.is_none() && !delayed_bjts.is_empty() {
+            Self::orbit_forward_currents(&delayed_bjts, node_names, result, abort)?
+        } else {
+            Vec::new()
+        };
+        waveforms.extend(forward_currents.iter().map(Vec::as_slice));
         // Integrate the retained samples directly: resampling can miss an
         // entire narrow source pulse on the dependent collocation grid. Every
         // waveform shares the orbit's grid, so they are integrated together.
@@ -1659,6 +1678,19 @@ impl Engine {
         }
         if let Some(missing) = missing {
             return Err(missing);
+        }
+        let rate_start = physical_count + integral_names.len();
+        let transport_start = rate_start + rate_names.len();
+        for (components, spectrum) in components[physical_waveforms..]
+            .iter()
+            .zip(&mut state.mna_branch_currents[transport_start..])
+        {
+            fill_orbit_spectrum(
+                spectrum,
+                components
+                    .as_ref()
+                    .map_err(|error| projection_error(error.clone()))?,
+            );
         }
         if !integral_names.is_empty() {
             let initial_integrals = integral_names
@@ -1717,8 +1749,7 @@ impl Engine {
             {
                 fill_orbit_spectrum(spectrum, &components.map_err(projection_error)?);
             }
-            let inputs =
-                branch_names.len() - response_names.len() - mos_rate_names.len() - phases.len();
+            let inputs = transport_start - phases.len();
             for (index, (phase, rate)) in phases.iter().zip(turn_rates).enumerate() {
                 state.mna_branch_currents[inputs + index] = phase_input_spectrum(
                     &state.mna_branch_currents[physical_count + phase.coordinate],
@@ -1727,7 +1758,6 @@ impl Engine {
                 );
             }
         }
-        let rate_start = physical_count + integral_names.len();
         for (index, capacitor) in circuit
             .capacitors
             .value_expressions
@@ -1748,7 +1778,7 @@ impl Engine {
                         * (voltage(stamp.pp.row) - voltage(stamp.nn.row));
             }
         }
-        let mut mos_rate = rate_start + rate_names.len() + response_names.len();
+        let mut mos_rate = transport_start + transport_names.len() + response_names.len();
         for device in &circuit.mosfets.devices {
             if device.uses_legacy_bsim() {
                 continue;
@@ -1774,6 +1804,50 @@ impl Engine {
         state.residual_norm = analysis.final_residual;
         state.converged = true;
         Ok(state)
+    }
+
+    /// The undelayed forward transport current of each of `bjts` at every
+    /// time of a retained orbit. Harmonic balance has it as an unknown; the
+    /// orbit has the node voltages that give it.
+    fn orbit_forward_currents(
+        bjts: &[&crate::device::Bjt],
+        node_names: &[String],
+        orbit: &crate::analysis::pss::PssResult,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Vec<Value>>, SimulationError> {
+        let indices: std::collections::HashMap<_, _> = orbit
+            .node_names
+            .iter()
+            .zip(&orbit.waveforms)
+            .map(|(name, waveform)| (name.to_ascii_uppercase(), waveform.values.as_slice()))
+            .collect();
+        let nodes = node_names
+            .iter()
+            .map(|name| indices.get(&name.to_ascii_uppercase()).copied())
+            .collect::<Vec<_>>();
+        let mut currents = vec![Vec::with_capacity(orbit.time.len()); bjts.len()];
+        let mut solution = vec![0.0; nodes.len()];
+        for time in 0..orbit.time.len() {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            for (voltage, waveform) in solution.iter_mut().zip(&nodes) {
+                *voltage = waveform.map_or(0.0, |values| values[time]);
+            }
+            for (bjt, currents) in bjts.iter().zip(&mut currents) {
+                let internal = bjt.mna_internal_state_at_solution(&solution);
+                let forward = bjt
+                    .legacy_forward_transport_branch(&internal)
+                    .ok_or_else(|| {
+                        SimulationError::Circuit(format!(
+                            "BJT '{}' has no forward transport current to delay",
+                            bjt.name
+                        ))
+                    })?;
+                currents.push(forward.current);
+            }
+        }
+        Ok(currents)
     }
 
     /// The Fourier components of retained orbit waveforms sampled on the
