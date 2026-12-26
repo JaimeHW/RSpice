@@ -476,6 +476,7 @@ struct GroupedNoisePlan {
     processes: Vec<GroupedNoiseProcessPlan>,
     descriptors: Vec<(usize, usize)>,
     primal_checks: Vec<usize>,
+    source_outputs: Vec<ValueId>,
 }
 
 /// The operator sites a periodic solver carries as unknowns of their own,
@@ -513,6 +514,25 @@ pub(super) fn grouped_noise_extension(
     periodic_sites: PeriodicSites<'_>,
     control: &dyn PipelineControl,
 ) -> Result<String, RustBackendError> {
+    Ok(emit_noise_evaluators(
+        artifact,
+        options,
+        cross_slots,
+        periodic_sites,
+        control,
+        None,
+    )?
+    .0)
+}
+
+pub(super) fn emit_noise_evaluators(
+    artifact: &CanonicalIrArtifact,
+    options: &RustTranspileOptions,
+    cross_slots: &HashMap<ExprId, usize>,
+    periodic_sites: PeriodicSites<'_>,
+    control: &dyn PipelineControl,
+    sources: Option<&super::canonical::NoisePlan>,
+) -> Result<(String, bool), RustBackendError> {
     // Generated instances expose noise descriptors but no AC excitation
     // entry. Publishing a unit process here would inject spurious noise.
     if let Some((&process, _)) = artifact.hir.ac_stimuli.first_key_value() {
@@ -531,8 +551,8 @@ pub(super) fn grouped_noise_extension(
             format!("ac_stim{location} requires a runtime AC excitation entry"),
         ));
     }
-    let Some(plan) = plan_grouped_noise(artifact, periodic_sites, control)? else {
-        return Ok(
+    let Some(plan) = plan_evaluators(artifact, periodic_sites, control, sources.is_some())? else {
+        return Ok((
             "\npub static GROUPED_NOISE_PROCESSES: [GeneratedNoiseProcessDescriptor; 0] = [];\n\
              pub static GROUPED_NOISE_INJECTIONS: [GeneratedNoiseInjectionDescriptor; 0] = [];\n\n\
              impl Instance {\n\
@@ -541,9 +561,10 @@ pub(super) fn grouped_noise_extension(
              \x20       Ok(())\n\
              \x20   }\n\
              }\n"
-                .to_string(),
-        );
+                .to_string(), false,
+        ));
     };
+    let shared = !plan.source_outputs.is_empty();
     let mut out = String::new();
     writeln!(
         out,
@@ -596,13 +617,34 @@ pub(super) fn grouped_noise_extension(
         )
         .expect("write grouped injection descriptor");
     }
-    out.push_str("];\n\nimpl Instance {\n");
+    out.push_str("];\n");
+    if shared {
+        out.push_str(
+            "enum NoiseVisitor<'a> { Sources(&'a mut dyn GeneratedNoiseVisitor), Processes(&'a mut dyn GeneratedNoiseProcessVisitor) }\n"
+        );
+    }
+    out.push_str("\nimpl Instance {\n");
+    if shared {
+        out.push_str(
+            "    pub fn evaluate_noise_sources(&self, ctx: &GeneratedEvalContext<'_>, visitor: &mut dyn GeneratedNoiseVisitor) -> Result<(), GeneratedNoiseEvaluationError> {\n\
+             \x20       self.evaluate_noise(ctx, 0.0, NoiseVisitor::Sources(visitor))\n    }\n"
+        );
+    }
     out.push_str(
         "    pub fn evaluate_noise_processes_at_frequency(&self, ctx: &GeneratedEvalContext<'_>, frequency_hz: f64, visitor: &mut dyn GeneratedNoiseProcessVisitor) -> Result<(), GeneratedNoiseEvaluationError> {\n\
          \x20       if !frequency_hz.is_finite() || frequency_hz < 0.0 {\n\
          \x20           return Err(GeneratedNoiseEvaluationError::InvalidFrequency { value: frequency_hz });\n\
-         \x20       }\n\
-         \x20       if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {\n\
+         \x20       }\n",
+    );
+    if shared {
+        out.push_str(
+            "        self.evaluate_noise(ctx, frequency_hz, NoiseVisitor::Processes(visitor))\n    }\n\
+             \x20   #[inline(never)]\n\
+             \x20   fn evaluate_noise(&self, ctx: &GeneratedEvalContext<'_>, frequency_hz: f64, visitor: NoiseVisitor<'_>) -> Result<(), GeneratedNoiseEvaluationError> {\n"
+        );
+    }
+    out.push_str(
+        "\x20       if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {\n\
          \x20           return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });\n\
          \x20       }\n\
          \x20       let parameters = &self.params.values;\n\
@@ -691,7 +733,10 @@ pub(super) fn grouped_noise_extension(
     super::canonical::emit_frozen_idtmod_bindings(&plan.function, "        ", &mut out);
     super::canonical::emit_noise_limit_bindings(&plan.function, "        ", &mut out);
     emit_frozen_event_bindings(&mut out, &plan.function, options);
-    let (body, values) = emit_body(&plan.function, &plan.outputs, &bindings)
+    let mut outputs = plan.outputs;
+    let grouped_count = outputs.len();
+    outputs.extend_from_slice(&plan.source_outputs);
+    let (body, values) = emit_body(&plan.function, &outputs, &bindings)
         .map_err(|error| unsupported(artifact, format!("grouped noise body: {error}")))?;
     if body.contains("integer::") {
         writeln!(out, "        use {}::integer;", options.runtime_path)
@@ -717,6 +762,21 @@ pub(super) fn grouped_noise_extension(
         &body.lines().map(str::to_owned).collect::<Vec<_>>(),
         8,
     );
+    if shared {
+        out.push_str("        let visitor = match visitor {\n            NoiseVisitor::Processes(v) => v,\n            NoiseVisitor::Sources(visitor) => {\n");
+        if super::canonical::uses_checked_operations(&plan.function) {
+            out.push_str("        ctx.check_noise_evaluation()?;\n");
+        }
+        sources
+            .expect("a shared plan has sources")
+            .emit_source_visits(
+                &mut out,
+                &plan.function,
+                &plan.source_outputs,
+                &values[grouped_count..],
+            );
+        out.push_str("            return Ok(());\n        }\n        };\n");
+    }
     for &position in &plan.primal_checks {
         writeln!(
             out,
@@ -725,7 +785,10 @@ pub(super) fn grouped_noise_extension(
         )
         .expect("write grouped primal validation");
     }
-    if uses_checked_runtime(&body) || !plan.primal_checks.is_empty() {
+    if super::canonical::uses_checked_operations(&plan.function)
+        || uses_checked_runtime(&body)
+        || !plan.primal_checks.is_empty()
+    {
         out.push_str("        ctx.check_noise_evaluation()?;\n");
     }
     for (process_index, process) in plan.processes.iter().enumerate() {
@@ -868,7 +931,7 @@ pub(super) fn grouped_noise_extension(
         .expect("write grouped visitor");
     }
     out.push_str("        Ok(())\n    }\n}\n");
-    Ok(out)
+    Ok((out, shared))
 }
 
 /// Noise evaluates static operator values without reading or writing transient
@@ -984,10 +1047,20 @@ fn authored_branch(
         .unwrap_or((pos, neg))
 }
 
+#[cfg(test)]
 fn plan_grouped_noise(
     artifact: &CanonicalIrArtifact,
     periodic_sites: PeriodicSites<'_>,
     control: &dyn PipelineControl,
+) -> Result<Option<GroupedNoisePlan>, RustBackendError> {
+    plan_evaluators(artifact, periodic_sites, control, false)
+}
+
+fn plan_evaluators(
+    artifact: &CanonicalIrArtifact,
+    periodic_sites: PeriodicSites<'_>,
+    control: &dyn PipelineControl,
+    share: bool,
 ) -> Result<Option<GroupedNoisePlan>, RustBackendError> {
     let mut cfg = crate::canonical_ir::CfgModel::from_hir(&artifact.hir, &artifact.mir).map_err(
         |diagnostics| unsupported(artifact, format!("grouped noise CFG: {diagnostics:?}")),
@@ -1213,14 +1286,79 @@ fn plan_grouped_noise(
         });
     }
     let primal_checks = primal_roots.into_iter().map(&mut place).collect();
-    let (function, outputs) = crate::canonical_ir::optimize_cfg(&differentiated.function, &wanted);
+    // Both public APIs require an independent visit order and scaling. Share only
+    // the underlying math, and only when evaluating both output sets cannot
+    // introduce a new checked operation, callback or history read.
+    let mut source_outputs = Vec::new();
+    let (function, outputs) =
+        if share && let Some(roots) = super::canonical::source_values(artifact, &cfg) {
+            let end = wanted.len();
+            wanted.extend(roots);
+            let (function, mut outputs) =
+                crate::canonical_ir::optimize_cfg(&differentiated.function, &wanted);
+            let extra = outputs.split_off(end);
+            if can_share(&function, &outputs, &extra) {
+                source_outputs = extra;
+                (function, outputs)
+            } else {
+                crate::canonical_ir::optimize_cfg(&differentiated.function, &wanted[..end])
+            }
+        } else {
+            crate::canonical_ir::optimize_cfg(&differentiated.function, &wanted)
+        };
     Ok(Some(GroupedNoisePlan {
         function,
         outputs,
         processes,
         descriptors,
         primal_checks,
+        source_outputs,
     }))
+}
+
+fn can_share(function: &CfgFunction, processes: &[ValueId], sources: &[ValueId]) -> bool {
+    let grouped = super::emit::emitted_values(function, processes);
+    let scalar = super::emit::emitted_values(function, sources);
+    let mut different = 0;
+    for (i, value) in function.values.iter().enumerate() {
+        if matches!(value.kind, CfgValueKind::PeriodicSiteOutput { .. }) {
+            return false;
+        }
+        if grouped[i] == scalar[i] {
+            continue;
+        }
+        match &value.kind {
+            CfgValueKind::RealConstant(_)
+            | CfgValueKind::BooleanConstant(_)
+            | CfgValueKind::LaneSplat(_) => {}
+            // A unit injection gain differentiates to a constant lane.
+            CfgValueKind::LaneExtract { input, .. }
+                if matches!(function.value(*input).kind, CfgValueKind::LaneSplat(_)) => {}
+            CfgValueKind::Binary {
+                op: CfgBinaryOp::CheckedValue | CfgBinaryOp::DiscreteValue,
+                ..
+            } => return false,
+            CfgValueKind::LaneExtract { .. }
+            | CfgValueKind::LaneWiden { .. }
+            | CfgValueKind::LaneBinary { .. }
+            | CfgValueKind::LaneScalar { .. }
+            | CfgValueKind::LaneSumProductsDiv { .. }
+            | CfgValueKind::SumProductsDiv { .. }
+            | CfgValueKind::Parameter(_)
+            | CfgValueKind::ParameterGiven(_)
+            | CfgValueKind::PortConnected(_)
+            | CfgValueKind::NodePotential(_)
+            | CfgValueKind::BranchUnknownFlow(_)
+            | CfgValueKind::Select { .. }
+            | CfgValueKind::BlockParameter
+            | CfgValueKind::Unary { .. }
+            | CfgValueKind::Binary { .. } => different += 1,
+            _ => return false,
+        }
+    }
+    // Extra arithmetic is only worthwhile for nearly identical slices.
+    // The HiSIM-HV bodies differ by less than 1%, the SOI bodies by 2%.
+    different <= function.values.len() / 20
 }
 
 /// Retain the compact affine path when it suffices. General differentiable

@@ -842,7 +842,7 @@ fn kernel_region_metrics(
 /// its own context from it, so it does not run after a `stamp` at that solution
 /// and has no cache to read. Reading one anyway would make the answer depend on
 /// a call order the device contract does not promise.
-struct NoisePlan {
+pub(super) struct NoisePlan {
     function: CfgFunction,
     outputs: Vec<ValueId>,
     sources: Vec<NoiseSourceValues>,
@@ -856,6 +856,119 @@ struct NoisePlan {
     /// Deepest shared stamp preprocessing helper the independent noise path
     /// must run. `None` keeps the original self-contained body.
     shared_through: Option<InvalidationClass>,
+}
+
+impl NoisePlan {
+    pub(super) fn emit_source_visits(
+        &self,
+        out: &mut String,
+        function: &CfgFunction,
+        outputs: &[ValueId],
+        values: &[String],
+    ) {
+        for (index, source) in self.sources.iter().enumerate() {
+            // The guard is the control flow the source was written in, already
+            // merged into one value by the lowering. An inactive source still
+            // has to be visited: the analysis pairs visits with descriptors by
+            // index, so skipping one would shift every source after it.
+            //
+            // A source that no control flow guards merges to a constant, and
+            // most do. Emitting the branch anyway would put an arm that cannot
+            // run into every device that declares noise at all.
+            let always = match function.value(outputs[source.active]).kind {
+                CfgValueKind::RealConstant(active) => Some(active != 0.0),
+                CfgValueKind::BooleanConstant(active) => Some(active),
+                _ => None,
+            };
+            if always == Some(false) {
+                let _ = writeln!(
+                    out,
+                    "        if !visitor.visit({index}, GeneratedNoiseEvaluationRef {{ active: false, psd: 0.0, exponent: None, table_operands: &[] }}) {{ return Ok(()); }}"
+                );
+                continue;
+            }
+            if always.is_none() {
+                let active = truth_output(function, outputs[source.active], &values[source.active]);
+                let _ = writeln!(
+                    out,
+                    "        if !({active}) {{\n\
+                     \x20           if !visitor.visit({index}, GeneratedNoiseEvaluationRef {{ active: false, psd: 0.0, exponent: None, table_operands: &[] }}) {{ return Ok(()); }}\n\
+                     \x20       }} else {{"
+                );
+            } else {
+                out.push_str("        {\n");
+            }
+            // The order of the checks, and the scaling written as one operation,
+            // are the generator this replaces: same rejections, and a power that
+            // is bit-identical rather than merely close.
+            let _ = writeln!(out, "            let psd = {};", values[source.psd]);
+            emit_noise_check(out, index, "psd", "psd");
+            // A noise power reaches us signed, and the magnitude is the spectral
+            // density. PSP104 is why: it clips its flicker density non-negative
+            // (`S_fl = CLIP_LOW(S_fl, 0.0)`) and then contributes
+            // `flicker_noise(sigVds * MULT_inst * MULT_FN * S_fl, ...)`, where
+            // `sigVds` is literally +-1.0 and goes negative whenever the device
+            // is operating in reverse. The sign is there to orient the branch
+            // against the model's own internal source/drain swap; it cannot mean
+            // anything about the density, because an independent noise source is
+            // zero-mean and its orientation is unobservable.
+            //
+            // Rejecting the negative -- which is what this did -- failed the
+            // whole evaluation for four models at ordinary reverse bias.
+            // Clamping to zero would be worse than the error: it would silently
+            // delete the flicker noise of every reversed PSP device, which is
+            // wrong physics rather than a loud stop. The magnitude is the one
+            // reading that is right in both directions.
+            let _ = writeln!(out, "            let psd = psd.abs();");
+            match source.exponent {
+                Some(at) => {
+                    let _ = writeln!(
+                        out,
+                        "            let exponent: Option<f64> = Some({});",
+                        values[at]
+                    );
+                    let _ = writeln!(
+                        out,
+                        "            if let Some(value) = exponent {{ if !value.is_finite() {{ return Err(GeneratedNoiseEvaluationError::NonFinite {{ index: {index}, quantity: \"exponent\", value }}); }} }}"
+                    );
+                }
+                None => out.push_str("            let exponent: Option<f64> = None;\n"),
+            }
+            for (operand, at) in source.table.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "            let noise_table_operand_{operand} = {};",
+                    values[*at]
+                );
+                emit_noise_check(
+                    out,
+                    index,
+                    &format!("table operand {operand}"),
+                    &format!("noise_table_operand_{operand}"),
+                );
+            }
+            let _ = writeln!(
+                out,
+                "            let table_operands = [{}];",
+                (0..source.table.len())
+                    .map(|operand| format!("noise_table_operand_{operand}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let scaled = if source.is_current {
+                "psd * self.multiplicity"
+            } else {
+                "psd / self.multiplicity"
+            };
+            let _ = writeln!(out, "            let psd = {scaled};");
+            emit_noise_check(out, index, "scaled psd", "psd");
+            let _ = writeln!(
+                out,
+                "            if !visitor.visit({index}, GeneratedNoiseEvaluationRef {{ active: true, psd, exponent, table_operands: &table_operands }}) {{ return Ok(()); }}\n\
+                 \x20       }}"
+            );
+        }
+    }
 }
 
 /// Where one source's magnitudes sit in [`NoisePlan::outputs`].
@@ -2794,22 +2907,12 @@ pub(crate) enum NoiseDecline {
     LiveStateOperator,
 }
 
-/// Match the lowered noise sources to the plan the descriptors come from, and
-/// reduce the body to just the magnitudes.
-///
-/// The correspondence is checked rather than assumed. A source is named by the
-/// contribution it was written in and its position among that contribution's
-/// sources, because the plan is extracted from a second lowering of the same
-/// expressions and shares no expression ids with the body. Where the two
-/// disagree this declines rather than guessing: a noise source silently given
-/// another source's power would be reported under the wrong mechanism at the
-/// wrong branch, which reads as a physics result rather than as a compiler
-/// fault. Declining costs the model nothing but the smaller file.
-fn plan_noise(
+/// Preserve the descriptor order even when noise processes and per-branch
+/// sources differ in number or order.
+fn noise_source_roots(
     artifact: &CanonicalIrArtifact,
     cfg: &CfgModel,
-    function: &CfgFunction,
-) -> Result<NoisePlan, NoiseDecline> {
+) -> Result<(Vec<ValueId>, Vec<NoiseSourceValues>), NoiseDecline> {
     let planned = &artifact.noise_sources.sources;
     // A silent model falls back too: the generator being replaced already emits
     // the empty evaluator for one, and this emitter has no reason to.
@@ -2866,6 +2969,35 @@ fn plan_noise(
         });
     }
 
+    Ok((wanted, sources))
+}
+
+pub(super) fn source_values(
+    artifact: &CanonicalIrArtifact,
+    cfg: &CfgModel,
+) -> Option<Vec<ValueId>> {
+    noise_source_roots(artifact, cfg)
+        .ok()
+        .map(|(values, _)| values)
+}
+
+/// Match the lowered noise sources to the plan the descriptors come from, and
+/// reduce the body to just the magnitudes.
+///
+/// The correspondence is checked rather than assumed. A source is named by the
+/// contribution it was written in and its position among that contribution's
+/// sources, because the plan is extracted from a second lowering of the same
+/// expressions and shares no expression ids with the body. Where the two
+/// disagree this declines rather than guessing: a noise source silently given
+/// another source's power would be reported under the wrong mechanism at the
+/// wrong branch, which reads as a physics result rather than as a compiler
+/// fault. Declining costs the model nothing but the smaller file.
+fn plan_noise(
+    artifact: &CanonicalIrArtifact,
+    cfg: &CfgModel,
+    function: &CfgFunction,
+) -> Result<NoisePlan, NoiseDecline> {
+    let (wanted, sources) = noise_source_roots(artifact, cfg)?;
     let tracked = (0..function.values.len())
         .map(ValueId::from)
         .collect::<Vec<_>>();
@@ -4323,6 +4455,31 @@ fn canonical_model_cache_intern(
             }
             let _ = writeln!(out, "use super::stamp::{{{}}};", imports.join(", "));
         }
+        let (grouped_noise, shared) = super::noise::emit_noise_evaluators(
+            artifact,
+            options,
+            &self.cross_slots,
+            self.periodic_noise_sites(),
+            control,
+            shared_stages.is_empty().then_some(noise),
+        )?;
+        if shared {
+            let math = math_runtime_imports(&[&grouped_noise], Vec::new());
+            if !math.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "use {}::{{{}}};",
+                    options.runtime_path,
+                    math.join(", ")
+                );
+            }
+            out.push_str(&super::noise::descriptor_table(artifact));
+            out.push_str(&grouped_noise);
+            return Ok(GeneratedRustFile {
+                relative_path: "noise.rs".to_string(),
+                contents: super::emit::compact_generated_indentation(&out),
+            });
+        }
         let (body, values) = emit_body(
             function,
             &noise.outputs,
@@ -4332,13 +4489,6 @@ fn canonical_model_cache_intern(
             },
         )
         .map_err(|error| unsupported(artifact, format!("noise body: {error}")))?;
-        let grouped_noise = super::noise::grouped_noise_extension(
-            artifact,
-            options,
-            &self.cross_slots,
-            self.periodic_noise_sites(),
-            control,
-        )?;
         // Import from both emitted evaluators, not only from the compact
         // source-wise noise slice's CFG value kinds. The coherent-process
         // extension is emitted from its own differentiated replay plan; the
@@ -4426,112 +4576,7 @@ fn canonical_model_cache_intern(
             out.push_str("        ctx.check_noise_evaluation()?;\n");
         }
 
-        for (index, source) in noise.sources.iter().enumerate() {
-            // The guard is the control flow the source was written in, already
-            // merged into one value by the lowering. An inactive source still
-            // has to be visited: the analysis pairs visits with descriptors by
-            // index, so skipping one would shift every source after it.
-            //
-            // A source that no control flow guards merges to a constant, and
-            // most do. Emitting the branch anyway would put an arm that cannot
-            // run into every device that declares noise at all.
-            let always = match function.value(noise.outputs[source.active]).kind {
-                CfgValueKind::RealConstant(active) => Some(active != 0.0),
-                CfgValueKind::BooleanConstant(active) => Some(active),
-                _ => None,
-            };
-            if always == Some(false) {
-                let _ = writeln!(
-                    out,
-                    "        if !visitor.visit({index}, GeneratedNoiseEvaluationRef {{ active: false, psd: 0.0, exponent: None, table_operands: &[] }}) {{ return Ok(()); }}"
-                );
-                continue;
-            }
-            if always.is_none() {
-                let active = truth_output(
-                    function,
-                    noise.outputs[source.active],
-                    &values[source.active],
-                );
-                let _ = writeln!(
-                    out,
-                    "        if !({active}) {{\n\
-                     \x20           if !visitor.visit({index}, GeneratedNoiseEvaluationRef {{ active: false, psd: 0.0, exponent: None, table_operands: &[] }}) {{ return Ok(()); }}\n\
-                     \x20       }} else {{"
-                );
-            } else {
-                out.push_str("        {\n");
-            }
-            // The order of the checks, and the scaling written as one operation,
-            // are the generator this replaces: same rejections, and a power that
-            // is bit-identical rather than merely close.
-            let _ = writeln!(out, "            let psd = {};", values[source.psd]);
-            emit_noise_check(&mut out, index, "psd", "psd");
-            // A noise power reaches us signed, and the magnitude is the spectral
-            // density. PSP104 is why: it clips its flicker density non-negative
-            // (`S_fl = CLIP_LOW(S_fl, 0.0)`) and then contributes
-            // `flicker_noise(sigVds * MULT_inst * MULT_FN * S_fl, ...)`, where
-            // `sigVds` is literally +-1.0 and goes negative whenever the device
-            // is operating in reverse. The sign is there to orient the branch
-            // against the model's own internal source/drain swap; it cannot mean
-            // anything about the density, because an independent noise source is
-            // zero-mean and its orientation is unobservable.
-            //
-            // Rejecting the negative -- which is what this did -- failed the
-            // whole evaluation for four models at ordinary reverse bias.
-            // Clamping to zero would be worse than the error: it would silently
-            // delete the flicker noise of every reversed PSP device, which is
-            // wrong physics rather than a loud stop. The magnitude is the one
-            // reading that is right in both directions.
-            let _ = writeln!(out, "            let psd = psd.abs();");
-            match source.exponent {
-                Some(at) => {
-                    let _ = writeln!(
-                        out,
-                        "            let exponent: Option<f64> = Some({});",
-                        values[at]
-                    );
-                    let _ = writeln!(
-                        out,
-                        "            if let Some(value) = exponent {{ if !value.is_finite() {{ return Err(GeneratedNoiseEvaluationError::NonFinite {{ index: {index}, quantity: \"exponent\", value }}); }} }}"
-                    );
-                }
-                None => out.push_str("            let exponent: Option<f64> = None;\n"),
-            }
-            for (operand, at) in source.table.iter().enumerate() {
-                let _ = writeln!(
-                    out,
-                    "            let noise_table_operand_{operand} = {};",
-                    values[*at]
-                );
-                emit_noise_check(
-                    &mut out,
-                    index,
-                    &format!("table operand {operand}"),
-                    &format!("noise_table_operand_{operand}"),
-                );
-            }
-            let _ = writeln!(
-                out,
-                "            let table_operands = [{}];",
-                (0..source.table.len())
-                    .map(|operand| format!("noise_table_operand_{operand}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            let scaled = if source.is_current {
-                "psd * self.multiplicity"
-            } else {
-                "psd / self.multiplicity"
-            };
-            let _ = writeln!(out, "            let psd = {scaled};");
-            emit_noise_check(&mut out, index, "scaled psd", "psd");
-            let _ = writeln!(
-                out,
-                "            if !visitor.visit({index}, GeneratedNoiseEvaluationRef {{ active: true, psd, exponent, table_operands: &table_operands }}) {{ return Ok(()); }}\n\
-                 \x20       }}"
-            );
-        }
+        noise.emit_source_visits(&mut out, function, &noise.outputs, &values);
         out.push_str("        Ok(())\n    }\n}\n");
         out.push_str(&grouped_noise);
 
@@ -7232,7 +7277,7 @@ fn bindings() -> EmitBindings {
     }
 }
 
-fn uses_checked_operations(function: &CfgFunction) -> bool {
+pub(super) fn uses_checked_operations(function: &CfgFunction) -> bool {
     function.values.iter().any(|value| {
         crate::canonical_ir::cfg_opt::checks_input(&value.kind)
             || matches!(

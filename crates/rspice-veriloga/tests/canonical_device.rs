@@ -703,6 +703,50 @@ for proposed in [0.3_f64,2.0] {
 "#).unwrap_or_else(|report|panic!("{report}"));
 }
 
+#[test]
+fn a_shared_noise_body_keeps_source_scaling_separate_from_process_gain() {
+    let source = r#"
+module shared_noise(p);
+ inout p; electrical p;
+ analog I(p)<+white_noise(V(p)*V(p),"shot");
+endmodule
+"#;
+    let name = "shared noise";
+    let (state, stamp, noise) = generated_parts(source, name);
+    assert!(noise.contains("fn evaluate_noise("), "{noise}");
+    run_generated_main(
+        name,
+        &state,
+        &stamp,
+        &noise,
+        r#"
+struct Capture(f64);
+impl runtime::GeneratedNoiseVisitor for Capture {
+    fn visit(&mut self,i:usize,v:runtime::GeneratedNoiseEvaluationRef<'_>)->bool {
+        assert!(v.active); assert_eq!(i,0); self.0=v.psd; false
+    }
+}
+impl runtime::GeneratedNoiseProcessVisitor for Capture {
+    fn visit_process(&mut self,i:usize,v:runtime::GeneratedNoiseProcessEvaluationRef<'_>)->bool {
+        assert_eq!(i,0); assert!(v.active);
+        assert_eq!(v.injections[0].gain.re.abs(),2.0); self.0=v.psd; false
+    }
+}
+let mut instance=device::state::Instance::new(&[0]);
+instance.finalize_parameters().unwrap();
+instance.multiplicity=4.0;
+let ctx=runtime::GeneratedEvalContext { voltages:&[3.0],temperature:300.0 };
+let mut capture=Capture(-1.);
+instance.evaluate_noise_sources(&ctx,&mut capture).unwrap();
+assert_eq!(capture.0,36.);
+instance.evaluate_noise_processes_at_frequency(&ctx,1.0,&mut capture).unwrap();
+assert_eq!(capture.0,9.);
+assert!(instance.evaluate_noise_processes_at_frequency(&ctx,-1.0,&mut capture).is_err());
+"#,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+}
+
 /// A noise process whose power depends on an operator harmonic balance
 /// carries as an unknown of its own reads that operator's output from the
 /// periodic frame, so periodic noise sampled over an orbit sees the orbit's
