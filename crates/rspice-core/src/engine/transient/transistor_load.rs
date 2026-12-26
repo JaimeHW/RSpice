@@ -893,9 +893,7 @@ impl TransistorPlace {
         let gate_voltages = gate_voltages((vgs, vds, vbs));
         let mut conductances = [0.0; BRANCHES];
         let mut found = TransistorCharges::default();
-        for branch in 0..GATE_BRANCHES {
-            found.voltages[branch] = gate_voltages[branch];
-        }
+        found.voltages[..GATE_BRANCHES].copy_from_slice(&gate_voltages);
         if self.constants.gate_stores_charge() {
             let constants = &self.constants;
             let halves: [Value; GATE_BRANCHES] = mos
@@ -904,11 +902,9 @@ impl TransistorPlace {
             let overlap: [Value; GATE_BRANCHES] = constants.overlap_capacitances().into();
             let before = (before.gates).map(|columns| columns.map(|column| column[index]));
             let gates = GateCharges::at(step, gate_voltages, halves, overlap, before);
-            for branch in 0..GATE_BRANCHES {
-                found.charges[branch] = gates.charges[branch];
-                found.flows[branch] = gates.flows[branch];
-                conductances[branch] = gates.conductances[branch];
-            }
+            found.charges[..GATE_BRANCHES].copy_from_slice(&gates.charges);
+            found.flows[..GATE_BRANCHES].copy_from_slice(&gates.flows);
+            conductances[..GATE_BRANCHES].copy_from_slice(&gates.conductances);
             found.halves = halves;
         }
 

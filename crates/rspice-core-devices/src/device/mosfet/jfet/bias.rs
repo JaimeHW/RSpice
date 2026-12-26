@@ -1238,7 +1238,7 @@ impl Jfet {
             && self.limiter_applied
             && self.vgs.is_finite()
             && self.vds.is_finite())
-        .then(|| (self.vgs, self.vgs - self.vds))
+        .then_some((self.vgs, self.vgs - self.vds))
     }
 
     #[inline]

@@ -183,6 +183,10 @@ impl<const N: usize> Sub<Dual<N>> for Value {
     }
 }
 
+#[expect(
+    clippy::suspicious_arithmetic_impl,
+    reason = "The product rule adds the derivative contributions of both factors."
+)]
 impl<const N: usize> Mul for Dual<N> {
     type Output = Self;
 
