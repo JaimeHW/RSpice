@@ -1112,11 +1112,12 @@ mod tests {
         assert!(result.warnings[0].message.contains("RSPICE_NPN"));
         result.warnings.clear();
 
-        let legacy =
-            Netlist::parse("legacy name\nD1 d 0 1N4148\n.END\n").expect("legacy-name deck parses");
-        check_model_references(&legacy, &mut result);
+        // The library has the 1N4148 and not the 1N914.
+        let shipped = Netlist::parse("named devices\nD1 d 0 1N4148\nD2 d 0 1N914\n.END\n")
+            .expect("named-device deck parses");
+        check_model_references(&shipped, &mut result);
         assert_eq!(result.warnings.len(), 1);
-        assert_eq!(result.warnings[0].element.as_deref(), Some("D1"));
-        assert!(result.warnings[0].message.contains("1N4148"));
+        assert_eq!(result.warnings[0].element.as_deref(), Some("D2"));
+        assert!(result.warnings[0].message.contains("1N914"));
     }
 }

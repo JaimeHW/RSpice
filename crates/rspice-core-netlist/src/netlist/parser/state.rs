@@ -244,6 +244,8 @@ pub(super) struct ParseState {
         Option<std::sync::Arc<super::model_references::UnreferencedModels>>,
     /// How many `.model` cards were skipped.
     pub(super) skipped_model_cards: usize,
+    /// The named devices the deck took from the RSpice library.
+    pub(super) library_models: Vec<super::LibraryModel>,
     /// What the deck's instances set, when a subcircuit holds an `.if`.
     pub(super) instance_names: Option<std::sync::Arc<super::instance_names::InstanceNames>>,
     /// What the branches its instances decide are filed under, in upper case.
@@ -311,6 +313,7 @@ impl ParseState {
             urc_lines: Default::default(),
             unreferenced_models: None,
             skipped_model_cards: 0,
+            library_models: Vec::new(),
             instance_names: None,
             branch_scopes: Default::default(),
         }
@@ -428,6 +431,7 @@ impl ParseState {
             parse_dialect: self.spice_dialect,
             skip_unreferenced_models: false,
             skipped_model_cards: self.skipped_model_cards,
+            library_models: self.library_models,
             replay_source: None,
         };
         if self.spice_dialect == crate::config::SpiceDialect::Ngspice {

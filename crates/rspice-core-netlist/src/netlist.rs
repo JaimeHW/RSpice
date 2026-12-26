@@ -1678,6 +1678,9 @@ pub struct Netlist {
     pub(crate) skip_unreferenced_models: bool,
     /// How many `.model` cards that reading skipped.
     pub(crate) skipped_model_cards: usize,
+    /// The named devices whose cards, among `models`, came from the RSpice
+    /// library because the deck defines none of those names.
+    pub(crate) library_models: Vec<LibraryModel>,
     /// The root source as the parse that produced this netlist read it,
     /// which a replay of the same source reuses (see [`replay_source`]).
     pub(crate) replay_source: Option<std::sync::Arc<replay_source::ReplaySource>>,
@@ -1689,6 +1692,12 @@ impl Netlist {
     /// the deck reads it the same way.
     pub fn skips_unreferenced_models(&self) -> bool {
         self.skip_unreferenced_models
+    }
+
+    /// The models the deck names, does not define and took from the RSpice
+    /// library.
+    pub fn library_models(&self) -> &[LibraryModel] {
+        &self.library_models
     }
 
     /// Whether an analysis of `kind` keeps every signal it solves whatever
@@ -4803,6 +4812,7 @@ impl Default for Netlist {
             parse_dialect: crate::config::SpiceDialect::BestAvailable,
             skip_unreferenced_models: false,
             skipped_model_cards: 0,
+            library_models: Vec::new(),
             replay_source: None,
         }
     }

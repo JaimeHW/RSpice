@@ -191,6 +191,8 @@ mod laplace_synthesis;
 mod line;
 mod machine;
 mod model_references;
+mod named_parts;
+pub use named_parts::LibraryModel;
 #[doc(hidden)]
 pub mod monte_carlo_identity;
 mod nport;
@@ -1193,6 +1195,7 @@ fn parse_netlist_impl(
         state.options.seed = Some(seed);
     }
     let completion = (|| -> Result<(), ParseWithAbortError> {
+        named_parts::read(&mut state, abort)?;
         let refusals = resolve_pending_ako_models(
             &state.params,
             &mut state.models,
