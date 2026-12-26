@@ -630,7 +630,12 @@ pub(super) fn generate_state_file_with_extensions(
             }
         }
     }
-    out.push_str("        instance.apply_parameters(assignments)?;\n");
+    // A fresh instance owns its staging storage and has no populated caches.
+    // On an error it is dropped before it can become observable.
+    out.push_str("        Self::prepare_parameters(&mut instance.params, &mut instance.model_params, &mut instance.param_given, &mut instance.model_param_given, assignments)?;\n");
+    if has_equation_abstols {
+        out.push_str("        instance.equation_abstols = Self::resolve_equation_abstols(&instance.params)?;\n");
+    }
     out.push_str("        Ok(instance)\n");
     out.push_str("    }\n\n");
     let rollback_value_count = ddt_state_count
@@ -1143,6 +1148,17 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("        let mut model_params = self.model_params.clone();\n");
     out.push_str("        let mut param_given = self.param_given.clone();\n");
     out.push_str("        let mut model_param_given = self.model_param_given.clone();\n");
+    out.push_str("        Self::prepare_parameters(&mut params, &mut model_params, &mut param_given, &mut model_param_given, assignments)?;\n");
+    if has_equation_abstols {
+        out.push_str("        let equation_abstols = Self::resolve_equation_abstols(&params)?;\n");
+    }
+    out.push_str("        self.commit_parameter_state(params, model_params, param_given, model_param_given);\n");
+    if has_equation_abstols {
+        out.push_str("        self.equation_abstols = equation_abstols;\n");
+    }
+    out.push_str("        Ok(())\n");
+    out.push_str("    }\n\n");
+    out.push_str("    fn prepare_parameters(params: &mut Parameters, model_params: &mut Parameters, param_given: &mut [bool; Self::PARAMETER_COUNT], model_param_given: &mut [bool; Self::PARAMETER_COUNT], assignments: &[GeneratedParameterAssignment<'_>]) -> Result<(), String> {\n");
     if artifact.mir.parameters.is_empty() {
         out.push_str("        if let Some(assignment) = assignments.first() {\n");
         out.push_str(&format!(
@@ -1216,7 +1232,7 @@ pub(super) fn generate_state_file_with_extensions(
         "        // geometry are validated only on the completed effective vector below.\n",
     );
     out.push_str(
-        "        Self::finalize_parameter_vector(model_params.as_mut(), model_param_given.as_ref(), true)?;\n",
+        "        Self::finalize_parameter_vector(model_params, model_param_given, true)?;\n",
     );
     out.push_str("        for index in 0..Self::PARAMETER_COUNT {\n");
     out.push_str("            if PARAMETER_MODEL_FLAGS[index] {\n");
@@ -1229,58 +1245,19 @@ pub(super) fn generate_state_file_with_extensions(
     out.push_str("            }\n");
     out.push_str("        }\n");
     out.push_str(
-        "        Self::finalize_parameter_vector(params.as_mut(), param_given.as_ref(), false)?;\n",
+        "        Self::finalize_parameter_vector(params, param_given, false)?;\n",
     );
-    out.push_str("        Self::validate_parameter_vector(params.as_ref())?;\n");
+    out.push_str("        Self::validate_parameter_vector(params)?;\n");
     for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
         if let Some(given) = parameter.elaboration_given {
             writeln!(out, "        if param_given[{index}] != {given} {{ return Err(format!(\"parameter '{{}}' supplied state changes an elaboration dependency; specialize the source before updating the compiled device\", PARAMETER_DISPLAY_NAMES[{index}])); }}").expect("write staged supplied guard");
         }
     }
-    if has_equation_abstols {
-        out.push_str(
-            "        let equation_abstols = Self::resolve_equation_abstols(params.as_ref())?;\n",
-        );
-    }
-    out.push_str("        self.commit_parameter_state(params, model_params, param_given, model_param_given);\n");
-    if has_equation_abstols {
-        out.push_str("        self.equation_abstols = equation_abstols;\n");
-    }
     out.push_str("        Ok(())\n");
     out.push_str("    }\n\n");
     out.push_str("    /// Recompute non-given dependent defaults atomically.\n");
     out.push_str("    pub fn finalize_parameters(&mut self) -> Result<(), String> {\n");
-    out.push_str("        let mut params = self.params.clone();\n");
-    out.push_str("        let mut model_params = self.model_params.clone();\n");
-    out.push_str("        let param_given = self.param_given.clone();\n");
-    out.push_str("        let model_param_given = self.model_param_given.clone();\n");
-    out.push_str("        // Defer cross-scope range validation until model and instance storage are merged.\n");
-    out.push_str(
-        "        Self::finalize_parameter_vector(model_params.as_mut(), model_param_given.as_ref(), true)?;\n",
-    );
-    out.push_str("        for index in 0..Self::PARAMETER_COUNT {\n");
-    out.push_str("            if PARAMETER_MODEL_FLAGS[index] {\n");
-    out.push_str("                params.values[index] = model_params.values[index];\n");
-    out.push_str(
-        "            } else if PARAMETER_DUAL_SCOPE_FLAGS[index] && !param_given[index] {\n",
-    );
-    out.push_str("                params.values[index] = model_params.values[index];\n");
-    out.push_str("            }\n");
-    out.push_str("        }\n");
-    out.push_str(
-        "        Self::finalize_parameter_vector(params.as_mut(), param_given.as_ref(), false)?;\n",
-    );
-    out.push_str("        Self::validate_parameter_vector(params.as_ref())?;\n");
-    if has_equation_abstols {
-        out.push_str(
-            "        let equation_abstols = Self::resolve_equation_abstols(params.as_ref())?;\n",
-        );
-    }
-    out.push_str("        self.commit_parameter_state(params, model_params, param_given, model_param_given);\n");
-    if has_equation_abstols {
-        out.push_str("        self.equation_abstols = equation_abstols;\n");
-    }
-    out.push_str("        Ok(())\n");
+    out.push_str("        self.apply_parameters(&[])\n");
     out.push_str("    }\n\n");
     out.push_str(
         "    /// Validate the complete parameter vector after finalizing dependent defaults.\n",
@@ -1321,18 +1298,12 @@ pub(super) fn generate_state_file_with_extensions(
     emit_parameter_finalization_helpers(artifact, parameter_fields, &per_instance, &mut out)?;
     emit_equation_abstols(artifact, parameter_fields, &mut out)?;
     out.push_str("    fn commit_parameter_state(&mut self, params: Box<Parameters>, model_params: Box<Parameters>, param_given: Box<[bool; Self::PARAMETER_COUNT]>, model_param_given: Box<[bool; Self::PARAMETER_COUNT]>) {\n");
-    out.push_str(
-        "        let mut changed = boxed_zero_bool_array::<{ Self::PARAMETER_COUNT }>();\n",
-    );
-    out.push_str("        for index in 0..Self::PARAMETER_COUNT {\n");
-    out.push_str("            changed[index] = self.params.values[index].to_bits() != params.values[index].to_bits() || self.param_given[index] != param_given[index];\n");
-    out.push_str("        }\n");
-    out.push_str("        self.params = params;\n");
+    out.push_str("        let old_params = std::mem::replace(&mut self.params, params);\n");
+    out.push_str("        let old_given = std::mem::replace(&mut self.param_given, param_given);\n");
     out.push_str("        self.model_params = model_params;\n");
-    out.push_str("        self.param_given = param_given;\n");
     out.push_str("        self.model_param_given = model_param_given;\n");
     out.push_str("        for index in 0..Self::PARAMETER_COUNT {\n");
-    out.push_str("            if changed[index] {\n");
+    out.push_str("            if old_params.values[index].to_bits() != self.params.values[index].to_bits() || old_given[index] != self.param_given[index] {\n");
     out.push_str("                self.invalidate_parameter_caches(index);\n");
     out.push_str("            }\n");
     out.push_str("        }\n");
