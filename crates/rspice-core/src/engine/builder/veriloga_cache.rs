@@ -625,7 +625,8 @@ use super::*;
 // Version 216 rebuilds assignment bytecode with branch-local arithmetic sharing.
 // Version 217 separates authored derivatives and compact terminal histories.
 // Version 218 rebuilds typed overrides, driver indices and pre-write derivative guards.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 218;
+// Version 219 rebuilds sampled reads, parameter setup, array snapshots and derivatives.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 219;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

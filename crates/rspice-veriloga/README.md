@@ -131,8 +131,8 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 220](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 27, emitter 85](src/wasm_jit/mod.rs). For a particular run, record the
+[canonical IR 221](src/canonical_ir/metadata.rs) and
+[browser JIT ABI 27, emitter 86](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |
@@ -536,6 +536,8 @@ See the [capability matrix](#capability-matrix).
   API's `CompilerOptions::for_external_source()` now default to strict mode.
   Newton iterations limit the updates until the true exponential and its
   slope can be accepted. Strict calls must run on every Newton iteration.
+  Parameter defaults and range bounds are evaluated before iteration, so
+  strict mode rejects `limexp` there. Use `exp` for an ordinary exponential.
   To reproduce prior unversioned decks, add `.options limexp=legacy` and use
   `compile-va --limexp legacy`. This mode uses `exp(x)` through 80 and its
   tangent `exp(80) * (x - 79)` above 80. Versioned project artifacts retain

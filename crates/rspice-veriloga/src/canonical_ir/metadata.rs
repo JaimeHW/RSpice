@@ -331,7 +331,9 @@ use smol_str::SmolStr;
 /// and revises integer call typing and parameter reachability.
 /// Version 220 retains signed driver indices, parent-scope parameter arithmetic,
 /// packed expression widths and guards for overwritten derivative operands.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 220;
+/// Version 221 preserves sampled real array types, reaching array definitions,
+/// strict parameter setup and guarded and scaled derivative semantics.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 221;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
