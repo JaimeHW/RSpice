@@ -17,7 +17,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 53];
+		let mut prepared = [0.0; 74];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -45,7 +45,7 @@ impl Instance {
 		let staged = &prepared[..];
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10])];
 		let B=0f64;let Z=173.14999999999998f64;let AC=1300f64;let AE=173.14999999999998f64;let A=1f64;
-		let S=parameters[29];let C=80f64;let U=parameters[4];let BJ=-1f64;let BL=staged[44]!=0.0;
+		let S=parameters[29];let C=80f64;let U=parameters[4];let BJ=-1f64;let BL=staged[65]!=0.0;
 		let V=parameters[27];
 		let G=(temperature+node_potentials[2])+parameters[45];let Y=G>173.14999999999998f64;
 		let AA=if Y{

@@ -3042,7 +3042,7 @@ impl Instance {
 		let DU=39.478417604f64;let NK=8.5797362674f64;let NM=2.3025850929941f64;let BB=1e-80f64;
 		let JG=0.2f64;let JH=1e-12f64;let DY=100f64;let AXT=0.148148148148f64;
 		let BEO=0.7324648775608221f64;let ADL=parameters[4];let PS=1e-4f64;let QC=parameters[31];
-		let DTV=1f64;let DTW=1f64;let DTX=1f64;let DTY=1f64;let BJI=0f64;let BJJ=0f64;let BJK=0f64;
+		let DTR=1f64;let DTS=1f64;let DTT=1f64;let DTU=1f64;let BJI=0f64;let BJJ=0f64;let BJK=0f64;
 		let BJL=0f64;let LI=-1f64;
 		let HK=273.15f64+parameters[15];
 		let HL=if !((temperature+parameters[36])).is_nan()&&((temperature+parameters[36])<=1e3f64||(1e3f64).is_nan()){(temperature+parameters[36])}else{1e3f64};
@@ -6115,8 +6115,8 @@ impl Instance {
 		if DNW!=0.0{
 		DOG=A;DOI=C;
 		}else{
-		let BGS=(SN/((MI+((D*HZ)*AFZ))*FJ))*BT;let CF=AFQ/BGS;let DTR=-CF;let KZ=(BGS*DEJ)*G;
-		let BGT=A-KZ;let PW=(KZ*BGT)*C;let BGU=C-(AH*PW);let DNX=CF<HM;
+		let BGS=(SN/((MI+((D*HZ)*AFZ))*FJ))*BT;let CF=AFQ/BGS;let KZ=(BGS*DEJ)*G;let BGT=A-KZ;
+		let PW=(KZ*BGT)*C;let BGU=C-(AH*PW);let DNX=CF<HM;
 		let DOH;
 		let DOJ;
 		if DNX{
@@ -6132,7 +6132,7 @@ impl Instance {
 		}else{
 		let DOB=CF<(-80f64);
 		let DOE=if DOB{
-		let AGC=DTR-E;let DOC=H/(A+(AGC*(A+((C*AGC)*(A+(AGC*F))))));
+		let AGC=(-CF)-E;let DOC=H/(A+(AGC*(A+((C*AGC)*(A+(AGC*F))))));
 		DOC
 		}else{
 		let AGD=CF-E;let DOD=I*(A+(AGD*(A+((C*AGD)*(A+(AGD*F))))));
@@ -6181,8 +6181,7 @@ impl Instance {
 		}
 		let DSR;
 		if DOT!=0.0{
-		let BHG=(((ER*ER)+(((RN*RN)*MP)*MP))+AE).sqrt();let LA=(-DOU)/BHG;let DTS=-LA;
-		let DOV=(LA.abs())<E;
+		let BHG=(((ER*ER)+(((RN*RN)*MP)*MP))+AE).sqrt();let LA=(-DOU)/BHG;let DOV=(LA.abs())<E;
 		let DPF;
 		if DOV{
 		let DOW=LA.va_exp();
@@ -6190,7 +6189,7 @@ impl Instance {
 		}else{
 		let DOX=LA<(-80f64);
 		let DPG=if DOX{
-		let AGG=DTS-E;let DOY=H/(A+(AGG*(A+((C*AGG)*(A+(AGG*F))))));
+		let AGG=(-LA)-E;let DOY=H/(A+(AGG*(A+((C*AGG)*(A+(AGG*F))))));
 		DOY
 		}else{
 		let AGH=LA-E;let DOZ=I*(A+(AGH*(A+((C*AGH)*(A+(AGH*F))))));
@@ -6234,8 +6233,7 @@ impl Instance {
 		}
 		let DSQ;
 		if DPN!=0.0{
-		let BHI=(((ES*ES)+(((BHH*BHH)*TC)*TC))+AE).sqrt();let LC=(-DPP)/BHI;let DTT=-LC;
-		let DPQ=(LC.abs())<E;
+		let BHI=(((ES*ES)+(((BHH*BHH)*TC)*TC))+AE).sqrt();let LC=(-DPP)/BHI;let DPQ=(LC.abs())<E;
 		let DQC;
 		if DPQ{
 		let DPR=LC.va_exp();
@@ -6243,7 +6241,7 @@ impl Instance {
 		}else{
 		let DPS=LC<(-80f64);
 		let DQD=if DPS{
-		let AGK=DTT-E;let DPT=H/(A+(AGK*(A+((C*AGK)*(A+(AGK*F))))));
+		let AGK=(-LC)-E;let DPT=H/(A+(AGK*(A+((C*AGK)*(A+(AGK*F))))));
 		DPT
 		}else{
 		let AGL=LC-E;let DPU=I*(A+(AGL*(A+((C*AGL)*(A+(AGL*F))))));
@@ -6352,7 +6350,7 @@ impl Instance {
 		let DSL;
 		let DTM;
 		if DRQ{
-		let LF=((-1f64)*DRR)/(AGW+1e-30f64);let DTU=-LF;let DRS=(LF.abs())<E;
+		let LF=((-1f64)*DRR)/(AGW+1e-30f64);let DRS=(LF.abs())<E;
 		let DRY;
 		if DRS{
 		let DRT=LF.va_exp();
@@ -6360,7 +6358,7 @@ impl Instance {
 		}else{
 		let DRU=LF<(-80f64);
 		let DRZ=if DRU{
-		let AGX=DTU-E;let DRV=H/(A+(AGX*(A+((C*AGX)*(A+(AGX*F))))));
+		let AGX=(-LF)-E;let DRV=H/(A+(AGX*(A+((C*AGX)*(A+(AGX*F))))));
 		DRV
 		}else{
 		let AGY=LF-E;let DRW=I*(A+(AGY*(A+((C*AGY)*(A+(AGY*F))))));
@@ -6385,7 +6383,7 @@ impl Instance {
 		let BJE;
 		if AOR{
 		let DST=HG*DSD;
-		DTP=B;BIW=A;BIX=DST;BJE=DTV;
+		DTP=B;BIW=A;BIX=DST;BJE=DTR;
 		}else{
 		DTP=A;BIW=B;BIX=B;BJE=BJI;
 		}
@@ -6395,7 +6393,7 @@ impl Instance {
 		let BJF;
 		if AOT{
 		let DSU=HG*DSF;
-		DTQ=B;BIY=A;BIZ=DSU;BJF=DTW;
+		DTQ=B;BIY=A;BIZ=DSU;BJF=DTS;
 		}else{
 		DTQ=A;BIY=B;BIZ=B;BJF=BJJ;
 		}
@@ -6405,7 +6403,7 @@ impl Instance {
 		let BJG;
 		if AOV{
 		let DSV=HG*DSH;
-		DTO=B;BJA=A;BJB=DSV;BJG=DTX;
+		DTO=B;BJA=A;BJB=DSV;BJG=DTT;
 		}else{
 		DTO=A;BJA=B;BJB=B;BJG=BJK;
 		}
@@ -6415,7 +6413,7 @@ impl Instance {
 		let BJH;
 		if AOX{
 		let DSW=HG*DSJ;
-		DTN=B;BJC=A;BJD=DSW;BJH=DTY;
+		DTN=B;BJC=A;BJD=DSW;BJH=DTU;
 		}else{
 		DTN=A;BJC=B;BJD=B;BJH=BJL;
 		}
@@ -6455,44 +6453,44 @@ impl Instance {
 		let DTK=(((RQ*BEL)*ADG)/ADF)*((((DTH-(BIL*EY))+((BIM*EY)*EY))*(((AHD+BIN)/(AHD-BIN)).va_ln()))+((BIL+(BIM*(AHD-(D*EY))))*BIK));
 		let BIQ=((3.20435313e-19f64*QC)*LG)*(DSM.abs());let BIR=((3.20435313e-19f64*QC)*LG)*(DSO.abs());
 		let BIS=(((3.20435313e-19f64*QC)*LG)*((DSQ-DSR).abs()))+(HG*(3.20435313e-19f64*((DTL+A)*(DSK.abs()))));
-		let DUD=1f64* LI;
+		let DTZ=1f64* LI;
 		let BIU=AGF*((parameters[33]*LG)*(if !(((DTK/EY)*(C*((BIO+AB)+(((BIP*BIP)+PS).sqrt()))))).is_nan()&&(((DTK/EY)*(C*((BIO+AB)+(((BIP*BIP)+PS).sqrt()))))>=B||(B).is_nan()){((DTK/EY)*(C*((BIO+AB)+(((BIP*BIP)+PS).sqrt()))))}else{B}));
 		if DSS{
+		let DUD=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
+		let DUE=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
+		}else{
+		let DUF=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
+		let DUG=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
+		}
 		let DUH=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
 		let DUI=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
-		}else{
 		let DUJ=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
 		let DUK=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
-		}
-		let DUL=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
-		let DUM=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
-		let DUN=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
-		let DUO=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, B, AG));
-		let DTZ=if DTN!=0.0{
+		let DTV=if DTN!=0.0{
 		BJL
 		}else{
 		BJH
 		};
-		let DUE=BJH* LI;
-		let DUA=if DTO!=0.0{
+		let DUA=BJH* LI;
+		let DTW=if DTO!=0.0{
 		BJK
 		}else{
 		BJG
 		};
-		let DUF=BJG* LI;
-		let DUB=if DTP!=0.0{
+		let DUB=BJG* LI;
+		let DTX=if DTP!=0.0{
 		BJI
 		}else{
 		BJE
 		};
-		let DUG=BJE* LI;
-		let DUC=if DTQ!=0.0{
+		let DUC=BJE* LI;
+		let DTY=if DTQ!=0.0{
 		BJJ
 		}else{
 		BJF
 		};
-		let BJM=DUD;let BJN=1f64;let BJO=1f64;let BJP=1f64;let BJQ=1f64;let BJR=1f64;let BJS=DTZ;
-		let BJT=DUE;let BJU=DUA;let BJV=DUF;let BJW=DUB;let BJX=DUG;let BJY=DUC;let BJZ=(BJF* LI);
+		let BJM=DTZ;let BJN=1f64;let BJO=1f64;let BJP=1f64;let BJQ=1f64;let BJR=1f64;let BJS=DTV;
+		let BJT=DUA;let BJU=DTW;let BJV=DUB;let BJW=DTX;let BJX=DUC;let BJY=DTY;let BJZ=(BJF* LI);
 		ctx.check_noise_evaluation()?;
 		let process_0_active = BIW != 0.0;
 		let process_0_psd = (BIX).abs();

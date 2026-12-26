@@ -17,7 +17,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 898];
+		let mut prepared = [0.0; 943];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -66,15 +66,15 @@ impl Instance {
 		let FM=staged[226];let BR=staged[50];let BS=staged[51];let BT=staged[183];let U=staged[182];
 		let DF=staged[43];let DG=staged[45];let DH=staged[46];let R=staged[181];
 		let K=230.25850929940458f64;let L=1e-100f64;let F=0.3333333333333333f64;let S=1e100f64;
-		let JN=staged[371]!=0.0;let JO=staged[372]!=0.0;let JP=staged[373]!=0.0;let FN=staged[188];
-		let N=4f64;let JR=staged[382]!=0.0;let D=parameters[85];let O=parameters[86];let DI=0.375f64;
-		let FP=staged[155];let FQ=staged[159];let KH=staged[837]!=0.0;let FS=staged[162];
-		let FT=staged[164];let KT=staged[846]!=0.0;let QN=staged[849];let HG=staged[850]!=0.0;
-		let QU=staged[851]!=0.0;let QX=staged[852]!=0.0;let RQ=staged[853]!=0.0;let RR=staged[854]!=0.0;
-		let SD=staged[856];let SQ=staged[859];let HW=staged[860]!=0.0;let SX=staged[861]!=0.0;
-		let TA=staged[862]!=0.0;let TT=staged[863]!=0.0;let TU=staged[864]!=0.0;let UG=staged[866];
-		let UT=staged[869];let IM=staged[870]!=0.0;let VA=staged[871]!=0.0;let VD=staged[872]!=0.0;
-		let VW=staged[873]!=0.0;let VX=staged[874]!=0.0;let WJ=staged[876];
+		let JN=staged[416]!=0.0;let JO=staged[417]!=0.0;let JP=staged[418]!=0.0;let FN=staged[188];
+		let N=4f64;let JR=staged[427]!=0.0;let D=parameters[85];let O=parameters[86];let DI=0.375f64;
+		let FP=staged[155];let FQ=staged[159];let KH=staged[882]!=0.0;let FS=staged[162];
+		let FT=staged[164];let KT=staged[891]!=0.0;let QN=staged[894];let HG=staged[895]!=0.0;
+		let QU=staged[896]!=0.0;let QX=staged[897]!=0.0;let RQ=staged[898]!=0.0;let RR=staged[899]!=0.0;
+		let SD=staged[901];let SQ=staged[904];let HW=staged[905]!=0.0;let SX=staged[906]!=0.0;
+		let TA=staged[907]!=0.0;let TT=staged[908]!=0.0;let TU=staged[909]!=0.0;let UG=staged[911];
+		let UT=staged[914];let IM=staged[915]!=0.0;let VA=staged[916]!=0.0;let VD=staged[917]!=0.0;
+		let VW=staged[918]!=0.0;let VX=staged[919]!=0.0;let WJ=staged[921];
 		let JG=FE>FA;
 		let JH=if JG{
 		FE

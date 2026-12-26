@@ -26,7 +26,7 @@ impl Parameters {
 		Self::new_box_with_simulation_parameters(&GeneratedSimulationParameters::default())
 	}
 	fn new_box_with_simulation_parameters(simulation_parameters: &GeneratedSimulationParameters) -> Box<Self> {
-		// SAFETY: all fields are f64 or u64, so zero bytes are valid; defaults and captured simulator queries initialize the complete allocation.
+		// SAFETY: all fields are numeric, so zero bytes are valid; defaults and captured simulator queries initialize the complete allocation.
 		let mut boxed = Box::<Self>::new_uninit();
 		unsafe {
 			let ptr = boxed.as_mut_ptr();
@@ -95,17 +95,20 @@ fn validate_parameter_metadata(
 	validate_parameter_scalar_metadata(index, value)?;
 	let name = PARAMETER_DISPLAY_NAMES[index];
 	let flags = PARAMETER_RANGE_FLAGS[index];
-	validate_parameter_bound_indices(
-		name,
-		value,
-		flags,
-		&PARAMETER_BOUND_POOL,
-		PARAMETER_MIN_BOUNDS[index],
-		PARAMETER_MAX_BOUNDS[index],
-		PARAMETER_EXCLUDED_BOUNDS[index],
-	)?;
 	let static_min = resolve_parameter_bound(&PARAMETER_BOUND_POOL, PARAMETER_MIN_BOUNDS[index]);
 	let static_max = resolve_parameter_bound(&PARAMETER_BOUND_POOL, PARAMETER_MAX_BOUNDS[index]);
+	let excluded = PARAMETER_EXCLUDED_BOUNDS[index];
+	if static_min.is_some() || static_max.is_some() || !excluded.is_empty() {
+		validate_parameter_bound_indices(
+			name,
+			value,
+			flags,
+			&PARAMETER_BOUND_POOL,
+			PARAMETER_MIN_BOUNDS[index],
+			PARAMETER_MAX_BOUNDS[index],
+			excluded,
+		)?;
+	}
 	let computed_min = parameter_computed_min_bound(parameters, index)?;
 	let lower_source_count = usize::from(static_min.is_some())
 		+ usize::from(PARAMETER_MIN_REFERENCES[index].is_some())
@@ -137,7 +140,11 @@ fn validate_parameter_metadata(
 			));
 		}
 	}
-	validate_parameter_bounds(name, value, flags, min, max, &[])?;
+	// The pool pass already checked both static bounds. Recheck a mixed
+	// range in full to retain its two-sided diagnostic.
+	if (min.is_some() && static_min.is_none()) || (max.is_some() && static_max.is_none()) {
+		validate_parameter_bounds(name, value, flags, min, max, &[])?;
+	}
 	for &reference in PARAMETER_EXCLUDED_REFERENCES[index] {
 		let excluded = parameter_bound_from_reference(parameters, reference)?;
 		if value == excluded.value {
@@ -539,7 +546,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Conditional(rspice_veriloga_runtime::GroundReferenceGraph { group_count: 8, port_groups: &[7], joins: &[rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [0, 3] }, rspice_veriloga_runtime::GroundJoin { groups: [2, 3], guard: [3, 4] }, rspice_veriloga_runtime::GroundJoin { groups: [4, 0], guard: [7, 10] }, rspice_veriloga_runtime::GroundJoin { groups: [4, 0], guard: [17, 10] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [27, 3] }, rspice_veriloga_runtime::GroundJoin { groups: [4, 0], guard: [30, 21] }, rspice_veriloga_runtime::GroundJoin { groups: [2, 3], guard: [51, 7] }, rspice_veriloga_runtime::GroundJoin { groups: [1, 0], guard: [58, 7] }, rspice_veriloga_runtime::GroundJoin { groups: [5, 0], guard: [65, 34] }, rspice_veriloga_runtime::GroundJoin { groups: [6, 0], guard: [99, 34] }, rspice_veriloga_runtime::GroundJoin { groups: [7, 3], guard: [133, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [7, 2], guard: [134, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [7, 2], guard: [135, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [7, 2], guard: [136, 1] }, rspice_veriloga_runtime::GroundJoin { groups: [7, 5], guard: [137, 1] }], guards: &[rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Parameter("rbi0"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rbx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("rbi0"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rbx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Parameter("rbi0"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rbx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("rbi0"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rbx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Parameter("rcx"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::GreaterEqual, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("flsh"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rth"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::Less, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("flsh"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rth"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::Less, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("flsh"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rth"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::Less, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("flsh"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rth"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::Less, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Parameter("flsh"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rth"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::Less, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::Parameter("flsh"), rspice_veriloga_runtime::GroundGuardOp::Number(0.0), rspice_veriloga_runtime::GroundGuardOp::Equal, rspice_veriloga_runtime::GroundGuardOp::Number(1.0), rspice_veriloga_runtime::GroundGuardOp::Parameter("rth"), rspice_veriloga_runtime::GroundGuardOp::Parameter("minr"), rspice_veriloga_runtime::GroundGuardOp::Less, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Select, rspice_veriloga_runtime::GroundGuardOp::Not, rspice_veriloga_runtime::GroundGuardOp::Or, rspice_veriloga_runtime::GroundGuardOp::PortConnected(0), rspice_veriloga_runtime::GroundGuardOp::PortConnected(1), rspice_veriloga_runtime::GroundGuardOp::PortConnected(2), rspice_veriloga_runtime::GroundGuardOp::PortConnected(3), rspice_veriloga_runtime::GroundGuardOp::PortConnected(4)] });
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "29e6d496e97f32a6fe8d647175d6df1d9a7e74147c27b0332a805974bbdc6620";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "882eee2f6451ff6ef3a21c48c5a207f1ce0b4f3059d79b79cc868a89fabbf13f";
 	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {
@@ -583,7 +590,7 @@ impl Instance {
 			canonical_temperature: 0.0,
 			canonical_thermal_voltage: 0.0,
 		};
-		instance.apply_parameters(assignments)?;
+		Self::prepare_parameters(&mut instance.params, &mut instance.model_params, &mut instance.param_given, &mut instance.model_param_given, assignments)?;
 		Ok(instance)
 	}
 
@@ -819,10 +826,16 @@ impl Instance {
 		let mut model_params = self.model_params.clone();
 		let mut param_given = self.param_given.clone();
 		let mut model_param_given = self.model_param_given.clone();
+		Self::prepare_parameters(&mut params, &mut model_params, &mut param_given, &mut model_param_given, assignments)?;
+		self.commit_parameter_state(params, model_params, param_given, model_param_given);
+		Ok(())
+	}
+
+	fn prepare_parameters(params: &mut Parameters, model_params: &mut Parameters, param_given: &mut [bool; Self::PARAMETER_COUNT], model_param_given: &mut [bool; Self::PARAMETER_COUNT], assignments: &[GeneratedParameterAssignment<'_>]) -> Result<(), String> {
 		for assignment in assignments {
 			let lower = assignment.name.to_ascii_lowercase();
 			let Some(index) = parameter_index_for_name(lower.as_str()) else {
-				return Err(format!("unknown parameter '{}' for generated Verilog-A model 'hicumL0va'", assignment.name));
+				return Err(format!("unknown parameter '{}' for generated Verilog-A model '{}'", assignment.name, "hicumL0va"));
 			};
 			if PARAMETER_ARRAY_FLAGS[index] { return Err(format!("parameter '{}' is an array; assign a complete array through source specialization", PARAMETER_DISPLAY_NAMES[index])); }
 			let value = if PARAMETER_INTEGER_FLAGS[index] { f64::from(integer::real_to_integer(assignment.value).map_err(|error| format!("parameter '{}': {}", PARAMETER_DISPLAY_NAMES[index], error))?) } else { assignment.value };
@@ -867,7 +880,7 @@ impl Instance {
 		}
 		// Model storage is finalized first, but ranges that reference instance
 		// geometry are validated only on the completed effective vector below.
-		Self::finalize_parameter_vector(model_params.as_mut(), model_param_given.as_ref(), true)?;
+		Self::finalize_parameter_vector(model_params, model_param_given, true)?;
 		for index in 0..Self::PARAMETER_COUNT {
 			if PARAMETER_MODEL_FLAGS[index] {
 				params.values[index] = model_params.values[index];
@@ -876,31 +889,14 @@ impl Instance {
 				params.values[index] = model_params.values[index];
 			}
 		}
-		Self::finalize_parameter_vector(params.as_mut(), param_given.as_ref(), false)?;
-		Self::validate_parameter_vector(params.as_ref())?;
-		self.commit_parameter_state(params, model_params, param_given, model_param_given);
+		Self::finalize_parameter_vector(params, param_given, false)?;
+		Self::validate_parameter_vector(params)?;
 		Ok(())
 	}
 
 	/// Recompute non-given dependent defaults atomically.
 	pub fn finalize_parameters(&mut self) -> Result<(), String> {
-		let mut params = self.params.clone();
-		let mut model_params = self.model_params.clone();
-		let param_given = self.param_given.clone();
-		let model_param_given = self.model_param_given.clone();
-		// Defer cross-scope range validation until model and instance storage are merged.
-		Self::finalize_parameter_vector(model_params.as_mut(), model_param_given.as_ref(), true)?;
-		for index in 0..Self::PARAMETER_COUNT {
-			if PARAMETER_MODEL_FLAGS[index] {
-				params.values[index] = model_params.values[index];
-			} else if PARAMETER_DUAL_SCOPE_FLAGS[index] && !param_given[index] {
-				params.values[index] = model_params.values[index];
-			}
-		}
-		Self::finalize_parameter_vector(params.as_mut(), param_given.as_ref(), false)?;
-		Self::validate_parameter_vector(params.as_ref())?;
-		self.commit_parameter_state(params, model_params, param_given, model_param_given);
-		Ok(())
+		self.apply_parameters(&[])
 	}
 
 	/// Validate the complete parameter vector after finalizing dependent defaults.
@@ -961,16 +957,12 @@ impl Instance {
 	}
 
 	fn commit_parameter_state(&mut self, params: Box<Parameters>, model_params: Box<Parameters>, param_given: Box<[bool; Self::PARAMETER_COUNT]>, model_param_given: Box<[bool; Self::PARAMETER_COUNT]>) {
-		let mut changed = boxed_zero_bool_array::<{ Self::PARAMETER_COUNT }>();
-		for index in 0..Self::PARAMETER_COUNT {
-			changed[index] = self.params.values[index].to_bits() != params.values[index].to_bits() || self.param_given[index] != param_given[index];
-		}
-		self.params = params;
+		let old_params = std::mem::replace(&mut self.params, params);
+		let old_given = std::mem::replace(&mut self.param_given, param_given);
 		self.model_params = model_params;
-		self.param_given = param_given;
 		self.model_param_given = model_param_given;
 		for index in 0..Self::PARAMETER_COUNT {
-			if changed[index] {
+			if old_params.values[index].to_bits() != self.params.values[index].to_bits() || old_given[index] != self.param_given[index] {
 				self.invalidate_parameter_caches(index);
 			}
 		}

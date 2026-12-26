@@ -26,7 +26,7 @@ impl Parameters {
 		Self::new_box_with_simulation_parameters(&GeneratedSimulationParameters::default())
 	}
 	fn new_box_with_simulation_parameters(simulation_parameters: &GeneratedSimulationParameters) -> Box<Self> {
-		// SAFETY: all fields are f64 or u64, so zero bytes are valid; defaults and captured simulator queries initialize the complete allocation.
+		// SAFETY: all fields are numeric, so zero bytes are valid; defaults and captured simulator queries initialize the complete allocation.
 		let mut boxed = Box::<Self>::new_uninit();
 		unsafe {
 			let ptr = boxed.as_mut_ptr();
@@ -195,17 +195,20 @@ fn validate_parameter_metadata(
 	validate_parameter_scalar_metadata(index, value)?;
 	let name = PARAMETER_DISPLAY_NAMES[index];
 	let flags = PARAMETER_RANGE_FLAGS[index];
-	validate_parameter_bound_indices(
-		name,
-		value,
-		flags,
-		&PARAMETER_BOUND_POOL,
-		PARAMETER_MIN_BOUNDS[index],
-		PARAMETER_MAX_BOUNDS[index],
-		PARAMETER_EXCLUDED_BOUNDS[index],
-	)?;
 	let static_min = resolve_parameter_bound(&PARAMETER_BOUND_POOL, PARAMETER_MIN_BOUNDS[index]);
 	let static_max = resolve_parameter_bound(&PARAMETER_BOUND_POOL, PARAMETER_MAX_BOUNDS[index]);
+	let excluded = PARAMETER_EXCLUDED_BOUNDS[index];
+	if static_min.is_some() || static_max.is_some() || !excluded.is_empty() {
+		validate_parameter_bound_indices(
+			name,
+			value,
+			flags,
+			&PARAMETER_BOUND_POOL,
+			PARAMETER_MIN_BOUNDS[index],
+			PARAMETER_MAX_BOUNDS[index],
+			excluded,
+		)?;
+	}
 	let computed_min = parameter_computed_min_bound(parameters, index)?;
 	let lower_source_count = usize::from(static_min.is_some())
 		+ usize::from(PARAMETER_MIN_REFERENCES[index].is_some())
@@ -237,7 +240,11 @@ fn validate_parameter_metadata(
 			));
 		}
 	}
-	validate_parameter_bounds(name, value, flags, min, max, &[])?;
+	// The pool pass already checked both static bounds. Recheck a mixed
+	// range in full to retain its two-sided diagnostic.
+	if (min.is_some() && static_min.is_none()) || (max.is_some() && static_max.is_none()) {
+		validate_parameter_bounds(name, value, flags, min, max, &[])?;
+	}
 	for &reference in PARAMETER_EXCLUDED_REFERENCES[index] {
 		let excluded = parameter_bound_from_reference(parameters, reference)?;
 		if value == excluded.value {
@@ -721,7 +728,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 529];
+pub(crate) type CanonicalModelValues = [f64; 553];
 pub struct Instance {
 	pub nodes: [usize; 6],
 	pub branches: [usize; 0],
@@ -741,7 +748,7 @@ pub struct Instance {
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 104]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 730]>,
+	pub(crate) canonical_staged: Box<[f64; 757]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -1707,7 +1714,7 @@ impl Instance {
 	pub const HB_PERIODIC_SITES: &'static [rspice_veriloga_runtime::GeneratedPeriodicKind] = &[];
 	pub const REQUIRES_NODESET_PHASE: bool = false;
 	pub const GROUND_REFERENCE: rspice_veriloga_runtime::GroundReference<'static> = rspice_veriloga_runtime::GroundReference::Never;
-	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "47dd92b029d4a57055ad788246167ded482e52e98a37bc18f531e408d72a65b9";
+	pub const CHECKPOINT_MODEL_IDENTITY: &'static str = "20647e2d7dfb65d9413b385c1d999c837c242e9351972264b7c9fc8bcc82f220";
 	pub const LIMEXP_MODE: &'static str = "legacy";
 
 	pub fn new(nodes: &[usize]) -> Self {
@@ -1751,7 +1758,7 @@ impl Instance {
 			canonical_temperature: 0.0,
 			canonical_thermal_voltage: 0.0,
 		};
-		instance.apply_parameters(assignments)?;
+		Self::prepare_parameters(&mut instance.params, &mut instance.model_params, &mut instance.param_given, &mut instance.model_param_given, assignments)?;
 		Ok(instance)
 	}
 
@@ -1986,10 +1993,16 @@ impl Instance {
 		let mut model_params = self.model_params.clone();
 		let mut param_given = self.param_given.clone();
 		let mut model_param_given = self.model_param_given.clone();
+		Self::prepare_parameters(&mut params, &mut model_params, &mut param_given, &mut model_param_given, assignments)?;
+		self.commit_parameter_state(params, model_params, param_given, model_param_given);
+		Ok(())
+	}
+
+	fn prepare_parameters(params: &mut Parameters, model_params: &mut Parameters, param_given: &mut [bool; Self::PARAMETER_COUNT], model_param_given: &mut [bool; Self::PARAMETER_COUNT], assignments: &[GeneratedParameterAssignment<'_>]) -> Result<(), String> {
 		for assignment in assignments {
 			let lower = assignment.name.to_ascii_lowercase();
 			let Some(index) = parameter_index_for_name(lower.as_str()) else {
-				return Err(format!("unknown parameter '{}' for generated Verilog-A model 'bsimcmg'", assignment.name));
+				return Err(format!("unknown parameter '{}' for generated Verilog-A model '{}'", assignment.name, "bsimcmg"));
 			};
 			if PARAMETER_ARRAY_FLAGS[index] { return Err(format!("parameter '{}' is an array; assign a complete array through source specialization", PARAMETER_DISPLAY_NAMES[index])); }
 			let value = if PARAMETER_INTEGER_FLAGS[index] { f64::from(integer::real_to_integer(assignment.value).map_err(|error| format!("parameter '{}': {}", PARAMETER_DISPLAY_NAMES[index], error))?) } else { assignment.value };
@@ -2034,7 +2047,7 @@ impl Instance {
 		}
 		// Model storage is finalized first, but ranges that reference instance
 		// geometry are validated only on the completed effective vector below.
-		Self::finalize_parameter_vector(model_params.as_mut(), model_param_given.as_ref(), true)?;
+		Self::finalize_parameter_vector(model_params, model_param_given, true)?;
 		for index in 0..Self::PARAMETER_COUNT {
 			if PARAMETER_MODEL_FLAGS[index] {
 				params.values[index] = model_params.values[index];
@@ -2043,31 +2056,14 @@ impl Instance {
 				params.values[index] = model_params.values[index];
 			}
 		}
-		Self::finalize_parameter_vector(params.as_mut(), param_given.as_ref(), false)?;
-		Self::validate_parameter_vector(params.as_ref())?;
-		self.commit_parameter_state(params, model_params, param_given, model_param_given);
+		Self::finalize_parameter_vector(params, param_given, false)?;
+		Self::validate_parameter_vector(params)?;
 		Ok(())
 	}
 
 	/// Recompute non-given dependent defaults atomically.
 	pub fn finalize_parameters(&mut self) -> Result<(), String> {
-		let mut params = self.params.clone();
-		let mut model_params = self.model_params.clone();
-		let param_given = self.param_given.clone();
-		let model_param_given = self.model_param_given.clone();
-		// Defer cross-scope range validation until model and instance storage are merged.
-		Self::finalize_parameter_vector(model_params.as_mut(), model_param_given.as_ref(), true)?;
-		for index in 0..Self::PARAMETER_COUNT {
-			if PARAMETER_MODEL_FLAGS[index] {
-				params.values[index] = model_params.values[index];
-			} else if PARAMETER_DUAL_SCOPE_FLAGS[index] && !param_given[index] {
-				params.values[index] = model_params.values[index];
-			}
-		}
-		Self::finalize_parameter_vector(params.as_mut(), param_given.as_ref(), false)?;
-		Self::validate_parameter_vector(params.as_ref())?;
-		self.commit_parameter_state(params, model_params, param_given, model_param_given);
-		Ok(())
+		self.apply_parameters(&[])
 	}
 
 	/// Validate the complete parameter vector after finalizing dependent defaults.
@@ -3318,16 +3314,12 @@ impl Instance {
 	}
 
 	fn commit_parameter_state(&mut self, params: Box<Parameters>, model_params: Box<Parameters>, param_given: Box<[bool; Self::PARAMETER_COUNT]>, model_param_given: Box<[bool; Self::PARAMETER_COUNT]>) {
-		let mut changed = boxed_zero_bool_array::<{ Self::PARAMETER_COUNT }>();
-		for index in 0..Self::PARAMETER_COUNT {
-			changed[index] = self.params.values[index].to_bits() != params.values[index].to_bits() || self.param_given[index] != param_given[index];
-		}
-		self.params = params;
+		let old_params = std::mem::replace(&mut self.params, params);
+		let old_given = std::mem::replace(&mut self.param_given, param_given);
 		self.model_params = model_params;
-		self.param_given = param_given;
 		self.model_param_given = model_param_given;
 		for index in 0..Self::PARAMETER_COUNT {
-			if changed[index] {
+			if old_params.values[index].to_bits() != self.params.values[index].to_bits() || old_given[index] != self.param_given[index] {
 				self.invalidate_parameter_caches(index);
 			}
 		}
