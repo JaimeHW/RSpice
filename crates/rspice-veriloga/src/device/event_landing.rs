@@ -469,8 +469,8 @@ impl Scan<'_> {
             | RowIntegratedDdtDerivative => (2, Rule::Follows),
             SumProductsDiv(terms) => (terms.checked_mul(2)?.checked_add(1)?, Rule::Follows),
             Floor | Ceil | Not => (1, Rule::Steps),
-            Mod | Atan2 | Shl | Shr | BitAnd | BitOr | BitXor | IntegerArithmetic(_) | Gt | Lt
-            | Ge | Le | Eq | Ne | And | Or => (2, Rule::Steps),
+            Mod | RemainderQuotient | Atan2 | Shl | Shr | BitAnd | BitOr | BitXor
+            | IntegerArithmetic(_) | Gt | Lt | Ge | Le | Eq | Ne | And | Or => (2, Rule::Steps),
             IfElse => {
                 let other = path.stack.pop()?;
                 let then = path.stack.pop()?;

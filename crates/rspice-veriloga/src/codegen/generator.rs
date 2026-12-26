@@ -1276,6 +1276,7 @@ impl CodeGenerator {
             IrFunction::Ln1p => Instruction::Ln1p,
             IrFunction::Atan2 => Instruction::Atan2,
             IrFunction::Hypot => Instruction::Hypot,
+            IrFunction::RemainderQuotient => Instruction::RemainderQuotient,
             IrFunction::SumProductsDiv => {
                 if argc < 3 || argc.is_multiple_of(2) {
                     return Err(CodeGenError::new(CodeGenErrorKind::InvalidExpression(

@@ -1984,6 +1984,7 @@ fn binary_op(op: CfgBinaryOp) -> NativeOp {
         CfgBinaryOp::Mul => NativeOp::Mul,
         CfgBinaryOp::Div => NativeOp::Div,
         CfgBinaryOp::Mod => NativeOp::BinaryMath(BinaryMathOp::Mod),
+        CfgBinaryOp::RemainderQuotient => NativeOp::BinaryMath(BinaryMathOp::RemainderQuotient),
         CfgBinaryOp::Pow => NativeOp::BinaryMath(BinaryMathOp::Pow),
         CfgBinaryOp::Min => NativeOp::Extremum(ExtremumOp::Min),
         CfgBinaryOp::Max => NativeOp::Extremum(ExtremumOp::Max),

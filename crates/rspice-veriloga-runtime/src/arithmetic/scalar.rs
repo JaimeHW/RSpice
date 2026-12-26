@@ -77,6 +77,40 @@ pub fn sum_products_div(terms: &[[f64; 2]], divisor: f64) -> f64 {
     sum_products_div_iter(terms.iter().copied(), divisor)
 }
 
+/// The integer quotient used by real remainder, rounded to binary64 *after*
+/// truncation. Its sign includes the sign of the divisor. Ordinary division
+/// may first round a ratio across a segment boundary, e.g. 1.0 / 0.1.
+#[inline]
+pub fn remainder_quotient(left: f64, right: f64) -> f64 {
+    let ratio = left / right;
+    let q = ratio.abs();
+    if q != q.trunc() || !q.is_finite() {
+        return ratio.trunc();
+    }
+    let (a, b) = (left.abs(), right.abs());
+    let magnitude = if q <= 9007199254740992.0 {
+        // An integral quotient times b, subtracted from a in one rounding,
+        // is a multiple of the smallest subnormal. Its sign is reliable
+        // even for tiny divisors. Only an upward rounding can change floor.
+        if (-q).mul_add(b, a) < 0.0 { q - 1.0 } else { q }
+    } else if q.to_bits() & 1 == 0 {
+        q
+    } else {
+        // The spacing is now an even integer. Truncation can change
+        // rounding only if it puts us exactly on the lower midpoint and
+        // q is odd. Locate it modulo two steps without first rounding a/b.
+        let step = q - f64::from_bits(q.to_bits() - 1);
+        let width = step * b;
+        let distance = a % (2.0 * width) - 0.5 * width;
+        if distance >= 0.0 && distance < b {
+            q - step
+        } else {
+            q
+        }
+    };
+    magnitude.copysign(ratio)
+}
+
 /// One-term form of [`sum_products_div`], with scalar recovery arguments.
 /// Generated fixed-width lanes call this directly so their ordinary path does
 /// not materialize operand slices or introduce iterator loops into the stamp.

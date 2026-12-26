@@ -1950,6 +1950,10 @@ pub extern "C" fn rspice_mod(left: f64, right: f64) -> f64 {
     left % right
 }
 
+pub(crate) extern "C" fn rspice_remainder_quotient(left: f64, right: f64) -> f64 {
+    rspice_veriloga_runtime::arithmetic::remainder_quotient(left, right)
+}
+
 /// Evaluate the shared signed-32-bit Verilog-AMS integer contract for native
 /// code. The descriptor selects a cast, a two-operand operation, or one of the
 /// bounded constant forms used by the native optimizer.

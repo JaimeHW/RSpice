@@ -185,6 +185,8 @@ pub enum CfgBinaryOp {
     CheckedValue,
     /// Validate the left discrete-input validity flag and return the right numeric value.
     DiscreteValue,
+    /// Locally constant integer quotient for the derivative of real remainder.
+    RemainderQuotient,
 }
 
 impl CfgBinaryOp {

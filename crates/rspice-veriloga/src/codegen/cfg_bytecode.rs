@@ -340,6 +340,7 @@ fn binary(op: CfgBinaryOp) -> Instruction {
         CfgBinaryOp::Mul => Instruction::Mul,
         CfgBinaryOp::Div => Instruction::Div,
         CfgBinaryOp::Mod => Instruction::Mod,
+        CfgBinaryOp::RemainderQuotient => Instruction::RemainderQuotient,
         CfgBinaryOp::Pow => Instruction::Pow,
         CfgBinaryOp::Min => Instruction::Min,
         CfgBinaryOp::Max => Instruction::Max,

@@ -641,6 +641,9 @@ impl<'a> Vm<'a> {
             Instruction::Div => self.binary_op(|a, b| a / b)?,
             Instruction::Pow => self.binary_op(|a, b| a.va_powf(b))?,
             Instruction::Mod => self.binary_op(|a, b| a % b)?,
+            Instruction::RemainderQuotient => {
+                self.binary_op(rspice_veriloga_runtime::arithmetic::remainder_quotient)?
+            }
             Instruction::Shl => self.integer_binary_op(IntegerBinaryOperation::Shl)?,
             Instruction::Shr => self.integer_binary_op(IntegerBinaryOperation::Shr)?,
             Instruction::BitAnd => self.integer_binary_op(IntegerBinaryOperation::BitAnd)?,

@@ -1171,6 +1171,7 @@ fn trailing_operands(
                 | Instruction::Div
                 | Instruction::Pow
                 | Instruction::Mod
+                | Instruction::RemainderQuotient
                 | Instruction::Min
                 | Instruction::Max
                 | Instruction::Atan2

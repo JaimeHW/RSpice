@@ -1841,6 +1841,9 @@ pub(super) fn apply_binary<S: CfgScalar>(op: CfgBinaryOp, left: S, right: S) -> 
         CfgBinaryOp::Mul => left.mul(right),
         CfgBinaryOp::Div => left.div(right),
         CfgBinaryOp::Mod => left.rem(right),
+        CfgBinaryOp::RemainderQuotient => S::from_f64(
+            rspice_veriloga_runtime::arithmetic::remainder_quotient(left.real(), right.real()),
+        ),
         CfgBinaryOp::Pow => left.powf(right),
         CfgBinaryOp::Hypot => left.hypot(right),
         CfgBinaryOp::Atan2 => left.atan2(right),

@@ -1072,6 +1072,8 @@ pub enum Instruction {
     },
     ExpM1,
     Ln1p,
+    /// Locally constant integer quotient for the derivative of real remainder.
+    RemainderQuotient,
 }
 
 impl CompiledParameter {

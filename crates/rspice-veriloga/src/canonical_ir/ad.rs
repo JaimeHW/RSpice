@@ -1169,45 +1169,6 @@ fn power_ratio(
     (exponent, divisor)
 }
 
-/// Between remainder discontinuities, d(a % b) = da - trunc(a/b) db.
-/// Express truncation using existing scalar operations, whose derivatives are
-/// zero. The two clipped terms also avoid infinity times a zero sign mask.
-fn truncated_quotient(
-    left: ValueId,
-    right: ValueId,
-    zero: ValueId,
-    mut emit: impl FnMut(CfgValueKind) -> ValueId,
-) -> ValueId {
-    let quotient = emit(CfgValueKind::Binary {
-        op: CfgBinaryOp::Div,
-        left,
-        right,
-    });
-    let floor = emit(CfgValueKind::Unary {
-        op: CfgUnaryOp::Floor,
-        input: quotient,
-    });
-    let ceil = emit(CfgValueKind::Unary {
-        op: CfgUnaryOp::Ceil,
-        input: quotient,
-    });
-    let positive = emit(CfgValueKind::Binary {
-        op: CfgBinaryOp::Max,
-        left: floor,
-        right: zero,
-    });
-    let negative = emit(CfgValueKind::Binary {
-        op: CfgBinaryOp::Min,
-        left: ceil,
-        right: zero,
-    });
-    emit(CfgValueKind::Binary {
-        op: CfgBinaryOp::Add,
-        left: positive,
-        right: negative,
-    })
-}
-
 fn ddx_axis_seeds(axis: CfgDdxAxis) -> Vec<AdSeed> {
     match axis {
         CfgDdxAxis::Potential { pos_node, neg_node } => {
@@ -1993,14 +1954,12 @@ impl<'a> ScalarDdxBuilder<'a> {
                     (None, None) => None,
                 }
             }
+            CfgBinaryOp::RemainderQuotient => None,
             CfgBinaryOp::Mod => {
                 let Some(d_right) = d_right else {
                     return d_left;
                 };
-                let zero = self.constant(0.0);
-                let quotient = truncated_quotient(left, right, zero, |kind| {
-                    self.push(CfgValueType::Real, kind)
-                });
+                let quotient = self.push_binary(CfgBinaryOp::RemainderQuotient, left, right);
                 let scaled = self.push_binary(CfgBinaryOp::Mul, quotient, d_right);
                 Some(match d_left {
                     Some(d_left) => self.push_binary(CfgBinaryOp::Sub, d_left, scaled),
@@ -3450,14 +3409,12 @@ impl<'a> AdBuilder<'a> {
                     (None, None) => None,
                 }
             }
+            CfgBinaryOp::RemainderQuotient => None,
             CfgBinaryOp::Mod => {
                 let Some(d_right) = d_right else {
                     return d_left;
                 };
-                let zero = self.constant(0.0);
-                let quotient = truncated_quotient(left, right, zero, |kind| {
-                    self.push(CfgValueType::Real, kind)
-                });
+                let quotient = self.push_binary(CfgBinaryOp::RemainderQuotient, left, right);
                 let scaled = self.scale(d_right, quotient);
                 Some(match d_left {
                     Some(d_left) => self.lane_binary(CfgBinaryOp::Sub, d_left, scaled, target),

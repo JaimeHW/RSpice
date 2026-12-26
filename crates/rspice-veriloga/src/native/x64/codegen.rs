@@ -5716,6 +5716,7 @@ fn binary_math_helper(op: BinaryMathOp) -> BinaryHelper {
         BinaryMathOp::Atan2 => rspice_atan2,
         BinaryMathOp::Hypot => rspice_hypot,
         BinaryMathOp::Mod => rspice_mod,
+        BinaryMathOp::RemainderQuotient => crate::native::abi::rspice_remainder_quotient,
     }
 }
 

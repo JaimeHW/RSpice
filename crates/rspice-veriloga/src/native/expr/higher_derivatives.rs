@@ -466,6 +466,10 @@ impl Algebra {
                     BinaryMathOp::Hypot
                 });
             }
+            IrFunction::RemainderQuotient => {
+                lowerer.pop_binary("remainder quotient")?;
+                return lowerer.append_binary_math_op(BinaryMathOp::RemainderQuotient);
+            }
             IrFunction::SumProductsDiv => {
                 return lowerer.append_sum_products_div((args.len() - 1) / 2);
             }

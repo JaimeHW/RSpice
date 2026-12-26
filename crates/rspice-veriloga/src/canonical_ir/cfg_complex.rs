@@ -115,7 +115,8 @@ impl CfgScalar for ComplexStep {
         let imaginary = if rhs.im == 0.0 {
             self.im
         } else {
-            self.im - (self.re / rhs.re).trunc() * rhs.im
+            self.im
+                - rspice_veriloga_runtime::arithmetic::remainder_quotient(self.re, rhs.re) * rhs.im
         };
         Self::new(self.re % rhs.re, imaginary)
     }

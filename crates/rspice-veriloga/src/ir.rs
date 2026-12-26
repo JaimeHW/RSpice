@@ -546,6 +546,8 @@ pub enum IrFunction {
     Pow,
     ExpM1,
     Ln1p,
+    /// Locally constant integer quotient for the derivative of real remainder.
+    RemainderQuotient,
 }
 
 impl IrFunction {
@@ -5509,12 +5511,7 @@ pub mod autodiff {
                         if matches!(arena.node(dr), Node::Const(value) if *value == 0.0) {
                             return dl;
                         }
-                        let quotient = binary!(BinaryOp::Div, left, right);
-                        let zero = constant!(0.0);
-                        let negative = binary!(BinaryOp::Lt, quotient, zero);
-                        let ceil = arena.push_call(IrFunction::Ceil, &[quotient]);
-                        let floor = arena.push_call(IrFunction::Floor, &[quotient]);
-                        let whole = arena.push(Node::Conditional(negative, ceil, floor));
+                        let whole = arena.push_call(IrFunction::RemainderQuotient, &[left, right]);
                         let scaled = binary!(BinaryOp::Mul, whole, dr);
                         binary!(BinaryOp::Sub, dl, scaled)
                     }
@@ -5735,6 +5732,10 @@ pub mod autodiff {
                     arena.push_call(IrFunction::SumProductsDiv, &[dy, x, dx, negative, den]);
                 binary!(BinaryOp::Div, normalized, scale)
             }
+            Node::Call {
+                func: IrFunction::RemainderQuotient,
+                ..
+            } => constant!(0.0),
             Node::Call {
                 func: IrFunction::Hypot,
                 argc: 2,

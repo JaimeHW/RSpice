@@ -4166,6 +4166,7 @@ fn op_is_pure_math_call(op: NativeOp) -> bool {
                 | UnaryMathOp::Atan
         ) | NativeOp::BinaryMath(
             BinaryMathOp::Pow | BinaryMathOp::Atan2 | BinaryMathOp::Hypot | BinaryMathOp::Mod
+                | BinaryMathOp::RemainderQuotient
         ) | NativeOp::ProductRatio
             | NativeOp::SumProductsDiv(_)
             // A SPICE function depends only on its operands. A checked one's

@@ -332,6 +332,7 @@ pub(super) fn math_runtime_imports(
     for helper in [
         "product_div",
         "product_sum_div",
+        "remainder_quotient",
         "sum_products_div",
         "sum_products_div_lanes",
     ] {
@@ -445,7 +446,7 @@ pub const RUNTIME_PRELUDE: &str = concat!(
     "\n}\npub use math::PortableMath;\n",
     "mod arithmetic {\n",
     include_str!("../../../rspice-veriloga-runtime/src/arithmetic/scalar.rs"),
-    "\n}\n#[allow(unused_imports)] use arithmetic::{product_div, product_sum_div, sum_products_div, sum_products_div_lanes};\n",
+    "\n}\n#[allow(unused_imports)] use arithmetic::{product_div, product_sum_div, remainder_quotient, sum_products_div, sum_products_div_lanes};\n",
     "mod integer {\n",
     include_str!("../../../rspice-veriloga-runtime/src/integer.rs"),
     "\n}\nmod array_index {\n",
@@ -3375,6 +3376,7 @@ fn binary(op: CfgBinaryOp, left: &str, right: &str) -> String {
         CfgBinaryOp::Mul => format!("{left}*{right}"),
         CfgBinaryOp::Div => format!("{left}/{right}"),
         CfgBinaryOp::Mod => format!("{left}%{right}"),
+        CfgBinaryOp::RemainderQuotient => format!("remainder_quotient({left},{right})"),
         CfgBinaryOp::Pow => format!("{left}.va_powf({right})"),
         CfgBinaryOp::Hypot => format!("{left}.va_hypot({right})"),
         CfgBinaryOp::Atan2 => format!("{left}.va_atan2({right})"),

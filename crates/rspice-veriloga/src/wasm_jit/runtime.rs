@@ -243,7 +243,7 @@ pub(super) fn evaluate_helper_with_session(
             operands[0],
         )),
         100..=120 => Ok(constant_unary_math(unary(opcode - 100)?, operands[0])),
-        200..=203 => Ok(constant_binary_math(
+        200..=204 => Ok(constant_binary_math(
             binary(opcode - 200)?,
             operands[0],
             operands[1],
@@ -886,6 +886,7 @@ fn binary(code: i32) -> Result<BinaryMathOp, HelperError> {
         1 => Ok(BinaryMathOp::Atan2),
         2 => Ok(BinaryMathOp::Hypot),
         3 => Ok(BinaryMathOp::Mod),
+        4 => Ok(BinaryMathOp::RemainderQuotient),
         _ => Err(HelperError::InvalidOpcode),
     }
 }

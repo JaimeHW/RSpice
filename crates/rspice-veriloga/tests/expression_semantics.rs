@@ -992,6 +992,84 @@ endmodule
 }
 
 #[test]
+fn remainder_segments_agree_with_exact_binary_rational_division() {
+    use num_bigint::BigUint;
+    use num_traits::{Float, ToPrimitive};
+    use rspice_veriloga_runtime::arithmetic::remainder_quotient;
+
+    // Compare with integer division of the exact encoded operands. Include
+    // the binade where an integer quotient no longer always fits in 53 bits.
+    let mut bits = 0x3758_a77c_310f_4eb8_u64;
+    for a in [f64::MIN_POSITIVE, 1.0, 1.7e200, f64::MAX] {
+        for b in [0.1, f64::from_bits(3), 1e-60, 1e-16, 1e-17, 3.0] {
+            for _ in 0..128 {
+                bits = bits.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let b = f64::from_bits(b.to_bits() + (bits >> 43));
+                let (m, e, _) = a.integer_decode();
+                let (n, f, _) = b.integer_decode();
+                let numerator = BigUint::from(m) << (e - f).max(0) as usize;
+                let denominator = BigUint::from(n) << (f - e).max(0) as usize;
+                let expected = (numerator / denominator).to_f64().unwrap();
+                assert_eq!(remainder_quotient(a, b), expected, "{a} % {b}");
+                assert_eq!(remainder_quotient(-a, b), -expected, "{a} % {b}");
+                assert_eq!(remainder_quotient(a, -b), -expected, "{a} % {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn real_modulo_uses_the_evaluated_segment_at_rounded_division_boundaries() {
+    let fixture = DeviceFixture::compile(
+        "module rr(p,q,r); inout p,q,r; electrical p,q,r;
+         analog begin
+            I(p)<+1.0%V(p);
+            I(q)<+ddx(-1.0%V(p),V(p));
+            I(r)<+V(p)*(ddx(1.0%V(p),V(p)) < -9.5 ? 2.0:1.0);
+         end endmodule",
+    );
+    let mut device = fixture.device("R", &[1, 2, 3]);
+    for (v, quotient, branch) in [
+        (0.1_f64.next_down(), 10., 2.),
+        (0.1, 9., 1.),
+        (0.1_f64.next_up(), 9., 1.),
+        (-0.1, -9., 1.),
+    ] {
+        let bias = [v, 0.0, 0.0];
+        device.update_voltages(&bias);
+        let currents = device.try_evaluate().unwrap();
+        assert_eq!(&currents[..3], &[1.0 % v, quotient, branch * v]);
+        let mut dc = [0.; 3];
+        let mut rhs = [0.; 3];
+        device
+            .try_stamp(
+                &bias,
+                |row, col, g| {
+                    if col == 0 {
+                        dc[row] += g;
+                    }
+                },
+                |row, i| rhs[row] += i,
+            )
+            .unwrap();
+        assert_eq!(dc, [-quotient, 0., branch]);
+        assert!((rhs[0] + 1.0).abs() <= f64::EPSILON);
+        assert_eq!(&rhs[1..], &[-quotient, 0.]);
+        let mut ac = [0.; 3];
+        device.set_analysis_type(1);
+        device
+            .try_stamp_small_signal_complex(&bias, 1e3, |row, col, g, _| {
+                if col == 0 {
+                    ac[row] += g;
+                }
+            })
+            .unwrap();
+        assert_eq!(ac, dc);
+        device.set_analysis_type(0);
+    }
+}
+
+#[test]
 fn real_modulo_preserves_both_operand_jacobians() {
     for body in ["I(p,n)<+V(p,n)%V(m,n);", "r=V(p,n)%V(m,n); I(p,n)<+r;"] {
         let fixture = DeviceFixture::compile(&format!(
