@@ -593,6 +593,8 @@ fn input_profile_keeps_resolved_experiment_separate_from_provenance() {
         operation: String,
         gain: f64,
     }
+    // Use the same coordinate tolerance in every resolved experiment.
+    // Xyce otherwise matches accepted rows with an absolute 1 ps default.
     let read = |profile: &str, power: &str| {
         let source = format!(
             "Equivalent experiments
@@ -605,7 +607,7 @@ C1 out 0 1n
 D1 out 0 dm
 .ic V(out)=0.1
 .tran 1n 1u 0 5n uic
-.meas tran sample FIND V(out) AT=100n
+.meas tran sample FIND V(out) AT=100n MINVAL=1e-16
 .dc V1 0 1 0.1
 .va \"gain.va\" gain_block
 .end\n"
