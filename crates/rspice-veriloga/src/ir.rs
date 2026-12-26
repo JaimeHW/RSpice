@@ -5297,6 +5297,8 @@ pub mod autodiff {
             Constant(x) => arena.push(Node::Const(x)),
             Abs(x) => arena.push_call(IrFunction::Abs, &[x]),
             Exp(x) => arena.push_call(IrFunction::Exp, &[x]),
+            Floor(x) => arena.push_call(IrFunction::Floor, &[x]),
+            Pow(a, b) => arena.push(Node::Binary(BinaryOp::Pow, a, b)),
             Add(a, b) => arena.push(Node::Binary(BinaryOp::Add, a, b)),
             Mul(a, b) => arena.push(Node::Binary(BinaryOp::Mul, a, b)),
             Div(a, b) => arena.push(Node::Binary(BinaryOp::Div, a, b)),
@@ -5492,10 +5494,21 @@ pub mod autodiff {
                             Node::Const(c) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let reduced_exponent = constant!(c - 1.0);
-                                let u_pow = binary!(BinaryOp::Pow, base, reduced_exponent);
-                                let scale = constant!(c);
-                                let term = binary!(BinaryOp::Mul, u_pow, dl);
-                                binary!(BinaryOp::Mul, scale, term)
+                                let (first, second, extra) = crate::derivative_rules::power_factors(
+                                    base,
+                                    reduced_exponent,
+                                    Some(c - 1.0),
+                                    |op| factor_op(arena, op),
+                                );
+                                let (gain, power) = crate::derivative_rules::balance_power(
+                                    dl,
+                                    first,
+                                    second,
+                                    |op| factor_op(arena, op),
+                                );
+                                let factor = binary!(BinaryOp::Mul, right, power);
+                                let term = binary!(BinaryOp::Mul, gain, factor);
+                                binary!(BinaryOp::Mul, term, extra)
                             }
                             _ => {
                                 let base = power_rule_base_term_base(arena, left, right);
@@ -5513,17 +5526,43 @@ pub mod autodiff {
                                         reduced_exponent,
                                     ));
                                     let divisor = arena.push(Node::Conditional(below, base, one));
-                                    let power = binary!(BinaryOp::Pow, base, exponent);
+                                    let (first, second, extra) =
+                                        crate::derivative_rules::power_factors(
+                                            base,
+                                            exponent,
+                                            None,
+                                            |op| factor_op(arena, op),
+                                        );
+                                    let (dl, power) = crate::derivative_rules::balance_power(
+                                        dl,
+                                        first,
+                                        second,
+                                        |op| factor_op(arena, op),
+                                    );
                                     let factor = binary!(BinaryOp::Mul, right, power);
-                                    arena.push_call(
+                                    let term = arena.push_call(
                                         IrFunction::SumProductsDiv,
                                         &[dl, factor, divisor],
-                                    )
+                                    );
+                                    binary!(BinaryOp::Mul, term, extra)
                                 };
-                                let power = binary!(BinaryOp::Pow, left, right);
-                                let log = power_rule_guarded_log(arena, left);
+                                let dr = simplify_from(arena, dr, Some(primal_len));
+                                if matches!(arena.node(dr), Node::Const(0.0)) {
+                                    return from_base;
+                                }
+                                let argument = power_rule_log_argument(arena, left);
+                                let half = constant!(0.5);
+                                let half = binary!(BinaryOp::Mul, right, half);
+                                let power = binary!(BinaryOp::Pow, argument, half);
+                                let log = arena.push_call(IrFunction::Log, &[argument]);
                                 let logged = binary!(BinaryOp::Mul, power, log);
-                                let from_exponent = binary!(BinaryOp::Mul, dr, logged);
+                                let (gain, power) = crate::derivative_rules::balance_power(
+                                    dr,
+                                    power,
+                                    logged,
+                                    |op| factor_op(arena, op),
+                                );
+                                let from_exponent = binary!(BinaryOp::Mul, gain, power);
                                 binary!(BinaryOp::Add, from_base, from_exponent)
                             }
                         }
@@ -6389,12 +6428,11 @@ pub mod autodiff {
 
     /// The exponent term is zero outside the positive real logarithm's
     /// domain. Selecting the argument also preserves positive subnormals.
-    fn power_rule_guarded_log(arena: &mut ExprArena, base: NodeId) -> NodeId {
+    fn power_rule_log_argument(arena: &mut ExprArena, base: NodeId) -> NodeId {
         let zero = arena.push(Node::Const(0.0));
         let one = arena.push(Node::Const(1.0));
         let positive = arena.push(Node::Binary(BinaryOp::Gt, base, zero));
-        let argument = arena.push(Node::Conditional(positive, base, one));
-        arena.push_call(IrFunction::Log, &[argument])
+        arena.push(Node::Conditional(positive, base, one))
     }
 
     fn limited_exp_derivative_scale(arena: &mut ExprArena, inner: NodeId) -> NodeId {

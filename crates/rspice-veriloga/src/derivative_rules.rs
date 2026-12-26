@@ -210,6 +210,8 @@ pub(crate) enum Factor<T> {
     Constant(f64),
     Abs(T),
     Exp(T),
+    Floor(T),
+    Pow(T, T),
     Add(T, T),
     Mul(T, T),
     Div(T, T),
@@ -256,4 +258,68 @@ pub(crate) fn quotient_factors<T: Copy>(
     let inverse = emit(Select(tiny, down, one));
     let numerator = emit(Mul(left, scale));
     (inverse, emit(Div(numerator, right)))
+}
+
+/// Split a^r where r is the exponent of the base term (usually b-1).
+/// One power suffices. For a negative base use an integral half and
+/// supply the remaining factor of a for odd integer powers. Keep r<=1
+/// intact so that the ratio and zero-bias rules retain their domains.
+pub(crate) fn power_factors<T: Copy>(
+    base: T,
+    exponent: T,
+    literal: Option<f64>,
+    mut emit: impl FnMut(Factor<T>) -> T,
+) -> (T, T, T) {
+    use Factor::*;
+    if let Some(r) = literal {
+        if r <= 1.0 {
+            let one = emit(Constant(1.0));
+            return (one, emit(Pow(base, exponent)), one);
+        }
+        let odd = r % 2.0 == 1.0;
+        let k = if odd { (r - 1.0) * 0.5 } else { r * 0.5 };
+        let h = if k == 1.0 {
+            base
+        } else {
+            let half = emit(Constant(k));
+            emit(Pow(base, half))
+        };
+        return (h, h, if odd { base } else { emit(Constant(1.0)) });
+    }
+    let zero = emit(Constant(0.0));
+    let one = emit(Constant(1.0));
+    let half = emit(Constant(0.5));
+    let split = emit(Lt(one, exponent));
+    let negative = emit(Lt(base, zero));
+    let k = emit(Mul(half, exponent));
+    let whole = emit(Floor(k));
+    let signed_half = emit(Select(negative, whole, k));
+    let reduced = emit(Select(split, signed_half, exponent));
+    let h = emit(Pow(base, reduced));
+    let odd = emit(Lt(signed_half, k));
+    let extra = emit(Select(odd, base, one));
+    let first = emit(Select(split, h, one));
+    let extra = emit(Select(split, extra, one));
+    (first, h, extra)
+}
+
+/// Scalar ddx will itself be differentiated. Distribute very large gains
+/// over both halves so that the next product rule can stay finite too.
+pub(crate) fn balance_power<T: Copy>(
+    d: T,
+    first: T,
+    second: T,
+    mut emit: impl FnMut(Factor<T>) -> T,
+) -> (T, T) {
+    use Factor::*;
+    let one = emit(Constant(1.0));
+    let limit = emit(Constant(f64::from_bits((1023 + 512) << 52)));
+    let gain = emit(Abs(d));
+    let large = emit(Lt(limit, gain));
+    let scale = emit(Select(large, limit, one));
+    let magnitude = emit(Abs(first));
+    let small = emit(Lt(magnitude, one));
+    let scale = emit(Select(small, scale, one));
+    let reduced = emit(Div(d, scale));
+    (emit(Mul(reduced, first)), emit(Mul(scale, second)))
 }

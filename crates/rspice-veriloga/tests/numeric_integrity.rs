@@ -1242,6 +1242,30 @@ mod derivative_domains {
     }
 
     #[test]
+    fn scaled_power_terms_preserve_their_base_and_exponent_tangents() {
+        for exponent in ["3.0", "p", "p+0.0*V(a)"] {
+            for sign in ["", "-"] {
+                let rhs = format!("1e100*pow({sign}1e-180+1e260*V(a),{exponent})");
+                let mut device = model(&rhs);
+                device.try_set_parameter("p", 3.0).unwrap();
+                check(&mut device, 0., 0., 3., &rhs);
+            }
+        }
+        let power = "pow(1e-100,4.0+1e300*(V(a)-1.0))";
+        let log = std::f64::consts::LN_10;
+        let direct = format!("1e98*{power}");
+        check(&mut model(&direct), 1., 0., -log, &direct);
+        let slope = format!("1e98*ddx({power},V(a))");
+        check(&mut model(&slope), 1., -log, 1e302 * log * log, &slope);
+        for expr in [
+            "pow(V(a),V(a)>0 ? V(a) : 3.0)",
+            "pow(V(a),V(a)<0 ? 3.0 : V(a))",
+        ] {
+            check(&mut model(expr), -2., -8., 12., expr);
+        }
+    }
+
+    #[test]
     fn tanh_slopes_and_curvatures_survive_saturation() {
         let mut direct = model("tanh(V(a))");
         let mut first = model("ddx(tanh(V(a)),V(a))");

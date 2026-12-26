@@ -4198,8 +4198,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     // scaled products. Keep the short integer and half-power paths.
     fn scaled_algebra(&self, op: &str, left: ExprId, right: ExprId) -> bool {
         match op {
-            "Pow" => self.constant_number(right).is_some_and(|b| {
-                b != 0.0 && b != 0.5 && crate::derivative_rules::power_uses_ratio(b)
+            "Pow" => self.constant_number(right).is_none_or(|b| {
+                b > 2.0 || (b != 0.0 && b != 0.5 && crate::derivative_rules::power_uses_ratio(b))
             }),
             "Mul" => [(left, right), (right, left)].into_iter().any(|(id, operand)| {
                 self.constant_number(id)

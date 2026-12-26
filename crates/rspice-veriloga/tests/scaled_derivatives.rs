@@ -169,6 +169,19 @@ fn scaled_derivative_controls_include_curvature() {
 }
 
 #[test]
+fn small_power_and_exponential_values_do_not_erase_tangents() {
+    for (expression, slope) in [
+        ("1e100*pow(1e-180+1e260*V(p),3.0)", 3.),
+        ("1e280*pow(-1e-180+1e260*V(p),4.0)", -4.),
+        ("1e98*pow(1e-100,4.0+1e300*V(p))", -std::f64::consts::LN_10),
+        ("1e126*exp(-750.0+1e200*V(p))", 1.9016849634750064),
+        ("1e200*(1e-200/(1e150+1e300*V(p)))", -1.),
+    ] {
+        check(expression, &[(0., 0., slope)]);
+    }
+}
+
+#[test]
 fn tiny_base_power_preserves_literal_and_runtime_derivatives() {
     for exponent in ["0.001", "tiny"] {
         for scale in [1e-310_f64, 1e-300] {
