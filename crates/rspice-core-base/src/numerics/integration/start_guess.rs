@@ -141,7 +141,7 @@ impl StartGuess {
         }
         let weights = self.weights(dt);
         let held = (self.held + 1).min(POINTS);
-        let mut misses = [0.0; POINTS];
+        let mut misses: [Value; POINTS] = [0.0; POINTS];
         for (row, (differences, &value)) in self.differences.iter_mut().zip(solution).enumerate() {
             let mut difference = value;
             for (kept, weight) in differences.iter_mut().zip(&weights).take(held) {
@@ -150,8 +150,11 @@ impl StartGuess {
             }
             if row < nodes {
                 let part = 1.0 / (absolute + relative * value.abs());
-                for (miss, difference) in misses.iter_mut().zip(differences) {
-                    *miss += difference.abs() * part;
+                // Judge the worst normalized voltage miss. Parallel copies
+                // of a device repeat its internal voltages, and must not
+                // give those voltages more weight in choosing the order.
+                for (miss, difference) in misses[1..].iter_mut().zip(&differences[1..]) {
+                    *miss = miss.max(difference.abs() * part);
                 }
             }
         }
@@ -203,6 +206,22 @@ mod tests {
             last = time;
         }
         guess
+    }
+
+    #[test]
+    fn parallel_copies_of_a_node_do_not_change_the_start() {
+        // A ramp favors the line by three. A corner favors the constant
+        // by two, whether it is seen on one internal node or two.
+        for copies in 1..=2 {
+            let mut guess = StartGuess::default();
+            guess.enable(copies + 1, 0.0, 1.0);
+            for (ramp, corner) in [(0.0, 0.0), (3.0, 2.0), (6.0, 2.0)] {
+                guess.record(&[ramp, corner, corner][..=copies], 1.0);
+            }
+            let mut start = Vec::new();
+            assert!(guess.find(1.0, &mut start));
+            assert_eq!(start, [9.0, 2.0, 2.0][..=copies]);
+        }
     }
 
     #[test]
