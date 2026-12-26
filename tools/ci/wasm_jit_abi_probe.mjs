@@ -205,6 +205,8 @@ export async function qualifyAbi(wasm) {
     expect("remainder below boundary", instance.exports.math2(204, 1, 0.1), 9);
     expect("remainder negative divisor", instance.exports.math2(204, 1, -0.1), -9);
     expect("remainder exact boundary", instance.exports.math2(204, 1, 0.125), 8);
+    expect("cached exponential", instance.exports.math2(205, 0, 1), 1);
+    expect("scaled exponential tail", instance.exports.math2(205, -710, 0), 0.36787944117144233);
     // ABI 23 SPICE expression functions: 4096 plus the function's number.
     // A SPICE min or max drops a NaN operand, where IEEE propagates it.
     expect("SPICE minimum", instance.exports.math2(4096 + 56, NaN, 2), 2);

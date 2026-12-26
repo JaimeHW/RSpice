@@ -87,7 +87,8 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 24 adds framed periodic derivative slice helper opcode 485.
 /// Version 25 lets helper 485 carry an `idtmod` derivative.
 /// Version 26 adds unary helper opcodes 119 and 120 for expm1 and ln1p.
-/// Version 27 adds binary helper opcode 204 for the real remainder quotient.
+/// Version 27 adds binary helpers 204 for the real remainder quotient and
+/// 205 for the scaled exponential tail.
 pub const WASM_JIT_ABI_VERSION: u32 = 27;
 
 /// Version of the deterministic encoder. It participates in cache identity
@@ -220,7 +221,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// process it is along.
 /// Version 81 emits accurate expm1, ln1p and scaled derivative operations.
 /// Version 82 follows the updated voltage, AD and fused output plans.
-/// Version 83 emits the remainder quotient and revised derivative programs.
+/// Version 83 emits revised derivative programs and reuses proven frame
+/// lengths within a straight-line block.
 pub const WASM_JIT_EMITTER_VERSION: u32 = 83;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's

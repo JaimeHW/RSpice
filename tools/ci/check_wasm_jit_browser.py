@@ -48,9 +48,9 @@ EXPECTED_STAMPS = 20000
 # ABI 25 adds idtmod (operator 7) to 485. Six operands and the column
 # fit the same frame. Check missing state and bounds, then prove that the
 # fixture detects a worker which silently drops just this tangent.
-# ABI 27 adds a truncation segment for real remainder derivatives.
+# ABI 27 adds a remainder quotient and a scaled exponential tail.
 EXPECTED_WASM_JIT_ABI_VERSION = 27
-EXPECTED_ABI_CHECKS = 81
+EXPECTED_ABI_CHECKS = 83
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a
