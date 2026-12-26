@@ -45,7 +45,11 @@ def measure(args, source, directory, module, grounds, temp, drive):
     probes = ["VD"] if diode else ["VD", "VG"]
     nodes = ("d" if diode else "d g") + " 0" * grounds
     bias = [0.49] if diode else [1.2, 0.7 if bipolar else 0.9]
-    top = f"* {module}\n.options temp={temp} tnom=27 gmin=1e-12 reltol=1e-9 abstol=1e-20 vntol=1e-12\n"
+    # The roundoff in a 1 V difference across a 1 ohm contact alone can
+    # exceed 1e-20 A. Keep the Newton tolerance well below the independent
+    # current comparison threshold without forcing a transient solution.
+    abstol = "1e-15" if module == "vbic13_4t" else "1e-20"
+    top = f"* {module}\n.options temp={temp} tnom=27 gmin=1e-12 reltol=1e-9 abstol={abstol} vntol=1e-12\n"
     for name, voltage in zip(probes, bias):
         node = "supply" if noise and name == "VD" else name[1]
         excited = name == ("VG" if noise else drive)
@@ -71,6 +75,8 @@ def measure(args, source, directory, module, grounds, temp, drive):
         + f"\nset numdgt=16\nwrdata {ref.name} {outputs.lower()}\nquit\n.endc\n"
         + f"N1 {nodes} cmp\n.model cmp {module}{params}\n.end\n", encoding="utf-8")
     ng = execute([args.ngspice, "-n", "-b", "reference.sp"], directory)
+    if "transient op started" in (ng.stderr + ng.stdout).lower():
+        raise ValueError("ngspice fell back to a transient operating point")
     if not ref.is_file():
         raise ValueError(f"OSDI produced no measurements: {(ng.stderr + ng.stdout)[-600:]}")
     reference = [[float(v) for v in line.split()] for line in ref.read_text().splitlines()]

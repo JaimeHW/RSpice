@@ -24,8 +24,10 @@ Each model uses the same source and electrical bias in both simulators.
 The test sweeps DC current and excites each driven terminal separately for
 complex admittance and incremental capacitance. HICUM also drives a 100 ohm
 load for input and output noise. VBIC uses the local four-terminal model
-with explicit 1 ohm contact resistances. Use `--module bsimbulk --temp 27
---temp 85` for a temperature sweep. Each invocation uses temporary files.
+with explicit 1 ohm contact resistances and a 1 fA Newton tolerance in
+both hosts. The probe rejects a transient operating point fallback in ngspice.
+Use `--module bsimbulk --temp 27 --temp 85` for a temperature sweep. Each
+invocation uses temporary files.
 
 Omit `--adapt` to compare the unmodified inputs. Two known differences
 on OpenVAF-R v24.0.3mob are visible in that run. In BSIM4, the unnamed
