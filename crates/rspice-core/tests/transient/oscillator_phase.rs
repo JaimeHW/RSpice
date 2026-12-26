@@ -170,6 +170,31 @@ fn trapezoidal_dispersion_converges_quadratically_with_the_step_ceiling() {
 }
 
 #[test]
+fn independent_nonlinear_and_storage_branches_do_not_mask_lc_phase_error() {
+    for neighbor in [
+        "D2 b 0 dm\n.model dm d\nR2 b 0 1k",
+        "C2 b 0 0\nR2 b 0 1k",
+        "C2 b 0 10u IC=0\nI2 0 b 0.5",
+        "C2 b 0 10n IC=100\nL2 b 0 10m IC=0",
+    ] {
+        let errors = run(100, 1.0, 0.0, neighbor, None);
+        assert!(errors.phase <= 0.10, "{errors:?}");
+        assert!(errors.energy <= 0.001, "{errors:?}");
+        assert!(errors.endpoint <= 0.01, "{errors:?}");
+    }
+    let precision = run(
+        100,
+        1.0,
+        0.0,
+        "D2 b 0 dm\n.model dm d\nR2 b 0 1k\n.options reltol=1e-6 trtol=1",
+        None,
+    );
+    assert!(precision.phase <= 0.05, "{precision:?}");
+    assert!(precision.energy <= 0.001, "{precision:?}");
+    assert!(precision.endpoint <= 0.002, "{precision:?}");
+}
+
+#[test]
 fn native_lc_motion_stays_in_phase_across_time_scales() {
     for (periods, scale, loss) in [
         (1, 1.0, 0.0),

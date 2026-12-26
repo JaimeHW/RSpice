@@ -47,6 +47,7 @@ pub(super) struct QuietRun {
 /// The loop's own state, which quiet steps advance.
 pub(super) struct QuietState<'a, 'h> {
     pub(super) device_steps: &'a DeviceStepLimits,
+    pub(super) phase_groups: Option<&'a phase_step::Groups>,
     pub(super) circuit: &'a mut CircuitData,
     pub(super) matrix: &'a mut crate::solver::StaticMatrix,
     pub(super) load: &'a mut NetworkLoad,
@@ -613,8 +614,9 @@ impl QuietSteps {
             });
         }
         (step.dt, step.time, step.coeff, step.limit) = (dt, time, coeff, limit);
-        let turns = linear
-            && interpolation.is_some()
+        let turns = state.phase_groups.is_some()
+            && method == IntegrationMethod::Trapezoidal
+            && !crosses_edge
             && capacitor_limit.is_some()
             && inductor_limit.is_some();
         step.turns_from = turns.then_some(previous_dt);
@@ -713,14 +715,8 @@ impl QuietSteps {
         );
         Engine::hold_next_step_to(timestep, step.limit);
         if let Some(previous_dt) = step.turns_from
-            && let Some((_, voltage_tolerance)) = self.run.interpolation
-            && let Some(width) = phase_step::limit(
-                state.circuit,
-                previous_dt,
-                step.dt,
-                voltage_tolerance,
-                self.run.current_abstol,
-            )
+            && let Some(groups) = state.phase_groups
+            && let Some(width) = groups.limit(state.circuit, previous_dt, step.dt)
         {
             Engine::hold_next_step_to(timestep, width);
         }

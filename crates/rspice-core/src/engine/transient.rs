@@ -7576,6 +7576,20 @@ impl Engine {
                     && !Self::xspice_state_escapes_device_truncation(&circuit)));
         let storage_interpolation_relative =
             smooth_storage.then(|| transient_lte_reltol.powf(2. / 3.));
+        let phase_groups = if adaptive_storage
+            && fixed_method.is_none_or(|method| method == IntegrationMethod::Trapezoidal)
+        {
+            phase_step::Groups::new(
+                &circuit,
+                &matrix,
+                &nonlinear_terminal_solution_indices,
+                transient_lte_reltol,
+                transient_lte_abstol,
+                self.current_abstol(),
+            )
+        } else {
+            None
+        };
         // A segment run from a live image (a PSS event-shooting traversal)
         // continues the run the image was captured from: its locked mesh
         // fixes where it lands, but a landing on a source breakpoint is
@@ -9348,6 +9362,7 @@ impl Engine {
                     self,
                     QuietState {
                         device_steps: &device_steps,
+                        phase_groups: phase_groups.as_ref(),
                         circuit: &mut circuit,
                         matrix: &mut matrix,
                         load,
@@ -12457,12 +12472,12 @@ impl Engine {
                     None
                 };
             let previous_span = mosfet_history.accepted_dt_prev;
-            let interpolation_relative = storage_interpolation_relative.filter(|_| {
-                effective_companion_method == IntegrationMethod::Trapezoidal
-                    && !first_accepted_transient_step
-                    && !at_breakpoint
-                    && !breakpoints.crosses_edge_from(t)
-            });
+            let smooth_trapezoidal = effective_companion_method == IntegrationMethod::Trapezoidal
+                && !first_accepted_transient_step
+                && !at_breakpoint
+                && !breakpoints.crosses_edge_from(t);
+            let interpolation_relative =
+                storage_interpolation_relative.filter(|_| smooth_trapezoidal);
             let capacitor_truncation_limit = if use_ngspice_charge_truncation
                 && !first_accepted_transient_step
                 && !circuit.capacitors.is_empty()
@@ -15304,24 +15319,15 @@ impl Engine {
             {
                 Self::hold_next_step_to(&mut timestep, limit);
             }
-            // Only the smooth native trapezoidal path has an interpolation
-            // budget and a phase estimate. Use the same independent charge
-            // and flux histories as its two truncation walks. A coupling,
-            // nonlinear core, locked mesh or discontinuity stays under its
-            // own controller. No rejected trial reaches this proposal.
-            if interpolation_relative.is_some()
-                && is_strictly_linear_transient
+            // An independent LC mode can need phase control even when
+            // nonlinear devices elsewhere use their own charge estimates.
+            if smooth_trapezoidal
                 && step_trap_order == 2
                 && capacitor_truncation_limit.is_some()
                 && inductor_truncation_limit.is_some()
                 && !restarts_step
-                && let Some(width) = phase_step::limit(
-                    &circuit,
-                    previous_span,
-                    dt,
-                    transient_lte_abstol,
-                    self.current_abstol(),
-                )
+                && let Some(groups) = &phase_groups
+                && let Some(width) = groups.limit(&circuit, previous_span, dt)
             {
                 Self::hold_next_step_to(&mut timestep, width);
             }

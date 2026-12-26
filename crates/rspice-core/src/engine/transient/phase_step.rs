@@ -4,7 +4,7 @@
 //! error near 1.33e-4 on a resolved sinusoid. The charge and flux estimates
 //! still control the step where they ask for more accuracy.
 
-use crate::{Value, circuit::CircuitData};
+use crate::{Value, circuit::CircuitData, solver::StaticMatrix};
 
 const MAX_TURN: Value = 0.04;
 
@@ -22,15 +22,16 @@ struct Turn {
 
 impl Turn {
     #[inline]
-    fn add(&mut self, weight: Value, a: Value, b: Value, c: Value, tolerance: Value) {
+    fn add(&mut self, scale: Value, a: Value, b: Value, c: Value, tolerance: Value) {
         let (u, v) = (b - a, c - b);
-        self.older += weight * u * u;
-        self.newer += weight * v * v;
-        self.dot += weight * u * v;
         self.resolved |= u.abs().max(v.abs()) > tolerance;
+        let (u, v) = (scale * u, scale * v);
+        self.older += u * u;
+        self.newer += v * v;
+        self.dot += u * v;
     }
 
-    fn step(self, previous: Value, current: Value) -> Option<Value> {
+    fn step(self, previous: Value, current: Value, max_turn: Value) -> Option<Value> {
         if !self.resolved || self.dot <= 0.0 || self.older <= 0.0 || self.newer <= 0.0 {
             return None;
         }
@@ -48,46 +49,136 @@ impl Turn {
         // The chords are centered (previous + current)/2 apart. sin(angle)
         // is sufficient at small angles and softens a sharp turn. A large
         // change may only limit the next step, never invalidate this one.
-        let width = (0.5 * MAX_TURN) * (previous + current) / sine_squared.sqrt();
+        let width = (0.5 * max_turn) * (previous + current) / sine_squared.sqrt();
         (width.is_finite() && width > 0.0).then_some(width)
     }
 }
 
-pub(super) fn limit(
-    circuit: &CircuitData,
-    previous: Value,
-    current: Value,
+/// An independent storage component has its own angle. Otherwise a large
+/// ramp in another component could hide the rotation of a small oscillator.
+#[derive(Default)]
+struct Group {
+    caps: Vec<(usize, Value)>,
+    windings: Vec<(usize, Value)>,
+}
+
+pub(super) struct Groups {
+    groups: Vec<Group>,
+    max_turn: Value,
     voltage_tolerance: Value,
     current_tolerance: Value,
-) -> Option<Value> {
-    let mut turn = Turn::default();
-    let caps = &circuit.capacitors;
-    for (n, &capacitance) in caps.capacitances.iter().enumerate() {
-        if capacitance <= 0.0 {
+}
+
+impl Groups {
+    pub(super) fn new(
+        circuit: &CircuitData,
+        matrix: &StaticMatrix,
+        nonlinear_terminals: &[usize],
+        relative: Value,
+        voltage_tolerance: Value,
+        current_tolerance: Value,
+    ) -> Option<Self> {
+        let caps = &circuit.capacitors;
+        let windings = &circuit.inductors;
+        if caps.is_empty() || windings.is_empty() {
             return None;
         }
-        turn.add(
-            capacitance,
-            caps.v_prev_prev_prev[n],
-            caps.v_prev_prev[n],
-            caps.v_prev[n],
+        // The structural pattern includes branch equations and dependent
+        // sources, even when their present coefficient is zero. Ground has
+        // no equation and therefore does not join unrelated circuits.
+        fn root(parents: &mut [usize], mut row: usize) -> usize {
+            while parents[row] != row {
+                parents[row] = parents[parents[row]];
+                row = parents[row];
+            }
+            row
+        }
+        let mut parents: Vec<_> = (0..matrix.nrows).collect();
+        for (row, column) in matrix.stored_positions() {
+            if row != column {
+                let a = root(&mut parents, row);
+                let b = root(&mut parents, column);
+                parents[a] = b;
+            }
+        }
+        let mut ids = vec![usize::MAX; matrix.nrows];
+        let mut groups = Vec::<Group>::new();
+        for (n, &inductance) in windings.inductances.iter().enumerate() {
+            let node = windings.node_pos[n].max(windings.node_neg[n]);
+            if node == 0 || inductance <= 0.0 || !inductance.is_finite() {
+                continue;
+            }
+            let id = &mut ids[root(&mut parents, node - 1)];
+            if *id == usize::MAX {
+                *id = groups.len();
+                groups.push(Group::default());
+            }
+            groups[*id].windings.push((n, inductance.sqrt()));
+        }
+        // Retain the established device truncation policy in components
+        // with nonlinear terminals. An unrelated diode has no such effect.
+        for &row in nonlinear_terminals {
+            ids[root(&mut parents, row)] = usize::MAX;
+        }
+        for (n, &capacitance) in caps.capacitances.iter().enumerate() {
+            let node = caps.stamps[n].pp.row.max(caps.stamps[n].nn.row);
+            if node == 0
+                || capacitance <= 0.0
+                || !capacitance.is_finite()
+                || caps.value_expressions.get(n).is_some_and(Option::is_some)
+            {
+                continue;
+            }
+            if let Some(group) = groups.get_mut(ids[root(&mut parents, node - 1)]) {
+                group.caps.push((n, capacitance.sqrt()));
+            }
+        }
+        groups.retain(|group| !group.caps.is_empty());
+        // Trapezoidal frequency error is quadratic in the turn. Tightening
+        // RELTOL therefore tightens the phase budget as sqrt(RELTOL).
+        let max_turn = MAX_TURN.min(0.9 * relative.sqrt().sqrt());
+        (!groups.is_empty()).then_some(Self {
+            groups,
+            max_turn,
             voltage_tolerance,
-        );
-    }
-    let windings = &circuit.inductors;
-    for (n, &inductance) in windings.inductances.iter().enumerate() {
-        if inductance <= 0.0 {
-            return None;
-        }
-        turn.add(
-            inductance,
-            windings.i_prev_prev_prev[n],
-            windings.i_prev_prev[n],
-            windings.i_prev[n],
             current_tolerance,
-        );
+        })
     }
-    turn.step(previous, current)
+
+    pub(super) fn limit(
+        &self,
+        circuit: &CircuitData,
+        previous: Value,
+        current: Value,
+    ) -> Option<Value> {
+        let caps = &circuit.capacitors;
+        let windings = &circuit.inductors;
+        self.groups
+            .iter()
+            .filter_map(|group| {
+                let mut turn = Turn::default();
+                for &(n, scale) in &group.caps {
+                    turn.add(
+                        scale,
+                        caps.v_prev_prev_prev[n],
+                        caps.v_prev_prev[n],
+                        caps.v_prev[n],
+                        self.voltage_tolerance,
+                    );
+                }
+                for &(n, scale) in &group.windings {
+                    turn.add(
+                        scale,
+                        windings.i_prev_prev_prev[n],
+                        windings.i_prev_prev[n],
+                        windings.i_prev[n],
+                        self.current_tolerance,
+                    );
+                }
+                turn.step(previous, current, self.max_turn)
+            })
+            .reduce(Value::min)
+    }
 }
 
 #[cfg(test)]
@@ -99,20 +190,32 @@ mod tests {
         let mut straight = Turn::default();
         straight.add(2.0, 1.0, 0.5, 0.25, 1e-6);
         straight.add(4.0, 10.0, 11.0, 11.5, 1e-6);
-        assert!(straight.step(1.0, 1.0).is_none());
+        assert!(straight.step(1.0, 1.0, MAX_TURN).is_none());
         let mut quiet = Turn::default();
         quiet.add(1.0, 0.0, 1e-9, 1.5e-9, 1e-6);
         quiet.add(1.0, 0.0, 0.0, 1e-9, 1e-6);
-        assert!(quiet.step(1.0, 1.0).is_none());
+        assert!(quiet.step(1.0, 1.0, MAX_TURN).is_none());
     }
 
     #[test]
     fn unequally_spaced_samples_of_a_biased_mode_recover_the_rate() {
         let mut turn = Turn::default();
         let [a, b, c] = [0.7_f64, 0.72, 0.76];
-        turn.add(1e-9, 5.0 + a.cos(), 5.0 + b.cos(), 5.0 + c.cos(), 1e-6);
-        turn.add(1e-3, 1e-3 * a.sin(), 1e-3 * b.sin(), 1e-3 * c.sin(), 1e-12);
-        let step = turn.step(20e-9, 40e-9).unwrap();
+        turn.add(
+            1e-9_f64.sqrt(),
+            5.0 + a.cos(),
+            5.0 + b.cos(),
+            5.0 + c.cos(),
+            1e-6,
+        );
+        turn.add(
+            1e-3_f64.sqrt(),
+            1e-3 * a.sin(),
+            1e-3 * b.sin(),
+            1e-3 * c.sin(),
+            1e-12,
+        );
+        let step = turn.step(20e-9, 40e-9, MAX_TURN).unwrap();
         assert!((step / 40e-9 - 1.0).abs() < 0.001, "{step:e}");
     }
 }
