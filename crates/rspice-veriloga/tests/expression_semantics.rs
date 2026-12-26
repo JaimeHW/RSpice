@@ -346,6 +346,10 @@ fn integer_constants_and_defaults_agree_with_runtime_arithmetic() {
         ("-(-2147483648)", 2147483648.0),
         ("8.0+(1/2)", 8.0),
         ("1/2.0", 0.5),
+        // The unsized divisor widens the addition before it can wrap
+        // at four bits. A shift count is self-determined.
+        ("(4'd15+4'd1)/2", 8.0),
+        ("(4'd12>>2)/2", 1.0),
         ("(64'sd1+1)+2147483647", 2147483649.0),
         ("40'sh7fffffffff+1", -549755813888.0),
         ("(9007199254740992+1)>9007199254740992", 1.0),
