@@ -30,34 +30,81 @@ impl CircuitData {
     /// internal charges cancel, so across the remaining, initially uncharged
     /// plates the net charge of each stack is zero. This gives every omitted
     /// IC zero volts when possible, and charge balance when the defaults
-    /// conflict. Neither an explicit voltage nor a non-stack node moves.
+    /// conflict. Include free intermediate plates on the same network,
+    /// without changing an explicit voltage or a separate UIC island.
     pub(crate) fn settle_uic_stacks(
         &self,
         stacks: &[(usize, Vec<usize>)],
+        constrained: impl Iterator<Item = usize>,
         solution: &mut [Value],
         limit: usize,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         use super::resistor_conditioning::root;
-        check_storage::<ChargeRow>(stacks.len(), limit)?;
-        let mut rows = Vec::with_capacity(stacks.len());
-        let mut owner = vec![0; self.num_nodes() + 1];
+        const FREE: usize = usize::MAX;
+        let mut owner = vec![FREE; self.num_nodes() + 1];
+        owner[0] = 0;
+        for node in constrained
+            .chain(self.voltage_sources.node_pos.iter().copied())
+            .chain(self.voltage_sources.node_neg.iter().copied())
+        {
+            owner[node] = 0;
+        }
         for (i, (_, members)) in stacks.iter().enumerate() {
-            rows.push(ChargeRow::default());
             for &node in members {
                 owner[node] = i + 1;
             }
         }
-        let mut parents: Vec<_> = (0..=stacks.len()).collect();
-        let voltage = |node: usize| if node == 0 { 0. } else { solution[node - 1] };
         let caps = &self.capacitors;
-        for (i, stamp) in caps.stamps.iter().enumerate() {
+        let plates = || {
+            caps.stamps.iter().enumerate().filter_map(|(i, stamp)| {
+                let c = caps.capacitances[i];
+                (caps.value_expressions[i].is_none() && c > 0.).then_some((
+                    stamp.pp.row,
+                    stamp.nn.row,
+                    c,
+                ))
+            })
+        };
+        // Follow only unassigned plates, stopping at a fixed boundary.
+        // A stack wins over a free terminal as its component's root.
+        let mut parents: Vec<_> = (0..owner.len()).collect();
+        for (i, (p, n, _)) in plates().enumerate() {
             if i.is_multiple_of(1024) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let (p, n) = (stamp.pp.row, stamp.nn.row);
-            let c = caps.capacitances[i];
-            if owner[p] == owner[n] || caps.value_expressions[i].is_some() || c <= 0. {
+            if owner[p] != 0 && owner[n] != 0 {
+                let a = root(&mut parents, p);
+                let b = root(&mut parents, n);
+                if owner[a] <= owner[b] {
+                    parents[b] = a;
+                } else {
+                    parents[a] = b;
+                }
+            }
+        }
+        let mut count = stacks.len();
+        for node in 1..owner.len() {
+            if owner[node] == FREE {
+                let group = owner[root(&mut parents, node)];
+                owner[node] = if group != 0 && group <= stacks.len() {
+                    count += 1;
+                    count
+                } else {
+                    0
+                };
+            }
+        }
+        check_storage::<ChargeRow>(count, limit)?;
+        let mut rows: Vec<_> = (0..count).map(|_| ChargeRow::default()).collect();
+        parents.clear();
+        parents.extend(0..=count);
+        let voltage = |node: usize| if node == 0 { 0. } else { solution[node - 1] };
+        for (i, (p, n, c)) in plates().enumerate() {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if owner[p] == owner[n] {
                 continue;
             }
             let a = root(&mut parents, owner[p]);
@@ -88,9 +135,9 @@ impl CircuitData {
             }
         }
         let offsets = solve_charge_graph(rows, limit, abort)?;
-        for ((_, members), offset) in stacks.iter().zip(offsets) {
-            for &node in members {
-                solution[node - 1] += offset;
+        for (&group, voltage) in owner[1..].iter().zip(solution) {
+            if group != 0 {
+                *voltage += offsets[group - 1];
             }
         }
         Ok(())

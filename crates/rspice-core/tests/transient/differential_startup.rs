@@ -121,6 +121,27 @@ fn uic_omitted_capacitor_starts_uncharged_regardless_of_stack_labels_and_order()
 }
 
 #[test]
+fn uic_uncharged_plates_connect_stacks_through_free_terminals() {
+    for (extra, initial) in [
+        ("C3 c d 1u\nC4 d 0 1u\nC5 a e 1u", [1., 0., 0., 0., 1.]),
+        ("C4 d 0 1u\nC3 c d 1u IC=2", [3., 2., 2., 0., 0.]),
+        ("C3 c d 1u IC=2", [0., -1., -1., -3., 0.]),
+        ("C3 c d 1u\n.IC V(d)=2", [3., 2., 2., 2., 0.]),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "stack with free plates\nC1 a b 1u IC=1\nC2 b c 1u\n{extra}\n\
+             R1 a 0 1k\nR2 b 0 1k\nR3 c 0 1k\nR4 d 0 1k\nR5 e 0 1k\n.tran 1u 2u UIC\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 2e-6, 1e-6).unwrap();
+        for (node, expected) in ["a", "b", "c", "d", "e"].into_iter().zip(initial) {
+            let v = waveform_at_zero(&result, node);
+            assert!((v - expected).abs() < 1e-12, "{extra}: V({node})={v}");
+        }
+    }
+}
+
+#[test]
 fn uic_balances_conflicting_zero_defaults_without_moving_authored_voltages() {
     for (extra, expected) in [("", -0.25), (".ic v(b)=2", 2.)] {
         // With no explicit anchor, 1u * V(a) + 3u * V(b) = 0.

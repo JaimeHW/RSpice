@@ -2098,6 +2098,9 @@ impl Engine {
             stacks.sort_unstable_by_key(|(root, _)| names.get(*root - 1));
             circuit.settle_uic_stacks(
                 &stacks,
+                constraints
+                    .iter()
+                    .flat_map(|edge| [edge.positive, edge.negative]),
                 solution,
                 self.config.resource_limits.max_result_values,
                 abort,
