@@ -2486,6 +2486,17 @@ impl SemanticAnalyzer {
                 };
             self.exact_parameter_constants
                 .retain(param, normalized_default.as_ref());
+            if let Some(expr) = &normalized_default
+                && let Some(span) = Self::invalid_setup_dependency(expr, true)
+            {
+                return Err(SemanticError::new(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "The default of parameter '{}' must be resolved before analysis and cannot read probes, time or analysis state.",
+                        param.name
+                    )),
+                    span,
+                ).into());
+            }
             let declared_default_value = normalized_default
                 .as_ref()
                 .and_then(|expression| self.eval_const_value(expression));
@@ -6526,6 +6537,14 @@ impl SemanticAnalyzer {
             Some(tolerance) => self.lower_expression(&tolerance)?,
             None => self.indirect_equation_abstol(&lhs, module)?,
         };
+        if let Some(span) = Self::invalid_setup_dependency(&equation_abstol, false) {
+            return Err(SemanticError::new(
+                SemanticErrorKind::InvalidContribution(
+                    "An equation tolerance may read only parameters and pure arithmetic. Capture instance inputs in a parameter first.".into(),
+                ),
+                span,
+            ).into());
+        }
         let lhs = self.lower_expression_with_side_effects(&lhs_source, module, sink)?;
         let rhs = self.lower_expression_with_side_effects(&stmt.rhs, module, sink)?;
         for (side, expr) in [("left", &lhs), ("right", &rhs)] {
@@ -12245,6 +12264,33 @@ impl SemanticAnalyzer {
         Self::eval_const_value_with(expr, &typed_env).map(ConstantValue::as_f64)
     }
 
+    /// Instance inputs are available to defaults. Bounds and tolerances read
+    /// the finalized parameter vector. None of these phases has a solution.
+    fn invalid_setup_dependency(expression: &Expression, allow_instance: bool) -> Option<Span> {
+        let mut invalid = None;
+        visit_expression(expression, &mut |expr| {
+            if invalid.is_some() {
+                return;
+            }
+            let rejected = match expr {
+                Expression::BranchAccess(_) | Expression::NoiseSource(_) => true,
+                Expression::Call(call) => matches!(call.name.as_str(), "analysis" | "$analysis"),
+                Expression::SystemFunction(function) => {
+                    !allow_instance
+                        || matches!(
+                            function.name.as_str(),
+                            "$analysis" | "$abstime" | "$realtime"
+                        )
+                }
+                _ => false,
+            };
+            if rejected {
+                invalid = Some(expr.span());
+            }
+        });
+        invalid
+    }
+
     /// Reject invalid arithmetic before a NaN can enter two copies of a
     /// range and fail IR equality. Explicit infinity remains a legal endpoint.
     fn check_range_arithmetic(
@@ -12253,14 +12299,28 @@ impl SemanticAnalyzer {
         range: &ParameterRange,
         names: &HashSet<SmolStr>,
     ) -> CompileResult<()> {
-        for expr in range
+        for (label, expression) in range
             .bounds
             .iter()
-            .flat_map(|b| [b.lower.as_ref(), b.upper.as_ref()])
-            .flatten()
-            .chain(&range.exclude)
+            .flat_map(|bound| {
+                [
+                    ("lower range bound", bound.lower.as_ref()),
+                    ("upper range bound", bound.upper.as_ref()),
+                ]
+            })
+            .chain(range.exclude.iter().map(|e| ("excluded value", Some(e))))
         {
+            let Some(expr) = expression else { continue };
             if Self::references_identifiers(expr, names) {
+                if let Some(span) = Self::invalid_setup_dependency(expr, false) {
+                    return Err(SemanticError::new(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "The {label} of parameter '{}' may read only parameters and pure arithmetic. Capture instance inputs in a parameter first.",
+                            parameter.name
+                        )),
+                        span,
+                    ).into());
+                }
                 // Instance setup checks computed bounds after applying overrides.
                 continue;
             }

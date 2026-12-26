@@ -52,6 +52,16 @@ fn expression_lowering_errors_retain_the_innermost_authored_span() {
             CompileDiagnosticPhase::Semantic,
         ),
         (
+            "exp2(V(p,n))",
+            "exp2(V(p,n))",
+            CompileDiagnosticPhase::Semantic,
+        ),
+        (
+            "ddx(exp2(V(p,n)),V(p,n))",
+            "exp2(V(p,n))",
+            CompileDiagnosticPhase::Semantic,
+        ),
+        (
             "V(p,n) + $vt(1,2)",
             "$vt(1,2)",
             CompileDiagnosticPhase::CodeGeneration,
@@ -77,6 +87,30 @@ fn expression_lowering_errors_retain_the_innermost_authored_span() {
             );
         }
     }
+}
+
+#[test]
+fn parameter_setup_qualifies_with_context_queries_and_checked_expressions() {
+    let source = r#"module setup(p,n); inout p,n; electrical p,n;
+        parameter real g=2;
+        parameter real array_values[0:1]={g,4};
+        parameter integer k=1;
+        parameter real x=$simparam("tnom",$simparam("imax"));
+        parameter real y=array_values[k] from [0:limexp(g)];
+        parameter real z=$temperature+$vt(g)+$mfactor+($port_connected(n)?1:0);
+        analog I(p,n)<+(x+y+z)*V(p,n);
+        endmodule"#;
+    let settings = RuntimeQualificationOptions {
+        native_x64_jit: cfg!(all(feature = "native", target_arch = "x86_64")),
+        ..GENERATED_RUST_REQUIRED
+    };
+    let report = compiler()
+        .compile_runtime_with_qualifications(source, None, settings)
+        .unwrap();
+    report.validate_integrity().unwrap();
+    #[cfg(feature = "wasm-jit")]
+    rspice_veriloga::wasm_jit::compile_model_value_module(&report.model, &report.canonical_ir)
+        .unwrap();
 }
 
 #[test]

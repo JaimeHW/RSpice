@@ -2,7 +2,7 @@
 use super::*;
 
 /// Numeric defaults run before declaration assignments. Keep the typed
-/// expressions for the parameter arrays that later defaults or overrides
+/// expressions for the parameter arrays that later defaults, ranges or overrides
 /// actually read. Binding in declaration order closes transitive dependencies.
 #[derive(Debug)]
 pub(super) struct ArrayDefault {
@@ -17,12 +17,24 @@ pub(super) fn default_array_reads(module: &Module) -> HashSet<SmolStr> {
         .iter()
         .chain(&module.localparams)
         .filter_map(|parameter| parameter.default.as_ref());
+    let constraints = module
+        .parameters
+        .iter()
+        .filter_map(|parameter| parameter.range.as_ref())
+        .flat_map(|range| {
+            range
+                .bounds
+                .iter()
+                .flat_map(|bound| [bound.lower.as_ref(), bound.upper.as_ref()])
+                .flatten()
+                .chain(&range.exclude)
+        });
     let overrides = module
         .instances
         .iter()
         .flat_map(|child| &child.parameters)
         .map(|parameter| &parameter.value);
-    for value in defaults.chain(overrides) {
+    for value in defaults.chain(constraints).chain(overrides) {
         flow_probes::visit_expression(value, &mut |value| match value {
             Expression::ArrayAccess(read) => {
                 names.insert(read.array.clone());

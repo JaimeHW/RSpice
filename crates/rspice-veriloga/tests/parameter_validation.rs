@@ -564,6 +564,76 @@ endmodule
 }
 
 #[test]
+fn setup_phase_errors_keep_the_offending_source_span_on_both_routes() {
+    use rspice_veriloga::CompileError;
+    let compiler = VerilogACompiler::default();
+    for (declaration, signal) in [
+        ("parameter real x=analysis(\"tran\")?a:1;", "analysis"),
+        (
+            "parameter real x=2 from [0:a+$simparam(\"tnom\")];",
+            "$simparam",
+        ),
+        (
+            "parameter real x=2 from [0:a+$simparam(\"tnom\",1/a)];",
+            "$simparam",
+        ),
+        (
+            "parameter real x=2 from [0:a+$param_given(a)];",
+            "$param_given",
+        ),
+        (
+            "analog V(p):ddt(V(p),$simparam(\"abstol\",1e-9))==I(p);",
+            "$simparam",
+        ),
+    ] {
+        let source = format!(
+            "module setup(p); inout p; electrical p; parameter real a=2; {declaration} endmodule"
+        );
+        for error in [
+            compiler.compile(&source).unwrap_err(),
+            compiler.compile_canonical_ir(&source).unwrap_err(),
+        ] {
+            let CompileError::Semantic(error) = error else {
+                panic!("expected a setup diagnostic for {declaration}, got {error:?}");
+            };
+            assert!(error.span.end > error.span.start, "{error:?}");
+            assert_eq!(
+                error.span.start as usize,
+                source.find(signal).unwrap(),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn indexed_array_bounds_follow_overrides_and_checked_indices() {
+    let fixture = DeviceFixture::compile(
+        "module limits(p); inout p; electrical p;
+         parameter real gain=2;
+         parameter real g[0:1]={gain,4};
+         parameter integer k=1;
+         parameter real x=2 from [0:g[0]];
+         parameter real y=3 from [0:g[k]];
+         analog I(p)<+(x+y)*V(p); endmodule",
+    );
+    for (name, value, valid) in [
+        ("gain", 1., false),
+        ("k", 0., false),
+        ("k", 2., false),
+        ("k", 1., true),
+    ] {
+        let mut device = fixture.device("X", &[1]);
+        assert!(device.set_parameter(name, value));
+        assert_eq!(
+            device.try_resolve_parameter_defaults().is_ok(),
+            valid,
+            "{name}={value}"
+        );
+    }
+}
+
+#[test]
 fn packed_operands_in_real_parameter_defaults_keep_widths_after_overrides() {
     for (operand, expected) in [
         ("(8'd255+8'd2)", 1.0),
