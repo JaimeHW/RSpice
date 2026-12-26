@@ -201,3 +201,21 @@ endmodule
     let (matrix, _) = collect_stamps(&mut device, &[BIAS]);
     assert_eq!(matrix[&(0, 0)], REACHING);
 }
+
+#[test]
+fn a_snapshot_of_an_element_is_not_an_array_derivative() {
+    let fixture = DeviceFixture::compile(
+        "module reuse(p); inout p; electrical p;
+        real x[0:1]; integer i; analog begin
+            i=0; x[0]=V(p); I(p)<+x[0]; x[i]=2*V(p); I(p)<+x[i];
+        end endmodule",
+    );
+    assert!(!fixture.reaching_snapshots.copies.is_empty());
+    #[cfg(feature = "wasm-jit")]
+    rspice_veriloga::wasm_jit::compile_model_value_module(&fixture.model, &fixture.canonical_ir)
+        .unwrap();
+    let mut device = fixture.device("X", &[1]);
+    device.update_voltages(&[2.0]);
+    assert_eq!(device.try_evaluate().unwrap().iter().sum::<f64>(), 6.0);
+    assert_eq!(collect_stamps(&mut device, &[2.0]).0[&(0, 0)], 3.0);
+}

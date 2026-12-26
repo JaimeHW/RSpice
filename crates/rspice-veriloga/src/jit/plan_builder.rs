@@ -3142,7 +3142,10 @@ struct ArrayDerivativeShadowAccumulator {
 }
 
 impl AssignmentShadowIndex {
-    fn for_model(model: &CompiledModel) -> JitResult<Self> {
+    fn for_model(model: &CompiledModel, snapshots: &ReachingSnapshotCopies) -> JitResult<Self> {
+        // A scalar snapshot of an array element (and its derivatives) belongs
+        // to the copy program, never to the array's indexed shadow writes.
+        let copies: HashSet<usize> = snapshots.groups.values().flatten().copied().collect();
         let mut scalar: HashMap<String, Vec<ScalarDerivativeShadow>> = HashMap::new();
         let mut array_accumulators: HashMap<(String, String), ArrayDerivativeShadowAccumulator> =
             HashMap::new();
@@ -3152,6 +3155,9 @@ impl AssignmentShadowIndex {
         for (slot, name) in model.variable_names.iter().enumerate() {
             let name_str = name.as_str();
             if let Some((array_name, logical_index, suffix)) = parse_array_variable_name(name_str) {
+                if copies.contains(&slot) {
+                    continue;
+                }
                 if let Some(raw_suffix) = suffix.strip_prefix('@') {
                     if let Some(axes) = derivative_shadow_axes_from_suffix(raw_suffix) {
                         let key = (array_name.to_string(), suffix.to_string());
@@ -3332,10 +3338,10 @@ fn lower_live_canonical_assignment_statements(
     policy: AssignmentRootPolicy,
 ) -> JitResult<Vec<NativeAssignment>> {
     let live = live_canonical_assignment_slots(model, mir, limits, policy)?;
-    let shadow_index = AssignmentShadowIndex::for_model(model)?;
+    let snapshots = ReachingSnapshotCopies::for_model(model)?;
+    let shadow_index = AssignmentShadowIndex::for_model(model, &snapshots)?;
     let mut program_cursor = AssignmentProgramCursor::for_model(model, hir)?;
     program_cursor.tasks_in_cfg = policy == AssignmentRootPolicy::CfgSourceEvaluation;
-    let snapshots = ReachingSnapshotCopies::for_model(model)?;
     let mut assignments = snapshots.lower_after(model, None, &live, &mut program_cursor, limits)?;
     for (index, statement) in hir.statements.iter().enumerate() {
         assignments.extend(lower_canonical_assignment_statement(
