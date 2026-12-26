@@ -3558,6 +3558,56 @@ endmodule
 }
 
 #[test]
+fn reactive_stamp_initializes_charge_coefficients_on_first_read() {
+    for (decl, k) in [
+        ("real k=3.0;", "k"),
+        ("real k; analog initial k=3.0;", "k"),
+        ("parameter real k[0:1]={3.0,4.0};", "k[0]"),
+    ] {
+        for expr in [format!("ddt({k}*V(p))"), format!("{k}*ddt(V(p))")] {
+            let mut device = compile(&format!(
+                "module cap(p); inout p; electrical p; {decl} analog I(p)<+{expr}; endmodule"
+            ))
+            .device("C", &[1]);
+            for analysis in [1, 1, 3] {
+                device.try_set_analysis_type(analysis).unwrap();
+                let mut c = 0.;
+                device
+                    .try_stamp_reactive(&[2.], |r, col, entry| {
+                        assert_eq!((r, col), (0, 0));
+                        c += entry;
+                    })
+                    .unwrap();
+                assert_eq!(c, 3., "{decl} {expr} analysis={analysis}");
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_reactive_stamp_publishes_nothing_and_can_be_retried() {
+    let mut device = compile(
+        "module cap(p,q); inout p,q; electrical p,q;
+         analog I(p)<+ddt(V(p)+sqrt(V(q))); endmodule",
+    )
+    .device("C", &[1, 2]);
+    device.begin_analysis(0);
+    device.update_voltages(&[2., 0.]);
+    device.try_evaluate().unwrap();
+    device
+        .try_stamp(&[2., 0.], |_, _, _| {}, |_, _| {})
+        .unwrap();
+    device
+        .try_stamp_reactive(&[2., 0.], |_, _, _| panic!("partial stamp"))
+        .unwrap_err();
+    let mut c = [0.; 2];
+    device
+        .try_stamp_reactive(&[2., 1.], |_, col, value| c[col] += value)
+        .unwrap();
+    assert_eq!(c, [1., 0.5]);
+}
+
+#[test]
 fn try_stamp_reactive_reports_runtime_array_index_errors() {
     let model = compile(
         r#"

@@ -8762,15 +8762,28 @@ impl VerilogADevice {
     }
 
     /// Checked reactive stamping path for callers that can report Verilog-A
-    /// runtime diagnostics instead of unwinding.
+    /// runtime diagnostics instead of unwinding. A rejected stamp publishes
+    /// no matrix entries, including when a later derivative is nonfinite.
     pub fn try_stamp_reactive<M>(
         &mut self,
         circuit_voltages: &[f64],
-        mut matrix_add: M,
+        matrix_add: M,
     ) -> Result<(), VmError>
     where
         M: FnMut(usize, usize, f64),
     {
+        StampScratch::with(|scratch| {
+            self.collect_reactive(circuit_voltages, &mut scratch.matrix)?;
+            scratch.publish(matrix_add, |_, _| {});
+            Ok(())
+        })
+    }
+
+    fn collect_reactive(
+        &mut self,
+        circuit_voltages: &[f64],
+        matrix: &mut Vec<(usize, usize, f64)>,
+    ) -> Result<(), VmError> {
         // The direct dQ/dx entries cover only a proven charge split with no
         // derivatives carried through assignments. A nonlinear use such as
         // sin(ddt(V(p))) has no Q, but its linearization still has an s term.
@@ -8785,12 +8798,16 @@ impl VerilogADevice {
                     let (row, col) = layout.positions[entry];
                     let value =
                         Self::finite_result(value, || format!("reactive Jacobian {row}:{col}"))?;
-                    matrix_add(row, col, value);
+                    matrix.push((row, col, value));
                 }
                 Ok(())
             });
         }
         self.try_update_all_voltages(circuit_voltages)?;
+        // A direct charge read can be the first operation after switching
+        // analysis. Run the same declaration and analog initial phases as
+        // measure_small_signal before reading any charge coefficient.
+        self.try_initialize_analysis()?;
         // Reactive stamping is a small-signal surface. It must never advance
         // Newton limiter history or replace the convergence result produced
         // by the nonlinear value pass.
@@ -8876,7 +8893,7 @@ impl VerilogADevice {
                 if deriv != 0.0
                     && let (Some(row), Some(col)) = (entry.row, entry.col)
                 {
-                    matrix_add(row, col, entry.sign * deriv);
+                    matrix.push((row, col, entry.sign * deriv));
                 }
             }
         }
