@@ -846,8 +846,8 @@ mod tests {
     /// A segment across ideal switch changes cuts its locked step where a
     /// switch's control crosses the threshold its accepted state changes at,
     /// so each change is dated at its crossing, restarts at order one over a
-    /// tenth of the mesh step it landed in (half of what is left when that
-    /// tenth does not fit twice), and lands on every one of the run's
+    /// tenth of the mesh step it landed in (halved until it fits twice
+    /// before the target), and lands on every one of the run's
     /// accepted times. The pulse ramps V(in) linearly, so the switch opens
     /// where it falls through 0.8 V (2.512 us, 3.512 us) and closes where it
     /// rises through 1.2 V (3.012 us).
@@ -890,12 +890,13 @@ mod tests {
                 .copied()
                 .find(|time| *time > landing)
                 .expect("the run steps past the change");
-            let tenth = 0.1 * (target - start);
-            let expected = if target - landing >= 2.0 * tenth {
-                landing + tenth
-            } else {
-                landing + 0.5 * (target - landing)
-            };
+            // The restart moves with the crossing. Halving its nominal
+            // width keeps that width independent of the remaining gap.
+            let mut interval = 0.1 * (target - start);
+            while 2.0 * interval > target - landing {
+                interval *= 0.5;
+            }
+            let expected = landing + interval;
             assert_eq!(
                 restart.to_bits(),
                 expected.to_bits(),
