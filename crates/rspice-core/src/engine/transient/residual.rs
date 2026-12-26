@@ -1207,8 +1207,10 @@ mod tests {
         let run = |restamp: bool| {
             RESTAMP_AFTER_FAILED_PROOF.set(restamp);
             NEWTON_STAMPS_REUSED.set(0);
+            // The adaptive Newton predictor can clear the entire rising
+            // ramp on the first proof. Exercise the reversal and recovery too.
             let result = Engine::default()
-                .run_tran(&netlist, 300e-12, 20e-12)
+                .run_tran(&netlist, 600e-12, 20e-12)
                 .expect("ring runs");
             (result, NEWTON_STAMPS_REUSED.get())
         };
