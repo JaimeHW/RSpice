@@ -2168,7 +2168,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                 // A subsequent derivative of the product cancels at small x.
                 // Preserve sinh(x) there, keeping cosh bounded if both
                 // operands of the select execute.
-                let x = self.push_binary(CfgBinaryOp::Min, magnitude, self.one);
+                // Keep the live operand second at the inclusive cutoff.
+                let x = self.push_binary(CfgBinaryOp::Min, self.one, magnitude);
                 let cosh = self.push_unary(CfgUnaryOp::Cosh, x);
                 let near = self.push_binary(CfgBinaryOp::Div, self.one, cosh);
                 let small =

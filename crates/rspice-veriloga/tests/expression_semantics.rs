@@ -231,6 +231,7 @@ fn derivative_kinks_follow_verilog_ams_4_3_1() {
             .unwrap();
             assert_eq!(dc, slope, "{expression} at {v}");
             let mut ac = 0.;
+            dev.set_analysis_type(1);
             dev.try_stamp_small_signal_complex(&bias, 1e3, |r, c, g, _| {
                 if (r, c) == (0, 0) {
                     ac += g
@@ -238,6 +239,7 @@ fn derivative_kinks_follow_verilog_ams_4_3_1() {
             })
             .unwrap();
             assert_eq!(ac, slope, "{expression} at {v}");
+            dev.set_analysis_type(0);
         }
     }
 }

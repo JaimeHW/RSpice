@@ -5645,7 +5645,7 @@ pub mod autodiff {
                         // 1/cosh and avoid large sinh/cosh intermediates.
                         let one = constant!(1.0);
                         let small = binary!(BinaryOp::Le, magnitude, one);
-                        let x = arena.push_call(IrFunction::Min, &[magnitude, one]);
+                        let x = arena.push_call(IrFunction::Min, &[one, magnitude]);
                         let cosh = arena.push_call(IrFunction::Cosh, &[x]);
                         let near = binary!(BinaryOp::Div, one, cosh);
                         let negative = arena.push(Node::Unary(IrUnaryOp::Neg, magnitude));
