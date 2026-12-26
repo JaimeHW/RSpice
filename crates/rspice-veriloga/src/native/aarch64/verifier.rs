@@ -413,6 +413,8 @@ fn classify(instruction: u32) -> InstructionClass {
         || instruction & 0xFFFF_FC00 == 0x1E65_4000
         || instruction & 0xFFFF_FC00 == 0x1E64_C000
         || instruction & 0xFFFF_FC00 == 0x9E62_0000
+        // The inline array index path rounds ties away from zero.
+        || instruction == 0x9E64_03A9 // FCVTAS X9, D29
         || instruction & 0xFFFF_FC00 == 0x9E78_0000
         || instruction & 0xFFE0_FC1F == 0xEB00_001F
         || instruction & 0xFF00_001F == 0xF100_001F
@@ -560,6 +562,22 @@ mod tests {
         );
         assert_eq!(verified.direct_branches[1].kind, DirectBranchKind::Jump);
         assert_eq!(verified.direct_branches[1].target_offset, target as i64);
+    }
+
+    #[test]
+    fn accepts_the_index_conversion_emitted_for_dynamic_variable_reads() {
+        let mut encoder = A64Encoder::new();
+        encoder.bti_c();
+        encoder.fcvtas_x_d(XReg::X9, DReg::D29).unwrap();
+        encoder.ret();
+        let bytes = encoder.into_bytes();
+        verify_exact_function(&bytes, "rounded array index").unwrap();
+
+        let mut encoder = A64Encoder::new();
+        encoder.bti_c();
+        encoder.fcvtas_x_d(XReg::X10, DReg::D29).unwrap();
+        encoder.ret();
+        assert!(verify_exact_function(&encoder.into_bytes(), "unexpected destination").is_err());
     }
 
     #[test]
