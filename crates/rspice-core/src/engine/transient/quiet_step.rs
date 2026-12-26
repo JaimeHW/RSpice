@@ -496,6 +496,7 @@ impl QuietSteps {
                 return Ok(Attempt::NotQuiet);
             }
             let balances = linear
+                && !solved_at_once
                 && !kept_factors
                 && load.surely_balances(engine, circuit, state.solution, solved);
             if solved_at_once || balances {
