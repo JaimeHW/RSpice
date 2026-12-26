@@ -4960,6 +4960,20 @@ fn real_drivers_on_one_electrical_node_resolve_before_one_converter() {
     }
 }
 
+#[test]
+fn real_extrema_do_not_hide_an_arithmetic_nan_from_the_converter() {
+    for kind in ["wrealmin", "wrealmax"] {
+        let text = REAL_DRIVERS.replace("wrealmin", kind).replace(
+            "assign y = val;",
+            "assign y = val == 1.0 ? 0.0 / 0.0 : val;",
+        );
+        let model = ModelFile::new("real_extrema", &text);
+        let deck = real_drivers_deck(&model, "rm", "rm", "");
+        let error = operating_point_at(&deck, "out").unwrap_err();
+        assert!(error.contains("non-finite"), "{kind}: {error}");
+    }
+}
+
 /// The merged net keeps the LRM's rules for a net: two plain `wreal` drivers
 /// are refused on an electrical node as on an event net, and so are two
 /// drivers whose net types combine differently. Each refusal names both

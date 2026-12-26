@@ -1967,8 +1967,28 @@ impl DigitalSignalStore {
                 // was asked.
                 values.iter().sum::<f64>() / values.len() as f64
             }
-            DigitalRealResolution::Minimum => contributions.fold(f64::INFINITY, f64::min),
-            DigitalRealResolution::Maximum => contributions.fold(f64::NEG_INFINITY, f64::max),
+            DigitalRealResolution::Minimum | DigitalRealResolution::Maximum => {
+                // A finite driver must not hide an arithmetic fault at the
+                // real-to-electrical boundary. min/max would discard NaN
+                // and could select a finite number over an infinity.
+                let minimum = resolution == DigitalRealResolution::Minimum;
+                let mut extreme = if minimum {
+                    f64::INFINITY
+                } else {
+                    f64::NEG_INFINITY
+                };
+                for value in contributions {
+                    if !value.is_finite() {
+                        return (value, false);
+                    }
+                    extreme = if minimum {
+                        extreme.min(value)
+                    } else {
+                        extreme.max(value)
+                    };
+                }
+                extreme
+            }
             // A real nettype's own resolution function (IEEE 1800-2017
             // section 6.6.7). The whole net's drivers go in at once, because
             // the function sees the array and not a running total: nothing
@@ -2747,6 +2767,25 @@ mod tests {
             let plan = real_plan(resolution, 1);
             let mut store = DigitalSignalStore::new(&plan);
             assert_eq!(drive_real(&mut store, 0, -2.5), -2.5, "{resolution:?}");
+        }
+    }
+
+    #[test]
+    fn real_extrema_preserve_nonfinite_drivers_in_either_order_and_recover() {
+        for resolution in [
+            DigitalRealResolution::Minimum,
+            DigitalRealResolution::Maximum,
+        ] {
+            let plan = real_plan(resolution, 2);
+            for fault in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for index in [0, 1] {
+                    let mut store = DigitalSignalStore::new(&plan);
+                    drive_real(&mut store, index, fault);
+                    let value = drive_real(&mut store, 1 - index, 2.5);
+                    assert_eq!(value.to_bits(), fault.to_bits());
+                    assert_eq!(drive_real(&mut store, index, 2.5), 2.5);
+                }
+            }
         }
     }
 
