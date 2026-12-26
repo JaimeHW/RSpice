@@ -68,7 +68,17 @@ fn behavioral_timing_tracks_signed_carriers_products_and_modulation() {
     }
     // A short high-frequency burst must release its limit outside its gate.
     let burst = run("B1 a 0 V=if(time<1u,sin(2*pi*10meg*time),0)");
-    assert!(burst.time.len() < 800, "{} samples", burst.time.len());
+    let mut inactive_max = 0.0_f64;
+    for pair in burst.time.windows(2) {
+        let dt = pair[1] - pair[0];
+        if pair[1] <= 1e-6 {
+            assert!(dt <= reference / 10.0 * 1.00001, "{dt:e}");
+        } else if pair[0] >= 1e-6 {
+            inactive_max = inactive_max.max(dt);
+        }
+    }
+    // Formula samples can still interrupt the inactive intervals.
+    assert!(inactive_max > 0.4 * reference, "{inactive_max:e}");
     let values = burst.try_voltage_waveform_named("a").unwrap();
     assert_eq!(
         values
