@@ -57,7 +57,7 @@ impl TransientLteReference {
 
 /// Current internal wire contract for accepted-boundary LTE estimator state.
 #[doc(hidden)]
-pub const ACCEPTED_BOUNDARY_LTE_ESTIMATOR_CHECKPOINT_VERSION: u32 = 2;
+pub const ACCEPTED_BOUNDARY_LTE_ESTIMATOR_CHECKPOINT_VERSION: u32 = 3;
 
 /// Versioned snapshot of the estimator state needed to make the next
 /// predictor and LTE decision identical after a transient restart.
@@ -89,6 +89,15 @@ pub struct AcceptedBoundaryLteEstimatorCheckpoint {
     pub xyce_attempt_dt: Value,
     pub xyce_attempt_prev_dt: Value,
     pub xyce_attempt_prev_prev_dt: Value,
+    /// The points the next step's start is found from.
+    pub start: Vec<Value>,
+}
+
+impl AcceptedBoundaryLteEstimatorCheckpoint {
+    /// How many values `start` may hold for `unknowns`.
+    pub fn start_lengths(unknowns: usize) -> impl AsRef<[usize]> {
+        StartGuess::saved_lengths(unknowns)
+    }
 }
 
 /// Local Truncation Error (LTE) estimator for adaptive timestep
@@ -379,6 +388,7 @@ impl LteEstimator {
             xyce_attempt_dt: self.xyce_attempt_dt,
             xyce_attempt_prev_dt: self.xyce_attempt_prev_dt,
             xyce_attempt_prev_prev_dt: self.xyce_attempt_prev_prev_dt,
+            start: self.start.saved(),
         };
         self.validate_accepted_boundary_checkpoint(&checkpoint, latest_accepted_solution)?;
         Ok(checkpoint)
@@ -650,6 +660,7 @@ impl LteEstimator {
                     .to_string(),
             );
         }
+        (self.start).restored(&checkpoint.start, latest_accepted_solution)?;
 
         Ok(())
     }
@@ -664,6 +675,10 @@ impl LteEstimator {
     ) -> Result<(), String> {
         self.validate_accepted_boundary_checkpoint(checkpoint, latest_accepted_solution)?;
 
+        if !checkpoint.start.is_empty() && !self.start.is_enabled() {
+            return Err("starting points were saved for a run that looks for none".to_string());
+        }
+        self.start = (self.start).restored(&checkpoint.start, latest_accepted_solution)?;
         self.prev_solution.clone_from(&checkpoint.prev_solution);
         self.prev_prev_solution
             .clone_from(&checkpoint.prev_prev_solution);

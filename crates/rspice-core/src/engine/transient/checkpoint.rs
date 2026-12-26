@@ -4358,6 +4358,7 @@ fn write_accepted_integration_runtime(
                 &lte.xyce_order_two_difference,
                 abort,
             )?;
+            write_value_vector(out, "accepted_integration_lte_start", &lte.start, abort)?;
             match &runtime.trapgear {
                 None => out.push_str("accepted_integration_trapgear none\n"),
                 Some(trapgear) => {
@@ -4828,6 +4829,12 @@ fn read_accepted_integration_runtime(
         &[0, solution_dimension],
         budget,
     )?;
+    let start = read_fixed_runtime_values(
+        lines,
+        "accepted_integration_lte_start",
+        AcceptedBoundaryLteEstimatorCheckpoint::start_lengths(solution_dimension).as_ref(),
+        budget,
+    )?;
     let lte = AcceptedBoundaryLteEstimatorCheckpoint {
         version: ACCEPTED_BOUNDARY_LTE_ESTIMATOR_CHECKPOINT_VERSION,
         solution_dimension,
@@ -4850,6 +4857,7 @@ fn read_accepted_integration_runtime(
         xyce_attempt_dt,
         xyce_attempt_prev_dt,
         xyce_attempt_prev_prev_dt,
+        start,
     };
 
     let trapgear_line = lines
@@ -5097,6 +5105,7 @@ fn accepted_integration_runtime_retained_value_count(
                 .saturating_add(lte.accepted_reference_solution.len())
                 .saturating_add(lte.signal_local_reference.len())
                 .saturating_add(lte.xyce_order_two_difference.len())
+                .saturating_add(lte.start.len())
                 .saturating_add(1)
                 .saturating_add(2)
                 .saturating_add(6);
@@ -10441,6 +10450,7 @@ mod tests {
                         xyce_attempt_dt: 1.0e-9,
                         xyce_attempt_prev_dt: 7.5e-10,
                         xyce_attempt_prev_prev_dt: 0.0,
+                        start: Vec::new(),
                     },
                     next_trap_order: 2,
                     next_trapezoid_step: TrapezoidStep::Mean,

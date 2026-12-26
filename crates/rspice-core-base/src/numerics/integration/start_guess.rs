@@ -45,11 +45,72 @@ impl StartGuess {
         self.judged = Some((nodes, relative, absolute));
     }
 
+    /// Whether starts are asked for.
+    pub(super) fn is_enabled(&self) -> bool {
+        self.judged.is_some()
+    }
+
     /// Forget every point.
     pub(super) fn clear(&mut self) {
         self.differences.clear();
         self.held = 0;
         self.terms = 0;
+    }
+
+    /// How many values [`Self::saved`] may hold for `unknowns`.
+    pub(super) fn saved_lengths(unknowns: usize) -> [usize; POINTS + 1] {
+        std::array::from_fn(|held| held.saturating_mul(unknowns.saturating_add(1)))
+    }
+
+    /// What a run that goes on from here has to know: the number of terms, how
+    /// long before the last point each other one is, and the differences.
+    pub(super) fn saved(&self) -> Vec<Value> {
+        if self.held == 0 {
+            return Vec::new();
+        }
+        let mut saved = vec![self.terms as Value];
+        saved.extend(&self.spans[..self.held - 1]);
+        (saved).extend((self.differences.iter()).flat_map(|differences| &differences[..self.held]));
+        saved
+    }
+
+    /// The points `saved` tells of, the last of which is `solution`, judged as
+    /// these are.
+    pub(super) fn restored(&self, saved: &[Value], solution: &[Value]) -> Result<Self, String> {
+        let mut restored = Self {
+            judged: self.judged,
+            ..Self::default()
+        };
+        if saved.is_empty() {
+            return Ok(restored);
+        }
+        let held = (Self::saved_lengths(solution.len()).iter())
+            .position(|&length| length == saved.len())
+            .ok_or("the saved starting points do not fit the solution")?;
+        let (&terms, saved) = saved.split_first().ok_or("no starting point was saved")?;
+        let (spans, differences) = saved.split_at(held - 1);
+        let ascends = spans
+            .iter()
+            .try_fold(0.0, |last, &span| (span > last).then_some(span));
+        if ascends.is_none() || !saved.iter().all(|value| value.is_finite()) {
+            return Err("the saved starting points are not in order".to_string());
+        }
+        restored.terms = (1..=held)
+            .find(|&count| terms == count as Value)
+            .ok_or("a start is saved with more terms than points")?;
+        restored.held = held;
+        restored.spans[..held - 1].copy_from_slice(spans);
+        for (saved, value) in differences.chunks_exact(held).zip(solution) {
+            if saved[0].to_bits() != value.to_bits() {
+                return Err(
+                    "the last saved starting point is not the accepted solution".to_string()
+                );
+            }
+            let mut differences = [0.0; POINTS];
+            differences[..held].copy_from_slice(saved);
+            restored.differences.push(differences);
+        }
+        Ok(restored)
     }
 
     /// The weights of the differences in a value `dt` after the last point.
@@ -152,6 +213,26 @@ mod tests {
         let mut start = Vec::new();
         assert!(guess.find(0.2, &mut start));
         assert!((start[0] - cubic(0.85)).abs() < 1e-12, "{start:?}");
+    }
+
+    #[test]
+    fn a_saved_start_goes_on_as_the_one_it_was_saved_from() {
+        let mut guess = followed([0.0, 0.1, 0.25, 0.3, 0.5], Value::sin);
+        for count in [5, 6, 6] {
+            let last = [guess.differences[0][0]];
+            let saved = guess.saved();
+            assert_eq!(saved.len(), 2 * count);
+            assert!(StartGuess::saved_lengths(1).contains(&saved.len()));
+            let mut fresh = StartGuess::default();
+            assert!(!fresh.restored(&saved, &last).unwrap().is_enabled());
+            fresh.enable(1, 1e-3, 1e-6);
+            assert!(fresh.restored(&saved, &[0.7]).is_err());
+            let mut restored = fresh.restored(&saved, &last).unwrap();
+            for guess in [&mut guess, &mut restored] {
+                guess.record(&[0.6_f64.sin()], 0.1);
+            }
+            assert_eq!(format!("{guess:?}"), format!("{restored:?}"));
+        }
     }
 
     #[test]
