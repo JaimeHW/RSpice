@@ -626,12 +626,10 @@ fn emit_block_region(
             current = emit_loop_test(body, ssa, block, range, regions, labels, scratch_base)?;
             continue;
         }
-        for instruction in &ssa.instructions()[block.instruction_start()..block.instruction_end()] {
-            emit_instruction(body, instruction)?;
-            body.instruction(&WasmInstruction::LocalSet(value_local(
-                instruction.result().index(),
-            )?));
-        }
+        emit_block_instructions(
+            body,
+            &ssa.instructions()[block.instruction_start()..block.instruction_end()],
+        )?;
         match block.terminator() {
             Terminator::Return(value) => {
                 body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
@@ -733,12 +731,10 @@ fn emit_loop_test(
         )));
     };
 
-    for instruction in &ssa.instructions()[test.instruction_start()..test.instruction_end()] {
-        emit_instruction(body, instruction)?;
-        body.instruction(&WasmInstruction::LocalSet(value_local(
-            instruction.result().index(),
-        )?));
-    }
+    emit_block_instructions(
+        body,
+        &ssa.instructions()[test.instruction_start()..test.instruction_end()],
+    )?;
     body.instruction(&WasmInstruction::LocalGet(value_local(condition.index())?));
     body.instruction(&WasmInstruction::F64Const(0.0.into()));
     if continues_when_true {
@@ -1653,7 +1649,27 @@ enum GuardComparison {
     AtLeast,
 }
 
-fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitResult<()> {
+// A successful read of index i proves that the same frame length covers
+// every index through i. Keep each proof inside one straight-line SSA block.
+// Never hoist a later, stronger check past an earlier observable operation.
+type CheckedLengths = [u32; WASM_JIT_EVAL_FRAME_BYTES as usize / 4];
+
+fn emit_block_instructions(body: &mut WasmBody, instructions: &[Instruction]) -> WasmJitResult<()> {
+    let mut checked = [0; WASM_JIT_EVAL_FRAME_BYTES as usize / 4];
+    for instruction in instructions {
+        emit_instruction(body, instruction, &mut checked)?;
+        body.instruction(&WasmInstruction::LocalSet(value_local(
+            instruction.result().index(),
+        )?));
+    }
+    Ok(())
+}
+
+fn emit_instruction(
+    body: &mut WasmBody,
+    instruction: &Instruction,
+    checked: &mut CheckedLengths,
+) -> WasmJitResult<()> {
     let op = instruction.op();
     let operands = instruction.operands();
     match op {
@@ -1662,53 +1678,61 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
         }
         NativeOp::LoadParam(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_PARAMETERS_PTR_OFFSET,
             FRAME_PARAMETERS_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadParamGiven(index) => emit_u8_array_load(
             body,
+            checked,
             FRAME_PARAMETER_GIVEN_PTR_OFFSET,
             FRAME_PARAMETER_GIVEN_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadPortConnected(index) => emit_u8_array_load(
             body,
+            checked,
             FRAME_PORT_CONNECTED_PTR_OFFSET,
             FRAME_PORT_CONNECTED_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadVoltage { pos, neg } => {
-            emit_voltage_node(body, pos)?;
-            emit_voltage_node(body, neg)?;
+            emit_voltage_node(body, checked, pos)?;
+            emit_voltage_node(body, checked, neg)?;
             body.instruction(&WasmInstruction::F64Sub);
         }
         NativeOp::LoadCurrent(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_CURRENTS_PTR_OFFSET,
             FRAME_CURRENTS_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadPriorCurrent(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_PRIOR_CURRENTS_PTR_OFFSET,
             FRAME_PRIOR_CURRENTS_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadInternalVoltage(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_INTERNAL_VOLTAGES_PTR_OFFSET,
             FRAME_INTERNAL_VOLTAGES_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadVariable(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_VARIABLES_PTR_OFFSET,
             FRAME_VARIABLES_LEN_OFFSET,
             index,
         )?,
         NativeOp::LoadBranchUnknown(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_BRANCH_UNKNOWNS_PTR_OFFSET,
             FRAME_BRANCH_UNKNOWNS_LEN_OFFSET,
             index,
@@ -1735,6 +1759,7 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
             body.instruction(&WasmInstruction::End);
             emit_f64_array_load(
                 body,
+                checked,
                 FRAME_EVALUATION_STATE_INPUTS_PTR_OFFSET,
                 FRAME_EVALUATION_STATE_INPUTS_LEN_OFFSET,
                 index,
@@ -1745,6 +1770,7 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
         }
         NativeOp::LoadPreludeSlot(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_PRELUDE_SLOTS_PTR_OFFSET,
             FRAME_PRELUDE_SLOTS_LEN_OFFSET,
             index,
@@ -1766,7 +1792,9 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
             let operand = operands.first().copied().ok_or_else(|| {
                 WasmJitError::Encoding("output publication has no operand".into())
             })?;
-            emit_bounds_guard(body, length, index)?;
+            emit_bounds_guard(body, checked, length, index)?;
+            // A malformed array pointer may alias the frame itself.
+            checked.fill(0);
             body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
             body.instruction(&WasmInstruction::I32Load(i32_mem(pointer)));
             body.instruction(&WasmInstruction::LocalGet(value_local(operand.index())?));
@@ -1874,8 +1902,15 @@ fn emit_instruction(body: &mut WasmBody, instruction: &Instruction) -> WasmJitRe
             },
             &|body| emit_operand(body, operands, 0),
         )?,
-        NativeOp::SpiceCall(call) => emit_spice_call(body, call, operands, instruction.result())?,
-        _ => emit_helper_call(body, op, operands, instruction.result())?,
+        // Even a nominally pure import can touch the shared memory.
+        NativeOp::SpiceCall(call) => {
+            checked.fill(0);
+            emit_spice_call(body, call, operands, instruction.result())?;
+        }
+        _ => {
+            checked.fill(0);
+            emit_helper_call(body, op, operands, instruction.result())?;
+        }
     };
     Ok(())
 }
@@ -2621,16 +2656,22 @@ fn extremum_code(op: ExtremumOp) -> i32 {
     }
 }
 
-fn emit_voltage_node(body: &mut WasmBody, node: VoltageNode) -> WasmJitResult<()> {
+fn emit_voltage_node(
+    body: &mut WasmBody,
+    checked: &mut CheckedLengths,
+    node: VoltageNode,
+) -> WasmJitResult<()> {
     match node {
         VoltageNode::Terminal(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_TERMINAL_VOLTAGES_PTR_OFFSET,
             FRAME_TERMINAL_VOLTAGES_LEN_OFFSET,
             index,
         ),
         VoltageNode::Internal(index) => emit_f64_array_load(
             body,
+            checked,
             FRAME_INTERNAL_VOLTAGES_PTR_OFFSET,
             FRAME_INTERNAL_VOLTAGES_LEN_OFFSET,
             index,
@@ -2649,11 +2690,12 @@ fn emit_frame_f64_load(body: &mut WasmBody, offset: u64) {
 
 fn emit_f64_array_load(
     body: &mut WasmBody,
+    checked: &mut CheckedLengths,
     pointer_offset: u64,
     length_offset: u64,
     index: usize,
 ) -> WasmJitResult<()> {
-    emit_bounds_guard(body, length_offset, index)?;
+    emit_bounds_guard(body, checked, length_offset, index)?;
     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
     body.instruction(&WasmInstruction::I32Load(i32_mem(pointer_offset)));
     body.instruction(&WasmInstruction::F64Load(f64_mem(element_offset(
@@ -2735,11 +2777,12 @@ fn emit_evaluation_state_dynamic_address(
 
 fn emit_u8_array_load(
     body: &mut WasmBody,
+    checked: &mut CheckedLengths,
     pointer_offset: u64,
     length_offset: u64,
     index: usize,
 ) -> WasmJitResult<()> {
-    emit_bounds_guard(body, length_offset, index)?;
+    emit_bounds_guard(body, checked, length_offset, index)?;
     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
     body.instruction(&WasmInstruction::I32Load(i32_mem(pointer_offset)));
     let offset = u64::try_from(index)
@@ -2749,12 +2792,23 @@ fn emit_u8_array_load(
     Ok(())
 }
 
-fn emit_bounds_guard(body: &mut WasmBody, length_offset: u64, index: usize) -> WasmJitResult<()> {
+fn emit_bounds_guard(
+    body: &mut WasmBody,
+    checked: &mut CheckedLengths,
+    length_offset: u64,
+    index: usize,
+) -> WasmJitResult<()> {
     let required = index
         .checked_add(1)
         .ok_or_else(|| WasmJitError::Encoding("array bound overflow".into()))?;
     let required = u32::try_from(required)
         .map_err(|_| WasmJitError::Encoding("array bound exceeds wasm32".into()))?;
+    debug_assert_eq!(length_offset % 4, 0);
+    let known = &mut checked[length_offset as usize / 4];
+    if required <= *known {
+        return Ok(());
+    }
+    *known = required;
     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
     body.instruction(&WasmInstruction::I32Load(i32_mem(length_offset)));
     body.instruction(&WasmInstruction::I32Const(required as i32));
@@ -2950,6 +3004,86 @@ mod tests {
             .validate_all(&first)
             .expect("validate emitted scalar module");
         assert!(first.len() < 1024);
+    }
+
+    #[test]
+    fn checked_lengths_are_local_to_a_block_and_expire_on_calls_and_writes() {
+        use wasmparser::Operator;
+        let parameter_checks = |bytes: &[u8]| {
+            let mut checks = 0;
+            for part in Parser::new(0).parse_all(bytes) {
+                if let Payload::CodeSectionEntry(body) = part.unwrap() {
+                    for op in body.get_operators_reader().unwrap() {
+                        if matches!(op.unwrap(), Operator::I32Load { memarg } if memarg.offset == FRAME_PARAMETERS_LEN_OFFSET)
+                        {
+                            checks += 1;
+                        }
+                    }
+                }
+            }
+            checks
+        };
+        let source = program(
+            vec![
+                NativeOp::LoadParam(2),
+                NativeOp::LoadParam(0),
+                NativeOp::Add,
+                NativeOp::LoadParam(3),
+                NativeOp::Add,
+            ],
+            2,
+        );
+        let bytes = emit_verified_value_program(&source).unwrap();
+        assert_eq!(parameter_checks(&bytes), 2);
+        let (mut store, memory, instance) = instantiate_value_module(&Engine::default(), &bytes);
+        for parameters in [&[][..], &[1.0, 2.0, 3.0][..]] {
+            assert_eq!(
+                call_value_entry_status(&mut store, &memory, &instance, parameters).0,
+                WASM_JIT_STATUS_RUNTIME_ERROR
+            );
+        }
+        assert_eq!(
+            call_value_entry_status(&mut store, &memory, &instance, &[1.0, 2.0, 3.0, 4.0]),
+            (WASM_JIT_STATUS_OK, 8.0)
+        );
+        for barrier in [
+            NativeOp::UnaryMath(UnaryMathOp::Exp),
+            NativeOp::StoreVariable(0),
+        ] {
+            let source = program(
+                vec![
+                    NativeOp::LoadParam(2),
+                    barrier,
+                    NativeOp::LoadParam(0),
+                    NativeOp::Add,
+                ],
+                2,
+            );
+            assert_eq!(
+                parameter_checks(&emit_verified_value_program(&source).unwrap()),
+                2
+            );
+        }
+        let conditional = program(
+            vec![
+                NativeOp::LoadParam(0),
+                NativeOp::LoadParam(2),
+                NativeOp::LoadParam(1),
+                NativeOp::IfElse,
+            ],
+            3,
+        );
+        let bytes = branching_value_module(&conditional);
+        assert_eq!(parameter_checks(&bytes), 3);
+        let (mut store, memory, instance) = instantiate_value_module(&Engine::default(), &bytes);
+        assert_eq!(
+            call_value_entry_status(&mut store, &memory, &instance, &[0.0, 5.0]),
+            (WASM_JIT_STATUS_OK, 5.0)
+        );
+        assert_eq!(
+            call_value_entry_status(&mut store, &memory, &instance, &[1.0, 5.0]).0,
+            WASM_JIT_STATUS_RUNTIME_ERROR
+        );
     }
 
     #[test]
