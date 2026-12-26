@@ -937,6 +937,23 @@ impl LteEstimator {
             }
         };
         predicted.clear();
+        let (last, before) = (&self.prev_solution, &self.prev_prev_solution);
+        let first = &self.prev_prev_prev_solution;
+        if self.xyce_order_two_difference.is_empty()
+            && last.len() == before.len()
+            && last.len() == first.len()
+        {
+            let accepted = (last.iter().zip(before).zip(first))
+                .map(|((&last, &before), &first)| [last, before, first]);
+            // The predictor is the same for every unknown.
+            match predictor {
+                Predictor::Differences { .. } => {
+                    predicted.extend(accepted.map(|accepted| predictor.value(accepted, None)));
+                }
+                _ => predicted.extend(accepted.map(|accepted| predictor.value(accepted, None))),
+            }
+            return true;
+        }
         predicted.extend(self.prev_solution.iter().enumerate().map(|(index, &prev)| {
             let prev_prev = self.prev_prev_solution.get(index).copied().unwrap_or(prev);
             let prev_prev_prev = self

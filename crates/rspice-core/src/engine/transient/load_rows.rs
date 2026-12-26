@@ -186,11 +186,9 @@ pub(super) fn add_branch_terms(
 pub(super) fn add_currents(mut sum: Value, terms: &[u32], currents: &[Value]) -> Value {
     for &term in terms {
         let current = currents[(term & !LEAVES) as usize];
-        sum += if term & LEAVES == 0 {
-            current
-        } else {
-            -current
-        };
+        // The mark of a current that leaves becomes its sign: a branch here
+        // would be foretold wrongly half the time.
+        sum += Value::from_bits(current.to_bits() ^ (u64::from(term & LEAVES) << 32));
     }
     sum
 }
