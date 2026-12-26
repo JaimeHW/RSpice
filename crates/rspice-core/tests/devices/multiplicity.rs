@@ -445,9 +445,9 @@ fn a_control_can_read_its_own_childs_independent_sense_branch() {
 
 #[test]
 fn a_parallel_winding_starts_with_the_sum_of_its_initial_currents() {
-    for seed in ["1m", "{seed}"] {
+    for winding in ["1m IC=1m", "1m IC={seed}", "1m JAMOD IC={seed}"] {
         let deck = format!(
-            "inductor startup\nX1 out cell m=2\nR1 out 0 1k\n.subckt cell b seed=1m\nL1 b 0 1m IC={seed}\n.ends\n.tran 10n 1u uic\n.end"
+            "inductor startup\nX1 out cell m=2\nR1 out 0 1k\n.subckt cell b seed=1m\nL1 b 0 {winding}\n.ends\n.model JAMOD CORE\n.tran 10n 1u uic\n.end"
         );
         let netlist = Netlist::parse(&deck).unwrap();
         let result = Engine::default().run_tran(&netlist, 1e-6, 1e-8).unwrap();
@@ -487,6 +487,53 @@ fn parallel_lines_and_nonlinear_controls_match_explicit_small_signal_response() 
         if body.starts_with('R') {
             assert!((combined.re + 4.0).abs() < 1e-8, "{combined}");
         }
+    }
+}
+
+#[test]
+fn model_backed_core_windings_match_parallel_ac_copies() {
+    for (kind, winding) in [
+        ("CORE", "1m JAMOD"),
+        ("JA", "JAMOD 1m"),
+        ("JILES", "L=1m JAMOD"),
+        ("JILESATHERTON", "JAMOD L=1m"),
+    ] {
+        let turns = if kind == "JA" { "" } else { "n=10" };
+        let [combined, direct, separate] = ["X1 p cell M=2", "X1 p cell count=2", "X1 p cell\nX2 p cell"].map(|instances| {
+            let deck = format!(
+                "parallel magnetic cores\nV1 in 0 .2 AC 1\nR1 in p 1\n{instances}\n\
+                 .subckt cell p count=1\nR2 p m {{1/count}}\nL1 m 0 {winding} MULT={{count}}\n\
+                 .model JAMOD {kind} ms=1e6 a=100 k=100 c=.1 alpha=1e-6 area=1e-4 len=.1 {turns}\n.ends\n.end\n"
+            );
+            let netlist = Netlist::parse(&deck).unwrap();
+            let ac = Engine::default().run_ac(&netlist, &[1e3]).unwrap().remove(0);
+            let index = ac.node_names.iter().position(|n| n.eq_ignore_ascii_case("p")).unwrap();
+            ac.voltages[index]
+        });
+        for scaled in [combined, direct] {
+            assert!(
+                (scaled - separate).norm() < 1e-10,
+                "{kind}: {scaled} vs {separate}"
+            );
+        }
+    }
+}
+
+#[test]
+fn magnetic_winding_refuses_invalid_multiplicity() {
+    for copies in ["0", "-1", "1e308"] {
+        let deck =
+            format!("invalid winding\nL1 p 0 1m JAMOD M={copies}\n.model JAMOD CORE len=2\n.end\n");
+        let netlist = Netlist::parse(&deck).unwrap();
+        let error = Engine::default()
+            .build_circuit(&netlist)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("L1") && error.contains("multiplicity"),
+            "{error}"
+        );
     }
 }
 

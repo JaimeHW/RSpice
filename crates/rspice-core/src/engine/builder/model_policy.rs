@@ -39,7 +39,23 @@ pub(super) fn add_jiles_atherton_inductor_element(
         &["CORE", "JA", "JILES", "JILESATHERTON"],
     )?;
 
-    let params = resolve_jiles_atherton_model_params(model_def, value)?;
+    let mut params = resolve_jiles_atherton_model_params(model_def, value)?;
+    let copies = match &element.kind {
+        crate::netlist::ElementKind::Inductor {
+            instance_params, ..
+        } => instance_param(instance_params, &["M", "MULT"]).unwrap_or(1.0),
+        _ => 1.0,
+    };
+    // Infer turns from one winding first. The branch carries total current,
+    // including its IC. With path length M*l, H = N*(I/M)/l follows one
+    // core's hysteresis and the differential inductance is L(H)/M.
+    params.length *= copies;
+    if !params.length.is_finite() || params.length <= 0.0 {
+        return Err(SimulationError::Circuit(format!(
+            "Jiles-Atherton inductor '{}' has invalid multiplicity M={copies} (effective path length must be finite and > 0)",
+            element.name
+        )));
+    }
     let mut ja = crate::device::passive::JilesAthertonInductor::new(element.name.clone(), np, nn)
         .with_params(params);
     if let Some(ic) = initial_current {
@@ -49,6 +65,11 @@ pub(super) fn add_jiles_atherton_inductor_element(
     let effective_l = ja.effective_inductance();
     let runtime_l = if effective_l.is_finite() && effective_l > 0.0 {
         effective_l
+    } else if copies != 1.0 {
+        return Err(SimulationError::Circuit(format!(
+            "Jiles-Atherton inductor '{}' has unrepresentable inductance at M={copies}",
+            element.name
+        )));
     } else {
         value
     };
