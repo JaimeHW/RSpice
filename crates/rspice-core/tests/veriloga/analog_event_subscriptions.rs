@@ -455,12 +455,27 @@ module sample(p);
     end
 endmodule"#;
     let single = text.replace("analog @(posedge a) unused=5;", "");
-    for (label, source) in [("one", single.as_str()), ("two", text)] {
+    let initial = text.replace("analog begin", "analog begin @(initial_step) mem=0.0;");
+    for (label, source) in [
+        ("one", single.as_str()),
+        ("two", text),
+        ("initial", initial.as_str()),
+    ] {
         let (value, trace) = divider_trace(source);
         assert!((value - 0.5).abs() < 1e-7, "{label} = {value}");
         assert_eq!(trace, "mem=1");
         event_divider(label, source, 0.0, 0.5);
     }
+    let shared = text.replace("unused=5;", "mem=5;");
+    event_divider("ordinary write after event", &shared, 0.0, 3.0);
+    assert_eq!(divider_trace(&shared).1, "mem=6");
+    let hierarchy = format!(
+        "{}\nmodule sample(p); inout p; electrical p; child inst(p); \
+         analog if ($abstime==1n) $display(\"parent\"); endmodule",
+        text.replace("module sample", "module child")
+            .replace("$display(\"mem=%g\",mem);", "")
+    );
+    assert_eq!(divider_trace(&hierarchy).1, "parent");
     let draw = |source: &str| source.replace("mem+1.0", "$rdist_uniform(seed,0.0,1.0)");
     let reference = divider_trace(&draw(&single));
     assert!(reference.0 > 0.0 && reference.0 < 0.5);

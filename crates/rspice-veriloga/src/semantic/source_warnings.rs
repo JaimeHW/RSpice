@@ -8,7 +8,10 @@ use smol_str::SmolStr;
 use std::collections::HashSet;
 
 /// Call `visit` on `statements` and every statement nested in them.
-fn each_statement(statements: &[AnalogStatement], visit: &mut impl FnMut(&AnalogStatement)) {
+pub(super) fn each_statement(
+    statements: &[AnalogStatement],
+    visit: &mut impl FnMut(&AnalogStatement),
+) {
     for statement in statements {
         visit(statement);
         match statement {

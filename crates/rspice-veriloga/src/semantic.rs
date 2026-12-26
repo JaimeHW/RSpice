@@ -703,6 +703,10 @@ pub struct SemanticAnalyzer {
     /// `analog initial`, in call order, with where each was written.
     node_aliases: Vec<(crate::canonical_ir::HirNodeAlias, Span)>,
     assignment_events: analog_events::AssignmentEvents,
+    /// Source targets with a write in an analog event body. An ordinary
+    /// write to the same variable may consume an earlier event's value.
+    mixed_event_writes: HashSet<SmolStr>,
+    mixed_replay: bool,
     occurrence_source: Option<crate::analog_occurrences::AnalogOccurrenceSource>,
     /// Constant parameter default values (compile-time diagnostics only:
     /// instances may override parameters, so these must never influence
@@ -870,6 +874,8 @@ impl SemanticAnalyzer {
             in_analog_initial: false,
             node_aliases: Vec::new(),
             assignment_events: Default::default(),
+            mixed_event_writes: HashSet::new(),
+            mixed_replay: false,
             occurrence_source: None,
             param_consts: HashMap::new(),
             string_parameter_values: HashMap::new(),
@@ -1005,6 +1011,12 @@ impl SemanticAnalyzer {
             &self.implicit_discrete_ports,
         );
         let source = defaulted.as_ref().unwrap_or(source);
+        // Elaboration flattens all analog bodies into one evaluation. A
+        // digital edge in one child also replays its parent and siblings.
+        self.mixed_replay = source.items.iter().any(|item| match item {
+            Item::Module(module) | Item::ConnectModule(module) => module.has_digital_content(),
+            _ => false,
+        });
         self.connect_modules = source
             .items
             .iter()
@@ -1761,6 +1773,7 @@ impl SemanticAnalyzer {
         self.discrete_reads.clear();
         self.discrete_projection = Default::default();
         self.digital_edges.clear();
+        self.mixed_event_writes.clear();
         self.analog_owned_ports.clear();
         self.event_reads.clear();
         self.task_vars.clear();
@@ -3193,6 +3206,22 @@ impl SemanticAnalyzer {
 
         // Phase 12: Analyze analog block
         if let Some(block) = &module.analog_block {
+            if self.mixed_replay || !analyzed.discrete_inputs.is_empty() {
+                // Collect before lowering so an initial_step at the end
+                // of the block is equivalent to one at the beginning.
+                source_warnings::each_statement(&block.statements, &mut |statement| {
+                    if let AnalogStatement::EventControl(event) = statement {
+                        source_warnings::each_statement(
+                            std::slice::from_ref(&*event.statement),
+                            &mut |body| {
+                                if let AnalogStatement::Assignment(write) = body {
+                                    self.mixed_event_writes.insert(write.target_name().clone());
+                                }
+                            },
+                        );
+                    }
+                });
+            }
             self.monitors.track_closes |=
                 function_effects::validate_control_tasks(&block.statements, &self.user_functions)?
                     .file_monitor;
@@ -3911,7 +3940,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<T> {
         if self.in_analog_initial
             || self.assignment_events.event_depth != 0
-            || module.discrete_inputs.is_empty()
+            || (!self.mixed_replay && module.discrete_inputs.is_empty())
         {
             return effect(self, module, sink);
         }
@@ -3992,7 +4021,18 @@ impl SemanticAnalyzer {
                 let operand =
                     usize::from(self.assignment_events.synthesizes_operand(&assign.target));
                 self.assignment_events.operand_depth += operand;
-                let result = self.analyze_assignment(assign, module, sink);
+                let result = if self.assignment_events.event_depth == 0
+                    && self.mixed_event_writes.contains(assign.target_name())
+                    && self.substitution(assign.target_name()).is_none()
+                {
+                    // The variable carries event writes across rounds. Its
+                    // ordinary updates must therefore execute only once.
+                    self.ordinary_effect(assign.span, module, sink, |this, module, sink| {
+                        this.analyze_assignment(assign, module, sink)
+                    })
+                } else {
+                    self.analyze_assignment(assign, module, sink)
+                };
                 self.assignment_events.operand_depth -= operand;
                 result?;
             }
