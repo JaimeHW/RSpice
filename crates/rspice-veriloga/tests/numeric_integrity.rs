@@ -1058,6 +1058,39 @@ mod derivative_domains {
     }
 
     #[test]
+    fn guarded_clamp_uses_the_comparison_before_the_write() {
+        for body in [
+            "t=V(a); if(t<0)t=0;",
+            "t=V(a); t=t<0 ? 0 : t;",
+            "t=V(a); if(t<0)t=max(0,V(a));",
+            "s=V(a); t=V(a); if(0>s)t=0; s=1;",
+        ] {
+            // The second equation also exercises a plan without a CFG prelude.
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                for (read, value, gain) in [
+                    ("sqrt(t)", 2.0, 0.25),
+                    ("ddx(sqrt(t),V(a))", 0.25, -0.03125),
+                ] {
+                    let source = format!(
+                        "module dut(a,y); inout a,y; electrical a,y; real t,s;
+                         analog begin {body} I(y)<+{read}; {extra} end endmodule"
+                    );
+                    let mut dev =
+                        DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                    check(&mut dev, -1.0, 0.0, 0.0, &source);
+                    check(&mut dev, 4.0, value, gain, &source);
+                    dev.set_analysis_type(0);
+                    assert!(
+                        dev.try_stamp(&[0.0, 0.0], |_, _, _| {}, |_, _| {}).is_err(),
+                        "singular tie: {source}"
+                    );
+                    check(&mut dev, -1.0, 0.0, 0.0, &source);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn guarded_and_indexed_flat_writes_preserve_selected_slopes() {
         for (expression, kink) in [
             ("max(0,V(a)-2.0)", 2.0),

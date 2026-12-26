@@ -7350,6 +7350,19 @@ endmodule
     }
 
     #[test]
+    fn wasm_guarded_clamp_uses_the_comparison_before_the_write() {
+        for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+            let source = format!(
+                "module domains(a,y); inout a,y; electrical a,y;
+                parameter real p=1.0; real t; analog begin
+                t=V(a); if(t<0)t=0.0; I(y)<+sqrt(t); {extra} end endmodule"
+            );
+            check_source_domain(&source, &source, -1.0, 1.0, 0.0, 0.0);
+            check_source_domain(&source, &source, 4.0, 1.0, 2.0, 0.25);
+        }
+    }
+
+    #[test]
     fn wasm_guarded_and_indexed_flat_writes() {
         for (expr, kink) in [
             ("max(0,V(a)-2.0)", 2.0),

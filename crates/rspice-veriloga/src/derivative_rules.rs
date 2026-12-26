@@ -8,7 +8,7 @@
 //! simply leaves the original (conservative) derivative in place.
 pub(crate) const PROOF_BUDGET: usize = 64;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Relation {
     Less,
     Greater,
@@ -26,12 +26,22 @@ pub(crate) struct Member<T> {
     pub offset: u32,
 }
 
+/// A guard must compare the operands it read *before* the guarded write.
+/// A saved Boolean alone cannot distinguish a strict selection from a tie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Guard<T> {
+    pub relation: Relation,
+    pub left: T,
+    pub right: T,
+}
+
 /// A reaching definition. Capture the retained arm of a guarded write at
 /// that write, even when lowering split an if/else into two assignments.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Selection<T> {
     Value(T),
-    Branch(T, T, T),
+    Comparison(Guard<T>),
+    Branch(Guard<T>, T, T),
     Extreme(Relation, T, T),
     Indexed(Member<T>, T, Option<T>),
 }
@@ -62,7 +72,7 @@ impl<T: Copy + Eq> Selection<T> {
     }
 
     pub(crate) fn guarded(
-        condition: T,
+        condition: Guard<T>,
         negated: bool,
         written: T,
         retained: T,
@@ -96,7 +106,7 @@ pub(crate) enum Flat<T> {
     Less(T, T),
     Unequal(T, T),
     Both(Box<Self>, Box<Self>),
-    Select(T, Box<Self>, Box<Self>),
+    Select(Box<Self>, Box<Self>, Box<Self>),
     Indexed(Member<T>, Box<Self>, Box<Self>),
     Either(Box<Self>, Box<Self>),
 }
@@ -146,18 +156,32 @@ impl<T> Flat<T> {
 
     /// Preserve the guard when either arm has its own local predicate.
     /// A predicate for an untaken arm must never be evaluated.
-    pub(crate) fn branch(
-        op: Relation,
-        condition: T,
-        left: T,
-        right: T,
-        yes: Self,
-        no: Self,
-    ) -> Self {
+    pub(crate) fn branch(guard: Guard<T>, yes: Self, no: Self) -> Self
+    where
+        T: Copy,
+    {
+        let Guard {
+            relation,
+            left,
+            right,
+        } = guard;
         if matches!(yes, Self::Always | Self::Never) && matches!(no, Self::Always | Self::Never) {
-            Self::choice(op, left, right, yes.unconditional(), no.unconditional())
+            Self::choice(
+                relation,
+                left,
+                right,
+                yes.unconditional(),
+                no.unconditional(),
+            )
         } else {
-            Self::Unequal(left, right).both(Self::Select(condition, Box::new(yes), Box::new(no)))
+            // The strict comparison is equivalent to the source condition
+            // away from ties, and uses only the captured operands.
+            let taken = Self::choice(relation, left, right, true, false);
+            Self::Unequal(left, right).both(Self::Select(
+                Box::new(taken),
+                Box::new(yes),
+                Box::new(no),
+            ))
         }
     }
 

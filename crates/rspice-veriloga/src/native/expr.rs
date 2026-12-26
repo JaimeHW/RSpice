@@ -22,7 +22,7 @@ use crate::canonical_ir::{
 use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
-use crate::derivative_rules::{Flat, Member, Relation, Selection};
+use crate::derivative_rules::{Flat, Guard, Member, Relation, Selection};
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
     integer_binary, real_to_integer, shift_count,
@@ -801,6 +801,24 @@ impl<'a> NativeLoweringLimits<'a> {
         }
     }
 
+    fn comparison(kind: &HirExprKind, capture: impl Fn(ExprId) -> ExprId) -> Option<Guard<ExprId>> {
+        let HirExprKind::Binary { op, left, right } = kind else {
+            return None;
+        };
+        let relation = match op.as_str() {
+            "Lt" | "Le" => Relation::Less,
+            "Gt" | "Ge" => Relation::Greater,
+            "Eq" => Relation::Equal,
+            "Ne" => Relation::Unequal,
+            _ => return None,
+        };
+        Some(Guard {
+            relation,
+            left: capture(*left),
+            right: capture(*right),
+        })
+    }
+
     // Only use final definitions while lowering equations, never while
     // lowering earlier assignment statements. Key by the resolved slot so
     // a snapshot cannot accidentally use a later assignment to its name.
@@ -896,13 +914,15 @@ impl<'a> NativeLoweringLimits<'a> {
                         Some(HirExprKind::Unary { op, operand }) if op == "Not" => (*operand, true),
                         _ => (*condition, false),
                     };
-                    Selection::guarded(
-                        snapshot(guard),
-                        negated,
-                        *then_expr,
-                        *else_expr,
-                        previous(*else_expr),
-                    )
+                    let guard = match previous(guard) {
+                        Some(Selection::Comparison(guard)) => Some(guard),
+                        _ => kind(guard).and_then(|kind| Self::comparison(kind, snapshot)),
+                    };
+                    let Some(guard) = guard else {
+                        selections.remove(&slot);
+                        continue;
+                    };
+                    Selection::guarded(guard, negated, *then_expr, *else_expr, previous(*else_expr))
                 }
                 Some(HirExprKind::Call { name, args })
                     if matches!(name.as_str(), "min" | "max") && args.len() == 2 =>
@@ -914,13 +934,14 @@ impl<'a> NativeLoweringLimits<'a> {
                     };
                     Selection::extreme(id, op, args[0], args[1], snapshot)
                 }
+                Some(kind @ HirExprKind::Binary { .. }) => Self::comparison(kind, snapshot)
+                    .map_or(Selection::Value(id), Selection::Comparison),
                 Some(
                     HirExprKind::Number { .. }
                     | HirExprKind::BranchAccess { .. }
                     | HirExprKind::Identifier { .. }
                     | HirExprKind::Call { .. }
-                    | HirExprKind::Unary { .. }
-                    | HirExprKind::Binary { .. },
+                    | HirExprKind::Unary { .. },
                 ) => EquationSelection::Value(id),
                 _ => {
                     selections.remove(&slot);
@@ -5016,7 +5037,14 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 condition,
                 then_expr,
                 else_expr,
-            } => self.visit_guarded_path(*condition, visit(*then_expr)?, visit(*else_expr)?),
+            } => {
+                let Some(guard) =
+                    NativeLoweringLimits::comparison(&self.expression(*condition)?.kind, |id| id)
+                else {
+                    return Ok(Flat::Never);
+                };
+                Ok(Flat::branch(guard, visit(*then_expr)?, visit(*else_expr)?))
+            }
             HirExprKind::Binary { op, left, right }
                 if matches!(op.as_str(), "Add" | "Sub" | "Mul" | "Div") =>
             {
@@ -5110,8 +5138,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         let Some(&selected) = self.limits.selections.and_then(|s| s.get(&slot)) else {
             return Ok(Flat::Never);
         };
-        if let Selection::Branch(c, ..) = selected
-            && !self.stable_selector(c, budget)?
+        if let Selection::Branch(guard, ..) = selected
+            && (!self.stable_selector(guard.left, budget)?
+                || !self.stable_selector(guard.right, budget)?)
         {
             return Ok(Flat::Never);
         }
@@ -5136,32 +5165,14 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     self.visit_flat_path(b, axis, budget)?,
                 ))
             }
-            Selection::Branch(c, y, n) => self.visit_guarded_path(c, visit(y)?, visit(n)?),
+            Selection::Comparison(_) => Ok(Flat::Never),
+            Selection::Branch(guard, y, n) => Ok(Flat::branch(guard, visit(y)?, visit(n)?)),
             Selection::Indexed(member, value, old) => Ok(Flat::indexed(
                 member,
                 visit(value)?,
                 old.map(visit).transpose()?.unwrap_or(Flat::Never),
             )),
         }
-    }
-
-    fn visit_guarded_path(
-        &self,
-        condition: ExprId,
-        yes: Flat<ExprId>,
-        no: Flat<ExprId>,
-    ) -> JitResult<Flat<ExprId>> {
-        let HirExprKind::Binary { op, left, right } = &self.expression(condition)?.kind else {
-            return Ok(Flat::Never);
-        };
-        let relation = match op.as_str() {
-            "Lt" | "Le" => Relation::Less,
-            "Gt" | "Ge" => Relation::Greater,
-            "Eq" => Relation::Equal,
-            "Ne" => Relation::Unequal,
-            _ => return Ok(Flat::Never),
-        };
-        Ok(Flat::branch(relation, condition, *left, *right, yes, no))
     }
 
     fn lower_flat_predicate(&mut self, flat: &Flat<ExprId>) -> JitResult<()> {
@@ -5202,7 +5213,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             }
             Flat::Predicate(id) => self.lower(*id),
             Flat::Select(condition, yes, no) => {
-                self.lower(*condition)?;
+                self.lower_flat_predicate(condition)?;
                 self.lower_flat_predicate(yes)?;
                 self.lower_flat_predicate(no)?;
                 self.append_ifelse()
