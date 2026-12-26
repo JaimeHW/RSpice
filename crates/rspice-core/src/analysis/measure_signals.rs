@@ -13614,6 +13614,29 @@ mod tests {
     }
 
     #[test]
+    fn dc_find_at_interpolates_femtoampere_sweeps_in_both_directions() {
+        for (start, stop) in [(0., 1e-14), (1e-14, 0.)] {
+            let netlist = Netlist::parse(&format!(
+                "Small bias\nI1 0 out 0\nR1 out 0 1e14\n.dc I1 {start:e} {stop:e} {:e}\n\
+                 .measure dc mid FIND V(out) AT=5f\n.measure dc live EQN mid\n.end\n",
+                stop - start,
+            ))
+            .unwrap();
+            let sweep = [start, stop].map(|current| {
+                let mut point = SimulationResult::new(1, 0);
+                point.node_voltages = vec![0., current * 1e14];
+                point.node_names = vec!["0".to_string(), "out".to_string()];
+                (current, point)
+            });
+            let results = evaluate_dc_measurements(&netlist, &sweep);
+            assert_eq!(results.len(), 2);
+            for sample in results {
+                assert!((sample.value.unwrap() - 0.5).abs() <= 1e-14, "{sample:?}");
+            }
+        }
+    }
+
+    #[test]
     fn dc_find_at_exact_later_segment_start_publishes_current_sample() {
         let netlist = Netlist::parse(
             "nested DC segment-start FIND\n\

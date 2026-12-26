@@ -4227,7 +4227,11 @@ pub(super) fn parse_meas_command(
                         from: options.from,
                         to: options.to,
                         td: options.td,
-                        minval: statement_options.point_minval(options.at, spice_dialect),
+                        minval: statement_options.point_minval(
+                            options.at,
+                            spice_dialect,
+                            &analysis,
+                        ),
                     }
                 }
                 "DERIV" | "DERIVATIVE" => {
@@ -4246,7 +4250,11 @@ pub(super) fn parse_meas_command(
                         from: options.from,
                         to: options.to,
                         td: options.td,
-                        minval: statement_options.point_minval(options.at, spice_dialect),
+                        minval: statement_options.point_minval(
+                            options.at,
+                            spice_dialect,
+                            &analysis,
+                        ),
                     }
                 }
                 "WHEN" => {
@@ -5169,15 +5177,27 @@ impl MeasStatementOptions {
     // the record. Resolve the coordinate tolerance once for all consumers,
     // including live and continuous measurements. Xyce and an explicit
     // MINVAL keep their accepted-row equality semantics.
-    fn point_minval(&self, at: Option<Value>, dialect: crate::config::SpiceDialect) -> Value {
+    fn point_minval(
+        &self,
+        at: Option<Value>,
+        dialect: crate::config::SpiceDialect,
+        analysis: &str,
+    ) -> Value {
         if let Some(target) = at
             && dialect != crate::config::SpiceDialect::Xyce
             && self.minval.is_none()
         {
             // Strict comparison in accepted_row_at_match requires a positive
             // tolerance even for exact matches at zero.
-            return (target.abs() * (4.0 * Value::EPSILON))
-                .clamp(Value::from_bits(1), self.minval());
+            // DC sweeps retain their established near-match at unit scale.
+            // Below that, scale down with the swept value so a small bias
+            // or current sweep cannot match its starting row by accident.
+            let relative = if matches!(analysis, "DC" | "DC_CONT") {
+                self.minval()
+            } else {
+                4.0 * Value::EPSILON
+            };
+            return (target.abs() * relative).clamp(Value::from_bits(1), self.minval());
         }
         self.minval()
     }
