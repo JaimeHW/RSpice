@@ -37,19 +37,29 @@ impl Monodromy {
         }
     }
 
-    /// Reduce `matrix`, `n × n` row-major.
+    /// Reduce `matrix`, `n × n` row-major. Each reflector is formed of a
+    /// column brought near one by a power of two, which leaves its digits as
+    /// they are: a period that damps a state away couples it to the others by
+    /// 1e-160, whose square is too small to divide by.
     pub(super) fn reduce(mut matrix: Vec<Value>, n: usize) -> Self {
         let mut reflectors = Vec::with_capacity(n.saturating_sub(2));
         for k in 0..n.saturating_sub(2) {
             let mut v: Vec<Value> = (k + 1..n).map(|row| matrix[row * n + k]).collect();
+            let largest = v
+                .iter()
+                .fold(0.0, |most: Value, value| most.max(value.abs()));
+            if largest == 0.0 {
+                reflectors.push((Vec::new(), 0.0));
+                continue;
+            }
+            let size = largest.log2().floor().exp2();
+            for value in &mut v {
+                *value /= size;
+            }
             let norm = v.iter().map(|value| value * value).sum::<Value>().sqrt();
             let alpha = if v[0] >= 0.0 { -norm } else { norm };
             v[0] -= alpha;
             let length = v.iter().map(|value| value * value).sum::<Value>();
-            if length == 0.0 {
-                reflectors.push((Vec::new(), 0.0));
-                continue;
-            }
             let beta = 2.0 / length;
             for col in k..n {
                 let dot: Value = v
@@ -74,7 +84,7 @@ impl Monodromy {
                     }
                 }
             }
-            matrix[(k + 1) * n + k] = alpha;
+            matrix[(k + 1) * n + k] = alpha * size;
             for row in k + 2..n {
                 matrix[row * n + k] = 0.0;
             }
@@ -271,6 +281,33 @@ mod tests {
             let x = reduced
                 .solve(rotation, rhs.clone(), transposed)
                 .expect("regular");
+            let back = apply(&matrix, n, rotation, &x, transposed);
+            for (a, b) in back.iter().zip(&rhs) {
+                assert!((a - b).norm() < 1.0e-12, "{a} against {b}");
+            }
+        }
+    }
+
+    /// A state the period damps away is left coupled to the others by less
+    /// than the square root of the smallest number, and both solves still
+    /// invert their systems. The reflector of such a column was infinite, and
+    /// the solve read an undamped response in what it made of the matrix.
+    #[test]
+    fn a_state_that_is_damped_away_is_no_multiplier() {
+        let n = 4;
+        let matrix = [
+            0.5, 0.2, -0.3, 0.1, 1.0e-160, 0.4, 0.1, 0.2, -3.0e-160, 0.3, -0.2, 0.6, 2.0e-160, 0.1,
+            0.5, 0.3,
+        ];
+        let reduced = Monodromy::reduce(matrix.to_vec(), n);
+        let rotation = Complex64::from_polar(1.0, 0.06);
+        let rhs: Vec<Complex64> = (0..n)
+            .map(|row| Complex64::new(1.0 - row as Value, 0.25))
+            .collect();
+        for transposed in [false, true] {
+            let x = reduced
+                .solve(rotation, rhs.clone(), transposed)
+                .expect("no multiplier is near the rotation");
             let back = apply(&matrix, n, rotation, &x, transposed);
             for (a, b) in back.iter().zip(&rhs) {
                 assert!((a - b).norm() < 1.0e-12, "{a} against {b}");
