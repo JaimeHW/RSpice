@@ -27,7 +27,8 @@ def table(axis=(1, 2), volts=(.5, 1.), unit="V"):
 class Controls(unittest.TestCase):
     def test_exact_inventory(self):
         items = replay.checked_cases(replay.cases())
-        for bad in [items[:-1], items + items[:1], items[1:] + items[1:2]]:
+        renamed = [("renamed", *items[0][1:]), *items[1:]]
+        for bad in [items[:-1], items + items[:1], items[1:] + items[1:2], renamed]:
             with self.assertRaises(ValueError):
                 replay.checked_cases(bad)
 
