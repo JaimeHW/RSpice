@@ -366,375 +366,374 @@ impl Instance {
                 0.0
             }
         };
-		let Bs=staged[4]!=0.0;let B=1f64;let Bt=parameter_given[10] as u8 as f64;let Bu=parameters[10];
-		let Bx=parameter_given[11] as u8 as f64;let B0=staged[5];let A=0f64;let AP=0.01f64;
-		let AQ=1e6f64;let B6=staged[6]!=0.0;let B7=parameters[3];let B8=staged[11];let B9=staged[14];
-		let J=parameters[0];let G=parameters[22];let E=1e99f64;let U=parameters[1];let K=staged[0];
-		let AT=parameters[17];let AA=parameters[2];let CM=staged[15];let CN=staged[16]!=0.0;
-		let CO=staged[17]!=0.0;let CV=staged[18]!=0.0;let Co=staged[19]!=0.0;let C4=parameters[25];
-		let BG=parameters[24];let V=parameters[29];let W=parameters[27];let AE=parameters[37];
-		let AF=parameters[38];let BK=parameters[4];let BL=parameters[39];let BM=parameters[40];
-		let DU=staged[20];let DW=staged[21];let AI=parameters[7];let AJ=node_potentials[2];
-		let BQ=parameters[35];let Ad=-709f64;let Ae=1.216780750623423e-308f64;let C=1f64;
-		let Af=parameters[36];let BY=2.2250738585072014e-308f64;let Ba=parameters[28];
-		let Bd=parameters[26];let Aq=0.3333333333333333f64;let Du=L2([0f64;2]);let As=0f64;
-		let D6=L3([0f64;3]);let Br=0f64;
-		let mut oAS=false;
-		let mut oAU=false;
-		let mut oAV=false;
-		let mut oAW=false;
-		let mut oAX=0.0;
-		if Bs{
-		analog_finish(2, time, B);
-		}
-		let Bw;
-		if parameter_given[10]{
-		Bw=Bu;
-		}else{
-		let Bv=ctx.has_simparam("scale");
-		let Bz=if Bv{
-		let By=ctx.simparam_required("scale");
-		By
-		}else{
-		B
-		};
-		Bw=Bz;
-		}
-		let B2;
-		if parameter_given[11]{
-		B2=B0;
-		}else{
-		let B1=ctx.has_simparam("shrink");
-		let B4=if B1{
-		let B3=ctx.simparam_required("shrink");
-		B3
-		}else{
-		A
-		};
-		let B5=B-(AP*B4);
-		B2=B5;
-		}
-		let D=(B2*Bw)*AQ;
-		let S;
-		let AR;
-		let F;
-		let I;
-		let T;
-		if B8!=0.0{
-		let CC;
-		let CD;
-		let CE;
-		let CF;
-		let CG;
-		if B9!=0.0{
-		let Av=J*D;let CA=Av+G;
-		CC=A;CD=Av;CE=A;CF=A;CG=CA;
-		}else{
-		let Aw=U*D;let Z=Aw+K;let CB=Z<A;
-		if CB{
-		analog_finish(33, time, B);
-		}
-		let AS=Z>A;
-		oAS=AS;
-		let CJ;
-		let CK;
-		let CL;
-		if AS{
-		let Ay=(AT/AA)*Z;let Az=Ay-G;let CH=Az<=A;
-		if CH{
-		analog_finish(38, time, B);
-		}
-		CJ=Az;CK=AA;CL=Ay;
-		}else{
-		let A0=J*D;let CI=A0+G;
-		CJ=A0;CK=A;CL=CI;
-		}
-		CC=Aw;CD=CJ;CE=Z;CF=CK;CG=CL;
-		}
-		S=CC;AR=CD;F=CE;I=CF;T=CG;
-		}else{
-		let CP;
-		let CQ;
-		let CR;
-		let CS;
-		let CT;
-		if CM!=0.0{
-		let CW;
-		let CX;
-		let CY;
-		let CZ;
-		let Ca;
-		if CN{
-		let A2=J*D;let CU=A2+G;
-		CW=A;CX=A2;CY=A;CZ=A;Ca=CU;
-		}else{
-		let Cd;
-		let Ce;
-		let Cf;
-		let Cg;
-		let Ch;
-		if CV{
-		let A3=U*D;let Cb=A3+K;
-		Cd=A3;Ce=A;Cf=Cb;Cg=E;Ch=A;
-		}else{
-		let A4=J*D;let AB=A4+G;let Cc=AB<A;
-		if Cc{
-		analog_finish(63, time, B);
-		}
-		let AU=AB>A;
-		oAU=AU;
-		let Ck;
-		let Cl;
-		let Cm;
-		if AU{
-		let A6=(AA/AT)*AB;let A7=A6-K;let Ci=A7<=A;
-		if Ci{
-		analog_finish(68, time, B);
-		}
-		Ck=A7;Cl=A6;Cm=AA;
-		}else{
-		let A8=U*D;let Cj=A8+K;
-		Ck=A8;Cl=Cj;Cm=E;
-		}
-		Cd=Ck;Ce=A4;Cf=Cl;Cg=Cm;Ch=AB;
-		}
-		CW=Cd;CX=Ce;CY=Cf;CZ=Cg;Ca=Ch;
-		}
-		CP=CW;CQ=CX;CR=CY;CS=CZ;CT=Ca;
-		}else{
-		let Cp;
-		let Cq;
-		let Cr;
-		let Cs;
-		let Ct;
-		if CO{
-		let BA=U*D;let Cn=BA+K;
-		Cp=BA;Cq=A;Cr=Cn;Cs=E;Ct=A;
-		}else{
-		let Cw;
-		let Cx;
-		let Cy;
-		let Cz;
-		let C0;
-		if Co{
-		let BB=J*D;let Cu=BB+G;
-		Cw=A;Cx=BB;Cy=A;Cz=A;C0=Cu;
-		}else{
-		let BC=J*D;let AC=BC+G;let Cv=AC<A;
-		if Cv{
-		analog_finish(92, time, B);
-		}
-		let BE=U*D;let AD=BE+K;let AV=AC>A;
-		oAV=AV;
-		let C2;
-		if AV{
-		let C1=AD<A;
-		if C1{
-		analog_finish(97, time, B);
-		}
-		let AW=AD>A;
-		oAW=AW;
-		let C3;
-		if AW{
-		let AX=AT*(AD/AC);
-		oAX=AX;
-		C3=AX;
-		}else{
-		C3=A;
-		}
-		C2=C3;
-		}else{
-		C2=E;
-		}
-		Cw=BE;Cx=BC;Cy=AD;Cz=C2;C0=AC;
-		}
-		Cp=Cw;Cq=Cx;Cr=Cy;Cs=Cz;Ct=C0;
-		}
-		CP=Cp;CQ=Cq;CR=Cr;CS=Cs;CT=Ct;
-		}
-		S=CP;AR=CQ;F=CR;I=CS;T=CT;
-		}
-		let AY=if C4!=0.0{
-		let C5=F+BG;
-		C5
-		}else{
-		let C6=S+BG;
-		C6
-		};
-		let C7=!((AY<=A));
-		let C9;
-		if C7{
-		C9=A;
-		}else{
-		let C8=!((I>A));
-		let DB;
-		if C8{
-		DB=A;
-		}else{
-		let DA=V>A;
-		let DD=if DA{
-		B
-		}else{
-		let DC=!((!((W>A))));
-		(DC as u8 as f64)
-		};
-		let DE=!((!(DD!=0.0)));
-		DB=(DE as u8 as f64);
-		}
-		C9=DB;
-		}
-		if C9!=0.0{
-		analog_finish(113, time, B);
-		}
-		let AZ=F>A;
-		let BI;
-		let BJ;
-		if AZ{
-		let DG=if B6{
-		A
-		}else{
-		let DF=!((!(BK!=0.0)));
-		(DF as u8 as f64)
-		};
-		let DJ;
-		let DK;
-		if DG!=0.0{
-		let DH=AE+(BL/F);let DI=AF+(BM/F);
-		DJ=DH;DK=DI;
-		}else{
-		let DM=if B7!=0.0{
-		B
-		}else{
-		let DL=!((!(BK!=0.0)));
-		(DL as u8 as f64)
-		};
-		let DP;
-		let DQ;
-		if DM!=0.0{
-		let DN=AE+((0.5f64*BL)/F);let DO=AF+((0.5f64*BM)/F);
-		DP=DN;DQ=DO;
-		}else{
-		DP=AE;DQ=AF;
-		}
-		DJ=DP;DK=DQ;
-		}
-		BI=DJ;BJ=DK;
-		}else{
-		BI=AE;BJ=AF;
-		}
-		let Aa=T>A;
-		let DT;
-		let BN;
-		if Aa{
-		let DR=BI+(parameters[41]/T);let DS=BJ+(parameters[42]/T);
-		DT=DR;BN=DS;
-		}else{
-		DT=BI;BN=BJ;
-		}
-		let BO;
-		if DU!=0.0{
-		let DV=2f64*(S+AR);
-		BO=DV;
-		}else{
-		let DZ=if DW!=0.0{
-		let DX=(2f64*S)+AR;
-		DX
-		}else{
-		let DY=2f64*S;
-		DY
-		};
-		BO=DZ;
-		}
-		let BP=S*AR;let AG=(parameters[44]+(parameters[45]*BO))+(parameters[46]*BP);
-		let AH=(parameters[47]+(parameters[48]*BO))+(parameters[49]*BP);
-		let Ab=1f64* AI;let X=staged[1]+(AI*AJ);let Da=X<staged[2];
-		let De;
-		let BS;
-		if Da{
-		let Ac=(X-BQ)-B;let BR=Ac.va_exp();
-		let Db=(Ab* (if (Ac<Ad){Ae}else{C}))* (if Ac< -709.0{(Ac+709.0).va_exp()}else{BR});let Dc=BQ+BR;
-		De=Dc;BS=Db;
-		}else{
-		let Dd=X>(Af-B);
-		let Di;
-		let Dj;
-		if Dd{
-		let Ai=(Af-X)-B;let BV=Ai.va_exp();let Dg=Af-BV;
-		let Dh=(((Ab* (-1f64))* (if (Ai<Ad){Ae}else{C}))* (if Ai< -709.0{(Ai+709.0).va_exp()}else{BV}))* (-1f64);
-		Di=Dg;Dj=Dh;
-		}else{
-		Di=X;Dj=Ab;
-		}
-		De=Di;BS=Dj;
-		}
-		let Ag=(De+273.15f64)-staged[3];let BT=DT+(Ag*BN);let BU=dot2q(BS,BT,(BS* BN),Ag,C);
-		let Ah=B+(Ag*BT);let Df=Ah<0.11f64;
-		let Ak;
-		let Al;
-		if Df{
-		let Aj=(10f64*(Ah-AP))-B;let BW=Aj.va_exp();
-		let Dk=(((BU* 10f64)* (if (Aj<Ad){Ae}else{C}))* (if Aj< -709.0{(Aj+709.0).va_exp()}else{BW}))* 0.1f64;
-		let Dl=AP+(0.1f64*BW);
-		Ak=Dl;Al=Dk;
-		}else{
-		Ak=Ah;Al=BU;
-		}
-		let BX=I*Ak;let Dm=Al* I;
-		let L=node_potentials[0]-node_potentials[1];let AK=L2([1f64,0.0])- L2([0.0,1f64]);
-		let Am=!((I>A));
-		let Do;
-		if Am{
-		Do=A;
-		}else{
-		let Dn=V>A;
-		let Dq=if Dn{
-		B
-		}else{
-		let Dp=!((!((W>A))));
-		(Dp as u8 as f64)
-		};
-		let Dr=!((!(Dq!=0.0)));
-		Do=(Dr as u8 as f64);
-		}
-		let AM;
-		let Dv;
-		if Do!=0.0{
-		let An=L/AY;let BZ=AK/ AY;let AL=Ba*An;let Bb=BZ* Ba;let Bc=(B+(AL*AL)).sqrt();
-		let M=Bd*(An.abs());let Ao=(BZ* ((2f64*((An>0f64) as u8 as f64))-C))* Bd;let Be=M*M;
-		let Ap=B+(Be*M);let Bf=Ap+(((Ap==0f64) as u8 as f64)*BY);
-		let Ds=(((B-V)-W)+(V*Bc))+(W*(Ap.va_powf(Aq)));
-		let Dt=((Bb.dot2q(AL,Bb,AL,C)/ (2f64*Bc))* V)+ (Ao.dot2q(M,Ao,M,C).dot2q(M,Ao,Be,C).product_div((Aq*(Bf.va_powf(Aq))),Bf)* W);
-		AM=Ds;Dv=Dt;
-		}else{
-		AM=B;Dv=Du;
-		}
-		let Y=BX*AM;let Bg=Dv* BX;let H=L/Y;let Ar=(H.abs())<BY;
-		let N=L3([AK[0],AK[1],0.0]).dot2q(C,((L3([0.0,0.0,(Dm* AM)])+ L3([Bg[0],Bg[1],0.0]))* (if Ar{6.441148769597133e-232f64}else{C})),(-(if Ar{((L*(if Ar{1.552518092300709e231f64}else{C}))/Y)}else{H})),Y);
-		let Bh=-L;let Bi=AK* (-1f64);let Dw=Bh*H;let Dx=L3([Bi[0],Bi[1],0.0]).dot2q(H,N,Bh,C);
-		let Dy=AJ*AG;let Dz=1f64* AG;
-		let D0=AJ*AH;let D1=1f64* AH;let O=A+H;
-		let P;
-		let Q;
-		let R;
-		let D7;
-		let At;
-		let D8;
-		if AI!=0.0{
-		let D2=A+Dy;let D3=A+Dw;
-		P=D2;Q=D3;R=A;D7=Dz;At=Dx;D8=As;
-		}else{
-		let D4=1f64* AQ;let D5=A+(AQ*AJ);
-		P=A;Q=A;R=D5;D7=As;At=D6;D8=D4;
-		}
-		let AN;
-		let D9;
-		if AI!=0.0{
-		AN=D0;D9=D1;
-		}else{
-		AN=A;D9=As;
-		}
-		let Bj=N[0];let Bk=N[1];let Bl=N[2];let Bm=D7;let Bn=At[0];let Bo=At[1];let Bp=At[2];let Bq=D8;
-		let AO=D9;
+	let Bt=staged[4]!=0.0;let B=1f64;let Bu=parameter_given[10] as u8 as f64;let Bv=parameters[10];
+	let By=parameter_given[11] as u8 as f64;let B1=staged[5];let A=0f64;let AP=0.01f64;
+	let AQ=1e6f64;let B7=staged[6]!=0.0;let B8=parameters[3];let B9=staged[11];let CA=staged[14];
+	let J=parameters[0];let G=parameters[22];let E=1e99f64;let U=parameters[1];let K=staged[0];
+	let AT=parameters[17];let AA=parameters[2];let CN=staged[15];let CO=staged[16]!=0.0;
+	let CP=staged[17]!=0.0;let CW=staged[18]!=0.0;let Cp=staged[19]!=0.0;let C5=parameters[25];
+	let BH=parameters[24];let V=parameters[29];let W=parameters[27];let AE=parameters[37];
+	let AF=parameters[38];let BL=parameters[4];let BM=parameters[39];let BN=parameters[40];
+	let DV=staged[20];let DX=staged[21];let AI=parameters[7];let AJ=node_potentials[2];
+	let BR=parameters[35];let Ad=-709f64;let Ae=1.216780750623423e-308f64;let C=1f64;
+	let Af=parameters[36];let BZ=2.2250738585072014e-308f64;let Ao=parameters[28];
+	let Be=parameters[26];let Ar=0.3333333333333333f64;let Dv=L2([0f64;2]);let At=0f64;
+	let D7=L3([0f64;3]);let Bs=0f64;
+	let mut oAS=false;
+	let mut oAU=false;
+	let mut oAV=false;
+	let mut oAW=false;
+	let mut oAX=0.0;
+	if Bt{
+	analog_finish(2, time, B);
+	}
+	let Bx;
+	if parameter_given[10]{
+	Bx=Bv;
+	}else{
+	let Bw=ctx.has_simparam("scale");
+	let B0=if Bw{
+	let Bz=ctx.simparam_required("scale");
+	Bz
+	}else{
+	B
+	};
+	Bx=B0;
+	}
+	let B3;
+	if parameter_given[11]{
+	B3=B1;
+	}else{
+	let B2=ctx.has_simparam("shrink");
+	let B5=if B2{
+	let B4=ctx.simparam_required("shrink");
+	B4
+	}else{
+	A
+	};
+	let B6=B-(AP*B5);
+	B3=B6;
+	}
+	let D=(B3*Bx)*AQ;
+	let S;
+	let AR;
+	let F;
+	let I;
+	let T;
+	if B9!=0.0{
+	let CD;
+	let CE;
+	let CF;
+	let CG;
+	let CH;
+	if CA!=0.0{
+	let Aw=J*D;let CB=Aw+G;
+	CD=A;CE=Aw;CF=A;CG=A;CH=CB;
+	}else{
+	let Ax=U*D;let Z=Ax+K;let CC=Z<A;
+	if CC{
+	analog_finish(33, time, B);
+	}
+	let AS=Z>A;
+	oAS=AS;
+	let CK;
+	let CL;
+	let CM;
+	if AS{
+	let Az=(AT/AA)*Z;let A0=Az-G;let CI=A0<=A;
+	if CI{
+	analog_finish(38, time, B);
+	}
+	CK=A0;CL=AA;CM=Az;
+	}else{
+	let A1=J*D;let CJ=A1+G;
+	CK=A1;CL=A;CM=CJ;
+	}
+	CD=Ax;CE=CK;CF=Z;CG=CL;CH=CM;
+	}
+	S=CD;AR=CE;F=CF;I=CG;T=CH;
+	}else{
+	let CQ;
+	let CR;
+	let CS;
+	let CT;
+	let CU;
+	if CN!=0.0{
+	let CX;
+	let CY;
+	let CZ;
+	let Ca;
+	let Cb;
+	if CO{
+	let A3=J*D;let CV=A3+G;
+	CX=A;CY=A3;CZ=A;Ca=A;Cb=CV;
+	}else{
+	let Ce;
+	let Cf;
+	let Cg;
+	let Ch;
+	let Ci;
+	if CW{
+	let A4=U*D;let Cc=A4+K;
+	Ce=A4;Cf=A;Cg=Cc;Ch=E;Ci=A;
+	}else{
+	let A5=J*D;let AB=A5+G;let Cd=AB<A;
+	if Cd{
+	analog_finish(63, time, B);
+	}
+	let AU=AB>A;
+	oAU=AU;
+	let Cl;
+	let Cm;
+	let Cn;
+	if AU{
+	let A7=(AA/AT)*AB;let A8=A7-K;let Cj=A8<=A;
+	if Cj{
+	analog_finish(68, time, B);
+	}
+	Cl=A8;Cm=A7;Cn=AA;
+	}else{
+	let A9=U*D;let Ck=A9+K;
+	Cl=A9;Cm=Ck;Cn=E;
+	}
+	Ce=Cl;Cf=A5;Cg=Cm;Ch=Cn;Ci=AB;
+	}
+	CX=Ce;CY=Cf;CZ=Cg;Ca=Ch;Cb=Ci;
+	}
+	CQ=CX;CR=CY;CS=CZ;CT=Ca;CU=Cb;
+	}else{
+	let Cq;
+	let Cr;
+	let Cs;
+	let Ct;
+	let Cu;
+	if CP{
+	let BB=U*D;let Co=BB+K;
+	Cq=BB;Cr=A;Cs=Co;Ct=E;Cu=A;
+	}else{
+	let Cx;
+	let Cy;
+	let Cz;
+	let C0;
+	let C1;
+	if Cp{
+	let BC=J*D;let Cv=BC+G;
+	Cx=A;Cy=BC;Cz=A;C0=A;C1=Cv;
+	}else{
+	let BD=J*D;let AC=BD+G;let Cw=AC<A;
+	if Cw{
+	analog_finish(92, time, B);
+	}
+	let BF=U*D;let AD=BF+K;let AV=AC>A;
+	oAV=AV;
+	let C3;
+	if AV{
+	let C2=AD<A;
+	if C2{
+	analog_finish(97, time, B);
+	}
+	let AW=AD>A;
+	oAW=AW;
+	let C4;
+	if AW{
+	let AX=AT*(AD/AC);
+	oAX=AX;
+	C4=AX;
+	}else{
+	C4=A;
+	}
+	C3=C4;
+	}else{
+	C3=E;
+	}
+	Cx=BF;Cy=BD;Cz=AD;C0=C3;C1=AC;
+	}
+	Cq=Cx;Cr=Cy;Cs=Cz;Ct=C0;Cu=C1;
+	}
+	CQ=Cq;CR=Cr;CS=Cs;CT=Ct;CU=Cu;
+	}
+	S=CQ;AR=CR;F=CS;I=CT;T=CU;
+	}
+	let AY=if C5!=0.0{
+	let C6=F+BH;
+	C6
+	}else{
+	let C7=S+BH;
+	C7
+	};
+	let C8=!((AY<=A));
+	let DA;
+	if C8{
+	DA=A;
+	}else{
+	let C9=!((I>A));
+	let DC;
+	if C9{
+	DC=A;
+	}else{
+	let DB=V>A;
+	let DE=if DB{
+	B
+	}else{
+	let DD=!((!((W>A))));
+	(DD as u8 as f64)
+	};
+	let DF=!((!(DE!=0.0)));
+	DC=(DF as u8 as f64);
+	}
+	DA=DC;
+	}
+	if DA!=0.0{
+	analog_finish(113, time, B);
+	}
+	let AZ=F>A;
+	let BJ;
+	let BK;
+	if AZ{
+	let DH=if B7{
+	A
+	}else{
+	let DG=!((!(BL!=0.0)));
+	(DG as u8 as f64)
+	};
+	let DK;
+	let DL;
+	if DH!=0.0{
+	let DI=AE+(BM/F);let DJ=AF+(BN/F);
+	DK=DI;DL=DJ;
+	}else{
+	let DN=if B8!=0.0{
+	B
+	}else{
+	let DM=!((!(BL!=0.0)));
+	(DM as u8 as f64)
+	};
+	let DQ;
+	let DR;
+	if DN!=0.0{
+	let DO=AE+((0.5f64*BM)/F);let DP=AF+((0.5f64*BN)/F);
+	DQ=DO;DR=DP;
+	}else{
+	DQ=AE;DR=AF;
+	}
+	DK=DQ;DL=DR;
+	}
+	BJ=DK;BK=DL;
+	}else{
+	BJ=AE;BK=AF;
+	}
+	let Aa=T>A;
+	let DU;
+	let BO;
+	if Aa{
+	let DS=BJ+(parameters[41]/T);let DT=BK+(parameters[42]/T);
+	DU=DS;BO=DT;
+	}else{
+	DU=BJ;BO=BK;
+	}
+	let BP;
+	if DV!=0.0{
+	let DW=2f64*(S+AR);
+	BP=DW;
+	}else{
+	let Da=if DX!=0.0{
+	let DY=(2f64*S)+AR;
+	DY
+	}else{
+	let DZ=2f64*S;
+	DZ
+	};
+	BP=Da;
+	}
+	let BQ=S*AR;let AG=(parameters[44]+(parameters[45]*BP))+(parameters[46]*BQ);
+	let AH=(parameters[47]+(parameters[48]*BP))+(parameters[49]*BQ);
+	let Ab=1f64*AI;let X=staged[1]+(AI*AJ);let Db=X<staged[2];
+	let Df;
+	let BT;
+	if Db{
+	let Ac=(X-BR)-B;let BS=Ac.va_exp();
+	let Dc=(Ab*(if (Ac<Ad){Ae}else{C}))*(if Ac< -709.0{(Ac+709.0).va_exp()}else{BS});let Dd=BR+BS;
+	Df=Dd;BT=Dc;
+	}else{
+	let De=X>(Af-B);
+	let Dj;
+	let Dk;
+	if De{
+	let Ai=(Af-X)-B;let BW=Ai.va_exp();let Dh=Af-BW;
+	let Di=(((Ab*(-1f64))*(if (Ai<Ad){Ae}else{C}))*(if Ai< -709.0{(Ai+709.0).va_exp()}else{BW}))*(-1f64);
+	Dj=Dh;Dk=Di;
+	}else{
+	Dj=X;Dk=Ab;
+	}
+	Df=Dj;BT=Dk;
+	}
+	let Ag=(Df+273.15f64)-staged[3];let BU=DU+(Ag*BO);let BV=dot2q(BT,BU,(BT*BO),Ag,C);
+	let Ah=B+(Ag*BU);let Dg=Ah<0.11f64;
+	let Ak;
+	let Al;
+	if Dg{
+	let Aj=(10f64*(Ah-AP))-B;let BX=Aj.va_exp();
+	let Dl=(((BV*10f64)*(if (Aj<Ad){Ae}else{C}))*(if Aj< -709.0{(Aj+709.0).va_exp()}else{BX}))*0.1f64;
+	let Dm=AP+(0.1f64*BX);
+	Ak=Dm;Al=Dl;
+	}else{
+	Ak=Ah;Al=BV;
+	}
+	let BY=I*Ak;let Dn=Al*I;
+	let L=node_potentials[0]-node_potentials[1];let AK=L2([1f64,0.0])-L2([0.0,1f64]);
+	let Am=!((I>A));
+	let Dp;
+	if Am{
+	Dp=A;
+	}else{
+	let Do=V>A;
+	let Dr=if Do{
+	B
+	}else{
+	let Dq=!((!((W>A))));
+	(Dq as u8 as f64)
+	};
+	let Ds=!((!(Dr!=0.0)));
+	Dp=(Ds as u8 as f64);
+	}
+	let AM;
+	let Dw;
+	if Dp!=0.0{
+	let An=L/AY;let Ba=AK/AY;let AL=Ao*An;let Bb=Ba*Ao;let Bc=(B+(AL*AL)).sqrt();let Bd=!(Ao!=0.0);
+	let M=Be*An.abs();let Ap=(Ba*((2f64*((An>0f64) as u8 as f64))-C))*Be;let Bf=M*M;let Aq=B+(Bf*M);
+	let Bg=Aq+(((Aq==0f64) as u8 as f64)*BZ);let Dt=(((B-V)-W)+(V*Bc))+(W*Aq.va_powf(Ar));
+	let Du=((Bb.dot2q(AL,Bb,AL,C)/(2f64*(if (Bd&&Bd){C}else{Bc})))*V)+(Ap.dot2q(M,Ap,M,C).dot2q(M,Ap,Bf,C).product_div((Ar*Bg.va_powf(Ar)),Bg)*W);
+	AM=Dt;Dw=Du;
+	}else{
+	AM=B;Dw=Dv;
+	}
+	let Y=BY*AM;let Bh=Dw*BY;let H=L/Y;let As=H.abs()<BZ;
+	let N=L3([AK[0],AK[1],0.0]).dot2q(C,((L3([0.0,0.0,(Dn*AM)])+L3([Bh[0],Bh[1],0.0]))*(if As{6.441148769597133e-232f64}else{C})),(-(if As{((L*(if As{1.552518092300709e231f64}else{C}))/Y)}else{H})),Y);
+	let Bi=-L;let Bj=AK*(-1f64);let Dx=Bi*H;let Dy=L3([Bj[0],Bj[1],0.0]).dot2q(H,N,Bi,C);
+	let Dz=AJ*AG;let D0=1f64*AG;
+	let D1=AJ*AH;let D2=1f64*AH;let O=A+H;
+	let P;
+	let Q;
+	let R;
+	let D8;
+	let Au;
+	let D9;
+	if AI!=0.0{
+	let D3=A+Dz;let D4=A+Dx;
+	P=D3;Q=D4;R=A;D8=D0;Au=Dy;D9=At;
+	}else{
+	let D5=1f64*AQ;let D6=A+(AQ*AJ);
+	P=A;Q=A;R=D6;D8=At;Au=D7;D9=D5;
+	}
+	let AN;
+	let EA;
+	if AI!=0.0{
+	AN=D1;EA=D2;
+	}else{
+	AN=A;EA=At;
+	}
+	let Bk=N[0];let Bl=N[1];let Bm=N[2];let Bn=D8;let Bo=Au[0];let Bp=Au[1];let Bq=Au[2];let Br=D9;
+	let AO=EA;
         if ctx.evaluation_failed() { return; }
         {
             let record = &mut *self.canonical_output_record;
@@ -766,7 +765,7 @@ impl Instance {
             Some(1),
             multiplicity * (O),
             [0, 1, 2],
-            [Bj, Bk, Bl],
+            [Bk, Bl, Bm],
             [],
             [],
             multiplicity,
@@ -776,7 +775,7 @@ impl Instance {
             None,
             multiplicity * (P),
             [2],
-            [Bm],
+            [Bn],
             [],
             [],
             multiplicity,
@@ -786,7 +785,7 @@ impl Instance {
             None,
             multiplicity * (Q),
             [0, 1, 2],
-            [Bn, Bo, Bp],
+            [Bo, Bp, Bq],
             [],
             [],
             multiplicity,
@@ -796,7 +795,7 @@ impl Instance {
             None,
             multiplicity * (R),
             [2],
-            [Bq],
+            [Br],
             [],
             [],
             multiplicity,
@@ -884,108 +883,108 @@ impl Instance {
         let multiplicity = self.multiplicity;
         let staged = &*self.canonical_staged;
         let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2])];
-		let A=0f64;let C=1f64;let V=staged[11];let J=parameters[2];let W=staged[14];let B=1e99f64;
-		let X=o2;let Z=staged[15];let AA=staged[16]!=0.0;let AB=staged[18]!=0.0;let AC=o6;
-		let AE=staged[17]!=0.0;let AF=staged[19]!=0.0;let AG=o9;let AH=o10;let K=o12;let F=o13;
-		let L=o15;let M=o18;let N=node_potentials[2];let D=o20;let AT=o21;let AU=o23;let E=o24;
-		let G;
-		if V!=0.0{
-		let AJ;
-		if W!=0.0{
-		AJ=B;
-		}else{
-		let AK=if X{
-		let Y=C/J;
-		Y
-		}else{
-		B
-		};
-		AJ=AK;
-		}
-		G=AJ;
-		}else{
-		let AL;
-		if Z!=0.0{
-		let AM;
-		if AA{
-		AM=B;
-		}else{
-		let AN;
-		if AB{
-		AN=A;
-		}else{
-		let AO=if AC{
-		let AD=C/J;
-		AD
-		}else{
-		A
-		};
-		AN=AO;
-		}
-		AM=AN;
-		}
-		AL=AM;
-		}else{
-		let AP;
-		if AE{
-		AP=A;
-		}else{
-		let AQ;
-		if AF{
-		AQ=B;
-		}else{
-		let AR;
-		if AG{
-		let AS=if AH{
-		let AI=C/o11;
-		AI
-		}else{
-		B
-		};
-		AR=AS;
-		}else{
-		AR=A;
-		}
-		AQ=AR;
-		}
-		AP=AQ;
-		}
-		AL=AP;
-		}
-		G=AL;
-		}
-		let H=G/o19;let I=(H.abs())<2.2250738585072014e-308f64;
-		let Ae=muldiv((o25* (if I{6.441148769597133e-232f64}else{1f64})),(-(if I{((G*(if I{1.552518092300709e231f64}else{1f64}))/o19)}else{H})),o19);
-		let O=E*D;
-		let AW=if AT{
-		A
-		}else{
-		let AV=!((!((G>A))));
-		(AV as u8 as f64)
-		};
-		let T;
-		let U;
-		if AW!=0.0{
-		let AX=ctx.checked_derivative_value(E, o26[0]);let AY=ctx.checked_derivative_value(H, Ae);
-		let P=(D*AY)/(o17*o22);let Q=C-(D*P);let AZ=Q!=A;
-		let R=if AZ{
-		let Aa=(AX+(E*P))/Q;
-		Aa
-		}else{
-		B
-		};
-		let Ab=R!=A;
-		let Ad=if Ab{
-		let Ac=C/R;
-		Ac
-		}else{
-		B
-		};
-		T=AU;U=Ad;
-		}else{
-		T=F;U=F;
-		}
-		let S=C/o17;
+	let A=0f64;let C=1f64;let V=staged[11];let J=parameters[2];let W=staged[14];let B=1e99f64;
+	let X=o2;let Z=staged[15];let AA=staged[16]!=0.0;let AB=staged[18]!=0.0;let AC=o6;
+	let AE=staged[17]!=0.0;let AF=staged[19]!=0.0;let AG=o9;let AH=o10;let K=o12;let F=o13;
+	let L=o15;let M=o18;let N=node_potentials[2];let D=o20;let AT=o21;let AU=o23;let E=o24;
+	let G;
+	if V!=0.0{
+	let AJ;
+	if W!=0.0{
+	AJ=B;
+	}else{
+	let AK=if X{
+	let Y=C/J;
+	Y
+	}else{
+	B
+	};
+	AJ=AK;
+	}
+	G=AJ;
+	}else{
+	let AL;
+	if Z!=0.0{
+	let AM;
+	if AA{
+	AM=B;
+	}else{
+	let AN;
+	if AB{
+	AN=A;
+	}else{
+	let AO=if AC{
+	let AD=C/J;
+	AD
+	}else{
+	A
+	};
+	AN=AO;
+	}
+	AM=AN;
+	}
+	AL=AM;
+	}else{
+	let AP;
+	if AE{
+	AP=A;
+	}else{
+	let AQ;
+	if AF{
+	AQ=B;
+	}else{
+	let AR;
+	if AG{
+	let AS=if AH{
+	let AI=C/o11;
+	AI
+	}else{
+	B
+	};
+	AR=AS;
+	}else{
+	AR=A;
+	}
+	AQ=AR;
+	}
+	AP=AQ;
+	}
+	AL=AP;
+	}
+	G=AL;
+	}
+	let H=G/o19;let I=H.abs()<2.2250738585072014e-308f64;
+	let Ae=muldiv((o25*(if I{6.441148769597133e-232f64}else{1f64})),(-(if I{((G*(if I{1.552518092300709e231f64}else{1f64}))/o19)}else{H})),o19);
+	let O=E*D;
+	let AW=if AT{
+	A
+	}else{
+	let AV=!((!((G>A))));
+	(AV as u8 as f64)
+	};
+	let T;
+	let U;
+	if AW!=0.0{
+	let AX=ctx.checked_derivative_value(E, o26[0]);let AY=ctx.checked_derivative_value(H, Ae);
+	let P=(D*AY)/(o17*o22);let Q=C-(D*P);let AZ=Q!=A;
+	let R=if AZ{
+	let Aa=(AX+(E*P))/Q;
+	Aa
+	}else{
+	B
+	};
+	let Ab=R!=A;
+	let Ad=if Ab{
+	let Ac=C/R;
+	Ac
+	}else{
+	B
+	};
+	T=AU;U=Ad;
+	}else{
+	T=F;U=F;
+	}
+	let S=C/o17;
         outputs[0] = D;
         outputs[1] = (E) * self.multiplicity;
         outputs[2] = (O) * self.multiplicity;

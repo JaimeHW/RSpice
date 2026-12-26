@@ -55,334 +55,334 @@ impl Instance {
 		let parameter_given = &*self.param_given;
 		let staged = &prepared[..];
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2])];
-		let A=0f64;let B=1f64;let Aq=parameter_given[10] as u8 as f64;let Ar=parameters[10];
-		let Av=parameter_given[11] as u8 as f64;let O=0.01f64;let Aw=staged[5];let A3=parameters[3];
-		let A4=staged[6]!=0.0;let AD=parameters[4];let A5=staged[11];let G=parameters[2];
-		let J=parameters[1];let A6=staged[14];let H=parameters[0];let E=parameters[22];let D=1e99f64;
-		let I=staged[0];let Q=parameters[17];let BC=staged[15];let BD=staged[16]!=0.0;
-		let BF=staged[18]!=0.0;let BL=staged[17]!=0.0;let BN=staged[19]!=0.0;let Bg=parameters[25];
-		let AS=parameters[24];let W=parameters[29];let X=parameters[27];let M=parameters[37];
-		let N=parameters[38];let AV=parameters[39];let AW=parameters[40];let Aa=parameters[35];
-		let Y=parameters[36];let Cp=staged[22]!=0.0;let Al=parameters[31];let Ap=parameters[32];
-		let A2;
-		if parameter_given[10]{
-		A2=Ar;
-		}else{
-		let As=ctx.has_simparam("scale");
-		let Au=if As{
-		let At=ctx.simparam_required("scale");
-		At
-		}else{
-		B
-		};
-		A2=Au;
-		}
-		let A1;
-		if parameter_given[11]{
-		A1=Aw;
-		}else{
-		let Ax=ctx.has_simparam("shrink");
-		let Az=if Ax{
-		let Ay=ctx.simparam_required("shrink");
-		Ay
-		}else{
-		A
-		};
-		let A0=B-(O*Az);
-		A1=A0;
-		}
-		let C=(A1*A2)*1e6f64;
-		let U;
-		let V;
-		let F;
-		let AT;
-		let K;
-		let Ad;
-		if A5!=0.0{
-		let BS;
-		let BZ;
-		let Bh;
-		let Br;
-		let B9;
-		let CX;
-		if A6!=0.0{
-		let AE=H*C;let A7=AE+E;
-		BS=A;BZ=AE;Bh=A;Br=A;B9=A7;CX=D;
-		}else{
-		let AF=J*C;let P=AF+I;
-		let A8=P>A;
-		let Ba;
-		let Bs;
-		let CA;
-		let CY;
-		if A8{
-		let AG=(Q/G)*P;let A9=AG-E;
-		let BA=B/G;
-		Ba=A9;Bs=G;CA=AG;CY=BA;
-		}else{
-		let AH=H*C;let BB=AH+E;
-		Ba=AH;Bs=A;CA=BB;CY=D;
-		}
-		BS=AF;BZ=Ba;Bh=P;Br=Bs;B9=CA;CX=CY;
-		}
-		U=BS;V=BZ;F=Bh;AT=Br;K=B9;Ad=CX;
-		}else{
-		let BT;
-		let Bb;
-		let Bi;
-		let Bt;
-		let CB;
-		let CZ;
-		if BC!=0.0{
-		let BU;
-		let Bc;
-		let Bj;
-		let Bu;
-		let CC;
-		let Ca;
-		if BD{
-		let AI=H*C;let BE=AI+E;
-		BU=A;Bc=AI;Bj=A;Bu=A;CC=BE;Ca=D;
-		}else{
-		let BV;
-		let Bd;
-		let Bk;
-		let Bv;
-		let CD;
-		let Cb;
-		if BF{
-		let AJ=J*C;let BG=AJ+I;
-		BV=AJ;Bd=A;Bk=BG;Bv=D;CD=A;Cb=A;
-		}else{
-		let AK=H*C;let R=AK+E;
-		let BH=R>A;
-		let BW;
-		let Bl;
-		let Bw;
-		let Cc;
-		if BH{
-		let AL=(G/Q)*R;let BI=AL-I;
-		let BJ=B/G;
-		BW=BI;Bl=AL;Bw=G;Cc=BJ;
-		}else{
-		let AM=J*C;let BK=AM+I;
-		BW=AM;Bl=BK;Bw=D;Cc=A;
-		}
-		BV=BW;Bd=AK;Bk=Bl;Bv=Bw;CD=R;Cb=Cc;
-		}
-		BU=BV;Bc=Bd;Bj=Bk;Bu=Bv;CC=CD;Ca=Cb;
-		}
-		BT=BU;Bb=Bc;Bi=Bj;Bt=Bu;CB=CC;CZ=Ca;
-		}else{
-		let BX;
-		let Be;
-		let Bm;
-		let Bx;
-		let CE;
-		let Cd;
-		if BL{
-		let AN=J*C;let BM=AN+I;
-		BX=AN;Be=A;Bm=BM;Bx=D;CE=A;Cd=A;
-		}else{
-		let BY;
-		let Bf;
-		let Bn;
-		let By;
-		let CF;
-		let Ce;
-		if BN{
-		let AO=H*C;let BO=AO+E;
-		BY=A;Bf=AO;Bn=A;By=A;CF=BO;Ce=D;
-		}else{
-		let AP=H*C;let S=AP+E;
-		let AQ=J*C;let T=AQ+I;let BP=S>A;
-		let Bz;
-		let Cf;
-		if BP{
-		let BQ=T>A;
-		let B0;
-		let Cg;
-		if BQ{
-		let AR=Q*(T/S);let BR=B/AR;
-		B0=AR;Cg=BR;
-		}else{
-		B0=A;Cg=D;
-		}
-		Bz=B0;Cf=Cg;
-		}else{
-		Bz=D;Cf=A;
-		}
-		BY=AQ;Bf=AP;Bn=T;By=Bz;CF=S;Ce=Cf;
-		}
-		BX=BY;Be=Bf;Bm=Bn;Bx=By;CE=CF;Cd=Ce;
-		}
-		BT=BX;Bb=Be;Bi=Bm;Bt=Bx;CB=CE;CZ=Cd;
-		}
-		U=BT;V=Bb;F=Bi;AT=Bt;K=CB;Ad=CZ;
-		}
-		let Bq=if Bg!=0.0{
-		let Bo=F+AS;
-		Bo
-		}else{
-		let Bp=U+AS;
-		Bp
-		};
-		let AU=F>A;
-		let AY;
-		let AZ;
-		if AU{
-		let B2=if A4{
-		A
-		}else{
-		let B1=!((!(AD!=0.0)));
-		(B1 as u8 as f64)
-		};
-		let CG;
-		let CJ;
-		if B2!=0.0{
-		let B3=M+(AV/F);let B4=N+(AW/F);
-		CG=B3;CJ=B4;
-		}else{
-		let B6=if A3!=0.0{
-		B
-		}else{
-		let B5=!((!(AD!=0.0)));
-		(B5 as u8 as f64)
-		};
-		let CH;
-		let CK;
-		if B6!=0.0{
-		let B7=M+((0.5f64*AV)/F);let B8=N+((0.5f64*AW)/F);
-		CH=B7;CK=B8;
-		}else{
-		CH=M;CK=N;
-		}
-		CG=CH;CJ=CK;
-		}
-		AY=CG;AZ=CJ;
-		}else{
-		AY=M;AZ=N;
-		}
-		let AX=K>A;
-		let CS;
-		let CT;
-		if AX{
-		let CI=AY+(parameters[41]/K);let CL=AZ+(parameters[42]/K);
-		CS=CI;CT=CL;
-		}else{
-		CS=AY;CT=AZ;
-		}
-		let L=staged[1]+(parameters[7]*node_potentials[2]);let CM=L<staged[2];
-		let CQ;
-		if CM{
-		let CN=Aa+(((L-Aa)-B).va_exp());
-		CQ=CN;
-		}else{
-		let CO=L>(Y-B);
-		let CR=if CO{
-		let CP=Y-(((Y-L)-B).va_exp());
-		CP
-		}else{
-		L
-		};
-		CQ=CR;
-		}
-		let Ab=CQ+273.15f64;let Z=Ab-staged[3];let AA=B+(Z*(CS+(Z*CT)));let CU=AA<0.11f64;
-		let Ac=if CU{
-		let CV=O+(0.1f64*(((10f64*(AA-O))-B).va_exp()));
-		CV
-		}else{
-		AA
-		};
-		let CW=AT*Ac;let Ch=Ad/Ac;let Ae=(B+(Z*parameters[43]))*parameters[30];let Ci=Ae<A;
-		let Ak=if Ci{
-		A
-		}else{
-		Ae
-		};
-		let Af=node_potentials[0]-node_potentials[1];let Ag=!((AT>A));
-		let Cn;
-		if Ag{
-		Cn=A;
-		}else{
-		let Cj=W>A;
-		let Cl=if Cj{
-		B
-		}else{
-		let Ck=!((!((X>A))));
-		(Ck as u8 as f64)
-		};
-		let Cm=!((!(Cl!=0.0)));
-		Cn=(Cm as u8 as f64);
-		}
-		let Aj=if Cn!=0.0{
-		let Ah=Af/Bq;let Ai=parameters[28]*Ah;let AB=parameters[26]*(Ah.abs());
-		let Co=(((B-W)-X)+(W*((B+(Ai*Ai)).sqrt())))+(X*((B+((AB*AB)*AB)).va_powf(0.3333333333333333f64)));
-		Co
-		}else{
-		B
-		};
-		let AC=Af/(CW*Aj);
-		let Cs;
-		if Cp{
-		Cs=A;
-		}else{
-		let Cr=if Ag{
-		A
-		}else{
-		let Cq=!((!((Ad>A))));
-		(Cq as u8 as f64)
-		};
-		Cs=Cr;
-		}
-		let An;
-		let Ao;
-		if Cs!=0.0{
-		let Ct=((5.522602e-23f64*Ab)*Ch)/Aj;let Cu=!(parameters[33]!=0.0);
-		let Cy;
-		if Cu{
-		Cy=A;
-		}else{
-		let Cv=!(AU);
-		let Cx=if Cv{
-		A
-		}else{
-		let Cw=!((!(AX)));
-		(Cw as u8 as f64)
-		};
-		Cy=Cx;
-		}
-		let Am;
-		if Cy!=0.0{
-		let Cz=((Ak*(((AC/K).abs()).va_powf(Al)))*K)/F;
-		Am=Cz;
-		}else{
-		let C0=!((U>A));
-		let C2=if C0{
-		A
-		}else{
-		let C1=!((!((V>A))));
-		(C1 as u8 as f64)
-		};
-		let C5=if C2!=0.0{
-		let C3=((Ak*(((AC/V).abs()).va_powf(Al)))*V)/U;
-		C3
-		}else{
-		A
-		};
-		Am=C5;
-		}
-		let C4=AC<A;
-		let C7=if C4{
-		let C6=-Am;
-		C6
-		}else{
-		Am
-		};
-		An=Ct;Ao=C7;
-		}else{
-		An=A;Ao=A;
-		}
+	let A=0f64;let B=1f64;let Aq=parameter_given[10] as u8 as f64;let Ar=parameters[10];
+	let Av=parameter_given[11] as u8 as f64;let O=0.01f64;let Aw=staged[5];let A3=parameters[3];
+	let A4=staged[6]!=0.0;let AD=parameters[4];let A5=staged[11];let G=parameters[2];
+	let J=parameters[1];let A6=staged[14];let H=parameters[0];let E=parameters[22];let D=1e99f64;
+	let I=staged[0];let Q=parameters[17];let BC=staged[15];let BD=staged[16]!=0.0;
+	let BF=staged[18]!=0.0;let BL=staged[17]!=0.0;let BN=staged[19]!=0.0;let Bg=parameters[25];
+	let AS=parameters[24];let W=parameters[29];let X=parameters[27];let M=parameters[37];
+	let N=parameters[38];let AV=parameters[39];let AW=parameters[40];let Aa=parameters[35];
+	let Y=parameters[36];let Cp=staged[22]!=0.0;let Al=parameters[31];let Ap=parameters[32];
+	let A2;
+	if parameter_given[10]{
+	A2=Ar;
+	}else{
+	let As=ctx.has_simparam("scale");
+	let Au=if As{
+	let At=ctx.simparam_required("scale");
+	At
+	}else{
+	B
+	};
+	A2=Au;
+	}
+	let A1;
+	if parameter_given[11]{
+	A1=Aw;
+	}else{
+	let Ax=ctx.has_simparam("shrink");
+	let Az=if Ax{
+	let Ay=ctx.simparam_required("shrink");
+	Ay
+	}else{
+	A
+	};
+	let A0=B-(O*Az);
+	A1=A0;
+	}
+	let C=(A1*A2)*1e6f64;
+	let U;
+	let V;
+	let F;
+	let AT;
+	let K;
+	let Ad;
+	if A5!=0.0{
+	let BS;
+	let BZ;
+	let Bh;
+	let Br;
+	let B9;
+	let CX;
+	if A6!=0.0{
+	let AE=H*C;let A7=AE+E;
+	BS=A;BZ=AE;Bh=A;Br=A;B9=A7;CX=D;
+	}else{
+	let AF=J*C;let P=AF+I;
+	let A8=P>A;
+	let Ba;
+	let Bs;
+	let CA;
+	let CY;
+	if A8{
+	let AG=(Q/G)*P;let A9=AG-E;
+	let BA=B/G;
+	Ba=A9;Bs=G;CA=AG;CY=BA;
+	}else{
+	let AH=H*C;let BB=AH+E;
+	Ba=AH;Bs=A;CA=BB;CY=D;
+	}
+	BS=AF;BZ=Ba;Bh=P;Br=Bs;B9=CA;CX=CY;
+	}
+	U=BS;V=BZ;F=Bh;AT=Br;K=B9;Ad=CX;
+	}else{
+	let BT;
+	let Bb;
+	let Bi;
+	let Bt;
+	let CB;
+	let CZ;
+	if BC!=0.0{
+	let BU;
+	let Bc;
+	let Bj;
+	let Bu;
+	let CC;
+	let Ca;
+	if BD{
+	let AI=H*C;let BE=AI+E;
+	BU=A;Bc=AI;Bj=A;Bu=A;CC=BE;Ca=D;
+	}else{
+	let BV;
+	let Bd;
+	let Bk;
+	let Bv;
+	let CD;
+	let Cb;
+	if BF{
+	let AJ=J*C;let BG=AJ+I;
+	BV=AJ;Bd=A;Bk=BG;Bv=D;CD=A;Cb=A;
+	}else{
+	let AK=H*C;let R=AK+E;
+	let BH=R>A;
+	let BW;
+	let Bl;
+	let Bw;
+	let Cc;
+	if BH{
+	let AL=(G/Q)*R;let BI=AL-I;
+	let BJ=B/G;
+	BW=BI;Bl=AL;Bw=G;Cc=BJ;
+	}else{
+	let AM=J*C;let BK=AM+I;
+	BW=AM;Bl=BK;Bw=D;Cc=A;
+	}
+	BV=BW;Bd=AK;Bk=Bl;Bv=Bw;CD=R;Cb=Cc;
+	}
+	BU=BV;Bc=Bd;Bj=Bk;Bu=Bv;CC=CD;Ca=Cb;
+	}
+	BT=BU;Bb=Bc;Bi=Bj;Bt=Bu;CB=CC;CZ=Ca;
+	}else{
+	let BX;
+	let Be;
+	let Bm;
+	let Bx;
+	let CE;
+	let Cd;
+	if BL{
+	let AN=J*C;let BM=AN+I;
+	BX=AN;Be=A;Bm=BM;Bx=D;CE=A;Cd=A;
+	}else{
+	let BY;
+	let Bf;
+	let Bn;
+	let By;
+	let CF;
+	let Ce;
+	if BN{
+	let AO=H*C;let BO=AO+E;
+	BY=A;Bf=AO;Bn=A;By=A;CF=BO;Ce=D;
+	}else{
+	let AP=H*C;let S=AP+E;
+	let AQ=J*C;let T=AQ+I;let BP=S>A;
+	let Bz;
+	let Cf;
+	if BP{
+	let BQ=T>A;
+	let B0;
+	let Cg;
+	if BQ{
+	let AR=Q*(T/S);let BR=B/AR;
+	B0=AR;Cg=BR;
+	}else{
+	B0=A;Cg=D;
+	}
+	Bz=B0;Cf=Cg;
+	}else{
+	Bz=D;Cf=A;
+	}
+	BY=AQ;Bf=AP;Bn=T;By=Bz;CF=S;Ce=Cf;
+	}
+	BX=BY;Be=Bf;Bm=Bn;Bx=By;CE=CF;Cd=Ce;
+	}
+	BT=BX;Bb=Be;Bi=Bm;Bt=Bx;CB=CE;CZ=Cd;
+	}
+	U=BT;V=Bb;F=Bi;AT=Bt;K=CB;Ad=CZ;
+	}
+	let Bq=if Bg!=0.0{
+	let Bo=F+AS;
+	Bo
+	}else{
+	let Bp=U+AS;
+	Bp
+	};
+	let AU=F>A;
+	let AY;
+	let AZ;
+	if AU{
+	let B2=if A4{
+	A
+	}else{
+	let B1=!((!(AD!=0.0)));
+	(B1 as u8 as f64)
+	};
+	let CG;
+	let CJ;
+	if B2!=0.0{
+	let B3=M+(AV/F);let B4=N+(AW/F);
+	CG=B3;CJ=B4;
+	}else{
+	let B6=if A3!=0.0{
+	B
+	}else{
+	let B5=!((!(AD!=0.0)));
+	(B5 as u8 as f64)
+	};
+	let CH;
+	let CK;
+	if B6!=0.0{
+	let B7=M+((0.5f64*AV)/F);let B8=N+((0.5f64*AW)/F);
+	CH=B7;CK=B8;
+	}else{
+	CH=M;CK=N;
+	}
+	CG=CH;CJ=CK;
+	}
+	AY=CG;AZ=CJ;
+	}else{
+	AY=M;AZ=N;
+	}
+	let AX=K>A;
+	let CS;
+	let CT;
+	if AX{
+	let CI=AY+(parameters[41]/K);let CL=AZ+(parameters[42]/K);
+	CS=CI;CT=CL;
+	}else{
+	CS=AY;CT=AZ;
+	}
+	let L=staged[1]+(parameters[7]*node_potentials[2]);let CM=L<staged[2];
+	let CQ;
+	if CM{
+	let CN=Aa+((L-Aa)-B).va_exp();
+	CQ=CN;
+	}else{
+	let CO=L>(Y-B);
+	let CR=if CO{
+	let CP=Y-((Y-L)-B).va_exp();
+	CP
+	}else{
+	L
+	};
+	CQ=CR;
+	}
+	let Ab=CQ+273.15f64;let Z=Ab-staged[3];let AA=B+(Z*(CS+(Z*CT)));let CU=AA<0.11f64;
+	let Ac=if CU{
+	let CV=O+(0.1f64*((10f64*(AA-O))-B).va_exp());
+	CV
+	}else{
+	AA
+	};
+	let CW=AT*Ac;let Ch=Ad/Ac;let Ae=(B+(Z*parameters[43]))*parameters[30];let Ci=Ae<A;
+	let Ak=if Ci{
+	A
+	}else{
+	Ae
+	};
+	let Af=node_potentials[0]-node_potentials[1];let Ag=!((AT>A));
+	let Cn;
+	if Ag{
+	Cn=A;
+	}else{
+	let Cj=W>A;
+	let Cl=if Cj{
+	B
+	}else{
+	let Ck=!((!((X>A))));
+	(Ck as u8 as f64)
+	};
+	let Cm=!((!(Cl!=0.0)));
+	Cn=(Cm as u8 as f64);
+	}
+	let Aj=if Cn!=0.0{
+	let Ah=Af/Bq;let Ai=parameters[28]*Ah;let AB=parameters[26]*Ah.abs();
+	let Co=(((B-W)-X)+(W*(B+(Ai*Ai)).sqrt()))+(X*(B+((AB*AB)*AB)).va_powf(0.3333333333333333f64));
+	Co
+	}else{
+	B
+	};
+	let AC=Af/(CW*Aj);
+	let Cs;
+	if Cp{
+	Cs=A;
+	}else{
+	let Cr=if Ag{
+	A
+	}else{
+	let Cq=!((!((Ad>A))));
+	(Cq as u8 as f64)
+	};
+	Cs=Cr;
+	}
+	let An;
+	let Ao;
+	if Cs!=0.0{
+	let Ct=((5.522602e-23f64*Ab)*Ch)/Aj;let Cu=!(parameters[33]!=0.0);
+	let Cy;
+	if Cu{
+	Cy=A;
+	}else{
+	let Cv=!(AU);
+	let Cx=if Cv{
+	A
+	}else{
+	let Cw=!((!(AX)));
+	(Cw as u8 as f64)
+	};
+	Cy=Cx;
+	}
+	let Am;
+	if Cy!=0.0{
+	let Cz=((Ak*(AC/K).abs().va_powf(Al))*K)/F;
+	Am=Cz;
+	}else{
+	let C0=!((U>A));
+	let C2=if C0{
+	A
+	}else{
+	let C1=!((!((V>A))));
+	(C1 as u8 as f64)
+	};
+	let C5=if C2!=0.0{
+	let C3=((Ak*(AC/V).abs().va_powf(Al))*V)/U;
+	C3
+	}else{
+	A
+	};
+	Am=C5;
+	}
+	let C4=AC<A;
+	let C7=if C4{
+	let C6=-Am;
+	C6
+	}else{
+	Am
+	};
+	An=Ct;Ao=C7;
+	}else{
+	An=A;Ao=A;
+	}
 		ctx.check_noise_evaluation()?;
 		{
 			let psd = An;
@@ -712,13 +712,13 @@ impl Instance {
 		let L=BE+(Ai*node_potentials[2]);let Cj=L<(AC+B);
 		let Cn;
 		if Cj{
-		let Ck=AC+(((L-AC)-B).va_exp());
+		let Ck=AC+((L-AC)-B).va_exp();
 		Cn=Ck;
 		}else{
 		let Cl=L>(AD-B);
 		let Co;
 		if Cl{
-		let Cm=AD-(((AD-L)-B).va_exp());
+		let Cm=AD-((AD-L)-B).va_exp();
 		Co=Cm;
 		}else{
 		Co=L;
@@ -728,7 +728,7 @@ impl Instance {
 		let Aj=Cn+Q;let AE=Aj-BD;let AF=B+(AE*(Cp+(AE*Cq)));let Cr=AF<0.11f64;
 		let Ak;
 		if Cr{
-		let Cs=M+(0.1f64*(((10f64*(AF-M))-B).va_exp()));
+		let Cs=M+(0.1f64*((10f64*(AF-M))-B).va_exp());
 		Ak=Cs;
 		}else{
 		Ak=AF;
@@ -755,8 +755,8 @@ impl Instance {
 		DA=(C9 as u8 as f64);
 		}
 		let Ar=if DA!=0.0{
-		let Ap=An/CD;let Aq=parameters[28]*Ap;let AG=parameters[26]*(Ap.abs());
-		let DB=(((B-AA)-AB)+(AA*((B+(Aq*Aq)).sqrt())))+(AB*((B+((AG*AG)*AG)).va_powf(0.3333333333333333f64)));
+		let Ap=An/CD;let Aq=parameters[28]*Ap;let AG=parameters[26]*Ap.abs();
+		let DB=(((B-AA)-AB)+(AA*(B+(Aq*Aq)).sqrt()))+(AB*(B+((AG*AG)*AG)).va_powf(0.3333333333333333f64));
 		DB
 		}else{
 		B
@@ -794,7 +794,7 @@ impl Instance {
 		}
 		let Au;
 		if DL!=0.0{
-		let DM=((As*(((AH/K).abs()).va_powf(At)))*K)/I;
+		let DM=((As*(AH/K).abs().va_powf(At))*K)/I;
 		Au=DM;
 		}else{
 		let DN=!((Y>A));
@@ -805,7 +805,7 @@ impl Instance {
 		(DO as u8 as f64)
 		};
 		let DS=if DP!=0.0{
-		let DQ=((As*(((AH/Z).abs()).va_powf(At)))*Z)/Y;
+		let DQ=((As*(AH/Z).abs().va_powf(At))*Z)/Y;
 		DQ
 		}else{
 		A

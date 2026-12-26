@@ -1643,6 +1643,133 @@ impl GeneratedBuiltinKind {
         }
     }
 
+    pub fn set_thermal_context(&mut self, temperature: f64, thermal_voltage_per_kelvin: f64) -> Result<(), String> {
+        let _ = (temperature, thermal_voltage_per_kelvin);
+        match self {
+            #[cfg(feature = "veriloga-model-diode-cmc")]
+            Self::Device0(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-epfl-hemt-10a")]
+            Self::Device1(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-juncap200")]
+            Self::Device2(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp102bva")]
+            Self::Device3(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp102eva")]
+            Self::Device4(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp102va")]
+            Self::Device5(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp103tva")]
+            Self::Device6(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp103va")]
+            Self::Device7(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp104tva")]
+            Self::Device8(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-psp104va")]
+            Self::Device9(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-pspnqs102bva")]
+            Self::Device10(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-pspnqs102eva")]
+            Self::Device11(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-pspnqs102va")]
+            Self::Device12(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-pspnqs103va")]
+            Self::Device13(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-pspnqs104va")]
+            Self::Device14(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-angelov")]
+            Self::Device15(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-angelov-gan")]
+            Self::Device16(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-asmesd")]
+            Self::Device17(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-asmesd-dio")]
+            Self::Device18(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-asmhemt")]
+            Self::Device19(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjt504tva")]
+            Self::Device20(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjt504va")]
+            Self::Device21(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjt505-va")]
+            Self::Device22(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjt505t-va")]
+            Self::Device23(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjtd504tva")]
+            Self::Device24(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjtd504va")]
+            Self::Device25(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjtd505-va")]
+            Self::Device26(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bjtd505t-va")]
+            Self::Device27(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimbulk")]
+            Self::Device28(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimcmg107")]
+            Self::Device29(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimcmg108")]
+            Self::Device30(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimcmg110")]
+            Self::Device31(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimcmg111")]
+            Self::Device32(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimcmg-va")]
+            Self::Device33(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimimg")]
+            Self::Device34(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimsoi-18c250bc")]
+            Self::Device35(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimsoi-e2aff994")]
+            Self::Device36(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-bsimsoi-va")]
+            Self::Device37(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-ekv3-rf")]
+            Self::Device38(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-ekv-va")]
+            Self::Device39(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hicuml0va")]
+            Self::Device40(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hicuml2va")]
+            Self::Device41(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimhv-n4-va")]
+            Self::Device42(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimhv-n5-va")]
+            Self::Device43(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimhv-va")]
+            Self::Device44(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimsoi-va-5be18005")]
+            Self::Device45(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimsoi-va-242bc21d")]
+            Self::Device46(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimsoi-va-38074d06")]
+            Self::Device47(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-hisimsotb-va")]
+            Self::Device48(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-l-utsoi-832ce87d")]
+            Self::Device49(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-l-utsoi-485e0ac9")]
+            Self::Device50(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-mosvar")]
+            Self::Device51(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-mvsg-cmc")]
+            Self::Device52(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-r2-cmc")]
+            Self::Device53(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-r2-et-cmc")]
+            Self::Device54(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-r3-cmc")]
+            Self::Device55(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-vbic13")]
+            Self::Device56(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-vbic13-3t-et")]
+            Self::Device57(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-vbic13-4t")]
+            Self::Device58(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            #[cfg(feature = "veriloga-model-vbic-4t-et-cf")]
+            Self::Device59(device) => device.set_thermal_context(temperature, thermal_voltage_per_kelvin),
+            Self::__NonExhaustive(value) => match *value {},
+        }
+    }
+
     /// Whether the card connects external terminal `terminal`.
     pub fn port_connected(&self, terminal: usize) -> Option<bool> {
         let _ = &terminal;
@@ -6264,12 +6391,16 @@ pub fn instantiate_scoped(model_name: &str, nodes: &[usize], branches: &[usize],
 }
 
 pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[usize], branches: &[usize], params: &[crate::GeneratedParameterAssignment<'_>], simulation_parameters: &crate::GeneratedSimulationParameters) -> Result<Option<GeneratedBuiltinKind>, String> {
-    let _ = (nodes, branches, params, simulation_parameters);
+    instantiate_scoped_in_environment(model_name, nodes, branches, params, simulation_parameters, Default::default())
+}
+
+pub fn instantiate_scoped_in_environment(model_name: &str, nodes: &[usize], branches: &[usize], params: &[crate::GeneratedParameterAssignment<'_>], simulation_parameters: &crate::GeneratedSimulationParameters, environment: crate::GeneratedInstanceEnvironment<'_>) -> Result<Option<GeneratedBuiltinKind>, String> {
+    let _ = (nodes, branches, params, simulation_parameters, environment);
     match model_name.to_ascii_uppercase().as_str() {
         #[cfg(feature = "veriloga-model-diode-cmc")]
         "DIODE_CMC" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !diode_cmc__diode_cmc__cdfab304::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6278,22 +6409,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(diode_cmc__diode_cmc__cdfab304::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(diode_cmc__diode_cmc__cdfab304::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device0(instance)))
         }
         #[cfg(feature = "veriloga-model-epfl-hemt-10a")]
         "EPFL_HEMT_10A" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !epfl_hemt__epfl_hemt_10a__671606cd::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6302,22 +6430,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(epfl_hemt__epfl_hemt_10a__671606cd::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(epfl_hemt__epfl_hemt_10a__671606cd::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device1(instance)))
         }
         #[cfg(feature = "veriloga-model-juncap200")]
         "JUNCAP200" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !juncap200__juncap200__94ba75b4::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6326,22 +6451,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(juncap200__juncap200__94ba75b4::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(juncap200__juncap200__94ba75b4::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device2(instance)))
         }
         #[cfg(feature = "veriloga-model-psp102bva")]
         "PSP102BVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102b__psp102bva__2d3129cf::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6350,22 +6472,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp102b__psp102bva__2d3129cf::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp102b__psp102bva__2d3129cf::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device3(instance)))
         }
         #[cfg(feature = "veriloga-model-psp102eva")]
         "PSP102EVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102e__psp102eva__61740579::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6374,22 +6493,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp102e__psp102eva__61740579::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp102e__psp102eva__61740579::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device4(instance)))
         }
         #[cfg(feature = "veriloga-model-psp102va")]
         "PSP102VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102__psp102va__f1bfc14e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6398,22 +6514,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp102__psp102va__f1bfc14e::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp102__psp102va__f1bfc14e::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device5(instance)))
         }
         #[cfg(feature = "veriloga-model-psp103tva")]
         "PSP103TVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp103t__psp103tva__ed4bdd6f::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6422,22 +6535,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp103t__psp103tva__ed4bdd6f::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp103t__psp103tva__ed4bdd6f::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device6(instance)))
         }
         #[cfg(feature = "veriloga-model-psp103va")]
         "PSP103VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp103__psp103va__03c38fd5::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6446,22 +6556,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp103__psp103va__03c38fd5::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp103__psp103va__03c38fd5::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device7(instance)))
         }
         #[cfg(feature = "veriloga-model-psp104tva")]
         "PSP104TVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp104t__psp104tva__0878692d::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6470,22 +6577,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp104t__psp104tva__0878692d::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp104t__psp104tva__0878692d::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device8(instance)))
         }
         #[cfg(feature = "veriloga-model-psp104va")]
         "PSP104VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp104__psp104va__75652357::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6494,22 +6598,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp104__psp104va__75652357::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp104__psp104va__75652357::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device9(instance)))
         }
         #[cfg(feature = "veriloga-model-pspnqs102bva")]
         "PSPNQS102BVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102b_nqs__pspnqs102bva__d6599c5c::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6518,22 +6619,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp102b_nqs__pspnqs102bva__d6599c5c::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp102b_nqs__pspnqs102bva__d6599c5c::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device10(instance)))
         }
         #[cfg(feature = "veriloga-model-pspnqs102eva")]
         "PSPNQS102EVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102e_nqs__pspnqs102eva__0556fd22::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6542,22 +6640,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp102e_nqs__pspnqs102eva__0556fd22::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp102e_nqs__pspnqs102eva__0556fd22::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device11(instance)))
         }
         #[cfg(feature = "veriloga-model-pspnqs102va")]
         "PSPNQS102VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp102_nqs__pspnqs102va__b11ebde9::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6566,22 +6661,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp102_nqs__pspnqs102va__b11ebde9::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp102_nqs__pspnqs102va__b11ebde9::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device12(instance)))
         }
         #[cfg(feature = "veriloga-model-pspnqs103va")]
         "PSPNQS103VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp103_nqs__pspnqs103va__fe75f349::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6590,22 +6682,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp103_nqs__pspnqs103va__fe75f349::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp103_nqs__pspnqs103va__fe75f349::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device13(instance)))
         }
         #[cfg(feature = "veriloga-model-pspnqs104va")]
         "PSPNQS104VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !psp104_nqs__pspnqs104va__1d25ee14::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6614,22 +6703,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(psp104_nqs__pspnqs104va__1d25ee14::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(psp104_nqs__pspnqs104va__1d25ee14::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device14(instance)))
         }
         #[cfg(feature = "veriloga-model-angelov")]
         "ANGELOV" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !angelov__angelov__98b92059::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6638,22 +6724,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(angelov__angelov__98b92059::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(angelov__angelov__98b92059::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device15(instance)))
         }
         #[cfg(feature = "veriloga-model-angelov-gan")]
         "ANGELOV_GAN" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !angelov_gan__angelov_gan__98687686::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6662,22 +6745,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(angelov_gan__angelov_gan__98687686::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(angelov_gan__angelov_gan__98687686::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device16(instance)))
         }
         #[cfg(feature = "veriloga-model-asmesd")]
         "ASMESD" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !asmesd__asmesd__fbe2f3a4::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6686,22 +6766,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(asmesd__asmesd__fbe2f3a4::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(asmesd__asmesd__fbe2f3a4::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device17(instance)))
         }
         #[cfg(feature = "veriloga-model-asmesd-dio")]
         "ASMESD_DIO" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !asmesd_dio__asmesd_dio__b913dc15::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6710,22 +6787,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(asmesd_dio__asmesd_dio__b913dc15::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(asmesd_dio__asmesd_dio__b913dc15::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device18(instance)))
         }
         #[cfg(feature = "veriloga-model-asmhemt")]
         "ASMHEMT" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !asmhemt__asmhemt__9d86ed5b::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6734,22 +6808,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(asmhemt__asmhemt__9d86ed5b::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(asmhemt__asmhemt__9d86ed5b::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device19(instance)))
         }
         #[cfg(feature = "veriloga-model-bjt504tva")]
         "BJT504TVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt504t__bjt504tva__82c06ad9::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6758,22 +6829,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjt504t__bjt504tva__82c06ad9::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjt504t__bjt504tva__82c06ad9::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device20(instance)))
         }
         #[cfg(feature = "veriloga-model-bjt504va")]
         "BJT504VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt504__bjt504va__b054c2b6::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6782,22 +6850,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjt504__bjt504va__b054c2b6::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjt504__bjt504va__b054c2b6::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device21(instance)))
         }
         #[cfg(feature = "veriloga-model-bjt505-va")]
         "BJT505_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt505__bjt505_va__6ac090e2::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6806,22 +6871,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjt505__bjt505_va__6ac090e2::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjt505__bjt505_va__6ac090e2::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device22(instance)))
         }
         #[cfg(feature = "veriloga-model-bjt505t-va")]
         "BJT505T_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjt505t__bjt505t_va__48d754e7::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6830,22 +6892,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjt505t__bjt505t_va__48d754e7::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjt505t__bjt505t_va__48d754e7::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device23(instance)))
         }
         #[cfg(feature = "veriloga-model-bjtd504tva")]
         "BJTD504TVA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd504t__bjtd504tva__01a204c8::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6854,22 +6913,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjtd504t__bjtd504tva__01a204c8::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjtd504t__bjtd504tva__01a204c8::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device24(instance)))
         }
         #[cfg(feature = "veriloga-model-bjtd504va")]
         "BJTD504VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd504__bjtd504va__60c23fa7::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6878,22 +6934,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjtd504__bjtd504va__60c23fa7::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjtd504__bjtd504va__60c23fa7::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device25(instance)))
         }
         #[cfg(feature = "veriloga-model-bjtd505-va")]
         "BJTD505_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd505__bjtd505_va__3cb9ae22::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6902,22 +6955,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjtd505__bjtd505_va__3cb9ae22::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjtd505__bjtd505_va__3cb9ae22::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device26(instance)))
         }
         #[cfg(feature = "veriloga-model-bjtd505t-va")]
         "BJTD505T_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bjtd505t__bjtd505t_va__06e24760::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6926,22 +6976,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bjtd505t__bjtd505t_va__06e24760::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bjtd505t__bjtd505t_va__06e24760::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device27(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimbulk")]
         "BSIMBULK" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimbulk__bsimbulk__0f953aae::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6950,22 +6997,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimbulk__bsimbulk__0f953aae::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimbulk__bsimbulk__0f953aae::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device28(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimcmg107")]
         "BSIMCMG107" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__2942a719::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6974,22 +7018,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimcmg__bsimcmg__2942a719::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimcmg__bsimcmg__2942a719::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device29(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimcmg108")]
         "BSIMCMG108" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__fda3bcb1::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -6998,22 +7039,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimcmg__bsimcmg__fda3bcb1::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimcmg__bsimcmg__fda3bcb1::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device30(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimcmg110")]
         "BSIMCMG110" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg__30c9f617::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7022,22 +7060,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimcmg__bsimcmg__30c9f617::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimcmg__bsimcmg__30c9f617::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device31(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimcmg111")]
         "BSIMCMG111" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg_va__8faa17c3::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7046,22 +7081,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimcmg__bsimcmg_va__8faa17c3::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimcmg__bsimcmg_va__8faa17c3::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device32(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimcmg-va")]
         "BSIMCMG_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimcmg__bsimcmg_va__f3a4082f::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7070,22 +7102,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimcmg__bsimcmg_va__f3a4082f::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimcmg__bsimcmg_va__f3a4082f::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device33(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimimg")]
         "BSIMIMG" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimimg__bsimimg__25eb6a31::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7094,22 +7123,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimimg__bsimimg__25eb6a31::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimimg__bsimimg__25eb6a31::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device34(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimsoi-18c250bc")]
         "BSIMSOI__18C250BC" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi__18c250bc::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7118,22 +7144,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimsoi__bsimsoi__18c250bc::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimsoi__bsimsoi__18c250bc::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device35(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimsoi-e2aff994")]
         "BSIMSOI__E2AFF994" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi__e2aff994::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7142,22 +7165,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimsoi__bsimsoi__e2aff994::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimsoi__bsimsoi__e2aff994::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device36(instance)))
         }
         #[cfg(feature = "veriloga-model-bsimsoi-va")]
         "BSIMSOI_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !bsimsoi__bsimsoi_va__3b1f6b5e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7166,22 +7186,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(bsimsoi__bsimsoi_va__3b1f6b5e::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(bsimsoi__bsimsoi_va__3b1f6b5e::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device37(instance)))
         }
         #[cfg(feature = "veriloga-model-ekv3-rf")]
         "EKV3_RF" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !ekv3__ekv3_rf__958cd2b2::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7190,22 +7207,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(ekv3__ekv3_rf__958cd2b2::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(ekv3__ekv3_rf__958cd2b2::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device38(instance)))
         }
         #[cfg(feature = "veriloga-model-ekv-va")]
         "EKV_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !ekv26_sdext_verilog_a__ekv_va__0f1ec77e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7214,22 +7228,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(ekv26_sdext_verilog_a__ekv_va__0f1ec77e::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(ekv26_sdext_verilog_a__ekv_va__0f1ec77e::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device39(instance)))
         }
         #[cfg(feature = "veriloga-model-hicuml0va")]
         "HICUML0VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hicuml0_v2p1p0__hicuml0va__91cb3377::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7238,22 +7249,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hicuml0_v2p1p0__hicuml0va__91cb3377::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hicuml0_v2p1p0__hicuml0va__91cb3377::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device40(instance)))
         }
         #[cfg(feature = "veriloga-model-hicuml2va")]
         "HICUML2VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hicuml2_v320__hicuml2va__25e676cf::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7262,22 +7270,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hicuml2_v320__hicuml2va__25e676cf::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hicuml2_v320__hicuml2va__25e676cf::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device41(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimhv-n4-va")]
         "HISIMHV_N4_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimhv_n4__hisimhv_n4_va__69344dcf::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7286,22 +7291,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimhv_n4__hisimhv_n4_va__69344dcf::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimhv_n4__hisimhv_n4_va__69344dcf::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device42(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimhv-n5-va")]
         "HISIMHV_N5_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimhv_n5__hisimhv_n5_va__89bf8539::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7310,22 +7312,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimhv_n5__hisimhv_n5_va__89bf8539::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimhv_n5__hisimhv_n5_va__89bf8539::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device43(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimhv-va")]
         "HISIMHV_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimhv__hisimhv_va__57d0ff0e::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7334,22 +7333,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimhv__hisimhv_va__57d0ff0e::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimhv__hisimhv_va__57d0ff0e::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device44(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimsoi-va-5be18005")]
         "HISIMSOI_VA__5BE18005" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsoi__hisimsoi_va__5be18005::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7358,22 +7354,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimsoi__hisimsoi_va__5be18005::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimsoi__hisimsoi_va__5be18005::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device45(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimsoi-va-242bc21d")]
         "HISIMSOI_VA__242BC21D" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsoi_n4__hisimsoi_va__242bc21d::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7382,22 +7375,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimsoi_n4__hisimsoi_va__242bc21d::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimsoi_n4__hisimsoi_va__242bc21d::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device46(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimsoi-va-38074d06")]
         "HISIMSOI_VA__38074D06" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsoi_n5__hisimsoi_va__38074d06::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7406,22 +7396,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimsoi_n5__hisimsoi_va__38074d06::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimsoi_n5__hisimsoi_va__38074d06::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device47(instance)))
         }
         #[cfg(feature = "veriloga-model-hisimsotb-va")]
         "HISIMSOTB_VA" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !hisimsotb__hisimsotb_va__41200697::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7430,22 +7417,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(hisimsotb__hisimsotb_va__41200697::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(hisimsotb__hisimsotb_va__41200697::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device48(instance)))
         }
         #[cfg(feature = "veriloga-model-l-utsoi-832ce87d")]
         "L_UTSOI__832CE87D" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !l_utsoi_102__l_utsoi__832ce87d::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7454,22 +7438,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(l_utsoi_102__l_utsoi__832ce87d::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(l_utsoi_102__l_utsoi__832ce87d::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device49(instance)))
         }
         #[cfg(feature = "veriloga-model-l-utsoi-485e0ac9")]
         "L_UTSOI__485E0AC9" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !l_utsoi_102_nqs__l_utsoi__485e0ac9::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7478,22 +7459,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(l_utsoi_102_nqs__l_utsoi__485e0ac9::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(l_utsoi_102_nqs__l_utsoi__485e0ac9::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device50(instance)))
         }
         #[cfg(feature = "veriloga-model-mosvar")]
         "MOSVAR" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !mosvar__mosvar__0a88ed4a::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7502,22 +7480,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(mosvar__mosvar__0a88ed4a::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(mosvar__mosvar__0a88ed4a::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device51(instance)))
         }
         #[cfg(feature = "veriloga-model-mvsg-cmc")]
         "MVSG_CMC" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !mvsg_cmc_4__mvsg_cmc__7d7f784b::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7526,22 +7501,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(mvsg_cmc_4__mvsg_cmc__7d7f784b::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(mvsg_cmc_4__mvsg_cmc__7d7f784b::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device52(instance)))
         }
         #[cfg(feature = "veriloga-model-r2-cmc")]
         "R2_CMC" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !r2_cmc__r2_cmc__bc71a915::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7550,22 +7522,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(r2_cmc__r2_cmc__bc71a915::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(r2_cmc__r2_cmc__bc71a915::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device53(instance)))
         }
         #[cfg(feature = "veriloga-model-r2-et-cmc")]
         "R2_ET_CMC" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !r2_et_cmc__r2_et_cmc__a8425039::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7574,22 +7543,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(r2_et_cmc__r2_et_cmc__a8425039::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(r2_et_cmc__r2_et_cmc__a8425039::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device54(instance)))
         }
         #[cfg(feature = "veriloga-model-r3-cmc")]
         "R3_CMC" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !r3_cmc__r3_cmc__2e3554ae::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7598,22 +7564,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(r3_cmc__r3_cmc__2e3554ae::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(r3_cmc__r3_cmc__2e3554ae::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device55(instance)))
         }
         #[cfg(feature = "veriloga-model-vbic13")]
         "VBIC13" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_3t__vbic13__aa00e2e7::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7622,22 +7585,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(vbic_3t__vbic13__aa00e2e7::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(vbic_3t__vbic13__aa00e2e7::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device56(instance)))
         }
         #[cfg(feature = "veriloga-model-vbic13-3t-et")]
         "VBIC13_3T_ET" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_3t_et__vbic13_3t_et__bd2f63d4::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7646,22 +7606,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(vbic_3t_et__vbic13_3t_et__bd2f63d4::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(vbic_3t_et__vbic13_3t_et__bd2f63d4::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device57(instance)))
         }
         #[cfg(feature = "veriloga-model-vbic13-4t")]
         "VBIC13_4T" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_1p3__vbic13_4t__132cb4e0::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7670,22 +7627,19 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(vbic_1p3__vbic13_4t__132cb4e0::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(vbic_1p3__vbic13_4t__132cb4e0::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device58(instance)))
         }
         #[cfg(feature = "veriloga-model-vbic-4t-et-cf")]
         "VBIC_4T_ET_CF" => {
             let mut device_params = Vec::with_capacity(params.len());
-            let mut multiplicity = None;
+            let mut environment = environment;
             for assignment in params {
                 if assignment.name == "$mfactor" || (assignment.name.eq_ignore_ascii_case("m") && !vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1::Instance::has_parameter(assignment.name)) {
                     if assignment.origin == crate::GeneratedParameterOrigin::ModelCard {
@@ -7694,16 +7648,13 @@ pub fn instantiate_scoped_with_simulation_parameters(model_name: &str, nodes: &[
                     if !assignment.value.is_finite() || assignment.value <= 0.0 {
                         return Err(format!("instance multiplicity 'm' must be finite and > 0.0, got {}", assignment.value));
                     }
-                    multiplicity = Some(assignment.value);
+                    environment.multiplicity = assignment.value;
                 } else {
                     device_params.push(*assignment);
                 }
             }
-            let mut instance = Box::new(vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1::Instance::try_new_with_simulation_parameters(nodes, &device_params, simulation_parameters)?);
+            let mut instance = Box::new(vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1::Instance::try_new_with_environment(nodes, &device_params, simulation_parameters, environment)?);
             instance.set_branch_indices(branches);
-            if let Some(multiplicity) = multiplicity {
-                instance.set_multiplicity(multiplicity)?;
-            }
             Ok(Some(GeneratedBuiltinKind::Device59(instance)))
         }
         _ => Ok(None),
