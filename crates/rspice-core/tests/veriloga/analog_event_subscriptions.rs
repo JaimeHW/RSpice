@@ -472,6 +472,101 @@ endmodule"#;
 }
 
 #[test]
+fn callback_counts_and_visible_values_follow_the_active_round() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg clk,d;
+    real q=0, alias_value=0;
+    integer data=0;
+    initial begin clk=0; d=0; #1 clk=1; d=1; end
+    always @(q) begin data=data*10+q; $display("D=%g",q); end
+    analog begin
+        @(posedge clk) begin q=1.0; q=2.0; end
+        I(p)<+(V(p)-data)/1000.0;
+    end
+endmodule"#;
+    // Each assignment wakes a waiter. A waiter running after one analog
+    // activation sees its final value. A later timer gives it a separate
+    // activation, with the first value still visible on its first wake.
+    let pair = "@(posedge clk) begin q=1.0; q=2.0; end";
+    for trigger in ["posedge clk", "timer(1n)"] {
+        let source = text.replace("posedge clk", trigger);
+        assert_eq!(divider_trace(&source).1, "D=2|D=2");
+        let repeated = source.replace("q=1.0; q=2.0;", "repeat(3) q=q+1.0;");
+        assert_eq!(divider_trace(&repeated).1, "D=3|D=3|D=3");
+        let separate = text.replace(pair, &format!("@({trigger}) q=1.0; @(timer(1.1n)) q=2.0;"));
+        assert_eq!(divider_trace(&separate).1, "D=1|D=2");
+    }
+    // Outside the event a discrete alias samples the interval's left
+    // limit. Inside the event both blocking assignments have settled.
+    let outside = text.replace(pair, "alias_value=d; @(posedge clk) q=1+alias_value;");
+    let inside = text.replace(
+        pair,
+        "@(posedge clk) begin alias_value=d; q=1+alias_value; end",
+    );
+    assert_eq!(divider_trace(&outside).1, "D=1");
+    assert_eq!(divider_trace(&inside).1, "D=2");
+}
+
+#[test]
+fn a_crossing_refined_after_the_clock_is_a_second_occurrence() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg clk;
+    real q=0;
+    initial begin clk=0; #1 clk=1; end
+    analog begin
+        @(posedge clk or cross($abstime*1e9-1.0,+1)) begin
+            q=q+1.0;
+            $display("after=%g",$abstime>1n);
+        end
+        I(p)<+(V(p)-q)/1000.0;
+    end
+endmodule"#;
+    // Exactly zero at the clock is not positive. The accepted point on
+    // the other side of the root really is later, even inside one HDL tick.
+    let (value, trace) = divider_trace(text);
+    assert_eq!(trace, "after=0|after=1");
+    assert!((value - 1.0).abs() < 1e-7);
+    let coincident = text.replace("cross($abstime*1e9-1.0,+1)", "timer(1n)");
+    assert_eq!(divider_trace(&coincident).1, "after=0");
+}
+
+#[test]
+fn same_time_feedback_extends_a_trial_without_republishing_its_prefix() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg clk;
+    real q=0;
+    integer data=0;
+    initial begin clk=0; #1 clk=1; end
+    always @(q) begin
+        data=data+1;
+        if (data<16) clk=~clk;
+        $display("D=%g",q);
+    end
+    analog begin
+        @(clk) if ($abstime>0.0) begin
+            q=q+1.0;
+            $display("A=%g",q);
+            $bound_step(0.5n/q);
+        end
+        I(p)<+(V(p)-q)/1000.0;
+    end
+endmodule"#;
+    let trace = ["D", "A"]
+        .into_iter()
+        .flat_map(|tag| (1..=16).map(move |i| format!("{tag}={i}")))
+        .collect::<Vec<_>>()
+        .join("|");
+    assert_eq!(divider_trace(text).1, trace);
+    event_divider("feedback", text, 0.0, 8.0);
+}
+
+#[test]
 fn explicit_returns_do_not_override_independent_timer_or_crossing_reads() {
     let timer = include_str!("fixtures/timer.va");
     let edge = "analog @(posedge clk) q=5.0;";

@@ -7151,16 +7151,22 @@ endmodule
     fn explicit_returns_commit_side_effects_once_and_preserve_timer_and_bounds() {
         use rspice_veriloga_runtime::AnalogTaskArgument;
         let source = include_str!("../../../tests/veriloga/fixtures/two.va")
-            .replace("real q;", "real q, timer_d; integer observed=0;")
+            .replace("real q;", "real q, timer_d=0; integer observed=0;")
             .replace(
                 "data=data*10+q;",
                 "data=data*10+q; observed=observed*10+1+d;",
             )
             .replace(
                 "q=1.0+d;",
-                "q=1.0+d; $bound_step(d ? 0.2n : 0.1n); if (d==0) $discontinuity(0);",
+                "q=1.0+d+timer_d; $bound_step(d ? 0.2n : 0.1n); if (d==0) $discontinuity(0);",
             )
-            .replace("I(p)<+", "@(timer(1n,2n)) timer_d=1.0+d; I(p)<+");
+            // Neither Active callback can see the independent timer's
+            // assignment, even with its control first in source order.
+            .replace(
+                "analog begin",
+                "analog begin @(timer(1n,2n)) timer_d=1.0+d;",
+            )
+            .replace("or posedge clk2", "or posedge clk2 or timer(1n)");
         for reverse in [false, true] {
             let output = Arc::new(crate::config::HdlOutputCollector::new());
             let mut host =
