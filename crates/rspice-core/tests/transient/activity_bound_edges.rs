@@ -204,3 +204,59 @@ fn activity_bound_keeps_bsim4_inverter_chain_edges_on_the_dense_reference() {
     // drops out of the bound.
     assert_bound_places_edges(&bsim4_chain(), 6.0e-12, 10.0e-12);
 }
+
+/// A drain at 400 V falls in about 36 ns and its last volts switch a 5 V
+/// stage. The bound in volts would cut the fall into a thousand steps; held to
+/// a share of the drain's voltage it takes far fewer, and the edges stay where
+/// a dense run puts them, the 5 V stage's at the end of the fall included.
+#[test]
+fn a_fall_from_a_high_voltage_keeps_its_edges_in_fewer_steps_than_the_bound_in_volts() {
+    let deck = "\
+* a 400 V drain whose last volts switch a 5 V stage
+.model hv nmos level=1 vto=3 kp=2 lambda=0.001
+.model lv nmos level=1 vto=1 kp=2m lambda=0.01 cgso=1n cgdo=1n
+.model clamp d is=1e-14 rs=1
+vbus bus 0 400
+rl bus d 4k
+m1 d g 0 0 hv w=1u l=1u
+cd d 0 100p
+cgd d g 5p
+cgs g 0 200p
+rg in g 100
+vin in 0 pulse(0 10 50n 10n 10n 5u 10u)
+vcc cc 0 5
+r2 cc g2 10k
+d1 g2 d clamp
+cg2 g2 0 1p
+m2 out g2 0 0 lv w=1u l=1u
+rout cc out 10k
+cout out 0 1p
+.tran 50n 0.2u
+.end
+";
+    let netlist = Netlist::parse(deck).expect("the deck parses");
+    let run = |max_step: f64| {
+        Engine::new(SimulationConfig::default())
+            .run_tran(&netlist, 0.2e-6, max_step)
+            .expect("the transient completes")
+    };
+    let (result, reference) = (run(50.0e-9), run(20.0e-12));
+
+    for (node, level) in [("d", 200.0), ("d", 5.0), ("g2", 2.5), ("out", 2.5)] {
+        let edge = mid_rail_crossings(&result, node, level);
+        let expected = mid_rail_crossings(&reference, node, level);
+        assert_eq!((edge.len(), expected.len()), (1, 1), "{node} at {level} V");
+        // A thousandth of the fall.
+        assert!(
+            (edge[0] - expected[0]).abs() < 36.0e-12,
+            "{node} crosses {level} V {:.2} ps off the dense reference",
+            (edge[0] - expected[0]) * 1e12
+        );
+    }
+    let in_volts = 400.0 / SimulationConfig::default().transient_node_activity_bound;
+    assert!(
+        (result.time.len() as f64) < in_volts / 2.0,
+        "{} points",
+        result.time.len()
+    );
+}

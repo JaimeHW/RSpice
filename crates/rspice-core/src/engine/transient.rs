@@ -1168,6 +1168,8 @@ use state_recovery::{ForceAcceptLimits, SourceActivityRecovery};
 use step_control::StepBiasFloors;
 
 mod acceptance;
+mod activity;
+use activity::ActivityTerminals;
 mod breakpoints;
 mod result_rows;
 pub(in crate::engine) use result_rows::SavedDeviceOps;
@@ -7529,11 +7531,11 @@ impl Engine {
         }
         xyce_lte_excluded_indices.sort_unstable();
         xyce_lte_excluded_indices.dedup();
-        let nonlinear_terminal_solution_indices = Self::nonlinear_terminal_solution_indices(
+        let activity_terminals = std::rc::Rc::new(ActivityTerminals::new(
             &circuit,
             &solution_lte_excluded,
             numerical.timestep,
-        );
+        ));
 
         // Grid-locked stepping: the configured grid (filtered to points after
         // the start) is the mandatory target-sample sequence, and the run
@@ -9328,7 +9330,7 @@ impl Engine {
                         current_abstol: self.current_abstol(),
                         enforce_device_convergence,
                     },
-                    nonlinear_terminal_solution_indices.clone(),
+                    activity_terminals.clone(),
                 )
             });
 
@@ -12888,8 +12890,7 @@ impl Engine {
                 && !lte_estimator.uses_accepted_solution_reference()
                 && !breakpoints.crosses_edge_from(t)
             {
-                Self::nonlinear_terminal_activity_limit(
-                    &nonlinear_terminal_solution_indices,
+                activity_terminals.step_limit(
                     &solution,
                     &new_solution,
                     dt,
@@ -20026,10 +20027,9 @@ D1 D 0 DMOD
         let index = |name| circuit.get_node_by_name(name).expect("node exists") - 1;
         let excluded = vec![false; circuit.matrix_size()];
         let terminals = |policy| {
-            let mut terminals =
-                Engine::nonlinear_terminal_solution_indices(&circuit, &excluded, policy);
-            terminals.sort_unstable();
-            terminals
+            ActivityTerminals::new(&circuit, &excluded, policy)
+                .solved()
+                .to_vec()
         };
         let mut bipolar = vec![index("c"), index("b")];
         bipolar.sort_unstable();
@@ -20045,9 +20045,9 @@ D1 D 0 DMOD
         policy: TimestepPolicy,
     ) -> Vec<usize> {
         let excluded = vec![false; circuit.matrix_size()];
-        let mut terminals = Engine::nonlinear_terminal_solution_indices(circuit, &excluded, policy);
-        terminals.sort_unstable();
-        terminals
+        ActivityTerminals::new(circuit, &excluded, policy)
+            .solved()
+            .to_vec()
     }
 
     fn solution_indices(circuit: &crate::circuit::CircuitData, nodes: &[&str]) -> Vec<usize> {
@@ -20140,66 +20140,6 @@ D1 D 0 DMOD
             .expect("deck builds");
         assert_eq!(circuit.generated_veriloga_devices().len(), 1);
         assert!(activity_terminals(&circuit, TimestepPolicy::Native).is_empty());
-    }
-
-    #[test]
-    fn nonlinear_terminal_activity_limit_respects_voltage_lte_exclusions() {
-        let mut circuit = crate::circuit::CircuitData::new();
-        circuit.mosfets.add(crate::device::Mosfet::new_nmos(
-            "M1".to_string(),
-            1,
-            2,
-            3,
-            0,
-        ));
-
-        let accepted = [0.0, 0.0, 0.0];
-        let gate_only_step = [0.0, 1.0, 0.0];
-        let included = Engine::nonlinear_terminal_solution_indices(
-            &circuit,
-            &[false; 3],
-            TimestepPolicy::Native,
-        );
-        assert_eq!(included, [0, 1, 2]);
-        let limited = Engine::nonlinear_terminal_activity_limit(
-            &included,
-            &accepted,
-            &gate_only_step,
-            1.0e-9,
-            0.4,
-        )
-        .expect("unexcluded gate motion should limit timestep");
-        assert!((limited - 4.0e-10).abs() < 1.0e-18);
-
-        let excluded_gate = [false, true, false];
-        let included = Engine::nonlinear_terminal_solution_indices(
-            &circuit,
-            &excluded_gate,
-            TimestepPolicy::Native,
-        );
-        assert_eq!(included, [0, 2]);
-        assert!(
-            Engine::nonlinear_terminal_activity_limit(
-                &included,
-                &accepted,
-                &gate_only_step,
-                1.0e-9,
-                0.4,
-            )
-            .is_none(),
-            "voltage-LTE-excluded ideal source nodes are not solved dynamics"
-        );
-
-        let drain_and_gate_step = [1.0, 1.0, 0.0];
-        let limited = Engine::nonlinear_terminal_activity_limit(
-            &included,
-            &accepted,
-            &drain_and_gate_step,
-            1.0e-9,
-            0.4,
-        )
-        .expect("unexcluded nonlinear terminal motion must still limit timestep");
-        assert!((limited - 4.0e-10).abs() < 1.0e-18);
     }
 
     #[test]

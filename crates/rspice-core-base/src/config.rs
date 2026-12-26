@@ -1100,7 +1100,8 @@ pub struct SimulationConfig {
     /// default is true, which tests LTE at noninitial breakpoint restarts.
     pub transient_new_bp_stepping: bool,
     /// Largest nonlinear-device terminal-voltage change allowed per accepted
-    /// transient step (volts). Signal-activity step control complementing the
+    /// transient step (volts); a transistor with a high voltage across it may
+    /// change that voltage by a share of it instead. Signal-activity step control complementing the
     /// polynomial charge LTE; see `constants::DEVICE_ACTIVITY_STEP_BOUND`.
     pub transient_node_activity_bound: Value,
     /// Model evaluation bypass configuration for latent device optimization

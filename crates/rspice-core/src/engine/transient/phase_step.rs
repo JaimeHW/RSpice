@@ -181,7 +181,9 @@ impl Groups {
                 ids[root(&mut parents, row)] = usize::MAX;
             }
         };
-        circuit.visit_transistor_terminals(&mut exclude);
+        circuit.visit_transistor_terminals(&mut |nodes: &[usize]| {
+            nodes.iter().copied().for_each(&mut exclude);
+        });
         for diode in &circuit.diodes.devices {
             exclude(diode.node_anode);
             exclude(diode.node_cathode);

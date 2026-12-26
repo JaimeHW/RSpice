@@ -48,22 +48,20 @@ impl CircuitData {
             .insert(device.to_ascii_uppercase(), layout);
     }
 
-    /// Visit the node on each terminal of every native bipolar transistor:
+    /// Visit every native bipolar transistor with the nodes on its terminals:
     /// collector, base, emitter and substrate.
-    pub(crate) fn visit_bipolar_transistor_terminals(&self, visit: &mut impl FnMut(NodeId)) {
+    pub(crate) fn visit_bipolar_transistor_terminals(&self, visit: &mut impl FnMut(&[NodeId])) {
         for bjt in &self.bjts.devices {
-            for node in [
+            visit(&[
                 bjt.node_collector,
                 bjt.node_base,
                 bjt.node_emitter,
                 bjt.node_substrate,
-            ] {
-                visit(node);
-            }
+            ]);
         }
     }
 
-    /// Visit the node on each terminal of every transistor in the circuit:
+    /// Visit every transistor in the circuit with the nodes on its terminals:
     /// every device whose conduction between two terminals a third one
     /// controls, which is where a circuit switches.
     ///
@@ -81,77 +79,61 @@ impl CircuitData {
     /// generated model's terminal the card left unconnected is a private node
     /// no deck net shares. A node shared by several devices is visited once
     /// for each; ground is visited too, and callers skip it.
-    pub(crate) fn visit_transistor_terminals(&self, visit: &mut impl FnMut(NodeId)) {
+    pub(crate) fn visit_transistor_terminals(&self, visit: &mut impl FnMut(&[NodeId])) {
         self.visit_bipolar_transistor_terminals(visit);
         for mos in &self.mosfets.devices {
-            for node in [
+            visit(&[
                 mos.node_drain,
                 mos.node_gate,
                 mos.node_source,
                 mos.node_bulk,
-            ] {
-                visit(node);
-            }
+            ]);
         }
         for jfet in &self.jfets {
-            for node in [jfet.drain, jfet.gate, jfet.source] {
-                visit(node);
-            }
+            visit(&[jfet.drain, jfet.gate, jfet.source]);
         }
         for mos in &self.bsim3v3.devices {
-            for node in [
+            visit(&[
                 mos.node_drain,
                 mos.node_gate,
                 mos.node_source,
                 mos.node_bulk,
-            ] {
-                visit(node);
-            }
+            ]);
         }
         for mos in &self.bsim4v8.devices {
-            for node in [
+            visit(&[
                 mos.node_drain_external,
                 mos.node_gate_external,
                 mos.node_source_external,
                 mos.node_bulk_external,
-            ] {
-                visit(node);
-            }
+            ]);
         }
         // A floating SOI body has no contact, so its `P` node is ground.
         for mos in &self.b3soi.devices {
-            for node in [
+            visit(&[
                 mos.node_drain,
                 mos.node_gate_external,
                 mos.node_source,
                 mos.node_e,
                 mos.node_p,
-            ] {
-                visit(node);
-            }
+            ]);
         }
         for mos in &self.b3soi_pd.devices {
-            for node in [
+            visit(&[
                 mos.node_drain,
                 mos.node_gate,
                 mos.node_source,
                 mos.node_e,
                 mos.node_p,
-            ] {
-                visit(node);
-            }
+            ]);
         }
         // A fully depleted body is pinned, never stamped: its contact is not
         // a terminal of the device.
         for mos in &self.b3soi_fd.devices {
-            for node in [mos.node_drain, mos.node_gate, mos.node_source, mos.node_e] {
-                visit(node);
-            }
+            visit(&[mos.node_drain, mos.node_gate, mos.node_source, mos.node_e]);
         }
         for mos in &self.vdmoses.devices {
-            for node in [mos.drain, mos.gate, mos.source, mos.bulk] {
-                visit(node);
-            }
+            visit(&[mos.drain, mos.gate, mos.source, mos.bulk]);
         }
         #[cfg(feature = "veriloga-builtins-base")]
         for device in self.generated_veriloga_devices.iter() {
@@ -165,13 +147,16 @@ impl CircuitData {
             {
                 continue;
             }
-            for (terminal, &node) in terminals.iter().zip(&device.nodes) {
-                if electrical(terminal.discipline)
-                    && !self.compact_model_private_nodes.contains(&node)
-                {
-                    visit(node);
-                }
-            }
+            let connected: Vec<NodeId> = terminals
+                .iter()
+                .zip(&device.nodes)
+                .filter(|&(terminal, node)| {
+                    electrical(terminal.discipline)
+                        && !self.compact_model_private_nodes.contains(node)
+                })
+                .map(|(_, &node)| node)
+                .collect();
+            visit(&connected);
         }
     }
 }

@@ -54,7 +54,10 @@ pub const TRTOL: Value = 2.0;
 /// activity for exactly this reason (HSPICE's DVDT step algorithm, Spectre's
 /// activity-based step selection). When any transistor terminal voltage moves
 /// more than this bound across a candidate step, the step is rescaled
-/// proportionally so per-step device excursions stay resolved. Every
+/// proportionally so per-step device excursions stay resolved. Between
+/// terminals that stand far apart the change may be a share of their voltage
+/// instead: a drain at hundreds of volts can fall by tens before anything in
+/// the device changes. Every
 /// transistor counts, whatever its model: the native families (bipolar,
 /// classic MOS, JFET, BSIM3, BSIM4, BSIM-SOI, EKV, VDMOS) and each generated
 /// compact model with a control terminal. A family left out keeps the

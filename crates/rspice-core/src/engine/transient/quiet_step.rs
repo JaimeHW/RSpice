@@ -150,8 +150,7 @@ impl Drop for Iterations<'_> {
 
 pub(super) struct QuietSteps {
     run: QuietRun,
-    /// The solution indices of the nonlinear devices' terminals.
-    terminals: Vec<usize>,
+    activity: std::rc::Rc<ActivityTerminals>,
     /// Every diode, transistor and switch as the last accepted point left it.
     settled: Vec<DiodeNonlinearState>,
     bipolars: Vec<JunctionStand>,
@@ -167,10 +166,10 @@ pub(super) struct QuietSteps {
 }
 
 impl QuietSteps {
-    pub(super) fn new(run: QuietRun, terminals: Vec<usize>) -> Self {
+    pub(super) fn new(run: QuietRun, activity: std::rc::Rc<ActivityTerminals>) -> Self {
         Self {
             run,
-            terminals,
+            activity,
             settled: Vec::new(),
             bipolars: Vec::new(),
             vdmoses: Vec::new(),
@@ -579,8 +578,7 @@ impl QuietSteps {
         let activity_limit = if crosses_edge {
             None
         } else {
-            Engine::nonlinear_terminal_activity_limit(
-                &self.terminals,
+            self.activity.step_limit(
                 state.solution,
                 candidate,
                 dt,
