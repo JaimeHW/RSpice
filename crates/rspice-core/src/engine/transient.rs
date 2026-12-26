@@ -6707,12 +6707,23 @@ impl Engine {
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
+        // An error in the extrapolated voltage enters a second derivative
+        // divided by dt twice. Keep the integrator's own predictor on these
+        // chains, including when restarting a saved history.
+        #[cfg(feature = "veriloga")]
+        let derivative_chains::DerivativeChains {
+            nested: nested_rates,
+            third: third_derivatives,
+        } = derivative_chains::classify(&circuit);
+        #[cfg(not(feature = "veriloga"))]
+        let nested_rates = false;
         // Event-driven code models (including D/A converters) can change
         // the drive independently of the extrapolated voltages. Keep the
         // integrator's crossing predictor for them. An unrelated register
         // in an analog module must not change the analog solve or its grid.
         if numerical.nonlinear == NonlinearPolicy::Native
             && circuit.has_nonlinear_devices()
+            && !nested_rates
             && !circuit.has_xspice_event_driven_devices()
         {
             let (relative, absolute) = (self.voltage_reltol(), self.voltage_abstol());
@@ -8370,15 +8381,14 @@ impl Engine {
         let mut next_trapezoid_step = TrapezoidStep::Plain;
         // The errors of nested `ddt`s that the trapezoid carries on and on.
         #[cfg(not(feature = "veriloga"))]
-        let (carried_errors, nested_rates) = (CarriedErrors::default(), false);
+        let carried_errors = CarriedErrors::default();
         #[cfg(feature = "veriloga")]
-        let (mut carried_errors, nested_rates) = {
-            let chains = derivative_chains::classify(&circuit);
-            self.warn_of_third_derivatives(&circuit, chains.third);
+        let mut carried_errors = {
+            self.warn_of_third_derivatives(&circuit, third_derivatives);
             if resume_is_restart_normalized {
                 carried_error::release(&mut circuit);
             }
-            (CarriedErrors::new(&circuit), chains.nested)
+            CarriedErrors::new(&circuit)
         };
         // Whether the next step leaves a restart of the integration, which
         // backward Euler's order does not show ([`AcceptedStep::restart`]).

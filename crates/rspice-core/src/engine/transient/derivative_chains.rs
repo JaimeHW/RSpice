@@ -41,6 +41,11 @@ pub(super) struct DerivativeChains {
 }
 
 pub(super) fn classify(circuit: &CircuitData) -> DerivativeChains {
+    // A pure SPICE deck needs no graph or per-net storage here.
+    let mut devices = circuit.veriloga_analog_devices().peekable();
+    if devices.peek().is_none() {
+        return DerivativeChains::default();
+    }
     let nets = circuit.num_nodes() + 1;
     let mut graph = RateGraph {
         nets,
@@ -49,7 +54,7 @@ pub(super) fn classify(circuit: &CircuitData) -> DerivativeChains {
     let mut inside = vec![false; nets];
     let mut branches = Vec::new();
     let mut slots = Vec::new();
-    for device in circuit.veriloga_analog_devices() {
+    for device in devices {
         let first = graph.from.len();
         let own: Vec<usize> = device.ddt_operands().map(|(slot, ..)| slot).collect();
         let formed = |nodes: Vec<usize>, rates: &[u32]| {
