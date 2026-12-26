@@ -674,6 +674,33 @@ fn legacy_gummel_poon_c2_c4_and_tref_follow_each_dialects_meaning() {
     }
 }
 
+/// An unsupported Xyce Gummel-Poon setting must produce one named warning.
+/// A Gummel-Poon setting on a VBIC model is a model-family error in either dialect.
+fn check_legacy_parameter_family(
+    config: SimulationConfig,
+    dialect: SpiceDialect,
+    family: &str,
+    deck: &Netlist,
+    name: &str,
+) {
+    let engine = Engine::new(config.with_spice_dialect(dialect));
+    if dialect == SpiceDialect::Xyce && family == "LEVEL=1" {
+        let (result, warnings) =
+            log_capture::lines_logged(log::LevelFilter::Warn, || engine.run_dc_op(deck));
+        result.unwrap();
+        let expected =
+            format!("BJT model 'QM': Xyce has no {name}, and this run ignores it as Xyce does.");
+        assert_eq!(
+            warnings.iter().filter(|line| **line == expected).count(),
+            1,
+            "{name}: {warnings:?}"
+        );
+    } else {
+        let error = engine.run_dc_op(deck).unwrap_err();
+        assert!(error.to_string().contains(name), "{name}: {error}");
+    }
+}
+
 /// Xyce 7.10's transistor has none of these settings: it warns "No model
 /// parameter TIKF1 found for model QA of type NPN, parameter ignored" for each
 /// and runs the card without it.
@@ -3446,19 +3473,14 @@ fn legacy_tlev_validates_domains_and_preserves_power_limits() {
         );
         for (dialect, family) in [
             (SpiceDialect::Xyce, "LEVEL=1"),
+            (SpiceDialect::Xyce, "LEVEL=4"),
             (SpiceDialect::Ngspice, "TNF=0"),
         ] {
             let deck = Netlist::parse(&format!(
                 "Wrong temperature family\nQ1 0 0 0 qm\n.model qm NPN({family} {name}=0)\n.end"
             ))
             .unwrap();
-            assert!(
-                Engine::new(config.clone().with_spice_dialect(dialect))
-                    .run_dc_op(&deck)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(name)
-            );
+            check_legacy_parameter_family(config.clone(), dialect, family, &deck, name);
         }
     }
     for (fields, expected) in [
@@ -3776,6 +3798,7 @@ fn legacy_emission_temperature_controls_validate_family_and_operating_domain() {
         }
         for (dialect, family) in [
             (SpiceDialect::Xyce, "LEVEL=1"),
+            (SpiceDialect::Xyce, "LEVEL=4"),
             (SpiceDialect::Ngspice, "LEVEL=4"),
             (SpiceDialect::Ngspice, "TNF=0"),
         ] {
@@ -3783,13 +3806,7 @@ fn legacy_emission_temperature_controls_validate_family_and_operating_domain() {
                 "Wrong emission family\nQ1 0 0 0 qm\n.model qm NPN({family} {name}=0)\n.end"
             ))
             .unwrap();
-            assert!(
-                Engine::new(config.clone().with_spice_dialect(dialect))
-                    .run_dc_op(&deck)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(name)
-            );
+            check_legacy_parameter_family(config.clone(), dialect, family, &deck, name);
         }
         // Finite coefficients can still yield a nonpositive operating N.
         let deck = Netlist::parse(&format!(
@@ -3880,6 +3897,7 @@ fn legacy_split_current_presence_and_validation_follow_the_model_family() {
         }
         for (dialect, family) in [
             (SpiceDialect::Xyce, "LEVEL=1"),
+            (SpiceDialect::Xyce, "LEVEL=4"),
             (SpiceDialect::Ngspice, "LEVEL=4"),
             (SpiceDialect::Ngspice, "TNF=0"),
         ] {
@@ -3887,12 +3905,12 @@ fn legacy_split_current_presence_and_validation_follow_the_model_family() {
                 "Wrong junction family\nQ1 0 0 0 qm\n.model qm NPN({family} {name}=1)\n.end"
             ))
             .unwrap();
-            assert!(
-                Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
-                    .run_dc_op(&deck)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(name)
+            check_legacy_parameter_family(
+                SimulationConfig::default(),
+                dialect,
+                family,
+                &deck,
+                name,
             );
         }
     }
@@ -4521,19 +4539,14 @@ fn legacy_transport_temperature_controls_validate_domains() {
         );
         for (dialect, family) in [
             (SpiceDialect::Xyce, "LEVEL=1"),
+            (SpiceDialect::Xyce, "LEVEL=4"),
             (SpiceDialect::Ngspice, "TNF=0"),
         ] {
             let deck = Netlist::parse(&format!(
                 "Wrong transport family\nQ1 0 0 0 qm\n.model qm NPN({family} {name}=0)\n.end"
             ))
             .unwrap();
-            assert!(
-                Engine::new(config.clone().with_spice_dialect(dialect))
-                    .run_dc_op(&deck)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(name)
-            );
+            check_legacy_parameter_family(config.clone(), dialect, family, &deck, name);
         }
     }
     for (name, field) in [
@@ -4819,19 +4832,14 @@ fn legacy_capacitance_temperature_controls_validate_operating_domains() {
         );
         for (dialect, family) in [
             (SpiceDialect::Xyce, "LEVEL=1"),
+            (SpiceDialect::Xyce, "LEVEL=4"),
             (SpiceDialect::Ngspice, "TNF=0"),
         ] {
             let deck = Netlist::parse(&format!(
                 "Wrong charge family\nQ1 0 0 0 qm\n.model qm NPN({family} {name}=0)\n.end"
             ))
             .unwrap();
-            assert!(
-                Engine::new(config.clone().with_spice_dialect(dialect))
-                    .run_dc_op(&deck)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(name)
-            );
+            check_legacy_parameter_family(config.clone(), dialect, family, &deck, name);
         }
     }
     for (fields, expected) in [
