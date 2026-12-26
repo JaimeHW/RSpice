@@ -3288,6 +3288,7 @@ impl SemanticAnalyzer {
                 .collect();
             self.warn_listing(RETAINED_VARIABLE_CODE, message, span, sites);
         }
+        source_warnings::warn_noise_replacing_potential(self, &analyzed);
         for (name, span) in source_warnings::never_assigned_variables(module) {
             self.warn(
                 NEVER_ASSIGNED_CODE,

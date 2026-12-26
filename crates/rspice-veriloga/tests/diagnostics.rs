@@ -146,3 +146,28 @@ fn values_left_at_zero_and_unstated_directions_are_warned() {
         "{codes:?}"
     );
 }
+
+#[test]
+fn an_unconditional_noise_current_replaces_an_unnamed_voltage_in_either_direction() {
+    let has_warning = |body: &str| {
+        let source = format!(
+            "module m(p,n); inout p,n; electrical p,n; branch (p,n) parallel_noise;
+             parameter integer shorted=1;
+             analog begin {body} end endmodule"
+        );
+        warning_codes(&source)
+            .iter()
+            .any(|code| code == "VA-SEM-NOISE-REPLACES-POTENTIAL")
+    };
+    assert!(has_warning(r#"V(p,n)<+0; I(n,p)<+white_noise(1,"rd");"#));
+    assert!(has_warning(
+        r#"if (shorted) V(p,n)<+0; I(p,n)<+flicker_noise(1,1,"rd");"#
+    ));
+    assert!(!has_warning(
+        r#"V(p,n)<+0; I(parallel_noise)<+white_noise(1,"rd");"#
+    ));
+    assert!(!has_warning(
+        r#"if (shorted) V(p,n)<+0; else I(p,n)<+white_noise(1,"rd");"#
+    ));
+    assert!(!has_warning(r#"I(p,n)<+white_noise(1,"rd"); V(p,n)<+0;"#));
+}

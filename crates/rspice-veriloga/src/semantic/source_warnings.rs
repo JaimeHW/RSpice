@@ -1,11 +1,46 @@
-//! Mistakes a module compiles with but that leave a value fixed at zero: a
-//! variable that is read and never assigned, and a function that never
-//! assigns its result. Each is read from the source as written.
+//! Source-level warnings for legal constructs that can silently change a model.
 
 use crate::ast::{AnalogStatement, Expression, FunctionDef, LValue, Module, visit_expression};
 use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashSet;
+
+/// Unnamed branches are shared even if their terminal order is reversed.
+/// Only a later, unconditional flow consisting entirely of a noise source
+/// is a clear hazard. In particular, the two arms of a switch are legal.
+pub(super) fn warn_noise_replacing_potential(
+    analyzer: &mut super::SemanticAnalyzer,
+    module: &super::AnalyzedModule,
+) {
+    use super::{AnalogSiteGuard, SemanticWarningSite, flow_probes::BranchResolver};
+    if module.noise_process_count == 0 || !module.contributions.iter().any(|c| !c.is_current) {
+        return;
+    }
+    let resolver = BranchResolver {
+        declared: &module.branches,
+        grounds: &module.ground_nodes,
+    };
+    let mut voltages = std::collections::BTreeMap::new();
+    for contribution in &module.contributions {
+        if contribution.indirect || contribution.declared_branch.is_some() {
+            continue;
+        }
+        let (key, p, n, _) = resolver.contribution(contribution);
+        if !contribution.is_current {
+            voltages.insert(key, contribution.span);
+        } else if matches!(contribution.expression_guard, AnalogSiteGuard::None)
+            && let Some(span) = voltages.remove(&key)
+            && matches!(contribution.expression, Expression::NoiseSource(_))
+        {
+            analyzer.warn_listing(
+                "VA-SEM-NOISE-REPLACES-POTENTIAL",
+                format!("The noise current on ({p}, {n}) replaces any earlier voltage contribution on the same unnamed branch and contributes zero current in DC. Use a separate named branch for parallel noise"),
+                contribution.span,
+                vec![SemanticWarningSite { name: "earlier voltage contribution".into(), span }],
+            );
+        }
+    }
+}
 
 /// Call `visit` on `statements` and every statement nested in them.
 pub(super) fn each_statement(
