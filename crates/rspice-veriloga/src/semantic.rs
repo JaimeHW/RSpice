@@ -5827,12 +5827,47 @@ impl SemanticAnalyzer {
                 if let Some(enable) = enable {
                     args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
                 }
-                EventLowering::Guard(Expression::Call(CallExpr {
+                // An authored analog timer is transient-only. A digital
+                // subscription starting at zero also wakes on the first
+                // equilibrium solve, so its sampled value can be held for AC.
+                // Use physical step filters: transient startup is already
+                // served by the timer, even when analysis("ic") is true.
+                let startup = if self.assignment_events.operand_depth != 0
+                    && self.eval_const_invariant(&args[0]).is_none_or(|t| t == 0.0)
+                {
+                    let initial = EventExpr::InitialStep {
+                        analyses: ["dc", "ac", "noise", "ic"]
+                            .map(|name| StringLit {
+                                value: name.into(),
+                                span: *span,
+                            })
+                            .into(),
+                        span: *span,
+                    };
+                    let EventLowering::Guard(first) = self.event_guard(&initial, module, sink)?;
+                    let zero = Self::binary_expr(
+                        BinaryOp::Eq,
+                        args[0].clone(),
+                        Self::number_expr(0.0, *span),
+                    );
+                    let mut due = Self::binary_expr(BinaryOp::And, first, zero);
+                    if let Some(enable) = args.get(3) {
+                        due = Self::binary_expr(BinaryOp::And, due, enable.clone());
+                    }
+                    Some(due)
+                } else {
+                    None
+                };
+                let timer = Expression::Call(CallExpr {
                     resolved_builtin: false,
                     name: "timer".into(),
                     args,
                     span: *span,
-                }))
+                });
+                EventLowering::Guard(match startup {
+                    Some(due) => Self::binary_expr(BinaryOp::Or, timer, due),
+                    None => timer,
+                })
             }
             EventExpr::Or { left, right, .. } => {
                 let left = self.event_guard(left, module, sink)?;

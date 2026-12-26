@@ -232,6 +232,34 @@ fn assert_phasor_close(what: &str, actual: Complex64, expected: Complex64) {
 const FREQUENCIES: [f64; 3] = [1.0e3, 1.0e5, 1.0e7];
 
 #[test]
+fn equilibrium_wakes_only_enabled_digital_timers_starting_at_zero() {
+    let source = SourceFile::new(
+        "vams",
+        r#"`timescale 1ns/1ps
+module startup(p);
+    output p; electrical p;
+    parameter real start = 0;
+    integer now, later, disabled;
+    real level = 0;
+    initial begin now = 0; later = 0; disabled = 0; end
+    always @(timer(start, 1n)) now = now + 1;
+    always @(timer(1n)) later = 1;
+    always @(timer(0, 1n, 0, 0)) disabled = 1;
+    analog begin
+        @(timer(0)) level = 10;
+        V(p) <+ level + now + 2 * later + 4 * disabled;
+    end
+endmodule"#,
+    );
+    let deck = parse(&format!(
+        "* mixed timers at bias\n.va \"{}\" startup\nX1 p startup\nRp p 0 1k\n.end\n",
+        source.path()
+    ));
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    assert_close("op", op.try_voltage_named("p").unwrap(), 1.0, 1e-9, 0.0);
+}
+
+#[test]
 fn mixed_initial_step_runs_in_the_requested_equilibrium_analysis() {
     let source = SourceFile::new(
         "vams",
