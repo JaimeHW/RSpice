@@ -4533,6 +4533,7 @@ call_helpers!(
     rspice_product_ratio_native,
     rspice_sum_products_div_native,
     rspice_mod,
+    rspice_remainder_quotient,
     rspice_integer_operation_native,
     rspice_laplace_step_native,
     rspice_laplace_derivative_native,
