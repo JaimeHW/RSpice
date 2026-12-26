@@ -615,12 +615,12 @@ fn switched_gain_reports_the_site_derivative_beside_a_routed_charge() {
         r#"
         let mut i=routed::Instance::new(&[1,2]);
         i.set_timepoint(0.0,0.0,GeneratedDdtCoefficients::inactive());
-        point_in(GeneratedAnalysisKind::Tran, 2.0, |ctx,s,_| i.stamp(ctx,s));
+        point_in(GeneratedAnalysisKind::Tran, [2.0, 0.0, 300.15], |ctx,s,_| i.stamp(ctx,s));
         i.set_timepoint(1.0,1.0,GeneratedDdtCoefficients {
             active:true, derivative_scale:1.0,previous_value_scale:1.0,
             older_value_scale:0.0,previous_derivative_scale:0.0,
         });
-        let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, -1.0, |ctx,s,_| {
+        let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, [-1.0, 0.0, 300.15], |ctx,s,_| {
             i.stamp(ctx,s);
             let mut out=[0.0];
             i.operating_point_outputs(ctx,&mut out);
@@ -655,12 +655,12 @@ fn switched_gain_preserves_the_written_derivative() {
         macro_rules! check { ($module:ident) => {{
             let mut i=$module::Instance::new(&[1,2]);
             i.set_timepoint(0.0,0.0,GeneratedDdtCoefficients::inactive());
-            point_in(GeneratedAnalysisKind::Tran, 2.0, |ctx,s,_| i.stamp(ctx,s));
+            point_in(GeneratedAnalysisKind::Tran, [2.0, 0.0, 300.15], |ctx,s,_| i.stamp(ctx,s));
             i.set_timepoint(1.0,1.0,GeneratedDdtCoefficients {
                 active:true, derivative_scale:1.0,previous_value_scale:1.0,
                 older_value_scale:0.0,previous_derivative_scale:0.0,
             });
-            let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, -1.0, |ctx,s,_| i.stamp(ctx,s));
+            let (current, slope, _, _)=point_in(GeneratedAnalysisKind::Tran, [-1.0, 0.0, 300.15], |ctx,s,_| i.stamp(ctx,s));
             close(current, -12.0);
             close(slope, 4.0);
             assert_eq!(i.capture_persistent_state().ddt_previous,vec![9.0]);
