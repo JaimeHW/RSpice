@@ -487,6 +487,17 @@ impl Engine {
         }
         diodes::commit(diode_history, &point.diodes);
         diode_history.restart_preserving_current(0.0);
+        // The outgoing junction bias is already solved, even under UIC.
+        // Starting Newton at Vcrit instead can lose the finite current to
+        // rounding against a much larger first-step diffusion charge.
+        for (diode, &voltage) in circuit
+            .diodes
+            .devices
+            .iter_mut()
+            .zip(&diode_history.vd_prev)
+        {
+            diode.seed_accepted_periodic_bias(voltage);
+        }
         circuit.reset_coupled_inductor_pair_state(&point.state.solution);
         *history = outgoing;
         *solution = point.state.solution;
