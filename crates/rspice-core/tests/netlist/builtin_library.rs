@@ -1,6 +1,9 @@
-//! The generic default cards a device with no chosen model runs, and the
-//! functional parts compiled into the binary.
+//! The generic default cards a device with no chosen model runs, the named
+//! devices of the RSpice library, and the functional parts compiled into the
+//! binary.
 
+use super::log_capture::lines_logged;
+use rspice_core::builtin_lib::parts::{NAMED_PARTS, NamedPart};
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::library::GenericDeviceFamily;
 use rspice_core::netlist::{Netlist, unresolved_device_model_references};
@@ -147,6 +150,67 @@ fn retired_built_in_part_names_are_unknown() {
         error.to_string().contains("unknown model 'RSPICE_NPN'"),
         "{error}"
     );
+}
+
+/// A deck that turns `part` on, naming it, with `cards` as its last lines.
+fn named_part_deck(part: &NamedPart, cards: &str) -> String {
+    let bias = match part.group {
+        "diodes" => format!("V1 a 0 5\nR1 a k 1k\nD1 k 0 {}\n", part.name),
+        "mosfets" => format!("V1 d 0 10\nV2 g 0 4\nM1 d g 0 {}\n", part.name),
+        group => panic!("no circuit is written here for the group {group}"),
+    };
+    format!("* {}\n{bias}{cards}.op\n.end\n", part.name)
+}
+
+/// The lines about the RSpice library a run of `deck` logs, and the current
+/// it draws.
+fn library_lines(deck: &str) -> (f64, Vec<String>) {
+    let (current, lines) = lines_logged(log::LevelFilter::Info, || probed_current(deck));
+    let current = current.unwrap_or_else(|error| panic!("{deck}\n{error}"));
+    let lines = (lines.into_iter())
+        .filter(|line| line.contains("RSpice library"))
+        .collect();
+    (current, lines)
+}
+
+/// A deck that names a device of the library runs exactly what it runs with
+/// the device's card written in it, at any temperature, and says where the
+/// model came from.
+#[test]
+fn every_named_device_runs_as_its_card_written_in_the_deck_does() {
+    for part in NAMED_PARTS {
+        for temperature in ["", ".temp -40\n", ".temp 125\n"] {
+            let named = named_part_deck(part, temperature);
+            let written = named_part_deck(part, &format!("{}{temperature}", part.text));
+            let (by_name, said) = library_lines(&named);
+            let (by_card, silent) = library_lines(&written);
+            assert!(by_name > CONDUCTION_FLOOR_AMPS, "{named}: {by_name:e} A");
+            assert_eq!(by_name, by_card, "{named}");
+            assert_eq!(
+                said,
+                [format!(
+                    "Model {} comes from the RSpice library.",
+                    part.name
+                )]
+            );
+            assert_eq!(silent, [""; 0]);
+        }
+    }
+}
+
+/// The log speaks of what the circuit runs: not of a subcircuit no instance
+/// places, and of a device another card starts from.
+#[test]
+fn the_log_names_the_library_models_the_circuit_runs() {
+    let bias = "V1 a 0 5\nR1 a k 1k\n";
+    let unused = ".subckt unused a\nD9 a 0 1N4148\n.ends\n";
+    let (_, lines) = library_lines(&format!("* unused\n{bias}D1 k 0 D\n{unused}.op\n.end\n"));
+    assert_eq!(lines, [""; 0]);
+
+    let (_, lines) = library_lines(&format!(
+        "* started from\n{bias}D1 k 0 mine\n.model mine AKO:1N4148 (RS=2)\n.op\n.end\n"
+    ));
+    assert_eq!(lines, ["Model 1N4148 comes from the RSpice library."]);
 }
 
 #[test]

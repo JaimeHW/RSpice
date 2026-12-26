@@ -8118,6 +8118,8 @@ impl Engine {
             &flattened.functional_drive_hints,
         );
 
+        note_library_models(netlist, &flat_elements);
+
         // LTspice and QSPICE quiet every device built from a model card
         // flagged `noiseless`, and QSPICE a device whose own card is.
         let flagged = |params: &[(String, Value)]| {

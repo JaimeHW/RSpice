@@ -1,5 +1,7 @@
 //! Netlist parsing, hierarchy, models, parameters, temperature and dialects.
 
+#[path = "../common/log_capture.rs"]
+mod log_capture;
 #[path = "../common/op_point.rs"]
 mod op_point;
 

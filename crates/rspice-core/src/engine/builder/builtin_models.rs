@@ -58,6 +58,22 @@ pub(in crate::engine::builder) fn note_generic_model(model: &str) {
     }
 }
 
+/// Say, once per run and once per name, which models the circuit's devices run
+/// from the RSpice library because the deck defines none of those names.
+pub(in crate::engine::builder) fn note_library_models(netlist: &Netlist, elements: &[Element]) {
+    for model in netlist.library_models() {
+        let runs = model.starts_a_card
+            || elements.iter().any(|element| {
+                element_model_name(&element.kind)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&model.name))
+            });
+        let line = format!("Model {} comes from the RSpice library.", model.name);
+        if runs && crate::log_scope::first_saying(&line) {
+            log::info!("{line}");
+        }
+    }
+}
+
 pub(in crate::engine::builder) fn model_params_upper_map(
     params: &[(String, f64)],
 ) -> HashMap<String, f64> {
