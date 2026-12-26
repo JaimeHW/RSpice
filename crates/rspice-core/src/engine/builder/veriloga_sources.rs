@@ -15,7 +15,8 @@ use super::veriloga_cache::{
 use crate::abort_signal::AbortSignal;
 use crate::netlist::VerilogAInclude;
 use crate::{ElaborationError, ElaborationErrorKind, ResourceLimits, SimulationError};
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Every refusal here is about one `.VERILOGA` source, so the source is the
@@ -29,7 +30,7 @@ fn source_refusal(
     ElaborationError::new(kind, detail).in_source(path).into()
 }
 
-/// The word counts that say a source file may hold more than one module.
+/// A hint for diagnostics about independently loaded files, never for selection.
 fn lexical_design_units(path: &Path) -> Vec<(bool, String)> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -79,88 +80,30 @@ fn lexical_design_units(path: &Path) -> Vec<(bool, String)> {
         .collect()
 }
 
-/// One selection per module the deck instantiates from each source that
-/// declares several. Every module of a source a simulator loads is available
-/// (Spectre `ahdl_include`, HSPICE `.hdl`, ngspice OSDI) and an instance names
-/// the one it wants, as does a `.model` card; a name several paramsets share
-/// selects all of them. A source no instance names keeps its refusal.
-pub(super) fn selections_for_instances<'a>(
-    netlist: &'a crate::Netlist,
-    elements: &[crate::netlist::Element],
-    deck: &super::veriloga_cache::DeckHdl,
-    limits: ResourceLimits,
-    abort: &dyn AbortSignal,
-) -> Result<std::borrow::Cow<'a, [VerilogAInclude]>, SimulationError> {
-    use super::veriloga_cache::normalize_model_key;
-    use std::collections::HashSet;
-    let includes = &netlist.veriloga_includes;
-    let may_need_expanding = |include: &VerilogAInclude| {
-        if include.generated_source.is_some() {
-            return false;
-        }
-        let units = lexical_design_units(&include.file_path);
-        !declares_connect_items(&include.file_path)
-            && if include.selected_module.is_some() {
-                units.iter().any(|(is_paramset, _)| *is_paramset)
-            } else {
-                units.len() > 1
-            }
-    };
-    if !includes.iter().any(may_need_expanding) {
-        return Ok(std::borrow::Cow::Borrowed(includes));
+/// Select from the frozen, preprocessed declarations of this file, including
+/// declarations in its headers. A name several paramsets share selects the
+/// whole group. Leave an unrequested file to its usual selection diagnostic.
+fn selections_for_instance<'a>(
+    selected: Option<&str>,
+    declared: &[&'a str],
+    requested: &impl Fn(&str) -> bool,
+) -> Vec<&'a str> {
+    match selected {
+        Some(selected) if declared.contains(&selected) => Vec::new(),
+        Some(selected) => declared
+            .iter()
+            .copied()
+            .filter(|module| {
+                rspice_veriloga::paramset_overload(module).is_some_and(|(name, _)| name == selected)
+            })
+            .collect(),
+        None if declared.len() < 2 => Vec::new(),
+        None => declared
+            .iter()
+            .copied()
+            .filter(|module| requested(module))
+            .collect(),
     }
-    let mut masters = HashSet::new();
-    for element in elements {
-        if let crate::netlist::ElementKind::Subcircuit { subckt_name, .. } = &element.kind {
-            masters.insert(normalize_model_key(subckt_name));
-            if let Some(card) = super::find_model_def(netlist, subckt_name) {
-                masters.insert(normalize_model_key(&card.model_type));
-            }
-        }
-    }
-    let requested = |module: &str| {
-        masters.contains(&normalize_model_key(module))
-            || rspice_veriloga::paramset_overload(module)
-                .is_some_and(|(name, _)| masters.contains(&normalize_model_key(name)))
-    };
-    let mut selections = Vec::with_capacity(includes.len());
-    for include in includes {
-        if !may_need_expanding(include) {
-            selections.push(include.clone());
-            continue;
-        }
-        let deck = &deck.with_source(include);
-        let prepared =
-            prepare_veriloga_unit(&[include.file_path.as_path()], None, deck, limits, abort)?;
-        let declared: Vec<&str> = prepared.module_names().collect();
-        let chosen: Vec<&str> = match include.selected_module.as_deref() {
-            Some(selected) if declared.contains(&selected) => Vec::new(),
-            Some(selected) => declared
-                .iter()
-                .copied()
-                .filter(|module| {
-                    rspice_veriloga::paramset_overload(module)
-                        .is_some_and(|(name, _)| name == selected)
-                })
-                .collect(),
-            None if declared.len() < 2 => Vec::new(),
-            None => declared
-                .iter()
-                .copied()
-                .filter(|module| requested(module))
-                .collect(),
-        };
-        if chosen.is_empty() {
-            selections.push(include.clone());
-        }
-        for module in chosen {
-            selections.push(VerilogAInclude {
-                selected_module: Some(module.to_string()),
-                ..include.clone()
-            });
-        }
-    }
-    Ok(std::borrow::Cow::Owned(selections))
 }
 
 #[derive(Default)]
@@ -221,16 +164,51 @@ pub(super) fn wreal_resolution(
     }
 }
 
-pub(super) fn resolve_includes(
-    includes: &[VerilogAInclude],
+pub(super) struct ResolvedIncludes<'a> {
+    pub(super) sources: Cow<'a, [VerilogAInclude]>,
+    pub(super) models: Vec<Option<CachedVerilogAModel>>,
+}
+
+pub(super) fn resolve_includes<'a>(
+    netlist: &'a crate::Netlist,
+    elements: &[crate::netlist::Element],
     library_map: Option<&Path>,
     rules: &mut DesignConnectRules,
     deck: &super::veriloga_cache::DeckHdl,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
-) -> Result<Vec<Option<CachedVerilogAModel>>, SimulationError> {
-    resolve_include_units(includes, library_map, rules, deck, limits, abort)
-        .map_err(|error| explain_separate_units(error, includes))
+) -> Result<ResolvedIncludes<'a>, SimulationError> {
+    use super::veriloga_cache::normalize_model_key;
+    let masters = std::cell::OnceCell::new();
+    let requested = |module: &str| {
+        let masters = masters.get_or_init(|| {
+            let mut names = HashSet::new();
+            for element in elements {
+                if let crate::netlist::ElementKind::Subcircuit { subckt_name, .. } = &element.kind {
+                    names.insert(normalize_model_key(subckt_name));
+                    if let Some(card) = super::find_model_def(netlist, subckt_name) {
+                        names.insert(normalize_model_key(&card.model_type));
+                    }
+                }
+            }
+            names
+        });
+        masters.contains(&normalize_model_key(module))
+            || rspice_veriloga::paramset_overload(module)
+                .is_some_and(|(name, _)| masters.contains(&normalize_model_key(name)))
+    };
+    let mut sources = Cow::Borrowed(netlist.veriloga_includes.as_slice());
+    let models = resolve_include_units(
+        &mut sources,
+        requested,
+        library_map,
+        rules,
+        deck,
+        limits,
+        abort,
+    )
+    .map_err(|error| explain_separate_units(error, &sources))?;
+    Ok(ResolvedIncludes { sources, models })
 }
 
 /// The code of the compiler's refusal of an instance whose module its
@@ -304,7 +282,8 @@ fn explain_separate_units(error: SimulationError, includes: &[VerilogAInclude]) 
 }
 
 fn resolve_include_units(
-    includes: &[VerilogAInclude],
+    includes: &mut Cow<'_, [VerilogAInclude]>,
+    requested: impl Fn(&str) -> bool,
     library_map: Option<&Path>,
     rules: &mut DesignConnectRules,
     deck: &super::veriloga_cache::DeckHdl,
@@ -545,7 +524,7 @@ fn resolve_include_units(
             prepared,
         });
     }
-    let unit = if unit_groups.is_empty() {
+    let mut unit = if unit_groups.is_empty() {
         None
     } else {
         Some(unit_first_pass(
@@ -564,6 +543,82 @@ fn resolve_include_units(
         )?)
     };
     super::check_build_abort(abort)?;
+    // Discovery and compilation share one preparation, including macros
+    // carried across files in a compilation unit. A cached single-module
+    // source needs no discovery. Look up newly selected modules by their
+    // explicit keys and verify their dependencies against that same snapshot.
+    let mut expand = |indices: &mut Vec<usize>,
+                      declared: Vec<&str>,
+                      unit: Option<[u8; 32]>|
+     -> Result<(), SimulationError> {
+        for position in 0..indices.len() {
+            let index = indices[position];
+            let chosen = selections_for_instance(
+                includes[index].selected_module.as_deref(),
+                &declared,
+                &requested,
+            );
+            for (ordinal, module) in chosen.into_iter().enumerate() {
+                let sources = includes.to_mut();
+                let slot = if ordinal == 0 {
+                    index
+                } else {
+                    let slot = sources.len();
+                    sources.push(sources[index].clone());
+                    models.push(None);
+                    indices.push(slot);
+                    slot
+                };
+                let include = &mut sources[slot];
+                include.selected_module = Some(module.to_owned());
+                let path = &include.file_path;
+                models[slot] = if let Some(identity) = unit {
+                    super::veriloga_cache::lookup_unit_veriloga(
+                        path,
+                        Some(module),
+                        identity,
+                        deck,
+                        limits,
+                        abort,
+                    )?
+                } else {
+                    lookup_cached_veriloga_with_limits_and_abort(
+                        path,
+                        Some(module),
+                        &deck.with_source(include),
+                        limits,
+                        abort,
+                    )?
+                };
+                if let Some(entry) = &models[slot] {
+                    for dependency in &entry.dependencies {
+                        dependency_versions.record(
+                            path,
+                            &dependency.canonical_path,
+                            dependency.content_hash,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    for group in &mut frozen {
+        if let Some(prepared) = &group.prepared {
+            expand(&mut group.indices, prepared.module_names().collect(), None)?;
+        }
+    }
+    if let Some(unit) = &mut unit
+        && let Some(prepared) = &unit.prepared
+    {
+        for (group, file) in unit.groups.iter_mut().zip(prepared.unit_files()) {
+            expand(
+                group,
+                file.modules.iter().map(|module| module.as_str()).collect(),
+                Some(unit.identity),
+            )?;
+        }
+    }
     // Every deck source is registered: a requested name none declares may
     // select a shipped rule set now.
     rules.finish_registration()?;

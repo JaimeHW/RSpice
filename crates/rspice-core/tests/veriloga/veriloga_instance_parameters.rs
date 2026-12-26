@@ -1072,6 +1072,53 @@ fn an_instance_selects_a_module_or_paramset_from_a_source_declaring_several() {
     );
 }
 
+#[test]
+fn instances_select_effective_modules_from_headers_and_deck_macros() {
+    let first = ModelFile::new(
+        "one",
+        "module one(p); inout p; electrical p; analog I(p)<+V(p); endmodule",
+    );
+    let second = ModelFile::new(
+        "two",
+        "module two(p); inout p; electrical p; analog I(p)<+2*V(p); endmodule",
+    );
+    let headers = format!(
+        "`include \"{}\"\n`include \"{}\"\n",
+        first.0.file_name().unwrap().to_str().unwrap(),
+        second.0.file_name().unwrap().to_str().unwrap()
+    );
+    let files = ModelFile::new("headers", &headers);
+    let defs = ModelFile::new("defs", "`define ACTIVE\n");
+    let guarded = ModelFile::new("guarded", &format!("`ifdef ACTIVE\n{headers}`endif\n"));
+    for load in [
+        format!(".va \"{}\"", files.deck_path()),
+        format!(
+            ".va \"{}\"\n.va \"{}\"",
+            defs.deck_path(),
+            guarded.deck_path()
+        ),
+    ] {
+        let deck = format!(
+            "effective declarations\n{load}\nI1 0 a 1\nI2 0 b 1\nX1 a one\nX2 b two\n.end\n"
+        );
+        assert_close("first header", node_voltage(&deck, "a"), 1.0);
+        assert_close("second header on cache hit", node_voltage(&deck, "b"), 0.5);
+    }
+    let overloaded = ModelFile::new("overloaded", PARAMSETS);
+    let included = ModelFile::new(
+        "included",
+        &format!(
+            "`include \"{}\"\n",
+            overloaded.0.file_name().unwrap().to_str().unwrap()
+        ),
+    );
+    assert_close(
+        "included overload",
+        device_conductance("X1 b 0 rr w=2u", "", &included),
+        1.0 / 200.0,
+    );
+}
+
 /// Verilog-AMS LRM 2.4 section 6.4.2: the instance's values pick among
 /// same-named paramsets by their ranges, then the fewest unset parameters; no
 /// fit and a tie are errors.

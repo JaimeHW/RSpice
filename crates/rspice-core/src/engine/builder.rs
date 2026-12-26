@@ -7930,15 +7930,9 @@ impl Engine {
                 include_paths: netlist.ast_overlay().veriloga_include_paths.clone(),
                 ..Default::default()
             };
-            let includes = veriloga_sources::selections_for_instances(
+            let resolved = veriloga_sources::resolve_includes(
                 netlist,
                 &flat_elements,
-                &deck_hdl,
-                self.config.resource_limits,
-                abort,
-            )?;
-            let resolved = veriloga_sources::resolve_includes(
-                &includes,
                 library_map.as_deref(),
                 &mut design_connect_rules,
                 &deck_hdl,
@@ -7946,7 +7940,7 @@ impl Engine {
                 abort,
             )?;
             design_connect_rules.finish_registration()?;
-            for (include, entry) in includes.iter().zip(resolved) {
+            for (include, entry) in resolved.sources.iter().zip(resolved.models) {
                 let Some(entry) = entry else {
                     continue; // Standalone connection library, already registered.
                 };
