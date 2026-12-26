@@ -7986,6 +7986,7 @@ impl Engine {
                 &veriloga_models,
                 veriloga_instances::ParamsetContext {
                     netlist,
+                    bodies: &instance_bodies,
                     specializations: &mut instance_specializations,
                     temperature: self.config.temperature,
                     delay_select: deck_hdl.delay_select,
@@ -11257,13 +11258,16 @@ impl Engine {
                                     "this grouped-noise model requires canonical IR, and the artifact bound to it carries none",
                                 ));
                             }
-                            let mut device = crate::device::veriloga::VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
+                            let mut device = crate::device::veriloga::VerilogADevice::try_new_shared_with_environment_and_control(
                                 element.name.clone(),
                                 std::sync::Arc::clone(model),
                                 prepared.canonical_ir.as_ref(),
                                 &node_ids,
                                 &prepared.overrides,
-                                circuit.generated_simulation_parameters,
+                                prepared.environment(
+                                    circuit.generated_simulation_parameters,
+                                    &unbound_terminals,
+                                ),
                                 &veriloga_cache::VerilogACompileControl { abort },
                             )
                             .map_err(|err| {
@@ -11297,16 +11301,6 @@ impl Engine {
                                 model.internal_nodes,
                             );
                             let branch_names = veriloga_branch_unknown_names(model);
-                            device
-                                .try_set_terminals_unconnected(&unbound_terminals)
-                                .map_err(|error| {
-                                    refuse_veriloga_instance(
-                                        &element.name,
-                                        subckt_name,
-                                        crate::ElaborationErrorKind::Internal,
-                                        error.to_string(),
-                                    )
-                                })?;
                             let unconnected_names: Vec<String> = model
                                 .terminal_names
                                 .iter()
@@ -11356,32 +11350,6 @@ impl Engine {
                                     error,
                                 )
                             })?;
-                            if let Some(multiplicity) = prepared.multiplicity {
-                                device.set_multiplicity(multiplicity);
-                            }
-                            device
-                                .try_set_temperature(prepared.temperature)
-                                .map_err(|err| {
-                                    refuse_veriloga_instance(
-                                        &element.name,
-                                        subckt_name,
-                                        veriloga_construction_kind(&err),
-                                        format!("temperature update failed: {err}"),
-                                    )
-                                })?;
-                            device
-                                .try_set_thermal_voltage_per_kelvin(
-                                    crate::constants::PhysicalConstants::CODATA_2018
-                                        .thermal_voltage_per_kelvin,
-                                )
-                                .map_err(|err| {
-                                    refuse_veriloga_instance(
-                                        &element.name,
-                                        subckt_name,
-                                        veriloga_construction_kind(&err),
-                                        format!("k/q update failed: {err}"),
-                                    )
-                                })?;
                             ground_reference::note_module(
                                 &mut circuit,
                                 &element.name,

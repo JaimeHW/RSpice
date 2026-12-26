@@ -210,14 +210,17 @@ pub(super) fn try_build_mixed_signal_instance(
     // bridge. The completed circuit validates this boundary after all of
     // them are registered; querying a partial node table here is order dependent.
 
-    let mut host = MixedSignalHost::from_compiled_with_analog_setup(
+    let mut host = MixedSignalHost::from_compiled_with_environment(
         &element.name,
         std::sync::Arc::clone(model),
         artifact,
         &layout.analog_terminals,
         &prepared.overrides,
         SchedulerLimits::HDL,
-        circuit.generated_simulation_parameters,
+        rspice_veriloga::device::InstanceEnvironment {
+            thermal_voltage_per_kelvin,
+            ..prepared.environment(circuit.generated_simulation_parameters, &[])
+        },
         &super::veriloga_cache::VerilogACompileControl { abort },
         &mut |device| {
             super::bind_veriloga_solver_unknowns(
@@ -240,39 +243,6 @@ pub(super) fn try_build_mixed_signal_instance(
             format!("could not be constructed: {error}"),
         )
     })?;
-
-    // After the setup closure has bound this instance's solver unknowns and
-    // before the analysis starts, which is where the analog route applies the
-    // same factor to its own device.
-    if let Some(multiplicity) = prepared.multiplicity {
-        host.set_multiplicity(multiplicity).map_err(|error| {
-            refuse(
-                &element.name,
-                subckt_name,
-                host_failure_kind(&error),
-                format!("multiplicity update failed: {error}"),
-            )
-        })?;
-    }
-
-    host.set_temperature(prepared.temperature)
-        .map_err(|error| {
-            refuse(
-                &element.name,
-                subckt_name,
-                host_failure_kind(&error),
-                format!("temperature update failed: {error}"),
-            )
-        })?;
-    host.set_thermal_voltage_per_kelvin(thermal_voltage_per_kelvin)
-        .map_err(|error| {
-            refuse(
-                &element.name,
-                subckt_name,
-                host_failure_kind(&error),
-                format!("k/q update failed: {error}"),
-            )
-        })?;
 
     // A port's supply attributes reach the converter the build inserts on
     // it, which binds to the nets they name, and its discipline selects the

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rspice_veriloga::CompiledModel;
-use rspice_veriloga::device::VerifiedArtifact;
+use rspice_veriloga::device::{InstanceEnvironment, VerifiedArtifact};
 
 use super::refuse_veriloga_instance as refuse;
 use super::veriloga_cache::{CachedVerilogAModel, VerilogACompileControl};
@@ -37,6 +37,25 @@ pub(super) struct PreparedInstance<'a> {
     pub overrides: Vec<(&'a str, f64)>,
     pub temperature: f64,
     pub multiplicity: Option<f64>,
+}
+
+impl PreparedInstance<'_> {
+    /// The analog device, mixed host and paramset selection must validate the
+    /// same instance, including inputs to dependent defaults and ranges.
+    pub(super) fn environment<'a>(
+        &self,
+        simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
+        unconnected_terminals: &'a [usize],
+    ) -> InstanceEnvironment<'a> {
+        InstanceEnvironment {
+            simulation_parameters,
+            temperature: self.temperature,
+            thermal_voltage_per_kelvin: crate::constants::PhysicalConstants::CODATA_2018
+                .thermal_voltage_per_kelvin,
+            multiplicity: self.multiplicity.unwrap_or(1.0),
+            unconnected_terminals,
+        }
+    }
 }
 
 struct PublicParameter<'a> {
@@ -215,8 +234,9 @@ fn in_declared_range(parameter: &rspice_veriloga::codegen::CompiledParameter, va
     value.is_finite() && above && below && !parameter.exclude.contains(&value)
 }
 
-pub(super) struct ParamsetContext<'a> {
+pub(super) struct ParamsetContext<'a, 'netlist> {
     pub(super) netlist: &'a crate::Netlist,
+    pub(super) bodies: &'a crate::netlist::InstanceBodies<'netlist>,
     pub(super) specializations: &'a mut InstanceSpecializations,
     pub(super) temperature: f64,
     pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
@@ -241,7 +261,7 @@ fn has_range(parameter: &rspice_veriloga::codegen::CompiledParameter) -> bool {
         || needs_range_setup(parameter)
 }
 
-impl ParamsetContext<'_> {
+impl ParamsetContext<'_, '_> {
     /// Apply string and structural overrides with the same source specialization
     /// used to build the winning instance. For dependent constraints, run the
     /// device's parameter setup, which resolves defaults before testing bounds.
@@ -250,6 +270,7 @@ impl ParamsetContext<'_> {
         &mut self,
         element: &crate::netlist::Element,
         entry: &CachedVerilogAModel,
+        elements: &[crate::netlist::Element],
     ) -> Result<bool, SimulationError> {
         use rspice_veriloga::{device::VerilogADevice, vm::VmError};
         let instance = match prepare(
@@ -282,13 +303,35 @@ impl ParamsetContext<'_> {
                 in_declared_range(p, value)
             }));
         }
-        match VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
+        // Normally the supplied prefix alone describes the connection mask.
+        // With hidden aliases, omitted public pins can precede bound aliases.
+        let aliases = instance
+            .canonical_ir
+            .as_deref()
+            .map_or(&[][..], |artifact| &artifact.hir.node_aliases[..]);
+        let mut supplied = element.nodes.len();
+        let mut unbound = Vec::new();
+        if !aliases.is_empty() {
+            let declared = instance.model.num_terminals.saturating_sub(aliases.len());
+            if supplied > declared {
+                return Ok(false);
+            }
+            unbound.extend(supplied..declared);
+            unbound.extend(
+                super::hdl_external_paths::alias_connections(self.bodies, elements, aliases)
+                    .enumerate()
+                    .filter_map(|(index, node)| node.is_none().then_some(declared + index)),
+            );
+            supplied = instance.model.num_terminals;
+        }
+        let environment = instance.environment(self.simulation_parameters, &unbound);
+        match VerilogADevice::try_new_shared_with_environment_and_control(
             element.name.clone(),
             instance.model,
             instance.canonical_ir.as_ref(),
-            &vec![0; element.nodes.len()],
+            &vec![0; supplied],
             &instance.overrides,
-            self.simulation_parameters,
+            environment,
             &VerilogACompileControl { abort: self.abort },
         ) {
             Ok(_) => Ok(true),
@@ -321,18 +364,24 @@ struct SuitableOverload<'g> {
 /// that is an error.
 fn select_paramset<'g>(
     element: &crate::netlist::Element,
+    elements: &[crate::netlist::Element],
     master: &str,
     card_values: &[(String, crate::netlist::ParametricValue)],
     group: &'g [String],
     bindings: &HashMap<String, super::VerilogAModelBinding>,
-    context: &mut ParamsetContext<'_>,
+    context: &mut ParamsetContext<'_, '_>,
 ) -> Result<&'g str, SimulationError> {
     let mut suitable: Vec<SuitableOverload<'g>> = Vec::new();
     'candidates: for key in group {
         let Some(entry) = bindings.get(key).and_then(|binding| binding.model.as_ref()) else {
             continue;
         };
-        if element.nodes.len() > entry.model.num_terminals {
+        let hidden = entry
+            .canonical_ir
+            .as_deref()
+            .map_or(0, |artifact| artifact.hir.node_aliases.len());
+        let declared = entry.model.num_terminals.saturating_sub(hidden);
+        if element.nodes.len() > declared {
             continue;
         }
         let declares = |name: &str| public_parameter(entry, name).is_some();
@@ -365,7 +414,7 @@ fn select_paramset<'g>(
             };
             set.push(parameter.name);
         }
-        if !context.accepts(instance, entry)? {
+        if !context.accepts(instance, entry, elements)? {
             continue;
         }
         let public = || entry.model.parameters.iter().filter(|p| p.is_public);
@@ -379,7 +428,7 @@ fn select_paramset<'g>(
                 .iter()
                 .filter(|p| !p.is_public && !p.name.contains('.') && has_range(p))
                 .count(),
-            unconnected_ports: entry.model.num_terminals - element.nodes.len(),
+            unconnected_ports: declared - element.nodes.len(),
         });
     }
     let refuse_selection = |detail: String| {
@@ -445,7 +494,7 @@ fn paramset_groups(
 pub(super) fn bind_instance_masters(
     elements: &mut [crate::netlist::Element],
     bindings: &HashMap<String, super::VerilogAModelBinding>,
-    mut context: ParamsetContext<'_>,
+    mut context: ParamsetContext<'_, '_>,
 ) -> Result<(), SimulationError> {
     use super::veriloga_cache::normalize_model_key;
     let groups = paramset_groups(bindings);
@@ -453,7 +502,8 @@ pub(super) fn bind_instance_masters(
         let key = normalize_model_key(name);
         bindings.contains_key(&key) || groups.contains_key(&key)
     };
-    for element in elements.iter_mut() {
+    for index in 0..elements.len() {
+        let element = &elements[index];
         let crate::netlist::ElementKind::Subcircuit {
             subckt_name,
             params,
@@ -471,10 +521,16 @@ pub(super) fn bind_instance_masters(
         }
         let card_values = card.map(card_parameters).unwrap_or_default();
         let selected = match group {
-            Some(group) => {
-                select_paramset(element, master, &card_values, group, bindings, &mut context)?
-                    .to_string()
-            }
+            Some(group) => select_paramset(
+                element,
+                elements,
+                master,
+                &card_values,
+                group,
+                bindings,
+                &mut context,
+            )?
+            .to_string(),
             None => key,
         };
         let entry = bindings
@@ -511,7 +567,7 @@ pub(super) fn bind_instance_masters(
         if let crate::netlist::ElementKind::Subcircuit {
             subckt_name,
             params,
-        } = &mut element.kind
+        } = &mut elements[index].kind
         {
             *subckt_name = selected;
             *params = bound;

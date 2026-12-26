@@ -319,6 +319,23 @@ fn alias_node(
     lookup(&flat)
 }
 
+/// Resolve paths without allocating solver nodes. Overload selection and
+/// final device setup must agree on each hidden terminal's connectivity.
+pub(super) fn alias_connections<'a>(
+    bodies: &'a InstanceBodies<'_>,
+    flat_elements: &'a [Element],
+    aliases: &'a [rspice_veriloga::canonical_ir::HirNodeAlias],
+) -> impl Iterator<Item = Option<String>> + 'a {
+    let spellings: HashMap<String, &str> = flat_elements
+        .iter()
+        .flat_map(|element| &element.nodes)
+        .map(|node| (node.to_ascii_uppercase(), node.as_str()))
+        .collect();
+    aliases
+        .iter()
+        .map(move |alias| alias_node(bodies, &spellings, alias))
+}
+
 /// Connect a module's alias terminals: each hidden terminal after its
 /// declared ports takes the deck node its alias path names.
 ///
@@ -338,17 +355,13 @@ pub(super) fn bind_alias_terminals(
     aliases: &[rspice_veriloga::canonical_ir::HirNodeAlias],
     nodes: &mut Vec<usize>,
 ) -> (Vec<usize>, Vec<rspice_veriloga::SourceCompileDiagnostic>) {
-    let spellings: HashMap<String, &str> = flat_elements
-        .iter()
-        .flat_map(|element| &element.nodes)
-        .map(|node| (node.to_ascii_uppercase(), node.as_str()))
-        .collect();
     let mut unbound = Vec::new();
     let mut warnings = Vec::new();
-    for (offset, alias) in aliases.iter().enumerate() {
-        match alias_node(bodies, &spellings, alias) {
+    for (offset, node) in alias_connections(bodies, flat_elements, aliases).enumerate() {
+        match node {
             Some(node) => nodes.push(circuit.get_or_create_node(&node)),
             None => {
+                let alias = &aliases[offset];
                 nodes.push(circuit.get_or_create_node(&format!("{instance}.{}", alias.net)));
                 unbound.push(first + offset);
                 let call = if alias.port {

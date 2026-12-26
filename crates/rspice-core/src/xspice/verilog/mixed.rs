@@ -2033,6 +2033,34 @@ impl MixedSignalHost {
         control: &dyn rspice_veriloga::PipelineControl,
         setup: &mut dyn FnMut(&mut VerilogADevice) -> Result<(), String>,
     ) -> Result<Self, MixedSignalError> {
+        Self::from_compiled_with_environment(
+            instance,
+            model,
+            canonical_ir,
+            terminal_nodes,
+            parameters,
+            scheduler_limits,
+            rspice_veriloga::device::InstanceEnvironment {
+                simulation_parameters,
+                ..Default::default()
+            },
+            control,
+            setup,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_compiled_with_environment(
+        instance: &str,
+        model: Arc<rspice_veriloga::CompiledModel>,
+        canonical_ir: &rspice_veriloga::device::VerifiedArtifact,
+        terminal_nodes: &[usize],
+        parameters: &[(&str, f64)],
+        scheduler_limits: SchedulerLimits,
+        environment: rspice_veriloga::device::InstanceEnvironment<'_>,
+        control: &dyn rspice_veriloga::PipelineControl,
+        setup: &mut dyn FnMut(&mut VerilogADevice) -> Result<(), String>,
+    ) -> Result<Self, MixedSignalError> {
         if !canonical_ir.digital.has_executable_content() {
             return Err(MixedSignalError::Compile {
                 detail: format!(
@@ -2058,13 +2086,13 @@ impl MixedSignalHost {
         // is one more Verilog-A instance as far as the continuous half is
         // concerned, so it must not reach a different runtime than the analog
         // instance beside it would.
-        let analog = VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
+        let analog = VerilogADevice::try_new_shared_with_environment_and_control(
             instance,
             model,
             Some(canonical_ir),
             terminal_nodes,
             parameters,
-            simulation_parameters,
+            environment,
             control,
         );
         let mut analog = analog.map_err(|error| MixedSignalError::Compile {

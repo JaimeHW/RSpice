@@ -415,6 +415,39 @@ fn an_instance_runs_at_the_temperature_its_card_names() {
     }
 }
 
+#[test]
+fn analog_and_mixed_validate_defaults_at_instance_temperature_and_multiplicity() {
+    for (source, name, pins) in [(VTRES, "vtres", "out 0"), (MIXED_TRES, "mtres", "out 0 q")] {
+        let source = source
+            .replace(
+                "parameter real r = 1000.0 from (0:inf);",
+                "parameter real t = $temperature from [330:450];
+                 parameter real copies = $mfactor from [2:4];
+                 parameter real r = 1000.0 * copies;",
+            )
+            .replace("300.0 / (r * $temperature)", "t / (r * $temperature)");
+        let model = ModelFile::new(name, &source);
+        let deck = |tail: &str| {
+            format!(
+                "* defaults see the same context as the analog equation\n\
+                 v1 in 0 dc 1.0\n\
+                 r1 in out 1k\n\
+                 x1 {pins} {name} {tail}\n\
+                 rq q 0 1k\n\
+                 .va \"{}\" {name}\n\
+                 .op\n\
+                 .end\n",
+                model.deck_path()
+            )
+        };
+        assert_close(name, node_voltage(&deck("temp=100 m=3"), "out"), 0.5);
+        for (tail, parameter) in [("temp=27 m=3", "t"), ("temp=100 m=5", "copies")] {
+            let error = refusal(&deck(tail));
+            assert!(error.contains(&format!("'{parameter}'")), "{name}: {error}");
+        }
+    }
+}
+
 /// A master that declares the name keeps it, and the engine heats nothing.
 #[test]
 fn a_master_declaring_a_temperature_offset_owns_the_name() {
@@ -1165,6 +1198,55 @@ fn same_named_paramsets_are_selected_per_instance() {
     assert!(
         message.contains("2 of the 2 paramsets named 'tied' fit this instance equally"),
         "{message}"
+    );
+}
+
+#[test]
+fn paramset_selection_and_construction_agree_on_instance_inputs() {
+    let file = ModelFile::new(
+        "temperature_overloads",
+        r#"
+        module base(p,n); inout p,n; electrical p,n;
+            parameter real g=1; analog I(p,n)<+g*V(p,n);
+        endmodule
+        paramset operated base;
+            parameter real product=$temperature*$mfactor from (0:1000];
+            .g=0.001;
+        endparamset
+        paramset operated base;
+            parameter real product=$temperature*$mfactor from (1000:inf);
+            .g=0.002;
+        endparamset
+    "#,
+    );
+    for (card, conductance) in [
+        ("X1 b 0 operated temp=27 m=3", 0.003),
+        ("X1 b 0 operated temp=100 m=3", 0.006),
+    ] {
+        assert_close(card, device_conductance(card, "", &file), conductance);
+    }
+}
+
+#[test]
+fn omitted_pin_preceding_a_bound_node_alias_is_open_during_validation() {
+    let file = ModelFile::new(
+        "connected",
+        r#"
+        module connected(p,n); inout p,n; electrical p,n;
+            electrical hidden; integer ok;
+            parameter real pin=$port_connected(n)?1:0 from [0:0.5];
+            analog initial ok=$analog_node_alias(hidden,"a");
+            analog begin
+                I(n)<+V(n);
+                I(p)<+0.001*(1+pin)*V(p);
+            end
+        endmodule
+    "#,
+    );
+    assert_close(
+        "open n",
+        device_conductance("X1 b connected", "", &file),
+        0.001,
     );
 }
 
