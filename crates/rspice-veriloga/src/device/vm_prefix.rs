@@ -99,7 +99,6 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::VerilogACompiler;
     use crate::device::VerilogADevice;
 
