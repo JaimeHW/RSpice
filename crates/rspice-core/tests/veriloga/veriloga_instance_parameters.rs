@@ -1168,6 +1168,67 @@ fn same_named_paramsets_are_selected_per_instance() {
     );
 }
 
+#[test]
+fn paramset_selection_checks_completed_defaults_ranges_and_strings() {
+    let file = ModelFile::new(
+        "ranges",
+        r#"
+        module base(p,n); inout p,n; electrical p,n;
+            parameter real g=1; analog I(p,n)<+g*V(p,n);
+        endmodule
+        paramset ranged base;
+            parameter real lim=4 from (0:inf);
+            parameter real w=lim-1 from (0:lim] exclude lim-2;
+            .g=0.001;
+        endparamset
+        paramset ranged base;
+            parameter real lim=4 from (0:inf);
+            parameter real w=5 from (lim:inf);
+            .g=0.002;
+        endparamset
+        paramset speed base;
+            parameter string mode="slow" from '{"slow"};
+            .g=0.003;
+        endparamset
+        paramset speed base;
+            parameter string mode="fast" from '{"fast"};
+            .g=0.004;
+        endparamset
+    "#,
+    );
+    for (params, expected) in [
+        ("ranged w=5 lim=4", 0.002),
+        ("ranged lim=5 w=5", 0.001),
+        ("ranged lim=6", 0.001),
+        ("ranged lim=1", 0.002),
+        ("speed mode=\"fast\"", 0.004),
+        ("speed mode=\"slow\"", 0.003),
+    ] {
+        assert_close(
+            params,
+            device_conductance(&format!("X1 b 0 {params}"), "", &file),
+            expected,
+        );
+    }
+    assert_close(
+        "card",
+        device_conductance("X1 b 0 chosen", ".model chosen ranged w=5 lim=4", &file),
+        0.002,
+    );
+    for (params, reason) in [
+        ("ranged w=2 lim=4", "none of the 2"),
+        ("ranged lim=4", "fit this instance equally"),
+        ("speed mode=\"other\"", "none of the 2"),
+        ("speed", "fit this instance equally"),
+    ] {
+        let message = refusal(&format!(
+            "paramsets\n.va \"{}\"\nV1 a 0 1\nX1 a 0 {params}\n.end\n",
+            file.deck_path()
+        ));
+        assert!(message.contains(reason), "{params}: {message}");
+    }
+}
+
 /// A card names a module by the module's own name even when its source is
 /// loaded under an alias, as every project module is.
 #[test]

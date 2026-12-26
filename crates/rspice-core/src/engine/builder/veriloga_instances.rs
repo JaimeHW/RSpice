@@ -175,8 +175,20 @@ fn is_model_only(entry: &CachedVerilogAModel, parameter: &str) -> bool {
     })
 }
 
-/// A value the declared bounds and exclusions of `parameter` admit. Bounds
-/// that depend on other parameters are the instance setup's to check.
+/// An instance value shadows the model card even if one of them uses an alias.
+fn overrides_card_value(
+    entry: &CachedVerilogAModel,
+    params: &[(String, crate::netlist::ParametricValue)],
+    name: &str,
+) -> bool {
+    let declared = |name: &str| public_parameter(entry, name).map(|found| found.name);
+    params.iter().any(|(set, _)| {
+        set.eq_ignore_ascii_case(name)
+            || declared(set).is_some_and(|parameter| declared(name) == Some(parameter))
+    })
+}
+
+/// Fast path for candidates with only literal defaults and ranges.
 fn in_declared_range(parameter: &rspice_veriloga::codegen::CompiledParameter, value: f64) -> bool {
     let value = if parameter.is_integer {
         let Ok(converted) = rspice_veriloga_runtime::integer::real_to_integer(value) else {
@@ -200,10 +212,96 @@ fn in_declared_range(parameter: &rspice_veriloga::codegen::CompiledParameter, va
             value <= max
         }
     });
-    above
-        && below
-        && !parameter.exclude.contains(&value)
-        && rspice_veriloga::types::NumericInterval::permits_static(&parameter.intervals, value)
+    value.is_finite() && above && below && !parameter.exclude.contains(&value)
+}
+
+pub(super) struct ParamsetContext<'a> {
+    pub(super) netlist: &'a crate::Netlist,
+    pub(super) specializations: &'a mut InstanceSpecializations,
+    pub(super) temperature: f64,
+    pub(super) delay_select: rspice_veriloga::canonical_ir::digital::DigitalDelaySelect,
+    pub(super) simulation_parameters: rspice_veriloga_runtime::GeneratedSimulationParameters,
+    pub(super) abort: &'a dyn crate::abort_signal::AbortSignal,
+}
+
+fn needs_range_setup(parameter: &rspice_veriloga::codegen::CompiledParameter) -> bool {
+    parameter.min_parameter.is_some()
+        || parameter.max_parameter.is_some()
+        || !parameter.exclude_parameters.is_empty()
+        || !parameter.intervals.is_empty()
+        || parameter.min_program.is_some()
+        || parameter.max_program.is_some()
+        || !parameter.exclude_programs.is_empty()
+}
+
+fn has_range(parameter: &rspice_veriloga::codegen::CompiledParameter) -> bool {
+    parameter.min.is_some()
+        || parameter.max.is_some()
+        || !parameter.exclude.is_empty()
+        || needs_range_setup(parameter)
+}
+
+impl ParamsetContext<'_> {
+    /// Apply string and structural overrides with the same source specialization
+    /// used to build the winning instance. For dependent constraints, run the
+    /// device's parameter setup, which resolves defaults before testing bounds.
+    /// No analog initial block, residual or stamp runs during selection.
+    fn accepts(
+        &mut self,
+        element: &crate::netlist::Element,
+        entry: &CachedVerilogAModel,
+    ) -> Result<bool, SimulationError> {
+        use rspice_veriloga::{device::VerilogADevice, vm::VmError};
+        let instance = match prepare(
+            self.netlist,
+            element,
+            entry,
+            self.specializations,
+            self.temperature,
+            self.delay_select,
+            self.abort,
+        ) {
+            Err(SimulationError::Elaboration(error))
+                if error.kind == ElaborationErrorKind::ParameterValue =>
+            {
+                return Ok(false);
+            }
+            result => result?,
+        };
+        let parameters = &instance.model.parameters;
+        if !parameters
+            .iter()
+            .any(|p| needs_range_setup(p) || (p.default_program.is_some() && has_range(p)))
+        {
+            return Ok(parameters.iter().all(|p| {
+                let value = instance
+                    .overrides
+                    .iter()
+                    .find(|(name, _)| *name == p.name.as_str())
+                    .map_or(p.default, |(_, value)| *value);
+                in_declared_range(p, value)
+            }));
+        }
+        match VerilogADevice::try_new_shared_with_simulation_parameters_and_control(
+            element.name.clone(),
+            instance.model,
+            instance.canonical_ir.as_ref(),
+            &vec![0; element.nodes.len()],
+            &instance.overrides,
+            self.simulation_parameters,
+            &VerilogACompileControl { abort: self.abort },
+        ) {
+            Ok(_) => Ok(true),
+            Err(VmError::ParameterValue(_)) => Ok(false),
+            Err(VmError::CompilationCancelled) => Err(SimulationError::Aborted),
+            Err(error) => Err(refuse(
+                &element.name,
+                &entry.model.name,
+                super::veriloga_construction_kind(&error),
+                error.to_string(),
+            )),
+        }
+    }
 }
 
 /// One paramset of a same-named group that fits an instance, and what ranks
@@ -224,11 +322,10 @@ struct SuitableOverload<'g> {
 fn select_paramset<'g>(
     element: &crate::netlist::Element,
     master: &str,
-    params: &[(String, crate::netlist::ParametricValue)],
+    card_values: &[(String, crate::netlist::ParametricValue)],
     group: &'g [String],
     bindings: &HashMap<String, super::VerilogAModelBinding>,
-    context: &mut super::InstanceParameterContext<'_>,
-    circuit_temperature: f64,
+    context: &mut ParamsetContext<'_>,
 ) -> Result<&'g str, SimulationError> {
     let mut suitable: Vec<SuitableOverload<'g>> = Vec::new();
     'candidates: for key in group {
@@ -239,20 +336,27 @@ fn select_paramset<'g>(
             continue;
         }
         let declares = |name: &str| public_parameter(entry, name).is_some();
-        // One overload may declare a name another uses as a temperature
-        // control. Judge the range at the temperature this candidate would run.
-        context.retarget(circuit_temperature);
-        let temperature = super::veriloga_instance_temperature(
-            &element.name,
-            master,
-            params,
-            &declares,
-            context,
-            circuit_temperature,
-        )?;
-        context.retarget(temperature);
+        let mut merged;
+        let instance = if card_values.is_empty() {
+            element
+        } else {
+            merged = element.clone();
+            if let crate::netlist::ElementKind::Subcircuit { params, .. } = &mut merged.kind {
+                let mut effective: Vec<_> = card_values
+                    .iter()
+                    .filter(|(name, _)| !overrides_card_value(entry, params, name))
+                    .cloned()
+                    .collect();
+                effective.append(params);
+                *params = effective;
+            }
+            &merged
+        };
+        let crate::netlist::ElementKind::Subcircuit { params, .. } = &instance.kind else {
+            unreachable!()
+        };
         let mut set = Vec::new();
-        for (name, value) in params {
+        for (name, _) in params {
             if is_engine_control(name, &declares) {
                 continue;
             }
@@ -260,30 +364,12 @@ fn select_paramset<'g>(
                 continue 'candidates;
             };
             set.push(parameter.name);
-            if parameter.is_string
-                || parameter.is_array
-                || matches!(value, crate::netlist::ParametricValue::Array(_))
-            {
-                continue;
-            }
-            let number = super::veriloga_instance_numeric_value(
-                &element.name,
-                master,
-                name,
-                value,
-                context,
-            )?;
-            if let Some(index) = entry.model.parameter_index(name)
-                && !in_declared_range(&entry.model.parameters[index], number)
-            {
-                continue 'candidates;
-            }
+        }
+        if !context.accepts(instance, entry)? {
+            continue;
         }
         let public = || entry.model.parameters.iter().filter(|p| p.is_public);
         let unset = || public().filter(|p| !set.contains(&p.name.as_str()));
-        if unset().any(|p| p.default_program.is_none() && !in_declared_range(p, p.default)) {
-            continue;
-        }
         suitable.push(SuitableOverload {
             key,
             unset_parameters: unset().count(),
@@ -291,14 +377,7 @@ fn select_paramset<'g>(
                 .model
                 .parameters
                 .iter()
-                .filter(|p| {
-                    !p.is_public
-                        && !p.name.contains('.')
-                        && (p.min.is_some()
-                            || p.max.is_some()
-                            || !p.exclude.is_empty()
-                            || !p.intervals.is_empty())
-                })
+                .filter(|p| !p.is_public && !p.name.contains('.') && has_range(p))
                 .count(),
             unconnected_ports: entry.model.num_terminals - element.nodes.len(),
         });
@@ -365,9 +444,8 @@ fn paramset_groups(
 /// share selects one per instance. Direct module instances keep their cards.
 pub(super) fn bind_instance_masters(
     elements: &mut [crate::netlist::Element],
-    netlist: &crate::Netlist,
     bindings: &HashMap<String, super::VerilogAModelBinding>,
-    temperature: f64,
+    mut context: ParamsetContext<'_>,
 ) -> Result<(), SimulationError> {
     use super::veriloga_cache::normalize_model_key;
     let groups = paramset_groups(bindings);
@@ -375,7 +453,6 @@ pub(super) fn bind_instance_masters(
         let key = normalize_model_key(name);
         bindings.contains_key(&key) || groups.contains_key(&key)
     };
-    let mut context = super::InstanceParameterContext::new(netlist, temperature);
     for element in elements.iter_mut() {
         let crate::netlist::ElementKind::Subcircuit {
             subckt_name,
@@ -384,8 +461,8 @@ pub(super) fn bind_instance_masters(
         else {
             continue;
         };
-        let card =
-            super::find_model_def(netlist, subckt_name).filter(|card| answers(&card.model_type));
+        let card = super::find_model_def(context.netlist, subckt_name)
+            .filter(|card| answers(&card.model_type));
         let master = card.map_or(subckt_name.as_str(), |card| card.model_type.as_str());
         let key = normalize_model_key(master);
         let group = groups.get(&key);
@@ -395,25 +472,8 @@ pub(super) fn bind_instance_masters(
         let card_values = card.map(card_parameters).unwrap_or_default();
         let selected = match group {
             Some(group) => {
-                // Selection reads the values the instance will have.
-                let written: Vec<_> = card_values
-                    .iter()
-                    .filter(|(name, _)| {
-                        !params.iter().any(|(set, _)| set.eq_ignore_ascii_case(name))
-                    })
-                    .chain(params.iter())
-                    .cloned()
-                    .collect();
-                select_paramset(
-                    element,
-                    master,
-                    &written,
-                    group,
-                    bindings,
-                    &mut context,
-                    temperature,
-                )?
-                .to_string()
+                select_paramset(element, master, &card_values, group, bindings, &mut context)?
+                    .to_string()
             }
             None => key,
         };
@@ -439,12 +499,11 @@ pub(super) fn bind_instance_masters(
                     ));
                 }
             }
-            bound.extend(card_values.into_iter().filter(|(name, _)| {
-                !params.iter().any(|(set, _)| {
-                    set.eq_ignore_ascii_case(name)
-                        || declared(set).is_some_and(|parameter| declared(name) == Some(parameter))
-                })
-            }));
+            bound.extend(
+                card_values
+                    .into_iter()
+                    .filter(|(name, _)| !overrides_card_value(entry, params, name)),
+            );
         } else {
             bound.extend(card_values);
         }
@@ -687,12 +746,13 @@ pub(super) fn prepare<'a>(
                     if abort.is_aborted() {
                         SimulationError::Aborted
                     } else {
-                        refuse(
-                            &element.name,
-                            subckt_name,
-                            ElaborationErrorKind::CompileRefusal,
-                            error.to_string(),
-                        )
+                        use rspice_veriloga::error::{CompileError, SemanticErrorKind};
+                        let kind = if matches!(&error, CompileError::Semantic(error) if matches!(error.kind, SemanticErrorKind::StringParameterValue { .. })) {
+                            ElaborationErrorKind::ParameterValue
+                        } else {
+                            ElaborationErrorKind::CompileRefusal
+                        };
+                        refuse(&element.name, subckt_name, kind, error.to_string())
                     }
                 })?;
             // The specialization compiled the artifact's expanded text, so its

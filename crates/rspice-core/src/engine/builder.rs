@@ -7983,9 +7983,15 @@ impl Engine {
             }
             veriloga_instances::bind_instance_masters(
                 &mut flat_elements,
-                netlist,
                 &veriloga_models,
-                self.config.temperature,
+                veriloga_instances::ParamsetContext {
+                    netlist,
+                    specializations: &mut instance_specializations,
+                    temperature: self.config.temperature,
+                    delay_select: deck_hdl.delay_select,
+                    simulation_parameters: circuit.generated_simulation_parameters,
+                    abort,
+                },
             )?;
             // A design that instantiates SPICE cells has them built as cards
             // of the deck: the deck is built once more with them in it.
