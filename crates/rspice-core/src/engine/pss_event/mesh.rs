@@ -69,6 +69,76 @@ pub(super) fn landings(traversal: &Traversal, mesh: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// The points of `mesh` that `traversal` started afresh from: a source's
+/// corner that the mesh holds.
+pub(super) fn corners(traversal: &Traversal, mesh: &[Value]) -> Vec<Value> {
+    traversal
+        .accepted
+        .windows(2)
+        .skip(1)
+        .filter(|pair| pair[1].restart)
+        .map(|pair| pair[0].time)
+        .filter(|time| mesh.binary_search_by(|point| point.total_cmp(time)).is_ok())
+        .collect()
+}
+
+/// `mesh`, from `t0`, with its points carried along as each of the `landings`
+/// in it moves to its place in `moved`. The `corners` and the period's two
+/// ends stay, and the points between two of all these keep their proportions:
+/// a run that lands where `moved` has it then steps past each landing as the
+/// run that landed at `landings` did, where over `mesh` itself it would step
+/// past other points.
+///
+/// `None` where the landings do not correspond, or one moves past a corner or
+/// another landing.
+pub(super) fn carried(
+    mesh: &[Value],
+    t0: Value,
+    corners: &[Value],
+    (landings, moved): (&[Value], &[Value]),
+) -> Option<Vec<Value>> {
+    if landings.len() != moved.len() {
+        return None;
+    }
+    let end = *mesh.last()?;
+    let mut held: Vec<(Value, Value)> = [t0, end]
+        .iter()
+        .chain(
+            corners
+                .iter()
+                .filter(|&&corner| corner > t0 && corner < end),
+        )
+        .map(|&time| (time, time))
+        .chain(landings.iter().copied().zip(moved.iter().copied()))
+        .collect();
+    held.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if !held
+        .windows(2)
+        .all(|pair| pair[1].0 > pair[0].0 && pair[1].1 > pair[0].1)
+    {
+        return None;
+    }
+    let carried: Vec<Value> = mesh
+        .iter()
+        .map(|&time| {
+            let next = held.partition_point(|&(from, _)| from < time);
+            let (from, to) = held[next];
+            if from == time || next == 0 {
+                return to;
+            }
+            let (start, start_to) = held[next - 1];
+            if from == to && start == start_to {
+                return time;
+            }
+            start_to + (time - start) * ((to - start_to) / (from - start))
+        })
+        .collect();
+    carried
+        .windows(2)
+        .all(|pair| pair[1] > pair[0])
+        .then_some(carried)
+}
+
 /// The points of `mesh` and the `landings` between them in order, each with
 /// whether it is the mesh's.
 fn stretches(mesh: &[Value], landings: &[Value]) -> Vec<(Value, bool)> {
@@ -373,6 +443,25 @@ mod tests {
     const TRAPEZOID: StepOrder = StepOrder::Two {
         error_constant: 1.0 / 12.0,
     };
+
+    /// A landing that moves takes the points beside it along in proportion,
+    /// as far as the corner on either side, and every other point stays. One
+    /// that would pass a corner, or has none to correspond to, carries none.
+    #[test]
+    fn a_carried_mesh_keeps_its_proportions_beside_a_landing_that_moves() {
+        let mesh = [1.0, 2.0, 4.0, 4.5, 6.0, 8.0, 9.0];
+        let corners = [2.0, 8.0];
+        let carry =
+            |landings: &[Value], moved: &[Value]| carried(&mesh, 0.0, &corners, (landings, moved));
+        assert_eq!(
+            carry(&[4.0], &[5.0]),
+            Some(vec![1.0, 2.0, 5.0, 5.375, 6.5, 8.0, 9.0])
+        );
+        assert_eq!(carry(&[5.0], &[5.0]), Some(mesh.to_vec()));
+        assert_eq!(carry(&[4.0], &[8.0]), None);
+        assert_eq!(carry(&[4.0], &[1.5]), None);
+        assert_eq!(carry(&[4.0], &[]), None);
+    }
 
     /// On unequal steps a cubic's third derivative and a parabola's second
     /// are exact, at the stretch's ends as inside it.

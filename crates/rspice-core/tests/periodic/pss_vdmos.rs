@@ -173,3 +173,64 @@ fn pnoise_through_a_body_diode_buck_reads_an_absent_source_as_zero_and_agrees_wi
         );
     }
 }
+
+/// The gain PAC reads from a buck's control to its output at 1 Hz, far below
+/// the filter's corner, is the slope of the mean output over the steady
+/// states at two controls 8 mV apart, within the run's own RELTOL.
+///
+/// The switch's opening leaves the current on the capacitance of the diode
+/// that takes it over, and the node slews at 11 V/ns. The step that ends the
+/// first stretch after the opening gave a gain 0.04% high with the VDMOS's
+/// body diode, and no answer at a RELTOL of 1e-4. A diode with no resistance
+/// lays mesh points a tenth of a picosecond apart there, which every trial of
+/// the input moves the opening past, and its right answer is still confirmed.
+#[test]
+fn pac_reads_the_slope_of_the_steady_states_where_a_diode_takes_over_the_current() {
+    let vdmos = BODY_DIODE_BUCK;
+    let (device, model) = ("M2 sw 0 0 0 pwr\n", ".model pwr VDMOS(");
+    let diode = vdmos.replace(device, "D2 0 sw dd\n").replace(
+        model,
+        ".model dd D(Is=1e-12 N=1.1 Cjo=500p)\n.model unused VDMOS(",
+    );
+    assert!(!diode.contains(device) && diode.contains(".model dd"));
+    let engine = Engine::new(SimulationConfig::default());
+    let config = || PssConfig::new(100.0e3).with_tstab(100.0e-6);
+    let within = |deck: &str, reltol: f64| {
+        deck.replace(".end\n", &format!(".options reltol={reltol:e}\n.end\n"))
+    };
+    for (deck, reltol) in [(vdmos, 1.0e-4), (diode.as_str(), 1.0e-3)] {
+        let level = |control: &str| {
+            let deck =
+                within(deck, 1.0e-4).replace("Vc vc 0 0.45\n", &format!("Vc vc 0 {control}\n"));
+            assert!(deck.contains(control));
+            mean(&orbit(&deck, config()), "out")
+        };
+        let slope = (level("0.454") - level("0.446")) / 0.008;
+        let netlist = Netlist::parse(&within(deck, reltol)).expect("the deck parses");
+        let point = engine
+            .run_pss_operating_point_with_abort(&netlist, config(), &NoAbort)
+            .unwrap_or_else(|error| panic!("PSS solves: {error}"));
+        let pac = engine
+            .run_pac_from_pss_with_abort(
+                &netlist,
+                PacConfig::new()
+                    .with_fundamental(100.0e3)
+                    .with_sweep(1.0, 1.0, 1)
+                    .with_sweep_type(PacSweepType::Linear)
+                    .with_sidebands(0, 0)
+                    .with_input_source("Vc")
+                    .with_output_node("out"),
+                &point,
+                &NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("PAC solves: {error}"));
+        let gain = (pac.result.conversion_matrix.get(0, 0, 0))
+            .expect("PAC reads V(out) from Vc")
+            .norm();
+        eprintln!("PAC reads {gain:.6}, the steady states {slope:.6}");
+        assert!(
+            (gain / slope - 1.0).abs() <= reltol,
+            "PAC's gain is {gain} and the steady states' slope {slope}"
+        );
+    }
+}

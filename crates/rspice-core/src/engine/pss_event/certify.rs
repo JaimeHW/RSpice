@@ -489,6 +489,15 @@ impl Orbit<'_> {
     /// order measures nothing and is passed over, as is one the period is not
     /// solved with. Where every one is, the answer stands as the recurrence
     /// gives it.
+    ///
+    /// A trial that moves a landing past points of the mesh divides the steps
+    /// beside it anew, and the difference reads how the mesh's error changes
+    /// with them. A diode's turn-off lays points a tenth of a picosecond
+    /// apart, which even the shortest step's 2.5 ps move past, and a right
+    /// answer missed by 0.3%. Where the answer is not met over `mesh`, each
+    /// trial is run again over a mesh that moves with its landings
+    /// ([`super::mesh::carried`]). An answer that is wrong about an edge
+    /// misses there as well.
     pub(super) fn confirms_response(
         &self,
         start: &CapturedTransientState,
@@ -519,7 +528,7 @@ impl Orbit<'_> {
         }
         let predicted: Vec<Value> = response.iter().map(|value| size * value).collect();
         // A nudge the period cannot be solved with measures nothing.
-        let end = |share: Value| -> Result<Option<Traversal>, SimulationError> {
+        let end = |share: Value, mesh: &[Value]| -> Result<Option<Traversal>, SimulationError> {
             let mut driving = start.clone();
             driving.circuit.inject_steadily(
                 driven
@@ -536,25 +545,43 @@ impl Orbit<'_> {
             }
         };
         let agreement = self.response_tolerance();
-        let miss = least_miss(
-            agreement,
-            |measured| ((), self.worst_state_miss(measured, &predicted)),
-            |epsilon| {
-                let (Some(after), Some(before)) = (end(epsilon)?, end(-epsilon)?) else {
+        let least = |end: &dyn Fn(Value) -> Result<Option<Traversal>, SimulationError>| {
+            least_miss(
+                agreement,
+                |measured| ((), self.worst_state_miss(measured, &predicted)),
+                |epsilon| {
+                    let (Some(after), Some(before)) = (end(epsilon)?, end(-epsilon)?) else {
+                        return Ok(None);
+                    };
+                    if signature(&after.events) != signature(&before.events) {
+                        return Ok(None);
+                    }
+                    let derivative = after
+                        .z_end
+                        .iter()
+                        .zip(&before.z_end)
+                        .map(|(after, before)| (after - before) / (2.0 * epsilon))
+                        .collect();
+                    Ok(Some((epsilon, derivative)))
+                },
+            )
+        };
+        let mut miss = least(&|share| end(share, mesh))?;
+        if miss.is_some_and(|(_, miss)| miss > agreement)
+            && let Some(still) = end(0.0, mesh)?
+        {
+            let landings = super::mesh::landings(&still, mesh);
+            let corners = super::mesh::corners(&still, mesh);
+            let carried = least(&|share| {
+                let Some(moved) = end(share, mesh)? else {
                     return Ok(None);
                 };
-                if signature(&after.events) != signature(&before.events) {
-                    return Ok(None);
-                }
-                let derivative = after
-                    .z_end
-                    .iter()
-                    .zip(&before.z_end)
-                    .map(|(after, before)| (after - before) / (2.0 * epsilon))
-                    .collect();
-                Ok(Some((epsilon, derivative)))
-            },
-        )?;
+                let moved = super::mesh::landings(&moved, mesh);
+                super::mesh::carried(mesh, start.time, &corners, (&landings, &moved))
+                    .map_or(Ok(None), |mesh| end(share, &mesh))
+            })?;
+            miss = carried.or(miss);
+        }
         Ok(miss.is_none_or(|(_, miss)| miss <= agreement))
     }
 
