@@ -12872,6 +12872,12 @@ impl Engine {
         // couple every pair with the same k (ngspice semantics).
         let couplings = std::mem::take(&mut circuit.couplings);
         let mut indices = Vec::new();
+        let mut last_card = if couplings.is_empty() {
+            Vec::new()
+        } else {
+            vec![usize::MAX; circuit.inductors.len()]
+        };
+        let mut overlapping = false;
         for (coupling_index, coupling) in couplings.iter().enumerate() {
             if coupling_index.is_multiple_of(64) {
                 check_build_abort(abort)?;
@@ -12882,6 +12888,15 @@ impl Engine {
                     coupling.name
                 )));
             }
+            let n = coupling.inductor_names.len();
+            // The pair overlays are device records too. Bound their quadratic
+            // expansion before allocating or stamping any part of this card.
+            let pairs = n.checked_mul(n - 1).map_or(usize::MAX, |v| v / 2);
+            ResourceLimitError::ensure(
+                ResourceKind::FlattenedElements,
+                circuit.coupled_inductor_pairs.len().saturating_add(pairs),
+                self.config.resource_limits.max_flattened_elements,
+            )?;
             indices.clear();
             for lname in &coupling.inductor_names {
                 let idx = winding_index.find(lname)?.ok_or_else(|| {
@@ -12890,9 +12905,29 @@ impl Engine {
                         coupling.name, lname
                     ))
                 })?;
+                if last_card[idx] == coupling_index {
+                    return Err(SimulationError::Circuit(format!(
+                        "coupling '{}' repeats inductor '{lname}' (self-coupling)",
+                        coupling.name
+                    )));
+                }
+                overlapping |= last_card[idx] != usize::MAX;
+                last_card[idx] = coupling_index;
                 indices.push(idx);
             }
+            // A uniform K card has eigenvalues 1-k and 1+(n-1)k.
+            // A negative eigenvalue in this principal submatrix cannot
+            // be repaired by coupling additional windings.
+            if coupling.coefficient < -1.0 / (n - 1) as Value {
+                return Err(SimulationError::Circuit(format!(
+                    "coupling '{}' is not positive semidefinite: k={} for {n} windings",
+                    coupling.name, coupling.coefficient
+                )));
+            }
             for a in 0..indices.len() {
+                if a != 0 && a.is_multiple_of(64) {
+                    check_build_abort(abort)?;
+                }
                 for b in (a + 1)..indices.len() {
                     let (i, j) = (indices[a], indices[b]);
                     let mut device = crate::device::CoupledInductorPair::new(
@@ -12922,6 +12957,10 @@ impl Engine {
             }
         }
         circuit.couplings = couplings;
+        if overlapping {
+            check_build_abort(abort)?;
+            circuit.validate_overlapping_couplings()?;
+        }
 
         // Every SPICE tool loads its junction GMIN beside each junction in
         // every analysis. Each family starts from the value the accepted
@@ -13284,8 +13323,68 @@ mod tests {
     }
 
     #[test]
+    fn coupling_groups_reject_duplicate_windings_and_indefinite_flux() {
+        for (cards, error) in [
+            ("K1 L1 L1 1", "self-coupling"),
+            ("K1 L1 L2 l1 0", "self-coupling"),
+            ("K1 L1 L2 0.6\nK2 L2 L1 0.6", "duplicate mutual coupling"),
+            ("K1 L1 L2 L3 0\nK2 l3 L1 0", "duplicate mutual coupling"),
+            ("K1 L1 L2 L3 -1", "positive semidefinite"),
+            ("K1 L1 L2 0.8\nK2 L2 L3 0.8", "positive semidefinite"),
+            (
+                "K1 L1 L2 0.9\nK2 L2 L3 0.9\nK3 L1 L3 -0.9",
+                "positive semidefinite",
+            ),
+            ("K1 L1 L2 1\nK2 L2 L3 0.1", "positive semidefinite"),
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "Invalid mutual group\nL1 a 0 1m\nL2 b 0 2m\nL3 c 0 3m\n{cards}\n.end\n"
+            ))
+            .unwrap();
+            let result = Engine::default().build_circuit(&netlist).unwrap_err();
+            assert!(result.to_string().contains(error), "{cards}: {result}");
+        }
+    }
+
+    #[test]
+    fn coupling_groups_accept_semidefinite_and_signed_flux() {
+        for cards in [
+            "K1 L1 L2 L3 -0.5",
+            "K1 L1 L2 0.6\nK2 L2 L3 -0.8",
+            "K1 L1 L2 1\nK2 L2 L3 -1\nK3 L3 L1 -1",
+            "K1 L1 L2 0.9\nK2 L2 L3 -0.9\nK3 L3 L1 -0.9",
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "Valid mutual group\nL1 a 0 10m\nL2 b 0 40m\nL3 c 0 2u\n{cards}\n.end\n"
+            ))
+            .unwrap();
+            Engine::default()
+                .build_circuit(&netlist)
+                .unwrap_or_else(|err| panic!("{cards}: {err}"));
+        }
+    }
+
+    #[test]
+    fn coupling_pair_expansion_obeys_the_device_limit() {
+        let netlist = Netlist::parse(
+            "Mutual overlay limit\nL1 a 0 1\nL2 b 0 2\nL3 c 0 3\nL4 d 0 4\nL5 e 0 5\nK1 L1 L2 L3 L4 L5 0.5\n.end\n",
+        ).unwrap();
+        let mut config = crate::SimulationConfig::default();
+        config.resource_limits.max_flattened_elements = 9;
+        let error = Engine::new(config).build_circuit(&netlist).unwrap_err();
+        assert!(matches!(
+            error,
+            SimulationError::ResourceLimit(ResourceLimitError {
+                resource: ResourceKind::FlattenedElements,
+                requested: 10,
+                limit: 9,
+            })
+        ));
+    }
+
+    #[test]
     fn signed_coupling_preserves_resolved_overlays_and_validates_mutations() {
-        for coefficient in [-1.0, -0.5, -0.0, 0.0, 0.5, 1.0] {
+        for coefficient in [-0.5, -0.0, 0.0, 0.5, 1.0] {
             let netlist = Netlist::parse(&format!(
                 "signed mutual overlays\n.param coupling={coefficient}\nL1 a 0 1\nL2 b 0 4\nL3 c 0 16\nK1 L1 L2 L3 {{coupling}}\n.end\n"
             )).unwrap();

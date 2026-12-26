@@ -1871,13 +1871,47 @@ impl CircuitData {
         }
     }
 
+    /// Disjoint K cards are checked analytically by the builder. Overlapping
+    /// cards can still make their combined normalized flux matrix indefinite.
+    pub(crate) fn validate_overlapping_couplings(&self) -> Result<(), crate::SimulationError> {
+        let mut pairs = std::collections::HashMap::with_capacity(self.coupled_inductor_pairs.len());
+        let mut row_sums = vec![0.0; self.num_branches() + 1];
+        let mut max_sum = 0.0_f64;
+        for binding in &self.coupled_inductor_pairs {
+            let a = binding.branch1_ordinal;
+            let b = binding.branch2_ordinal;
+            let key = (a.min(b), a.max(b));
+            if let Some(first) = pairs.insert(key, &binding.device.name) {
+                return Err(crate::SimulationError::Circuit(format!(
+                    "duplicate mutual coupling between '{}' and '{}' on cards '{}' and '{}'",
+                    self.branch_name_by_ordinal[a - 1].as_deref().unwrap_or("?"),
+                    self.branch_name_by_ordinal[b - 1].as_deref().unwrap_or("?"),
+                    first,
+                    binding.device.name
+                )));
+            }
+            for branch in [a, b] {
+                row_sums[branch] += binding.device.k.abs();
+                max_sum = max_sum.max(row_sums[branch]);
+            }
+        }
+        // Symmetric diagonal dominance proves semidefiniteness without a
+        // factorization. Otherwise allow roundoff at zero eigenvalues by
+        // shifting only the validation copy by O(epsilon * ||K||_inf).
+        if max_sum > 1.0 && !self.factor_normalized_mutual(64.0 * Value::EPSILON * (1.0 + max_sum))
+        {
+            return Err(crate::SimulationError::Circuit(
+                "combined mutual inductance matrix is not positive semidefinite. Check K-card coefficients and winding polarity".into()
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether mutual flux leaves every winding current as a dynamic
     /// coordinate. Perfect coupling and singular multi-pair groups require
     /// algebraic flux constraints instead. Normalize by sqrt(L) so the rank
     /// check does not depend on the inductance units or winding turns ratio.
     pub(crate) fn has_positive_definite_mutual_inductance(&self) -> bool {
-        use faer::sparse::{SparseColMat, Triplet};
-
         if self.coupled_inductor_pairs.is_empty() {
             return true;
         }
@@ -1885,10 +1919,16 @@ impl CircuitData {
             // A normalized M computed through square roots can round just
             // below one for an authored perfect pair. Its physical flux rank
             // is still singular, regardless of that roundoff.
-            binding.branch1_ordinal != binding.branch2_ordinal && binding.device.k.abs() >= 1.0
+            binding.device.k.abs() >= 1.0 || binding.device.l1 <= 0.0 || binding.device.l2 <= 0.0
         }) {
             return false;
         }
+        self.factor_normalized_mutual(0.0)
+    }
+
+    fn factor_normalized_mutual(&self, shift: Value) -> bool {
+        use faer::sparse::{SparseColMat, Triplet};
+
         let mut indices = vec![usize::MAX; self.num_branches() + 1];
         let mut count = 0;
         for binding in &self.coupled_inductor_pairs {
@@ -1901,24 +1941,22 @@ impl CircuitData {
         }
         let mut entries = Vec::with_capacity(count + self.coupled_inductor_pairs.len());
         for index in 0..count {
-            entries.push(Triplet::new(index, index, 1.0));
+            entries.push(Triplet::new(index, index, 1.0 + shift));
         }
         for binding in &self.coupled_inductor_pairs {
             let first = indices[binding.branch1_ordinal];
             let second = indices[binding.branch2_ordinal];
-            let pair = &binding.device;
-            let normalized = pair.m / pair.l1.sqrt() / pair.l2.sqrt();
-            if !normalized.is_finite() {
+            // K is already normalized. Recovering it from M can lose
+            // rank at perfect coupling or underflow at extreme turns ratios.
+            let normalized = binding.device.k;
+            if first == second || !normalized.is_finite() {
                 return false;
             }
-            // Both symmetric overlay entries accumulate on the diagonal
-            // when a card references the same winding twice.
-            let weight = if first == second {
-                2.0 * normalized
-            } else {
-                normalized
-            };
-            entries.push(Triplet::new(first.max(second), first.min(second), weight));
+            entries.push(Triplet::new(
+                first.max(second),
+                first.min(second),
+                normalized,
+            ));
         }
         SparseColMat::<usize, Value>::try_new_from_triplets(count, count, &entries)
             .is_ok_and(|matrix| matrix.sp_cholesky(faer::Side::Lower).is_ok())

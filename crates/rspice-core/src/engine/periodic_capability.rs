@@ -2292,12 +2292,10 @@ mod tests {
             ("K1 L1 L2 0", true),
             ("K1 L1 L2 0.6", true),
             ("K1 L1 L2 1", false),
-            ("K1 L1 L1 1", true),
             ("K1 L1 L2 0.6\nK2 L2 L3 0.6\nK3 L1 L3 0.6", true),
-            // Every pair separately is admissible, but the combined
-            // inductance matrix has a negative eigenvalue.
-            ("K1 L1 L2 0.8\nK2 L2 L3 0.8", false),
-            ("K1 L1 L2 0.6\nK2 L2 L1 0.6", false),
+            // The builder rejects indefinite groups. Physically valid
+            // singular groups still need an algebraic flux constraint.
+            ("K1 L1 L2 1\nK2 L2 L3 -1\nK3 L1 L3 -1", false),
         ] {
             let netlist = crate::Netlist::parse(&format!(
                 "mutual flux admission\nV1 in 0 SIN(0 1 1meg)\nR1 in a 50\nL1 a 0 100u\nL2 b 0 200u\nR2 b 0 100\nL3 c 0 400u\nR3 c 0 200\n{couplings}\n.end\n"
