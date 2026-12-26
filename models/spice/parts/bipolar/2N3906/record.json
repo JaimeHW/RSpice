@@ -1,0 +1,17 @@
+{
+  "maker": "onsemi",
+  "line": "Fairchild line",
+  "order_codes": ["2N3906BU", "2N3906TA", "2N3906TAR", "2N3906TF", "2N3906TFR"],
+  "sheet": {
+    "number": "PZT3906/D",
+    "revision": "Rev. 2",
+    "date": "October 2017",
+    "address": "https://www.onsemi.com/pdf/datasheet/pzt3906-d.pdf"
+  },
+  "ratings": [
+    {"name": "Vceo", "value": 40, "unit": "V"},
+    {"name": "Ic", "value": 0.2, "unit": "A"}
+  ],
+  "rated_temperature": [-55, 150],
+  "also_sold_as": []
+}
