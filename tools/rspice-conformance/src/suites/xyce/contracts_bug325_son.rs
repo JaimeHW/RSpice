@@ -10,10 +10,10 @@ const GENERATED_SOURCE_DIGEST: &str = "9e2915958aff0441";
 // SPICE junction limiting runs (0b4a5360f4), and with an internal node no
 // contribution reaches tied to ground (b7f8dc59ee). Regeneration after noise
 // and instance binding changes (6b79316126) retained the source digest and
-// changed the checkpoint identity. Qualify each replacement with the complete
-// pair/M=2/single-device oracle.
+// changed the checkpoint identity, as did the derivative and setup corrections
+// in b90b2dfdc8. Qualify each replacement with the complete pair/M=2/single-device oracle.
 const GENERATED_CHECKPOINT_IDENTITY: &str =
-    "ece56ed17fed6391a6c8eb6451ae34e40a22db6b1a3bae630d2f49f9ed9ed12b";
+    "bc44532f336f5cec7a3ff83907792f623354c747536afbf6896affd1e44c6436";
 
 const OWNER_PATH: &str = "Netlists/Certification_Tests/BUG_325_SON/vbic_3T_et_cf.cir";
 const CONTROL_PATH: &str = "Netlists/Certification_Tests/BUG_325_SON/vbic_3T_et_cf_m2.cir";
