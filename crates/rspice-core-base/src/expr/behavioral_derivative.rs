@@ -444,12 +444,16 @@ fn walk<const FIRST_NAN: bool>(
                 }
                 // The physical rule uses the polynomial derivative at zero too;
                 // Xyce's Newton rule deliberately zeroes that derivative.
+                // Match the VM and event kernel for both powers. In particular,
+                // a platform pow(x, 2) can differ from x*x by one ulp.
                 return derivative_pair(
-                    left_value.powf(right_value),
+                    spice_expr::real_pow(left_value, right_value),
                     if right_value == 0.0 {
                         0.0.into()
                     } else {
-                        left_derivative * right_value * left_value.powf(right_value - 1.0)
+                        left_derivative
+                            * right_value
+                            * spice_expr::real_pow(left_value, right_value - 1.0)
                     },
                 );
             }

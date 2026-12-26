@@ -255,6 +255,43 @@ fn walker_may_abandon(op: SpiceOp, operands: &[Value]) -> bool {
 }
 
 #[test]
+fn physical_powers_use_the_same_square_for_the_value_and_the_cubic_slope() {
+    // At this input Linux AArch64 pow(x, 2) rounded one ulp above x*x,
+    // even after scaling the cubic slope into an extended derivative.
+    let x = -0.938_188_020_158_822_2_f64;
+    for (exponent, expected) in [(2.0, x * x), (3.0, 3.0 * (x * x))] {
+        let tree = Expr::Binary {
+            op: BinaryOp::Pow,
+            left: Box::new(node(0)),
+            right: Box::new(Expr::Const(exponent)),
+        };
+        let program = compile(&tree);
+        let (value, slope) = eval_behavioral_expr_with_derivative(
+            &tree,
+            &BehavioralDerivativeContext {
+                program: &program,
+                node_values: &[x],
+                branch_values: &[],
+                time: 0.0,
+                frequency: 0.0,
+                temperature: 27.0,
+                gmin: 1e-12,
+                expression_dialect: ExpressionDialect::Xyce,
+                logarithm_domain: LogarithmDomain::Ieee,
+                target: DerivativeTarget::PhysicalNode(0),
+            },
+        )
+        .unwrap();
+        let actual = if exponent == 2.0 {
+            value
+        } else {
+            slope.binary64()
+        };
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+}
+
+#[test]
 fn the_derivative_evaluator_values_every_operation_as_the_vm_does() {
     let mut unexpected = BTreeMap::new();
     let mut departures = BTreeSet::new();
