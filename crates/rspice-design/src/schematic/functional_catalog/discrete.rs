@@ -728,7 +728,7 @@ const IDEAL_DIODE_PARAMETERS: &[FunctionalParameter] = &[
         "Off resistance",
         "Ω",
         "1G",
-        "Resistance while it blocks.",
+        "Resistance while it blocks. At 0 it does not leak.",
     ),
     number(
         "VREV",
@@ -782,14 +782,21 @@ const DIAC_PARAMETERS: &[FunctionalParameter] = &[
         "Breakover current",
         "A",
         "50u",
-        "Current at the breakover voltage; the diac blocks again once its current falls under half of it.",
+        "Current at the breakover voltage.",
+    ),
+    number(
+        "IH",
+        "Holding current",
+        "A",
+        "10m",
+        "Current the diac needs to stay on. Below it, the voltage climbs back towards VBO and the diac blocks. A resistor that feeds more than IBO but less than this into a capacitor makes an oscillator; one that feeds more keeps the diac on. At least 1.2 times IBO.",
     ),
     number(
         "DV",
         "Fold-back voltage",
         "V",
         "5",
-        "How far the voltage falls from VBO once the diac conducts.",
+        "How far the voltage falls from VBO once the diac conducts its holding current.",
     ),
     number(
         "RON",
@@ -877,7 +884,7 @@ const SCR_PARAMETERS: &[FunctionalParameter] = &[
         "Latching current",
         "A",
         "6m",
-        "Anode current the thyristor must reach while triggered to stay on once the gate is removed; at least IH.",
+        "Anode current the thyristor must reach while triggered to stay on once the gate is removed. A smaller value than IH is taken as IH.",
     ),
     number(
         "VTM",
@@ -898,7 +905,7 @@ const SCR_PARAMETERS: &[FunctionalParameter] = &[
         "On-state slope resistance",
         "Ω",
         "0.6",
-        "Slope of the on-state voltage with current about ITM.",
+        "Slope of the on-state voltage with current about ITM. At most 0.7·VTM/ITM, which leaves a voltage at which it starts to conduct.",
     ),
     number(
         "TON",
@@ -968,7 +975,7 @@ const TRIAC_PARAMETERS: &[FunctionalParameter] = &[
         "Latching current",
         "A",
         "20m",
-        "Current the triac must reach while triggered to stay on once the gate is removed; at least IH.",
+        "Current the triac must reach while triggered to stay on once the gate is removed. A smaller value than IH is taken as IH.",
     ),
     number(
         "VTM",
@@ -989,7 +996,7 @@ const TRIAC_PARAMETERS: &[FunctionalParameter] = &[
         "On-state slope resistance",
         "Ω",
         "0.1",
-        "Slope of the on-state voltage with current about ITM.",
+        "Slope of the on-state voltage with current about ITM. At most 0.7·VTM/ITM, which leaves a voltage at which it starts to conduct.",
     ),
     number(
         "TON",
@@ -1064,14 +1071,14 @@ const IGBT_PARAMETERS: &[FunctionalParameter] = &[
         "Input capacitance",
         "F",
         "2.2n",
-        "Gate capacitance with collector and emitter shorted: gate-emitter plus gate-collector.",
+        "Gate capacitance with collector and emitter shorted: gate-emitter plus gate-collector, so at least the reverse transfer capacitance.",
     ),
     number(
         "COES",
         "Output capacitance",
         "F",
         "150p",
-        "Collector capacitance with gate and emitter shorted: collector-emitter plus gate-collector.",
+        "Collector capacitance with gate and emitter shorted: collector-emitter plus gate-collector, so at least the reverse transfer capacitance.",
     ),
     number(
         "CRES",
@@ -1092,7 +1099,7 @@ const IGBT_PARAMETERS: &[FunctionalParameter] = &[
         "Tail fraction",
         "",
         "0.25",
-        "Share of the collector current the PNP carries, which forms the tail at turn-off.",
+        "Share of the collector current the PNP carries, which forms the tail at turn-off. At most 0.99.",
     ),
 ];
 

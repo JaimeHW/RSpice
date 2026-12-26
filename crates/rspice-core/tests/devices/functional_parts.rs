@@ -3248,7 +3248,7 @@ fn ideal_diode_follows_its_three_straight_lines() {
 fn diac_breaks_over_at_plus_and_minus_vbo_and_folds_back_by_dv() {
     // A source ramping to +40 V and then -40 V through 1 kOhm and a 100 Ohm
     // sense resistor: the diac blocks to +-VBO, leaking IBO there, then
-    // conducts at VBO - DV + I RON either way.
+    // conducts at VBO - DV + I RON either way, the leakage beside it.
     let deck = "* diac
 V1 s 0 PWL(0 0 1m 40 2m 40 2.001m -40 3m -40)
 R1 s a 1k
@@ -3270,13 +3270,88 @@ RL b 0 100
     for at in [1.5e-3, 2.5e-3] {
         let current = value_at(&tran.time, b, at) / 100.0;
         let on = value_at(&tran.time, &across, at);
+        let conducted = current.abs() - on.abs() * 50e-6 / 32.0;
         assert_close(
             "on state",
             on,
-            (32.0 - 5.0 + 10.0 * current.abs()).copysign(current),
+            (32.0 - 5.0 + 10.0 * conducted).copysign(current),
             1e-6,
         );
         assert!(current.abs() > 10e-3, "{current}");
+    }
+}
+
+#[test]
+fn diac_makes_a_relaxation_oscillator_and_stays_on_above_its_holding_current() {
+    // 310 V through 470 kOhm gives the diac 0.6 mA, more than IBO and less
+    // than IH: it empties the capacitor from VBO to VBO - DV and lets go, and
+    // the resistor charges it again. Through 10 kOhm it gets 28 mA and stays
+    // on.
+    let deck = "* diac oscillator
+V1 s 0 310
+R1 s a 470k
+C1 a 0 100n
+X1 a 0 RSPICE_FN_DIAC
+R2 s b 10k
+C2 b 0 100n
+X2 b 0 RSPICE_FN_DIAC
+.ic V(a)=0 V(b)=0
+.end
+";
+    let tran = transient(deck, 12e-3, 5e-6);
+    let a = waveform(&tran, "a");
+    let firings = (1..a.len())
+        .filter(|&i| a[i - 1] >= 29.5 && a[i] < 29.5)
+        .map(|i| tran.time[i])
+        .collect::<Vec<_>>();
+    assert!(firings.len() >= 6, "{firings:?}");
+    let period = (firings[5] - firings[1]) / 4.0;
+    // The resistor and the diac's leakage of VBO/IBO charge the capacitor from
+    // VBO - DV + IH RON to VBO, and RON empties it in a few microseconds.
+    let leak = 32.0 / 50e-6;
+    let (share, low) = (leak / (leak + 470e3), 32.0 - 5.0 + 10e-3 * 10.0);
+    let charging = 47e-3 * share * ((310.0 * share - low) / (310.0 * share - 32.0f64)).ln();
+    assert_close("period", period, charging, 0.01 * charging);
+    let on = value_at(&tran.time, waveform(&tran, "b"), 10e-3);
+    let current = (310.0 - on) / 10e3;
+    assert_close("on", on, 27.0 + 10.0 * current, 1e-3);
+}
+
+/// Off, a thyristor is no source: a knee below zero volts, which VTM, ITM and
+/// RT can ask for, would drive current through it at no voltage.
+#[test]
+fn thyristors_of_a_high_test_current_carry_none_at_zero_volts() {
+    for (part, turns) in [("SCR", vec![1.0]), ("TRIAC", vec![1.0, -1.0])] {
+        for turn in turns {
+            let deck = format!(
+                "* {part}\nV0 a0 0 0\nX0 a0 g0 0 RSPICE_FN_{part} ITM=50 VTM=1.6\nI0 0 g0 50m\n\
+                 I1 0 a1 {}\nX1 a1 g1 0 RSPICE_FN_{part} ITM=50 VTM=1.6\nIG1 0 g1 50m\n.end\n",
+                50.0 * turn
+            );
+            let at_zero = op_currents(&deck, &["V0"])[0];
+            assert!(at_zero.abs() < 1e-6, "{part}: {at_zero} A");
+            let on = op_voltages(&deck, &["a1"])[0];
+            assert_close(part, on, 1.6 * turn, 1e-3);
+        }
+    }
+}
+
+#[test]
+fn thyristors_break_over_beyond_vdrm() {
+    // A supply ramping past VDRM through 1 kOhm, no gate current: the device
+    // blocks to VDRM and then conducts.
+    for (part, vdrm) in [("SCR", 200.0), ("TRIAC", 600.0)] {
+        let deck = format!(
+            "* {part}\nV1 s 0 PWL(0 0 10m {})\nR1 s a 1k\nX1 a g 0 RSPICE_FN_{part}\n\
+             RG g 0 1k\n.end\n",
+            1.25 * vdrm
+        );
+        let tran = transient(&deck, 10e-3, 5e-6);
+        let a = waveform(&tran, "a");
+        let peak = a.iter().copied().fold(f64::MIN, f64::max);
+        assert!(peak > vdrm && peak < 1.002 * vdrm, "{part}: {peak} V");
+        let on = value_at(&tran.time, a, 10e-3);
+        assert!(on > 0.5 && on < 1.7, "{part}: {on} V");
     }
 }
 
@@ -3448,6 +3523,24 @@ X2 c2 g2 0 RSPICE_FN_IGBT
     );
     let tau = 0.3e-6 / (collector(2.2e-6) / collector(2.5e-6)).ln();
     assert_close("tail time constant", tau, 150e-9, 1.5e-9);
+}
+
+/// The rated current flows at VCESAT whatever VCESAT and VTH are, and into
+/// the collector.
+#[test]
+fn igbt_carries_its_rated_current_at_vcesat_for_every_setting() {
+    for (settings, vcesat) in [
+        ("VCESAT=0.6", 0.6),
+        ("VCESAT=0.7", 0.7),
+        ("VCESAT=3 VTH=14", 3.0),
+        ("VCESAT=1.8 FTAIL=1", 1.8),
+    ] {
+        let deck = format!(
+            "* igbt\nVG g 0 15\nV1 c 0 {vcesat}\nX1 c g 0 RSPICE_FN_IGBT {settings}\n.end\n"
+        );
+        let current = -op_currents(&deck, &["V1"])[0];
+        assert!((current - 40.0).abs() < 0.2, "{settings}: {current} A");
+    }
 }
 
 /// Each microstrip part beside its code model written straight on an A-card

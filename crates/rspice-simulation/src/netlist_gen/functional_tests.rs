@@ -1086,8 +1086,9 @@ fn a_placed_pentode_shares_its_current_between_plate_and_screen() {
     };
     let drive = 2.0 * koren_drive(screen, 48.0, 8.7, -15.0 / screen).powf(1.35);
     let to_plate = drive * (plate / 12.0).atan() / 1460.0;
-    // What the plate does not take of its share, and the screen's own.
-    let to_screen = drive * (1.0 / 4500.0 + std::f64::consts::FRAC_PI_2 / 1460.0) - to_plate;
+    // The screen's own share, which is half the drive's by Koren's equation,
+    // and what the plate does not take of its share.
+    let to_screen = drive * (0.5 / 4500.0 + std::f64::consts::FRAC_PI_2 / 1460.0) - to_plate;
     for (drawn, current) in [
         ((300.0 - plate) / 2e3, to_plate),
         ((300.0 - screen) / 5e3, to_screen),

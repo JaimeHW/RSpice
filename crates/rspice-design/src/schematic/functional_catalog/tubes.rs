@@ -17,7 +17,7 @@ const PLATE_FACTOR: &str =
 const CUTOFF_FACTOR: &str =
     "Koren's KP: how sharply the plate current cuts off at a very negative grid voltage.";
 
-const GRID_FACTOR: &str = "Divides the current the control grid draws once it is positive, which follows the 3/2 power of its voltage.";
+const GRID_FACTOR: &str = "Divides the current the control grid draws, which sets in softly about half a volt below zero and follows the 3/2 power of a positive grid voltage.";
 
 const TRIODE_PINS: &[FunctionalPin] = &[pin("P", InOut), pin("G", In), pin("K", InOut)];
 
@@ -116,8 +116,8 @@ const PENTODE_PARAMETERS: &[FunctionalParameter] = &[
         "KG2",
         "Screen current factor",
         "",
-        "1820",
-        "Koren's KG2, which divides the screen current.",
+        "910",
+        "Koren's KG2, which divides the screen current: twice the value gives half of it. The screen also takes what the plate leaves over below its full current, 1 to 6 % of the plate current at usual voltages.",
     ),
     number("KP", "Cutoff factor", "", "54.22", CUTOFF_FACTOR),
     number(
