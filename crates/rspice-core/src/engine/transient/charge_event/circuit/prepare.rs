@@ -632,7 +632,7 @@ impl<'a> PreparedEventCircuit<'a> {
             && Self::has_event_equations(circuit)
     }
 
-    fn has_event_equations(circuit: &crate::CircuitData) -> bool {
+    pub(in crate::engine::transient) fn has_event_equations(circuit: &crate::CircuitData) -> bool {
         PeriodicDeviceFamily::ALL
             .into_iter()
             .all(|family| family.instance_count(circuit) == 0 || Self::admitted_family(family))

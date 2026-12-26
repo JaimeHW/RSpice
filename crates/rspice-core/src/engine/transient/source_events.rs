@@ -309,6 +309,7 @@ impl Engine {
     /// startup. Leave ordinary nonlinear RC runs on the adaptive path.
     pub(super) fn nonlinear_charge_events(
         circuit: &crate::CircuitData,
+        initial_solution: Option<&[Value]>,
         stop: Value,
         limits: &crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
@@ -341,6 +342,7 @@ impl Engine {
             }
             let roots = Self::collect_physical_source_events(circuit, stop, limits, abort)?;
             let mut jumps = vec![false; vs.len()];
+            let mut equations = None;
             for (index, event) in roots.events.iter().enumerate() {
                 if index.is_multiple_of(1024) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
@@ -350,8 +352,25 @@ impl Engine {
                     && event.order == DelayEventOrder::AtLeast(0)
                 {
                     let value = |side| vs.transient_value_at_on_side(i, event.time, side);
-                    jumps[i] =
-                        value(SourceTimeSide::LeftLimit) != value(SourceTimeSide::RightLimit);
+                    // At t=0 a dialect may give a PWL table a synthetic
+                    // zero left limit even if UIC has already charged the
+                    // capacitor. Before refusing an unsupported transition,
+                    // check the actual initial voltage. A resume has already
+                    // passed startup. Keep the full event owner where it can
+                    // also account for other changes in the initial state.
+                    let incoming = if event.time == 0.0
+                        && !*equations.get_or_insert_with(|| {
+                            PreparedEventCircuit::has_event_equations(circuit)
+                        }) {
+                        let Some(solution) = initial_solution else {
+                            continue;
+                        };
+                        Self::solution_node_voltage(solution, vs.node_pos[i])
+                            - Self::solution_node_voltage(solution, vs.node_neg[i])
+                    } else {
+                        value(SourceTimeSide::LeftLimit)
+                    };
+                    jumps[i] = incoming != value(SourceTimeSide::RightLimit);
                 }
             }
             return Ok((jumps.contains(&true)

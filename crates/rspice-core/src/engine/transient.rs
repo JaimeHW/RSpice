@@ -7048,7 +7048,13 @@ impl Engine {
                 abort,
             )?)
         } else {
-            Self::nonlinear_charge_events(&circuit, tstop, &self.config.resource_limits, abort)?
+            Self::nonlinear_charge_events(
+                &circuit,
+                (!resumed).then_some(solution.as_slice()),
+                tstop,
+                &self.config.resource_limits,
+                abort,
+            )?
         };
         // The published side of a source jump, its measured outgoing limit,
         // and the checkpoint seam must all describe the same source values.
