@@ -6709,8 +6709,13 @@ impl Engine {
         )
         .with_auxiliary_indices(lte_auxiliary_indices, size)
         .map_err(SimulationError::Circuit)?;
-        // A linear step is solved from anywhere.
-        if numerical.nonlinear == NonlinearPolicy::Native && circuit.has_nonlinear_devices() {
+        // A linear step is solved from anywhere. At digital boundaries an
+        // activation can change the drive independently of the extrapolated
+        // voltages. Keep the integrator's restart and crossing predictor there.
+        if numerical.nonlinear == NonlinearPolicy::Native
+            && circuit.has_nonlinear_devices()
+            && !circuit.has_event_driven_boundaries()
+        {
             let (relative, absolute) = (self.voltage_reltol(), self.voltage_abstol());
             lte_estimator.enable_starts(num_nodes, relative, absolute);
         }
