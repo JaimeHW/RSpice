@@ -1914,6 +1914,8 @@ G1 0 far in out 1m
 
     /// Windings alone, coupled and grounded, beside a diode they drive and a
     /// link whose conductance rounds the rest of its row away.
+    /// L2 and L4 are uncoupled. Keep the two signed couplings to L1
+    /// inside the passive region k12² + k14² <= 1.
     const MAGNETIC_NETWORK: &str = "\
 Magnetic network
 Vin in 0 PULSE(0 12 20p 30p 30p 300p 700p)
@@ -1924,7 +1926,7 @@ L2 sec 0 5u
 L3 0 far 47n
 L4 far sec 10n
 K1 L1 L2 0.98
-K2 L1 L4 -0.3
+K2 L1 L4 -0.18
 C1 sw 0 100p
 C2 out 0 1n
 D1 sw out junction
