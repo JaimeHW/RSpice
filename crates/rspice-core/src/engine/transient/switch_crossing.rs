@@ -28,8 +28,8 @@
 //! map's derivative, at nodes the switch never touches: 0.4% of an RC's
 //! decay on its own control. Where the tenth of the step does not leave room
 //! for a step after it before the target, it is halved until it does, and
-//! keeps that length; only where a thousandth does not fit either does the
-//! order-one step run on to the target.
+//! keeps that length, however short: a landing on a point of the mesh may
+//! have a step a thousand times longer before it than after it.
 //!
 //! A switch that closes on a capacitance charges it in `Ron·C`, under a
 //! picosecond for 20 mohm and a diode's 30 pF. One order-one step of 2.7 ps
@@ -39,6 +39,15 @@
 //! period five times to see it gone. Nothing that fast is the orbit's to
 //! resolve, so order one, which damps it, holds through the steps that begin
 //! within the least resolved time of the change.
+//!
+//! One of those steps alone changes its length with the crossing: the one
+//! from the last point that moves with it to the first the mesh holds. It
+//! takes the order held at the landing, whose error in the derivative falls
+//! with the square of its length. At order one that error is as long as the
+//! step: where a switch opened on a diode's capacitance the node slews at
+//! 11 V/ns, and a step of 1.8 ps left the gain from a buck converter's
+//! control 0.08% high however fine the rest of the mesh. The order-one steps
+//! before it, [`DAMPING_STEPS`] of one length, damp the change first.
 //!
 //! A cut once accepted every candidate that fell short of the crossing, each
 //! closer than the last: steps a solver floor long, whose trapezoid turned
@@ -67,9 +76,13 @@ const SEARCH_ENDS: usize = 64;
 /// breakpoint at a tenth of the step it saved.
 const RESTART_FRACTION: Value = 0.1;
 
-/// The shortest a step that leaves a landing is cut, as a share of the step
-/// the landing was found in.
-const SHORTEST_RESTART: Value = 1.0e-3;
+/// How many order-one steps leave a landing where the first is shorter than
+/// the least time the segment resolves. They damp what that first step leaves
+/// of a jump before a step of the order held at the landing carries it on.
+/// Their number is the same however far the mesh's next point is: one that
+/// followed the room there changed as a crossing moved past a point of the
+/// mesh, and the period map jumped.
+const DAMPING_STEPS: u8 = 3;
 
 /// The least time a segment tells apart, as a share of its span.
 pub(in crate::engine) const RESOLVED_SHARE: Value = 1.0e-6;
@@ -325,13 +338,26 @@ struct Landing {
     dated_logic: Option<(usize, usize)>,
     /// How many of the controls are switches.
     switches: usize,
-    /// The interval the order-one step that leaves it takes, when that step
-    /// is cut short of its target.
-    restart: Option<Value>,
+    /// Where the order-one steps that leave it end, each a fixed interval
+    /// after it, short of the target the step after them runs to. Empty where
+    /// the first runs to the target itself.
+    moving: Vec<Value>,
     /// The integration order the steps after the order-one steps resume.
     order: Option<u8>,
-    /// Where the latest order-one step after the first begins.
-    damped: Option<Value>,
+    /// Where the latest of the steps that leave it begins, after the first:
+    /// an order-one step, or the one to the first point that does not move.
+    leaving: Option<Value>,
+}
+
+impl Landing {
+    /// Whether the step from `from` to `to` is one of those that leave the
+    /// landing and end a fixed interval after it.
+    fn moves_to(&self, from: Value, to: Value) -> bool {
+        std::iter::once(&self.time)
+            .chain(&self.moving)
+            .zip(&self.moving)
+            .any(|(&start, &end)| start == from && end == to)
+    }
 }
 
 /// The crossings of one locked segment: the search inside the step from the
@@ -489,50 +515,64 @@ impl SwitchCrossings {
     /// The order of the step after the one from `from` to `to`, when that one
     /// is an order-one step that left a landing or followed one that did:
     /// order one within the least resolved time of the landing, and the order
-    /// held there after it.
+    /// held there after it, and for the step from the last point that moves
+    /// with the landing.
     pub(super) fn next_order(&mut self, from: Value, to: Value) -> Option<u8> {
         let resolved = self.resolved;
         let landing = self
             .landing
             .as_mut()
-            .filter(|landing| landing.time == from || landing.damped == Some(from))?;
-        landing.damped = (to < landing.time + resolved).then_some(to);
-        if landing.damped.is_some() {
+            .filter(|landing| landing.time == from || landing.leaving == Some(from))?;
+        let leaving = landing.moving.contains(&to) || to < landing.time + resolved;
+        landing.leaving = leaving.then_some(to);
+        if leaving && landing.moving.last() != Some(&to) {
             Some(1)
         } else {
             landing.order
         }
     }
 
-    /// The end of the order-one step from a landing at `t` toward `target`:
-    /// a tenth of the step from the landing step's start to `target`, halved
-    /// until it and a step as long after it fit before `target`, down to a
-    /// thousandth: a sliver shorter than that would leave the next step a
-    /// derivative history made of roundoff. `None` when none of those fits
-    /// and the step runs on to `target`.
+    /// The end of the order-one step from `t`, a landing or a point that
+    /// moves with one, toward `target`: a tenth of the step from the landing
+    /// step's start to `target`, halved until it and a step as long after it
+    /// fit before `target`. Where that is shorter than the least resolved
+    /// time, [`DAMPING_STEPS`] as long as each other leave the landing in its
+    /// place, with room for one more. `None` where the step from `t` runs on
+    /// to `target`.
     pub(super) fn restart_target(&mut self, t: Value, target: Value) -> Option<Value> {
-        let landing = self.landing.as_mut().filter(|landing| landing.time == t)?;
-        let span = target - landing.start;
-        let room = 0.5 * (target - t);
-        let mut interval = RESTART_FRACTION * span;
-        while interval > room && interval >= SHORTEST_RESTART * span {
-            interval *= 0.5;
+        let resolved = self.resolved;
+        let landing = self.landing.as_mut()?;
+        if landing.time == t {
+            let mut interval = RESTART_FRACTION * (target - landing.start);
+            let steps = if interval < resolved {
+                DAMPING_STEPS
+            } else {
+                1
+            };
+            let shortest = least_resolution(t);
+            while Value::from(steps + 1) * interval > target - t && interval >= shortest {
+                interval *= 0.5;
+            }
+            landing.moving.clear();
+            if interval >= shortest {
+                let ends = (1..=steps).map(|step| t + Value::from(step) * interval);
+                landing.moving.extend(ends);
+            }
         }
-        landing.restart = (interval >= SHORTEST_RESTART * span).then_some(interval);
-        landing.restart.map(|interval| t + interval)
+        landing
+            .moving
+            .iter()
+            .copied()
+            .find(|&end| end > t)
+            .filter(|&end| end < target && landing.moves_to(t, end))
     }
 
     /// How far the end of the step from `from` to `to` moves with the landing
-    /// before it: the order-one step from a landing, cut short of its target,
-    /// ends a fixed interval after it. Every other end is where the mesh put
-    /// it.
+    /// before it: an order-one step from the landing, or from a point that
+    /// moves with it, cut short of its target, ends a fixed interval after
+    /// it. Every other end is where the mesh put it.
     pub(super) fn follows(&self, from: Value, to: Value) -> Value {
-        let follows = self
-            .landing
-            .as_ref()
-            .filter(|landing| landing.time == from)
-            .and_then(|landing| landing.restart)
-            .is_some_and(|interval| from + interval == to);
+        let follows = (self.landing.as_ref()).is_some_and(|landing| landing.moves_to(from, to));
         if follows { 1.0 } else { 0.0 }
     }
 
@@ -773,7 +813,7 @@ impl SwitchCrossings {
             let order = self
                 .landing
                 .as_ref()
-                .filter(|landing| landing.time == t || landing.damped == Some(t))
+                .filter(|landing| landing.time == t || landing.leaving == Some(t))
                 .and_then(|landing| landing.order);
             let dated_logic = dated_by
                 .and_then(|index| index.checked_sub(controls_of.switches))
@@ -786,9 +826,9 @@ impl SwitchCrossings {
                 dated_by,
                 dated_logic,
                 switches: controls_of.switches,
-                restart: None,
+                moving: Vec::new(),
                 order,
-                damped: None,
+                leaving: None,
             });
             return SwitchCrossingStep::Accept;
         }
