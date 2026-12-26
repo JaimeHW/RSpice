@@ -1737,6 +1737,16 @@ impl SemanticAnalyzer {
             .as_ref()
             .map_or(module, |lowered| &lowered.module);
         let param_names = self.bind_declaration_scope(module);
+        if self.limexp == crate::LimexpMode::Strict {
+            for parameter in module.parameters.iter().chain(&module.localparams) {
+                self.check_parameter_limexp(parameter)?;
+            }
+            for instance in &module.instances {
+                for assignment in &instance.parameters {
+                    self.check_setup_limexp(&assignment.value)?;
+                }
+            }
+        }
         let mut analyzed = AnalyzedModule {
             elaboration_warnings: Vec::new(),
             coupled_laplace_sites: Default::default(),
@@ -13656,6 +13666,58 @@ impl SemanticAnalyzer {
                 false
             }
         }
+    }
+
+    // Strict limexp is an analog operator. Setup expressions run outside
+    // Newton iteration, and constant folding them would select the legacy
+    // linear tail before the analog-operator placement checks can run.
+    fn check_setup_limexp(&self, expression: &Expression) -> CompileResult<()> {
+        let mut invalid = None;
+        visit_expression(expression, &mut |expr| {
+            if let Expression::Call(call) = expr
+                && call.name == "limexp"
+                && self.user_function_for_call(call).is_none()
+            {
+                invalid.get_or_insert(call.span);
+            }
+        });
+        if let Some(span) = invalid {
+            return Err(SemanticError::new(
+                SemanticErrorKind::InvalidAnalogOperator(
+                    "limexp requires analog iteration in strict mode. Use exp in a parameter \
+                     value or range, or move limexp to the analog process."
+                        .into(),
+                ),
+                span,
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn check_parameter_limexp(&self, parameter: &ParameterDecl) -> CompileResult<()> {
+        if let Some(value) = &parameter.default {
+            self.check_setup_limexp(value)?;
+        }
+        if let Some(range) = &parameter.packed_range {
+            self.check_setup_limexp(&range.msb)?;
+            self.check_setup_limexp(&range.lsb)?;
+        }
+        for dimension in &parameter.dimensions {
+            self.check_setup_limexp(&dimension.start)?;
+            self.check_setup_limexp(&dimension.end)?;
+        }
+        if let Some(range) = &parameter.range {
+            for bound in &range.bounds {
+                for value in bound.lower.iter().chain(&bound.upper) {
+                    self.check_setup_limexp(value)?;
+                }
+            }
+            for value in &range.exclude {
+                self.check_setup_limexp(value)?;
+            }
+        }
+        Ok(())
     }
 
     /// Verilog-AMS 2023 section 3.4 permits a parameter initializer to read

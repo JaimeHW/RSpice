@@ -220,6 +220,51 @@ fn a_specialized_child_keeps_its_parents_limexp_equation() {
 }
 
 #[test]
+fn strict_limexp_cannot_be_folded_into_parameter_setup() {
+    let compiler = VerilogACompiler::new(CompilerOptions::for_external_source());
+    for declaration in [
+        "parameter real q=limexp(81.0);",
+        "parameter real q=1.0+limexp(p);",
+        "localparam real q=limexp(p);",
+        "parameter real q=exp(p) from [0:limexp(p)];",
+        "parameter real q=exp(p) from [limexp(p):inf);",
+        "parameter real q=0.0 exclude limexp(p);",
+        "analog begin : calc localparam real q=limexp(p); I(x)<+q; end",
+    ] {
+        let source = format!(
+            "module d(x); inout x; electrical x; parameter real p=81;
+             {declaration} analog I(x)<+V(x); endmodule"
+        );
+        let error = compiler
+            .compile_runtime(&source, None)
+            .expect_err(declaration);
+        assert!(
+            error
+                .to_string()
+                .contains("limexp requires analog iteration"),
+            "{declaration} gave {error}"
+        );
+    }
+}
+
+#[test]
+fn legacy_limexp_parameter_defaults_retain_the_linear_tail() {
+    let m = DeviceFixture::compile_with(
+        "module d(x); inout x; electrical x; parameter real p=81;
+         parameter real q=limexp(p) from [0:limexp(p)]; analog I(x)<+q*V(x); endmodule",
+        CompilerOptions {
+            limexp: LimexpMode::Legacy,
+            ..Default::default()
+        },
+    );
+    let mut d = m.device("D", &[1]);
+    close(
+        stamp(&mut d, 1.0, Mode::SmallSignal).1,
+        2.0 * 80.0_f64.exp(),
+    );
+}
+
+#[test]
 fn a_stateful_limexp_must_be_visited_every_iteration() {
     let compiler = VerilogACompiler::new(CompilerOptions {
         limexp: LimexpMode::Strict,

@@ -19,6 +19,9 @@ impl SemanticAnalyzer {
             ))
         };
         for parameter in parameters {
+            if self.limexp == crate::LimexpMode::Strict {
+                self.check_parameter_limexp(parameter)?;
+            }
             if let Some(first_defined) = declared.insert(&parameter.name, parameter.span) {
                 return Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::DuplicateSymbol {
