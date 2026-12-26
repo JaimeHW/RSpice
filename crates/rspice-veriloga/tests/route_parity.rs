@@ -517,6 +517,17 @@ endmodule
 #[test]
 fn ddx_agrees_across_lowerings() {
     compare_routes(
+        "module shared_pow(p); inout p; electrical p; parameter real b=0.5;
+         real x,y; analog begin x=V(p); y=pow(x,1.0/(-b)-1.0);
+         I(p)<+ddx(y,V(p)); end endmodule",
+        &[1],
+        0,
+        |probe| {
+            probe.dc("positive", &[2.0]);
+            probe.dc("negative", &[-2.0]);
+        },
+    );
+    compare_routes(
         r#"
 `include "disciplines.vams"
 module route_ddx(p);

@@ -13,6 +13,104 @@ use crate::ir::arena::{
 use crate::metrics::{NoPipelineControl, PipelineControl, code_generation_checkpoint};
 use std::collections::HashMap;
 
+/// Reuse references to the same arithmetic node within one assignment.
+/// Repeated differentiation of a variable exponent otherwise turns a
+/// small graph into tens of thousands of bytecode instructions per lane.
+/// A value becomes available only after its first ordinary evaluation.
+/// Leaving a conditional arm removes all definitions made inside that arm.
+#[derive(Default)]
+struct AssignmentSharing {
+    repeated: rustc_hash::FxHashMap<NodeId, Option<usize>>,
+    live: Vec<NodeId>,
+    next: usize,
+}
+
+impl AssignmentSharing {
+    fn restore(&mut self, mark: usize) {
+        for id in self.live.drain(mark..) {
+            *self.repeated.get_mut(&id).unwrap() = None;
+        }
+    }
+
+    fn prepare(arena: &ExprArena, root: NodeId) -> Option<Self> {
+        use crate::ir::arena::for_each_child;
+        // Skip small programs before allocating either table. The first
+        // walk is bounded even when the input graph has deep fanout.
+        if !matches!(
+            arena.node(root),
+            Node::Binary(..)
+                | Node::Unary(..)
+                | Node::Conditional(..)
+                | Node::Call { .. }
+                | Node::CallSpilled { .. }
+                | Node::FreezeDerivative(_)
+        ) {
+            return None;
+        }
+        let mut pending = vec![root];
+        for _ in 0..64 {
+            let id = pending.pop()?;
+            for_each_child(arena, arena.node(id), &mut |child| pending.push(child));
+        }
+        if pending.is_empty() {
+            return None;
+        }
+        // Reject the whole assignment if any operand could change state,
+        // allocate a site, call out to a host, or depend on a mutable read.
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut shared = Self::default();
+        pending.clear();
+        pending.push(root);
+        while let Some(id) = pending.pop() {
+            let node = arena.node(id);
+            match *node {
+                Node::Const(_)
+                | Node::Var(_)
+                | Node::Param(_)
+                | Node::ParamGiven(_)
+                | Node::Voltage(..)
+                | Node::Temperature
+                | Node::Vt
+                | Node::VtPerKelvin
+                | Node::Mfactor
+                | Node::Time => continue,
+                Node::Binary(
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Pow
+                    | BinaryOp::Gt
+                    | BinaryOp::Lt
+                    | BinaryOp::Ge
+                    | BinaryOp::Le
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Mod
+                    | BinaryOp::And
+                    | BinaryOp::Or,
+                    ..,
+                )
+                | Node::FreezeDerivative(_)
+                | Node::Unary(
+                    IrUnaryOp::Neg | IrUnaryOp::Not | IrUnaryOp::Pos | IrUnaryOp::ToReal,
+                    _,
+                )
+                | Node::Call { .. }
+                | Node::CallSpilled { .. }
+                | Node::Conditional(..) => {}
+                _ => return None,
+            }
+            if !seen.insert(id) {
+                shared.repeated.insert(id, None);
+                continue;
+            }
+            for_each_child(arena, node, &mut |child| pending.push(child));
+        }
+        (!shared.repeated.is_empty()).then_some(shared)
+    }
+}
+
 #[derive(Default)]
 struct EmitContext {
     parameter_indices: HashMap<SmolStr, usize>,
@@ -767,7 +865,16 @@ impl CodeGenerator {
                     })?)
                 }
                 crate::ir::IrAssignmentItem::Assign(assign) => {
-                    let program = self.compile_expr(arena, assign.expr, emit_ctx)?;
+                    let mut program = BytecodeProgram::default();
+                    let mut sharing = AssignmentSharing::prepare(arena, assign.expr);
+                    self.emit_with_sharing(
+                        arena,
+                        assign.expr,
+                        emit_ctx,
+                        &mut program,
+                        sharing.as_mut(),
+                    )?;
+                    program.instructions.shrink_to_fit();
                     match assign.index {
                         Some(target) => AssignmentStep::AssignIndexed {
                             occurrence_source: assign.occurrence_source,
@@ -1318,12 +1425,31 @@ impl CodeGenerator {
         emit_ctx: &EmitContext,
         program: &mut BytecodeProgram,
     ) -> CompileResult<()> {
+        self.emit_with_sharing(arena, id, emit_ctx, program, None)
+    }
+
+    fn emit_with_sharing(
+        &self,
+        arena: &ExprArena,
+        id: NodeId,
+        emit_ctx: &EmitContext,
+        program: &mut BytecodeProgram,
+        mut sharing: Option<&mut AssignmentSharing>,
+    ) -> CompileResult<()> {
         // Walk arithmetic chains without reserving this emitter's full frame
-        // per operand. A node is still emitted once per path, left before right;
-        // no DAG deduplication may change state-slot allocation or evaluation.
+        // per operand. Site-bearing expressions still emit once per path,
+        // left before right, so their state indices and effect order agree.
         let mut pending = Vec::new();
         let mut next = Some((id, false));
         while let Some((id, children_emitted)) = next {
+            if !children_emitted
+                && let Some(share) = sharing.as_deref_mut()
+                && let Some(&Some(slot)) = share.repeated.get(&id)
+            {
+                program.instructions.push(Instruction::LoadLocal(slot));
+                next = pending.pop();
+                continue;
+            }
             match *arena.node(id) {
                 Node::Const(v) => {
                     program.instructions.push(Instruction::PushConst(v));
@@ -1505,10 +1631,22 @@ impl CodeGenerator {
                 }
                 Node::Call { func, argc, a, b } => {
                     if let Some(a) = a {
-                        self.emit_expr(arena, a, emit_ctx, program)?;
+                        self.emit_with_sharing(
+                            arena,
+                            a,
+                            emit_ctx,
+                            program,
+                            sharing.as_deref_mut(),
+                        )?;
                     }
                     if let Some(b) = b {
-                        self.emit_expr(arena, b, emit_ctx, program)?;
+                        self.emit_with_sharing(
+                            arena,
+                            b,
+                            emit_ctx,
+                            program,
+                            sharing.as_deref_mut(),
+                        )?;
                     }
                     program
                         .instructions
@@ -1538,14 +1676,26 @@ impl CodeGenerator {
                 }
                 Node::CallSpilled { func, args } => {
                     for arg in arena.call_args(args) {
-                        self.emit_expr(arena, *arg, emit_ctx, program)?;
+                        self.emit_with_sharing(
+                            arena,
+                            *arg,
+                            emit_ctx,
+                            program,
+                            sharing.as_deref_mut(),
+                        )?;
                     }
                     program
                         .instructions
                         .push(Self::call_instruction(func, arena.call_args(args).len())?);
                 }
                 Node::Limexp(inner) => {
-                    self.emit_expr(arena, inner, emit_ctx, program)?;
+                    self.emit_with_sharing(
+                        arena,
+                        inner,
+                        emit_ctx,
+                        program,
+                        sharing.as_deref_mut(),
+                    )?;
                     program.instructions.push(Instruction::Limexp);
                 }
                 Node::Conditional(..) => {
@@ -1553,17 +1703,37 @@ impl CodeGenerator {
                     // jump past its else-branch lands at the chain's end.
                     let (arms, tail) = arena.conditional_chain(id);
                     let mut jumps = Vec::with_capacity(arms.len());
+                    let mark = sharing.as_ref().map_or(0, |s| s.live.len());
                     for (_, cond, then_expr) in arms {
-                        self.emit_expr(arena, cond, emit_ctx, program)?;
+                        self.emit_with_sharing(
+                            arena,
+                            cond,
+                            emit_ctx,
+                            program,
+                            sharing.as_deref_mut(),
+                        )?;
                         let branch = program.instructions.len();
                         program.instructions.push(Instruction::JumpIfFalse(0));
-                        self.emit_expr(arena, then_expr, emit_ctx, program)?;
+                        let arm = sharing.as_ref().map_or(0, |s| s.live.len());
+                        self.emit_with_sharing(
+                            arena,
+                            then_expr,
+                            emit_ctx,
+                            program,
+                            sharing.as_deref_mut(),
+                        )?;
+                        if let Some(share) = sharing.as_deref_mut() {
+                            share.restore(arm);
+                        }
                         let jump = program.instructions.len();
                         program.instructions.push(Instruction::Jump(0));
                         program.instructions[branch] = Instruction::JumpIfFalse(jump - branch);
                         jumps.push(jump);
                     }
-                    self.emit_expr(arena, tail, emit_ctx, program)?;
+                    self.emit_with_sharing(arena, tail, emit_ctx, program, sharing.as_deref_mut())?;
+                    if let Some(share) = sharing.as_deref_mut() {
+                        share.restore(mark);
+                    }
                     let end = program.instructions.len();
                     for jump in jumps {
                         program.instructions[jump] = Instruction::Jump(end - jump - 1);
@@ -1611,7 +1781,13 @@ impl CodeGenerator {
                         .push(Instruction::IdtModState(state_id));
                 }
                 Node::FreezeDerivative(inner) => {
-                    self.emit_expr(arena, inner, emit_ctx, program)?;
+                    self.emit_with_sharing(
+                        arena,
+                        inner,
+                        emit_ctx,
+                        program,
+                        sharing.as_deref_mut(),
+                    )?;
                 }
                 Node::DdtDerivative {
                     primal,
@@ -1755,6 +1931,19 @@ impl CodeGenerator {
                 Node::Heavy(_, heavy) => {
                     self.emit_heavy(arena, arena.heavy(heavy), emit_ctx, program)?
                 }
+            }
+            if let Some(share) = sharing.as_deref_mut()
+                && let Some(slot) = share.repeated.get_mut(&id)
+            {
+                *slot = Some(share.next);
+                share.live.push(id);
+                program
+                    .instructions
+                    .push(Instruction::StoreLocal(share.next));
+                program
+                    .instructions
+                    .push(Instruction::LoadLocal(share.next));
+                share.next += 1;
             }
             next = pending.pop();
         }

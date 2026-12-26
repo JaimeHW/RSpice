@@ -1123,7 +1123,7 @@ impl NegativeNoiseReports {
     }
 }
 
-fn pure_parameter_arity(op: &Instruction) -> Option<usize> {
+pub(crate) fn pure_parameter_arity(op: &Instruction) -> Option<usize> {
     Some(match op {
         Instruction::PushConst(_) | Instruction::PushParam(_) | Instruction::PushParamGiven(_) => 0,
         Instruction::Neg

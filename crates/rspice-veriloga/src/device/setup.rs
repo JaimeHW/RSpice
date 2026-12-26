@@ -209,13 +209,16 @@ fn select_merges(code: &[Instruction]) -> Option<Vec<usize>> {
     use Instruction::*;
     let mut counts = Vec::new();
     let mut loops = false;
-    crate::codegen::visit_postfix(code, |pc, op| match op {
-        None => {
-            counts.resize(pc + 1, 0);
-            counts[pc] += 1;
+    crate::codegen::visit_postfix(code, |pc, op, _| {
+        match op {
+            None => {
+                counts.resize(pc + 1, 0);
+                counts[pc] += 1;
+            }
+            Some(JumpBack(_)) => loops = true,
+            _ => {}
         }
-        Some(JumpBack(_)) => loops = true,
-        _ => {}
+        Ok(())
     })
     .ok()?;
     (!loops).then_some(counts)

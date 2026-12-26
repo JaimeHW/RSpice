@@ -7,6 +7,46 @@ mod support;
 use support::DeviceFixture;
 
 #[test]
+fn repeated_dynamic_power_derivatives_share_only_evaluated_operands() {
+    use rspice_veriloga::VerilogACompiler;
+    use rspice_veriloga::codegen::AssignmentStep;
+    use rspice_veriloga::vm::{Vm, VmContext};
+
+    let model = VerilogACompiler::default()
+        .compile(
+            "module dynpow(p); inout p; electrical p; parameter real b=0.5;
+         real x,y; analog begin x=V(p); y=pow(x,1.0/(-b)-1.0);
+         I(p)<+ddx(y,V(p)); end endmodule",
+        )
+        .unwrap();
+    let mut context = VmContext::new(model.num_terminals);
+    context.variables.resize(model.num_variables, 0.0);
+    let mut vm = Vm::new(&mut context);
+    for (b, exponent) in [(0.5, -3_i32), (-0.25, 3), (-0.125, 7), (0.5, -3)] {
+        vm.context.set_param(0, b);
+        for x in [2.0_f64, -2.0, 0.5, -0.5] {
+            vm.context.voltages[0] = x;
+            for step in &model.assignment_steps {
+                let AssignmentStep::Assign(write) = step else {
+                    panic!("unexpected control flow")
+                };
+                // Unrolling the graph into a tree takes over 31,000
+                // instructions in the second derivative of this one power.
+                assert!(write.program.instructions.len() < 2048);
+                vm.context.variables[write.var_index] = vm.execute(&write.program).unwrap();
+            }
+            let read = |name: &str| {
+                vm.context.variables[model.variable_names.iter().position(|s| s == name).unwrap()]
+            };
+            let n = f64::from(exponent);
+            assert_eq!(read("y"), x.powi(exponent));
+            assert_eq!(read("y@d0"), n * x.powi(exponent - 1));
+            assert_eq!(read("y@d0@d0"), n * (n - 1.0) * x.powi(exponent - 2));
+        }
+    }
+}
+
+#[test]
 fn integral_math_calls_preserve_division_and_loop_bounds() {
     for call in ["abs(-k)", "min(k,5)", "max(k,2)", "min(abs(-k),5)"] {
         for (kind, expected, count) in [("integer", 1., 1.), ("real", 1.5, 2.)] {

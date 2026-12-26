@@ -41,15 +41,70 @@ mod higher_derivatives;
 fn postfix_bytecode(
     instructions: &[Instruction],
 ) -> Result<std::borrow::Cow<'_, [Instruction]>, &'static str> {
-    if !instructions
-        .iter()
-        .any(|op| matches!(op, Instruction::JumpIfFalse(_) | Instruction::Jump(_)))
-    {
+    if !instructions.iter().any(|op| {
+        matches!(
+            op,
+            Instruction::JumpIfFalse(_) | Instruction::Jump(_) | Instruction::StoreLocal(_)
+        )
+    }) {
         return Ok(std::borrow::Cow::Borrowed(instructions));
     }
     let mut output = Vec::with_capacity(instructions.len());
-    crate::codegen::visit_postfix(instructions, |_, op| {
-        output.push(op.cloned().unwrap_or(Instruction::IfElse));
+    let mut locals: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    crate::codegen::visit_postfix(instructions, |pc, instruction, until| {
+        match instruction {
+            // A shared pure subtree has a single store and an immediate
+            // reload. Legacy postfix consumers need its original expression
+            // at every use. Canonical CFG consumers never expand these values.
+            Some(&Instruction::StoreLocal(slot)) => {
+                if slot != locals.len()
+                    || !matches!(instructions.get(pc + 1), Some(Instruction::LoadLocal(i)) if *i == slot)
+                {
+                    return Err("unstructured assignment local");
+                }
+                let mut start = output.len();
+                let mut needed = 1usize;
+                while needed != 0 {
+                    start = start.checked_sub(1).ok_or("incomplete saved assignment")?;
+                    let arity = match &output[start] {
+                        Instruction::PushVariable(_)
+                        | Instruction::PushVoltage(..)
+                        | Instruction::PushTemperature
+                        | Instruction::PushTime
+                        | Instruction::PushVt
+                        | Instruction::PushVtPerKelvin
+                        | Instruction::PushMfactor => 0,
+                        Instruction::SumProductsDiv(n) => n.saturating_mul(2).saturating_add(1),
+                        Instruction::LimitedExp => 1,
+                        other => crate::device::pure_parameter_arity(other)
+                            .ok_or("impure saved assignment")?,
+                    };
+                    needed = (needed - 1)
+                        .checked_add(arity)
+                        .ok_or("invalid saved assignment arity")?;
+                }
+                locals.push((start..output.len(), until));
+            }
+            Some(&Instruction::LoadLocal(slot)) => {
+                if pc > 0 && matches!(instructions[pc-1], Instruction::StoreLocal(i) if i == slot) {
+                    return Ok(());
+                }
+                let (range, _) = locals
+                    .get(slot)
+                    .filter(|(_, until)| pc < *until)
+                    .ok_or("assignment local is unavailable on this path")?;
+                // A malformed stream must not make one reload expand earlier
+                // reloads without bound. Only this legacy route inlines locals.
+                if output.len().saturating_add(range.len())
+                    > instructions.len().saturating_mul(1024).min(8_388_608)
+                {
+                    return Err("saved assignment exceeds the postfix expansion limit");
+                }
+                output.extend_from_within(range.clone());
+            }
+            op => output.push(op.cloned().unwrap_or(Instruction::IfElse)),
+        }
+        Ok(())
     })?;
     Ok(std::borrow::Cow::Owned(output))
 }

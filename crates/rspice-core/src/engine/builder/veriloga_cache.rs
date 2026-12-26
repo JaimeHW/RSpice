@@ -622,7 +622,8 @@ use super::*;
 // Version 213 adds expm1 and ln1p and fixes derivative lowering.
 // Version 214 rebuilds event control bindings, numeric setup and operator plans.
 // Version 215 rebuilds typed parameter expressions and derivative programs.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 215;
+// Version 216 rebuilds assignment bytecode with branch-local arithmetic sharing.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 216;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
