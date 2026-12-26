@@ -596,8 +596,17 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// evaluation. Re-emitting its System V image on Windows reproduced
 /// the preceding digest before the change, then gave 4,829,842 bytes
 /// and 9,577 helper calls. The other 59 images are unchanged.
+///
+/// 0aea4d96… updates all 60 System V images. Instance setup adds
+/// entries to BSIM-BULK, BSIM-CMG 107/108/110/111, BSIM-IMG,
+/// BSIM-SOI 100.1.1, the three HiSIM-HV and three HiSIM-SOI
+/// variants, HiSIM-SOTB and both R2 models. The charge ledger adds
+/// a derivative column at each `ddt` site in every model except `r2_cmc`.
+/// Next-use register allocation and guarded inline division change
+/// every image. Range-safe power and projection derivatives and
+/// retained checked operations change every image except `ekv_va`.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "341cc2050fd03497f52339e4ddd3965e25d6d5943300cade808e8df82af3f038";
+    "0aea4d96368269a9b4b3ff712b86ab01691c8570d8d07d3dc1311aa5c7124bf8";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
