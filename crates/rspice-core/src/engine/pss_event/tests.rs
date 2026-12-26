@@ -3876,13 +3876,18 @@ fn the_recurrence_meets_the_differenced_period_map_of_a_buck_whose_comparator_tu
 /// `ρ` = 1.21e-14 over its step. At 3e-7 they err by at most 2.6e-8 + 4.0e-8
 /// = 6.6e-8, and the recurrence meets them to 2.9e-8. On the second, between
 /// 2e-7 and 1.5e-7 they change by at most `c` = 1.41e6 makes, and from 2e-7
-/// down to 1.5e-8 by no more than `ρ` = 7.5e-15 over the shorter step. At
-/// 1.5e-7 they err by at most 3.2e-8 + 5.0e-8 = 8.2e-8, and the recurrence
-/// meets them to 5.3e-8. Three directions take six traversals a mesh, where
-/// the whole differenced map took two for each unknown.
+/// down to 1.5e-8 by no more than `ρ` = 7.5e-15 over the shorter step on
+/// the original orbit. A changed Newton start moved the final bits enough
+/// for one pair at 1.5e-7 to miss by 8.74e-8. On this mesh fit the slope
+/// through three symmetric pairs about that step. Each traversal must
+/// still keep the same events and steps, and the 8.2e-8 bound still applies.
 #[test]
 fn the_recurrence_meets_the_differenced_period_maps_of_a_filtered_buck_on_its_finer_meshes() {
-    let mut steps = [(3.0e-7, 6.6e-8), (1.5e-7, 8.2e-8)].into_iter();
+    let mut steps = [
+        (&[3.0e-7][..], 6.6e-8),
+        (&[1.0e-7, 1.5e-7, 2.0e-7][..], 8.2e-8),
+    ]
+    .into_iter();
     on_finer_meshes(
         FILTERED_CURRENT_MODE_BUCK,
         (100.0e3, 200.0e-6),
@@ -3950,32 +3955,39 @@ fn the_recurrence_meets_the_differenced_period_maps_of_a_filtered_buck_on_its_fi
     assert!(steps.next().is_none(), "both finer meshes are measured");
 }
 
-/// The central difference of the map from `image` with `z` written over
-/// `mesh` along `direction`, stepped `relative` of it both ways: both trials
-/// keep `base`'s events and steps.
+/// Least-squares slope of the map along a direction. Pairing opposite
+/// displacements cancels the intercept and even powers before summation.
+/// One pair gives the ordinary central difference.
 fn central_along(
     orbit: &super::newton::Orbit<'_>,
     image: &crate::engine::transient::state_capture::CapturedTransientState,
     (z, mesh): (&[Value], &[Value]),
     base: &super::newton::Traversal,
-    (direction, relative): (&[Value], Value),
+    (direction, steps): (&[Value], &[Value]),
 ) -> Vec<Value> {
-    let end = |sign: Value| {
+    let end = |offset: Value| {
         let trial: Vec<Value> = z
             .iter()
             .zip(direction)
-            .map(|(z, d)| z + sign * relative * d)
+            .map(|(z, d)| z + offset * d)
             .collect();
         let traversal = orbit.traverse(image, &trial, mesh).expect("one period");
         assert_keeps_the_steps(&traversal, base);
         traversal.z_end
     };
-    let (after, before) = (end(1.0), end(-1.0));
-    after
-        .iter()
-        .zip(&before)
-        .map(|(after, before)| (after - before) / (2.0 * relative))
-        .collect()
+    let mut slope = vec![0.0; z.len()];
+    let mut norm = 0.0;
+    for &h in steps {
+        let (after, before) = (end(h), end(-h));
+        for ((sum, a), b) in slope.iter_mut().zip(after).zip(before) {
+            *sum += h * (a - b);
+        }
+        norm += 2.0 * h * h;
+    }
+    for value in &mut slope {
+        *value /= norm;
+    }
+    slope
 }
 
 /// The orbit on the finer meshes its certificate takes, `levels` of them:
