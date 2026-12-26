@@ -6214,6 +6214,16 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_extremum(ExtremumOp::Min)
     }
 
+    // Mirror derivative_rules::angle_factors for postfix projections.
+    fn lower_angle_boost(&mut self, left: ExprId, right: ExprId) -> JitResult<()> {
+        self.lower_planar_scale(left, right)?;
+        self.push(NativeOp::Const(f64::MIN_POSITIVE))?;
+        self.append_compare("Lt")?;
+        self.push(NativeOp::Const(crate::derivative_rules::ANGLE_BOOST))?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_ifelse()
+    }
+
     /// Project derivatives onto the radius or its perpendicular. Keep
     /// the products together with their divisor until after range checks.
     fn lower_planar_projection(
@@ -6239,6 +6249,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             ),
         ] {
             coordinate(self, weight)?;
+            if !unit {
+                self.lower_angle_boost(left, right)?;
+                self.append_arithmetic("Mul")?;
+            }
             if negative {
                 self.append_unary(NativeOp::Neg)?;
             }
@@ -6260,6 +6274,12 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.append_arithmetic("Mul")?;
             }
             self.append_arithmetic("Add")?;
+            self.lower_planar_scale(left, right)?;
+            self.push(NativeOp::Const(1.0))?;
+            self.append_extremum(ExtremumOp::Min)?;
+            self.lower_angle_boost(left, right)?;
+            self.append_arithmetic("Mul")?;
+            self.append_arithmetic("Mul")?;
         }
         self.append_sum_products_div(2)
     }
@@ -6274,6 +6294,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         self.lower_planar_projection(left, right, first, second, perpendicular, false)?;
         self.lower_planar_scale(left, right)?;
+        self.push(NativeOp::Const(1.0))?;
+        self.append_extremum(ExtremumOp::Max)?;
         self.append_arithmetic("Div")
     }
 

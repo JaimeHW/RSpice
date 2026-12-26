@@ -2194,6 +2194,11 @@ impl<'a> ScalarDdxBuilder<'a> {
                     normalized_coordinates(left, right, Some(self.one), |kind| {
                         self.push(CfgValueType::Real, kind)
                     });
+                let (left, right, denominator, scale) =
+                    crate::derivative_rules::angle_factors(scale, left, right, y, x, |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    });
                 let mut terms = Vec::with_capacity(2);
                 if let Some(dy) = d_left {
                     terms.push((dy, right));
@@ -2202,9 +2207,6 @@ impl<'a> ScalarDdxBuilder<'a> {
                     let negative = self.push_unary(CfgUnaryOp::Neg, left);
                     terms.push((dx, negative));
                 }
-                let left_square = self.push_binary(CfgBinaryOp::Mul, left, y);
-                let right_square = self.push_binary(CfgBinaryOp::Mul, right, x);
-                let denominator = self.push_binary(CfgBinaryOp::Add, left_square, right_square);
                 let normalized = self.push(
                     CfgValueType::Real,
                     CfgValueKind::SumProductsDiv {
@@ -3722,6 +3724,11 @@ impl<'a> AdBuilder<'a> {
                     normalized_coordinates(left, right, Some(self.one), |kind| {
                         self.push(CfgValueType::Real, kind)
                     });
+                let (left, right, denominator, scale) =
+                    crate::derivative_rules::angle_factors(scale, left, right, y, x, |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    });
                 let mut terms = Vec::with_capacity(2);
                 if let Some(dy) = d_left {
                     terms.push((dy, right));
@@ -3730,9 +3737,6 @@ impl<'a> AdBuilder<'a> {
                     let negative = self.push_unary(CfgUnaryOp::Neg, left);
                     terms.push((dx, negative));
                 }
-                let ordinate = self.push_binary(CfgBinaryOp::Mul, left, y);
-                let abscissa = self.push_binary(CfgBinaryOp::Mul, right, x);
-                let denominator = self.push_binary(CfgBinaryOp::Add, ordinate, abscissa);
                 let normalized = self.sum_products_div(terms, denominator, target)?;
                 Some(self.lane_scalar(CfgBinaryOp::Div, normalized, scale))
             }

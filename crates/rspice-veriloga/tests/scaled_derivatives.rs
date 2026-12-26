@@ -280,6 +280,17 @@ fn atan2_retains_tiny_coordinates_and_proves_flat_zero_inputs() {
 }
 
 #[test]
+fn atan2_preserves_slopes_before_dividing_by_a_tiny_radius() {
+    check(
+        "1e100*ddx(atan2(1e-300,1e-250+1e-300*V(p)),V(p))",
+        &[(0., -1., 2e-50)],
+    );
+    let angle = "atan2(5e-324,2e-323+5e-324*V(p))";
+    check(angle, &[(0., 1f64.atan2(4.), -1. / 17.)]);
+    check(&format!("ddx({angle},V(p))"), &[(0., -1. / 17., 8. / 289.)]);
+}
+
+#[test]
 fn atan2_avoids_overflow_in_normalized_cross_products() {
     use std::f64::consts::{FRAC_PI_4, PI};
     for args in [

@@ -243,6 +243,42 @@ pub(crate) enum Factor<T> {
     Select(T, T, T),
 }
 
+pub(crate) const ANGLE_BOOST: f64 = (1u64 << 54) as f64;
+
+/// For atan2, divide the cross product by (y*yn + x*xn) and the
+/// maximum coordinate magnitude. Below one, put that magnitude inside
+/// SumProductsDiv so its numerator cannot underflow before division.
+/// The dot product is then in [1, 2]. Lift both weights and the divisor
+/// by the same power of two to keep even a subnormal scale accurate.
+pub(crate) fn angle_factors<T: Copy>(
+    scale: T,
+    y: T,
+    x: T,
+    yn: T,
+    xn: T,
+    mut emit: impl FnMut(Factor<T>) -> T,
+) -> (T, T, T, T) {
+    use Factor::*;
+    let one = emit(Constant(1.0));
+    let min = emit(Constant(f64::MIN_POSITIVE));
+    let lift = emit(Constant(ANGLE_BOOST));
+    let subnormal = emit(Lt(scale, min));
+    let boost = emit(Select(subnormal, lift, one));
+    let small = emit(Lt(scale, one));
+    let inner = emit(Select(small, scale, one));
+    let outer = emit(Select(small, one, scale));
+    let inner = emit(Mul(inner, boost));
+    let yy = emit(Mul(y, yn));
+    let xx = emit(Mul(x, xn));
+    let dot = emit(Add(yy, xx));
+    (
+        emit(Mul(y, boost)),
+        emit(Mul(x, boost)),
+        emit(Mul(dot, inner)),
+        outer,
+    )
+}
+
 /// Packed rows share a primal exp(x) across every direction. Keep the
 /// extra transcendental off the ordinary path even on eager back ends.
 #[inline]

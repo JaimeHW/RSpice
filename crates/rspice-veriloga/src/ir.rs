@@ -5814,10 +5814,11 @@ pub mod autodiff {
                 };
                 let (scale, yn, xn) = normalized_coordinates(arena, y, x, false);
                 let (_, y, x) = normalized_coordinates(arena, y, x, true);
+                let (y, x, den, scale) =
+                    crate::derivative_rules::angle_factors(scale, y, x, yn, xn, |op| {
+                        factor_op(arena, op)
+                    });
                 let negative = arena.push(Node::Unary(IrUnaryOp::Neg, y));
-                let x_squared = binary!(BinaryOp::Mul, x, xn);
-                let y_squared = binary!(BinaryOp::Mul, y, yn);
-                let den = binary!(BinaryOp::Add, x_squared, y_squared);
                 let normalized =
                     arena.push_call(IrFunction::SumProductsDiv, &[dy, x, dx, negative, den]);
                 binary!(BinaryOp::Div, normalized, scale)
