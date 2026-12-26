@@ -5793,10 +5793,18 @@ pub mod autodiff {
             } => {
                 let dy = differentiate!(y);
                 let dx = differentiate!(x);
-                let (scale, y, x) = normalized_coordinates(arena, y, x, false);
+                let y = if variable_derivatives.is_none() {
+                    let flat =
+                        flat_path(arena, y, wrt, shadows).both(flat_path(arena, x, wrt, shadows));
+                    safe_factor_input(arena, y, 1.0, flat)
+                } else {
+                    y
+                };
+                let (scale, yn, xn) = normalized_coordinates(arena, y, x, false);
+                let (_, y, x) = normalized_coordinates(arena, y, x, true);
                 let negative = arena.push(Node::Unary(IrUnaryOp::Neg, y));
-                let x_squared = binary!(BinaryOp::Mul, x, x);
-                let y_squared = binary!(BinaryOp::Mul, y, y);
+                let x_squared = binary!(BinaryOp::Mul, x, xn);
+                let y_squared = binary!(BinaryOp::Mul, y, yn);
                 let den = binary!(BinaryOp::Add, x_squared, y_squared);
                 let normalized =
                     arena.push_call(IrFunction::SumProductsDiv, &[dy, x, dx, negative, den]);

@@ -2080,11 +2080,19 @@ impl<'a> ScalarDdxBuilder<'a> {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
+                let flat = self.flat_path(left, lane).both(self.flat_path(right, lane));
+                let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
+                // Use the median scale for cross-product weights, and only
+                // one maximum-scaled factor per square in the denominator.
+                // This preserves even a tiny nonzero weight. One median-
+                // scaled coordinate is <= 1, so the denominator stays finite.
+                let (scale, y, x) = normalized_coordinates(left, right, None, |kind| {
                     self.push(CfgValueType::Real, kind)
                 });
-                // The normalized coordinates have magnitude <= 1, but the
-                // difference of two finite products can still overflow.
+                let (_, left, right) =
+                    normalized_coordinates(left, right, Some(self.one), |kind| {
+                        self.push(CfgValueType::Real, kind)
+                    });
                 let mut terms = Vec::with_capacity(2);
                 if let Some(dy) = d_left {
                     terms.push((dy, right));
@@ -2093,8 +2101,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                     let negative = self.push_unary(CfgUnaryOp::Neg, left);
                     terms.push((dx, negative));
                 }
-                let left_square = self.push_binary(CfgBinaryOp::Mul, left, left);
-                let right_square = self.push_binary(CfgBinaryOp::Mul, right, right);
+                let left_square = self.push_binary(CfgBinaryOp::Mul, left, y);
+                let right_square = self.push_binary(CfgBinaryOp::Mul, right, x);
                 let denominator = self.push_binary(CfgBinaryOp::Add, left_square, right_square);
                 let normalized = self.push(
                     CfgValueType::Real,
@@ -3547,11 +3555,19 @@ impl<'a> AdBuilder<'a> {
                 if d_left.is_none() && d_right.is_none() {
                     return None;
                 }
-                let (scale, left, right) = normalized_coordinates(left, right, None, |kind| {
+                let flat = self.flat_path(left).both(self.flat_path(right));
+                let left = activity::protect(left, self.one, flat, |ty, kind| self.push(ty, kind));
+                // Use the median scale for cross-product weights, and only
+                // one maximum-scaled factor per square in the denominator.
+                // This preserves even a tiny nonzero weight. One median-
+                // scaled coordinate is <= 1, so the denominator stays finite.
+                let (scale, y, x) = normalized_coordinates(left, right, None, |kind| {
                     self.push(CfgValueType::Real, kind)
                 });
-                // The normalized coordinates have magnitude <= 1, but the
-                // difference of two finite products can still overflow.
+                let (_, left, right) =
+                    normalized_coordinates(left, right, Some(self.one), |kind| {
+                        self.push(CfgValueType::Real, kind)
+                    });
                 let mut terms = Vec::with_capacity(2);
                 if let Some(dy) = d_left {
                     terms.push((dy, right));
@@ -3560,8 +3576,8 @@ impl<'a> AdBuilder<'a> {
                     let negative = self.push_unary(CfgUnaryOp::Neg, left);
                     terms.push((dx, negative));
                 }
-                let ordinate = self.push_binary(CfgBinaryOp::Mul, left, left);
-                let abscissa = self.push_binary(CfgBinaryOp::Mul, right, right);
+                let ordinate = self.push_binary(CfgBinaryOp::Mul, left, y);
+                let abscissa = self.push_binary(CfgBinaryOp::Mul, right, x);
                 let denominator = self.push_binary(CfgBinaryOp::Add, ordinate, abscissa);
                 let normalized = self.sum_products_div(terms, denominator, target)?;
                 Some(self.lane_scalar(CfgBinaryOp::Div, normalized, scale))

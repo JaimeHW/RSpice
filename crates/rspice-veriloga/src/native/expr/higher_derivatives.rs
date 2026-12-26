@@ -149,6 +149,13 @@ impl Algebra {
                     let a = self.arena.push_call(IrFunction::Abs, &[args[0]]);
                     let b = self.arena.push_call(IrFunction::Abs, &[args[1]]);
                     let scale = self.arena.push_call(IrFunction::Max, &[a, b]);
+                    // Keep max normalization on the axes themselves. Away
+                    // from the axes, a median scale preserves tiny weights.
+                    let small = self.arena.push_call(IrFunction::Min, &[a, b]);
+                    let one = self.arena.push(Node::Const(1.0));
+                    let floor = self.arena.push_call(IrFunction::Max, &[one, small]);
+                    let median = self.arena.push_call(IrFunction::Min, &[scale, floor]);
+                    let scale = self.arena.push(Node::Conditional(small, median, scale));
                     let scale = self.arena.push(Node::FreezeDerivative(scale));
                     let a = self.arena.push(Node::Binary(BinaryOp::Div, args[0], scale));
                     let b = self.arena.push(Node::Binary(BinaryOp::Div, args[1], scale));

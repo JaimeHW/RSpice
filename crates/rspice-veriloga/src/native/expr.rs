@@ -5216,7 +5216,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         axes: &[CanonicalDerivativeAxis],
     ) -> JitResult<Option<FactorGuard>> {
         let safe = match name {
-            "sqrt" | "hypot" => 1.0,
+            "sqrt" | "hypot" | "atan2" => 1.0,
             "acosh" => 2.0,
             "asin" | "acos" => 0.0,
             _ => return Ok(None),
@@ -6211,13 +6211,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         unit: bool,
     ) -> JitResult<()> {
         let coordinate = |this: &mut Self, id| {
-            if unit {
-                this.lower_factor_input(id)?;
-                this.lower_norm_scale(left, right)?;
-                this.append_arithmetic("Div")
-            } else {
-                this.lower_normalized_coordinate(id, left, right)
-            }
+            this.lower_factor_input(id)?;
+            this.lower_norm_scale(left, right)?;
+            this.append_arithmetic("Div")
         };
         for (arg, weight, negative) in [
             (left, if perpendicular { right } else { left }, false),
@@ -6245,7 +6241,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         } else {
             for arg in [left, right] {
                 coordinate(self, arg)?;
-                self.append_unary(NativeOp::Square)?;
+                self.lower_normalized_coordinate(arg, left, right)?;
+                self.append_arithmetic("Mul")?;
             }
             self.append_arithmetic("Add")?;
         }

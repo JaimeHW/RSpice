@@ -267,6 +267,19 @@ fn saturated_tanh_carries_tangents_before_squaring() {
 }
 
 #[test]
+fn atan2_retains_tiny_coordinates_and_proves_flat_zero_inputs() {
+    let angle = "atan2(1e-220,1e110+1e300*V(p))";
+    check(&format!("1e140*{angle}"), &[(0., 0., -1.)]);
+    check(&format!("ddx({angle},V(p))"), &[(0., -1e-140, 2e50)]);
+    check(
+        &format!("(ddx({angle},V(p))<0.0?1.0:2.0)*V(p)"),
+        &[(0., 0., 1.)],
+    );
+    check("1e160*atan2(1e-180,1e150+1e300*V(p))", &[(0., 0., -1e-20)]);
+    check("atan2(max(V(p),0.0),max(V(p),0.0))", &[(-1., 0., 0.)]);
+}
+
+#[test]
 fn atan2_avoids_overflow_in_normalized_cross_products() {
     use std::f64::consts::{FRAC_PI_4, PI};
     for args in [
