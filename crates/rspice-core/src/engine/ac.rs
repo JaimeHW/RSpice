@@ -66,23 +66,11 @@ fn ac_drive_rhs(
 ) -> Result<Vec<Complex64>, SimulationError> {
     let mut rhs = vec![Complex64::new(0.0, 0.0); size];
     for (name, stimulus) in drives {
-        let injections = stimulus.injections_at(freq).map_err(|error| {
+        stimulus.add_to_rhs(freq, &mut rhs).map_err(|error| {
             SimulationError::Circuit(format!(
                 "Verilog-A device '{name}' could not drive its ac_stim: {error}"
             ))
         })?;
-        for injection in injections {
-            for (node, gain) in [
-                (injection.node_pos, injection.gain),
-                (injection.node_neg, -injection.gain),
-            ] {
-                if node != 0 {
-                    *rhs.get_mut(node - 1).ok_or_else(|| SimulationError::Circuit(format!(
-                        "Verilog-A device '{name}' ac_stim injection lies outside the solved system"
-                    )))? += gain;
-                }
-            }
-        }
     }
     Ok(rhs)
 }

@@ -11948,7 +11948,33 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<Vec<EvaluatedNoiseSource>, VmError> {
-        self.evaluate_scalar_sources(circuit_voltages, SourceAnalysis::Noise)
+        let mut sources = self.evaluate_scalar_sources(circuit_voltages, SourceAnalysis::Noise)?;
+        // Only this scalar API folds the number of independent copies into
+        // power. Process measurements already carry it in each gain. Scaling
+        // and then undoing it can underflow or overflow a finite raw PSD.
+        let m = self.context.multiplicity;
+        if m != 1.0 {
+            for source in &mut sources {
+                let definition = self.model.noise_sources.get(source.process_id).ok_or(
+                    VmError::InvalidInstruction("noise source has no compiled definition"),
+                )?;
+                let current = Self::noise_scales_as_current(
+                    &self.model,
+                    definition.is_current,
+                    definition.branch_ordinal,
+                    definition.program_idx,
+                );
+                let scaled = if current {
+                    source.psd * m
+                } else {
+                    source.psd / m
+                };
+                source.psd = Self::finite_result(scaled, || {
+                    format!("scaled noise source {} power", source.process_id)
+                })?;
+            }
+        }
+        Ok(sources)
     }
 
     /// Evaluate the model's noise sources at an operating point.
@@ -12234,15 +12260,12 @@ impl VerilogADevice {
             if psd == 0.0 {
                 continue;
             }
-            let m = vm.context.multiplicity;
             let scales_as_current = Self::noise_scales_as_current(
                 model,
                 source.is_current,
                 source.branch_ordinal,
                 source.program_idx,
             );
-            let psd = if scales_as_current { psd * m } else { psd / m };
-            let psd = Self::finite_result(psd, || format!("scaled noise source {idx} power"))?;
             let exponent = source
                 .exponent_program
                 .as_ref()
@@ -12472,11 +12495,7 @@ impl VerilogADevice {
                 any_active_injection = true;
                 let (scales_as_current, node_pos, node_neg) =
                     self.noise_injection_rows((expected, injection_index), injection)?;
-                let gain_scale = if scales_as_current {
-                    multiplicity.sqrt()
-                } else {
-                    multiplicity.sqrt().recip()
-                };
+                let gain_scale = analysis.gain_scale(multiplicity, scales_as_current);
                 injections.push(EvaluatedNoiseInjection {
                     node_pos,
                     node_neg,
@@ -12752,11 +12771,18 @@ impl VerilogADevice {
         &mut self,
         circuit_voltages: &[f64],
     ) -> Result<crate::small_signal::AcStimulus, VmError> {
-        let multiplicity = self.context.multiplicity;
-        let plan = self.noise_plan(circuit_voltages, SourceAnalysis::Ac)?;
+        let mut plan = self.noise_plan(circuit_voltages, SourceAnalysis::Ac)?;
+        // Apply the signed copy count to the transfer at the requested
+        // frequency. A large gain can be attenuated by a filter first.
+        let scales = plan
+            .gains
+            .iter_mut()
+            .flatten()
+            .map(|(_, _, scale)| std::mem::replace(scale, 1.0))
+            .collect::<Vec<_>>();
         crate::small_signal::AcStimulus::new(
             self.measure_noise_plan(plan)?,
-            multiplicity,
+            &scales,
             &self.model.noise_sources,
         )
     }
@@ -13322,25 +13348,13 @@ impl VerilogADevice {
                 source.branch_ordinal,
                 source.program_idx,
             );
-            let legacy_scale = if source_scales_as_current {
-                multiplicity
-            } else {
-                multiplicity.recip()
-            };
-            let psd = Self::finite_result(scalar.psd / legacy_scale, || {
-                format!("noise process {} raw power", source.process_id)
-            })?;
             let mut injections = Vec::with_capacity(source.injections.len());
             let mut injection_gains = Vec::with_capacity(source.injections.len().max(1));
             if source.injections.is_empty() {
                 // Backward-compatible cache migration: artifacts serialized
                 // before grouped injections carried exactly one unit-gain
                 // injection in the legacy source fields.
-                let gain_scale = if source_scales_as_current {
-                    multiplicity.sqrt()
-                } else {
-                    multiplicity.sqrt().recip()
-                };
+                let gain_scale = analysis.gain_scale(multiplicity, source_scales_as_current);
                 let (node_pos, node_neg) = match (source_scales_as_current, source.branch_ordinal) {
                     (false, Some(ordinal)) => (
                         self.branch_current_indices
@@ -13373,11 +13387,7 @@ impl VerilogADevice {
                     injection.branch_ordinal,
                     injection.program_idx,
                 );
-                let gain_scale = if injection_scales_as_current {
-                    multiplicity.sqrt()
-                } else {
-                    multiplicity.sqrt().recip()
-                };
+                let gain_scale = analysis.gain_scale(multiplicity, injection_scales_as_current);
                 if !matches!(injection.rhs_sign, -1.0 | 1.0) {
                     return Err(VmError::InvalidModel(format!(
                         "noise process {} injection RHS sign must be +1 or -1, got {}",
@@ -13411,7 +13421,7 @@ impl VerilogADevice {
             }
             processes.push(EvaluatedNoiseProcess {
                 process_id: scalar.process_id,
-                psd,
+                psd: scalar.psd,
                 exponent: scalar.exponent,
                 table: scalar.table,
                 name: scalar.name,
@@ -13669,17 +13679,12 @@ impl VerilogADevice {
             if psd == 0.0 {
                 continue;
             }
-            // m uncorrelated parallel copies: current-noise powers add
-            // (x m); series voltage-noise EMFs average (/ m)
-            let m = vm.context.multiplicity;
             let scales_as_current = Self::noise_scales_as_current(
                 model,
                 source.is_current,
                 source.branch_ordinal,
                 source.program_idx,
             );
-            let psd = if scales_as_current { psd * m } else { psd / m };
-            let psd = Self::finite_result(psd, || format!("scaled noise source {idx} power"))?;
             let exponent = source
                 .exponent_program
                 .as_ref()
@@ -13921,6 +13926,17 @@ enum SourceAnalysis {
 }
 
 impl SourceAnalysis {
+    // Coherent parallel currents add and voltages coincide. Only independent
+    // noise processes combine in power rather than in amplitude.
+    fn gain_scale(self, multiplicity: f64, current: bool) -> f64 {
+        match (self, current) {
+            (Self::Ac, true) => multiplicity,
+            (Self::Ac, false) => 1.0,
+            (Self::Noise, true) => multiplicity.sqrt(),
+            (Self::Noise, false) => multiplicity.sqrt().recip(),
+        }
+    }
+
     fn includes(self, source: &crate::codegen::CompiledNoiseSource) -> bool {
         source.ac_quadrature.is_some() == (self == Self::Ac)
     }

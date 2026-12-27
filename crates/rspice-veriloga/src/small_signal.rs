@@ -732,50 +732,63 @@ impl SmallSignalNoise {
     }
 }
 
-/// An instance's `ac_stim` injections, measured once at an operating point;
-/// see [`crate::device::VerilogADevice::try_ac_stimulus`].
-///
-/// They are measured as unit noise processes, whose gains carry the square
-/// root of the instance multiplicity a noise power needs (or its inverse, on
-/// a branch row). A stimulus is an amplitude: `m` parallel copies drive `m`
-/// times the current and the same voltage, so each gain is scaled by the
-/// square root of `m` once more.
+/// An instance's `ac_stim` injections, measured once at an operating point.
+/// Only the transfer and its output rows survive into the sweep.
 #[derive(Clone, Debug)]
 pub struct AcStimulus {
-    processes: SmallSignalNoise,
-    phasors: Vec<Complex64>,
+    gains: SmallSignalModel,
+    drives: Vec<AcDrive>,
+}
+
+#[derive(Clone, Debug)]
+struct AcDrive {
+    node_pos: usize,
+    node_neg: usize,
+    entry: Option<usize>,
+    scale: f64,
+    quadrature: crate::semantic::AcQuadrature,
 }
 
 impl AcStimulus {
     pub(crate) fn new(
-        processes: SmallSignalNoise,
-        multiplicity: f64,
+        noise: SmallSignalNoise,
+        scales: &[f64],
         sources: &[crate::codegen::CompiledNoiseSource],
     ) -> Result<Self, VmError> {
-        use crate::semantic::AcQuadrature;
-        let scale = multiplicity.sqrt();
-        let mut phasors = Vec::with_capacity(processes.processes.len());
-        for process in &processes.processes {
-            let part = sources
+        let mut drives = Vec::with_capacity(noise.entries.len());
+        let mut entries = noise.entries.into_iter();
+        for process in noise.processes {
+            let quadrature = sources
                 .get(process.process_id)
-                .and_then(|source| source.ac_quadrature);
-            phasors.push(match part {
-                Some(AcQuadrature::Real) => Complex64::new(scale, 0.0),
-                Some(AcQuadrature::Imaginary) => Complex64::new(0.0, scale),
-                None => {
-                    return Err(VmError::InvalidModel(format!(
+                .and_then(|source| source.ac_quadrature)
+                .ok_or_else(|| {
+                    VmError::InvalidModel(format!(
                         "AC stimulus process {} has no quadrature",
                         process.process_id
-                    )));
-                }
-            });
+                    ))
+                })?;
+            for injection in process.injections {
+                let entry = entries
+                    .next()
+                    .ok_or(VmError::InvalidInstruction("missing AC injection"))?;
+                drives.push(AcDrive {
+                    node_pos: injection.node_pos,
+                    node_neg: injection.node_neg,
+                    entry,
+                    scale: entry.map_or(injection.gain.re, |index| scales[index]),
+                    quadrature,
+                });
+            }
         }
-        Ok(Self { processes, phasors })
+        Ok(Self {
+            gains: noise.gains,
+            drives,
+        })
     }
 
     /// Whether no stimulus reaches the circuit.
     pub fn is_empty(&self) -> bool {
-        self.processes.is_empty()
+        self.drives.is_empty()
     }
 
     /// Each injection's phasor at `frequency_hz`: a current from `node_pos`
@@ -785,21 +798,73 @@ impl AcStimulus {
         &self,
         frequency_hz: f64,
     ) -> Result<Vec<crate::device::EvaluatedNoiseInjection>, VmError> {
-        let mut injections = Vec::new();
-        for (process, &part) in self
-            .processes
-            .processes_at(frequency_hz)?
-            .into_iter()
-            .zip(&self.phasors)
-        {
-            injections.extend(process.injections.into_iter().map(|injection| {
-                crate::device::EvaluatedNoiseInjection {
-                    gain: injection.gain * part,
-                    ..injection
-                }
-            }));
-        }
+        let mut injections = Vec::with_capacity(self.drives.len());
+        self.visit(frequency_hz, |injection| {
+            injections.push(injection);
+            Ok(())
+        })?;
         Ok(injections)
+    }
+
+    /// Accumulate into the sweep's unpublished RHS without allocating a
+    /// process or injection vector per device. Discard the RHS on failure.
+    pub fn add_to_rhs(&self, frequency_hz: f64, rhs: &mut [Complex64]) -> Result<(), VmError> {
+        self.visit(frequency_hz, |injection| {
+            if injection.node_pos == injection.node_neg {
+                return Ok(());
+            }
+            for (node, gain) in [
+                (injection.node_pos, injection.gain),
+                (injection.node_neg, -injection.gain),
+            ] {
+                if node != 0 {
+                    let row = rhs.get_mut(node - 1).ok_or(VmError::InvalidInstruction(
+                        "ac_stim injection lies outside the solved system",
+                    ))?;
+                    *row += gain;
+                    if !row.re.is_finite() || !row.im.is_finite() {
+                        return Err(VmError::InvalidNumericResult(format!(
+                            "ac_stim RHS row {node} is non-finite at {frequency_hz} Hz"
+                        )));
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn visit(
+        &self,
+        frequency_hz: f64,
+        mut add: impl FnMut(crate::device::EvaluatedNoiseInjection) -> Result<(), VmError>,
+    ) -> Result<(), VmError> {
+        if !frequency_hz.is_finite() || frequency_hz < 0.0 {
+            return Err(VmError::InvalidRuntimeConfiguration(format!(
+                "AC stimulus frequency must be finite and nonnegative, got {frequency_hz}"
+            )));
+        }
+        self.gains.with_values(frequency_hz, |values| {
+            for drive in &self.drives {
+                let mut gain = drive.entry.map_or_else(
+                    || Complex64::new(drive.scale, 0.0),
+                    |entry| values[entry] * drive.scale,
+                );
+                if !gain.re.is_finite() || !gain.im.is_finite() {
+                    return Err(VmError::InvalidNumericResult(format!(
+                        "ac_stim injection gain is non-finite at {frequency_hz} Hz"
+                    )));
+                }
+                if drive.quadrature == crate::semantic::AcQuadrature::Imaginary {
+                    gain = Complex64::new(-gain.im, gain.re);
+                }
+                add(crate::device::EvaluatedNoiseInjection {
+                    node_pos: drive.node_pos,
+                    node_neg: drive.node_neg,
+                    gain,
+                })?;
+            }
+            Ok(())
+        })?
     }
 }
 

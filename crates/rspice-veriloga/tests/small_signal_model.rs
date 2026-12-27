@@ -277,6 +277,61 @@ fn ac_stimulus_follows_guards_and_keeps_correlated_noise_separate() {
 }
 
 #[test]
+fn stimulus_multiplicity_is_applied_once_to_current_and_never_to_voltage() {
+    for expr in ["ac_stim()", "u"] {
+        let body = format!("u=ac_stim(); V(a)<+1e250*{expr}; I(b)<+1e250*{expr};");
+        let fixture = DeviceFixture::compile(&module("a,b", "real u;", &body));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.set_branch_current_indices(&[3]);
+        device.set_multiplicity(1e-200);
+        device.set_analysis_type(1);
+        let ac = device.try_ac_stimulus(&[0.; 3]).unwrap();
+        let mut rhs = [Complex64::default(); 3];
+        ac.add_to_rhs(1., &mut rhs).unwrap();
+        assert_eq!(rhs[0], Complex64::default());
+        assert!((rhs[1].re / -1e50 - 1.).abs() < 1e-14);
+        assert_eq!(rhs[2], Complex64::new(1e250, 0.));
+        assert!(ac.add_to_rhs(1., &mut rhs[..2]).is_err());
+        assert!(ac.injections_at(f64::NAN).is_err());
+    }
+}
+
+#[test]
+fn scaling_an_ac_stimulus_refuses_nonfinite_phasors_but_keeps_attenuated_ones() {
+    let fixture = Fixture::two_terminal("I(a)<+1e109*ddt(ac_stim());");
+    let mut device = fixture.device();
+    device.set_multiplicity(1e200);
+    let ac = device.try_ac_stimulus(fixture.bias).unwrap();
+    assert!(ac.injections_at(1.).is_err());
+    let gain: Complex64 = ac
+        .injections_at(1e-10 / TAU)
+        .unwrap()
+        .into_iter()
+        .map(|i| i.gain)
+        .sum();
+    assert_eq!(gain.re, 0.);
+    assert!((gain.im / -1e299 - 1.).abs() < 1e-14);
+    let mut rhs = [Complex64::new(0., -1e308); 2];
+    assert!(ac.add_to_rhs(0.1 / TAU, &mut rhs).is_err());
+}
+
+#[test]
+fn raw_noise_power_survives_an_extreme_copy_count() {
+    for (copies, psd) in [(1e200, 1e150), (1e-200, 1e-150)] {
+        let fixture = Fixture::two_terminal(&format!("I(a)<+white_noise({psd:e});"));
+        let mut device = fixture.device();
+        device.set_multiplicity(copies);
+        device.set_analysis_type(3);
+        let processes = device
+            .try_noise_processes_at_frequency(fixture.bias, 1.)
+            .unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].psd, psd);
+        assert_eq!(processes[0].injections[0].gain.re.abs(), copies.sqrt());
+    }
+}
+
+#[test]
 fn invalid_ac_stimulus_reports_the_authored_operand() {
     use rspice_veriloga::{VerilogACompiler, compile_diagnostics};
     for (call, offending) in [
