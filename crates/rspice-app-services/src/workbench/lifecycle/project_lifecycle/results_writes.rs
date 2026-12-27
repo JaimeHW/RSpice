@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rspice_app_state::state::notices::NoticeOffer;
 use rspice_formats::project_results::RefusedRun;
 use rspice_project::lifecycle::DirtyComparison;
 use rspice_project::persistence::PersistenceError;
@@ -186,21 +187,23 @@ pub fn results_write_failed(state: &mut dyn LifecycleSourceMut, error: &ProjectL
         ProjectLifecycleError::Persistence(PersistenceError::ExternalChange)
     ) {
         parts.platform.results_writes.stopped = Some(version(parts.platform));
-        parts.model.report_warning(
+        parts.model.report_warning_offering(
             "Results not written",
             "The project file changed on disk after this window wrote it, so the latest \
-             results were not written to it. Save to choose which version to keep; results \
-             are written again after that.",
+             results were not written to it. They are unsaved until the project is saved, \
+             which asks which version to keep.",
+            NoticeOffer::Save,
         );
     } else {
         let epoch = parts.platform.project_lifecycle.authority.epoch();
         parts.platform.results_writes.failed = Some((epoch, stamp));
-        parts.model.report_warning(
+        parts.model.report_warning_offering(
             "Results not written",
             format!(
                 "The latest results were not written to the project file: {error}. They are \
-                 written again at the next change."
+                 unsaved until the next change is written or the project is saved."
             ),
+            NoticeOffer::Save,
         );
     }
 }

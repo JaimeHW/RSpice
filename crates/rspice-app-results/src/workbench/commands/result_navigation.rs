@@ -9,6 +9,8 @@ use crate::state::{RetainedSimulationState, SimulationState};
 use crate::ui::widgets::NotificationAction;
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::result_document::{ResultsReads, waveform_plotted};
+use crate::workbench::framework::command_registry::ids;
+use crate::workbench::framework::feature::Execute;
 use crate::workbench::state::ConsoleChannel;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::state::plan_provenance::{self, ProducingPlanHop};
@@ -205,6 +207,10 @@ pub(crate) fn follow_notification_action(
                 None => workbench
                     .prompt("Every model file of the project is where the project expects it."),
             }
+            false
+        }
+        NotificationAction::Save => {
+            workbench.outbox.push(Execute(ids::SAVE));
             false
         }
     }

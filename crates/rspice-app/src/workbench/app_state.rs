@@ -372,6 +372,7 @@ impl AppState {
                     log_id: notice.log_id,
                 },
                 NoticeOffer::LocateModelFile => NotificationAction::LocateModelFile,
+                NoticeOffer::Save => NotificationAction::Save,
             };
             self.workbench.toasts.notify_with_action(
                 ctx,

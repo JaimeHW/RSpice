@@ -456,6 +456,22 @@ impl Model {
         );
     }
 
+    /// [`Self::report_warning`] of something `offer` puts right.
+    pub fn report_warning_offering(
+        &mut self,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        offer: NoticeOffer,
+    ) {
+        self.report(
+            NoticeKind::Warning,
+            title.into(),
+            detail.into(),
+            None,
+            offer,
+        );
+    }
+
     /// The line is written first, so its identity is the one the toast offers;
     /// the toast itself is raised by the shell's next
     /// [`AppState::drain_notices`](super::AppState::drain_notices).

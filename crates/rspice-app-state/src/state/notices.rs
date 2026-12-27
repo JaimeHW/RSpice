@@ -27,6 +27,8 @@ pub enum NoticeOffer {
     /// Locate… for the first of the project's model files that is not
     /// where the project links it.
     LocateModelFile,
+    /// Save the project.
+    Save,
 }
 
 /// One notice, and the Console line that keeps it.

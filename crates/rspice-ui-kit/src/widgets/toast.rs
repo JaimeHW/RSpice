@@ -64,6 +64,8 @@ pub enum NotificationAction {
     /// file is the one missing when the offer is taken, not when it was
     /// made.
     LocateModelFile,
+    /// Save the project, as the Save command does.
+    Save,
 }
 
 impl NotificationAction {
@@ -74,6 +76,7 @@ impl NotificationAction {
             Self::ShowPlot { .. } => "Show plot",
             Self::ShowInConsole { .. } => "Show in Console",
             Self::LocateModelFile => "Locate\u{2026}",
+            Self::Save => "Save",
         }
     }
 }
