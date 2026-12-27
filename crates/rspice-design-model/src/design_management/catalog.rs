@@ -218,21 +218,60 @@ impl DesignManagementCatalog {
         cell_view_key: &str,
         saved: &Self,
     ) -> Result<(), DesignManagementError> {
-        let key = canonical_cell_view_key(cell_view_key)?;
+        let sheets = saved
+            .sheet_catalogs
+            .get(&canonical_cell_view_key(cell_view_key)?);
+        self.restore_sheets([(cell_view_key, sheets)])
+    }
+
+    /// Put the sheets of each drawing in `restored` back, all at once: a
+    /// drawing with none loses its own. Every other drawing keeps its sheets,
+    /// and those restored that follow the project's default format follow it
+    /// as it stands now.
+    pub fn restore_sheets<'a>(
+        &mut self,
+        restored: impl IntoIterator<Item = (&'a str, Option<&'a SheetCatalog>)>,
+    ) -> Result<(), DesignManagementError> {
         let mut candidate = self.clone();
-        match saved.sheet_catalogs.get(&key) {
-            Some(catalog) => {
-                let mut catalog = catalog.clone();
-                catalog.refresh_inherited_page_formats(
-                    &candidate.drawing_sheet_settings.default_format,
-                )?;
-                candidate.sheet_catalogs.insert(key, catalog);
-            }
-            None => {
-                candidate.sheet_catalogs.remove(&key);
+        for (key, sheets) in restored {
+            let key = canonical_cell_view_key(key)?;
+            match sheets {
+                Some(sheets) => {
+                    let mut sheets = sheets.clone();
+                    sheets.refresh_inherited_page_formats(
+                        &candidate.drawing_sheet_settings.default_format,
+                    )?;
+                    candidate.sheet_catalogs.insert(key, sheets);
+                }
+                None => {
+                    candidate.sheet_catalogs.remove(&key);
+                }
             }
         }
         self.publish_restored(candidate)
+    }
+
+    /// Whether the drawing `cell_view_key` has the sheets `expected`. How
+    /// often they were published and which sheet is in view are no part of
+    /// them, and one that follows the project's default format is compared
+    /// as that default stands now.
+    #[must_use]
+    pub fn holds_sheets(&self, cell_view_key: &str, expected: Option<&SheetCatalog>) -> bool {
+        match (self.sheet_catalog(cell_view_key), expected) {
+            (None, None) => true,
+            (Some(held), Some(expected)) => {
+                let mut expected = expected.clone();
+                expected
+                    .refresh_inherited_page_formats(&self.drawing_sheet_settings.default_format)
+                    .is_ok()
+                    && {
+                        expected.revision = held.revision;
+                        expected.active_sheet_id = held.active_sheet_id;
+                        expected == *held
+                    }
+            }
+            _ => false,
+        }
     }
 
     /// Put `candidate`, this catalog with something taken back from a saved

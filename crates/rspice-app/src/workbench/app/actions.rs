@@ -335,7 +335,7 @@ mod shortcut_ownership_tests {
         candidate
             .bootstrap_for_cell_view(&owner.key(), "Sheet 1", drawn)
             .expect("bootstrap reviewed sheet catalog");
-        let committed_revision = state
+        state
             .model
             .workspace
             .content
@@ -352,7 +352,6 @@ mod shortcut_ownership_tests {
                 before_schematics: std::collections::BTreeMap::new(),
                 after_schematics: std::collections::BTreeMap::new(),
                 references: Default::default(),
-                committed_revision,
             });
         owner
     }

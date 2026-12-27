@@ -237,7 +237,6 @@ impl Model {
             observed_library_revision >= revision.minimum_library_revision(),
             "library mutation did not advance the library revision"
         );
-        let previous = self.workspace.content.project.revision();
         self.workspace
             .content
             .project
@@ -246,8 +245,6 @@ impl Model {
         self.workspace.content.project_metadata_dirty = true;
         self.design_execution_epoch = self.design_execution_epoch.wrapping_add(1);
         self.netlist_artifacts.current_generation_input_digest = None;
-        let published = self.workspace.content.project.revision();
-        self.carry_project_history_over_revision(previous, published);
         self.record_library_operation(*start);
     }
 }

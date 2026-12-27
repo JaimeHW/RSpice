@@ -2040,9 +2040,6 @@ fn adopt_successful_save(
     #[cfg(not(target_arch = "wasm32"))]
     {
         if !preserve_edits {
-            state
-                .model
-                .carry_project_history_over_save_descriptor(&candidate.file.workspace.project);
             state.model.workspace.content.project = candidate.file.workspace.project.clone();
         } else {
             // The edits made while the file was written keep the live

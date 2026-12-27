@@ -525,8 +525,6 @@ pub fn commit_create_hierarchy(
     target_cell.add_view(symbol_view);
 
     let open_views_before = model.workspace.content.open_views.clone();
-    let hierarchy_stack_before = model.workspace.content.hierarchy_stack.clone();
-    let hierarchy_instances_before = model.workspace.content.hierarchy_instances.clone();
     let before_parent = source_schematic_with_canonical_connections(model);
     let baseline_resolution = model.workspace.resolve_hierarchy_with_active(
         &model.library_manager,
@@ -611,8 +609,6 @@ pub fn commit_create_hierarchy(
         );
     }
     let open_views_after = next_workspace.content.open_views.clone();
-    let hierarchy_stack_after = next_workspace.content.hierarchy_stack.clone();
-    let hierarchy_instances_after = next_workspace.content.hierarchy_instances.clone();
 
     model.library_manager = next_libraries;
     model.workspace = next_workspace;
@@ -640,11 +636,7 @@ pub fn commit_create_hierarchy(
         child: candidate.child,
         target_cell,
         open_views_before,
-        hierarchy_stack_before,
-        hierarchy_instances_before,
         open_views_after,
-        hierarchy_stack_after,
-        hierarchy_instances_after,
     });
     dialog.close();
     let summary = if descend {

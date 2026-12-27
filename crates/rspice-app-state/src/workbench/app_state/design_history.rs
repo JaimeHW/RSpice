@@ -62,7 +62,7 @@ use crate::state::model_library::{ModelLibrary, ModelSourceAuthority, ProjectMod
 use crate::state::{
     Cell, CellViewRef, ComponentType, DesignManagementCatalog, LibraryCellInstance, LibraryManager,
     ModelLibraryManager, OpenCellView, SchematicSnapshot, SchematicState, SymbolDocument,
-    UndoSequence, ViewType,
+    UndoSequence,
 };
 use rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW;
 
@@ -149,17 +149,13 @@ pub struct HierarchyExtractionRecord {
     child: SchematicSnapshot,
     child_template: SchematicState,
     target_cell: Cell,
-    pub open_views_before: Vec<OpenCellView>,
-    hierarchy_stack_before: Vec<CellViewRef>,
-    hierarchy_instances_before: Vec<String>,
-    pub open_views_after: Vec<OpenCellView>,
-    hierarchy_stack_after: Vec<CellViewRef>,
-    hierarchy_instances_after: Vec<String>,
+    tabs_before: library_operation::Tabs,
+    tabs_after: library_operation::Tabs,
 }
 
 /// One guarded, project-scoped design-management transaction. The catalogs
-/// are immutable before/after values; logical project revisions are guards,
-/// not values to restore, so undo and redo each advance revision monotonically.
+/// are immutable before/after values. The project's revision is none of them:
+/// undo and redo each advance it.
 #[derive(Debug, Clone)]
 pub struct DesignManagementRecord {
     description: String,
@@ -169,9 +165,6 @@ pub struct DesignManagementRecord {
     before_schematics: BTreeMap<String, SchematicSnapshot>,
     after_schematics: BTreeMap<String, SchematicSnapshot>,
     references: ReferenceChanges,
-    before_project_revision: ObjectRevision,
-    undo_guard_revision: ObjectRevision,
-    redo_guard_revision: Option<ObjectRevision>,
 }
 
 /// One guarded project-library symbol definition mutation.  Only the affected
@@ -185,8 +178,6 @@ pub struct SymbolDefinitionRecord {
     cell: String,
     before: Option<Cell>,
     after: Option<Cell>,
-    undo_guard_revision: ObjectRevision,
-    redo_guard_revision: Option<ObjectRevision>,
 }
 
 /// One guarded project-owned model-source publication. Only the affected
@@ -199,8 +190,6 @@ pub struct ModelDefinitionRecord {
     model: String,
     before: Option<ModelLibrary>,
     after: Option<ModelLibrary>,
-    undo_guard_revision: ObjectRevision,
-    redo_guard_revision: Option<ObjectRevision>,
 }
 
 /// One guarded replacement of the complete loaded model-library set.
@@ -209,8 +198,6 @@ pub struct ModelLibrariesRecord {
     description: String,
     before: Vec<ModelLibrary>,
     after: Vec<ModelLibrary>,
-    undo_guard_revision: ObjectRevision,
-    redo_guard_revision: Option<ObjectRevision>,
 }
 
 pub(crate) struct SymbolDefinitionHistoryEntry {
@@ -219,7 +206,6 @@ pub(crate) struct SymbolDefinitionHistoryEntry {
     pub(crate) cell: String,
     pub(crate) before: Option<Cell>,
     pub(crate) after: Option<Cell>,
-    pub(crate) committed_revision: ObjectRevision,
 }
 
 /// Publish an already validated model-manager candidate at the project
@@ -312,8 +298,6 @@ pub(crate) fn publish_model_definition_candidate(
         model: commit.model_name,
         before: commit.before,
         after: Some(commit.after),
-        undo_guard_revision: committed_revision,
-        redo_guard_revision: None,
     });
     Ok(committed_revision)
 }
@@ -357,8 +341,6 @@ pub fn publish_model_library(
         model: "*".to_owned(),
         before,
         after,
-        undo_guard_revision: committed_revision,
-        redo_guard_revision: None,
     });
     Ok(committed_revision)
 }
@@ -420,8 +402,6 @@ pub fn publish_model_library_candidate(
         model: "*".to_owned(),
         before,
         after,
-        undo_guard_revision: committed_revision,
-        redo_guard_revision: None,
     });
     Ok(committed_revision)
 }
@@ -458,8 +438,6 @@ pub fn publish_model_library_set_candidate(
         description: description.into(),
         before,
         after,
-        undo_guard_revision: committed_revision,
-        redo_guard_revision: None,
     });
     Ok(Some(committed_revision))
 }
@@ -547,7 +525,6 @@ pub fn publish_symbol_definition_candidate(
         cell: cell_name.to_owned(),
         before,
         after,
-        committed_revision,
     });
     Ok(committed_revision)
 }
@@ -580,7 +557,6 @@ pub struct DesignManagementHistoryEntry {
     pub before_schematics: BTreeMap<String, SchematicState>,
     pub after_schematics: BTreeMap<String, SchematicState>,
     pub references: ReferenceChanges,
-    pub committed_revision: ObjectRevision,
 }
 
 pub struct HierarchyExtractionHistoryEntry {
@@ -592,11 +568,7 @@ pub struct HierarchyExtractionHistoryEntry {
     pub child: SchematicState,
     pub target_cell: Cell,
     pub open_views_before: Vec<OpenCellView>,
-    pub hierarchy_stack_before: Vec<CellViewRef>,
-    pub hierarchy_instances_before: Vec<String>,
     pub open_views_after: Vec<OpenCellView>,
-    pub hierarchy_stack_after: Vec<CellViewRef>,
-    pub hierarchy_instances_after: Vec<String>,
 }
 
 impl Model {
@@ -693,6 +665,14 @@ impl Model {
             header,
             ProjectDesignBody::HierarchyExtraction(Box::new(HierarchyExtractionRecord {
                 description: "create hierarchical cell".to_owned(),
+                tabs_before: library_operation::Tabs {
+                    open: entry.open_views_before,
+                    active: entry.parent_ref.clone(),
+                },
+                tabs_after: library_operation::Tabs {
+                    open: entry.open_views_after,
+                    active: entry.target_open_ref.clone(),
+                },
                 parent_ref: entry.parent_ref,
                 target_schematic_ref: entry.target_schematic_ref,
                 target_open_ref: entry.target_open_ref,
@@ -701,12 +681,6 @@ impl Model {
                 child: SchematicSnapshot::capture(entry.child.document()),
                 child_template: entry.child,
                 target_cell: entry.target_cell,
-                open_views_before: entry.open_views_before,
-                hierarchy_stack_before: entry.hierarchy_stack_before,
-                hierarchy_instances_before: entry.hierarchy_instances_before,
-                open_views_after: entry.open_views_after,
-                hierarchy_stack_after: entry.hierarchy_stack_after,
-                hierarchy_instances_after: entry.hierarchy_instances_after,
             })),
         );
     }
@@ -748,140 +722,8 @@ impl Model {
                 before_schematics: capture_schematic_map(entry.before_schematics),
                 after_schematics: capture_schematic_map(entry.after_schematics),
                 references: entry.references,
-                before_project_revision: ObjectRevision::new(entry.committed_revision.get() - 1)
-                    .expect("design-management publication advances the project revision once"),
-                undo_guard_revision: entry.committed_revision,
-                redo_guard_revision: None,
             })),
         );
-    }
-
-    /// Carry the project steps recorded before a save over the revision the
-    /// save published, when that save only gave an untitled project its path.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn carry_project_history_over_save_descriptor(
-        &mut self,
-        published: &crate::state::ProjectDescriptor,
-    ) {
-        let Some(path) = &published.path else {
-            return;
-        };
-        let before = self.workspace.content.project.revision();
-        if before == published.revision() {
-            return;
-        }
-        let mut expected = self.workspace.content.project.clone();
-        expected.set_path(path.clone());
-        // A first save can name an untitled project. Only that exact descriptor
-        // transition may carry the guards forward; delayed saves or unrelated
-        // descriptor changes must not acquire authority over newer edits.
-        if matches!(
-            (serde_json::to_value(&expected), serde_json::to_value(published)),
-            (Ok(expected), Ok(published)) if expected == published
-        ) {
-            self.carry_design_management_history_revision(before, published.revision());
-        }
-    }
-
-    /// Carry the design-management steps that name `previous` over to
-    /// `replacement`. Unrelated external revision changes still fail their
-    /// guards; they never call this history-only operation.
-    fn carry_design_management_history_revision(
-        &mut self,
-        previous: ObjectRevision,
-        replacement: ObjectRevision,
-    ) {
-        if previous == replacement {
-            return;
-        }
-        for record in self
-            .project_design_history
-            .undo
-            .iter_mut()
-            .chain(&mut self.project_design_history.redo)
-        {
-            if let ProjectDesignBody::DesignManagement(record) = &mut record.body {
-                for revision in [
-                    &mut record.before_project_revision,
-                    &mut record.undo_guard_revision,
-                ] {
-                    if *revision == previous {
-                        *revision = replacement;
-                    }
-                }
-                if record.redo_guard_revision == Some(previous) {
-                    record.redo_guard_revision = Some(replacement);
-                }
-            }
-        }
-    }
-
-    /// Carry the project steps recorded before a sheet-membership update over
-    /// the revision it published.
-    ///
-    /// Membership follows the drawing: a sync gives objects drawn since then
-    /// the active sheet, and one after an undo takes away the membership of
-    /// the objects the undo removed. Neither is a step of its own, so neither
-    /// may leave the steps before it unable to undo. Each still has to find
-    /// the catalog it restores, membership included, and the drawings it
-    /// names exactly as it left them.
-    pub fn carry_project_history_over_sheet_membership(
-        &mut self,
-        previous: ObjectRevision,
-        published: ObjectRevision,
-    ) {
-        self.carry_design_management_history_revision(previous, published);
-    }
-
-    /// Carry the project steps recorded before a library operation, an undo
-    /// or redo of one, or a publication over the revision it published.
-    ///
-    /// A step that names the revision it left refuses once anything else
-    /// advances the project. A library operation is a step of its own, and
-    /// Undo crosses the steps in order, so each still finds the design it
-    /// left; a publication changes no design at all. Neither may leave the
-    /// steps before it unable to undo.
-    pub fn carry_project_history_over_revision(
-        &mut self,
-        previous: ObjectRevision,
-        published: ObjectRevision,
-    ) {
-        if previous == published {
-            return;
-        }
-        self.carry_design_management_history_revision(previous, published);
-        let carry = |undo: &mut ObjectRevision, redo: &mut Option<ObjectRevision>| {
-            if *undo == previous {
-                *undo = published;
-            }
-            if *redo == Some(previous) {
-                *redo = Some(published);
-            }
-        };
-        let history = &mut self.project_design_history;
-        for record in history.undo.iter_mut().chain(&mut history.redo) {
-            match &mut record.body {
-                ProjectDesignBody::SymbolDefinition(record) => {
-                    carry(
-                        &mut record.undo_guard_revision,
-                        &mut record.redo_guard_revision,
-                    );
-                }
-                ProjectDesignBody::ModelDefinition(record) => {
-                    carry(
-                        &mut record.undo_guard_revision,
-                        &mut record.redo_guard_revision,
-                    );
-                }
-                ProjectDesignBody::ModelLibraries(record) => {
-                    carry(
-                        &mut record.undo_guard_revision,
-                        &mut record.redo_guard_revision,
-                    );
-                }
-                _ => {}
-            }
-        }
     }
 
     pub(crate) fn record_symbol_definition_transaction(
@@ -902,8 +744,6 @@ impl Model {
                 cell: entry.cell,
                 before: entry.before,
                 after: entry.after,
-                undo_guard_revision: entry.committed_revision,
-                redo_guard_revision: None,
             })),
         );
     }
@@ -1568,16 +1408,13 @@ impl ProjectDesignBody {
 impl ModelLibrariesRecord {
     fn after_design_matches(&self, state: &Model) -> bool {
         model_library_snapshots_match(&state.model_library_manager.library_snapshot(), &self.after)
-            && state.workspace.content.project.revision() == self.undo_guard_revision
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
         model_library_snapshots_match(
             &state.model_library_manager.library_snapshot(),
             &self.before,
-        ) && self
-            .redo_guard_revision
-            .is_some_and(|revision| state.workspace.content.project.revision() == revision)
+        )
     }
 
     fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
@@ -1601,8 +1438,7 @@ impl ModelLibrariesRecord {
             );
         }
         self.validate_mutation(state, "undone")?;
-        self.redo_guard_revision = Some(replace_model_library_snapshot(state, &self.before)?);
-        Ok(())
+        replace_model_library_snapshot(state, &self.before)
     }
 
     fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
@@ -1612,8 +1448,7 @@ impl ModelLibrariesRecord {
             );
         }
         self.validate_mutation(state, "redone")?;
-        self.undo_guard_revision = replace_model_library_snapshot(state, &self.after)?;
-        Ok(())
+        replace_model_library_snapshot(state, &self.after)
     }
 }
 
@@ -1622,16 +1457,14 @@ impl ModelDefinitionRecord {
         model_library_semantics_match(
             state.model_library_manager.get_library(&self.library),
             self.after.as_ref(),
-        ) && state.workspace.content.project.revision() == self.undo_guard_revision
+        )
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
         model_library_semantics_match(
             state.model_library_manager.get_library(&self.library),
             self.before.as_ref(),
-        ) && self
-            .redo_guard_revision
-            .is_some_and(|revision| state.workspace.content.project.revision() == revision)
+        )
     }
 
     fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
@@ -1661,14 +1494,13 @@ impl ModelDefinitionRecord {
             ));
         }
         self.validate_mutation(state, "undone")?;
-        self.redo_guard_revision = Some(replace_model_library(
+        replace_model_library(
             state,
             &self.library,
             self.before.as_ref(),
             selected_model,
             effects,
-        )?);
-        Ok(())
+        )
     }
 
     fn apply_after(
@@ -1684,14 +1516,13 @@ impl ModelDefinitionRecord {
             ));
         }
         self.validate_mutation(state, "redone")?;
-        self.undo_guard_revision = replace_model_library(
+        replace_model_library(
             state,
             &self.library,
             self.after.as_ref(),
             selected_model,
             effects,
-        )?;
-        Ok(())
+        )
     }
 }
 
@@ -1742,7 +1573,7 @@ fn model_library_snapshots_match(observed: &[ModelLibrary], expected: &[ModelLib
 fn replace_model_library_snapshot(
     state: &mut Model,
     replacement: &[ModelLibrary],
-) -> Result<ObjectRevision, String> {
+) -> Result<(), String> {
     let revision = state
         .workspace
         .content
@@ -1762,7 +1593,7 @@ fn replace_model_library_snapshot(
     state.workspace.content.project_metadata_dirty = true;
     state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
     state.netlist_artifacts.current_generation_input_digest = None;
-    Ok(revision)
+    Ok(())
 }
 
 /// Put `library_name` back as `replacement`, or take it out with none.
@@ -1774,7 +1605,7 @@ fn replace_model_library(
     replacement: Option<&ModelLibrary>,
     selected_model: Option<&str>,
     effects: &mut HistoryEffects,
-) -> Result<ObjectRevision, String> {
+) -> Result<(), String> {
     let revision = state
         .workspace
         .content
@@ -1827,7 +1658,7 @@ fn replace_model_library(
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         state.netlist_artifacts.current_generation_input_digest = None;
     }
-    Ok(revision)
+    Ok(())
 }
 
 impl SymbolDefinitionRecord {
@@ -1835,16 +1666,14 @@ impl SymbolDefinitionRecord {
         cell_semantics_match(
             symbol_cell(state, &self.library, &self.cell),
             self.after.as_ref(),
-        ) && state.workspace.content.project.revision() == self.undo_guard_revision
+        )
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
         cell_semantics_match(
             symbol_cell(state, &self.library, &self.cell),
             self.before.as_ref(),
-        ) && self
-            .redo_guard_revision
-            .is_some_and(|revision| state.workspace.content.project.revision() == revision)
+        )
     }
 
     fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
@@ -1884,28 +1713,24 @@ impl SymbolDefinitionRecord {
 
     fn apply_before(&mut self, state: &mut Model) -> Result<(), String> {
         if !self.after_design_matches(state) {
-            return Err(
-                "Symbol definition cannot be undone because the target cell or project revision changed."
-                    .to_owned(),
-            );
+            return Err(format!(
+                "Symbol definition cannot be undone because the cell '{}/{}' changed since.",
+                self.library, self.cell
+            ));
         }
         self.validate_mutation(state, "undone")?;
-        let revision = replace_symbol_cell(state, &self.library, &self.cell, self.before.as_ref())?;
-        self.redo_guard_revision = Some(revision);
-        Ok(())
+        replace_symbol_cell(state, &self.library, &self.cell, self.before.as_ref())
     }
 
     fn apply_after(&mut self, state: &mut Model) -> Result<(), String> {
         if !self.before_design_matches(state) {
-            return Err(
-                "Symbol definition cannot be redone because the target cell or project revision changed."
-                    .to_owned(),
-            );
+            return Err(format!(
+                "Symbol definition cannot be redone because the cell '{}/{}' changed since.",
+                self.library, self.cell
+            ));
         }
         self.validate_mutation(state, "redone")?;
-        self.undo_guard_revision =
-            replace_symbol_cell(state, &self.library, &self.cell, self.after.as_ref())?;
-        Ok(())
+        replace_symbol_cell(state, &self.library, &self.cell, self.after.as_ref())
     }
 }
 
@@ -1993,7 +1818,7 @@ fn replace_symbol_cell(
     library_name: &str,
     cell_name: &str,
     replacement: Option<&Cell>,
-) -> Result<ObjectRevision, String> {
+) -> Result<(), String> {
     let revision = state
         .workspace
         .content
@@ -2034,24 +1859,20 @@ fn replace_symbol_cell(
     debug_assert_eq!(state.workspace.content.project.revision(), revision);
     state.workspace.content.project_metadata_dirty = true;
     state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
-    Ok(revision)
+    Ok(())
 }
 
 impl DesignManagementRecord {
     fn after_design_matches(&self, state: &Model) -> bool {
-        design_management_semantics_match(&state.workspace.content.design_management, &self.after)
+        design_management_matches(&state.workspace.content.design_management, &self.after)
             && schematic_map_matches(state, &self.after_schematics)
             && self.references.matches(&state.workspace.content, false)
-            && state.workspace.content.project.revision() == self.undo_guard_revision
     }
 
     fn before_design_matches(&self, state: &Model) -> bool {
-        design_management_semantics_match(&state.workspace.content.design_management, &self.before)
+        design_management_matches(&state.workspace.content.design_management, &self.before)
             && schematic_map_matches(state, &self.before_schematics)
             && self.references.matches(&state.workspace.content, true)
-            && self
-                .redo_guard_revision
-                .is_some_and(|revision| state.workspace.content.project.revision() == revision)
     }
 
     fn validate_authority(&self, state: &Model, forward: bool) -> Result<(), String> {
@@ -2110,7 +1931,7 @@ impl DesignManagementRecord {
         state: &mut Model,
         history: reference_preparation::PreparedReferenceHistory,
     ) -> Result<(), String> {
-        let revision = state
+        state
             .workspace
             .content
             .replace_design_management(self.before.clone())
@@ -2120,9 +1941,6 @@ impl DesignManagementRecord {
         self.before_schematics = history.before;
         self.after_schematics = history.after;
         self.references = history.changes;
-        state.carry_design_management_history_revision(self.before_project_revision, revision);
-        self.before_project_revision = revision;
-        self.redo_guard_revision = Some(revision);
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         Ok(())
     }
@@ -2132,7 +1950,7 @@ impl DesignManagementRecord {
         state: &mut Model,
         history: reference_preparation::PreparedReferenceHistory,
     ) -> Result<(), String> {
-        let revision = state
+        state
             .workspace
             .content
             .replace_design_management(self.after.clone())
@@ -2142,8 +1960,6 @@ impl DesignManagementRecord {
         self.before_schematics = history.before;
         self.after_schematics = history.after;
         self.references = history.changes;
-        state.carry_design_management_history_revision(self.undo_guard_revision, revision);
-        self.undo_guard_revision = revision;
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         Ok(())
     }
@@ -2158,11 +1974,14 @@ fn capture_schematic_map(
         .collect()
 }
 
+/// Whether each drawing `expected` names holds the design recorded for it.
+/// The wire-to-pin connections are no part of the design: they are rebuilt
+/// whenever a drawing is opened.
 fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, SchematicSnapshot>) -> bool {
     let active_key = state.workspace.content.active_schematic_reference().key();
     expected.iter().all(|(key, snapshot)| {
         if key.eq_ignore_ascii_case(&active_key) {
-            snapshot.is_equal_document(state.schematic.document())
+            snapshot.holds_design_of(state.schematic.document())
         } else {
             state
                 .workspace
@@ -2170,7 +1989,7 @@ fn schematic_map_matches(state: &Model, expected: &BTreeMap<String, SchematicSna
                 .schematic_buffers
                 .iter()
                 .find(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
-                .is_some_and(|(_, schematic)| snapshot.is_equal_document(schematic.document()))
+                .is_some_and(|(_, schematic)| snapshot.holds_design_of(schematic.document()))
         }
     })
 }
@@ -2243,6 +2062,16 @@ pub fn design_management_semantics_match(
         ),
         (Ok(left), Ok(right)) if left == right
     )
+}
+
+/// Whether two catalogs hold the same sheets and the same project settings:
+/// everything a design-management step replaces.
+fn design_management_matches(
+    left: &DesignManagementCatalog,
+    right: &DesignManagementCatalog,
+) -> bool {
+    left.drawing_sheet_settings() == right.drawing_sheet_settings()
+        && design_management_semantics_match(left, right)
 }
 
 fn schematic_read_only(state: &Model, reference: &CellViewRef) -> bool {

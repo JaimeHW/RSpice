@@ -232,7 +232,6 @@ impl Model {
                         .unwrap_or_else(|| self.schematic.clone()),
                 )
             });
-        let revision_before = self.workspace.content.project.revision();
         // Worked out on the project as it stands, and written only when it
         // changes: an idle frame leaves the project untouched.
         let assigned = self
@@ -260,7 +259,6 @@ impl Model {
         let Ok(receipt) = assigned else {
             return None;
         };
-        let committed_revision = self.workspace.content.project.revision();
         let assignments = self
             .workspace
             .content
@@ -269,13 +267,9 @@ impl Model {
             .map(|catalog| catalog.object_assignments().clone())
             .unwrap_or_default();
         self.schematic.set_live_sheet_assignments(assignments);
-        let published = receipt.is_some();
+        // A dropped contract is a step of its own; anything else membership
+        // published is bookkeeping no step records.
         let removed_ports = receipt.map_or(0, |receipt| receipt.removed_cross_sheet_ports);
-        // A dropped contract is a step of its own, recorded below; anything
-        // else membership published is bookkeeping the earlier steps survive.
-        if published && removed_ports == 0 {
-            self.carry_project_history_over_sheet_membership(revision_before, committed_revision);
-        }
         let (before, before_schematic) = before.filter(|_| removed_ports > 0)?;
         let after = (*self.workspace.content.design_management).clone();
         self.record_design_management_transaction(DesignManagementHistoryEntry {
@@ -286,7 +280,6 @@ impl Model {
             before_schematics: BTreeMap::from([(active.key(), before_schematic)]),
             after_schematics: BTreeMap::from([(active.key(), self.schematic.clone())]),
             references: Default::default(),
-            committed_revision,
         });
         let subject = if removed_ports == 1 {
             "connection"

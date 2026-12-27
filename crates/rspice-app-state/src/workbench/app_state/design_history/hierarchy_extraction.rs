@@ -2,8 +2,10 @@
 //!
 //! Extraction rewrites the parent schematic, publishes a new library cell and
 //! opens its child schematic. Each direction refuses unless the parent, the
-//! child, the generated cell and the open tabs are still the ones the step
-//! recorded, and unless no other schematic has come to reference the master.
+//! child and the generated cell are still the ones the step recorded, and
+//! unless no other schematic has come to reference the master. The open tabs
+//! are where the reader is looking, so they refuse nothing: the step closes
+//! the tab it opened, or opens it again, and leaves every other tab.
 
 use super::*;
 
@@ -34,16 +36,14 @@ pub fn validate_hierarchy_target_unreferenced(
 }
 
 impl HierarchyExtractionRecord {
-    /// The design content and the tab set decide whether this step still
-    /// describes the session — never which tab is in front. Undo brings the
-    /// document it restores forward itself, so requiring it to already be
-    /// there would refuse the one gesture the operator just made: ascend, then
-    /// undo the ascent.
+    /// The design content alone decides whether this step still describes the
+    /// session. Undo brings the document it restores forward itself, so
+    /// requiring it to already be there would refuse the one gesture the
+    /// operator just made: ascend, then undo the ascent.
     pub(super) fn after_design_matches(&self, state: &Model) -> bool {
         schematic_matches(state, &self.parent_ref, &self.after_parent)
             && schematic_matches(state, &self.target_schematic_ref, &self.child)
             && target_cell_matches(state, &self.target_schematic_ref, &self.target_cell)
-            && open_documents_match(state, &self.open_views_after)
     }
 
     pub(super) fn before_design_matches(&self, state: &Model) -> bool {
@@ -58,7 +58,6 @@ impl HierarchyExtractionRecord {
                 .content
                 .schematic_buffers
                 .contains_key(&self.target_schematic_ref.key())
-            && open_documents_match(state, &self.open_views_before)
     }
 
     pub(super) fn validate_mutation(&self, state: &Model, operation: &str) -> Result<(), String> {
@@ -112,7 +111,6 @@ impl HierarchyExtractionRecord {
             .and_then(|library| library.get_cell(&self.target_schematic_ref.cell))
             .cloned()
             .ok_or_else(|| "The generated hierarchy cell no longer exists.".to_owned())?;
-        let current_open_views = state.workspace.content.open_views.clone();
         let mut library = state
             .library_manager
             .edit_library(&self.target_schematic_ref.library)
@@ -124,26 +122,13 @@ impl HierarchyExtractionRecord {
             .workspace
             .remove_schematic_editor(&self.target_schematic_ref.key());
         apply_design_snapshot(state, &self.parent_ref, &self.before_parent)?;
-        state.workspace.content.open_views = restored_open_views(
-            &self.open_views_before,
-            &current_open_views,
-            [(&self.parent_ref, true)],
+        library_operation::restore_tabs(
+            &mut state.workspace.content,
+            &state.library_manager,
+            &self.tabs_after,
+            &self.tabs_before,
         );
-        state
-            .workspace
-            .content
-            .hierarchy_stack
-            .clone_from(&self.hierarchy_stack_before);
-        state
-            .workspace
-            .content
-            .hierarchy_instances
-            .clone_from(&self.hierarchy_instances_before);
-        // The restored tabs carry their own occurrences, so the document this
-        // step re-activates is already at the occurrence it was edited at. The
-        // snapshot breadcrumb must not re-derive that: it describes where the
-        // session was, not which document the record owns.
-        state.workspace.content.active_view = self.parent_ref.clone();
+        bring_forward(state, &self.parent_ref, &[&self.parent_ref]);
         effects.restore_active_schematic = true;
         Ok(())
     }
@@ -160,7 +145,6 @@ impl HierarchyExtractionRecord {
             );
         }
         self.validate_mutation(state, "redone")?;
-        let current_open_views = state.workspace.content.open_views.clone();
         let mut library = state
             .library_manager
             .edit_library(&self.target_schematic_ref.library)
@@ -170,41 +154,35 @@ impl HierarchyExtractionRecord {
         state
             .workspace
             .insert_schematic_editor(self.target_schematic_ref.key(), self.child_template.clone());
-        state.workspace.content.open_views = restored_open_views(
-            &self.open_views_after,
-            &current_open_views,
-            [(&self.parent_ref, true), (&self.target_open_ref, true)],
+        library_operation::restore_tabs(
+            &mut state.workspace.content,
+            &state.library_manager,
+            &self.tabs_before,
+            &self.tabs_after,
         );
-        state
-            .workspace
-            .content
-            .hierarchy_stack
-            .clone_from(&self.hierarchy_stack_after);
-        state
-            .workspace
-            .content
-            .hierarchy_instances
-            .clone_from(&self.hierarchy_instances_after);
-        state.workspace.content.active_view = self.target_open_ref.clone();
+        bring_forward(
+            state,
+            &self.target_open_ref,
+            &[&self.parent_ref, &self.target_open_ref],
+        );
         effects.restore_active_schematic = true;
         Ok(())
     }
 }
 
-pub(super) fn schematic_matches(
-    state: &Model,
-    reference: &CellViewRef,
-    expected: &SchematicSnapshot,
-) -> bool {
+/// Whether the drawing `reference` holds the design recorded as `expected`.
+/// The wire-to-pin connections are no part of the design: they are rebuilt
+/// whenever a drawing is opened.
+fn schematic_matches(state: &Model, reference: &CellViewRef, expected: &SchematicSnapshot) -> bool {
     if state.workspace.content.active_schematic_reference() == *reference {
-        expected.is_equal_document(state.schematic.document())
+        expected.holds_design_of(state.schematic.document())
     } else {
         state
             .workspace
             .content
             .schematic_buffers
             .get(&reference.key())
-            .is_some_and(|schematic| expected.is_equal_document(schematic.document()))
+            .is_some_and(|schematic| expected.holds_design_of(schematic.document()))
     }
 }
 
@@ -241,50 +219,17 @@ fn schematic_clone(state: &Model, reference: &CellViewRef) -> Option<SchematicSt
     }
 }
 
-fn restored_open_views<const N: usize>(
-    expected: &[OpenCellView],
-    current: &[OpenCellView],
-    dirty_overrides: [(&CellViewRef, bool); N],
-) -> Vec<OpenCellView> {
-    expected
-        .iter()
-        .cloned()
-        .map(|mut restored| {
-            if let Some(actual) = current
-                .iter()
-                .find(|actual| actual.reference == restored.reference)
-            {
-                restored.dirty = actual.dirty;
-            }
-            if let Some((_, dirty)) = dirty_overrides
-                .iter()
-                .find(|(reference, _)| **reference == restored.reference)
-            {
-                restored.dirty = *dirty;
-            }
-            restored
-        })
-        .collect()
-}
-
-/// Whether the open documents are the ones this step was recorded against.
-///
-/// The breadcrumb is deliberately not part of it. `hierarchy_stack` and
-/// `hierarchy_instances` are a runtime projection of the active tab's own
-/// occurrence, so comparing them is comparing which tab is in front — and undo
-/// brings the tab it restores forward before restoring anything. The step
-/// still puts the breadcrumb back; it just does not refuse over it.
-fn open_documents_match(state: &Model, expected_views: &[OpenCellView]) -> bool {
-    state.workspace.content.open_views.len() == expected_views.len()
-        && state
-            .workspace
-            .content
-            .open_views
-            .iter()
-            .zip(expected_views)
-            .all(|(actual, expected)| {
-                actual.reference == expected.reference && actual.view_type == expected.view_type
-            })
+/// Put the open document `front` in front, at the occurrence its tab was
+/// opened at, and mark each of `changed` unsaved.
+fn bring_forward(state: &mut Model, front: &CellViewRef, changed: &[&CellViewRef]) {
+    let content = &mut state.workspace.content;
+    for open in &mut content.open_views {
+        if changed.contains(&&open.reference) {
+            open.dirty = true;
+        }
+    }
+    content.active_view = front.clone();
+    content.project_active_occurrence();
 }
 
 fn has_external_master_reference(state: &Model, record: &HierarchyExtractionRecord) -> bool {

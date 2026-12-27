@@ -33,7 +33,6 @@ impl Model {
             before_schematics: Default::default(),
             after_schematics: Default::default(),
             references: Default::default(),
-            committed_revision,
         });
         self.design_execution_epoch = self.design_execution_epoch.wrapping_add(1);
         self.netlist_artifacts.current_generation_input_digest = None;

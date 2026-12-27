@@ -330,8 +330,7 @@ impl Model {
         }
         candidate.validate().map_err(|error| error.to_string())?;
         let before_schematic = self.schematic.clone();
-        let committed_revision = self
-            .workspace
+        self.workspace
             .content
             .replace_design_management(candidate)
             .map_err(|error| error.to_string())?;
@@ -349,7 +348,6 @@ impl Model {
             before_schematics: BTreeMap::from([(key.clone(), before_schematic)]),
             after_schematics: BTreeMap::from([(key, self.schematic.clone())]),
             references: Default::default(),
-            committed_revision,
         });
         Ok(receipt)
     }
@@ -427,13 +425,10 @@ impl Model {
             self.schematic = after_schematic;
         }
         candidate.validate().map_err(|error| error.to_string())?;
-        let committed_revision = match self.workspace.content.replace_design_management(candidate) {
-            Ok(revision) => revision,
-            Err(error) => {
-                self.schematic = before_schematic;
-                return Err(error.to_string());
-            }
-        };
+        if let Err(error) = self.workspace.content.replace_design_management(candidate) {
+            self.schematic = before_schematic;
+            return Err(error.to_string());
+        }
         self.workspace
             .insert_schematic_editor(key.clone(), self.schematic.clone());
         let after = (*self.workspace.content.design_management).clone();
@@ -445,7 +440,6 @@ impl Model {
             before_schematics: BTreeMap::from([(key.clone(), before_schematic)]),
             after_schematics: BTreeMap::from([(key, self.schematic.clone())]),
             references: Default::default(),
-            committed_revision,
         });
         self.enter_active_sheet();
         Ok(duplicate)
@@ -499,8 +493,7 @@ impl Model {
     ) -> Result<(), String> {
         candidate.validate().map_err(|error| error.to_string())?;
         let owner = self.workspace.content.active_schematic_reference();
-        let committed_revision = self
-            .workspace
+        self.workspace
             .content
             .replace_design_management(candidate)
             .map_err(|error| error.to_string())?;
@@ -513,7 +506,6 @@ impl Model {
             before_schematics: Default::default(),
             after_schematics: Default::default(),
             references: Default::default(),
-            committed_revision,
         });
         Ok(())
     }

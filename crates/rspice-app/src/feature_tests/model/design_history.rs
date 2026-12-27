@@ -1,14 +1,16 @@
 //! What design history refuses to undo.
 //!
 //! Each case is a guard that must fail closed rather than resolve: a modified
-//! child, a read-only library, project safe mode, a dangling external master,
-//! or an active focus the operator moved since the step was recorded. Undo
-//! that "fixes up" any of these silently discards work the operator can still
-//! see on screen.
+//! child, a read-only library, project safe mode or a dangling external
+//! master. Undo that "fixes up" any of these silently discards work the
+//! operator can still see on screen. A step refuses over nothing else: not
+//! the project's revision, which every other edit moves, and not the tabs
+//! that are open.
 
 use crate::workbench::app_state::AppState;
 use rspice_app_state::state::CellViewRef;
 use rspice_app_state::state::DesignManagementCatalog;
+use rspice_app_state::state::DrawingSheetDisplayUnit;
 use rspice_app_state::state::OpenCellView;
 use rspice_app_state::state::SchematicState;
 use rspice_app_state::state::model_library::ProjectModelDefinition;
@@ -30,8 +32,6 @@ fn state_with_descended_hierarchy_record() -> (AppState, CellViewRef, CellViewRe
     cell.add_view(View::new("schematic", ViewType::Schematic));
 
     let open_views_before = state.model.workspace.content.open_views.clone();
-    let hierarchy_stack_before = state.model.workspace.content.hierarchy_stack.clone();
-    let hierarchy_instances_before = state.model.workspace.content.hierarchy_instances.clone();
 
     state
         .model
@@ -64,11 +64,7 @@ fn state_with_descended_hierarchy_record() -> (AppState, CellViewRef, CellViewRe
             child,
             target_cell: cell,
             open_views_before,
-            hierarchy_stack_before,
-            hierarchy_instances_before,
             open_views_after: state.model.workspace.content.open_views.clone(),
-            hierarchy_stack_after: state.model.workspace.content.hierarchy_stack.clone(),
-            hierarchy_instances_after: state.model.workspace.content.hierarchy_instances.clone(),
         });
     (state, parent_ref, target)
 }
@@ -153,8 +149,6 @@ fn hierarchy_record_in(mut state: AppState) -> (AppState, CellViewRef, CellViewR
         .open_views
         .push(OpenCellView::new(target.clone(), ViewType::Schematic));
     let open_views_after = state.model.workspace.content.open_views.clone();
-    let hierarchy_stack_after = state.model.workspace.content.hierarchy_stack.clone();
-    let hierarchy_instances_after = state.model.workspace.content.hierarchy_instances.clone();
     state
         .model
         .record_hierarchy_extraction(HierarchyExtractionHistoryEntry {
@@ -166,11 +160,7 @@ fn hierarchy_record_in(mut state: AppState) -> (AppState, CellViewRef, CellViewR
             child,
             target_cell: cell,
             open_views_before,
-            hierarchy_stack_before: state.model.workspace.content.hierarchy_stack.clone(),
-            hierarchy_instances_before: state.model.workspace.content.hierarchy_instances.clone(),
             open_views_after,
-            hierarchy_stack_after,
-            hierarchy_instances_after,
         });
     (state, parent_ref, target)
 }
@@ -335,38 +325,22 @@ fn project_undo_and_redo_preserve_child_view_runtime() {
     assert_eq!(state.model.schematic.session.editor.pan, (75.0, -120.0));
 }
 
+/// A tab opened after the step refuses nothing, and Undo leaves it as it is.
 #[test]
-fn project_history_preserves_unrelated_tab_dirty_state() {
-    let (mut state, _, _) = state_with_hierarchy_record();
-    let unrelated = OpenCellView::new(
-        CellViewRef::new("work", "other", "schematic"),
-        ViewType::Schematic,
-    );
+fn a_tab_opened_after_a_hierarchy_step_stays_open_and_unsaved_through_its_undo() {
+    let (mut state, parent, _) = state_with_hierarchy_record();
+    let unrelated = CellViewRef::new(&parent.library, "other", "schematic");
+    let mut cell = Cell::new("other");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
     state
         .model
-        .workspace
-        .content
-        .open_views
-        .push(unrelated.clone());
-    let record = state
-        .model
-        .project_design_history
-        .undo
-        .last_mut()
-        .expect("record");
-    let ProjectDesignBody::HierarchyExtraction(record) = &mut record.body else {
-        panic!("expected hierarchy extraction record");
-    };
-    record.open_views_before.push(unrelated.clone());
-    record.open_views_after.push(unrelated);
-    state
-        .model
-        .workspace
-        .content
-        .open_views
-        .last_mut()
-        .expect("unrelated tab")
-        .dirty = true;
+        .library_manager
+        .get_library_mut(&parent.library)
+        .expect("the project's library")
+        .add_cell(cell);
+    let mut tab = OpenCellView::new(unrelated.clone(), ViewType::Schematic);
+    tab.dirty = true;
+    state.model.workspace.content.open_views.push(tab);
 
     assert!(state.undo_project_design().expect("undo").is_some());
     assert!(
@@ -376,8 +350,8 @@ fn project_history_preserves_unrelated_tab_dirty_state() {
             .content
             .open_views
             .iter()
-            .find(|view| view.reference.cell == "other")
-            .expect("restored unrelated tab")
+            .find(|view| view.reference == unrelated)
+            .expect("the tab opened since stays open")
             .dirty
     );
 }
@@ -536,11 +510,7 @@ fn undo_restores_objects_to_the_sheet_they_were_recorded_on() {
             child,
             target_cell: cell,
             open_views_before: state.model.workspace.content.open_views.clone(),
-            hierarchy_stack_before: state.model.workspace.content.hierarchy_stack.clone(),
-            hierarchy_instances_before: state.model.workspace.content.hierarchy_instances.clone(),
             open_views_after: state.model.workspace.content.open_views.clone(),
-            hierarchy_stack_after: state.model.workspace.content.hierarchy_stack.clone(),
-            hierarchy_instances_after: state.model.workspace.content.hierarchy_instances.clone(),
         });
 
     // Extraction leaves the catalog holding only what the parent still draws.
@@ -592,7 +562,7 @@ fn state_with_design_management_record()
     candidate
         .bootstrap_for_cell_view(&owner.key(), "Main", [1])
         .expect("bootstrap reviewed sheet catalog");
-    let committed_revision = state
+    state
         .model
         .workspace
         .content
@@ -609,7 +579,6 @@ fn state_with_design_management_record()
             before_schematics: BTreeMap::new(),
             after_schematics: BTreeMap::new(),
             references: Default::default(),
-            committed_revision,
         });
     (state, before, after)
 }
@@ -649,23 +618,57 @@ fn design_management_history_round_trips_semantics_with_monotonic_revisions() {
     );
 }
 
+/// Every edit of the project moves its revision. A sheet edit still undoes
+/// after one, as long as the sheets are the ones it left.
 #[test]
-fn design_management_history_fails_closed_after_external_project_revision_change() {
-    let (mut state, _before, after) = state_with_design_management_record();
+fn a_sheet_edit_undoes_after_another_edit_moved_the_projects_revision() {
+    let (mut state, before, _after) = state_with_design_management_record();
     state
         .model
         .workspace
         .content
         .project
         .advance_revision()
-        .expect("external project edit revision");
+        .expect("another project edit");
+
+    assert!(state.model.can_undo_project_design());
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert!(design_management_semantics_match(
+        &state.model.workspace.content.design_management,
+        &before
+    ));
+}
+
+/// A sheet edit puts the project's sheet settings back with the sheets, so
+/// settings changed since are work it must not write over.
+#[test]
+fn a_sheet_edit_refuses_to_undo_once_the_project_sheet_settings_changed() {
+    let (mut state, _before, _after) = state_with_design_management_record();
+    let mut catalog = (*state.model.workspace.content.design_management).clone();
+    let mut settings = catalog.drawing_sheet_settings().clone();
+    settings.default_format.display_unit = DrawingSheetDisplayUnit::Inches;
+    catalog
+        .update_drawing_sheet_settings(catalog.revision(), settings.clone())
+        .expect("the project's sheet settings change");
+    state
+        .model
+        .workspace
+        .content
+        .replace_design_management(catalog)
+        .expect("the change is published");
 
     assert!(!state.model.can_undo_project_design());
     assert_eq!(state.undo_project_design().expect("guarded"), None);
-    assert!(design_management_semantics_match(
-        &state.model.workspace.content.design_management,
-        &after
-    ));
+    assert_eq!(
+        *state
+            .model
+            .workspace
+            .content
+            .design_management
+            .drawing_sheet_settings(),
+        settings,
+        "the settings changed since are kept"
+    );
 }
 
 #[test]
@@ -840,6 +843,185 @@ fn owned_model_definition(vth0: f64) -> ProjectModelDefinition {
         string_parameters: std::collections::BTreeMap::new(),
         source_text: None,
     }
+}
+
+/// Save the model `history_nch` with `vth0` in a file of the project's own.
+fn save_history_model(state: &mut AppState, vth0: f64) {
+    let held = state
+        .model
+        .model_library_manager
+        .get_library("history-models")
+        .cloned();
+    if let Some(mut library) = held {
+        library
+            .models
+            .get_mut("history_nch")
+            .expect("the file holds the model")
+            .parameters
+            .insert("vth0".to_owned(), vth0);
+        publish_model_library(&mut state.model, library, "save history_nch")
+            .expect("the model is saved");
+        return;
+    }
+    let mut candidate = state.model.model_library_manager.clone();
+    let commit = candidate
+        .create_project_model("history-models", &owned_model_definition(vth0))
+        .expect("the model validates");
+    state
+        .model
+        .publish_project_model_candidate(candidate, commit, "save history_nch")
+        .expect("the model is saved");
+}
+
+/// The threshold the project's `history_nch` holds, or `None` without one.
+fn history_model_threshold(state: &AppState) -> Option<f64> {
+    state
+        .model
+        .model_library_manager
+        .get_library("history-models")?
+        .models
+        .get("history_nch")?
+        .parameters
+        .get("vth0")
+        .copied()
+}
+
+/// Two saves of one model undo one after the other, newest first, and redo
+/// in the order they were made.
+#[test]
+fn two_model_saves_in_a_row_both_undo_and_redo() {
+    let mut state = AppState::default();
+    state.open_project_session();
+    save_history_model(&mut state, 0.48);
+    save_history_model(&mut state, 0.61);
+    assert_eq!(history_model_threshold(&state), Some(0.61));
+
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert_eq!(history_model_threshold(&state), Some(0.48));
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert_eq!(history_model_threshold(&state), None);
+
+    assert!(state.redo_project_design().expect("redo").is_some());
+    assert_eq!(history_model_threshold(&state), Some(0.48));
+    assert!(state.redo_project_design().expect("redo").is_some());
+    assert_eq!(history_model_threshold(&state), Some(0.61));
+}
+
+/// A model whose library was changed since it was saved keeps that change:
+/// the save refuses to undo.
+#[test]
+fn a_model_save_refuses_to_undo_once_its_library_changed() {
+    let mut state = AppState::default();
+    state.open_project_session();
+    save_history_model(&mut state, 0.48);
+    let mut library = state
+        .model
+        .model_library_manager
+        .get_library("history-models")
+        .expect("the saved library")
+        .clone();
+    library.models.remove("history_nch");
+    state.model.model_library_manager.add_library(library);
+
+    assert!(!state.model.can_undo_project_design());
+    assert_eq!(state.undo_project_design().expect("guarded"), None);
+    assert_eq!(history_model_threshold(&state), None);
+}
+
+/// A sheet renamed and then a model saved: Undo pressed twice takes back
+/// both, and Redo pressed twice puts both back.
+#[test]
+fn a_sheet_rename_and_the_model_save_after_it_both_undo() {
+    let (mut state, _before, _after) = state_with_design_management_record();
+    let key = state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference()
+        .key();
+    let sheet_name = |state: &AppState| {
+        state
+            .model
+            .workspace
+            .content
+            .design_management
+            .sheet_catalog(&key)
+            .expect("the drawing's sheets")
+            .sheets()[0]
+            .name()
+            .to_owned()
+    };
+    state
+        .model
+        .edit_sheet_catalog("rename sheet", |catalog| {
+            let sheet = &catalog.sheets()[0];
+            let (id, revision) = (sheet.id(), sheet.revision());
+            catalog
+                .rename_sheet(id, revision, "Bias".to_owned())
+                .map_err(|error| error.to_string())
+        })
+        .expect("the sheet is renamed");
+    save_history_model(&mut state, 0.48);
+
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert_eq!(history_model_threshold(&state), None);
+    assert_eq!(sheet_name(&state), "Bias");
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert_eq!(sheet_name(&state), "Main");
+
+    assert!(state.redo_project_design().expect("redo").is_some());
+    assert_eq!(sheet_name(&state), "Bias");
+    assert!(state.redo_project_design().expect("redo").is_some());
+    assert_eq!(history_model_threshold(&state), Some(0.48));
+}
+
+/// A part placed on a drawing with sheets joins the sheet in view, which
+/// moves the project's revision. The model save before it still undoes.
+#[test]
+fn a_model_save_undoes_after_a_part_was_placed_on_a_drawing_with_sheets() {
+    use crate::workbench::RSpiceApp;
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+    let mut app = RSpiceApp::test_instance();
+    let state = &mut app.state;
+    state.open_project_session();
+    state.workbench.activate(Workspace::Design);
+    let key = state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference()
+        .key();
+    state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .clear();
+    state
+        .model
+        .workspace
+        .content
+        .design_management
+        .bootstrap_for_cell_view(&key, "Main", [])
+        .expect("the drawing's first sheet");
+    save_history_model(state, 0.48);
+    let revision = state.model.workspace.content.project.revision();
+    assert!(state.model.schematic.with_undo("place R1", |schematic| {
+        schematic.add_component(ComponentType::Resistor, Point::origin());
+    }));
+    state.sync_active_schematic_to_workspace();
+    assert!(
+        state.model.workspace.content.project.revision() > revision,
+        "the part joined the sheet in view"
+    );
+
+    app.execute_command_key(ids::UNDO);
+    assert!(app.state.model.schematic.document().components.is_empty());
+    assert_eq!(history_model_threshold(&app.state), Some(0.48));
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(history_model_threshold(&app.state), None);
 }
 
 #[test]

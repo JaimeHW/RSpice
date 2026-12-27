@@ -4,7 +4,7 @@
 //! one step. The step holds, on each side of the operation, only what the
 //! operation changed: the catalog's libraries and cells, the drawings and
 //! the placements in them, the open tabs, the configuration roots, the
-//! Design Management ownership, the owned sources, the project top and the
+//! sheets of the drawings and the sources it moved, the project top and the
 //! testbench each test's stimulus choices name. Undo makes those what they
 //! were and Redo what they became.
 //!
@@ -24,9 +24,11 @@ use super::*;
 use crate::product::SimulationPlanId;
 use crate::state::{
     ConfigurationSetCatalog, ConfigurationSetDefinition, ConfigurationSetId, Library,
-    PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceRegistry,
+    PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceBundle, ProjectSourceId,
+    ProjectSourceRegistry,
 };
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design_model::design_management::SheetCatalog;
 use rspice_design_model::stimulus::StimulusChoice;
 
 /// Everything a library operation can change, as it stood before the
@@ -73,8 +75,9 @@ struct Side {
     selection: [Option<String>; 3],
     drawings: BTreeMap<String, Drawing>,
     configurations: BTreeMap<ConfigurationSetId, ConfigurationSetDefinition>,
-    design_management: Option<DesignManagementCatalog>,
-    sources: Option<ProjectSourceRegistry>,
+    /// The sheets of each drawing whose sheets the operation changed.
+    sheets: BTreeMap<String, Option<SheetCatalog>>,
+    sources: BTreeMap<ProjectSourceId, Option<ProjectSourceBundle>>,
     top: Option<CellViewRef>,
     /// Each test whose stimulus choices the operation rewrote.
     choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
@@ -95,9 +98,9 @@ enum Drawing {
 /// The open tabs, each with the occurrence it is reached through, and the
 /// one in front.
 #[derive(Debug, Clone)]
-struct Tabs {
-    open: Vec<OpenCellView>,
-    active: CellViewRef,
+pub(super) struct Tabs {
+    pub(super) open: Vec<OpenCellView>,
+    pub(super) active: CellViewRef,
 }
 
 /// A crossing made ready: everything that can refuse it has been asked, and
@@ -107,6 +110,7 @@ struct Crossing {
     libraries: LibraryManager,
     configurations: Option<ConfigurationSetCatalog>,
     design_management: Option<DesignManagementCatalog>,
+    sources: Option<ProjectSourceRegistry>,
 }
 
 impl Model {
@@ -293,8 +297,8 @@ impl LibraryOperationRecord {
 
 impl Crossing {
     /// Ask everything that can refuse the crossing to `side`, changing
-    /// nothing: the next project revision, the catalog, the configurations
-    /// and Design Management as the side has them.
+    /// nothing: the next project revision, the catalog, the configurations,
+    /// the sheets and the sources as the side has them.
     fn prepare(
         state: &Model,
         side: &Side,
@@ -353,23 +357,38 @@ impl Crossing {
             }
             Some(catalog)
         };
-        let design_management = match &side.design_management {
+        let design_management = if side.sheets.is_empty() {
+            None
+        } else {
+            let mut catalog = (*content.design_management).clone();
+            catalog
+                .restore_sheets(
+                    side.sheets
+                        .iter()
+                        .map(|(key, sheets)| (key.as_str(), sheets.as_ref())),
+                )
+                .map_err(|error| error.to_string())?;
             Some(catalog)
-                if !design_management_semantics_match(&content.design_management, catalog) =>
-            {
-                let mut published = (*content.design_management).clone();
-                published
-                    .publish_reviewed_candidate(published.revision(), catalog.clone())
-                    .map_err(|error| error.to_string())?;
-                Some(published)
-            }
-            _ => None,
+        };
+        let sources = if side.sources.is_empty() {
+            None
+        } else {
+            let mut sources = content.project_sources.clone();
+            sources
+                .restore_bundles(
+                    side.sources
+                        .iter()
+                        .map(|(id, bundle)| (*id, bundle.clone())),
+                )
+                .map_err(|error| error.to_string())?;
+            Some(sources)
         };
         Ok(Self {
             revision,
             libraries,
             configurations,
             design_management,
+            sources,
         })
     }
 
@@ -383,7 +402,6 @@ impl Crossing {
         tabs_making: &Tabs,
         effects: &mut HistoryEffects,
     ) {
-        let previous = state.workspace.content.project.revision();
         // The live drawing joins the workspace's copy of it, so every
         // drawing is put back in one place and the editor takes up the one
         // in front afterwards.
@@ -441,8 +459,8 @@ impl Crossing {
         if let Some(design_management) = self.design_management {
             *state.workspace.content.design_management = design_management;
         }
-        if let Some(sources) = &side.sources {
-            state.workspace.content.project_sources = sources.clone();
+        if let Some(sources) = self.sources {
+            state.workspace.content.project_sources = sources;
             state.workspace.content.project_sources_dirty = true;
             effects.void_veriloga_evidence = true;
         }
@@ -475,8 +493,6 @@ impl Crossing {
         state.workspace.content.project_metadata_dirty = true;
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         state.netlist_artifacts.current_generation_input_digest = None;
-        let published = state.workspace.content.project.revision();
-        state.carry_project_history_over_revision(previous, published);
     }
 }
 
@@ -486,8 +502,8 @@ impl Side {
             && self.cells.is_empty()
             && self.drawings.is_empty()
             && self.configurations.is_empty()
-            && self.design_management.is_none()
-            && self.sources.is_none()
+            && self.sheets.is_empty()
+            && self.sources.is_empty()
             && self.top.is_none()
             && self.choices.is_empty()
     }
@@ -537,13 +553,13 @@ impl Side {
                     .find(*id)
                     .is_some_and(|current| current.definition() == definition)
             })
-            && self.design_management.as_ref().is_none_or(|catalog| {
-                design_management_semantics_match(&content.design_management, catalog)
-            })
             && self
-                .sources
-                .as_ref()
-                .is_none_or(|sources| content.project_sources == *sources)
+                .sheets
+                .iter()
+                .all(|(key, sheets)| content.design_management.holds_sheets(key, sheets.as_ref()))
+            && self.sources.iter().all(|(id, bundle)| {
+                same_source(content.project_sources.get_bundle(*id), bundle.as_ref())
+            })
             && self
                 .top
                 .as_ref()
@@ -595,7 +611,7 @@ impl Tabs {
 /// tab in front is the one `making` had in front while the reader is still
 /// on the one the step left in front. A tab opened after the step was
 /// recorded on a view `catalog` no longer holds closes with it.
-fn restore_tabs(
+pub(super) fn restore_tabs(
     content: &mut rspice_project::ProjectWorkspace,
     catalog: &LibraryManager,
     leaving: &Tabs,
@@ -736,13 +752,29 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
             after.configurations.insert(*id, is.clone());
         }
     }
-    if !design_management_semantics_match(&start.design_management, &content.design_management) {
-        before.design_management = Some(start.design_management.clone());
-        after.design_management = Some((*content.design_management).clone());
+    let (was, is) = (
+        start.design_management.sheet_catalogs(),
+        content.design_management.sheet_catalogs(),
+    );
+    for key in was.keys().chain(is.keys()).collect::<BTreeSet<_>>() {
+        if !content.design_management.holds_sheets(key, was.get(key)) {
+            before.sheets.insert(key.clone(), was.get(key).cloned());
+            after.sheets.insert(key.clone(), is.get(key).cloned());
+        }
     }
-    if start.sources != content.project_sources {
-        before.sources = Some(start.sources.clone());
-        after.sources = Some(content.project_sources.clone());
+    let ids = start
+        .sources
+        .iter_bundles()
+        .chain(content.project_sources.iter_bundles())
+        .map(ProjectSourceBundle::id)
+        .collect::<BTreeSet<_>>();
+    for id in ids {
+        let was = start.sources.get_bundle(id);
+        let is = content.project_sources.get_bundle(id);
+        if was != is {
+            before.sources.insert(id, was.cloned());
+            after.sources.insert(id, is.cloned());
+        }
     }
     let top = project_top(state);
     if start.top != top {
@@ -980,6 +1012,16 @@ fn cells_match(left: Option<&Cell>, right: Option<&Cell>) -> bool {
                     })
                 })
         }
+        _ => false,
+    }
+}
+
+/// Whether two sources are the same as their author wrote them. A compile
+/// is no edit, so the evidence it leaves is not compared.
+fn same_source(left: Option<&ProjectSourceBundle>, right: Option<&ProjectSourceBundle>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.authored_content() == right.authored_content(),
         _ => false,
     }
 }

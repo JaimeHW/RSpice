@@ -709,6 +709,113 @@ fn an_operation_edited_since_refuses_to_undo() {
     assert!(Standing::of(&app).differences(&standing).is_empty());
 }
 
+/// Put `text` in the Verilog-A source the cell `parts/<cell>` owns.
+fn write_source(app: &mut RSpiceApp, cell: &str, text: &str) {
+    let sources = &mut app.state.model.workspace.content.project_sources;
+    let (id, file) = sources
+        .iter_bundles()
+        .find(|bundle| {
+            matches!(
+                bundle.owner(),
+                rspice_app_state::state::ProjectSourceOwner::CellView { reference }
+                    if reference.cell == cell
+            )
+        })
+        .map(|bundle| (bundle.id(), bundle.root().file_name().to_owned()))
+        .expect("the cell owns a source");
+    sources
+        .replace_bundle_file_content(id, &file, text.to_owned())
+        .expect("the source takes the text");
+}
+
+/// What the Verilog-A source of the cell `parts/<cell>` reads, or `None`
+/// where the cell owns none.
+fn source_text(app: &RSpiceApp, cell: &str) -> Option<String> {
+    app.state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .iter_bundles()
+        .find(|bundle| {
+            matches!(
+                bundle.owner(),
+                rspice_app_state::state::ProjectSourceOwner::CellView { reference }
+                    if reference.cell == cell
+            )
+        })
+        .map(|bundle| bundle.root().content().to_owned())
+}
+
+/// Deleting a cell takes its Verilog-A source with it. An edit of another
+/// cell's source since is no change of what the deletion took, so Undo puts
+/// the cell and its source back and keeps the edit.
+#[test]
+fn deleting_a_verilog_a_cell_undoes_after_another_source_was_edited() {
+    let mut app = app_with_parts();
+    let mut filter = Cell::new("filter");
+    filter.add_view(View::new("model", ViewType::VerilogA));
+    app.state
+        .model
+        .library_manager
+        .get_library_mut("parts")
+        .expect("the parts library")
+        .add_cell(filter);
+    let bundle = rspice_app_state::state::ProjectSourceBundle::try_new(
+        rspice_app_state::state::ProjectSourceOwner::cell_view(CellViewRef::new(
+            "parts", "filter", "model",
+        )),
+        "filter.va".to_owned(),
+        "module filter(p, n); inout p, n; endmodule".to_owned(),
+        std::iter::empty(),
+        std::iter::empty(),
+    )
+    .expect("a valid source bundle");
+    app.state
+        .model
+        .workspace
+        .content
+        .project_sources
+        .insert_bundle(bundle)
+        .expect("a unique source owner");
+    let taken = source_text(&app, "filter").expect("the deleted cell's source");
+    app.state.project.pending_delete_cell = Some(("parts".to_owned(), "filter".to_owned()));
+    delete(&mut app);
+    assert_eq!(source_text(&app, "filter"), None);
+
+    let edit = "module model(a, b); inout a, b; endmodule";
+    write_source(&mut app, "amp", edit);
+    app.state
+        .undo_project_design()
+        .expect("the deletion undoes")
+        .expect("the deletion is one step");
+
+    assert_eq!(source_text(&app, "filter"), Some(taken));
+    assert_eq!(source_text(&app, "amp").as_deref(), Some(edit));
+}
+
+/// Renaming a cell moves its source. Undo would put the source back as it
+/// was, so it refuses once the source was edited, and keeps the edit.
+#[test]
+fn renaming_a_cell_whose_source_was_edited_since_refuses_to_undo() {
+    let mut app = app_with_parts();
+    app.state
+        .rename_cell("parts", "amp", "gain")
+        .expect("the cell is renamed");
+    let edit = "module gain(a, b); inout a, b; endmodule";
+    write_source(&mut app, "gain", edit);
+    let standing = Standing::of(&app);
+
+    let refusal = app
+        .state
+        .undo_project_design()
+        .expect_err("the moved source was edited since");
+
+    assert!(refusal.contains("edited since"), "{refusal}");
+    assert!(Standing::of(&app).differences(&standing).is_empty());
+    assert_eq!(source_text(&app, "gain").as_deref(), Some(edit));
+}
+
 /// Undoing the rename of a library of 5,000 cells takes all 5,000 out of the
 /// project in one step, and revalidates each drawing against the catalog
 /// once rather than once for every cell that went.

@@ -33,8 +33,7 @@ impl Model {
         if before.datasheet(part) == curves {
             return Ok(());
         }
-        let revision = self
-            .workspace
+        self.workspace
             .content
             .project
             .advance_revision()
@@ -49,8 +48,6 @@ impl Model {
             model: part.to_owned(),
             before: Some(before),
             after: Some(after),
-            undo_guard_revision: revision,
-            redo_guard_revision: None,
         });
         Ok(())
     }

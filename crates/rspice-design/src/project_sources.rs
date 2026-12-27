@@ -1094,6 +1094,23 @@ impl ProjectSourceRegistry {
         Some(self.bundles.remove(index))
     }
 
+    /// Put each source in `restored` back as it holds it, all at once: one
+    /// with no bundle is taken out. Every other source stays.
+    pub fn restore_bundles(
+        &mut self,
+        restored: impl IntoIterator<Item = (ProjectSourceId, Option<ProjectSourceBundle>)>,
+    ) -> Result<(), ProjectSourceError> {
+        let mut candidate = self.clone();
+        for (id, bundle) in restored {
+            candidate.bundles.retain(|current| current.id != id);
+            candidate.bundles.extend(bundle);
+        }
+        candidate.canonicalize();
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Release every cell view in the exact library/cell scope from the
     /// sources that serve it. Supplying a view narrows the operation to that
     /// one view. A source no view uses any more is removed, and a shared

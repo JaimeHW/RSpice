@@ -1602,7 +1602,7 @@ pub(super) fn commit_project_candidate(
 ) -> Result<(), String> {
     candidate.validate().map_err(|error| error.to_string())?;
     let owner = model.workspace.content.active_schematic_reference();
-    let committed_revision = model
+    model
         .workspace
         .content
         .replace_design_management(candidate)
@@ -1616,7 +1616,6 @@ pub(super) fn commit_project_candidate(
         before_schematics: Default::default(),
         after_schematics: Default::default(),
         references: Default::default(),
-        committed_revision,
     });
     Ok(())
 }

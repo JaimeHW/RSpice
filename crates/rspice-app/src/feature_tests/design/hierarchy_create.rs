@@ -125,6 +125,102 @@ fn commit_publishes_synchronized_cell_and_exact_project_history() {
     assert_eq!(state.model.workspace.content.active_view, target_ref);
 }
 
+/// A drawing of two resistors in series, one of them made a cell of its own
+/// with Create, or Create and descend. Answers the drawing and the new cell's
+/// schematic.
+fn one_resistor_made_a_cell(descend: bool) -> (AppState, CellViewRef, CellViewRef) {
+    let mut state = AppState::default();
+    let schematic = &mut state.model.schematic;
+    let r1 = schematic.add_component(ComponentType::Resistor, Point::origin());
+    schematic.add_component(ComponentType::Resistor, Point::new(80, 0));
+    schematic.add_wire(vec![Point::new(20, 0), Point::new(60, 0)]);
+    schematic.session.editor.selection.select_component(r1);
+    let parent = state.model.workspace.content.active_view.clone();
+
+    open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
+    let child = CellViewRef::new(
+        &parent.library,
+        &state.design.create_hierarchy.cell_name,
+        "schematic",
+    );
+    state.design.create_hierarchy.descend = descend;
+    commit_create_hierarchy(
+        &mut state.design.create_hierarchy,
+        &mut state.design.symbol,
+        &mut state.model,
+        &state.workbench,
+    )
+    .expect("the cell is created");
+    (state, parent, child)
+}
+
+/// Whether the project holds the cell `reference` names.
+fn holds_cell(state: &AppState, reference: &CellViewRef) -> bool {
+    state
+        .model
+        .library_manager
+        .get_library(&reference.library)
+        .is_some_and(|library| library.get_cell(&reference.cell).is_some())
+}
+
+/// Create leaves the drawing in front. Its step undoes and redoes there.
+#[test]
+fn create_without_descending_undoes_and_redoes() {
+    let (mut state, parent, child) = one_resistor_made_a_cell(false);
+    assert_eq!(state.model.workspace.content.active_view, parent);
+    assert_eq!(state.model.schematic.document().components.len(), 2);
+    let instances = |state: &AppState| {
+        state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .filter(|component| component.kind == ComponentType::CellInstance)
+            .count()
+    };
+    assert_eq!(instances(&state), 1);
+
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert!(!holds_cell(&state, &child));
+    assert_eq!(state.model.workspace.content.active_view, parent);
+    assert_eq!(instances(&state), 0);
+
+    assert!(state.redo_project_design().expect("redo").is_some());
+    assert!(holds_cell(&state, &child));
+    assert_eq!(state.model.workspace.content.active_view, parent);
+    assert_eq!(instances(&state), 1);
+}
+
+/// Closing the tab the step opened changes no design, so the step still
+/// undoes, and the drawing taken up again in front is still the one it left.
+#[test]
+fn create_and_descend_undoes_after_the_new_cells_tab_was_closed() {
+    let (mut state, parent, child) = one_resistor_made_a_cell(true);
+    assert_eq!(state.model.workspace.content.active_view, child);
+    state.activate_history_document(&parent, "Test");
+    state.sync_active_schematic_to_workspace();
+    state.model.workspace.content.close_view(&child);
+    assert_eq!(state.model.workspace.content.active_view, parent);
+
+    assert!(
+        state.model.can_undo_project_design(),
+        "a closed tab is no change of the design"
+    );
+    assert!(state.undo_project_design().expect("undo").is_some());
+    assert!(!holds_cell(&state, &child));
+    assert_eq!(state.model.workspace.content.active_view, parent);
+    assert!(
+        state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .all(|component| component.kind == ComponentType::Resistor)
+    );
+}
+
 #[test]
 fn the_new_cell_draws_inside_its_sheet_clear_of_the_frame_and_title_block() {
     let mut state = AppState::default();
