@@ -77,19 +77,29 @@ impl Distribution {
     /// parameters. Batch entry points validate inputs before calling this.
     pub fn sample(&self, rng: &mut Xorshift128Plus, nominal: Value) -> Value {
         let magnitude = nominal.abs();
-        match *self {
-            Distribution::Gaussian { sigma } => nominal + rng.next_gaussian() * magnitude * sigma,
-            Distribution::Uniform { tolerance } => {
-                let delta = magnitude * tolerance;
-                let u = rng.next_f64();
-                nominal + (2.0 * u - 1.0) * delta
-            }
+        // Keep both the draw count and the original order of multiplication
+        // for ordinary seeded trials.
+        let (first, second) = match *self {
+            Distribution::Gaussian { sigma } => (rng.next_gaussian(), sigma),
+            Distribution::Uniform { tolerance } => (tolerance, 2.0 * rng.next_f64() - 1.0),
             Distribution::WorstCase { tolerance } => {
-                let delta = magnitude * tolerance;
                 let sign = if (rng.next_u64() & 1) == 0 { -1.0 } else { 1.0 };
-                nominal + sign * delta
+                (tolerance, sign)
             }
+        };
+        let product = first * magnitude;
+        let sample = nominal + product * second;
+        if sample.is_finite() && (product.is_normal() || first == 0.0 || magnitude == 0.0) {
+            return sample;
         }
+        // A large Gaussian draw can overflow before even a zero sigma is
+        // applied. A wide uniform interval can also have finite draws when
+        // its half-width is outside the range of a double.
+        rspice_veriloga_runtime::arithmetic::sum_triple_products_ratio(
+            [[nominal, 1.0, 1.0], [magnitude, first, second]],
+            [[1.0; 3]],
+        )
+        .unwrap_or(sample)
     }
 }
 
@@ -297,7 +307,7 @@ impl VariableStatistics {
         (histogram, bin_edges)
     }
 
-    /// Get percentile value (0-100)
+    /// Lower order statistic at a percentage clamped to 0–100.
     pub fn percentile(&self, pct: Value) -> Value {
         if !pct.is_finite()
             || self.samples.is_empty()
@@ -306,12 +316,19 @@ impl VariableStatistics {
             return Value::NAN;
         }
 
-        let mut sorted = self.samples.clone();
-        sorted.sort_by(f64::total_cmp);
-
+        let mut samples = self.samples.clone();
         let pct = pct.clamp(0.0, 100.0);
-        let idx = ((pct / 100.0) * (sorted.len() - 1) as Value).floor() as usize;
-        sorted[idx.min(sorted.len() - 1)]
+        let last = samples.len() - 1;
+        // Dividing first rounds 29% of a 100-interval sample below rank
+        // 29. Check the rounded boundary in the same units as the caller.
+        let mut idx = ((pct * last as Value / 100.0) as usize).min(last);
+        let boundary = |i: usize| 100.0 * i as Value / last as Value;
+        if idx > 0 && pct < boundary(idx) {
+            idx -= 1;
+        } else if idx < last && pct >= boundary(idx + 1) {
+            idx += 1;
+        }
+        *samples.select_nth_unstable_by(idx, f64::total_cmp).1
     }
 }
 
@@ -766,6 +783,42 @@ mod tests {
             s1: u64::MAX,
         };
         assert!(rng.next_gaussian().is_finite());
+    }
+
+    #[test]
+    fn relative_draws_recover_finite_samples_without_advancing_the_stream() {
+        let nominal: f64 = 1.1e308;
+        let mut reference = Xorshift128Plus::new(13);
+        let z = reference.next_gaussian();
+        assert!((z * nominal).is_infinite());
+        let next = reference.next_u64();
+        for sigma in [0.0, 0.01] {
+            let mut rng = Xorshift128Plus::new(13);
+            let draw = Distribution::gaussian(sigma).sample(&mut rng, nominal);
+            let expected = nominal.mul_add(z * sigma, nominal);
+            assert!((draw / expected - 1.0).abs() <= f64::EPSILON);
+            assert_eq!(rng.next_u64(), next);
+        }
+        let mut rng = Xorshift128Plus::new(1);
+        let worst = Distribution::WorstCase { tolerance: 2.0 };
+        assert_eq!(worst.sample(&mut rng, nominal), -nominal);
+        let mut rng = Xorshift128Plus::new(1);
+        let u = Xorshift128Plus::new(1).next_f64();
+        let uniform = Distribution::uniform(2.0).sample(&mut rng, nominal);
+        assert_eq!(uniform, nominal.mul_add(4.0 * u - 2.0, nominal));
+    }
+
+    #[test]
+    fn percentiles_select_the_boundary_and_its_immediate_predecessor() {
+        for last in [100, 125] {
+            let samples = (0..=last).rev().map(f64::from).collect();
+            let stats = VariableStatistics::from_samples("gain", samples, 10);
+            for rank in 1..=last {
+                let pct = 100.0 * f64::from(rank) / f64::from(last);
+                assert_eq!(stats.percentile(pct), f64::from(rank));
+                assert_eq!(stats.percentile(pct.next_down()), f64::from(rank - 1));
+            }
+        }
     }
 
     #[test]
