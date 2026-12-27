@@ -54,8 +54,9 @@ pub(crate) enum Condition<T> {
 pub(crate) enum Selection<T> {
     Value(T),
     Comparison(Guard<T>),
-    Branch(Condition<T>, T, T),
+    Branch(Condition<T>, Condition<T>, Condition<T>),
     Product(T, T),
+    Composed(T, Option<T>),
     Extreme(Relation, T, T),
     Indexed(Member<T>, T, Option<T>),
 }
@@ -94,15 +95,24 @@ impl<T: Copy + Eq> Selection<T> {
         }
     }
 
+    pub(crate) fn composed(expr: T, a: T, b: Option<T>, snapshot: impl Fn(T) -> T) -> Self {
+        let operands = (snapshot(a), b.map(snapshot));
+        if operands == (a, b) {
+            Self::Value(expr)
+        } else {
+            Self::Composed(operands.0, operands.1)
+        }
+    }
+
     pub(crate) fn guarded(
         condition: Condition<T>,
         negated: bool,
-        written: T,
-        retained: T,
+        written: Condition<T>,
+        retained: Condition<T>,
         prior: Option<Self>,
     ) -> Self {
         let old = match prior {
-            Some(Self::Value(id)) => id,
+            Some(Self::Value(id)) => Condition::Test(id),
             Some(Self::Branch(c, y, n)) if c == condition => {
                 if negated {
                     y
@@ -117,6 +127,66 @@ impl<T: Copy + Eq> Selection<T> {
         } else {
             Self::Branch(condition, written, old)
         }
+    }
+
+    /// Apply the same reaching-definition and budget rules to the VM and
+    /// postfix HIR. A comparison in either arm (including !!b in a && b)
+    /// must use the operands it saw, even if a local was overwritten later.
+    pub(crate) fn try_path<A: Copy, E>(
+        self,
+        axis: Option<A>,
+        budget: &mut usize,
+        stable: impl Fn(T, &mut usize) -> Result<bool, E>,
+        visit: impl Fn(T, Option<A>, &mut usize) -> Result<Flat<T>, E>,
+    ) -> Result<Flat<T>, E> {
+        let operand = |id, axis, budget: &mut usize| {
+            if stable(id, budget)? {
+                visit(id, axis, budget)
+            } else {
+                Ok(Flat::Never)
+            }
+        };
+        let guard_ok = |g: Guard<T>, budget: &mut usize| {
+            Ok(stable(g.left, budget)? && stable(g.right, budget)?)
+        };
+        let mut arm = |arm| match arm {
+            Condition::Test(id) => operand(id, axis, budget),
+            Condition::Compare(g) if guard_ok(g, budget)? => Ok(Flat::Unequal(g.left, g.right)),
+            Condition::Compare(_) => Ok(Flat::Never),
+        };
+        Ok(match self {
+            Self::Value(v) => operand(v, axis, budget)?,
+            Self::Comparison(g) => arm(Condition::Compare(g))?,
+            Self::Product(a, b) => Flat::try_product(a, b, axis, |v, dir| operand(v, dir, budget))?,
+            Self::Composed(a, b) => {
+                let left = operand(a, axis, budget)?;
+                match b {
+                    None => left,
+                    Some(b) => left.both(operand(b, axis, budget)?),
+                }
+            }
+            Self::Branch(Condition::Test(c), y, n) => {
+                Flat::selected(c, arm(Condition::Test(c))?, arm(y)?, arm(n)?)
+            }
+            Self::Branch(Condition::Compare(g), y, n) => {
+                let (yes, no) = (arm(y)?, arm(n)?);
+                if !guard_ok(g, budget)? {
+                    return Ok(Flat::Never);
+                }
+                Flat::branch(g, yes, no)
+            }
+            Self::Extreme(op, a, b) if stable(a, budget)? && stable(b, budget)? => {
+                Flat::extreme(op, a, b, visit(a, axis, budget)?, visit(b, axis, budget)?)
+            }
+            Self::Extreme(..) => Flat::Never,
+            Self::Indexed(member, value, old) => Flat::indexed(
+                member,
+                operand(value, axis, budget)?,
+                old.map(|v| operand(v, axis, budget))
+                    .transpose()?
+                    .unwrap_or(Flat::Never),
+            ),
+        })
     }
 }
 

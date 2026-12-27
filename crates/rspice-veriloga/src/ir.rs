@@ -3437,7 +3437,15 @@ pub mod autodiff {
             }
         }
         let target = &variables[slot].name;
+        let capture = |id| snapshot(arena, reads, id);
         let selection = match *arena.node(expr) {
+            Node::Var(_) => {
+                let Some(def) = reaching(arena, reads, expr) else {
+                    reads.selections.remove(target);
+                    return;
+                };
+                def
+            }
             Node::Conditional(cond, yes, no) => {
                 let (guard, negated) = match *arena.node(cond) {
                     Node::Unary(IrUnaryOp::Not, arg) => (arg, true),
@@ -3448,7 +3456,23 @@ pub mod autodiff {
                     _ => comparison(arena, guard, |id| snapshot(arena, reads, id))
                         .map_or(Condition::Test(guard), Condition::Compare),
                 };
-                Selection::guarded(guard, negated, yes, no, reaching(arena, reads, no))
+                let arm = |id| {
+                    let mut test = id;
+                    for _ in 0..2 {
+                        if let Node::Unary(IrUnaryOp::Not, inner) = *arena.node(test) {
+                            test = inner;
+                        }
+                    }
+                    comparison(arena, test, capture)
+                        .map_or(Condition::Test(capture(id)), Condition::Compare)
+                };
+                Selection::guarded(
+                    guard,
+                    negated,
+                    arm(yes),
+                    arm(no),
+                    reaching(arena, reads, no),
+                )
             }
             Node::Call {
                 func: func @ (IrFunction::Min | IrFunction::Max),
@@ -3466,14 +3490,20 @@ pub mod autodiff {
             Node::Binary(BinaryOp::Mul, l, r) => {
                 Selection::product(expr, l, r, |id| snapshot(arena, reads, id))
             }
-            Node::Binary(..) => comparison(arena, expr, |id| snapshot(arena, reads, id))
-                .map_or(Selection::Value(expr), Selection::Comparison),
-            Node::Const(_)
-            | Node::Param(_)
-            | Node::Voltage(..)
-            | Node::BranchCurrent(_)
-            | Node::Call { argc: 1 | 2, .. }
-            | Node::Unary(..) => Selection::Value(expr),
+            Node::Binary(_, l, r) => comparison(arena, expr, capture).map_or_else(
+                || Selection::composed(expr, l, Some(r), capture),
+                Selection::Comparison,
+            ),
+            Node::Call {
+                argc: 1 | 2,
+                a: Some(l),
+                b: r,
+                ..
+            } => Selection::composed(expr, l, r, capture),
+            Node::Unary(_, arg) => Selection::composed(expr, arg, None, capture),
+            Node::Const(_) | Node::Param(_) | Node::Voltage(..) | Node::BranchCurrent(_) => {
+                Selection::Value(expr)
+            }
             _ => {
                 reads.selections.remove(target);
                 return;
@@ -5117,47 +5147,13 @@ pub mod autodiff {
         shadows: &ShadowContext,
         budget: &mut usize,
     ) -> Flat<NodeId> {
-        if let Selection::Branch(Condition::Compare(guard), ..) | Selection::Comparison(guard) =
-            selection
-            && (!stable_selector(arena, guard.left, budget)
-                || !stable_selector(arena, guard.right, budget))
-        {
-            return Flat::Never;
-        }
-        let mut operand = |id, wrt| {
-            if stable_selector(arena, id, budget) {
-                visit_flat_path(arena, id, wrt, shadows, budget)
-            } else {
-                Flat::Never
-            }
-        };
-        let mut visit = |id| operand(id, wrt);
-        match selection {
-            Selection::Value(value) => visit(value),
-            Selection::Product(a, b) => Flat::product(a, b, wrt, operand),
-            Selection::Branch(Condition::Test(c), y, n) => {
-                Flat::selected(c, visit(c), visit(y), visit(n))
-            }
-            Selection::Extreme(op, a, b) => {
-                if !stable_selector(arena, a, budget) || !stable_selector(arena, b, budget) {
-                    return Flat::Never;
-                }
-                Flat::extreme(
-                    op,
-                    a,
-                    b,
-                    visit_flat_path(arena, a, wrt, shadows, budget),
-                    visit_flat_path(arena, b, wrt, shadows, budget),
-                )
-            }
-            Selection::Comparison(g) => Flat::Unequal(g.left, g.right),
-            Selection::Branch(Condition::Compare(guard), y, n) => {
-                Flat::branch(guard, visit(y), visit(n))
-            }
-            Selection::Indexed(member, value, old) => {
-                Flat::indexed(member, visit(value), old.map_or(Flat::Never, visit))
-            }
-        }
+        let Ok(proof) = selection.try_path(
+            wrt,
+            budget,
+            |id, budget| Ok::<_, std::convert::Infallible>(stable_selector(arena, id, budget)),
+            |id, axis, budget| Ok(visit_flat_path(arena, id, axis, shadows, budget)),
+        );
+        proof
     }
 
     fn visit_flat_path(
