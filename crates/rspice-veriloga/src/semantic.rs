@@ -4737,7 +4737,22 @@ impl SemanticAnalyzer {
                     }
                 }
                 self.assignment_events.event_depth += 1;
+                // Publish all monitored functions from this analog solution
+                // together. Otherwise a digital process can rearm between two
+                // simultaneous timers or crossings. Authored assignments keep
+                // their own source order, including whole-array groups.
+                let previous = self.occurrence_source;
+                if operand != 0 {
+                    let site = condition_site.unwrap_or_else(|| self.next_analog_site()).0;
+                    let group = *self.assignment_events.function_group.get_or_insert(site);
+                    self.occurrence_source =
+                        Some(crate::analog_occurrences::AnalogOccurrenceSource {
+                            group,
+                            member: site,
+                        });
+                }
                 let body_result = self.analyze_statement(&event_ctrl.statement, module, sink);
+                self.occurrence_source = previous;
                 self.assignment_events.event_flags.truncate(depth);
                 self.assignment_events.event_depth -= 1;
                 self.dynamic_analog_operator_guard_depth -= 1;

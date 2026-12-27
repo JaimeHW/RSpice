@@ -853,6 +853,8 @@ fn reserve_locals(statements: &[AnalogStatement], reserved: &mut BTreeSet<SmolSt
 #[derive(Default)]
 pub(super) struct AssignmentEvents {
     pub event_depth: usize,
+    /// One notification group for the event-function counters appended to this module.
+    pub function_group: Option<u32>,
     /// Digital flags in the enclosing analog event control(s).
     pub event_flags: Vec<SmolStr>,
     /// Nesting of the analog statements a digital process's event control
@@ -892,6 +894,7 @@ impl AssignmentEvents {
         };
         Self {
             event_depth: 0,
+            function_group: None,
             event_flags: Vec::new(),
             operand_depth: 0,
             synthesized: lowered

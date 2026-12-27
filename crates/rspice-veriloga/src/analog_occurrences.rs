@@ -4,7 +4,7 @@
 use crate::{canonical_ir::CanonicalIrArtifact, codegen::CompiledModel, vm::VmError};
 use std::collections::BTreeMap;
 
-/// Compiler identity of one aggregate assignment and its declaration-order member.
+/// Compiler identity of a notification group and its source-order member.
 /// Repeated execution starts another group when the member order restarts.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,7 +34,9 @@ impl AnalogOccurrenceSource {
             || !(0.0..=f64::from(u32::MAX) + 1.0).contains(&group)
             || !member.is_finite()
             || member.fract() != 0.0
-            || !(0.0..MAX_OCCURRENCES as f64).contains(&member)
+            // Members can be sparse analog site IDs. The journal bounds the
+            // number of actual occurrences independently of the site count.
+            || !(0.0..=f64::from(u32::MAX)).contains(&member)
             || (group == 0.0 && member != 0.0)
         {
             return Err(VmError::InvalidRuntimeOperation(
@@ -288,7 +290,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [0, 0, 1, 1, 2, 3]
         );
-        for value in [None, source(0, 0), source(u32::MAX, 65_535)] {
+        for value in [None, source(0, 0), source(u32::MAX, u32::MAX)] {
             let [group, member] = AnalogOccurrenceSource::operands(value);
             assert_eq!(
                 AnalogOccurrenceSource::from_operands(group, member).unwrap(),
@@ -299,7 +301,7 @@ mod tests {
             (0.0, 1.0),
             (-1.0, 0.0),
             (1.5, 0.0),
-            (1.0, 65_536.0),
+            (1.0, f64::from(u32::MAX) + 1.0),
             (1.0, f64::NAN),
             (f64::INFINITY, 0.0),
         ] {

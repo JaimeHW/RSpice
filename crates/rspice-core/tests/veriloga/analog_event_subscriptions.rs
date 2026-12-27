@@ -382,6 +382,50 @@ fn divider_trace(text: &str) -> (f64, String) {
 }
 
 #[test]
+fn coincident_analog_terms_wake_a_digital_wait_once_per_solve() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    reg clk=0;
+    integer data=0;
+    initial #1.25 clk=1;
+    always @(timer(1n), posedge clk or timer(1n,5n)) data=data+1;
+    analog I(p)<+(V(p)-data)/1000.0;
+endmodule"#;
+    // The two timers coincide, then the intervening digital term fires later.
+    event_divider("timer union", text, 0.0, 1.0);
+    let crossing = text.replace(
+        "timer(1n), posedge clk or timer(1n,5n)",
+        "above($abstime*1e9-0.9) or cross($abstime*1e9-0.9,+1)",
+    );
+    // Let the engine refine the crossing between the fixed trial points.
+    assert!((divider_trace(&crossing).0 - 0.5).abs() < 1e-7);
+}
+
+#[test]
+fn rearmed_waits_do_not_consume_another_copy_of_the_same_analog_event() {
+    let text = r#"`timescale 1ns/1ps
+module sample(p);
+    inout p; electrical p;
+    integer data=0, writes=0;
+    real q=0;
+    initial begin
+        @(timer(1n)) data=1;
+        @(timer(1n) or timer(1.25n)) data=2;
+        @(timer(1.25n)) data=3;
+    end
+    always @(q) writes=writes+1;
+    analog begin
+        @(timer(1n)) begin q=1; q=2; end
+        I(p)<+(V(p)-(10*writes+data))/1000.0;
+    end
+endmodule"#;
+    // Each authored assignment wakes its subscriber. The successive waits
+    // see the two distinct timer instants and stay blocked at the third wait.
+    event_divider("rearmed timer", text, 0.0, 11.0);
+}
+
+#[test]
 fn combined_timer_and_edge_fire_once_regardless_of_unrelated_active_rounds() {
     let text = r#"`timescale 1ns/1ps
 module sample(p);
