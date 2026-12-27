@@ -12,6 +12,53 @@ fn compiler() -> VerilogACompiler {
 }
 
 #[test]
+fn changing_array_replication_counts_requires_new_elements_even_at_fixed_extent() {
+    let compiler = compiler();
+    for (storage, term) in [
+        ("parameter", "a[1] * V(p)"),
+        ("localparam", "laplace_nd(V(p), '{a[1]}, '{1,1})"),
+        ("parameter", "zi_nd(V(p), '{a[1]}, '{1},1,0)"),
+    ] {
+        let source = format!(
+            r#"
+module repeated(p);
+    inout p; electrical p;
+    parameter integer n=1;
+    localparam integer count=n;
+    parameter real gain=1;
+    {storage} real a[0:2]='{{count{{1}},(3-count){{2}}}};
+    real held;
+    analog begin
+        held = {term};
+        I(p) <+ gain * held;
+    end
+endmodule"#
+        );
+        let original = compiler.compile_runtime(&source, None).unwrap();
+        let changed = compiler
+            .specialize_mixed_runtime_typed(
+                &original.canonical_ir,
+                &[("n", ScalarParameterValue::Integer(2))],
+                &NoPipelineControl,
+            )
+            .unwrap();
+        for (report, expected, next) in [(original, 2., 2.), (changed, 1., 1.)] {
+            let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+                "repeated",
+                report.model,
+                &report.canonical_ir,
+                &[1],
+            )
+            .unwrap();
+            assert!(device.try_set_parameter("n", next).is_err());
+            assert!(device.try_set_parameter("gain", 3.).unwrap());
+            device.update_voltages(&[1.]);
+            assert_eq!(device.try_evaluate().unwrap(), [3. * expected], "{term}");
+        }
+    }
+}
+
+#[test]
 fn laplace_parameter_subscripts_preserve_type_order_and_source_dependencies() {
     let compiler = compiler();
     let source = r#"

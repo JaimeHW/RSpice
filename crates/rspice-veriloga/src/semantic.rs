@@ -13365,6 +13365,17 @@ impl SemanticAnalyzer {
                         owner,
                         require_instance_invariant_count,
                     )?;
+                    // A parameter array keeps its materialized elements, so even
+                    // counts that leave its total extent unchanged can move a
+                    // different initializer into a selected slot. Keep these
+                    // inputs alongside other selectors fixed by elaboration.
+                    if !require_instance_invariant_count
+                        && !matches!(*replication.count, Expression::Number(_))
+                    {
+                        self.physical_selectors
+                            .borrow_mut()
+                            .push((*replication.count).clone());
+                    }
                     let count = usize::try_from(count).map_err(|_| {
                         CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidExpression(format!(
