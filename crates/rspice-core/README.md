@@ -70,6 +70,11 @@ generated module is then the only device created for the card.
 | `Z` | MESFET `0/1`, MESA `2/3/4`, HFET1 `5`, HFET2 `6` | None |
 | `X` | The deck's subcircuits, then authored Verilog-A modules | Then a generated model by its model name |
 
+For native BSIM4 with `TNOIMOD=1 RDSMOD=0`, the series noise adjustment
+requires a modeled drain or source resistance. With both paths absent,
+RSpice omits that contribution. This agrees with LTspice in drain noise
+comparisons. QSPICE and ngspice 46 can report higher noise for the same card.
+
 What fails closed, and how:
 
 - A `Q` card whose type names HICUM or MEXTRAM, built without that module, is
