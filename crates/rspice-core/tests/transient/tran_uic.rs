@@ -462,11 +462,15 @@ fn an_initial_condition_at_hundreds_of_volts_holds_under_a_switched_off_transist
 #[test]
 fn uic_resistor_current_starts_from_its_terminal_voltages() {
     // A control allocates a branch for the first resistor. Link
-    // conditioning allocates one for the second without a reader.
+    // conditioning allocates one for the second without a reader. The
+    // equivalent G and B conductances have a zero-volt lead meter.
     for (link, gain) in [
         ("R1 z x 1k M=2\nBaux out 0 V={1k*I(R1)}", -2e-3),
         ("R1 x z 100u", 1e4),
+        ("G1 x z z x 1m\nBaux out 0 V=I(G1)", -1e-3),
+        ("B1 x z I={1e4*V(x,z)}\nBaux out 0 V=I(B1)", 1e4),
     ] {
+        let name = &link[..2];
         let deck = Netlist::parse(&format!(
             "initial current\nCx x 0 1u IC=1\nCz z 0 1u\n.ic V(z)=.25\n{link}\n.end"
         ))
@@ -476,7 +480,7 @@ fn uic_resistor_current_starts_from_its_terminal_voltages() {
             engine
                 .build_circuit(&deck)
                 .unwrap()
-                .get_branch_by_name("R1")
+                .get_branch_by_name(name)
                 .is_some()
         );
         let result = engine
@@ -488,7 +492,7 @@ fn uic_resistor_current_starts_from_its_terminal_voltages() {
                 &NoAbort,
             )
             .unwrap();
-        let i = result.try_branch_current_waveform_named("R1").unwrap();
+        let i = result.try_branch_current_waveform_named(name).unwrap();
         let x = result.try_voltage_waveform_named("x").unwrap();
         let z = result.try_voltage_waveform_named("z").unwrap();
         assert_eq!((result.time[0], x[0], z[0]), (0., 1., 0.25));

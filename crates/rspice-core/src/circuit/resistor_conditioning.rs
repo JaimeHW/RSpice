@@ -253,6 +253,68 @@ impl CircuitData {
         Ok(local)
     }
 
+    /// A control reading a branchless source inserts a zero-volt meter.
+    /// UIC skips the equations that copy the external voltage onto the
+    /// private pin and put the same current through both branches.
+    pub(crate) fn seed_uic_link_meters(
+        &self,
+        solution: &mut [Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        if self.terminal_probe_nodes.is_empty() {
+            return Ok(());
+        }
+        let (voltages, branches) = solution.split_at_mut(self.num_nodes());
+        let mut seed =
+            |name: &str, private: NodeId, n: NodeId, g: Value, physical: Option<NodeId>| {
+                let Some(&p) = self.terminal_probe_nodes.get(&private) else {
+                    return;
+                };
+                let Some(lead) = self.get_branch_by_name(name) else {
+                    return;
+                };
+                if lead == 0 || private == 0 || physical == Some(lead) {
+                    return;
+                }
+                let v = |node: NodeId| if node == 0 { 0. } else { voltages[node - 1] };
+                let positive = v(p);
+                let current = g * (positive - v(n));
+                if current.is_finite() {
+                    voltages[private - 1] = positive;
+                    branches[lead - 1] = current;
+                    if let Some(ordinal) = physical
+                        && ordinal != 0
+                    {
+                        branches[ordinal - 1] = current;
+                    }
+                }
+            };
+        let r = &self.resistor_branches;
+        for i in r.conditioned_vccs.clone() {
+            seed(
+                &r.names[i],
+                r.node_pos[i],
+                r.node_neg[i],
+                r.resistances[i].recip(),
+                Some(r.branch_indices[i]),
+            );
+        }
+        // Only static, offset-free laws can be evaluated without advancing
+        // an expression or solving a control loop.
+        let g = &self.vccs;
+        for link in self.local_conductances(abort)? {
+            let i = link.index;
+            let (name, private) = if i < g.len() {
+                (&g.names[i], g.node_pos[i])
+            } else {
+                let b = &self.behavioral_sources.current_sources[i - g.len()];
+                (&b.name, b.node_pos)
+            };
+            seed(name, private, link.n, link.g, None);
+        }
+        Ok(())
+    }
+
     /// Voltage sources tie their terminals into supernodes. Those held
     /// to ground have representative zero and stop weak-load propagation.
     fn voltage_groups(&self, contacts: &mut [u16], bounds: &mut VoltageBounds) -> Vec<usize> {

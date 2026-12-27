@@ -6137,6 +6137,7 @@ impl Engine {
                     solution[num_nodes + branch - 1] = current;
                 }
             }
+            circuit.seed_uic_link_meters(&mut solution, abort)?;
             for (ind_idx, ic) in circuit.inductors.ic.iter().enumerate() {
                 let Some(ic) = ic else {
                     continue;
