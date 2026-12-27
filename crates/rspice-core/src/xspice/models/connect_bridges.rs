@@ -465,7 +465,7 @@ struct AdcSlots {
     input: &'static str,
     output: &'static str,
     /// First real state: the compared quantity per element, then the
-    /// band-entry time per element.
+    /// band-entry time per element and, when tracking, one shared supply.
     state: usize,
     /// Whether the converter locates its own crossings where no coupled
     /// root does ([`chord_crossing`]): only one whose probe the stepper asks
@@ -475,9 +475,15 @@ struct AdcSlots {
     locates_crossings: bool,
 }
 
-fn init_adc(ctx: &mut CmContext, slots: AdcSlots, width: usize) {
+impl AdcSlots {
+    fn supply(self, width: usize) -> usize {
+        self.state + 2 * width
+    }
+}
+
+fn init_adc(ctx: &mut CmContext, slots: AdcSlots, width: usize, tracking: bool) {
     ctx.allocate_int_states(width);
-    ctx.allocate_states(slots.state + 2 * width);
+    ctx.allocate_states(slots.supply(width) + usize::from(tracking));
     for index in 0..width {
         ctx.set_int_state(index, ADC_UNINITIALIZED_STATE);
         ctx.set_initial_state(slots.state + width + index, NO_BAND_ENTRY);
@@ -501,8 +507,17 @@ fn evaluate_adc(
 ) -> CmResult<()> {
     let commit = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
     let supply = tracking.then(|| tracked_supply(ctx));
-    let (unpowered, unpowered_at) =
-        located_power(ctx, supply).unwrap_or_else(|| (unpowered(supply, law.supply_min), ctx.time));
+    let previous_supply = supply.map(|_| ctx.state_prev(slots.supply(width)));
+    let (_, _, previous_high) = law.terms(0.0, previous_supply);
+    if commit && let Some(supply) = supply {
+        ctx.set_state(slots.supply(width), supply);
+    }
+    let off = unpowered(supply, law.supply_min);
+    let power = located_power(ctx, supply).or_else(|| {
+        power_crossing(ctx, law.supply_min, previous_supply, supply)
+            .map(|crossing| (off, crossing.time))
+    });
+    let (unpowered, power_at) = power.unwrap_or((off, ctx.time));
     let timed = law.band.timeout > 0.0 && law.band.timeout.is_finite();
     for index in 0..width {
         let (sample, low, high) =
@@ -515,10 +530,22 @@ fn evaluate_adc(
         // `chord_crossing`.
         let (term, dated) = located_term(ctx, slots.input, index, tracking, sample, low, high)
             .or_else(|| {
-                chord_crossing(ctx, law.band, slots, index, sample, low, high)
-                    .map(|crossing| (sample, crossing.time))
+                chord_crossing(
+                    ctx,
+                    law.band,
+                    slots,
+                    index,
+                    (sample, low, high),
+                    previous_high,
+                )
+                .map(|crossing| (sample, crossing.time))
             })
-            .unwrap_or((sample, ctx.time));
+            .unwrap_or((sample, power_at));
+        // If both roots land together the input cannot act before power returns.
+        let dated = match power {
+            Some((false, on)) => dated.max(on),
+            _ => dated,
+        };
         let previous = ctx.int_state(index);
         let held = match previous {
             0 => Some(DigitalState::Zero),
@@ -572,7 +599,7 @@ fn evaluate_adc(
             // `ctx.time`, so one dated at an earlier located crossing carries
             // the difference in its delay.
             let delay = if state == -1 && unpowered {
-                unpowered_at - ctx.time
+                power_at - ctx.time
             } else if state == -1 && timed && expired {
                 (law.band.deadline(entry) - ctx.time).max(0.0)
             } else {
@@ -670,9 +697,8 @@ fn chord_crossing(
     band: AnalogBandLaw,
     slots: AdcSlots,
     index: usize,
-    sample: Value,
-    low: Value,
-    high: Value,
+    (sample, low, high): (Value, Value, Value),
+    previous_high: Value,
 ) -> Option<ChordCrossing> {
     let start = ctx.time_prev;
     let span = ctx.time - start;
@@ -691,25 +717,44 @@ fn chord_crossing(
         _ => None,
     };
     let accepted = ctx.state_prev(slots.state + index);
-    let motion = sample - accepted;
-    if motion == 0.0 || !motion.is_finite() {
+    if accepted == sample && previous_high == high {
         return None;
     }
-    let rising = motion > 0.0;
-    let window = endpoint_root_window(ctx.time, start, ctx.coincidence);
-    let edges = if rising { [low, high] } else { [high, low] };
-    for edge in edges {
+    // For a tracking converter the samples already follow the low edge.
+    // If the band width moves, the upper edge has its own chord: compare
+    // the distance to that edge at each endpoint, just as a coupled root does.
+    let mut edges = [(accepted, sample, low), (accepted, sample, high)];
+    if previous_high != high {
+        edges[1] = (accepted - previous_high, sample - high, 0.0);
+    }
+    // A chord spanning the band must visit the near edge first.
+    let order = if accepted >= previous_high {
+        [1, 0]
+    } else {
+        [0, 1]
+    };
+    for which in order {
+        let (before, after, edge) = edges[which];
+        let motion = after - before;
+        if motion == 0.0 || !motion.is_finite() {
+            continue;
+        }
         // How far along the motion the edge lies past the accepted sample,
         // and how far the sample lies past the edge.
-        let ahead = (edge - accepted) * motion.signum();
-        let past = (sample - edge) * motion.signum();
+        let ahead = (edge - before) * motion.signum();
+        let past = (after - edge) * motion.signum();
         if ahead < 0.0 || past <= 0.0 {
             continue;
         }
         // Inside the band a timed input holds its old bit. Its deadline
         // still starts at entry. Pure hysteresis has no such deadline:
         // even a chord spanning both thresholds decides at the far edge.
-        let entering = low < high && edge == edges[0] && band.timeout > 0.0;
+        let toward_band = if which == 0 {
+            motion > 0.0
+        } else {
+            motion < 0.0
+        };
+        let entering = low < high && toward_band && band.timeout > 0.0;
         if entering {
             if band.timeout.is_infinite() || held.is_none() {
                 continue;
@@ -723,7 +768,7 @@ fn chord_crossing(
                 continue;
             }
         }
-        if crossing_below_resolution(accepted, sample, edge) {
+        if crossing_below_resolution(before, after, edge) {
             return None;
         }
         if entering && ahead == 0.0 {
@@ -731,10 +776,10 @@ fn chord_crossing(
             // Chasing it a solver floor at a time would stall the run.
             // Land on the timeout, or use the far edge if it comes first.
             let deadline = band.deadline(start);
-            let exit = edges[1];
-            if (sample - exit) * motion.signum() > 0.0
-                && threshold_crossing_time(ctx.time, start, span, accepted, sample, exit)
-                    <= deadline
+            let window = endpoint_root_window(ctx.time, start, ctx.coincidence);
+            let (from, to, exit) = edges[1 - which];
+            if (to - exit) * motion.signum() > 0.0
+                && threshold_crossing_time(ctx.time, start, span, from, to, exit) <= deadline
             {
                 continue;
             }
@@ -743,17 +788,7 @@ fn chord_crossing(
                 landing: (deadline > start + window).then_some(deadline),
             });
         }
-        // An accepted sample on the edge is the crossing itself.
-        let time = if ahead == 0.0 {
-            start
-        } else {
-            threshold_crossing_time(ctx.time, start, span, accepted, sample, edge)
-        };
-        return Some(ChordCrossing {
-            time,
-            landing: (ahead > 0.0 && ctx.time - time > window)
-                .then(|| root_landing(time, start, first_landing_after(start, ctx.coincidence))),
-        });
+        return Some(ChordCrossing::at(ctx, before, after, edge));
     }
     None
 }
@@ -762,6 +797,41 @@ fn chord_crossing(
 struct ChordCrossing {
     time: Value,
     landing: Option<Value>,
+}
+
+impl ChordCrossing {
+    fn at(ctx: &CmContext, before: Value, after: Value, edge: Value) -> Self {
+        let start = ctx.time_prev;
+        let time = threshold_crossing_time(ctx.time, start, ctx.time - start, before, after, edge);
+        let window = endpoint_root_window(ctx.time, start, ctx.coincidence);
+        // A sample resting on the edge dates the change at that sample.
+        let landing = (before != edge && ctx.time - time > window)
+            .then(|| root_landing(time, start, first_landing_after(start, ctx.coincidence)));
+        Self { time, landing }
+    }
+}
+
+/// A live supply crossing its power threshold is independent of any input.
+/// Coupled runs already locate this root on the supply port.
+fn power_crossing(
+    ctx: &CmContext,
+    minimum: Value,
+    previous_supply: Option<Value>,
+    supply: Option<Value>,
+) -> Option<ChordCrossing> {
+    let (before, after) = previous_supply.zip(supply)?;
+    if minimum <= 0.0
+        || (before < minimum) == (after < minimum)
+        || ctx.has_coupled_crossing_root()
+        || !ctx.is_transient()
+        || ctx.time_prev < 0.0
+        || ctx.time <= ctx.time_prev
+        || ctx.int_state(0) == ADC_UNINITIALIZED_STATE
+        || crossing_below_resolution(before, after, minimum)
+    {
+        return None;
+    }
+    Some(ChordCrossing::at(ctx, before, after, minimum))
 }
 
 /// Without a coupled run there is no root to locate a crossing.
@@ -889,7 +959,7 @@ impl CodeModel for ConnectAdc {
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         let width = bridge_vector_width(ctx, self.name())?;
-        init_adc(ctx, ADC_SLOTS, width);
+        init_adc(ctx, ADC_SLOTS, width, self.tracking);
         Ok(())
     }
 
@@ -924,13 +994,16 @@ fn adc_candidate_event_time(
     width: usize,
 ) -> Option<Value> {
     let supply = tracking.then(|| tracked_supply(ctx));
+    let previous_supply = supply.map(|_| ctx.state_prev(slots.supply(width)));
+    let (_, _, previous_high) = law.terms(0.0, previous_supply);
+    let power = power_crossing(ctx, law.supply_min, previous_supply, supply);
     (0..width)
         .filter_map(|index| {
-            let (sample, low, high) =
-                law.terms(analog_vector_input_value(ctx, slots.input, index), supply);
-            let crossing = chord_crossing(ctx, law.band, slots, index, sample, low, high)?;
-            crossing.landing.filter(|&landing| landing < ctx.time)
+            let terms = law.terms(analog_vector_input_value(ctx, slots.input, index), supply);
+            chord_crossing(ctx, law.band, slots, index, terms, previous_high)
         })
+        .chain(power)
+        .filter_map(|crossing| crossing.landing.filter(|&landing| landing < ctx.time))
         .reduce(Value::min)
 }
 
@@ -1839,7 +1912,7 @@ impl CodeModel for ConnectBidi {
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         let width = bidi_width(ctx, self.name())?;
         let dac_states = init_dac(ctx, width, self.name())?;
-        init_adc(ctx, bidi_adc_slots(width), width);
+        init_adc(ctx, bidi_adc_slots(width), width, self.tracking);
         debug_assert_eq!(bidi_adc_slots(width).state, dac_states);
         init_dac_power(ctx, self.tracking);
         Ok(())

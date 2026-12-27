@@ -582,6 +582,43 @@ fn a_tracking_band_reads_its_crossing_where_the_supply_moves_an_edge_through_the
     );
 }
 
+#[test]
+fn tracking_band_uses_the_accepted_supply_after_a_probe_or_restart() {
+    let adc = ConnectAdc { tracking: true };
+    let bidi = ConnectBidi { tracking: true };
+    let cases: [(&dyn CodeModel, &str); 2] = [(&adc, "in"), (&bidi, "sense")];
+    for (model, port) in cases {
+        let setup = || {
+            let mut ctx = context(model, 1, &[("vtlo", 0.5), ("fthi", 0.6)]);
+            if port == "sense" {
+                ctx.set_input("d", InputValue::DigitalVector(vec![DigitalValue::high_z()]));
+                ctx.set_other_digital_drivers("d", 0, DigitalValue::high_z(), 0.0);
+            }
+            ctx
+        };
+        let mut ctx = setup();
+        adc_step(model, &mut ctx, port, 0.0, &[1.5], Some(3.0));
+        adc_step(model, &mut ctx, port, 0.4e-6, &[1.5], Some(2.6));
+        let saved = ctx.checkpoint_state();
+        let mut resumed = setup();
+        resumed.restore_checkpoint_state(&saved).unwrap();
+        for path in [&mut ctx, &mut resumed] {
+            for (time, supply) in [(0.9e-6, 2.1), (0.7e-6, 2.3)] {
+                path.time = time;
+                path.set_input(port, analog(&[1.5]));
+                set_supply(path, Some(supply));
+                path.set_evaluation_phase(EvaluationPhase::RollbackableProbe);
+                model.evaluate(path).unwrap();
+                let landing = model.candidate_event_time(path).unwrap();
+                assert!((landing - 0.5e-6).abs() < 1.0e-20, "{landing:e}");
+                assert_eq!(path.checkpoint_state().state, saved.state);
+            }
+            let edge = adc_step(model, path, port, 0.7e-6, &[1.5], Some(2.3));
+            assert_times(&edge, &[(DigitalState::One, 0.5e-6)], 1.0e-20);
+        }
+    }
+}
+
 /// Below `vsupmin` a tracking A/D reads X at the localized supply crossing,
 /// and recovers when the supply does.
 #[test]

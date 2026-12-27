@@ -1290,8 +1290,45 @@ fn a_weak_one_and_a_strong_zero_divide_on_an_xspice_node() {
 }
 
 //=============================================================================
-// 8. A tracking A/D's band in the operating point's census
+// 8. Tracking A/D thresholds in transient analysis and the operating point
 //=============================================================================
+
+/// An XSPICE inverter has no coupled HDL host to locate its input edges.
+/// Both 0.6 V(vdd) crossing 1.5 V and V(vdd) crossing 2.5 V occur at
+/// 500 ns. The inverter adds 2 ns, and a timed band adds its own 3 ns.
+#[test]
+fn uncoupled_converter_dates_a_moving_band_and_power_threshold() {
+    for (rule, ramp, delay) in [
+        (".vtlo(0.5), .fthi(0.6)", "0 3 1u 2", 0.0),
+        (".ftlo(0.4), .fthi(0.6)", "0 3 1u 2", 0.0),
+        (".vtlo(0.5), .fthi(0.6), .txdel(3n)", "0 2 1u 3", 3.0),
+        (".vtlo(0.7), .vthi(0.7), .vsupmin(2.5)", "0 3 1u 2", 0.0),
+        (".vtlo(0.7), .vthi(0.7), .vsupmin(2.5)", "0 2 1u 3", 0.0),
+    ] {
+        let directory = TempDirectory::new("tracking-xspice");
+        let rules = directory.write(
+            "live.va",
+            &format!(
+                "connectrules live;\n    connect a2d #(.vsup(vdd), {rule});\n    \
+                 connect d2a #(.vsup(3.3));\nendconnectrules\n"
+            ),
+        );
+        let deck = format!(
+            "* XSPICE tracking converter\n.veriloga \"{rules}\"\n\
+             vdd vdd 0 pwl({ramp})\nvin din 0 1.5\nrin din 0 1meg\n\
+             ainv din dout inverter\n.model inverter d_inverter(rise_delay=2n fall_delay=2n)\n\
+             rout dout 0 1meg\n.end\n"
+        );
+        let result = run(&deck, 1.0e-6, 70.0e-9);
+        // A zero-time D/A edge completes 1 ps after its left limit.
+        let at = crossing(&result, "dout", 0.8, 0.0);
+        let expected = (502.0 + delay) * 1.0e-9;
+        assert!(
+            (at - expected).abs() < 2.0e-12,
+            "{rule}, {ramp}: {at:e} vs {expected:e}"
+        );
+    }
+}
 
 /// A supply-tracking A/D declares each band edge as the zero of its own
 /// crossing function. With V(vdd) = 4 V, `vtlo` = vsup/2 tracks to 2 V and
