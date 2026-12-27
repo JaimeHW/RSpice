@@ -3901,7 +3901,12 @@ impl SemanticAnalyzer {
         index: &HashMap<SmolStr, usize>,
     ) -> Option<AnalyzedContinuousAssign> {
         self.check_digital_lvalue(&assignment.target, signals, index, false);
-        if assignment.delay.is_some() || assignment.strength.is_some() || assignment.gate.is_some()
+        // In Verilog the variable target itself is illegal, diagnosed by
+        // check_digital_lvalue. Only SV admits a plain variable driver.
+        if self.module_language == SourceLanguage::SystemVerilog
+            && (assignment.delay.is_some()
+                || assignment.strength.is_some()
+                || assignment.gate.is_some())
         {
             for (name, span) in assignment.target.written_names() {
                 if index

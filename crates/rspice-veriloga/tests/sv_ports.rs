@@ -39,6 +39,32 @@ fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
 }
 
 #[test]
+fn verilog_primitive_output_on_a_variable_is_a_language_error() {
+    for driver in ["and(y, a, b);", "assign #1 y = a;", "tranif1(y, a, b);"] {
+        let source = format!("module top; reg y; wire a,b; {driver} endmodule");
+        let error = VerilogACompiler::default()
+            .prepare_testbench_roots(
+                &[("top.v".into(), source)],
+                SourceLanguage::Verilog2005,
+                None,
+            )
+            .and_then(|unit| unit.compile(Some("top")))
+            .err()
+            .expect("a variable cannot be driven by this Verilog construct")
+            .to_string();
+        assert!(
+            !error.to_ascii_lowercase().contains("unsupported")
+                && !error.contains("cannot use a primitive"),
+            "{error}"
+        );
+        assert!(
+            error.contains("variable") || error.contains("reg"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn packed_parameters_convert_before_reuse_and_preserve_their_own_sign() {
     let source = "module top #(
         parameter bit [3:0] CODE=4'b1xz1, MASK='1,
