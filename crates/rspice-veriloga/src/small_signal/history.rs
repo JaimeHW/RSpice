@@ -2,7 +2,9 @@
 //! evaluation order, so a candidate can feed each operator from the same
 //! held source and the earlier outputs without mutating accepted histories.
 
-use super::{Calls, CircularCut, Cut, DescriptorIndex, Place, SmallSignalDescriptor, Transfer};
+use super::{
+    Calls, CircularCut, Cut, DescriptorIndex, Phasor, Place, SmallSignalDescriptor, Transfer,
+};
 use crate::vm::VmError;
 use num_complex::Complex64;
 use std::collections::VecDeque;
@@ -137,12 +139,8 @@ impl Terms {
         result
     }
 
-    fn transfer(&self, values: &[Complex64]) -> Complex64 {
-        self.prior
-            .iter()
-            .fold(Complex64::from(self.input), |sum, &(index, weight)| {
-                sum + weight * values[index]
-            })
+    fn transfer(&self, values: &[Phasor]) -> Result<Phasor, VmError> {
+        Phasor::sum(self.input, self.prior.iter().copied(), values).map_err(super::transfer_error)
     }
 }
 
@@ -364,13 +362,17 @@ impl NoiseHistory {
     pub fn gains(&self, frequency: f64) -> Result<Vec<Complex64>, VmError> {
         let mut values = Vec::with_capacity(self.stages.len());
         for stage in &self.stages {
-            values.push(stage.terms.transfer(&values) * stage.transfer.response(frequency)?);
+            let input = stage.terms.transfer(&values)?;
+            values.push(if input.is_zero() {
+                input
+            } else {
+                stage.transfer.response(frequency)?.multiply(input)
+            });
         }
-        Ok(self
-            .outputs
+        self.outputs
             .iter()
-            .map(|terms| terms.transfer(&values))
-            .collect())
+            .map(|terms| Ok(terms.transfer(&values)?.finish(1.)))
+            .collect()
     }
 
     /// Operator clocks as (first edge, period). A zero period designates a

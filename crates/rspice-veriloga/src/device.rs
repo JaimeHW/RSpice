@@ -12790,7 +12790,7 @@ impl VerilogADevice {
             .collect::<Vec<_>>();
         crate::small_signal::AcStimulus::new(
             self.measure_noise_plan(plan)?,
-            &scales,
+            scales,
             &self.model.noise_sources,
         )
     }

@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod history;
 pub use history::{NoiseHistory, TransientNoiseTransfer};
+use rspice_veriloga_runtime::arithmetic::{ArithmeticError, Phasor};
 
 /// A row or column of a [`SmallSignalDescriptor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -421,21 +422,20 @@ impl Transfer {
     }
 
     /// The transfer at `frequency_hz`, or the reason it has none there.
-    fn response(&self, frequency_hz: f64) -> Result<Complex64, VmError> {
-        let omega = std::f64::consts::TAU * frequency_hz;
+    fn response(&self, frequency_hz: f64) -> Result<Phasor, VmError> {
         match self {
-            Self::Derivative => Ok(Complex64::new(0.0, omega)),
+            Self::Derivative => Ok(Phasor::angular(frequency_hz, false)),
             Self::Integral => {
-                if omega == 0.0 {
+                if frequency_hz == 0.0 {
                     return Err(VmError::InvalidNumericResult(
                         "idt/idtmod small-signal transfer is singular at zero frequency".into(),
                     ));
                 }
-                Ok(Complex64::new(0.0, -omega.recip()))
+                Ok(Phasor::angular(frequency_hz, true))
             }
             Self::Laplace(id, filter) => filter
                 .frequency_response_rectangular(frequency_hz)
-                .map(|(re, im)| Complex64::new(re, im))
+                .map(|(re, im)| Phasor::new(re, im))
                 .map_err(|error| {
                     VmError::classified(
                         error.is_iterate_dependent(),
@@ -444,11 +444,11 @@ impl Transfer {
                 }),
             Self::Zi(id, filter) => filter
                 .frequency_response_rectangular(frequency_hz)
-                .map(|(re, im)| Complex64::new(re, im))
+                .map(|(re, im)| Phasor::new(re, im))
                 .map_err(|error| VmError::InvalidNumericResult(format!("zi filter {id}: {error}"))),
             Self::Delay(delay) => {
                 rspice_veriloga_runtime::polynomial::delay_response(frequency_hz, *delay)
-                    .map(|(re, im)| Complex64::new(re, im))
+                    .map(|(re, im)| Phasor::new(re, im))
                     .map_err(|error| {
                         VmError::InvalidNumericResult(format!(
                             "absdelay phase at {frequency_hz} Hz and delay {delay}: {error:?}"
@@ -466,7 +466,11 @@ enum Dynamics {
     Static,
     /// No cut's input depends on another cut's output, so
     /// `Y = G + Σ_k T_k(ω) K_k`, one sparse `K_k` per transfer class.
-    Flat { classes: Vec<FlatClass> },
+    Flat {
+        classes: Vec<FlatClass>,
+        /// Sparse terms (entry, class, value), grouped by entry.
+        entries: Vec<(usize, usize, f64)>,
+    },
     /// Cuts feed cuts. With `y_c = T_c(ω) (A_c + Σ_{c' < c} B_{cc'} y_{c'})`,
     /// `Y = G + C y`: a forward substitution in evaluation order.
     Nested {
@@ -492,8 +496,6 @@ struct FlatClass {
     /// evaluated, and can refuse, exactly when one does, as the operator
     /// itself would be, even where its output is then multiplied by zero.
     reached: bool,
-    /// `K_k`: (entry, value).
-    terms: EntryTerms,
 }
 
 /// Per-thread room for one frequency point: each class's transfer, a nested
@@ -501,8 +503,8 @@ struct FlatClass {
 /// sweep allocates only on its first point.
 #[derive(Default)]
 struct Scratch {
-    responses: Vec<Option<Complex64>>,
-    outputs: Vec<Complex64>,
+    responses: Vec<Option<Phasor>>,
+    outputs: Vec<Phasor>,
     values: Vec<Complex64>,
 }
 
@@ -535,6 +537,12 @@ pub struct SmallSignalModel {
     /// The static value of each entry.
     statics: Vec<f64>,
     dynamics: Dynamics,
+}
+
+fn transfer_error(error: ArithmeticError) -> VmError {
+    VmError::InvalidNumericResult(format!(
+        "cannot accumulate a small-signal transfer: {error:?}"
+    ))
 }
 
 impl SmallSignalModel {
@@ -592,7 +600,7 @@ impl SmallSignalModel {
             }
             return Ok(());
         }
-        self.with_values(frequency_hz, |values| {
+        self.with_values(frequency_hz, &[], |values| {
             if let Some(entry) = values
                 .iter()
                 .position(|value| !value.re.is_finite() || !value.im.is_finite())
@@ -612,6 +620,7 @@ impl SmallSignalModel {
     fn with_values<R>(
         &self,
         frequency_hz: f64,
+        scales: &[f64],
         with: impl FnOnce(&[Complex64]) -> R,
     ) -> Result<R, VmError> {
         Scratch::with(|scratch| {
@@ -621,22 +630,48 @@ impl SmallSignalModel {
                 values,
             } = scratch;
             values.clear();
-            values.extend(self.statics.iter().map(|&value| Complex64::new(value, 0.0)));
-            responses.clear();
-            match &self.dynamics {
-                Dynamics::Static => {}
-                Dynamics::Flat { classes } => {
-                    for class in classes {
-                        // A class no signal reaches has no transfer to
-                        // refuse: an `idt` of a constant is fine at DC.
-                        if !class.reached {
-                            continue;
-                        }
-                        let response = class.transfer.response(frequency_hz)?;
-                        for &(entry, value) in &class.terms {
-                            values[entry] += response * value;
+            if scales.is_empty() {
+                values.extend(self.statics.iter().map(|&v| Complex64::new(v, 0.)));
+            } else {
+                values.extend(
+                    self.statics
+                        .iter()
+                        .zip(scales)
+                        .map(|(&v, &k)| Complex64::new(v * k, 0.)),
+                );
+            }
+            outputs.clear();
+            let entries = match &self.dynamics {
+                Dynamics::Static => return Ok(with(values)),
+                Dynamics::Flat { classes, entries } => {
+                    // One direct charge per entry is the ordinary compact
+                    // model. No reduction or extended exponent is needed.
+                    if scales.is_empty()
+                        && let [
+                            FlatClass {
+                                transfer: Transfer::Derivative,
+                                ..
+                            },
+                        ] = &classes[..]
+                    {
+                        let omega = std::f64::consts::TAU * frequency_hz;
+                        if omega.is_normal() || frequency_hz == 0. {
+                            for &(entry, _, weight) in entries {
+                                values[entry].im = omega * weight;
+                            }
+                            return Ok(with(values));
                         }
                     }
+                    for class in classes {
+                        // A class no signal reaches has no transfer to
+                        // refuse: an idt of a constant is fine at DC.
+                        outputs.push(if class.reached {
+                            class.transfer.response(frequency_hz)?
+                        } else {
+                            Phasor::new(0., 0.)
+                        });
+                    }
+                    entries
                 }
                 Dynamics::Nested {
                     transfers,
@@ -645,16 +680,13 @@ impl SmallSignalModel {
                     feeds,
                     entries,
                 } => {
+                    responses.clear();
                     responses.resize(transfers.len(), None);
-                    outputs.clear();
                     for ((&class, &input), feed) in calls.iter().zip(inputs).zip(feeds) {
-                        let mut total = Complex64::new(input, 0.0);
-                        for &(earlier, weight) in feed {
-                            total += outputs[earlier] * weight;
-                        }
-                        // Evaluated only where a nonzero signal reaches it,
-                        // as the operator itself would be.
-                        let output = if total == Complex64::new(0.0, 0.0) {
+                        let total = Phasor::sum(input, feed.iter().copied(), outputs)
+                            .map_err(transfer_error)?;
+                        // Evaluate only where a nonzero signal reaches it.
+                        let output = if total.is_zero() {
                             total
                         } else {
                             let response = match responses[class] {
@@ -665,14 +697,22 @@ impl SmallSignalModel {
                                     response
                                 }
                             };
-                            response * total
+                            response.multiply(total)
                         };
                         outputs.push(output);
                     }
-                    for &(entry, call, value) in entries {
-                        values[entry] += outputs[call] * value;
-                    }
+                    entries
                 }
+            };
+            for group in entries.chunk_by(|a, b| a.0 == b.0) {
+                let entry = group[0].0;
+                let total = Phasor::sum(
+                    self.statics[entry],
+                    group.iter().map(|&(_, call, weight)| (call, weight)),
+                    outputs,
+                )
+                .map_err(transfer_error)?;
+                values[entry] = total.finish(scales.get(entry).copied().unwrap_or(1.));
             }
             Ok(with(values))
         })
@@ -719,7 +759,7 @@ impl SmallSignalNoise {
     pub fn gains_are_affine(&self) -> bool {
         match &self.gains.dynamics {
             Dynamics::Static => true,
-            Dynamics::Flat { classes } => classes
+            Dynamics::Flat { classes, .. } => classes
                 .iter()
                 .all(|class| !class.reached || matches!(class.transfer, Transfer::Derivative)),
             Dynamics::Nested { .. } => false,
@@ -734,7 +774,7 @@ impl SmallSignalNoise {
             )));
         }
         let mut processes = self.processes.clone();
-        self.gains.with_values(frequency_hz, |values| {
+        self.gains.with_values(frequency_hz, &[], |values| {
             let mut entries = self.entries.iter();
             for process in &mut processes {
                 for injection in &mut process.injections {
@@ -763,6 +803,7 @@ impl SmallSignalNoise {
 pub struct AcStimulus {
     gains: SmallSignalModel,
     drives: Vec<AcDrive>,
+    scales: Vec<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -777,7 +818,7 @@ struct AcDrive {
 impl AcStimulus {
     pub(crate) fn new(
         noise: SmallSignalNoise,
-        scales: &[f64],
+        scales: Vec<f64>,
         sources: &[crate::codegen::CompiledNoiseSource],
     ) -> Result<Self, VmError> {
         let mut drives = Vec::with_capacity(noise.entries.len());
@@ -800,7 +841,7 @@ impl AcStimulus {
                     node_pos: injection.node_pos,
                     node_neg: injection.node_neg,
                     entry,
-                    scale: entry.map_or(injection.gain.re, |index| scales[index]),
+                    scale: injection.gain.re,
                     quadrature,
                 });
             }
@@ -808,6 +849,7 @@ impl AcStimulus {
         Ok(Self {
             gains: noise.gains,
             drives,
+            scales,
         })
     }
 
@@ -868,28 +910,28 @@ impl AcStimulus {
                 "AC stimulus frequency must be finite and nonnegative, got {frequency_hz}"
             )));
         }
-        self.gains.with_values(frequency_hz, |values| {
-            for drive in &self.drives {
-                let mut gain = drive.entry.map_or_else(
-                    || Complex64::new(drive.scale, 0.0),
-                    |entry| values[entry] * drive.scale,
-                );
-                if !gain.re.is_finite() || !gain.im.is_finite() {
-                    return Err(VmError::InvalidNumericResult(format!(
-                        "ac_stim injection gain is non-finite at {frequency_hz} Hz"
-                    )));
+        self.gains
+            .with_values(frequency_hz, &self.scales, |values| {
+                for drive in &self.drives {
+                    let mut gain = drive
+                        .entry
+                        .map_or_else(|| Complex64::new(drive.scale, 0.0), |entry| values[entry]);
+                    if !gain.re.is_finite() || !gain.im.is_finite() {
+                        return Err(VmError::InvalidNumericResult(format!(
+                            "ac_stim injection gain is non-finite at {frequency_hz} Hz"
+                        )));
+                    }
+                    if drive.quadrature == crate::semantic::AcQuadrature::Imaginary {
+                        gain = Complex64::new(-gain.im, gain.re);
+                    }
+                    add(crate::device::EvaluatedNoiseInjection {
+                        node_pos: drive.node_pos,
+                        node_neg: drive.node_neg,
+                        gain,
+                    })?;
                 }
-                if drive.quadrature == crate::semantic::AcQuadrature::Imaginary {
-                    gain = Complex64::new(-gain.im, gain.re);
-                }
-                add(crate::device::EvaluatedNoiseInjection {
-                    node_pos: drive.node_pos,
-                    node_neg: drive.node_neg,
-                    gain,
-                })?;
-            }
-            Ok(())
-        })?
+                Ok(())
+            })?
     }
 }
 
@@ -1015,6 +1057,7 @@ impl SmallSignalDynamics {
 
         // Flat until a seeded run shows a cut's input moving.
         let mut flat = Vec::with_capacity(classes.len());
+        let mut entries = Vec::new();
         let mut nested = false;
         for &class in &classes {
             let (terms, moves_input) = Self::probe_class(&mut run, base, class)?;
@@ -1025,17 +1068,27 @@ impl SmallSignalDynamics {
             let reached = cuts
                 .iter()
                 .any(|&(cut, input)| cut.same_transfer(class) && input != 0.0);
+            let index = flat.len();
+            entries.extend(
+                terms
+                    .into_iter()
+                    .map(|(entry, weight)| (entry, index, weight)),
+            );
             flat.push(FlatClass {
                 transfer: transfer(class)?,
                 reached,
-                terms,
             });
         }
         if !nested {
-            return Ok(Self(Dynamics::Flat { classes: flat }));
+            entries.sort_unstable_by_key(|t| (t.0, t.1));
+            return Ok(Self(Dynamics::Flat {
+                classes: flat,
+                entries,
+            }));
         }
 
-        let calls = Calls::measure(base, run, transfer)?;
+        let mut calls = Calls::measure(base, run, transfer)?;
+        calls.entries.sort_unstable_by_key(|t| (t.0, t.1));
         Ok(Self(Dynamics::Nested {
             transfers: calls.transfers,
             calls: calls.cuts.iter().map(|&(_, class)| class).collect(),
@@ -1050,7 +1103,7 @@ impl SmallSignalDynamics {
     pub(crate) fn is_capacitive(&self) -> bool {
         match &self.0 {
             Dynamics::Static => true,
-            Dynamics::Flat { classes } => classes
+            Dynamics::Flat { classes, .. } => classes
                 .iter()
                 .all(|class| matches!(class.transfer, Transfer::Derivative)),
             Dynamics::Nested { .. } => false,
@@ -1085,11 +1138,9 @@ impl SmallSignalDynamics {
         for (entry, &value) in statics.iter().enumerate() {
             add(entry, Coefficient { g: value, c: 0.0 });
         }
-        if let Dynamics::Flat { classes } = &self.0 {
-            for class in classes {
-                for &(entry, value) in &class.terms {
-                    add(entry, Coefficient { g: 0.0, c: value });
-                }
+        if let Dynamics::Flat { entries, .. } = &self.0 {
+            for &(entry, _, value) in entries {
+                add(entry, Coefficient { g: 0.0, c: value });
             }
         }
         Some(finish(entries, Vec::new()))

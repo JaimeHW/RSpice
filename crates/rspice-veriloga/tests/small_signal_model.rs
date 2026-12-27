@@ -316,6 +316,23 @@ fn scaling_an_ac_stimulus_refuses_nonfinite_phasors_but_keeps_attenuated_ones() 
 }
 
 #[test]
+fn stimulus_multiplicity_can_recover_a_tiny_or_large_dynamic_gain() {
+    for (gain, f, copies, expected) in [
+        ("1e250", 1e100, 1e-200, -TAU * 1e150),
+        ("1e-250", 1e-100, 1e200, -TAU * 1e-150),
+    ] {
+        let fixture = Fixture::two_terminal(&format!("I(a)<+{gain}*ddt(ac_stim());"));
+        let mut device = fixture.device();
+        device.set_multiplicity(copies);
+        let ac = device.try_ac_stimulus(fixture.bias).unwrap();
+        let mut rhs = [Complex64::default(); 2];
+        ac.add_to_rhs(f, &mut rhs).unwrap();
+        assert_eq!(rhs[0].re, 0.);
+        assert!((rhs[0].im / expected - 1.).abs() < 1e-14);
+    }
+}
+
+#[test]
 fn raw_noise_power_survives_an_extreme_copy_count() {
     for (copies, psd) in [(1e200, 1e150), (1e-200, 1e-150)] {
         let fixture = Fixture::two_terminal(&format!("I(a)<+white_noise({psd:e});"));
@@ -585,6 +602,43 @@ fn opposing_terms_cannot_hide_a_capacitance_on_an_otherwise_active_row() {
         assert_eq!(c, expected);
         let ac = fixture.measured(&[1. / TAU]);
         assert_eq!(ac[0][&(0, 0)], Complex64::new(0., expected));
+    }
+}
+
+#[test]
+fn nested_transfers_keep_range_and_cancellation_to_the_final_entry() {
+    for (expression, f, re, im) in [
+        ("1e-200*ddt(1e200*ddt(V(a)))", 1e80, -TAU * TAU * 1e160, 0.),
+        (
+            "1e250*ddt(1e-250*ddt(V(a)))",
+            1e-80,
+            -TAU * TAU * 1e-160,
+            0.,
+        ),
+        ("idt(1e-250*ddt(1e250*V(a)),0)", 1e160, 1., 0.),
+        ("1e-308*ddt(V(a))", 1e308, 0., TAU),
+        ("1e-320*idt(V(a),0)", 1e-320, 0., -1. / TAU),
+        (
+            "ddt(ddt(V(a))+1e-20*ddt(V(a))-ddt(V(a)))",
+            1. / TAU,
+            -1e-20,
+            0.,
+        ),
+        (
+            "ddt(ddt(V(a)))+1e-20*ddt(ddt(V(a)))-ddt(ddt(V(a)))",
+            1. / TAU,
+            -1e-20,
+            0.,
+        ),
+    ] {
+        let fixture = Fixture::two_terminal(&format!("I(a)<+{expression};"));
+        let got = fixture.measured(&[f])[0][&(0, 0)];
+        for (value, want) in [(got.re, re), (got.im, im)] {
+            assert!(
+                (value - want).abs() <= 1e-14 * want.abs(),
+                "{expression}: {got}"
+            );
+        }
     }
 }
 
