@@ -29,6 +29,7 @@ pub use compiler::compile_shared;
 #[doc(hidden)]
 pub use compiler::{
     compile_time_expression, constant_over_time, constant_value, function_uses_implicit_time,
+    integral_slot,
 };
 pub use file_table::resolve_file_lookup_functions_with_limits;
 #[doc(hidden)]

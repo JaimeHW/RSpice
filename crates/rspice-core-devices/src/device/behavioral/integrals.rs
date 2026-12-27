@@ -3,7 +3,7 @@
 //! state as authored node names or rounding a tiny derivative against history.
 
 use super::*;
-use crate::expr::AcceptedSdtState;
+use crate::expr::{AcceptedSdtState, integral_slot};
 use std::collections::HashMap;
 
 mod affine;
@@ -76,12 +76,14 @@ pub(crate) struct IntegralEquations {
 
 struct Lower<'a> {
     original: &'a CompiledExpr,
+    /// The calls that `rates` holds the inputs of.
+    integrals: Vec<&'a Expr>,
     inputs: HashMap<String, Input>,
     names: HashMap<Input, String>,
     rates: Vec<Equation>,
 }
 
-impl Lower<'_> {
+impl<'a> Lower<'a> {
     fn scalar(&mut self, input: Input) -> Expr {
         let next = self.names.len();
         let name = self
@@ -93,7 +95,7 @@ impl Lower<'_> {
         Expr::NodeVoltage(name)
     }
 
-    fn lower(&mut self, expression: &Expr) -> Expr {
+    fn lower(&mut self, expression: &'a Expr) -> Expr {
         match expression {
             Expr::NodeVoltage(name) => self.scalar(Input::Node(self.original.node_map[name])),
             Expr::BranchCurrent(name) => self.scalar(Input::Branch(self.original.branch_map[name])),
@@ -111,8 +113,11 @@ impl Lower<'_> {
                 if !matches!(func, Function::Sdt | Function::IdtMod) {
                     return Expr::Function { func: *func, args };
                 }
-                let index = self.rates.len();
-                self.rates.push(Equation::new(args.remove(0), &self.inputs));
+                let input = args.remove(0);
+                let (index, new) = integral_slot(expression, &mut self.integrals);
+                if new {
+                    self.rates.push(Equation::new(input, &self.inputs));
+                }
                 let integral = self.scalar(Input::Integral(index));
                 match <[Expr; 2]>::try_from(args) {
                     Ok([initial, modulus]) => Expr::Function {
@@ -201,6 +206,7 @@ impl IntegralEquations {
     pub(crate) fn from_expression(ast: &Expr, program: &CompiledExpr) -> Self {
         let mut lower = Lower {
             original: program,
+            integrals: Vec::new(),
             inputs: HashMap::new(),
             names: HashMap::new(),
             rates: Vec::new(),
@@ -420,7 +426,7 @@ mod tests {
                 integral: 1e10,
                 ..Default::default()
             };
-            4
+            3
         ];
         source.vm.restore_sdt_history(&history);
         let time = 1.0 + 1e-12;
@@ -429,7 +435,8 @@ mod tests {
         assert!((source.node_partials[0] / (2.0 * dt) - 1.0).abs() < 1e-14);
         let expected = 3.0 * (0.5 * dt).powi(2) + 5.0 * 0.5 * dt;
         assert!((source.branch_partials[0] / expected - 1.0).abs() < 1e-14);
-        assert_eq!(source.vm.accepted_sdt_history(4), history);
+        // The inner integral and the one read beside it are the same.
+        assert_eq!(source.vm.accepted_sdt_history(3), history);
 
         // At the history origin, the input may change but the stored integral
         // cannot. Both source kinds must therefore have an exact zero tangent.
@@ -450,10 +457,10 @@ mod tests {
             current_sources: vec![current],
         };
         let rates = sources
-            .integral_rate_directions(&[2.0, 3.0], &[0.5, 0.25], &[1e10; 5], 1.0)
+            .integral_rate_directions(&[2.0, 3.0], &[0.5, 0.25], &[1e10; 4], 1.0)
             .unwrap();
         // An outer SDT sees its inner coordinate held fixed; only its inner
         // equation receives the direct branch-current impulse.
-        assert_eq!(rates, [2.0, 0.25, 0.0, 0.25, 2.0]);
+        assert_eq!(rates, [2.0, 0.25, 0.0, 2.0]);
     }
 }

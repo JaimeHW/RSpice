@@ -730,7 +730,8 @@ fn hb_prescribed_zero_rates_retain_zero_integral_coordinates() {
         .run_hb(&deck, HbConfig::new(1e3).with_harmonics(1))
         .unwrap();
     result.operating_point.validate().unwrap();
-    assert_eq!(result.operating_point.integral_spectra().len(), 3);
+    // The inner integral and the one read beside it are the same.
+    assert_eq!(result.operating_point.integral_spectra().len(), 2);
     for integral in result.operating_point.integral_spectra() {
         assert!(integral.coefficients.iter().all(|v| *v == Complex64::ZERO));
     }

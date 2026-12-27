@@ -325,6 +325,59 @@ fn two_tones_keep_the_constant_of_every_idt() {
     }
 }
 
+/// `u = 0.7 + 0.2 sin ωt` solves `u' = 1000(V(a) - u²)`, so `V(square) = u²`
+/// whichever way the source reads its one integral twice.
+#[test]
+fn an_idt_that_is_read_twice_is_one_integral() {
+    let engine = Engine::default();
+    let (mean, swing) = (0.7, 0.2);
+    for call in CALLS {
+        let integral = call.of("V(a)-V(square)", 0.0);
+        for (function, law) in [
+            (".func sq(x)={x*x}\n", format!("sq(1+1000*{integral})")),
+            ("", format!("(1+1000*{integral})*(1+1000*{integral})")),
+        ] {
+            let netlist = parse(&format!(
+                "{function}Ba a 0 V=({mean}+{swing}*sin(2*pi*1k*time))^2\
+                 +{swing}*2*pi*cos(2*pi*1k*time)\nRa a 0 1k\n\
+                 B1 square 0 V={law}\nR1 square 0 1k\n"
+            ));
+            let balance = engine.run_hb(&netlist, hb()).unwrap();
+            assert_eq!(balance.operating_point.integral_spectra().len(), 1);
+            let row = (balance.result.spectral_voltages.iter())
+                .find(|row| row.node_name.eq_ignore_ascii_case("square"))
+                .unwrap();
+            for (harmonic, expected) in [
+                Complex64::new(mean * mean + swing * swing / 2.0, 0.0),
+                Complex64::new(0.0, -2.0 * mean * swing),
+                Complex64::new(-swing * swing / 2.0, 0.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let value = row.coefficients[harmonic];
+                assert!(
+                    (value - expected).norm() < 1e-9,
+                    "{call:?} {law} harmonic {harmonic}: {value} vs {expected}"
+                );
+            }
+            let result = engine.run_pss(&netlist, pss()).unwrap().result;
+            let wave = &result.waveforms[index(&result.node_names, "square")].values;
+            // The rule's error in the integral, twice over, times the slope
+            // of the square at its highest.
+            let relative = (TAU / POINTS as f64).powi(2) / 12.0;
+            let bound = 2.0 * (mean + swing) * 2.0 * swing * relative;
+            for (&time, &value) in result.time.iter().zip(wave) {
+                let expected = (mean + swing * (TAU * F0 * time).sin()).powi(2);
+                assert!(
+                    (value - expected).abs() < bound,
+                    "{call:?} {law} at {time}: {value} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn small_signal_analyses_around_a_periodic_state_integrate_an_idt() {
     let engine = Engine::default();

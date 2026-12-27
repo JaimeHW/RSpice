@@ -160,8 +160,8 @@ pub struct CompiledExpr {
     pub branch_map: HashMap<String, usize>,
     /// Lookup tables resolved and precomputed during circuit build.
     pub lookup_tables: Vec<LookupTable>,
-    /// Number of independently stateful SDT occurrences in this program,
-    /// the integral of an `idtmod` among them.
+    /// Number of integrals in this program, those of `idtmod` among them. A
+    /// call that is written twice is one.
     pub sdt_count: usize,
     /// Which of them are phases.
     pub phases: Vec<PhaseIntegral>,
@@ -266,13 +266,6 @@ impl CompiledExpr {
         let idx = self.lookup_tables.len();
         self.lookup_tables.push(table);
         idx
-    }
-
-    /// Assign the next independent SDT state slot.
-    pub(crate) fn add_sdt(&mut self) -> usize {
-        let index = self.sdt_count;
-        self.sdt_count += 1;
-        index
     }
 }
 

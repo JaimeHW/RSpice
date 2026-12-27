@@ -274,15 +274,16 @@ mod tests {
         )
         .unwrap();
         capacitor.bind_references(|_| Some(1), |_| Some(1)).unwrap();
-        capacitor.reset_integrals(&[1e10; 4]).unwrap();
+        // The inner integral and the one read beside it are the same.
+        capacitor.reset_integrals(&[1e10; 3]).unwrap();
         let mut rates = Vec::new();
         capacitor
-            .append_integral_rate_directions(&[2.0, 3.0], &[0.5, 0.25], &[1e10; 4], 1.0, &mut rates)
+            .append_integral_rate_directions(&[2.0, 3.0], &[0.5, 0.25], &[1e10; 3], 1.0, &mut rates)
             .unwrap();
-        assert_eq!(rates, [2.0, 0.25, 0.0, 0.25]);
+        assert_eq!(rates, [2.0, 0.25, 0.0]);
         assert_eq!(
             capacitor.accepted_integrals().collect::<Vec<_>>(),
-            [1e10; 4]
+            [1e10; 3]
         );
         // Finite differences of the complete capacitance lose tiny trial
         // integral increments against this large history. Differentiate the
@@ -294,7 +295,7 @@ mod tests {
                 integral: 1e10,
                 ..Default::default()
             };
-            4
+            3
         ];
         capacitor.restore_sdt_history(&history);
         let time = 1.0 + 1e-12;

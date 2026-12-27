@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// Compile an expression AST to bytecode
 pub fn compile(expr: &Expr) -> CompiledExpr {
     let mut program = CompiledExpr::new();
-    compile_expr(expr, &mut program, None);
+    compile_expr(expr, &mut program, None, &mut Vec::new());
     program
 }
 
@@ -34,14 +34,14 @@ pub fn compile_shared(expr: &Arc<Expr>) -> CompiledExpr {
 pub fn compile_time_expression(expr: &Expr, context: &Context<'_>) -> CompiledExpr {
     let mut program = CompiledExpr::new();
     let Some(install) = super::kernel::value_kernel_installer() else {
-        compile_expr(expr, &mut program, Some(context));
+        compile_expr(expr, &mut program, Some(context), &mut Vec::new());
         return program;
     };
     // A host that compiles kernels lowers one from the specialized tree,
     // whose program computes the same bits; its constants are folded
     // already, and the kernel, not this bytecode, evaluates it.
     let specialized = specialize(expr, context);
-    compile_expr(&specialized, &mut program, None);
+    compile_expr(&specialized, &mut program, None, &mut Vec::new());
     // Only a function of time alone is evaluated on its own; an analysis
     // leaves an expression of the circuit's unknowns to the circuit.
     if program.node_map.is_empty() && program.branch_map.is_empty() && program.sdt_count == 0 {
@@ -167,7 +167,26 @@ fn reuse_top(expr: &Expr, previous: &Expr, program: &mut CompiledExpr) -> bool {
     false
 }
 
-fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Context<'_>>) {
+/// The slot of the integral that `call`, an `sdt` or `idtmod`, reads, and
+/// whether it is a new one. A call that `integrals` holds already, as a
+/// function that reads its argument twice writes one, reads the same integral:
+/// the two would never differ, and a periodic solve cannot tell the constant
+/// of one from that of the other.
+#[doc(hidden)]
+pub fn integral_slot<'e>(call: &'e Expr, integrals: &mut Vec<&'e Expr>) -> (usize, bool) {
+    if let Some(slot) = integrals.iter().position(|&known| known == call) {
+        return (slot, false);
+    }
+    integrals.push(call);
+    (integrals.len() - 1, true)
+}
+
+fn compile_expr<'e>(
+    expr: &'e Expr,
+    program: &mut CompiledExpr,
+    context: Option<&Context<'_>>,
+    integrals: &mut Vec<&'e Expr>,
+) {
     if let Some(value) = context.and_then(|context| constant_value(expr, context)) {
         program.instructions.push(Instruction::PushConst(value));
         return;
@@ -212,7 +231,7 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
         }
 
         Expr::LookupTable { input, table } => {
-            compile_expr(input, program, context);
+            compile_expr(input, program, context, integrals);
             let index = program.add_lookup_table(table.clone());
             program.instructions.push(Instruction::LookupTable(index));
         }
@@ -220,10 +239,10 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
         Expr::Binary { op, left, right } => {
             // Compile operands first (left-to-right)
             let states = program.sdt_count;
-            compile_expr(left, program, context);
+            compile_expr(left, program, context, integrals);
             if context.is_none() || states != program.sdt_count || !reuse_top(right, left, program)
             {
-                compile_expr(right, program, context);
+                compile_expr(right, program, context, integrals);
             }
 
             // Then the operation
@@ -247,7 +266,7 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
         }
 
         Expr::Unary { op, operand } => {
-            compile_expr(operand, program, context);
+            compile_expr(operand, program, context, integrals);
 
             let instr = match op {
                 UnaryOp::Neg => Instruction::Neg,
@@ -263,17 +282,20 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
             let [input, initial, modulus] = args.as_slice() else {
                 unreachable!("the parser gives idtmod its input, initial value and modulus");
             };
-            compile_expr(input, program, context);
-            let integral = program.add_sdt();
-            program.phases.push(PhaseIntegral {
-                integral,
-                initial: initial.clone(),
-                modulus: modulus.clone(),
-            });
+            compile_expr(input, program, context, integrals);
+            let (integral, new) = integral_slot(expr, integrals);
+            if new {
+                program.sdt_count += 1;
+                program.phases.push(PhaseIntegral {
+                    integral,
+                    initial: initial.clone(),
+                    modulus: modulus.clone(),
+                });
+            }
             program.instructions.push(Instruction::Sdt(integral));
-            compile_expr(initial, program, context);
+            compile_expr(initial, program, context, integrals);
             program.instructions.push(Instruction::Add);
-            compile_expr(modulus, program, context);
+            compile_expr(modulus, program, context, integrals);
             program.instructions.push(Instruction::Wrap);
         }
 
@@ -283,7 +305,7 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
             for arg in args {
                 let states = program.sdt_count;
                 if previous.is_none_or(|previous| !reuse_top(arg, previous, program)) {
-                    compile_expr(arg, program, context);
+                    compile_expr(arg, program, context, integrals);
                 }
                 previous = (context.is_some() && states == program.sdt_count).then_some(arg);
             }
@@ -345,7 +367,11 @@ fn compile_expr(expr: &Expr, program: &mut CompiledExpr, context: Option<&Contex
                 | Function::WodickaFile
                 | Function::Barycentric
                 | Function::BarycentricFile => Instruction::PushConst(0.0),
-                Function::Sdt => Instruction::Sdt(program.add_sdt()),
+                Function::Sdt => {
+                    let (integral, new) = integral_slot(expr, integrals);
+                    program.sdt_count += usize::from(new);
+                    Instruction::Sdt(integral)
+                }
                 Function::IdtMod => unreachable!("compiled above"),
                 Function::Wrap => Instruction::Wrap,
                 Function::Rand | Function::Random | Function::White => {
@@ -447,10 +473,16 @@ mod tests {
                     }
                 }
             }
-            for expression in ["sdt(time)+sdt(time)", "max(sdt(time),-sdt(time))"] {
+            // The same integral twice is one, however often it is read.
+            for (expression, integrals) in [
+                ("sdt(time)+sdt(time)", 1),
+                ("max(sdt(time),-sdt(time))", 1),
+                ("sdt(sdt(time))*sdt(time)", 2),
+                ("sdt(time)+sdt(2*time)", 2),
+            ] {
                 let expression = parse_expression_strict(expression).unwrap();
                 let specialized = compile_time_expression(&expression, &context);
-                assert_eq!(specialized.sdt_count, 2);
+                assert_eq!(specialized.sdt_count, integrals);
             }
         }
     }
