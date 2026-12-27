@@ -1049,6 +1049,9 @@ pub enum PortNetType {
     Wire(DigitalNetKind),
     /// `output reg [3:0] q;`
     Reg,
+    /// SystemVerilog variable port. The direction and the integral
+    /// data type are independent of the explicit or implicit port kind.
+    Variable(SvIntegralType),
     /// `output integer q;` — a signed 32-bit variable (VAMS-2023 A.2.2.1).
     Integer,
     /// `output time t;` — the other output-variable type of IEEE 1364-2005
@@ -2967,6 +2970,7 @@ pub struct DigitalNetDecl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigitalVariableKind {
     Reg,
+    Integral(SvIntegralType),
     Integer,
     /// `real`, as a variable of the *discrete* domain.
     ///
@@ -2992,15 +2996,61 @@ impl DigitalVariableKind {
     pub const fn keyword(self) -> &'static str {
         match self {
             Self::Reg => "reg",
+            Self::Integral(ty) => ty.keyword(),
             Self::Integer => "integer",
             Self::Real => "real",
             Self::Event => "event",
         }
     }
 
+    pub const fn is_two_state(self) -> bool {
+        matches!(self, Self::Integral(ty) if ty.is_two_state())
+    }
+
     /// Whether the variable carries a real rather than four-state bits.
     pub const fn is_real(self) -> bool {
         matches!(self, Self::Real)
+    }
+}
+
+/// Integral data type of a SystemVerilog declaration. The type fixes the
+/// value domain and defaults. Signing and packed dimensions are properties
+/// of the declaration after overrides, independent of storage and lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvIntegralType {
+    Logic,
+    Bit,
+    Byte,
+    ShortInt,
+    Int,
+    LongInt,
+}
+
+impl SvIntegralType {
+    pub const fn keyword(self) -> &'static str {
+        match self {
+            Self::Logic => "logic",
+            Self::Bit => "bit",
+            Self::Byte => "byte",
+            Self::ShortInt => "shortint",
+            Self::Int => "int",
+            Self::LongInt => "longint",
+        }
+    }
+
+    pub const fn is_two_state(self) -> bool {
+        !matches!(self, Self::Logic)
+    }
+
+    /// Atoms are signed by default and do not allow a packed range.
+    pub const fn atom_width(self) -> Option<u32> {
+        match self {
+            Self::Bit | Self::Logic => None,
+            Self::Byte => Some(8),
+            Self::ShortInt => Some(16),
+            Self::Int => Some(32),
+            Self::LongInt => Some(64),
+        }
     }
 }
 

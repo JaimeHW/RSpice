@@ -4292,6 +4292,7 @@ mod tests {
                 signed: false,
                 integer: false,
                 procedurally_assignable: true,
+                input_variable: false,
                 event: false,
                 span: SourceSpanRef {
                     source_file_id: 0,

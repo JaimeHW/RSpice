@@ -465,6 +465,7 @@ fn static_signal(
         signed: shape.signed,
         integer: shape.integer,
         procedurally_assignable: true,
+        input_variable: false,
         event: false,
         span: span.into(),
         origin: None,

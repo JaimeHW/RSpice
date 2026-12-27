@@ -578,6 +578,8 @@ pub struct DigitalElementAlias {
 /// A declared discrete-domain net or variable.
 #[derive(Debug, Clone)]
 pub struct AnalyzedDigitalSignal {
+    /// A directional incoming copy, never an alias of its connection.
+    pub input_variable: bool,
     /// Private latch address of an analog control on a computed digital value.
     pub event_expression: Option<(
         Box<Expression>,
@@ -1645,6 +1647,11 @@ impl SemanticAnalyzer {
             if declaration.direction == PortDirection::Output {
                 continue;
             }
+            if declaration.direction == PortDirection::Input
+                && matches!(declaration.net_type, Some(PortNetType::Variable(_)))
+            {
+                continue;
+            }
             for name in &declaration.names {
                 if let Some(signal) = signals
                     .iter()
@@ -1826,6 +1833,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(item.name.clone(), item.span);
                 signals.push(AnalyzedDigitalSignal {
+                    input_variable: false,
                     event_expression: None,
                     synthetic: false,
                     element_alias: None,
@@ -2324,6 +2332,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(name.clone(), declaration.span);
                 signals.push(AnalyzedDigitalSignal {
+                    input_variable: false,
                     event_expression: None,
                     synthetic: false,
                     element_alias: None,
@@ -2456,6 +2465,7 @@ impl SemanticAnalyzer {
 
         seen.insert(item.name.clone(), item.span);
         signals.push(AnalyzedDigitalSignal {
+            input_variable: class.is_variable() && self.input_variables.contains(&item.name),
             event_expression: None,
             synthetic: false,
             element_alias: None,
@@ -3489,6 +3499,15 @@ impl SemanticAnalyzer {
             }
             Resolution::Digital(position) => {
                 let signal = &signals[position];
+                if !self.input_variables.is_empty() && self.input_variables.contains(name) {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidContribution(format!(
+                            "cannot write input variable `{name}` inside its module"
+                        )),
+                        span,
+                    );
+                    return false;
+                }
                 if procedural && !signal.class.is_variable() {
                     self.record_error_at(
                         SemanticErrorKind::InvalidContribution(format!(
@@ -3501,7 +3520,16 @@ impl SemanticAnalyzer {
                     );
                     return false;
                 }
-                if !procedural && signal.class.is_variable() {
+                if !procedural
+                    && signal.class.is_variable()
+                    && !(self.module_language == SourceLanguage::SystemVerilog
+                        && matches!(
+                            signal.class,
+                            DigitalSignalClass::Variable(
+                                DigitalVariableKind::Integral(_) | DigitalVariableKind::Reg
+                            )
+                        ))
+                {
                     self.record_error_at(
                         SemanticErrorKind::InvalidContribution(format!(
                             "cannot contribute to `{name}`, which is a `{}`; a continuous `assign` drives a net, \
@@ -3767,6 +3795,20 @@ impl SemanticAnalyzer {
         index: &HashMap<SmolStr, usize>,
     ) -> Option<AnalyzedContinuousAssign> {
         self.check_digital_lvalue(&assignment.target, signals, index, false);
+        if assignment.delay.is_some() || assignment.strength.is_some() || assignment.gate.is_some()
+        {
+            for (name, span) in assignment.target.written_names() {
+                if index
+                    .get(name)
+                    .is_some_and(|&id| signals[id].class.is_variable())
+                {
+                    self.record_error_at(
+                        SemanticErrorKind::UnsupportedFeature(format!(
+                            "continuous assignment to variable `{name}` cannot use a primitive, strength or delay"
+                        )), span);
+                }
+            }
+        }
         for value in assignment.delay.iter().flat_map(|delay| &delay.values) {
             self.check_digital_expression(value, signals, index);
         }

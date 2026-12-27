@@ -379,6 +379,7 @@ fn reachable_instructions(function: &CfgFunction) -> Vec<bool> {
 #[derive(Clone, Copy)]
 struct Writer<'a> {
     exclusive: Option<DigitalProcessId>,
+    continuous: Option<DigitalProcessId>,
     name: &'static str,
     span: SourceSpanRef,
     origin: Option<&'a DigitalSourceLine>,
@@ -388,6 +389,7 @@ impl<'a> Writer<'a> {
     fn ordinary(name: &'static str, span: SourceSpanRef) -> Self {
         Self {
             exclusive: None,
+            continuous: None,
             name,
             span,
             origin: None,
@@ -403,6 +405,8 @@ impl<'a> Writer<'a> {
         };
         Self {
             exclusive,
+            continuous: (process.kind == DigitalProcessKind::ContinuousAssign)
+                .then_some(process.id),
             name,
             span: process.span,
             origin: process.origin.as_ref(),
@@ -541,7 +545,23 @@ impl<'a> Writers<'a> {
                     {
                         continue;
                     }
-                    self.claims.push((prefix, writer));
+                    let mut owner = writer;
+                    if !routine
+                        && let Some(id) = writer.continuous
+                        && matches!(node.kind, DigitalBlockingWrite { .. })
+                    {
+                        // An SV variable can have one continuous assignment
+                        // (including a port copy), never both that driver
+                        // and a declaration initializer. The other members
+                        // of the same concatenation can be resolved nets.
+                        if let Some(signal) = self.plan.signal(prefix.first)
+                            && signal.initial_value.is_some()
+                        {
+                            self.claim(Some(prefix), Writer::ordinary("initializer", signal.span));
+                        }
+                        owner.exclusive = Some(id);
+                    }
+                    self.claims.push((prefix, owner));
                 }
             }
             for block in &function.blocks {
@@ -600,7 +620,7 @@ impl<'a> Writers<'a> {
                         return Err(writer.error("writes undeclared storage"));
                     };
                     let message = format!(
-                        "conflicting writers of `{}`: {} and {} write overlapping storage. A specialized procedure must be the sole writer",
+                        "conflicting writers of `{}`: {} and {} write overlapping storage",
                         signal.name,
                         other.describe(),
                         writer.describe()
@@ -621,11 +641,14 @@ impl<'a> Writers<'a> {
 }
 
 pub(super) fn validate(plan: &CanonicalDigitalPlan) -> IrValidationResult {
-    if !plan
-        .processes
-        .iter()
-        .any(|p| Writer::process(p).exclusive.is_some())
-    {
+    if !plan.processes.iter().any(|p| {
+        Writer::process(p).exclusive.is_some()
+            || (p.kind == DigitalProcessKind::ContinuousAssign
+                && p.function
+                    .values
+                    .iter()
+                    .any(|n| matches!(n.kind, CfgValueKind::DigitalBlockingWrite { .. })))
+    }) {
         return Ok(());
     }
     let mut writers = Writers {

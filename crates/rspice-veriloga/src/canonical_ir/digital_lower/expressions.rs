@@ -508,7 +508,8 @@ enum Work<'a> {
     /// the index already lowered (IEEE 1800-2017 section 6.6.7).
     ResolverDriver(BlockId, bool),
     ArrayOffset(BlockId, Vec<(i64, i64)>, Vec<bool>),
-    BitSelect(BlockId, ValueId, VectorBounds, bool),
+    /// Packed select, declared range, index signedness and result domain.
+    BitSelect(BlockId, ValueId, VectorBounds, bool, bool),
     ArraySelect(BlockId, &'a crate::ast::ArraySelectExpr, VectorBounds),
     /// Input, its authored range, base signedness, width, `+:`.
     IndexedSelect(BlockId, ValueId, VectorBounds, bool, u32, bool),
@@ -691,9 +692,9 @@ pub(super) fn lower_prepared(
                 ));
                 continue;
             }
-            Work::BitSelect(block, input, range, signed) => {
+            Work::BitSelect(block, input, range, signed, two_state) => {
                 let index = values.pop().expect("bit index");
-                values.push(lowerer.builder.push(
+                let bit = lowerer.builder.push(
                     block,
                     CfgValueType::FourState { width: 1 },
                     CfgValueKind::DigitalBitSelect {
@@ -702,14 +703,28 @@ pub(super) fn lower_prepared(
                         signed,
                         bounds: (range.msb, range.lsb),
                     },
-                ));
+                );
+                // 1800-2017 11.5.1: an invalid single-bit select on a
+                // two-state object is zero even in a four-state context.
+                // Do not apply this rule to a part-select.
+                values.push(if two_state {
+                    lowerer.convert_two_state(block, bit)
+                } else {
+                    bit
+                });
                 continue;
             }
             Work::ArraySelect(block, access, range) => {
                 let input = values.pop().expect("array word");
                 match &access.select {
                     PackedSelect::Bit(bit) => {
-                        pending.push(Work::BitSelect(block, input, range, shapes.get(bit).signed));
+                        pending.push(Work::BitSelect(
+                            block,
+                            input,
+                            range,
+                            shapes.get(bit).signed,
+                            lowerer.two_state_name(&access.name),
+                        ));
                         pending.push(Work::Expression(block, bit, value_mode(shapes.get(bit))));
                     }
                     PackedSelect::Part { msb, lsb } => values.push(part_read(
@@ -870,6 +885,7 @@ pub(super) fn lower_prepared(
                         input,
                         lowerer.declared_range_of(&access.array),
                         shapes.get(&access.index).signed,
+                        lowerer.two_state_name(&access.array),
                     ));
                 } else {
                     values.push(lowerer.unknown(1));

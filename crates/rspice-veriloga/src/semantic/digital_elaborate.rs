@@ -926,9 +926,13 @@ impl DigitalElaborator<'_> {
                 // same occurrence. They never become discrete signal storage.
                 continue;
             };
-            // Only an output port is a variable here: the module's own
-            // analysis refused any other (IEEE 1364-2005 section 12.3.3).
+            // SV input and output variables have distinct storage even
+            // when the widths coincide. A port copy is directional.
             let is_variable = declared.class.is_variable();
+            let sv_parent = parent_source
+                .is_some_and(|source| source.language == crate::ast::SourceLanguage::SystemVerilog);
+            let variable_destination =
+                port.direction == PortDirection::Output && declared.width != 0 && sv_parent;
             let own = element_binding_name(declared, &child.digital.signals, path)?;
             let mut form = connections[index]
                 .map(|expression| connection_form(expression, parent_scope, path, &port.name))
@@ -1079,7 +1083,7 @@ impl DigitalElaborator<'_> {
                             ));
                         }
                         PortDirection::Output => {
-                            if outer.is_variable {
+                            if outer.is_variable && !variable_destination {
                                 return Err(variable_connection_error(&outer, port, path, span));
                             }
                             if outer.is_input_port {
@@ -1183,7 +1187,7 @@ impl DigitalElaborator<'_> {
                         ));
                     }
                     if port.direction != PortDirection::Input {
-                        if outer.is_variable {
+                        if outer.is_variable && !variable_destination {
                             return Err(variable_connection_error(&outer, port, path, span));
                         }
                         if outer.is_input_port {
@@ -1196,20 +1200,24 @@ impl DigitalElaborator<'_> {
                         }
                     }
 
-                    if is_variable {
-                        // Section 12.3.9.2: the port keeps its own signal and
-                        // the connection becomes a driver on the outer net.
-                        port_drivers.push(implicit_port_assignment(&outer.elaborated, &own, span));
+                    if is_variable || (outer.is_variable && variable_destination) {
+                        let (dest, source) = if port.direction == PortDirection::Input {
+                            (&own, &outer.elaborated)
+                        } else {
+                            (&outer.elaborated, &own)
+                        };
+                        port_drivers.push(implicit_port_assignment(dest, source, span));
                         Binding {
                             elaborated: own,
                             width: declared.width,
                             range: declared.range.unwrap_or(super::VectorBounds::SCALAR),
                             signed: declared.signedness.is_signed(),
-                            is_variable: true,
-                            is_input_port: false,
+                            is_variable,
+                            is_input_port: port.direction == PortDirection::Input,
                         }
                     } else if declared.width != 0
-                        && ((timed && port.direction == PortDirection::Input)
+                        && (((timed || (outer.is_variable && sv_parent))
+                            && port.direction == PortDirection::Input)
                             || converts
                             || declared.range.unwrap_or(super::VectorBounds::SCALAR) != outer.range
                             || declared.signedness.is_signed() != outer.signed)

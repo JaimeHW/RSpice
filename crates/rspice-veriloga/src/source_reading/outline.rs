@@ -239,6 +239,7 @@ const fn port_net_type(net_type: crate::ast::PortNetType) -> &'static str {
     match net_type {
         PortNetType::Wire(kind) => kind.keyword(),
         PortNetType::Reg => "reg",
+        PortNetType::Variable(ty) => ty.keyword(),
         PortNetType::Integer => "integer",
         PortNetType::Time => "time",
         PortNetType::Wreal(resolution) => crate::ast::DigitalNetKind::Wreal(resolution).keyword(),

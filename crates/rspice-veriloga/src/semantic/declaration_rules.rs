@@ -124,7 +124,7 @@ impl SemanticAnalyzer {
                 .is_some_and(|range| range.span.start == variable.span.start);
             return match variable.kind {
                 DigitalVariableKind::Reg if time => Some((Redeclared::Unranged("time"), item.span)),
-                DigitalVariableKind::Reg => Some((
+                DigitalVariableKind::Reg | DigitalVariableKind::Integral(_) => Some((
                     Redeclared::Range(self.constant_bounds(variable.range.as_ref())?),
                     item.span,
                 )),

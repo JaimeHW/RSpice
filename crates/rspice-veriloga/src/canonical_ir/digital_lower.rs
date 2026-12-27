@@ -2811,11 +2811,17 @@ fn initialize_signal(
     time_scale: crate::time_scale::ModuleTimeScale,
     signals: &mut [DigitalSignal],
 ) -> Result<(), Vec<DigitalLoweringDiagnostic>> {
-    for (offset, value) in constants::initializers(declared, constants, time_scale)?
+    for (offset, mut value) in constants::initializers(declared, constants, time_scale)?
         .into_iter()
         .enumerate()
     {
-        signals[usize::from(base) + offset].initial_value = value;
+        let signal = &mut signals[usize::from(base) + offset];
+        if signal.kind.is_two_state()
+            && let Some(super::digital::DigitalInitialValue::FourState(bits)) = &mut value
+        {
+            bits.coerce_two_state();
+        }
+        signal.initial_value = value;
     }
     Ok(())
 }
@@ -2848,6 +2854,9 @@ fn lower_signal(
         id,
         name,
         kind: match (signal.class.is_real(), signal.class.wreal_resolution()) {
+            (false, _) if matches!(signal.class, crate::semantic::DigitalSignalClass::Variable(ty) if ty.is_two_state()) => {
+                DigitalSignalKind::TwoState
+            }
             (false, _) => DigitalSignalKind::FourState,
             // A nettype net with a resolution function answers `None` to
             // `wreal_resolution`, because no net-type keyword names what it
@@ -2883,6 +2892,7 @@ fn lower_signal(
             crate::semantic::DigitalSignalClass::Variable(crate::ast::DigitalVariableKind::Integer)
         ),
         procedurally_assignable: signal.class.is_variable(),
+        input_variable: signal.input_variable,
         event: matches!(
             signal.class,
             crate::semantic::DigitalSignalClass::Variable(crate::ast::DigitalVariableKind::Event)
@@ -3417,6 +3427,20 @@ impl ProcessLowerer<'_> {
             Some(local) => self.locals[usize::from(local)].shared,
             None => self.index.get(name).copied(),
         }
+    }
+
+    fn two_state_name(&self, name: &str) -> bool {
+        self.resolved_signal(name)
+            .is_some_and(|id| self.signals[usize::from(id)].kind.is_two_state())
+    }
+
+    fn convert_two_state(&mut self, block: BlockId, input: ValueId) -> ValueId {
+        let width = self.value_width(input);
+        self.builder.push(
+            block,
+            CfgValueType::FourState { width },
+            CfgValueKind::DigitalToTwoState { input },
+        )
     }
 
     fn ssa_local(&self, name: &str) -> Option<DigitalLocalId> {
@@ -5033,6 +5057,21 @@ impl ProcessLowerer<'_> {
                 let Some(resolved) = self.write_target(target) else {
                     return;
                 };
+                // A variable port or single continuous variable driver
+                // publishes directly, after the usual destination conversion.
+                // Sending it through the net resolver would create phantom
+                // X/Z events and collapse distinct variable storage.
+                if self.signals[usize::from(resolved.signal)].procedurally_assignable {
+                    self.builder.push(
+                        block,
+                        CfgValueType::Effect,
+                        CfgValueKind::DigitalBlockingWrite {
+                            target: resolved,
+                            value,
+                        },
+                    );
+                    return;
+                }
                 // Declaration order among this net's drivers, which is what
                 // makes the identity stable across a recompilation.
                 let index = drivers

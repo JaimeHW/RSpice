@@ -765,9 +765,8 @@ impl Parser<'_> {
         let start = self.current_span();
         // IEEE 1800-2017 6.11.2 gives logic and reg the same four-state
         // variable semantics. Keep the declared bounds and signedness.
-        if self.sv_logic() {
-            self.advance();
-        } else {
+        let ty = self.take_sv_variable_type();
+        if ty.is_none() {
             self.expect(TokenKind::Reg)?;
         }
         // The corresponding Icarus variable spelling explicitly selects
@@ -790,8 +789,10 @@ impl Parser<'_> {
         } else {
             None
         };
-        let signedness = self.parse_signedness();
-        let range = self.parse_optional_vector_range()?;
+        let (signedness, range) = match ty {
+            Some(ty) => self.sv_integral_shape(ty, start)?,
+            None => (self.parse_signedness(), self.parse_optional_vector_range()?),
+        };
         let inner = self.parse_inner_packed_range(module.as_deref())?;
         let items = self.parse_digital_decl_items()?;
         if let Some(module) = module {
@@ -805,7 +806,7 @@ impl Parser<'_> {
             );
         }
         Ok(DigitalVariableDecl {
-            kind: DigitalVariableKind::Reg,
+            kind: ty.map_or(DigitalVariableKind::Reg, DigitalVariableKind::Integral),
             signedness,
             range,
             items,

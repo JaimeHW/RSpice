@@ -818,6 +818,9 @@ pub struct SemanticAnalyzer {
     /// The `reg` variables of the module under analysis, which its analog
     /// code cannot contribute to.
     module_regs: HashSet<SmolStr>,
+    /// SV input variables have an implicit incoming assignment, including
+    /// when the analyzed module is a top-level design.
+    input_variables: HashSet<SmolStr>,
     /// Non-fatal findings for the whole file under analysis, deduplicated by
     /// code and span so a construct inside a statically unrolled loop is
     /// reported once per source site rather than once per iteration.
@@ -934,6 +937,7 @@ impl SemanticAnalyzer {
             has_output_strings: false,
             unfiltered_initial_step_guards: Vec::new(),
             module_regs: HashSet::new(),
+            input_variables: HashSet::new(),
             warnings: Vec::new(),
             digital_scopes: Vec::new(),
             digital_routines: HashMap::new(),
@@ -1697,6 +1701,14 @@ impl SemanticAnalyzer {
             .collect();
         self.ordered_functions = function_effects::ordered_functions(&self.user_functions);
         self.module_language = module.language;
+        self.input_variables.clear();
+        for port in &module.port_declarations {
+            if port.direction == PortDirection::Input
+                && matches!(port.net_type, Some(PortNetType::Variable(_)))
+            {
+                self.input_variables.extend(port.names.iter().cloned());
+            }
+        }
         self.digital_function_names = module
             .digital_routines
             .iter()
@@ -1853,7 +1865,13 @@ impl SemanticAnalyzer {
         self.module_regs = module
             .digital_variables
             .iter()
-            .filter(|declaration| matches!(declaration.kind, crate::ast::DigitalVariableKind::Reg))
+            .filter(|declaration| {
+                matches!(
+                    declaration.kind,
+                    crate::ast::DigitalVariableKind::Reg
+                        | crate::ast::DigitalVariableKind::Integral(_)
+                )
+            })
             .flat_map(|declaration| &declaration.items)
             .map(|item| item.name.clone())
             .collect();
@@ -6230,6 +6248,7 @@ impl SemanticAnalyzer {
             suffix += 1;
         };
         module.digital.signals.push(AnalyzedDigitalSignal {
+            input_variable: false,
             synthetic: true,
             event_expression: Some((Box::new(operand.clone()), event)),
             name: name.clone(),

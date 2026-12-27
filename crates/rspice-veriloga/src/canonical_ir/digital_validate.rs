@@ -405,6 +405,15 @@ impl CanonicalDigitalPlan {
                     && signal.width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
                     && declared == Some(u64::from(signal.width))
             };
+            if signal.input_variable
+                && (!signal.procedurally_assignable
+                    || signal.event
+                    || signal.kind.is_real()
+                    || signal.initial_value.is_some()
+                    || signal.local.is_some())
+            {
+                return Err(error("input variable has incompatible digital storage"));
+            }
             if signal.kind.is_two_state() && (!signal.procedurally_assignable || signal.event) {
                 return Err(error(format!(
                     "two-state signal '{}' requires variable storage",

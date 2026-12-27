@@ -85,6 +85,7 @@ fn signal(index: u32, name: String, real: bool, width: u32) -> DigitalSignal {
         signed: true,
         integer: false,
         procedurally_assignable: true,
+        input_variable: false,
         event: false,
         span: SourceSpanRef {
             source_file_id: 0,

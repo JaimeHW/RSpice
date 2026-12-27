@@ -119,6 +119,7 @@ impl ProcessLowerer<'_> {
                 signed: declaration.signed,
                 integer: declaration.integer,
                 procedurally_assignable: true,
+                input_variable: false,
                 event: false,
                 span: declaration.span.into(),
                 origin: None,

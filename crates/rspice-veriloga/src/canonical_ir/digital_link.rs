@@ -1,7 +1,7 @@
 //! Link immutable instance plans into one digital scheduling and resolution domain.
 //!
-//! Whole-port net connections collapse; variable outputs retain their storage
-//! and contribute through an ordinary continuous driver. Local CFG value and
+//! Whole-port net connections collapse. Variable ports retain their storage
+//! and get a directional assignment at the boundary. Local CFG value and
 //! block IDs remain local to their process. Signals, drivers, processes, probes
 //! and source-file identities are relocated before the combined plan is sealed.
 
@@ -401,6 +401,10 @@ pub fn link_digital_plans(
         let mut signal = slots[first].clone();
         signal.name = net.name.clone().into();
         signal.procedurally_assignable = false;
+        signal.input_variable = false;
+        if signal.kind.is_two_state() {
+            signal.kind = DigitalSignalKind::FourState;
+        }
         // The resolved net of an `integer` variable port is a net, not an
         // integer variable: its connection process copies the variable's
         // signed [31:0] value onto it.
@@ -413,7 +417,9 @@ pub fn link_digital_plans(
         slots.push(signal);
         parents.push(net_slot);
         for ((owner, slot), direction) in endpoints {
-            if slots[slot].kind != slots[net_slot].kind
+            if (slots[slot].kind != slots[net_slot].kind
+                && !(slots[slot].kind.is_two_state()
+                    && slots[net_slot].kind == DigitalSignalKind::FourState))
                 || slots[slot].width != slots[net_slot].width
             {
                 return Err(error(format!(
@@ -422,10 +428,17 @@ pub fn link_digital_plans(
                 )));
             }
             if slots[slot].procedurally_assignable {
-                // IEEE 1364-2005 section 12.3.3: only an output port may be a
-                // variable. Analysis refuses any other variable port, so the
-                // linker only ever copies a variable out onto its net.
+                if slots[slot].input_variable && direction == DigitalLinkDirection::Input {
+                    copies.insert((net_slot, slot, owner));
+                    continue;
+                }
                 let kind = match direction {
+                    DigitalLinkDirection::Output if slots[slot].input_variable => {
+                        return Err(error(format!(
+                            "input variable '{}' cannot drive a digital net",
+                            slots[slot].name
+                        )));
+                    }
                     DigitalLinkDirection::Output => {
                         copies.insert((slot, net_slot, owner));
                         continue;

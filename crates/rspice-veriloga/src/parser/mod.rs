@@ -548,6 +548,73 @@ impl<'a> Parser<'a> {
         self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("logic")
     }
 
+    fn sv_var(&self) -> bool {
+        self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("var")
+    }
+
+    fn sv_integral(&self) -> Option<SvIntegralType> {
+        if !self.check(TokenKind::SvReserved) {
+            return None;
+        }
+        Some(match self.current().text.as_deref()? {
+            "logic" => SvIntegralType::Logic,
+            "bit" => SvIntegralType::Bit,
+            "byte" => SvIntegralType::Byte,
+            "shortint" => SvIntegralType::ShortInt,
+            "int" => SvIntegralType::Int,
+            "longint" => SvIntegralType::LongInt,
+            _ => return None,
+        })
+    }
+
+    /// The default for `var` with implicit data type is logic.
+    fn take_sv_variable_type(&mut self) -> Option<SvIntegralType> {
+        let var = self.sv_var();
+        if var {
+            self.advance();
+        }
+        if let Some(ty) = self.sv_integral() {
+            self.advance();
+            Some(ty)
+        } else if var {
+            self.match_token(TokenKind::Reg);
+            Some(SvIntegralType::Logic)
+        } else {
+            None
+        }
+    }
+
+    fn sv_integral_shape(
+        &mut self,
+        ty: SvIntegralType,
+        span: Span,
+    ) -> Result<(Signedness, Option<VectorRange>), ParseError> {
+        let sign = if ty.atom_width().is_some()
+            && !matches!(self.current().kind, TokenKind::Signed | TokenKind::Unsigned)
+        {
+            Signedness::Signed
+        } else {
+            self.parse_signedness()
+        };
+        let range = match ty.atom_width() {
+            Some(width) => {
+                if self.check(TokenKind::LBracket) {
+                    return Err(ParseError::expected(
+                        format!(
+                            "an identifier after `{}` (integer atoms have a fixed width)",
+                            ty.keyword()
+                        ),
+                        self.current().describe(),
+                        self.current_span(),
+                    ));
+                }
+                Some(digital_routines::fixed_range(width - 1, span))
+            }
+            None => self.parse_optional_vector_range()?,
+        };
+        Ok((sign, range))
+    }
+
     fn parse_default_nettype(&mut self) -> Result<(), ParseError> {
         let start = self.current_span().start;
         self.advance();
@@ -946,7 +1013,22 @@ impl<'a> Parser<'a> {
                 let attributes_span = self.current_span();
                 let mut attributes = self.parse_attributes()?;
                 let span = self.current_span();
+                // An ANSI declaration can repeat a kind or type without
+                // restating the direction. Only a bare name inherits all
+                // three properties (IEEE 1800-2017 section 23.2.2.3).
+                let typed = self.language == SourceLanguage::SystemVerilog
+                    && (self.sv_var()
+                        || self.sv_integral().is_some()
+                        || matches!(
+                            self.current().kind,
+                            TokenKind::Wire
+                                | TokenKind::Reg
+                                | TokenKind::Signed
+                                | TokenKind::Unsigned
+                                | TokenKind::LBracket
+                        ));
                 if !attributes.is_empty()
+                    && !typed
                     && !matches!(
                         self.current().kind,
                         TokenKind::Input | TokenKind::Output | TokenKind::Inout
@@ -974,6 +1056,11 @@ impl<'a> Parser<'a> {
                         self.advance();
                         Some(PortDirection::Inout)
                     }
+                    _ if typed && (module.ports.is_empty() || ansi_context.is_some()) => Some(
+                        ansi_context
+                            .as_ref()
+                            .map_or(PortDirection::Inout, |context| context.direction),
+                    ),
                     _ => None,
                 };
 
@@ -1243,7 +1330,7 @@ impl<'a> Parser<'a> {
                 let net = self.parse_digital_net_decl(module)?;
                 module.digital_nets.push(net);
             }
-            kind if kind == TokenKind::Reg || self.sv_logic() => {
+            kind if kind == TokenKind::Reg || self.sv_var() || self.sv_integral().is_some() => {
                 let variable = self.parse_digital_variable_decl(Some(module))?;
                 module.digital_variables.push(variable);
             }
@@ -1895,14 +1982,37 @@ impl<'a> Parser<'a> {
         &mut self,
         direction: PortDirection,
     ) -> Result<(Option<PortNetType>, Option<SmolStr>), ParseError> {
+        if self.sv_var() {
+            if direction == PortDirection::Inout {
+                return Err(self.error(ParseErrorKind::InvalidPort));
+            }
+            let ty = self.take_sv_variable_type().unwrap();
+            return Ok((Some(PortNetType::Variable(ty)), None));
+        }
         let mut net_type = self.parse_port_storage_type();
+        if let Some(ty) = self.sv_integral().filter(|ty| ty.is_two_state()) {
+            // Ordinary resolved nets need a four-state data type. As in
+            // slang, accept a typed two-state input as a variable when
+            // there is no explicit net kind.
+            if net_type.is_some() || direction == PortDirection::Inout {
+                return Err(ParseError::expected(
+                    format!("a variable port for the two-state type `{}`", ty.keyword()),
+                    self.current().describe(),
+                    self.current_span(),
+                ));
+            }
+            self.advance();
+            return Ok((Some(PortNetType::Variable(ty)), None));
+        }
         if self.sv_logic() {
             // IEEE 1800-2017 23.2.2.3. With an explicit data type an
             // output defaults to a variable. Inputs and inouts retain
             // their ordinary implicit net kind. An explicit wire wins.
             let storage = match net_type {
                 Some(PortNetType::Wire(_)) => net_type,
-                None if direction == PortDirection::Output => Some(PortNetType::Reg),
+                None if direction == PortDirection::Output => {
+                    Some(PortNetType::Variable(SvIntegralType::Logic))
+                }
                 None => None,
                 _ => return Err(self.error(ParseErrorKind::InvalidPort)),
             };
@@ -1959,6 +2069,7 @@ impl<'a> Parser<'a> {
         span: Span,
     ) -> Result<(Signedness, Option<VectorRange>), ParseError> {
         Ok(match net_type {
+            Some(PortNetType::Variable(ty)) => self.sv_integral_shape(ty, span)?,
             Some(PortNetType::Integer) => (Signedness::Signed, self.parse_optional_vector_range()?),
             Some(PortNetType::Time) => (
                 Signedness::Unsigned,
@@ -2064,7 +2175,11 @@ impl<'a> Parser<'a> {
             || !matches!(
                 net_type,
                 Some(
-                    PortNetType::Reg | PortNetType::Integer | PortNetType::Time | PortNetType::Real
+                    PortNetType::Reg
+                        | PortNetType::Variable(_)
+                        | PortNetType::Integer
+                        | PortNetType::Time
+                        | PortNetType::Real
                 )
             )
         {
@@ -2146,9 +2261,12 @@ impl<'a> Parser<'a> {
             }),
             // `time` is the unsigned 64-bit reg a module-level `time` declares;
             // the port's shape already says so.
-            PortNetType::Reg | PortNetType::Time => {
+            PortNetType::Reg | PortNetType::Time | PortNetType::Variable(_) => {
                 module.digital_variables.push(DigitalVariableDecl {
-                    kind: DigitalVariableKind::Reg,
+                    kind: match declaration.net_type {
+                        Some(PortNetType::Variable(ty)) => DigitalVariableKind::Integral(ty),
+                        _ => DigitalVariableKind::Reg,
+                    },
                     signedness: declaration.signedness,
                     range: declaration.range.clone(),
                     items,

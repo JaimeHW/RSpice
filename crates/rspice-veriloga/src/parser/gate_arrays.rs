@@ -111,7 +111,7 @@ impl<'a> Shapes<'a> {
                 .filter(|item| item.dimensions.is_empty())
             {
                 match variable.kind {
-                    DigitalVariableKind::Reg => {
+                    DigitalVariableKind::Reg | DigitalVariableKind::Integral(_) => {
                         declare(&mut shapes, &item.name, variable.range.as_ref());
                     }
                     DigitalVariableKind::Integer => {
