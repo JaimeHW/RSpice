@@ -472,6 +472,8 @@ pub struct StaticMatrix {
     /// Comparing one compact CSC value array is far cheaper than replaying a
     /// numeric factorization for constant-coefficient timesteps.
     klu_factored_values: Vec<Value>,
+    /// Rows which can contain a branch voltage drop at the current factors.
+    klu_voltage_drops: Vec<usize>,
     /// Numeric values in CSC(A^T) order for the Amesos row-CRS compatibility
     /// path. The immutable structure and source-value map live in
     /// `residual_layout`; this vector is reused without per-solve allocation.
@@ -900,6 +902,74 @@ enum RealSolveOp {
     Transpose,
 }
 
+// A branch equation Vp - Vn + d I = 0 can meet its relative residual
+// bound even when the entire drop is missing. In a mesh KCL alone then
+// puts no constraint on the circulating current. Track these equations
+// once per set of Circuit-LU factors, outside the repeated-solve path.
+#[derive(Debug, Clone, Copy)]
+struct VoltageDrop {
+    row: usize,
+    positive: usize,
+    negative: usize,
+    diagonal: Value,
+}
+
+impl VoltageDrop {
+    fn normal(row: usize, layout: &ResidualLayout, values: &[Value]) -> Option<Self> {
+        Self::read(row, &layout.row_ptr, &layout.col_idx, |i| {
+            values[layout.csc_idx[i]]
+        })
+    }
+
+    fn read(
+        row: usize,
+        offsets: &[usize],
+        columns: &[usize],
+        value: impl Fn(usize) -> Value,
+    ) -> Option<Self> {
+        let start = offsets[row];
+        let entries = &columns[start..offsets[row + 1]];
+        let [a, b, c] = *entries else { return None };
+        let (d, p, n) = if a == row {
+            (0, 1, 2)
+        } else if b == row {
+            (1, 0, 2)
+        } else if c == row {
+            (2, 0, 1)
+        } else {
+            return None;
+        };
+        let (positive, negative) = match (value(start + p), value(start + n)) {
+            (1., -1.) => (entries[p], entries[n]),
+            (-1., 1.) => (entries[n], entries[p]),
+            _ => return None,
+        };
+        Some(Self {
+            row,
+            positive,
+            negative,
+            diagonal: value(start + d),
+        })
+    }
+
+    fn unresolved(self, solution: &[Value], rhs: &[Value], require_residual: bool) -> bool {
+        if self.diagonal == 0. || rhs[self.row] != 0. {
+            return false;
+        }
+        let (p, n) = (solution[self.positive], solution[self.negative]);
+        let drop = self.diagonal * solution[self.row];
+        drop.abs() < Value::EPSILON.sqrt() * p.abs().min(n.abs())
+            && (!require_residual || p - n != -drop)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DropFactors<'a> {
+    Klu,
+    Faer,
+    Dense(&'a DenseFactors),
+}
+
 impl RealSolveOp {
     #[inline]
     fn for_circuit_lu(self, orientation: CircuitLuOrientation) -> Self {
@@ -961,13 +1031,36 @@ fn klu_numeric_action(
 
 /// Copy `values` to `kept` and say whether it held the same bits already.
 #[inline]
-fn keep_values(kept: &mut [Value], values: &[Value]) -> bool {
-    let mut changed = 0;
+fn keep_values(
+    kept: &mut Vec<Value>,
+    values: &[Value],
+    drops: &mut Vec<usize>,
+    layout: &ResidualLayout,
+) -> bool {
+    let initial = kept.len() != values.len();
+    if initial {
+        kept.resize(values.len(), 0.);
+    }
+    let (mut changed, mut unit) = (0, 0);
     for (kept, &value) in kept.iter_mut().zip(values) {
-        changed |= kept.to_bits() ^ value.to_bits();
+        let diff = kept.to_bits() ^ value.to_bits();
+        changed |= diff;
+        if value.abs() == 1. {
+            unit |= diff;
+        }
         *kept = value;
     }
-    changed == 0
+    // A new pair of opposite terminal coefficients can only appear if
+    // one has just become +/-1. Re-read each candidate at use, including
+    // its diagonal, which can change every Newton iteration.
+    if initial || unit != 0 {
+        drops.clear();
+        drops.extend(
+            (0..layout.row_ptr.len() - 1)
+                .filter(|&row| VoltageDrop::normal(row, layout, values).is_some()),
+        );
+    }
+    !initial && changed == 0
 }
 
 /// Whether [`StaticMatrix::solve_in_steps`] does what these options ask for.
@@ -1795,6 +1888,7 @@ fn stamped_system_scale(
 /// numbers: an inductor's current that has died away for hundreds of time
 /// constants is corrected by as much as it reads, over and over.
 const LEAST_CORRECTION: Value = Value::MIN_POSITIVE / Value::EPSILON;
+const MAX_CANCELLATION_STEPS: usize = 30;
 
 /// The corrections successive refinements gave the unknowns of one answer.
 ///
@@ -1936,7 +2030,6 @@ fn refine_cancelled_solution(
     unsettled: &mut Vec<Value>,
     operation: RealSolveOp,
 ) -> (usize, Value) {
-    const MAX_STEPS: usize = 30;
     const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
     stamped_system_scale(
         csc,
@@ -1975,7 +2068,7 @@ fn refine_cancelled_solution(
     let mut trail = CorrectionTrail::from_unrefined(solution);
     let mut last = Value::INFINITY;
     let mut steps = 0;
-    while steps < MAX_STEPS {
+    while steps < MAX_CANCELLATION_STEPS {
         let solved = match backend_operation {
             RealSolveOp::Normal => backend.solve(residual, correction),
             RealSolveOp::Transpose => backend.solve_transpose(residual, correction),
@@ -2911,6 +3004,7 @@ impl StaticMatrix {
             team: crate::SharedTeam::default(),
             partial_pivots: None,
             klu_factored_values: Vec::new(),
+            klu_voltage_drops: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options: self.solver_options,
             steps_allowed: self.steps_allowed,
@@ -3106,6 +3200,7 @@ impl StaticMatrix {
             team: crate::SharedTeam::default(),
             partial_pivots: None,
             klu_factored_values: Vec::new(),
+            klu_voltage_drops: Vec::new(),
             klu_oriented_values: Vec::new(),
             solver_options,
             steps_allowed: options_allow_steps(&solver_options),
@@ -3237,14 +3332,18 @@ impl StaticMatrix {
             backend.analyze(self.nrows, col_ptr, row_idx)?;
             backend.restore_numeric_checkpoint(numeric)?;
             restored.klu = Some(backend);
-            restored
-                .klu_factored_values
-                .clone_from(&checkpoint.klu_factored_values);
+            keep_values(
+                &mut restored.klu_factored_values,
+                &checkpoint.klu_factored_values,
+                &mut restored.klu_voltage_drops,
+                &restored.residual_layout,
+            );
         }
         self.lu = restored.lu;
         self.klu = restored.klu;
         self.partial_pivots = None;
         self.klu_factored_values = restored.klu_factored_values;
+        self.klu_voltage_drops = restored.klu_voltage_drops;
         self.klu_oriented_values = restored.klu_oriented_values;
         self.remainders = checkpoint.remainders;
         self.pivot_searches += 1;
@@ -4646,7 +4745,14 @@ impl StaticMatrix {
                 operation,
                 factorization,
             ) {
-                Ok(true) => return Ok(()),
+                Ok(true) => {
+                    if operation == RealSolveOp::Transpose || !self.klu_voltage_drops.is_empty() {
+                        for (b, x) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
+                            self.refine_voltage_drop(b, x, operation, DropFactors::Klu);
+                        }
+                    }
+                    return Ok(());
+                }
                 Ok(false) => {}
                 Err(error) => return Err(error),
             }
@@ -4670,6 +4776,7 @@ impl StaticMatrix {
             klu,
             team,
             klu_factored_values,
+            klu_voltage_drops,
             klu_oriented_values,
             solver_options,
             residual_scratch,
@@ -4721,8 +4828,12 @@ impl StaticMatrix {
             return if faithful { Err(error) } else { Ok(false) };
         }
         if action != KluNumericAction::Reuse && !values_current {
-            klu_factored_values.resize(values.len(), 0.0);
-            klu_factored_values.copy_from_slice(values);
+            keep_values(
+                klu_factored_values,
+                values,
+                klu_voltage_drops,
+                residual_layout,
+            );
         }
         let backend_operation = operation.for_circuit_lu(solver_options.circuit_lu_orientation);
         let solve_result = match backend_operation {
@@ -4956,6 +5067,9 @@ impl StaticMatrix {
             all_accepted
         };
         if accepted {
+            for (b, x) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
+                self.refine_voltage_drop(b, x, operation, DropFactors::Faer);
+            }
             return Ok(());
         }
         let mut refined = Vec::with_capacity(required);
@@ -5159,6 +5273,147 @@ impl StaticMatrix {
         self.phase_times.as_mut().map(std::mem::take)
     }
 
+    // Solve a correction with the large common voltage subtracted out.
+    // An already certified sparse answer is replaced only by another
+    // certified answer. A dense solve may need this to pass at all.
+    fn refine_voltage_drop(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut [Value],
+        operation: RealSolveOp,
+        factors: DropFactors<'_>,
+    ) -> bool {
+        let klu = matches!(factors, DropFactors::Klu);
+        if klu && self.solver_options.circuit_lu_robustness == CircuitLuRobustness::BackendFaithful
+        {
+            return false;
+        }
+        let unresolved = |row| {
+            let eq = match operation {
+                RealSolveOp::Normal => {
+                    VoltageDrop::normal(row, &self.residual_layout, &self.values)
+                }
+                RealSolveOp::Transpose => {
+                    VoltageDrop::read(row, self.csc.col_ptr(), self.csc.row_idx(), |i| {
+                        self.values[i]
+                    })
+                }
+            };
+            eq.is_some_and(|eq| eq.unresolved(solution, rhs, klu))
+        };
+        let weak = if klu && operation == RealSolveOp::Normal {
+            self.klu_voltage_drops.iter().copied().any(unresolved)
+        } else {
+            (0..rhs.len()).any(unresolved)
+        };
+        if !weak {
+            return false;
+        }
+        let mut residual = std::mem::take(&mut self.residual_scratch);
+        let mut candidate = std::mem::take(&mut self.klu_correction_scratch);
+        let mut intermediate = std::mem::take(&mut self.residual_gross_scratch);
+        let mut accepted = false;
+        let residual_of = |matrix: &Self, x: &[Value], r: &mut Vec<Value>| {
+            stamped_system_residual(
+                &matrix.csc,
+                &matrix.residual_layout,
+                &matrix.values,
+                &matrix.values_lo,
+                x,
+                rhs,
+                r,
+                operation,
+            )
+        };
+        let mut last = Value::INFINITY;
+        for step in 0..MAX_CANCELLATION_STEPS {
+            let current = if step == 0 {
+                &*solution
+            } else {
+                &intermediate[..]
+            };
+            if !residual_of(self, current, &mut residual)
+                || !match factors {
+                    DropFactors::Klu => self.klu.as_mut().is_some_and(|klu| {
+                        match operation.for_circuit_lu(self.solver_options.circuit_lu_orientation) {
+                            RealSolveOp::Normal => klu.solve(&residual, &mut candidate),
+                            RealSolveOp::Transpose => {
+                                klu.solve_transpose(&residual, &mut candidate)
+                            }
+                        }
+                        .is_ok()
+                    }),
+                    DropFactors::Faer => self
+                        .correct_on_faer_factors(&residual, &mut candidate, operation)
+                        .is_ok(),
+                    DropFactors::Dense(lu) => match lu.solve(residual.clone()) {
+                        Ok(delta) => {
+                            candidate = delta;
+                            true
+                        }
+                        Err(_) => false,
+                    },
+                }
+            {
+                break;
+            }
+            let mut largest: Value = 0.;
+            let mut changed = false;
+            for (value, &x) in candidate.iter_mut().zip(current) {
+                let delta = *value;
+                *value += x;
+                largest = largest.max(delta.abs());
+                changed |= *value != x;
+            }
+            // Even a one-ulp correction of the common voltage can uncover
+            // a smaller load. Follow changing answers while the corrections
+            // at least halve, with the same cap as a cancelled pivot.
+            if changed
+                && largest > LEAST_CORRECTION
+                && largest <= 0.5 * last
+                && step + 1 < MAX_CANCELLATION_STEPS
+            {
+                last = largest;
+                std::mem::swap(&mut intermediate, &mut candidate);
+                continue;
+            }
+            let mut certified = |matrix: &mut Self, x: &[Value], r: &mut Vec<Value>| {
+                componentwise_backward_error_with_layout(
+                    &matrix.csc,
+                    &matrix.residual_layout,
+                    &matrix.values,
+                    x,
+                    rhs,
+                    r,
+                    &mut intermediate,
+                    &mut matrix.residual_compensation_scratch,
+                    &mut matrix.residual_row_nnz_scratch,
+                    operation,
+                )
+                .is_ok_and(BackwardError::accepted)
+            };
+            if certified(self, &candidate, &mut residual) {
+                solution.copy_from_slice(&candidate);
+                accepted = true;
+            } else if let Some(projected) = zero_real_lu_remnants(&self.csc,&self.values,rhs,&candidate,operation)
+                // An unexcited loop can leave a trace however many times
+                // we cancel it. Only project if every stamped residual
+                // vanishes, so even a sub-ulp physical load is retained.
+                && residual_of(self,&projected,&mut residual)
+                && residual.iter().all(|&r| r==0.)
+                && certified(self,&projected,&mut residual)
+            {
+                solution.copy_from_slice(&projected);
+                accepted = true;
+            }
+            break;
+        }
+        self.residual_scratch = residual;
+        self.residual_gross_scratch = intermediate;
+        self.klu_correction_scratch = candidate;
+        accepted
+    }
+
     fn solve_real_into(
         &mut self,
         rhs: &[Value],
@@ -5167,6 +5422,9 @@ impl StaticMatrix {
         miss: CertificateMiss,
     ) -> Result<(), SolverError> {
         if self.solve_in_steps(rhs, solution, factorization, miss) {
+            if !self.klu_voltage_drops.is_empty() {
+                self.refine_voltage_drop(rhs, solution, RealSolveOp::Normal, DropFactors::Klu);
+            }
             return Ok(());
         }
         let solved = self.solve_sparse_real_into(rhs, solution, factorization, miss);
@@ -5221,7 +5479,12 @@ impl StaticMatrix {
         }
         let timing = self.phase_times.is_some();
         let started = phase_clock(timing);
-        if !keep_values(&mut self.klu_factored_values, &self.values) {
+        if !keep_values(
+            &mut self.klu_factored_values,
+            &self.values,
+            &mut self.klu_voltage_drops,
+            &self.residual_layout,
+        ) {
             if !backend.replay_in_steps(&self.values, miss == CertificateMiss::ReturnToNewton) {
                 self.klu_factored_values.clear();
                 return false;
@@ -5338,7 +5601,7 @@ impl StaticMatrix {
         );
         if solved.is_ok() {
             self.measure_correction(rhs, solution, |matrix, residual, correction| {
-                matrix.correct_on_faer_factors(residual, correction)
+                matrix.correct_on_faer_factors(residual, correction, RealSolveOp::Normal)
             });
         } else {
             self.remainders = tracking;
@@ -5363,29 +5626,44 @@ impl StaticMatrix {
         &mut self,
         residual: &[Value],
         correction: &mut Vec<Value>,
+        operation: RealSolveOp,
     ) -> Result<(), SolverError> {
         let Some(ws) = self.lu.as_mut().filter(|ws| !ws.factored_values.is_empty()) else {
             return Err(SolverError::SingularMatrix);
         };
+        let (input_scale, output_scale) = match operation {
+            RealSolveOp::Normal => (&ws.row_scale, &ws.col_scale),
+            RealSolveOp::Transpose => (&ws.col_scale, &ws.row_scale),
+        };
+        ws.rhs.resize_with(residual.len(), 1, |_, _| 0.);
         let scaled = ws.rhs.col_as_slice_mut(0);
-        for ((scaled, value), scale) in scaled.iter_mut().zip(residual).zip(&ws.row_scale) {
+        for ((scaled, value), scale) in scaled.iter_mut().zip(residual).zip(input_scale) {
             *scaled = value * scale;
         }
         // INVARIANT: see `solve_faer_operation_into_with_floors`. A non-empty
         // value cache proves this workspace contains a successful
         // factorization.
-        sparse_lu::LuRef::new_unchecked(&ws.symbolic, &ws.numeric).solve_in_place_with_conj(
-            Conj::No,
-            ws.rhs.as_mut(),
-            get_global_parallelism(),
-            MemStack::new(&mut ws.solve_mem),
-        );
+        let factors = sparse_lu::LuRef::new_unchecked(&ws.symbolic, &ws.numeric);
+        match operation {
+            RealSolveOp::Normal => factors.solve_in_place_with_conj(
+                Conj::No,
+                ws.rhs.as_mut(),
+                get_global_parallelism(),
+                MemStack::new(&mut ws.solve_mem),
+            ),
+            RealSolveOp::Transpose => factors.solve_transpose_in_place_with_conj(
+                Conj::No,
+                ws.rhs.as_mut(),
+                get_global_parallelism(),
+                MemStack::new(&mut ws.transpose_solve_mem),
+            ),
+        }
         correction.clear();
         correction.extend(
             ws.rhs
                 .col_as_slice(0)
                 .iter()
-                .zip(&ws.col_scale)
+                .zip(output_scale)
                 .map(|(value, scale)| value * scale),
         );
         Ok(())
@@ -5521,6 +5799,24 @@ impl StaticMatrix {
     }
 
     fn solve_faer_operation_into_with_floors(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        operation: RealSolveOp,
+        denominator_floor: Option<&[Value]>,
+        miss: CertificateMiss,
+    ) -> Result<(), SolverError> {
+        let answer =
+            self.solve_faer_equilibrated(rhs, solution, operation, denominator_floor, miss);
+        if matches!(answer, Ok(()) | Err(SolverError::InaccurateSolution(_)))
+            && self.refine_voltage_drop(rhs, solution, operation, DropFactors::Faer)
+        {
+            return Ok(());
+        }
+        answer
+    }
+
+    fn solve_faer_equilibrated(
         &mut self,
         rhs: &[Value],
         solution: &mut Vec<Value>,
@@ -5794,13 +6090,17 @@ impl StaticMatrix {
             }
         }
 
-        if miss == CertificateMiss::ReturnToNewton && operation == RealSolveOp::Normal {
-            for (value, &scale) in solution.iter_mut().zip(&ws.col_scale) {
-                *value *= scale;
-                if !value.is_finite() {
-                    return Err(SolverError::Overflow);
-                }
+        let solution_scale = match operation {
+            RealSolveOp::Normal => &ws.col_scale,
+            RealSolveOp::Transpose => &ws.row_scale,
+        };
+        for (value, &scale) in solution.iter_mut().zip(solution_scale) {
+            *value *= scale;
+            if !value.is_finite() {
+                return Err(SolverError::Overflow);
             }
+        }
+        if miss == CertificateMiss::ReturnToNewton && operation == RealSolveOp::Normal {
             newton_certificate_misses.record(backward_error, csc.nrows());
             return Ok(());
         }
@@ -5874,6 +6174,9 @@ impl StaticMatrix {
             any_pivots,
         )? {
             OrdinaryPivots::Answered => {
+                if operation == RealSolveOp::Transpose || !self.klu_voltage_drops.is_empty() {
+                    self.refine_voltage_drop(rhs, solution, operation, DropFactors::Klu);
+                }
                 if let Some(partial) = self.partial_pivots.as_mut() {
                     partial.ordinary_factors_answered();
                 }
@@ -6048,6 +6351,7 @@ impl StaticMatrix {
             klu,
             team,
             klu_factored_values,
+            klu_voltage_drops,
             klu_oriented_values,
             solver_options,
             residual_scratch,
@@ -6173,8 +6477,12 @@ impl StaticMatrix {
             return Ok(OrdinaryPivots::Refused);
         }
         if action != KluNumericAction::Reuse && !values_current {
-            klu_factored_values.resize(values.len(), 0.0);
-            klu_factored_values.copy_from_slice(values);
+            keep_values(
+                klu_factored_values,
+                values,
+                klu_voltage_drops,
+                residual_layout,
+            );
         }
         let backend_operation = operation.for_circuit_lu(solver_options.circuit_lu_orientation);
         let solve_started = phase_clock(timing);
@@ -6516,7 +6824,14 @@ impl StaticMatrix {
         self.refined_from_rounded_sums = false;
         let mut eliminated = rhs.to_vec();
         let factors = DenseFactors::eliminate(self.to_dense_real(), &mut eliminated)?;
-        let solution = self.certify_dense_solution(rhs, factors.back_substitute(&eliminated)?)?;
+        let mut solution = factors.back_substitute(&eliminated)?;
+        self.refine_voltage_drop(
+            rhs,
+            &mut solution,
+            RealSolveOp::Normal,
+            DropFactors::Dense(&factors),
+        );
+        let solution = self.certify_dense_solution(rhs, solution)?;
         if factors.lost_digits(&self.csc, &self.values) {
             self.remainders.keep_for_measurement();
             self.measure_correction(rhs, &solution, |_, residual, correction| {
@@ -11102,6 +11417,71 @@ mod tests {
             ),
             Err(SolverError::InvalidCircuit(_))
         ));
+    }
+
+    #[test]
+    fn weak_voltage_drops_still_divide_the_current_around_a_mesh() {
+        // Two series 1 ohm links in parallel with a 2 ohm link. All
+        // three node voltages round to the drive voltage. Either path
+        // can appear to take the whole 1 nA while KCL still passes.
+        let [a, b, c, v, r, s, t] = [0, 4, 6, 2, 1, 5, 3];
+        let mut entries = (0..7).map(|j| (j, j, 0.)).collect::<Vec<_>>();
+        entries.extend([(a, v, 1.), (v, a, 1.)]);
+        for (p, n, j, ohms) in [(a, b, r, 1.), (b, c, s, 1.), (a, c, t, 2.)] {
+            entries.extend([
+                (p, j, 1.),
+                (j, p, 1.),
+                (n, j, -1.),
+                (j, n, -1.),
+                (j, j, -ohms),
+            ]);
+        }
+        let mut rhs = [0.; 7];
+        rhs[v] = 1e8;
+        rhs[c] = -1e-9;
+        let check = |x: &[Value], sign: Value| {
+            for j in [r, s, t] {
+                assert!((x[j] - sign * 5e-10).abs() < 1e-20, "branch {j} {x:?}");
+            }
+        };
+        for backend in [RealSolverBackend::Klu, RealSolverBackend::Faer] {
+            let mut matrix = real_matrix_with_equations(7, &entries, RealSolveOp::Normal, backend);
+            check(&matrix.solve(&rhs).unwrap(), 1.);
+            check(&matrix.solve_dense(&rhs).unwrap(), 1.);
+            let checkpoint = matrix.capture_solver_checkpoint().unwrap();
+            matrix.restore_solver_checkpoint(&checkpoint).unwrap();
+            check(&matrix.solve(&rhs).unwrap(), 1.);
+            check(&matrix.solve_transpose(&rhs).unwrap(), 1.);
+            let both = [rhs, rhs.map(|v| -v)].concat();
+            let mut block = Vec::new();
+            matrix.solve_many_into(&both, 2, &mut block).unwrap();
+            check(&block[..7], 1.);
+            check(&block[7..], -1.);
+            matrix
+                .solve_many_transpose_into(&both, 2, &mut block)
+                .unwrap();
+            check(&block[..7], 1.);
+            check(&block[7..], -1.);
+            // Distinguish a real load, however small, from an unexcited
+            // loop at the same common voltage.
+            for load in [0., 1e-90] {
+                let mut small = rhs;
+                small[v] = 1e20;
+                small[c] = -load;
+                let x = matrix.solve(&small).unwrap();
+                for j in [r, s, t] {
+                    assert!(
+                        (x[j] - 0.5 * load).abs() <= load * 1e-11,
+                        "branch {j} {x:?}"
+                    );
+                }
+            }
+            // A fresh stamp changes the path ratio and must invalidate
+            // the old differential equation beside the reused factors.
+            matrix.add(t, t, -4.);
+            let next = matrix.solve(&rhs).unwrap();
+            assert!((next[r] - 7.5e-10).abs() < 1e-20 && (next[t] - 2.5e-10).abs() < 1e-20);
+        }
     }
 
     #[test]
