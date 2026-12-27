@@ -752,6 +752,20 @@ fn a_stopped_run_leaves_its_host_every_row_it_accepted() {
     }
 }
 
+/// However early a run is stopped, its host gets the rows, unless its result starts later than
+/// the run came.
+#[test]
+fn a_run_stopped_early_leaves_its_rows_unless_its_result_had_not_started() {
+    for (start_time, keeps) in [(0.0, true), (33.3e-6, false)] {
+        let stop = StopAt::time(5e-6);
+        let (result, left) = run_for_host(DECK, &config(300e-6, start_time, None), &stop);
+        assert!(matches!(result, Err(SimulationError::Aborted)));
+        let (seen, last) = stop.seen();
+        assert!(seen > 0 && last < 33.3e-6, "stopped at {last:e} s");
+        assert_eq!(left.is_some(), keeps, "start {start_time:e}, {seen} points");
+    }
+}
+
 /// A run that fails leaves its host the rows up to the failure, the last point before it
 /// included: here a load with no operating point once its supply passes 1 V.
 #[test]
