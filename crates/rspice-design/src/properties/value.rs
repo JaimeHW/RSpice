@@ -25,6 +25,9 @@ pub fn parse_number_source(
 fn in_stated_unit<'a>(def: &PropertyDefinition, text: &'a str) -> std::borrow::Cow<'a, str> {
     let trimmed = text.trim();
     match def.unit.as_deref() {
+        // In a tesla field, the trailing T names the unit. Parse any
+        // preceding prefix normally. Expressions still use the original text.
+        Some("T") => std::borrow::Cow::Borrowed(trimmed.strip_suffix('T').unwrap_or(trimmed)),
         Some(unit)
             if matches!(
                 property_quantity_kind(def),
@@ -149,6 +152,31 @@ fn value_for_property_schema(def: &PropertyDefinition, value_si: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::properties::PropertyType;
+
+    #[test]
+    fn saturation_field_accepts_tesla_without_treating_it_as_tera() {
+        let ms = crate::properties::PropertyCatalog::shared()
+            .get(crate::schematic::component_type::ComponentType::SaturableInductor)
+            .and_then(|sheet| sheet.get("ms"))
+            .unwrap();
+        let read = |def: &PropertyDefinition, text: &str| {
+            parse_number_source(def, text, Default::default(), Default::default()).unwrap()
+        };
+        for text in ["0.4", "0.4T", "0.4 T", "400mT"] {
+            assert_eq!(read(ms, text), PropertyValue::number(0.4));
+        }
+        let locale = UiNumberLocale {
+            decimal_separator: Some(','),
+        };
+        assert_eq!(
+            parse_number_source(ms, "0,4T", Default::default(), locale),
+            Ok(PropertyValue::number(0.4))
+        );
+        assert_eq!(read(ms, "satT"), PropertyValue::expression("satT"));
+        assert_eq!(read(ms, "{0.4T}"), PropertyValue::number(4e11));
+        let resistance = PropertyDefinition::new("r").with_unit("Ω");
+        assert_eq!(read(&resistance, "0.4T"), PropertyValue::number(4e11));
+    }
 
     #[test]
     fn literal_and_expression_scales_follow_the_parameter_language() {
