@@ -5831,12 +5831,26 @@ fn canonical_model_cache_intern(
             let _ = writeln!(out, "{pad}let ddt_state = self.stamp_state.as_mut();");
         }
         if wants.ddt_derivative {
+            // Frozen AC uses the scaled coefficient in stamp_reactive, not
+            // the transient tangent. That intermediate may overflow even at
+            // a finite bias. The ddt call still validates its primal input.
+            // Explicit terminal charges retain the routed charge arithmetic.
+            let invalid_input = if !artifact.metadata.terminal_charges()
+                && self
+                    .frequency
+                    .iter()
+                    .any(|entry| entry.power.ddt > 0 && entry.extended.is_some())
+            {
+                "(!input.is_finite() && ctx.integration_operators_enabled())"
+            } else {
+                "!input.is_finite()"
+            };
             let _ = writeln!(
                 out,
                 "{pad}let ddt_derivative_coefficients = self.ddt_coefficients;\n\
                  {pad}let ddt_derivative = |slot: usize, primal: f64, input: f64| -> f64 {{\n\
                  {pad}    let result = if ctx.integration_operators_enabled() && !ddt_derivative_coefficients.active {{ Ok(0.0) }}\n\
-                 {pad}    else if !primal.is_finite() || !input.is_finite() {{\n\
+                 {pad}    else if !primal.is_finite() || {invalid_input} {{\n\
                  {pad}        Err(GeneratedDdtCandidateError::NonFiniteInput {{ field: \"derivative operands\" }})\n\
                  {pad}    }} else if !ctx.integration_operators_enabled() {{ Ok(0.0) }} else {{\n\
                  {pad}        evaluate_generated_ddt_derivative(ddt_derivative_coefficients, ddt_state.ddt_initialized[slot], input)\n\

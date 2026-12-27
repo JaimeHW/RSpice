@@ -2715,6 +2715,86 @@ assert!((actual-({expected:?}f64)).abs()<=1e-14*({expected:?}f64).abs(),"{{respo
 }
 
 #[test]
+fn generated_ac_distinguishes_independent_input_scales_from_a_rounded_gain() {
+    for (index, (operator, samples)) in [
+        (
+            "ddt(a*(b*V(p,n)))",
+            [
+                (1e-250, 1e300, 1e-200),
+                (1e250, 1e-300, 1e200),
+                (1e-160, 1e300, 1e-20),
+            ],
+        ),
+        (
+            "idt(a*(b*V(p,n)),0)",
+            [
+                (1e-250, 1e-300, -1e-200),
+                (1e250, 1e300, -1e200),
+                (0., 1., 0.),
+            ],
+        ),
+        (
+            "idt(V(p,n)/b/a,0)",
+            [
+                (1e250, 1e-300, -1e-200),
+                (1e-250, 1e300, -1e200),
+                (1., 2., -0.5),
+            ],
+        ),
+        (
+            "idt(a*b*V(p,n),0)",
+            [
+                (1e-250, 1e-300, 0.),
+                (1e-160, 1e-300, -(1e-160 * 1e-160) / 1e-300),
+                (1., 2., -0.5),
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("scaled operator input {index}");
+        let source = format!(
+            "module m(p,n); inout p,n; electrical p,n;
+            parameter real a=1,b=1; real x;
+            analog begin x={operator}; I(p,n)<+x; end endmodule"
+        );
+        let (state, stamp, noise) = generated_parts(&source, &name);
+        let integral = operator.starts_with("idt");
+        let main = format!(
+            r#"
+runtime::set_dynamic_operators_enabled(false);
+let mut instance=device::state::Instance::new(&[0,1]);
+for (gain,omega,expected) in {samples:?} {{
+    runtime::clear_evaluation_error();
+    instance.set_parameter("a",gain).unwrap();
+    instance.set_parameter("b",gain).unwrap();
+    instance.finalize_parameters().unwrap();
+    let ctx=runtime::GeneratedEvalContext{{voltages:&[0.,0.],temperature:123.}};
+    instance.stamp(&ctx,&mut runtime::GeneratedStamper::default());
+    runtime::FREQUENCY_OMEGA.store((omega as f64).to_bits(), std::sync::atomic::Ordering::SeqCst);
+    let mut response=[0.;6];
+    instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper{{sink:Some(&mut response)}});
+    assert!(!ctx.evaluation_failed());
+    assert!((response[0]-expected).abs()<=1e-14*expected.abs(),"{{gain}} {{response:?}}");
+    if {integral} {{
+        runtime::FREQUENCY_OMEGA.store(0, std::sync::atomic::Ordering::SeqCst);
+        instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper::default());
+        assert_eq!(ctx.evaluation_failed(),expected!=0.,"integral drive at gain {{gain}}");
+    }} else if gain>1. {{
+        let invalid=runtime::GeneratedEvalContext{{voltages:&[1.,0.],temperature:123.}};
+        instance.stamp(&invalid,&mut runtime::GeneratedStamper::default());
+        assert!(invalid.evaluation_failed(),"overflow of the authored charge must still fail");
+    }}
+}}
+"#
+        );
+        run_generated_main(&name, &state, &stamp, &noise, &main)
+            .unwrap_or_else(|report| panic!("{operator}: {report}"));
+    }
+}
+
+#[test]
 fn generated_deep_product_rules_reuse_the_last_bias_in_ac() {
     // At bias each update maps zero to zero with slope one. Shared product
     // rules therefore leave a*b*s² intact even when a*b underflows in f64.

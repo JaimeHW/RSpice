@@ -811,7 +811,43 @@ struct Activity<'a> {
 }
 
 impl Activity<'_> {
-    fn driven(&mut self, input: ValueId, lane: Option<u32>) -> ValueId {
+    fn driven(&mut self, mut input: ValueId, lane: Option<u32>) -> ValueId {
+        // The coefficient emitter carries independent tangent gains in
+        // extended range. Do not decide that an integral is undriven just
+        // because their binary64 product rounded to zero. Only peel packed
+        // scales: an authored scalar a*b in (a*b)*V has already rounded,
+        // whereas a*(b*V) applies two independent scales to the seed.
+        let mut active = self.one;
+        while let CfgValueKind::LaneScalar {
+            op: op @ (CfgBinaryOp::Mul | CfgBinaryOp::Div),
+            input: previous,
+            scalar,
+        } = self.function.value(input).kind
+        {
+            if matches!(self.function.value(previous).kind, CfgValueKind::LaneSplat(v) if v.abs() == 1.)
+            {
+                break;
+            }
+            let gain = if op == CfgBinaryOp::Div {
+                // A finite denominator cannot turn a unit seed into zero.
+                // Keep an authored infinite denominator undriven.
+                self.push(CfgValueKind::Binary {
+                    op,
+                    left: self.one,
+                    right: scalar,
+                })
+            } else {
+                scalar
+            };
+            let present = self.nonzero(gain, None);
+            active = self.binary(CfgBinaryOp::Mul, active, present);
+            input = previous;
+        }
+        let source = self.nonzero(input, lane);
+        self.binary(CfgBinaryOp::Mul, active, source)
+    }
+
+    fn nonzero(&mut self, input: ValueId, lane: Option<u32>) -> ValueId {
         let value = self.function.value(input);
         if let CfgValueKind::RealConstant(x) | CfgValueKind::LaneSplat(x) = value.kind {
             return if x == 0. { self.zero } else { self.one };
