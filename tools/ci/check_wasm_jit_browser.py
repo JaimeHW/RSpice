@@ -49,7 +49,8 @@ EXPECTED_STAMPS = 20000
 # fit the same frame. Check missing state and bounds, then prove that the
 # fixture detects a worker which silently drops just this tangent.
 # ABI 27 adds a remainder quotient and a scaled exponential tail.
-EXPECTED_WASM_JIT_ABI_VERSION = 27
+# ABI 28 adds tangent products, comparisons and checked readbacks.
+EXPECTED_WASM_JIT_ABI_VERSION = 28
 EXPECTED_ABI_CHECKS = 83
 
 # The page runs on a real clock, so the runner cannot bound it with

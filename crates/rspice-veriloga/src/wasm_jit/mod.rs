@@ -89,7 +89,9 @@ use wasmparser::{Encoding, ExternalKind, Imports, Operator, Parser, Payload, Typ
 /// Version 26 adds unary helper opcodes 119 and 120 for expm1 and ln1p.
 /// Version 27 adds binary helpers 204 for the real remainder quotient and
 /// 205 for the scaled exponential tail.
-pub const WASM_JIT_ABI_VERSION: u32 = 27;
+/// Version 28 adds product and comparison helpers 252 and 253, and
+/// distinguishes derivative results from primal readbacks in helper 340.
+pub const WASM_JIT_ABI_VERSION: u32 = 28;
 
 /// Version of the deterministic encoder. It participates in cache identity
 /// independently of the ABI because code layout may change without changing
@@ -233,7 +235,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 90 retains weak slopes between opposing uses of one value.
 /// Version 91 retains local parameter order and per-call initialization.
 /// Version 92 rebuilds filter coefficient vectors and their indexed reads.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 92;
+/// Version 93 separates derivative readbacks, comparisons and tangent products.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 93;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

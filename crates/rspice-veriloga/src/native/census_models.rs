@@ -87,7 +87,8 @@ use shipped_catalog::{ShippedModel, shipped_catalog, shipped_manifest, shipped_m
 /// Version 6 tracks the dynamic output of coupled Laplace states.
 /// Version 7 carries AC quadrature in CompiledModel and HIR.
 /// Version 8 includes the Verilog-AMS digital math variants of canonical IR 211.
-const CACHE_SCHEMA_VERSION: u32 = 8;
+// Version 9 includes dynamic derivative and probe metadata.
+const CACHE_SCHEMA_VERSION: u32 = 9;
 
 const CACHE_DIR_NAME: &str = "veriloga-census-cache";
 

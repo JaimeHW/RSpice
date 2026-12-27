@@ -54,7 +54,8 @@ use std::sync::OnceLock;
 /// Version 23 carries independent resistive and reactive Jacobian dependencies.
 /// Version 24 publishes resettable integral inputs and passes the accepted
 /// timer endpoint through the evaluation context.
-const STORED_IMAGE_FORMAT: u32 = 24;
+// Version 25 encodes AC readbacks and tangent product helper calls.
+const STORED_IMAGE_FORMAT: u32 = 25;
 
 /// A compiled native image another process can install.
 ///

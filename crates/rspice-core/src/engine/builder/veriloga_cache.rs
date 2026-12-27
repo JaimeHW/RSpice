@@ -637,7 +637,8 @@ use super::*;
 // Version 226 tracks array selection and replication in sampled and continuous filters.
 // Version 227 rebuilds typed routine frames, indexed updates and time scopes.
 // Version 228 rebinds package functions and rebuilds final and coverage sites.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 228;
+// Version 229 preserves dynamic derivatives and their AC probe inputs.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 229;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
