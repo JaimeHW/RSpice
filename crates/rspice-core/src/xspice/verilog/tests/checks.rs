@@ -158,6 +158,8 @@ module w(input c, input d, input e);
   specify
     $period(posedge c &&& c, 5, n);
     $hold(posedge c &&& e, d, 2, m);
+    $period(posedge c &&& (c & c), 5);
+    $hold(posedge c &&& (c & e), d, 2);
   endspecify
 endmodule
 module t;
@@ -175,7 +177,9 @@ endmodule"#,
         &[],
     );
     let mut expected = violations("$hold(posedge c &&& e, d, 2)", &[11]);
+    expected.extend(violations("$hold(posedge c &&& (c & e), d, 2)", &[11]));
     expected.extend(violations("$period(posedge c &&& c, 5)", &[12]));
+    expected.extend(violations("$period(posedge c &&& (c & c), 5)", &[12]));
     assert_eq!(warnings(&report), expected);
     assert_eq!(stdout(&report), "1 1\n");
 }

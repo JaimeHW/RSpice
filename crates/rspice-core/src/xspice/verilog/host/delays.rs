@@ -367,11 +367,12 @@ impl DigitalHost {
         };
         let before = checks.next_deadline();
         let violations = checks.note(
+            &self.plan,
             &self.store,
             drained,
             tick,
-            self.plan.timing.precision_exponent,
-        );
+            &mut self.monitor_scratch,
+        )?;
         self.report_violations(violations);
         self.rearm_check_timer(before)
     }

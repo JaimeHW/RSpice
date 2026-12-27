@@ -3228,6 +3228,9 @@ pub struct TimingCheckEvent {
     pub condition: Option<TimingCheckCondition>,
 }
 
+/// Prefix of a synthetic net carrying a timing check's condition expression.
+pub(crate) const CHECK_CONDITION_PREFIX: &str = "specify$tc";
+
 /// A timing check condition (IEEE 1364-2005 section 15.6): an expression,
 /// `~` it, or it compared with a scalar constant, on the least significant
 /// bit of the expression.

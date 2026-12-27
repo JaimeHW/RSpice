@@ -635,6 +635,16 @@ pub struct DigitalSignal {
 }
 
 impl DigitalSignal {
+    /// A timing condition the parser represented by a synthetic driver.
+    pub fn is_timing_condition_expression(&self) -> bool {
+        self.synthetic
+            && self
+                .name
+                .rsplit('.')
+                .next()
+                .is_some_and(|name| name.starts_with(crate::ast::CHECK_CONDITION_PREFIX))
+    }
+
     /// The range this signal's bits are named over.
     ///
     /// [`VectorBounds::SCALAR`] for a signal declared without one, which has

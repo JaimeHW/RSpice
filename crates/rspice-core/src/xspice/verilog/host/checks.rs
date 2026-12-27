@@ -169,6 +169,8 @@ impl Window {
 struct CheckTables {
     checks: Vec<Check>,
     by_signal: BTreeMap<DigitalSignalId, Vec<usize>>,
+    /// Condition expressions lowered to synthetic continuous drivers.
+    expressions: BTreeMap<DigitalSignalId, DigitalProcessId>,
     /// The timer-based `$timeskew` and `$fullskew` checks, by index.
     timed: Vec<usize>,
 }
@@ -198,9 +200,9 @@ pub(super) struct CheckState {
 pub(super) struct TimingChecks {
     tables: Arc<CheckTables>,
     states: Vec<CheckState>,
-    /// Scratch for one dispatch round. Only signals used as conditions
-    /// have a slot, and no sampled levels survive the round.
-    levels: BTreeMap<DigitalSignalId, Option<FourStateBit>>,
+    /// Scratch for one round. Only conditions and their inputs have a slot
+    /// for the transition which superseded their value at the sampled edge.
+    earlier: BTreeMap<DigitalSignalId, Option<usize>>,
     events: Vec<(usize, Events)>,
 }
 
@@ -250,10 +252,11 @@ impl TimingChecks {
             return None;
         }
         let precision = plan.timing.precision_exponent;
-        let mut levels = BTreeMap::new();
+        let mut earlier = BTreeMap::new();
         let mut tables = CheckTables {
             checks: Vec::with_capacity(plan.delays.checks.len()),
             by_signal: BTreeMap::new(),
+            expressions: BTreeMap::new(),
             timed: Vec::new(),
         };
         for (index, check) in plan.delays.checks.iter().enumerate() {
@@ -279,7 +282,7 @@ impl TimingChecks {
             .into_iter()
             .flatten()
             {
-                levels.insert(condition.signal, None);
+                earlier.insert(condition.signal, None);
             }
             for signal in
                 std::iter::once(check.reference.signal).chain(data.map(|data| data.signal))
@@ -310,10 +313,27 @@ impl TimingChecks {
                 tables.timed.push(index);
             }
         }
+        let computed = |signal| plan.signals[usize::from(signal)].is_timing_condition_expression();
+        if earlier.keys().copied().any(computed) {
+            for driver in &plan.drivers {
+                let signal = driver.id.signal;
+                if !earlier.contains_key(&signal) || !computed(signal) {
+                    continue;
+                }
+                tables.expressions.insert(signal, driver.process);
+                if let Some(inputs) =
+                    &plan.processes[usize::from(driver.process)].static_sensitivity
+                {
+                    for input in &inputs.terms {
+                        earlier.insert(input.signal, None);
+                    }
+                }
+            }
+        }
         Some(Self {
             states: vec![CheckState::default(); tables.checks.len()],
             tables: Arc::new(tables),
-            levels,
+            earlier,
             events: Vec::new(),
         })
     }
@@ -367,68 +387,83 @@ impl TimingChecks {
     /// The store holds the final values. Walk backwards, undoing each write
     /// *after* taking its events so a condition on the clock sees the new
     /// level. All three passes then see the same sampled conditions.
-    fn sample(&mut self, store: &DigitalSignalStore, drained: &[SignalTransition]) {
-        let replay = drained.len() > 1 && !self.levels.is_empty();
-        for transition in drained.iter().rev() {
+    fn sample(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        store: &DigitalSignalStore,
+        drained: &[SignalTransition],
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<(), DigitalRunError> {
+        let replay = drained.len() > 1 && !self.earlier.is_empty();
+        for (position, transition) in drained.iter().enumerate().rev() {
             if let Some(checks) = self.tables.by_signal.get(&transition.signal) {
-                let holds = |condition: Option<DigitalCheckCondition>| {
-                    condition.is_none_or(|condition| {
-                        let level = self.levels[&condition.signal]
-                            .or_else(|| store.value(condition.signal).map(|value| value.bit(0)));
-                        match level {
-                            Some(FourStateBit::Zero) => !condition.enabling,
-                            Some(FourStateBit::One) => condition.enabling,
-                            _ => condition.unknown_enables,
-                        }
-                    })
-                };
-                let counts = |event: DigitalCheckEvent| {
-                    changed(&event, transition) && holds(event.condition)
+                let mut sample = EdgeSample {
+                    store,
+                    drained,
+                    earlier: &self.earlier,
+                    plan,
+                    expressions: &self.tables.expressions,
+                    drive: None,
+                    invalid: false,
                 };
                 for &index in checks.iter().rev() {
                     let check = &self.tables.checks[index];
-                    let events = Events {
-                        reference: counts(check.reference),
-                        data: check.data.is_some_and(counts),
-                        trailing: check.trailing.is_some_and(counts),
-                        stamps: holds(check.timestamp),
-                        checks: holds(check.timecheck),
+                    let mut counts = |event: Option<DigitalCheckEvent>| match event {
+                        Some(event) if changed(&event, transition) => {
+                            sample.holds(event.condition, scratch)
+                        }
+                        _ => Ok(false),
                     };
-                    if events.reference || events.data || events.trailing {
-                        self.events.push((index, events));
+                    let reference = counts(Some(check.reference))?;
+                    let data = counts(check.data)?;
+                    let trailing = counts(check.trailing)?;
+                    if !reference && !data && !trailing {
+                        continue;
                     }
+                    let events = Events {
+                        reference,
+                        data,
+                        trailing,
+                        stamps: sample.holds(check.timestamp, scratch)?,
+                        checks: sample.holds(check.timecheck, scratch)?,
+                    };
+                    self.events.push((index, events));
                 }
             }
-            if replay
-                && let Some(level) = self.levels.get_mut(&transition.signal)
-                && let TransitionValues::FourState { previous, .. } = &transition.values
-            {
-                *level = Some(previous.bit(0));
+            if replay && let Some(slot) = self.earlier.get_mut(&transition.signal) {
+                *slot = Some(position);
             }
         }
         if replay {
             for transition in drained {
-                if let Some(level) = self.levels.get_mut(&transition.signal) {
-                    *level = None;
+                if let Some(slot) = self.earlier.get_mut(&transition.signal) {
+                    *slot = None;
                 }
             }
         }
+        Ok(())
     }
 
     /// Take a round's transitions at `tick`, and return the violations they
     /// make, in check order within each pass.
     pub(super) fn note(
         &mut self,
+        plan: &CanonicalDigitalPlan,
         store: &DigitalSignalStore,
         drained: &[SignalTransition],
         tick: u64,
-        precision: i8,
-    ) -> Vec<Violation> {
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<Vec<Violation>, DigitalRunError> {
+        let precision = plan.timing.precision_exponent;
         // A timer due by now has elapsed before this round's events, so the
         // order the host takes the timer's wakeup and the round in does not
         // matter.
         let mut violations = self.expire(tick, precision);
-        self.sample(store, drained);
+        if let Err(error) = self.sample(plan, store, drained, scratch) {
+            self.earlier.values_mut().for_each(|slot| *slot = None);
+            self.events.clear();
+            return Err(error);
+        }
         // The `$fullskew` checks whose reference event this round was a
         // timecheck event, which therefore stamps nothing.
         let mut timechecked = BTreeSet::new();
@@ -455,7 +490,7 @@ impl TimingChecks {
             }
         }
         self.events.clear();
-        violations
+        Ok(violations)
     }
 
     /// Each check's last event ticks, in plan order.
@@ -516,6 +551,108 @@ impl TimingChecks {
             });
         }
         violations
+    }
+}
+
+/// Read the operands as they stood at the edge. The synthetic wire's
+/// scheduled update may be a delta later, so capture the expression's
+/// drive locally without publishing a second write to the design.
+struct EdgeSample<'a> {
+    plan: &'a CanonicalDigitalPlan,
+    expressions: &'a BTreeMap<DigitalSignalId, DigitalProcessId>,
+    store: &'a DigitalSignalStore,
+    drained: &'a [SignalTransition],
+    earlier: &'a BTreeMap<DigitalSignalId, Option<usize>>,
+    drive: Option<(DigitalSignalId, FourStateBit)>,
+    invalid: bool,
+}
+
+impl EdgeSample<'_> {
+    fn holds(
+        &mut self,
+        condition: Option<DigitalCheckCondition>,
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<bool, DigitalRunError> {
+        let Some(condition) = condition else {
+            return Ok(true);
+        };
+        let signal = condition.signal;
+        let level = if let Some(&process) = self.expressions.get(&signal) {
+            self.store
+                .evaluator()
+                .sample_timing_driver(self.plan, process, self, scratch)
+                .map_err(|error| evaluation_error("a timing check condition".into(), error))?;
+            let Some((_, level)) = self
+                .drive
+                .take()
+                .filter(|(net, _)| !self.invalid && *net == signal)
+            else {
+                return Err(DigitalRunError::Compile {
+                    detail: "a timing check condition must be a pure expression".into(),
+                });
+            };
+            level
+        } else {
+            self.value(signal)
+                .map_or(FourStateBit::Unknown, |value| value.bit(0))
+        };
+        Ok(match level {
+            FourStateBit::Zero => !condition.enabling,
+            FourStateBit::One => condition.enabling,
+            _ => condition.unknown_enables,
+        })
+    }
+
+    fn previous(&self, signal: DigitalSignalId) -> Option<&TransitionValues> {
+        let index = (*self.earlier.get(&signal)?)?;
+        Some(&self.drained[index].values)
+    }
+
+    fn value(&self, signal: DigitalSignalId) -> Option<&FourStateValue> {
+        match self.previous(signal) {
+            Some(TransitionValues::FourState { previous, .. }) => Some(previous),
+            _ => self.store.value(signal),
+        }
+    }
+}
+
+impl DigitalEnvironment for EdgeSample<'_> {
+    fn read_signal(&self, signal: DigitalSignalId) -> Option<FourStateValue> {
+        self.value(signal).cloned()
+    }
+    fn read_real_signal(&self, signal: DigitalSignalId) -> Option<f64> {
+        match self.previous(signal) {
+            Some(TransitionValues::Real { previous, .. }) => Some(*previous),
+            _ => self.store.read_real_signal(signal),
+        }
+    }
+    fn read_clock(&self) -> Option<rspice_veriloga::canonical_ir::DigitalClock> {
+        self.store.read_clock()
+    }
+    fn read_analog_potential(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        self.store.read_analog_potential(probe)
+    }
+    fn read_analog_flow(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        self.store.read_analog_flow(probe)
+    }
+    fn read_analog_variable(&self, probe: DigitalAnalogProbeId) -> Option<f64> {
+        self.store.read_analog_variable(probe)
+    }
+    fn drive_signal(&mut self, drive: DigitalDrive) {
+        let level = (drive.driver.signal, drive.value.bit(0));
+        self.invalid |= self.drive.replace(level).is_some();
+    }
+    fn write_signal(&mut self, _: DigitalSignalId, _: FourStateValue) {
+        self.invalid = true;
+    }
+    fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
+        self.invalid = true;
+    }
+    fn drive_real_signal(&mut self, _: DigitalRealDrive) {
+        self.invalid = true;
+    }
+    fn defer_update(&mut self, _: DigitalDeferredUpdate) {
+        self.invalid = true;
     }
 }
 

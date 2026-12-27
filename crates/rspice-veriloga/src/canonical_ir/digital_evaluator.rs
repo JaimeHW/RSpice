@@ -164,6 +164,26 @@ impl DigitalEvaluator {
         Ok(scratch.values.pop().expect("an evaluation's one result"))
     }
 
+    /// Sample a timing condition's synthetic continuous driver. The caller
+    /// captures its single drive in a read-only view of the edge. The driver
+    /// may end or suspend waiting for its inputs after issuing that drive.
+    pub fn sample_timing_driver<E: DigitalEnvironment>(
+        &self,
+        plan: &CanonicalDigitalPlan,
+        process: DigitalProcessId,
+        environment: &mut E,
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<(), DigitalEvalError> {
+        sealed(plan)?;
+        let site = DigitalSite::Process(usize::from(process));
+        let process = plan
+            .process(process)
+            .ok_or(DigitalEvalError::ProcessNotInPlan(process))?;
+        let evaluation = DigitalEvaluation::of(site, plan, process, &[]);
+        self.evaluate(&evaluation, environment, &mut Vec::new(), scratch)
+            .map(|_| ())
+    }
+
     /// Run a `$strobe`/`$monitor` argument function (IEEE 1364-2005 sections
     /// 17.1.2 and 17.1.3): evaluate the arguments now, in the monitor region,
     /// and hand them to the environment through the site's own task call.

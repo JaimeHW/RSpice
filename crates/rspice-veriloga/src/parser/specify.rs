@@ -23,10 +23,6 @@ use smol_str::SmolStr;
 /// only by convention, as a primitive instance's nets do.
 const CONDITION_PREFIX: &str = "specify$if";
 
-/// The prefix of the net a timing check condition other than one signal
-/// drives, named as [`CONDITION_PREFIX`]'s are.
-const CHECK_CONDITION_PREFIX: &str = "specify$tc";
-
 fn refusal(context: &str, found: impl Into<String>, span: Span) -> ParseError {
     ParseError::new(
         ParseErrorKind::UnsupportedConstruct {
