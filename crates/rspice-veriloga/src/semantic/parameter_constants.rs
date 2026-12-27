@@ -277,8 +277,17 @@ impl SemanticAnalyzer {
                 node,
                 Expression::Digital(DigitalExpr::Xnor(_) | DigitalExpr::ArithmeticShiftRight(_))
             );
+            // Guards, logical operands, shift counts and other expressions
+            // without an assignment context still have their own width.
+            // Leave literals without a numeric context intact. A discrete
+            // comparison still needs the original fill, X and Z bits.
+            let self_determined = digital
+                || matches!(
+                    node,
+                    Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
+                );
             let sized = context
-                .or_else(|| digital.then_some(shape))
+                .or_else(|| self_determined.then_some(shape))
                 .filter(|_| !shape.real)
                 .map(|parent| {
                     integral((shape.width.max(parent.width), shape.signed && parent.signed))
@@ -454,9 +463,20 @@ impl SemanticAnalyzer {
                     pending.push((&mut *conditional.then_expr, c, None));
                     pending.push((&mut *conditional.else_expr, c, None));
                 }
+                Expression::Call(call) => {
+                    // A user function sizes each input when binding it to
+                    // the formal. An integer input can widen a packed sum.
+                    if self.user_function_for_call(call).is_none() {
+                        let target = shape.real.then_some(REAL);
+                        for arg in &mut call.args {
+                            pending.push((arg, target, None));
+                        }
+                    }
+                }
                 Expression::SystemFunction(function) => {
-                    let target =
-                        matches!(function.name.as_str(), "$itor" | "$rtoi").then_some(REAL);
+                    let target = (matches!(function.name.as_str(), "$itor" | "$rtoi")
+                        || Self::analog_math_name(function).is_some())
+                    .then_some(REAL);
                     for arg in &mut function.args {
                         pending.push((arg, target, None));
                     }

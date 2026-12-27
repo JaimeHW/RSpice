@@ -316,6 +316,33 @@ fn packed_arithmetic_is_sized_before_conversion_to_real() {
 }
 
 #[test]
+fn packed_guards_counts_and_math_arguments_use_their_own_width() {
+    for (body, expected) in [
+        ("if (s) y=9; else y=1;", 1.0),
+        ("y=0; repeat(s) y=y+1;", 0.0),
+        ("y=0; for(i=0;(s)&&i<2;i=i+1) y=y+1;", 0.0),
+        ("y=0; while((s)&&y<2) y=y+1;", 0.0),
+        ("y=(s) ? 3:4;", 4.0),
+        ("y=(s) || 0;", 0.0),
+        ("y=!(s);", 1.0),
+        ("y=1 << (s);", 1.0),
+        ("y=sqrt(s);", 0.0),
+        ("y=$sqrt(s);", 0.0),
+        ("y=abs(s);", 0.0),
+        ("y=wide(s);", 256.0),
+    ] {
+        for sum in ["8'd255+8'd1", "(V(u)>0?8'd255:8'd1)+8'd1"] {
+            let body = body.replace("(s)", &format!("({sum})"));
+            let f = model(
+                "real y; integer i; analog function real wide; input v; integer v; wide=v; endfunction",
+                &format!("{body} I(p)<+y;"),
+            );
+            check(&mut f.device("X", &[1, 2]), 1.0, expected, 0.0);
+        }
+    }
+}
+
+#[test]
 fn packed_operands_in_defaults_use_the_inferred_parameter_type() {
     for (literal, first, second) in [("3.5", 1.75, 2.5), ("3", 1.0, 2.0)] {
         let f = model(

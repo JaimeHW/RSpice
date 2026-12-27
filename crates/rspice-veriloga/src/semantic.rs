@@ -5055,6 +5055,20 @@ impl SemanticAnalyzer {
             )));
         }
 
+        // Both static trip-count analysis and runtime loop lowering must
+        // see the same widths. Size once before testing the first iteration.
+        let mut sized = std::borrow::Cow::Borrowed(for_stmt);
+        if let Some(init) = self.size_analog_operands(&for_stmt.init, counter_type) {
+            sized.to_mut().init = init;
+        }
+        if let Some(condition) = self.size_analog_operands(&for_stmt.condition, ValueType::Unknown)
+        {
+            sized.to_mut().condition = condition;
+        }
+        if let Some(update) = self.size_analog_operands(&for_stmt.update.value, counter_type) {
+            sized.to_mut().update.value = update;
+        }
+        let for_stmt = sized.as_ref();
         let init = self.lower_expression_without_side_effects(&for_stmt.init, "for-loop init")?;
         let init_value = self.constant_loop_assignment(&init, counter_type);
         if let Some(value) = init_value
@@ -9480,8 +9494,8 @@ impl SemanticAnalyzer {
     /// A math function of IEEE 1364-2005 section 17.11.2 (LRM 2.4 table 9-11
     /// admits each in analog code), as the analog math function of the same
     /// meaning.
-    fn analog_math_call(function: &SystemFunction) -> Option<Expression> {
-        let name = match function.name.as_str() {
+    fn analog_math_name(function: &SystemFunction) -> Option<&str> {
+        Some(match function.name.as_str() {
             "$log10" => "log10",
             name @ ("$ln" | "$exp" | "$sqrt" | "$pow" | "$floor" | "$ceil" | "$sin" | "$cos"
             | "$tan" | "$asin" | "$acos" | "$atan" | "$atan2" | "$hypot" | "$sinh"
@@ -9489,7 +9503,11 @@ impl SemanticAnalyzer {
                 &name[1..]
             }
             _ => return None,
-        };
+        })
+    }
+
+    fn analog_math_call(function: &SystemFunction) -> Option<Expression> {
+        let name = Self::analog_math_name(function)?;
         Some(Expression::Call(CallExpr {
             resolved_builtin: true,
             name: name.into(),
