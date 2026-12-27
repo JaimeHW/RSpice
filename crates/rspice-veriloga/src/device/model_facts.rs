@@ -35,6 +35,7 @@ pub(super) struct ModelFacts {
     limits_output_rate: OnceLock<bool>,
     final_step_feeds_equations: OnceLock<bool>,
     in_place_steps: OnceLock<(InPlaceSteps, Box<[usize]>)>,
+    pub(super) point_tasks: OnceLock<bool>,
     plain_evaluation: OnceLock<bool>,
     linear_equations: OnceLock<Option<super::LinearEquations>>,
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
@@ -60,6 +61,7 @@ impl ModelFacts {
             limits_output_rate: OnceLock::new(),
             final_step_feeds_equations: OnceLock::new(),
             in_place_steps: OnceLock::new(),
+            point_tasks: OnceLock::new(),
             plain_evaluation: OnceLock::new(),
             linear_equations: OnceLock::new(),
             #[cfg(not(any(

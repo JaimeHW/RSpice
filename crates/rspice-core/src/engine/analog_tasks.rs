@@ -434,7 +434,7 @@ impl Engine {
         for state in states.iter_mut() {
             state
                 .circuit
-                .accept_veriloga_analysis_point()
+                .accept_frequency_candidate()
                 .map_err(SimulationError::Circuit)?;
         }
         Self::publish_pending_model_finish(abort, pending)?;

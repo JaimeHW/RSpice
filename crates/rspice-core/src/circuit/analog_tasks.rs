@@ -62,12 +62,44 @@ impl CircuitData {
         warnings
     }
 
+    /// Held digital state has no trial to commit at a frequency point. Only
+    /// the analog halves that produced a task journal need acceptance here.
+    pub(crate) fn accept_frequency_candidate(&mut self) -> Result<(), String> {
+        #[cfg(feature = "veriloga")]
+        for host in &self.mixed_signal_hosts {
+            let device = host.analog_device();
+            if device.has_point_analog_tasks() {
+                host.validate_analog_task_delivery()
+                    .map_err(|e| e.to_string())?;
+                device.validate_advance_state().map_err(|error| {
+                    format!(
+                        "mixed Verilog-AMS instance '{}' frequency acceptance failed: {error}",
+                        host.instance_name()
+                    )
+                })?;
+            }
+        }
+        self.accept_veriloga_analysis_point()?;
+        #[cfg(feature = "veriloga")]
+        for host in &mut self.mixed_signal_hosts {
+            if host.analog_device().has_point_analog_tasks() {
+                host.analog_device_mut().apply_validated_advance_state();
+            }
+        }
+        Ok(())
+    }
+
     /// Point-level host effects require publication in sweep order.
     pub(crate) fn has_point_analog_tasks(&self) -> bool {
         #[cfg(feature = "veriloga")]
         if self
             .veriloga_devices
             .iter_waiting()
+            .chain(
+                self.mixed_signal_hosts
+                    .iter()
+                    .map(|host| host.analog_device()),
+            )
             .any(|device| device.has_point_analog_tasks())
         {
             return true;
@@ -88,7 +120,12 @@ impl CircuitData {
         analysis: u8,
     ) -> Result<(), String> {
         #[cfg(feature = "veriloga")]
-        for device in self.veriloga_devices.iter_mut() {
+        for device in self.veriloga_devices.iter_mut().chain(
+            self.mixed_signal_hosts
+                .iter_mut()
+                .filter(|host| host.analog_device().has_point_analog_tasks())
+                .map(|host| host.analog_device_mut()),
+        ) {
             device
                 .try_update_all_voltages(solution)
                 .and_then(|()| {

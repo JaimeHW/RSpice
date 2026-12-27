@@ -24,13 +24,22 @@ const T_NOM: f64 = 300.15;
 
 #[test]
 fn noise_finish_preserves_ordered_results_and_final_step_for_both_outputs() {
+    for digital in ["", "integer d; initial d=0;"] {
+        check_finish_noise(digital);
+    }
+}
+
+fn check_finish_noise(digital: &str) {
     let model = write_model(
         "accepted_finish_noise.va",
-        r#"
+        &format!(
+            r#"`timescale 1ns/1ps
+
 module finish_noise(p,n);
 inout p,n; electrical p,n;
 parameter integer finish_op=0, finish_early=1;
 real count;
+{digital}
 analog begin
     @(initial_step("noise")) begin count=1; if (finish_op) $finish(1); end
     @(final_step("noise")) begin count=count+1; $finish(2); end
@@ -38,7 +47,8 @@ analog begin
     I(p,n)<+1e-3*V(p,n);
     I(p,n)<+white_noise(count*1e-18,"finish_source");
 end
-endmodule"#,
+endmodule"#
+        ),
     );
     let quiet = write_model("accepted_finish_qres.va", QUIET_RES);
     let frequencies = [

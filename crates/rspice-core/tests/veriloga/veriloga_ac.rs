@@ -68,15 +68,24 @@ endmodule"#,
 
 #[test]
 fn sp_frequency_finish_retains_every_port_and_noise_at_the_final_state() {
+    for digital in ["", "integer d; initial d=0;"] {
+        check_sp_frequency_finish(digital);
+    }
+}
+
+fn check_sp_frequency_finish(digital: &str) {
     let frequencies = (1..=13)
         .map(|index| f64::from(index) * 10.0)
         .collect::<Vec<_>>();
     let model = write_model(
         "sp_frequency_finish",
-        r#"module sp_frequency_finish(p,n);
+        &format!(
+            r#"`timescale 1ns/1ps
+module sp_frequency_finish(p,n);
 inout p,n; electrical p,n;
 parameter integer finish_phase=1, finish_early=1;
 real count;
+{digital}
 analog begin
     @(initial_step) count=1;
     @(final_step) begin
@@ -90,7 +99,8 @@ analog begin
     I(p,n)<+count*0.02*V(p,n);
     I(p,n)<+white_noise(4*1.380649e-23*$temperature*count*0.02, "thermal");
 end
-endmodule"#,
+endmodule"#
+        ),
     );
     for (phase, do_noise, source) in [
         (0, false, "V"),
@@ -601,19 +611,29 @@ endmodule"#,
 
 #[test]
 fn ac_finish_retains_the_point_and_runs_final_step_in_sweep_order() {
+    for digital in ["", "integer d; initial d=0;"] {
+        check_finish_frequency(digital);
+    }
+}
+
+fn check_finish_frequency(digital: &str) {
     let model = write_model(
         "finish_frequency",
-        r#"module finish_frequency(p,n);
+        &format!(
+            r#"`timescale 1ns/1ps
+module finish_frequency(p,n);
 inout p,n; electrical p,n;
 parameter integer finish_early=1;
 real count;
+{digital}
 analog begin
     @(initial_step("ac")) count=1;
     @(final_step("ac")) begin count=count+1; $finish(2); end
     if (finish_early && analysis("ac") && !analysis("static") && count==1) $finish(1);
     I(p,n)<+count*1e-3*V(p,n);
 end
-endmodule"#,
+endmodule"#
+        ),
     );
     let frequencies = [
         10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1e3, 2e3, 5e3, 1e4, 1e5, 5e5, 1e6,
