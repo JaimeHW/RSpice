@@ -20,6 +20,7 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     has_unsaved_changes_fresh, results_unsaved,
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+use rspice_app_sheets::workbench::app::actions::sheets::sheet_count;
 use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{ComponentType, Point};
@@ -220,6 +221,53 @@ fn a_design_edit_after_a_run_is_unsaved_and_a_save_keeps_both() {
         parts + 1,
         "the edit is in the file"
     );
+    remove(&path);
+}
+
+/// A part placed on a drawing of two sheets, then a run of it, then Save:
+/// the results are of the drawing being saved, and the file holds the part,
+/// the sheets and the run.
+#[test]
+fn a_drawing_of_two_sheets_edited_and_run_is_saved_with_its_run() {
+    let (mut user, path) = saved_example("run-results-sheets");
+    user.app.execute_command_key(SheetsCommand::NewSheet.key());
+    user.settle();
+    user.app.execute_command_key(ids::SAVE);
+    user.settle();
+    assert_unmarked(&user, "after the sheet is saved");
+
+    user.app
+        .execute_command_key(SheetsCommand::PreviousSheet.key());
+    user.settle();
+    let parts = user.app.state.model.schematic.document().components.len();
+    user.place(ComponentType::Resistor, Point::new(400, 400));
+    user.settle();
+    run(&mut user);
+    user.app.execute_command_key(ids::SAVE);
+    user.wait_for("the save", |app| app.state.platform.results_save.is_none());
+    user.settle();
+    let project = user.app.state.model.workspace.content.project.name();
+    assert_eq!(
+        user.app
+            .state
+            .prompt_text()
+            .map(|said| said.trim_end_matches('\u{a0}').to_owned()),
+        Some(format!("Saved {project}"))
+    );
+    assert_unmarked(&user, "after Save");
+    written(&mut user);
+    let ran = run_ids(&user.app);
+    assert_eq!(ran.len(), 1);
+    drop(user);
+
+    let again = reopened(&path);
+    assert_eq!(run_ids(&again), ran, "the run is in the file");
+    assert_eq!(
+        again.state.model.schematic.document().components.len(),
+        parts + 1,
+        "the part is in the file"
+    );
+    assert_eq!(sheet_count(&again.state), 2, "so are both sheets");
     remove(&path);
 }
 
