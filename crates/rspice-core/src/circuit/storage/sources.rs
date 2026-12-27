@@ -769,20 +769,49 @@ impl VoltageSources {
     /// At a knot or a repeated boundary the trial samples stay authoritative.
     #[cfg(feature = "veriloga")]
     pub(crate) fn pwl_interval(&self, source: usize, at: Value) -> Option<[(Value, Value); 2]> {
-        let crate::netlist::SourceSpec::Pwl { points, delay, .. } =
-            inline_pwl(self.source_specs.get(source)?.as_ref()?)?
+        let crate::netlist::SourceSpec::Pwl {
+            points,
+            delay,
+            repeat_from,
+            ..
+        } = inline_pwl(self.source_specs.get(source)?.as_ref()?)?
         else {
             return None;
         };
         if at <= *delay || !self.pwl_records.get(source)?.sorted {
             return None;
         }
-        let i = pwl_segment(points, at - delay, true)?;
+        let first = points.first()?.0;
+        let last = points.last()?.0;
+        let shifted = at - delay;
+        let local = crate::numerics::pwl_repeated_time(shifted, first, last, *repeat_from);
+        let i = pwl_segment(points, local, true)?;
         let (t0, v0) = points[i];
         let (t1, v1) = points[i + 1];
+        // Use the same represented clocks as source breakpoints. Otherwise
+        // a repeated ramp gets re-interpolated from rounded trial voltages
+        // and simultaneous ADC arrivals can split at an HDL half-tick.
+        let (t0, t1) = if shifted > last {
+            let (start, period) = crate::numerics::pwl_repeat_geometry(first, last, *repeat_from)?;
+            let cycle = ((shifted - local) / period).round();
+            let clock = |t| {
+                crate::numerics::pwl_event_clock(
+                    t + delay,
+                    start + delay,
+                    last + delay,
+                    period,
+                    cycle,
+                )
+            };
+            if at <= clock(start) || at >= clock(last) {
+                return None;
+            }
+            (clock(t0), clock(t1))
+        } else {
+            (t0 + delay, t1 + delay)
+        };
         let offset = self.steady_offsets.get(source).copied().unwrap_or_default();
-        (t0 + delay < at && at < t1 + delay)
-            .then_some([(t0 + delay, v0 + offset), (t1 + delay, v1 + offset)])
+        (t0 < at && at < t1).then_some([(t0, v0 + offset), (t1, v1 + offset)])
     }
 
     pub fn new() -> Self {

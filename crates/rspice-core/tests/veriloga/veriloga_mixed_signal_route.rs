@@ -6229,6 +6229,23 @@ endmodule
         assert_eq!(edge("lsb") == edge("msb"), !skew, "{deck}");
         assert_eq!(bad.len(), 1 + usize::from(skew), "{deck}{bad:?}");
     }
+
+    // Equal arrival times halfway between ticks must stay equal on
+    // subsequent repetitions of a shallow PWL ramp. Keep a real 125 fs skew.
+    for (peak, skew) in [("20.25n", false), ("20.25025n", true)] {
+        let deck = format!(
+            "* repeated ramps\n.param vcc=2\nV1 fast 0 pwl(0 0 20n 2 40n 0) r=0\n\
+             V2 slow 0 pwl(0 0.984375 {peak} 1.015625 40n 0.984375) r=0\n\
+             AF [fast] [lsb] adcf\nAS [slow] [msb] adcs\n\
+             .model adcf adc_bridge(in_low=1 in_high=1 rise_delay=162.5p fall_delay=162.5p)\n\
+             .model adcs adc_bridge(in_low=1 in_high=1 rise_delay=37.5p fall_delay=37.5p)\n\
+             X1 msb lsb bad atomic_adc\nRbad bad 0 1k\n.va \"{}\" atomic_adc\n.end\n",
+            model.deck_path()
+        );
+        let result = run(&deck, 80e-9, 5e-9);
+        let bad = result.digital_trace_named("bad").unwrap();
+        assert_eq!(bad.len(), 1 + usize::from(skew), "{deck}{bad:?}");
+    }
 }
 
 #[test]
