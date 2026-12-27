@@ -126,6 +126,47 @@ impl ProjectWorkspace {
         Ok(next_revision)
     }
 
+    /// Take the project's own settings back from `saved`: its name and
+    /// description, configurations, rule deck, preferred values, page setups
+    /// and drawing-sheet settings. Every drawing keeps what it holds, its
+    /// sheets with it.
+    pub fn restore_configuration_from(
+        &mut self,
+        saved: Self,
+    ) -> Result<(), ProjectConfigurationMutationError> {
+        let mut design_management = (*self.design_management).clone();
+        design_management
+            .restore_settings_from(&saved.design_management)
+            .map_err(invalid_design_management)?;
+        // A run names the project revision it was made at, so the project goes on from the latest
+        // one given out, not from the saved one.
+        let mut project = saved.project;
+        project.raise_revision(self.project.revision());
+        project.advance_revision()?;
+        *self.design_management = design_management;
+        self.project = project;
+        self.configuration_sets = saved.configuration_sets;
+        self.design_rules = saved.design_rules;
+        self.standard_value_series = saved.standard_value_series;
+        self.hardcopy_setups = saved.hardcopy_setups;
+        self.hardcopy_source_sets = saved.hardcopy_source_sets;
+        Ok(())
+    }
+
+    /// Take the sheets of the drawing `reference` back from `saved`.
+    pub fn restore_sheets_from(
+        &mut self,
+        reference: &CellViewRef,
+        saved: &Self,
+    ) -> Result<(), ProjectConfigurationMutationError> {
+        let mut design_management = (*self.design_management).clone();
+        design_management
+            .restore_sheets_from(&reference.key(), &saved.design_management)
+            .map_err(invalid_design_management)?;
+        *self.design_management = design_management;
+        Ok(())
+    }
+
     /// Commit a validated page setup through the project dirty lifecycle.
     /// Re-saving byte-identical settings is a no-op and does not manufacture
     /// an unsaved project change.

@@ -356,23 +356,41 @@ pub struct SchematicDocumentContent<'a> {
     documentation_shapes: &'a [rspice_design::schematic::documentation_shape::DocumentationShape],
     junctions: &'a [rspice_design::schematic::net_label::Junction],
     probes: &'a [rspice_design::schematic::probe::SchematicProbe],
+    waivers: &'a rspice_design::drc::DrcWaivers,
 }
 
 impl<'a> From<&'a SchematicDocument> for SchematicDocumentContent<'a> {
     fn from(schematic: &'a SchematicDocument) -> Self {
+        let SchematicDocument {
+            components,
+            wires,
+            buses,
+            bus_taps,
+            design_notes,
+            documentation_shapes,
+            probes,
+            grid_size,
+            document_policy,
+            net_labels,
+            junctions,
+            // Worked out again from the wires and the parts' pins.
+            connections: _,
+            waivers,
+        } = schematic;
         Self {
-            schema_version: 5,
-            grid_size: schematic.grid_size,
-            document_policy: schematic.document_policy,
-            components: &schematic.components,
-            wires: &schematic.wires,
-            buses: &schematic.buses,
-            bus_taps: &schematic.bus_taps,
-            net_labels: &schematic.net_labels,
-            design_notes: &schematic.design_notes,
-            documentation_shapes: &schematic.documentation_shapes,
-            junctions: &schematic.junctions,
-            probes: &schematic.probes,
+            schema_version: 6,
+            grid_size: *grid_size,
+            document_policy: *document_policy,
+            components,
+            wires,
+            buses,
+            bus_taps,
+            net_labels,
+            design_notes,
+            documentation_shapes,
+            junctions,
+            probes,
+            waivers,
         }
     }
 }
@@ -390,11 +408,21 @@ pub struct ViewDocumentContent<'a> {
 
 impl<'a> From<&'a rspice_design::library::View> for ViewDocumentContent<'a> {
     fn from(view: &'a rspice_design::library::View) -> Self {
+        let rspice_design::library::View {
+            name,
+            view_type,
+            metadata,
+            // Where the view is kept, whether it is unsaved and when it was
+            // last saved are no part of what it holds.
+            file_path: _,
+            modified: _,
+            saved_at: _,
+        } = view;
         Self {
             schema_version: 1,
-            name: &view.name,
-            view_type: view.view_type,
-            metadata: &view.metadata,
+            name,
+            view_type: *view_type,
+            metadata,
         }
     }
 }
@@ -453,49 +481,81 @@ pub(crate) fn library_catalog_digest(libraries: &impl Serialize) -> Result<Conte
     digest(&value)
 }
 
-/// Design management's share of the configuration document. Which sheet of
-/// each cell view is in view is where the reader stands, not what the project
-/// holds: it is saved with the project, as the library browser's selection
-/// is, but moving between sheets leaves the project unmodified.
+/// Design management's share of the configuration document: the drawing
+/// sheet settings every drawing shares. Each drawing's own sheets are owned
+/// by its cell view's document ([`sheets_digest`]), and the catalog's
+/// revision is a concurrency coordinate.
 pub(crate) fn design_management_digest(
     design_management: &impl Serialize,
 ) -> Result<ContentDigest, String> {
     let mut value = serde_json::to_value(design_management).map_err(|error| error.to_string())?;
-    if let Some(catalogs) = value
-        .pointer_mut("/sheet_catalogs")
-        .and_then(|v| v.as_object_mut())
-    {
-        for catalog in catalogs.values_mut() {
-            if let Some(catalog) = catalog.as_object_mut() {
-                catalog.remove("active_sheet_id");
-            }
-        }
+    if let Some(catalog) = value.as_object_mut() {
+        catalog.remove("sheet_catalogs");
+        catalog.remove("revision");
     }
     digest(&value)
 }
 
-/// The configuration document from its four shares: the project
-/// descriptor, the library catalog, the configuration sets and design
-/// management. Each share is digested on its own, so a change to one leaves
-/// the others' digests standing.
-pub(crate) fn configuration_digest(
-    descriptor: ContentDigest,
-    catalog: ContentDigest,
-    configuration_sets: ContentDigest,
-    design_management: ContentDigest,
-) -> ContentDigest {
+/// A drawing's sheets, as its cell view's document holds them: `null` for a
+/// drawing with none of its own. Which sheet is in view is where the reader
+/// stands, not what the project holds: it is saved with the project, as the
+/// library browser's selection is, but moving between sheets leaves the
+/// drawing unmodified. How many times the sheets were changed is a
+/// concurrency coordinate.
+pub(crate) fn sheets_digest(sheets: Option<&impl Serialize>) -> Result<ContentDigest, String> {
+    let Some(sheets) = sheets else {
+        return digest(&());
+    };
+    let mut value = serde_json::to_value(sheets).map_err(|error| error.to_string())?;
+    if let Some(catalog) = value.as_object_mut() {
+        catalog.remove("active_sheet_id");
+        catalog.remove("revision");
+    }
+    digest(&value)
+}
+
+/// What the configuration document holds, each share digested on its own, so
+/// a change to one leaves the others' digests standing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConfigurationShares {
+    pub descriptor: ContentDigest,
+    pub catalog: ContentDigest,
+    pub configuration_sets: ContentDigest,
+    pub design_management: ContentDigest,
+    pub design_rules: ContentDigest,
+    /// The preferred-value series and the page setups.
+    pub settings: ContentDigest,
+}
+
+/// The configuration document from its shares.
+pub(crate) fn configuration_digest(shares: ConfigurationShares) -> ContentDigest {
+    let ConfigurationShares {
+        descriptor,
+        catalog,
+        configuration_sets,
+        design_management,
+        design_rules,
+        settings,
+    } = shares;
     composed(
-        b"rspice-project-configuration\0v2\0",
-        &[descriptor, catalog, configuration_sets, design_management],
+        b"rspice-project-configuration\0v3\0",
+        &[
+            descriptor,
+            catalog,
+            configuration_sets,
+            design_management,
+            design_rules,
+            settings,
+        ],
     )
 }
 
-/// A cell view document from its three shares: the drawing, the view entry
-/// and the project source it owns, each digested as the value or `null`. An
-/// edit to the drawing leaves the other two standing, and an edit to the
-/// library leaves the drawing's.
-pub(crate) fn cell_view_digest(parts: &[ContentDigest; 3]) -> ContentDigest {
-    composed(b"rspice-cell-view-document\0v2\0", parts)
+/// A cell view document from its four shares: the drawing, the view entry,
+/// the project source it owns and the drawing's sheets, each digested as the
+/// value or `null`. An edit to the drawing leaves the others standing, and an
+/// edit to the library leaves the drawing's.
+pub(crate) fn cell_view_digest(parts: &[ContentDigest; 4]) -> ContentDigest {
+    composed(b"rspice-cell-view-document\0v3\0", parts)
 }
 
 fn composed(tag: &[u8], parts: &[ContentDigest]) -> ContentDigest {

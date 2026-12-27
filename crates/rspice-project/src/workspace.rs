@@ -21,6 +21,7 @@ use rspice_vocabulary::product::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod catalog;
+mod content;
 mod errors;
 mod hierarchy;
 mod library_parts;
@@ -29,6 +30,7 @@ mod operations;
 mod plan_data;
 mod reference_changes;
 mod reference_preparation;
+pub(crate) use content::WorkspaceContent;
 pub use errors::*;
 pub use hierarchy::ProjectHierarchy;
 pub use library_parts::LibraryImage;

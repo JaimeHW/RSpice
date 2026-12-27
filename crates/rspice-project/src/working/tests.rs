@@ -415,4 +415,64 @@ fn held_document_digests_follow_each_edit_as_a_capture_would() {
         changed,
         vec![ProjectDocumentId::CellView(active_reference.clone())]
     );
+
+    // The rule deck and the preferred values: the project's configuration.
+    workspace
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::FloatingNode,
+            rspice_design::drc::DrcSeverity::Error,
+        )
+        .unwrap();
+    stamps.0 += 1;
+    let (changed, _) = step(&workspace, &active, &libraries, &context, stamps);
+    assert_eq!(changed, vec![ProjectDocumentId::ProjectConfiguration]);
+    workspace.standard_value_series = rspice_vocabulary::quantity::ESeries::E96;
+    stamps.0 += 1;
+    let (changed, _) = step(&workspace, &active, &libraries, &context, stamps);
+    assert_eq!(changed, vec![ProjectDocumentId::ProjectConfiguration]);
+
+    // A drawing's sheets: that drawing. The sheet in view is no content.
+    for name in ["Main", "Power"] {
+        let mut sheets = (*workspace.design_management).clone();
+        if name == "Main" {
+            sheets
+                .bootstrap_for_cell_view(&other.key(), name, [])
+                .unwrap();
+        } else {
+            let catalog = sheets.sheet_catalog_mut(&other.key()).unwrap();
+            catalog
+                .create_sheet_with_page_format(
+                    rspice_design_model::design_management::SheetDefinition {
+                        name: name.to_owned(),
+                    },
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+        }
+        *workspace.design_management = sheets;
+        stamps.0 += 1;
+        let (changed, _) = step(&workspace, &active, &libraries, &context, stamps);
+        assert_eq!(changed, vec![ProjectDocumentId::CellView(other.clone())]);
+    }
+    let catalog = workspace
+        .design_management
+        .sheet_catalog_mut(&other.key())
+        .unwrap();
+    let in_view = catalog.active().map(|sheet| sheet.id());
+    let elsewhere = catalog
+        .sheets()
+        .iter()
+        .map(|sheet| sheet.id())
+        .find(|id| Some(*id) != in_view)
+        .unwrap();
+    catalog.set_active(elsewhere).unwrap();
+    stamps.0 += 1;
+    let (changed, _) = step(&workspace, &active, &libraries, &context, stamps);
+    assert_eq!(
+        changed,
+        Vec::new(),
+        "looking at another sheet edits nothing"
+    );
 }

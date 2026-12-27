@@ -198,6 +198,59 @@ impl DesignManagementCatalog {
         self.update_drawing_sheet_settings(expected_revision, settings)
     }
 
+    /// Take the project's drawing-sheet settings back from `saved`. Every
+    /// drawing keeps its own sheets, of which those that follow the project's
+    /// default format follow the one taken back.
+    pub fn restore_settings_from(&mut self, saved: &Self) -> Result<(), DesignManagementError> {
+        let mut candidate = self.clone();
+        candidate.drawing_sheet_settings = saved.drawing_sheet_settings.clone();
+        for catalog in candidate.sheet_catalogs.values_mut() {
+            catalog
+                .refresh_inherited_page_formats(&candidate.drawing_sheet_settings.default_format)?;
+        }
+        self.publish_restored(candidate)
+    }
+
+    /// Take the sheets of one drawing back from `saved`: none, when the
+    /// drawing had none.
+    pub fn restore_sheets_from(
+        &mut self,
+        cell_view_key: &str,
+        saved: &Self,
+    ) -> Result<(), DesignManagementError> {
+        let key = canonical_cell_view_key(cell_view_key)?;
+        let mut candidate = self.clone();
+        match saved.sheet_catalogs.get(&key) {
+            Some(catalog) => {
+                let mut catalog = catalog.clone();
+                catalog.refresh_inherited_page_formats(
+                    &candidate.drawing_sheet_settings.default_format,
+                )?;
+                candidate.sheet_catalogs.insert(key, catalog);
+            }
+            None => {
+                candidate.sheet_catalogs.remove(&key);
+            }
+        }
+        self.publish_restored(candidate)
+    }
+
+    /// Put `candidate`, this catalog with something taken back from a saved
+    /// one, in its place as its next revision, when it differs.
+    fn publish_restored(&mut self, mut candidate: Self) -> Result<(), DesignManagementError> {
+        if candidate == *self {
+            return Ok(());
+        }
+        candidate.revision = next_revision(
+            self.revision,
+            "design management catalog",
+            "catalog".to_owned(),
+        )?;
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
     pub fn ensure_sheet_catalog(
         &mut self,
         cell_view_key: &str,

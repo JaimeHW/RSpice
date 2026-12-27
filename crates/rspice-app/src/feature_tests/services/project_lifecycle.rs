@@ -211,9 +211,31 @@ fn reverting_the_project_configuration_restores_its_exact_catalogs() {
         state.model.workspace.content.configuration_sets,
         baseline.file.workspace.configuration_sets
     );
+    let designs = |state: &AppState| (*state.model.workspace.content.design_management).clone();
     assert_eq!(
-        state.model.workspace.content.design_management,
-        baseline.file.workspace.design_management
+        designs(&state).drawing_sheet_settings(),
+        baseline
+            .file
+            .workspace
+            .design_management
+            .drawing_sheet_settings()
+    );
+    assert!(
+        designs(&state)
+            .sheet_catalog("user/top/schematic")
+            .is_some(),
+        "the drawing's own sheets are not the settings' to take back"
+    );
+    revert_document(
+        &mut state,
+        ProjectDocumentId::CellView(CellViewRef::new("user", "top", "schematic")),
+    )
+    .expect("revert the drawing");
+    assert!(
+        designs(&state)
+            .sheet_catalog("user/top/schematic")
+            .is_none(),
+        "the drawing had no sheets of its own"
     );
     snapshot(&state).expect("reverted state remains valid");
 }
@@ -892,9 +914,27 @@ fn native_save_and_revert_preserve_exact_configuration_catalog() {
         state.model.workspace.content.configuration_sets,
         persisted.file.workspace.configuration_sets
     );
+    let sheets = |designs: &rspice_app_state::state::DesignManagementCatalog| {
+        designs
+            .sheet_catalog("user/top/schematic")
+            .expect("sheet catalog")
+            .clone()
+    };
     assert_eq!(
-        state.model.workspace.content.design_management,
-        persisted.file.workspace.design_management
+        sheets(&state.model.workspace.content.design_management)
+            .sheets()
+            .len(),
+        2,
+        "the drawing's unsaved sheet stays"
+    );
+    revert_document(
+        &mut state,
+        ProjectDocumentId::CellView(CellViewRef::new("user", "top", "schematic")),
+    )
+    .expect("revert the drawing");
+    assert_eq!(
+        sheets(&state.model.workspace.content.design_management),
+        sheets(&persisted.file.workspace.design_management)
     );
     assert_eq!(
         state

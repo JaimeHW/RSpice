@@ -1,11 +1,13 @@
 //! Canonical document fingerprint collection for save and dirty-state comparison.
 
 use super::{
-    DocumentFingerprints, ProjectDocumentId, ResultFingerprintCache, SchematicDocumentContent,
-    ViewDocumentContent, cell_view_digest, configuration_digest, design_management_digest, digest,
-    library_catalog_digest, project_descriptor_digest, reference_from_key, result_fingerprint,
+    ConfigurationShares, DocumentFingerprints, ProjectDocumentId, ResultFingerprintCache,
+    SchematicDocumentContent, ViewDocumentContent, cell_view_digest, configuration_digest,
+    design_management_digest, digest, library_catalog_digest, project_descriptor_digest,
+    reference_from_key, result_fingerprint, sheets_digest,
 };
-use crate::{ProjectExecutionContext, ProjectFile, ProjectWorkspace};
+use crate::workspace::WorkspaceContent;
+use crate::{ProjectExecutionContext, ProjectFile};
 use rspice_design::deck::DeckText;
 use rspice_design::library::View;
 use rspice_design::project_sources::{
@@ -98,79 +100,99 @@ fn document_digests_with_results_cache(
         observe(&DOCUMENT_DIGESTS);
         documents.insert(id, digest);
     };
-    let workspace = &project.workspace;
+    let ProjectFile {
+        workspace,
+        libraries,
+        simulation_results,
+        result_signal_sets,
+        execution_context,
+        // The format a save writes, whatever the file was read as.
+        version: _,
+        // What this load found, which is never written.
+        simulation_results_warning: _,
+        load_repair_warning: _,
+        // Edits not in the project's own documents: the libraries kept in
+        // folders and the model editor each say what is unsaved in them.
+        unsaved_library_files: _,
+        unsaved_model_edit: _,
+        // This computer's, never written.
+        path_variables: _,
+    } = project;
+    let content = WorkspaceContent::from(workspace);
     insert(
         ProjectDocumentId::ProjectConfiguration,
-        configuration_digest(
-            project_descriptor_digest(&workspace.project)?,
-            library_catalog_digest(&project.libraries)?,
-            digest(&workspace.configuration_sets)?,
-            design_management_digest(&*workspace.design_management)?,
-        ),
+        configuration_digest(ConfigurationShares {
+            descriptor: project_descriptor_digest(content.project)?,
+            catalog: library_catalog_digest(libraries)?,
+            configuration_sets: digest(content.configuration_sets)?,
+            design_management: design_management_digest(&**content.design_management)?,
+            design_rules: digest(content.design_rules)?,
+            settings: settings_digest(&content)?,
+        }),
     );
     insert(
         ProjectDocumentId::SimulationPlan,
         simulation_plan_digest(
-            project
-                .execution_context
+            execution_context
                 .as_ref()
                 .map(|context| &context.simulation_plan),
-            &workspace.simulation_plan_payloads,
+            content.simulation_plan_payloads,
         )?,
     );
     insert(
         ProjectDocumentId::ModelCatalog,
-        model_catalog_digest(project.execution_context.as_ref())?,
+        model_catalog_digest(execution_context.as_ref())?,
     );
     insert(
         ProjectDocumentId::ResultHistory,
         match results_cache {
             Some(cache) => cache.digest(
-                &project.simulation_results,
-                &workspace.visualization_documents,
-                &project.result_signal_sets,
+                simulation_results,
+                content.visualization_documents,
+                result_signal_sets,
             )?,
             None => result_fingerprint::digest(
-                &project.simulation_results,
-                &workspace.visualization_documents,
-                &project.result_signal_sets,
+                simulation_results,
+                content.visualization_documents,
+                result_signal_sets,
             )?,
         },
     );
     insert(
         ProjectDocumentId::StimulusLibrary,
-        stimulus_library_digest(workspace)?,
+        stimulus_library_digest(content.stimulus_library)?,
     );
     insert(
         ProjectDocumentId::NetlistSource,
-        netlist_source_digest(workspace)?,
+        netlist_source_digest(&content)?,
     );
 
     let mut references = HashSet::new();
-    for key in workspace.schematic_buffers.keys() {
+    for key in content.schematic_buffers.keys() {
         if let Some(reference) = reference_from_key(key) {
             references.insert(reference);
         }
     }
-    for (library_key, library) in project.libraries.libraries_by_key() {
+    for (library_key, library) in libraries.libraries_by_key() {
         for (cell_key, cell) in &library.cells {
             for view_key in cell.views.keys() {
                 references.insert(CellViewRef::new(library_key, cell_key, view_key));
             }
         }
     }
-    let owns_sources = owns_cell_view_sources(&workspace.project_sources);
+    let owns_sources = owns_cell_view_sources(content.project_sources);
     for reference in references {
+        let key = reference.key();
         let parts = [
-            drawing_digest(workspace.schematic_buffers.get(&reference.key()))?,
+            drawing_digest(content.schematic_buffers.get(&key))?,
             view_digest(
-                project
-                    .libraries
+                libraries
                     .get_library(&reference.library)
                     .and_then(|library| library.get_cell(&reference.cell))
                     .and_then(|cell| cell.get_view(&reference.view)),
             )?,
-            source_digest(&workspace.project_sources, owns_sources, &reference)?,
+            source_digest(content.project_sources, owns_sources, &reference)?,
+            sheets_digest(content.design_management.sheet_catalog(&key))?,
         ];
         insert(
             ProjectDocumentId::CellView(reference),
@@ -215,22 +237,34 @@ pub(super) fn model_catalog_digest(
 /// the saved file while every document in this registry still read clean:
 /// "no unsaved changes" over a library that had just been republished.
 pub(super) fn stimulus_library_digest(
-    workspace: &ProjectWorkspace,
+    library: &rspice_design::stimulus_library::library::StimulusLibrary,
 ) -> Result<ContentDigest, String> {
-    digest(&workspace.stimulus_library)
+    digest(library)
+}
+
+/// The settings the configuration document holds that no share of their own
+/// is kept for: the preferred-value series and the page setups.
+pub(super) fn settings_digest(content: &WorkspaceContent<'_>) -> Result<ContentDigest, String> {
+    digest(&(
+        content.standard_value_series,
+        content.hardcopy_setups,
+        content.hardcopy_source_sets,
+    ))
 }
 
 /// The decks and the project-wide sources, each text a deck keeps named by
 /// its digest, which the text takes once.
-pub(super) fn netlist_source_digest(workspace: &ProjectWorkspace) -> Result<ContentDigest, String> {
-    netlist_source_digest_with(workspace, false)?
+pub(super) fn netlist_source_digest(
+    content: &WorkspaceContent<'_>,
+) -> Result<ContentDigest, String> {
+    netlist_source_digest_with(content, false)?
         .ok_or_else(|| "a deck's text gave no digest".to_owned())
 }
 
 /// [`netlist_source_digest`]; with `taken`, from the digests the texts have
 /// taken already, and `None` when a text has taken none.
 pub(super) fn netlist_source_digest_with(
-    workspace: &ProjectWorkspace,
+    content: &WorkspaceContent<'_>,
     taken: bool,
 ) -> Result<Option<ContentDigest>, String> {
     let named = |text: &DeckText| {
@@ -241,7 +275,7 @@ pub(super) fn netlist_source_digest_with(
         };
         digest.map(|digest| DeckText::from(digest.to_string()))
     };
-    let decks = workspace
+    let decks = content
         .decks
         .iter()
         .map(|deck| {
@@ -258,7 +292,7 @@ pub(super) fn netlist_source_digest_with(
     let Some(decks) = decks else {
         return Ok(None);
     };
-    let project_wide_sources = workspace
+    let project_wide_sources = content
         .project_sources
         .iter_bundles()
         .filter(|bundle| matches!(bundle.owner(), ProjectSourceOwner::ProjectWide))

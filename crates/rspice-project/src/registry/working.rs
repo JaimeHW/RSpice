@@ -43,14 +43,15 @@ use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ResultDocumentId
 
 use super::fingerprints::{
     drawing_digest, model_catalog_digest, netlist_source_digest, netlist_source_digest_with,
-    owns_cell_view_sources, simulation_plan_digest, source_digest, stimulus_library_digest,
-    view_digest,
+    owns_cell_view_sources, settings_digest, simulation_plan_digest, source_digest,
+    stimulus_library_digest, view_digest,
 };
 use super::{
-    DocumentFingerprints, ProjectDocumentId, cell_view_digest, configuration_digest,
-    design_management_digest, digest, library_catalog_digest, project_descriptor_digest,
-    reference_from_key,
+    ConfigurationShares, DocumentFingerprints, ProjectDocumentId, cell_view_digest,
+    configuration_digest, design_management_digest, digest, library_catalog_digest,
+    project_descriptor_digest, reference_from_key, sheets_digest,
 };
+use crate::workspace::WorkspaceContent;
 use crate::{ProjectExecutionContext, ProjectLibraries, ProjectWorkspace};
 
 /// The working project as its owners hold it, with the stamp of each.
@@ -187,18 +188,19 @@ struct Held {
     catalog_digest: ContentDigest,
     configuration_sets: (u64, ContentDigest),
     design_management: (u64, ContentDigest),
+    design_rules: (u64, ContentDigest),
     /// The key of the view whose drawing the editor holds, when one does.
     active: Option<String>,
     cell_views: HashMap<CellViewRef, CellViewShares>,
 }
 
-/// A cell view's three shares, and the stamp of the drawing digested.
+/// A cell view's four shares, and the stamp of the drawing digested.
 #[derive(Debug, Clone, Copy)]
 struct CellViewShares {
     drawing: Option<u64>,
     /// Where that drawing stood in its history.
     position: Option<DrawingPosition>,
-    shares: [ContentDigest; 3],
+    shares: [ContentDigest; 4],
 }
 
 impl WorkingDocuments {
@@ -279,7 +281,7 @@ impl WorkingDocuments {
             }
         }
         if self.decks.unsaved {
-            let netlist = netlist_source_digest(source.workspace)?;
+            let netlist = netlist_source_digest(&WorkspaceContent::from(source.workspace))?;
             digested();
             self.decks.unsaved = false;
             if self
@@ -414,6 +416,7 @@ impl WorkingDocuments {
         result_history: impl FnOnce() -> Result<ContentDigest, String>,
     ) -> Result<Vec<ProjectDocumentId>, String> {
         let workspace = source.workspace;
+        let content = WorkspaceContent::from(workspace);
         let libraries = source.libraries;
         let previous = self.held.take();
         let held = previous.as_ref();
@@ -435,13 +438,20 @@ impl WorkingDocuments {
         };
         let configuration_sets = kept_or_digested(
             held.map(|held| held.configuration_sets),
-            workspace.configuration_sets.stamp(),
-            || digest(&workspace.configuration_sets),
+            content.configuration_sets.stamp(),
+            || digest(content.configuration_sets),
         )?;
+        let sheets_moved =
+            held.is_none_or(|held| held.design_management.0 != content.design_management.stamp());
         let design_management = kept_or_digested(
             held.map(|held| held.design_management),
-            workspace.design_management.stamp(),
-            || design_management_digest(&*workspace.design_management),
+            content.design_management.stamp(),
+            || design_management_digest(&**content.design_management),
+        )?;
+        let design_rules = kept_or_digested(
+            held.map(|held| held.design_rules),
+            content.design_rules.stamp(),
+            || digest(content.design_rules),
         )?;
         let kept = |id: &ProjectDocumentId| self.documents.get(id).copied();
         let configuration = ProjectDocumentId::ProjectConfiguration;
@@ -452,18 +462,21 @@ impl WorkingDocuments {
                     && held.is_some_and(|held| {
                         held.configuration_sets.1 == configuration_sets.1
                             && held.design_management.1 == design_management.1
+                            && held.design_rules.1 == design_rules.1
                     }) =>
             {
                 kept
             }
             _ => {
                 digested();
-                configuration_digest(
-                    project_descriptor_digest(&workspace.project)?,
-                    catalog_digest,
-                    configuration_sets.1,
-                    design_management.1,
-                )
+                configuration_digest(ConfigurationShares {
+                    descriptor: project_descriptor_digest(content.project)?,
+                    catalog: catalog_digest,
+                    configuration_sets: configuration_sets.1,
+                    design_management: design_management.1,
+                    design_rules: design_rules.1,
+                    settings: settings_digest(&content)?,
+                })
             }
         };
         documents.insert(configuration, configuration_digest);
@@ -508,7 +521,7 @@ impl WorkingDocuments {
         document(
             ProjectDocumentId::StimulusLibrary,
             workspace_moved,
-            &mut || stimulus_library_digest(workspace),
+            &mut || stimulus_library_digest(content.stimulus_library),
         )?;
         let decks = &mut self.decks;
         let mut netlist_unsaved = decks.unsaved;
@@ -516,7 +529,7 @@ impl WorkingDocuments {
             ProjectDocumentId::NetlistSource,
             workspace_moved,
             &mut || {
-                let (digest, unsaved) = netlist_share(workspace, decks.settled)?;
+                let (digest, unsaved) = netlist_share(&content, decks.settled)?;
                 netlist_unsaved = unsaved;
                 Ok(digest)
             },
@@ -533,11 +546,11 @@ impl WorkingDocuments {
             if active.as_deref() == Some(key.as_str()) {
                 Some(source.active_schematic)
             } else {
-                workspace.schematic_buffers.get(&key)
+                content.schematic_buffers.get(&key)
             }
         };
         let mut references = HashSet::new();
-        for key in workspace.schematic_buffers.keys().chain(active.iter()) {
+        for key in content.schematic_buffers.keys().chain(active.iter()) {
             if let Some(reference) = reference_from_key(key) {
                 references.insert(reference);
             }
@@ -549,7 +562,7 @@ impl WorkingDocuments {
                 }
             }
         }
-        let owns_sources = owns_cell_view_sources(&workspace.project_sources);
+        let owns_sources = owns_cell_view_sources(content.project_sources);
         let positions = &mut self.positions;
         let nothing = digest(&())?;
         let mut cell_views = HashMap::with_capacity(references.len());
@@ -557,7 +570,7 @@ impl WorkingDocuments {
             let before = held.and_then(|held| held.cell_views.get(&reference));
             let schematic = drawing_of(&reference);
             let stamp = schematic.map(Schematic::content_stamp);
-            let mut shares = [nothing; 3];
+            let mut shares = [nothing; 4];
             let mut moved = before.is_none();
             let mut share = |index: usize,
                              kept: bool,
@@ -594,10 +607,17 @@ impl WorkingDocuments {
             })?;
             share(2, !workspace_moved, &mut || {
                 if owns_sources {
-                    source_digest(&workspace.project_sources, true, &reference)
+                    source_digest(content.project_sources, true, &reference)
                 } else {
                     Ok(nothing)
                 }
+            })?;
+            share(3, !sheets_moved, &mut || match content
+                .design_management
+                .sheet_catalog(&reference.key())
+            {
+                Some(sheets) => sheets_digest(Some(sheets)),
+                None => Ok(nothing),
             })?;
             let id = ProjectDocumentId::CellView(reference.clone());
             let value = match kept(&id) {
@@ -641,6 +661,7 @@ impl WorkingDocuments {
             catalog_digest,
             configuration_sets,
             design_management,
+            design_rules,
             active,
             cell_views,
         });
@@ -697,16 +718,16 @@ impl Positions {
 /// since, and the source reads unsaved, named by the texts it holds rather
 /// than digested; before, every text is digested.
 fn netlist_share(
-    workspace: &ProjectWorkspace,
+    content: &WorkspaceContent<'_>,
     settled: bool,
 ) -> Result<(ContentDigest, bool), String> {
     if !settled {
-        return Ok((netlist_source_digest(workspace)?, false));
+        return Ok((netlist_source_digest(content)?, false));
     }
-    if let Some(netlist) = netlist_source_digest_with(workspace, true)? {
+    if let Some(netlist) = netlist_source_digest_with(content, true)? {
         return Ok((netlist, false));
     }
-    let texts = workspace
+    let texts = content
         .decks
         .iter()
         .filter_map(ProjectDeck::stored_deck)

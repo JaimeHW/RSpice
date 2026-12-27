@@ -4,6 +4,8 @@
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
 use rspice_app_project::workbench::project::commands::ProjectCommand;
+use rspice_app_sheets::workbench::app::actions::sheets::sheet_entries;
+use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
 use rspice_app_state::state::{ComponentType, Point};
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
@@ -68,4 +70,57 @@ fn the_window_title_marks_the_project_unsaved_until_a_save_writes_all_of_it() {
     user.settle();
     assert!(!user.app.state.platform.project_lifecycle.is_open());
     assert_eq!(user.app.last_window_title, "RSpice");
+}
+
+/// A sheet added to a drawing is unsaved work of that drawing: the window
+/// marks it, Save writes it, and the project opens again with it.
+#[test]
+fn a_new_sheet_is_unsaved_until_a_save_writes_it() {
+    let mut user = bandgap();
+    user.place(ComponentType::Resistor, Point::new(0, 0));
+    user.app.execute_command_key(ids::SAVE);
+    user.settle();
+    assert_eq!(
+        user.app.last_window_title,
+        "top \u{2014} Bandgap \u{2014} RSpice"
+    );
+
+    user.app.execute_command_key(SheetsCommand::NewSheet.key());
+    user.settle();
+    let sheets = sheet_entries(&user.app.state)
+        .into_iter()
+        .map(|sheet| sheet.name)
+        .collect::<Vec<_>>();
+    assert_eq!(sheets.len(), 2);
+    assert_eq!(
+        user.app.last_window_title, "top \u{2014} Bandgap* \u{2014} RSpice",
+        "the sheet is unsaved"
+    );
+
+    user.app.execute_command_key(ids::SAVE);
+    user.settle();
+    assert_eq!(user.app.state.prompt_text(), Some("Saved Bandgap"));
+    let path = user
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .project
+        .path
+        .clone()
+        .expect("the project has a file");
+    drop(user);
+    let mut again = RSpiceApp::test_instance();
+    assert!(
+        again.state.load_project_from_path(&path),
+        "the project opens"
+    );
+    assert_eq!(
+        sheet_entries(&again.state)
+            .into_iter()
+            .map(|sheet| sheet.name)
+            .collect::<Vec<_>>(),
+        sheets
+    );
 }

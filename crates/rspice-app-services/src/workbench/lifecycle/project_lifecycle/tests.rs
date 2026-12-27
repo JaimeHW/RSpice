@@ -642,6 +642,196 @@ fn one_save_writes_the_sheets_of_every_drawing() {
     remove_project_artifacts(&path);
 }
 
+/// Each part of the project that is edited apart from the drawing's own
+/// objects leaves its document unsaved, still does once the results have
+/// been written by themselves, and is in the file after a save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_edited_part_of_the_project_stays_unsaved_until_a_save_writes_it() {
+    use rspice_design::drc::{DrcSeverity, DrcViolationType, DrcWaiver};
+
+    type Edit = fn(&mut ServicesHost, &CellViewRef);
+    type Read = fn(&rspice_project::ProjectFile, &CellViewRef) -> serde_json::Value;
+    fn json(value: &impl serde::Serialize) -> serde_json::Value {
+        serde_json::to_value(value).expect("the part is written as JSON")
+    }
+
+    let path = unique_path("every-part");
+    let mut state = ServicesHost::default();
+    let drawing = state.model.workspace.content.active_schematic_reference();
+    state
+        .model
+        .workspace
+        .content
+        .design_management
+        .bootstrap_for_cell_view(&drawing.key(), "Main", [])
+        .expect("governed sheet catalog");
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("establish baseline");
+
+    let configuration = ProjectDocumentId::ProjectConfiguration;
+    let parts: [(&str, ProjectDocumentId, Edit, Read); 4] = [
+        (
+            "the rule deck",
+            configuration.clone(),
+            |state, _| {
+                state
+                    .model
+                    .workspace
+                    .content
+                    .design_rules
+                    .set_severity(DrcViolationType::FloatingNode, DrcSeverity::Error)
+                    .expect("the severity is set");
+            },
+            |file, _| json(&file.workspace.design_rules),
+        ),
+        (
+            "the preferred values",
+            configuration,
+            |state, _| {
+                state.model.workspace.content.standard_value_series =
+                    rspice_vocabulary::quantity::ESeries::E96;
+            },
+            |file, _| json(&file.workspace.standard_value_series),
+        ),
+        (
+            "a waiver",
+            ProjectDocumentId::CellView(drawing.clone()),
+            |state, _| {
+                state
+                    .model
+                    .schematic
+                    .waive(DrcWaiver {
+                        rule: DrcViolationType::FloatingNode.rule_code().to_owned(),
+                        object: "net:out".to_owned(),
+                        reason: "Probed from outside".to_owned(),
+                        author: "A reader".to_owned(),
+                        waived_at_ms: 1,
+                    })
+                    .expect("the finding is waived");
+            },
+            |file, drawing| {
+                json(
+                    &file.workspace.schematic_buffers[&drawing.key()]
+                        .document()
+                        .waivers,
+                )
+            },
+        ),
+        (
+            "a sheet",
+            ProjectDocumentId::CellView(drawing.clone()),
+            |state, drawing| add_sheet(state, drawing, "Power"),
+            |file, drawing| {
+                json(
+                    &file
+                        .workspace
+                        .design_management
+                        .sheet_catalog(&drawing.key())
+                        .map(crate::state::SheetCatalog::sheets),
+                )
+            },
+        ),
+    ];
+    for (part, document, edit, read) in parts {
+        edit(&mut state, &drawing);
+        assert_eq!(
+            dirty_documents_fresh(&state),
+            [document.clone()],
+            "{part} was edited"
+        );
+        write_results(&mut state, &path, DestinationAuthority::Canonical)
+            .expect("the results are written");
+        assert_eq!(
+            dirty_documents_fresh(&state),
+            [document],
+            "{part} is not saved by the results' write"
+        );
+        assert!(!nothing_to_save(&state), "{part}");
+
+        save_native(
+            &mut state,
+            SaveScope::AllDocuments,
+            &path,
+            DestinationAuthority::Canonical,
+        )
+        .expect("save the project");
+        assert!(!has_unsaved_changes_fresh(&state), "{part} is saved");
+        let saved = crate::io::load_project_file(&path).expect("reload the save");
+        let working = snapshot(&state).expect("capture the project");
+        assert_eq!(
+            read(&saved.file, &drawing),
+            read(&working.file, &drawing),
+            "{part} is in the file"
+        );
+    }
+    remove_project_artifacts(&path);
+}
+
+/// Reverting the project's settings takes back each of them and leaves a
+/// drawing the sheets it was given; reverting the drawing takes those back.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_revert_takes_back_all_of_one_document_and_none_of_another() {
+    use rspice_design::drc::{DrcSeverity, DrcViolationType};
+
+    let path = unique_path("revert-parts");
+    let mut state = ServicesHost::default();
+    let drawing = state.model.workspace.content.active_schematic_reference();
+    state
+        .model
+        .workspace
+        .content
+        .design_management
+        .bootstrap_for_cell_view(&drawing.key(), "Main", [])
+        .expect("governed sheet catalog");
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("establish baseline");
+    let saved = snapshot(&state).expect("capture the project");
+
+    let content = &mut state.model.workspace.content;
+    content
+        .design_rules
+        .set_severity(DrcViolationType::FloatingNode, DrcSeverity::Error)
+        .expect("the severity is set");
+    content.standard_value_series = rspice_vocabulary::quantity::ESeries::E96;
+    add_sheet(&mut state, &drawing, "Power");
+    let edited = [
+        ProjectDocumentId::CellView(drawing.clone()),
+        ProjectDocumentId::ProjectConfiguration,
+    ];
+    assert_eq!(dirty_documents_fresh(&state), edited);
+
+    revert_document_model(
+        &mut state.lifecycle_parts(),
+        ProjectDocumentId::ProjectConfiguration,
+    )
+    .expect("the settings are reverted");
+    assert_eq!(dirty_documents_fresh(&state), edited[..1]);
+    assert_eq!(
+        sheet_names(&snapshot(&state).unwrap(), &drawing.key()),
+        ["Main", "Power"]
+    );
+
+    revert_cell_view(&mut state.model, &saved, &drawing).expect("the drawing is reverted");
+    assert_eq!(
+        sheet_names(&snapshot(&state).unwrap(), &drawing.key()),
+        ["Main"]
+    );
+    assert!(!has_unsaved_changes_fresh(&state));
+    remove_project_artifacts(&path);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn saving_a_cell_views_sheets_clears_the_unsaved_project_marker() {
