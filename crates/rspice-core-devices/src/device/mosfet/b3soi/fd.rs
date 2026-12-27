@@ -63,6 +63,40 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use temp::{B3SoiFdGeometry, B3SoiFdSized};
 
+// LEVEL=10 ideal FD uses the BSIMSOI3.2 model and channel shared with DD.
+// Keep the older LEVEL=55 card and sizing pass separate. Both expose the
+// same shared SOI fields to the terminal and self-heating stamps.
+#[derive(Debug, Clone)]
+enum FdCore<T, X, C> {
+    Ngspice(T),
+    Xyce(X, C),
+}
+
+impl<T: Default, X, C> Default for FdCore<T, X, C> {
+    fn default() -> Self {
+        Self::Ngspice(T::default())
+    }
+}
+
+impl<T, X: std::ops::Deref<Target = T>, C> std::ops::Deref for FdCore<T, X, C> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self {
+            Self::Ngspice(core) => core,
+            Self::Xyce(core, _) => core,
+        }
+    }
+}
+
+impl<T, X: std::ops::DerefMut<Target = T>, C> std::ops::DerefMut for FdCore<T, X, C> {
+    fn deref_mut(&mut self) -> &mut T {
+        match self {
+            Self::Ngspice(core) => core,
+            Self::Xyce(core, _) => core,
+        }
+    }
+}
+
 /// Body-node configuration for one instance (b3soifdset.c node creation).
 ///
 /// Unlike DD, FD never solves the body as a circuit node; this only records how

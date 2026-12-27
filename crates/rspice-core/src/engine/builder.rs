@@ -9869,6 +9869,7 @@ impl Engine {
                                     &mut circuit,
                                     element,
                                     resolved_mos_type,
+                                    self.config.spice_dialect,
                                     DeviceModelContext {
                                         model_key: model,
                                         params_map: &bsimsoi_params,

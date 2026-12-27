@@ -42,7 +42,7 @@ use super::super::common::{
 use super::super::common::{
     CONST_2OV3, EPSSI, EXP_THRESHOLD, MAX_EXP, MIN_EXP, dexp, junction_t3, smooth_dvt2, smooth_etab,
 };
-use super::temp::B3SoiDdSized;
+use super::temp::{B3SoiDdSized, BodyLaw};
 use crate::Value;
 use crate::device::mosfet::bsim_junction_depletion;
 
@@ -158,6 +158,7 @@ pub fn eval(
     mtype: Value,
     compute_charges: bool,
 ) -> B3SoiDdOp {
+    let ideal_fd = p.body_law != BodyLaw::Dynamic;
     let mut op = B3SoiDdOp::default();
 
     // --- Temperature-dependent quantities (selfheat == 0 branch,
@@ -587,10 +588,15 @@ pub fn eval(
             let dxyce_vbs0_dvd = t0 * dxyce_vbs0t_dvd;
             let dxyce_vbs0_dve = t0 * dxyce_vbs0t_dve + t1;
 
-            let t1 = vbs - (xyce_vbs0 + 0.02) - 0.01;
-            let t2 = (t1 * t1 + 0.0001).sqrt();
-            let t3 = 0.5 * (1.0 + t1 / t2);
-            let vbsitf = xyce_vbs0 + 0.02 + 0.5 * (t1 + t2);
+            // BSIMSOI3 ideal FD pins the interface potential to Vbs0
+            // plus its 20 mV offset, independently of any body contact.
+            let (vbsitf, t3) = if ideal_fd {
+                (xyce_vbs0 + 0.02, 0.0)
+            } else {
+                let t1 = vbs - (xyce_vbs0 + 0.02) - 0.01;
+                let t2 = (t1 * t1 + 0.0001).sqrt();
+                (xyce_vbs0 + 0.02 + 0.5 * (t1 + t2), 0.5 * (1.0 + t1 / t2))
+            };
             let dvbsitf_dvg = (1.0 - t3) * dxyce_vbs0_dvg;
             let dvbsitf_dvd = (1.0 - t3) * dxyce_vbs0_dvd;
             let dvbsitf_dve = (1.0 - t3) * dxyce_vbs0_dve;
@@ -635,12 +641,18 @@ pub fn eval(
             let dvbseff_dvd = scale * dvbsh_dvd;
             let mut dvbseff_dvb = scale * dvbsh_dvb;
             let dvbseff_dve = scale * dvbsh_dve;
-            let dvbsh_dvb_eff = if dvbseff_dvb < 1.0e-20 {
+            // An ideal film has no body contact. Cancelling the common
+            // dVbsh/dVb factor analytically avoids 0/0 and preserves the
+            // gate, drain and back-gate slopes. Xyce 7.10 floors the
+            // denominator instead, yielding a zero slope in ideal FD.
+            let dvbsh_dvb_eff = if p.body_law == BodyLaw::Ideal {
+                scale.recip()
+            } else if dvbseff_dvb < 1.0e-20 {
                 dvbsh_dvb * 1.0e20
             } else {
                 dvbsh_dvb / dvbseff_dvb
             };
-            if dvbseff_dvb < 1.0e-20 {
+            if p.body_law != BodyLaw::Ideal && dvbseff_dvb < 1.0e-20 {
                 dvbseff_dvb = 1.0e-20;
             }
 
@@ -1484,6 +1496,7 @@ pub fn eval(
     let gme = gm0 * dvgsteff_dve + gmb0 * dvbseff_dve + gmc * dvcs_dve;
 
     let (iii, giig, giib, giid, giie) = match m.dialect {
+        B3SoiDialect::Xyce if ideal_fd => (0.0, 0.0, 0.0, 0.0, 0.0),
         B3SoiDialect::Ngspice => {
             let t2 = p.alpha1 + p.alpha0 / leff;
             if t2 <= 0.0 || p.beta0 <= 0.0 {
@@ -1616,7 +1629,7 @@ pub fn eval(
     // --- GIDL (b3soiddld.c:2293-2350) ---
     let (mut idgidl, mut gdgidld, mut gdgidlg) = (0.0, 0.0, 0.0);
     let (mut isgidl, mut gsgidlg) = (0.0, 0.0);
-    {
+    if !ideal_fd {
         let t0 = 3.0 * m.tox;
         // drain side
         let t1 = (vds - vgs_eff - p.ngidl) / t0;
@@ -2020,6 +2033,7 @@ pub fn eval(
     };
 
     let body = match m.dialect {
+        B3SoiDialect::Xyce if ideal_fd => BodyCurrents::default(),
         B3SoiDialect::Ngspice => ngspice_body(),
         B3SoiDialect::Xyce => xyce_body,
     };
@@ -2263,7 +2277,7 @@ pub struct ModelConsts {
     pub mtype: Value,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BodyCurrents {
     ic: Value,
     gcd: Value,
@@ -3452,10 +3466,15 @@ fn eval_charges_xyce(
         let log_term = (1.0 + exp_vgst).ln();
         let t0 = exp_vgst / (1.0 + exp_vgst);
         let dln_exp = dln_exp_vgst * 2.0 + dnoff * (p.delvt / (noff * noff * p.vtm));
-        (
-            noff * p.vtm * log_term,
-            dnoff * (p.vtm * log_term) + dln_exp * (noff * p.vtm * t0),
-        )
+        let value = noff * p.vtm * log_term;
+        let slope = if p.body_law == BodyLaw::XyceIdeal {
+            // Xyce 7.10's NOFF correction uses the explicit drain
+            // dependence only (N_DEV_MOSFET_B3SOI.C:12118-12124).
+            dvgst * t0 + Grad4::VDS * ((value - t0 * i.vgst) * i.dn_dvd / i.n)
+        } else {
+            dnoff * (p.vtm * log_term) + dln_exp * (noff * p.vtm * t0)
+        };
+        (value, slope)
     } else {
         (
             i.vgsteff,
@@ -3468,6 +3487,17 @@ fn eval_charges_xyce(
         )
     };
 
+    // The ideal-film CV stamp in Xyce 7.10 follows Vgsteff on G and
+    // D, holds Vbseff fixed elsewhere, and omits intrinsic E columns.
+    let (dvgsteff, dvbseff, dvth) = if p.body_law == BodyLaw::XyceIdeal {
+        (
+            Grad4::new(dvgsteff.g(), dvgsteff.d(), 0.0, 0.0),
+            Grad4::default(),
+            Grad4::VDS * i.dvth_dvd,
+        )
+    } else {
+        (dvgsteff, dvbseff, dvth)
+    };
     let cv = XyceCv {
         vgsteff,
         dvgsteff,
@@ -3903,8 +3933,15 @@ fn xyce_capmod3_charges(
     let delta_phi = vtm * (1.0 + t1 * vgsteff / denomi).ln();
     let ddelta_phi = dvgsteff * (2.0 * vtm * (t1 - t0) / (denomi + t1 * vgsteff));
 
-    // The second centroid (12570-12607).
-    let t3 = 4.0 * (cv.vth - vfbzb - i.phi);
+    // The second centroid (12570-12607). With the ideal film the
+    // accumulation/depletion block is absent, so Vfbzb stays at its
+    // initial zero value (12086, 12420-12435).
+    let offset = if p.body_law == BodyLaw::Dynamic {
+        vfbzb
+    } else {
+        0.0
+    };
+    let t3 = 4.0 * (cv.vth - offset - i.phi);
     let t2 = (t3 * t3 + 0.0001).sqrt();
     let t4 = 0.5 * (t3 + t2);
     let dt4 = cv.dvth * (2.0 * (1.0 + t3 / t2));

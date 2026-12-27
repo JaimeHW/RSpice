@@ -228,6 +228,7 @@ impl Engine {
         circuit: &mut CircuitData,
         element: &crate::netlist::Element,
         mos_type: crate::netlist::MosType,
+        spice_dialect: crate::config::SpiceDialect,
         model: DeviceModelContext<'_>,
     ) -> Result<(), SimulationError> {
         let DeviceModelContext {
@@ -249,14 +250,15 @@ impl Engine {
         let tnom_c = params_map.get("TNOM").copied().unwrap_or(27.0);
         let tnom_k = crate::constants::celsius_to_kelvin(tnom_c);
 
-        let model = std::sync::Arc::new(
+        let mut model =
             B3SoiFdModel::try_from_params(params_map, is_pmos, tnom_k).map_err(|err| {
                 SimulationError::Circuit(format!(
                     "MOSFET '{}': native B3SOIFD model '{model_key}': {err}",
                     element.name
                 ))
-            })?,
-        );
+            })?;
+        model.set_xyce_compatibility(spice_dialect == crate::config::SpiceDialect::Xyce);
+        let model = std::sync::Arc::new(model);
 
         let node_drain_external = circuit.get_or_create_node(&element.nodes[0]);
         let node_gate = circuit.get_or_create_node(&element.nodes[1]);

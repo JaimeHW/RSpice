@@ -6,13 +6,16 @@
 pub use super::super::common::Binned;
 use super::super::common::params::{SoiCardEntries, SoiModelCore};
 use super::super::common::{B3SoiDialect, binned, get, val};
+use super::super::dd::B3SoiDdModel;
+use super::super::dd::temp::BodyLaw;
+use super::FdCore;
 use crate::Value;
 use std::collections::HashMap;
 
 /// Full B3SOIFD `.model` card (one per model statement, shared by instances).
 #[derive(Debug, Clone)]
 pub struct B3SoiFdModel {
-    core: SoiModelCore,
+    pub(super) core: FdCore<SoiModelCore, B3SoiDdModel, BodyLaw>,
 
     pub dialect: B3SoiDialect,
 }
@@ -20,6 +23,18 @@ pub struct B3SoiFdModel {
 super::super::common::deref_core!(B3SoiFdModel => SoiModelCore);
 
 impl B3SoiFdModel {
+    /// Enable Xyce 7.10's ideal-film Jacobian conventions for LEVEL=10.
+    #[doc(hidden)]
+    pub fn set_xyce_compatibility(&mut self, enabled: bool) {
+        if let FdCore::Xyce(_, law) = &mut self.core {
+            *law = if enabled {
+                BodyLaw::XyceIdeal
+            } else {
+                BodyLaw::Ideal
+            };
+        }
+    }
+
     /// Build a model card from an uppercase-keyed parameter map.
     ///
     /// `is_pmos` selects the device polarity, `nominal_temp_k` supplies the
@@ -41,12 +56,13 @@ impl B3SoiFdModel {
     ) -> Result<Self, String> {
         let p = params;
 
-        let dialect =
-            if get(p, "LEVEL").is_some_and(|level| (level.round() - 10.0).abs() <= 1.0e-12) {
-                B3SoiDialect::Xyce
-            } else {
-                B3SoiDialect::Ngspice
-            };
+        if get(p, "LEVEL").is_some_and(|level| (level.round() - 10.0).abs() <= 1.0e-12) {
+            let model = B3SoiDdModel::try_from_params(p, is_pmos, nominal_temp_k)?;
+            return Ok(Self {
+                core: FdCore::Xyce(model, BodyLaw::Ideal),
+                dialect: B3SoiDialect::Xyce,
+            });
+        }
 
         // NOTE (faithful to ngspice): the IF-parameter table maps "xdif" onto
         // the XBJT slot (`IOPR("xdif", B3SOIFD_MOD_XBJT, ...)` in b3soifd.c),
@@ -55,7 +71,7 @@ impl B3SoiFdModel {
         let xbjt = get(p, "XDIF").or_else(|| get(p, "XBJT")).unwrap_or(2.0);
 
         let mut model = Self {
-            core: SoiModelCore::from_card(
+            core: FdCore::Ngspice(SoiModelCore::from_card(
                 p,
                 is_pmos,
                 nominal_temp_k,
@@ -69,8 +85,8 @@ impl B3SoiFdModel {
                     xdif: 2.0,
                     xrec: val(p, "XREC", 20.0),
                 },
-            )?,
-            dialect,
+            )?),
+            dialect: B3SoiDialect::Ngspice,
         };
 
         model.finish_setup("B3SOIFD", |vbsa, tsi| {

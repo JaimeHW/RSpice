@@ -144,6 +144,27 @@ pub fn eval(
     mtype: Value,
     compute_charges: bool,
 ) -> B3SoiFdOp {
+    if let super::FdCore::Xyce(sized, constants) = &p.core {
+        let op = super::super::dd::eval::eval(sized, constants, bias, mtype, compute_charges);
+        return B3SoiFdOp {
+            mode: op.mode,
+            cdrain: op.ids,
+            cd: op.ids,
+            ids: op.ids,
+            von: op.von,
+            vdsat: op.vdsat,
+            gm: op.gm,
+            gds: op.gds,
+            gme: op.gme,
+            gtemp_g: op.gtemp_g,
+            gtemp_e: op.gtemp_e,
+            gtemp_d: op.gtemp_d,
+            thermal_eq_current: op.thermal_eq_current,
+            qinv: op.qinv,
+            charge: op.charge,
+            ..Default::default()
+        };
+    }
     let mut op = B3SoiFdOp::default();
 
     // --- Temperature-dependent quantities (selfheat == 0 branch,

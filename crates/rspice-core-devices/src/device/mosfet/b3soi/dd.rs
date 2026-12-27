@@ -80,6 +80,46 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use temp::{B3SoiDdGeometry, B3SoiDdSized};
 
+impl ModelConsts {
+    pub(super) fn from_model(model: &B3SoiDdModel, rth0: Value) -> Self {
+        Self {
+            cap_mod: model.cap_mod,
+            rgate_mod: model.rgate_mod,
+            dialect: model.dialect,
+            k1b: model.k1b,
+            k2b: model.k2b,
+            dk2b: model.dk2b,
+            nofffd: model.nofffd,
+            vofffd: model.vofffd,
+            moin_fd: model.moin_fd,
+            cox: model.cox,
+            cbox: model.cbox,
+            csi: model.csi,
+            csieff: model.csieff,
+            qsi: model.qsi,
+            qsieff: model.qsieff,
+            adice: model.adice,
+            tox: model.tox,
+            dtoxcv: model.dtoxcv,
+            self_heating: model.sh_mod == 1 && rth0 != 0.0,
+            tsi: model.tsi,
+            xj: model.xj,
+            charge_q: super::common::CHARGE_Q,
+            mob_mod: model.mob_mod,
+            cboxt: model.cboxt,
+            xpart: model.xpart,
+            tt: model.tt,
+            mjswg: model.body_jct_gate_side_grading_coeff,
+            // ngspice clamps PhiBSWG model-wide to >= 0.1 (b3soiddtemp.c).
+            phibswg: model.gate_sidewall_jct_potential.max(0.1),
+            cjswg: model.unit_length_gate_sidewall_jct_cap,
+            tpbswg: model.tpbswg,
+            tcjswg: model.tcjswg,
+            mtype: model.mtype,
+        }
+    }
+}
+
 /// Body-node configuration for one instance (b3soiddset.c node creation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyMode {
@@ -215,41 +255,7 @@ impl B3SoiDd {
             ));
         }
         let sized = Arc::new(B3SoiDdSized::new(&model, &geom, temp_k)?);
-        let consts = ModelConsts {
-            cap_mod: model.cap_mod,
-            rgate_mod: model.rgate_mod,
-            dialect: model.dialect,
-            k1b: model.k1b,
-            k2b: model.k2b,
-            dk2b: model.dk2b,
-            nofffd: model.nofffd,
-            vofffd: model.vofffd,
-            moin_fd: model.moin_fd,
-            cox: model.cox,
-            cbox: model.cbox,
-            csi: model.csi,
-            csieff: model.csieff,
-            qsi: model.qsi,
-            qsieff: model.qsieff,
-            adice: model.adice,
-            tox: model.tox,
-            dtoxcv: model.dtoxcv,
-            self_heating: model.sh_mod == 1 && geom.rth0 != 0.0,
-            tsi: model.tsi,
-            xj: model.xj,
-            charge_q: super::common::CHARGE_Q,
-            mob_mod: model.mob_mod,
-            cboxt: model.cboxt,
-            xpart: model.xpart,
-            tt: model.tt,
-            mjswg: model.body_jct_gate_side_grading_coeff,
-            // ngspice clamps PhiBSWG model-wide to >= 0.1 (b3soiddtemp.c).
-            phibswg: model.gate_sidewall_jct_potential.max(0.1),
-            cjswg: model.unit_length_gate_sidewall_jct_cap,
-            tpbswg: model.tpbswg,
-            tcjswg: model.tcjswg,
-            mtype: model.mtype,
-        };
+        let consts = ModelConsts::from_model(&model, geom.rth0);
         Ok(Self {
             core: SoiInstanceCore::new(false),
             name,
@@ -1710,40 +1716,7 @@ mod tests {
     }
 
     fn model_consts(m: &B3SoiDdModel) -> ModelConsts {
-        ModelConsts {
-            cap_mod: m.cap_mod,
-            rgate_mod: m.rgate_mod,
-            dialect: m.dialect,
-            k1b: m.k1b,
-            k2b: m.k2b,
-            dk2b: m.dk2b,
-            nofffd: m.nofffd,
-            vofffd: m.vofffd,
-            moin_fd: m.moin_fd,
-            cox: m.cox,
-            cbox: m.cbox,
-            csi: m.csi,
-            csieff: m.csieff,
-            qsi: m.qsi,
-            qsieff: m.qsieff,
-            adice: m.adice,
-            tox: m.tox,
-            dtoxcv: m.dtoxcv,
-            self_heating: m.sh_mod == 1 && m.rth0 != 0.0,
-            tsi: m.tsi,
-            xj: m.xj,
-            charge_q: super::super::common::CHARGE_Q,
-            mob_mod: m.mob_mod,
-            cboxt: m.cboxt,
-            xpart: m.xpart,
-            tt: m.tt,
-            mjswg: m.body_jct_gate_side_grading_coeff,
-            phibswg: m.gate_sidewall_jct_potential.max(0.1),
-            cjswg: m.unit_length_gate_sidewall_jct_cap,
-            tpbswg: m.tpbswg,
-            tcjswg: m.tcjswg,
-            mtype: m.mtype,
-        }
+        ModelConsts::from_model(m, m.rth0)
     }
 
     #[derive(Default)]

@@ -12,12 +12,21 @@ use super::super::common::{B3SoiDialect, CHARGE_Q, EG300, EPSOX, EPSSI, KB_OVER_
 use super::params::B3SoiDdModel;
 use crate::Value;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in super::super) enum BodyLaw {
+    #[default]
+    Dynamic,
+    Ideal,
+    XyceIdeal,
+}
+
 /// pParam + per-instance derived quantities (ngspice `b3soiddSizeDependParam`
 /// plus the instance-level fields filled in by `B3SOIDDtemp`).
 #[derive(Debug, Clone, Default)]
 #[allow(clippy::too_many_arguments)]
 pub struct B3SoiDdSized {
     core: SoiSizedCore,
+    pub(in super::super) body_law: BodyLaw,
 
     pub leff_cv_b: Value,
     pub leff_cv_bg: Value,

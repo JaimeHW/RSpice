@@ -8,7 +8,10 @@ use super::super::common::temp::{
     SoiAmbient, SoiSizedCore, soi_ambient, soi_bin, soi_effective_sizes, soi_junctions,
     soi_mobility_temperature, soi_threshold, soi_unbinned,
 };
-use super::super::common::{B3SoiDialect, EG300, EPSOX, EPSSI, KB_OVER_Q};
+use super::super::common::{EG300, EPSOX, EPSSI, KB_OVER_Q};
+use super::super::dd::eval::ModelConsts;
+use super::super::dd::temp::{B3SoiDdGeometry, B3SoiDdSized};
+use super::FdCore;
 use super::params::B3SoiFdModel;
 use crate::Value;
 
@@ -17,7 +20,7 @@ use crate::Value;
 #[derive(Debug, Clone, Default)]
 #[allow(clippy::too_many_arguments)]
 pub struct B3SoiFdSized {
-    core: SoiSizedCore,
+    pub(super) core: FdCore<SoiSizedCore, B3SoiDdSized, ModelConsts>,
 }
 
 super::super::common::deref_core!(B3SoiFdSized => SoiSizedCore);
@@ -44,6 +47,36 @@ impl B3SoiFdSized {
     /// `temp` is the device operating temperature in Kelvin (ngspice
     /// `CKTtemp`).
     pub fn new(model: &B3SoiFdModel, geom: &B3SoiFdGeometry, temp: Value) -> Result<Self, String> {
+        if let FdCore::Xyce(m, law) = &model.core {
+            let geometry = B3SoiDdGeometry {
+                l: geom.l,
+                w: geom.w,
+                drain_area: geom.drain_area,
+                source_area: geom.source_area,
+                drain_squares: geom.drain_squares,
+                source_squares: geom.source_squares,
+                drain_perimeter: geom.drain_perimeter,
+                source_perimeter: geom.source_perimeter,
+                body_squares: geom.body_squares,
+                rth0: geom.rth0,
+                cth0: geom.cth0,
+                nseg: 1.0,
+                frbody: 1.0,
+            };
+            let mut sized = B3SoiDdSized::new(m, &geometry, temp)
+                .map_err(|err| err.replace("B3SOIDD", "B3SOIFD"))?;
+            let mut constants = ModelConsts::from_model(m, geom.rth0);
+            // An ideal film has no body terminal or junctions. In both CV
+            // models the body areas for Qac, Qsub, Qbulk and Qe1 vanish.
+            // Gate overlap and extrinsic back-gate capacitances remain.
+            sized.body_law = *law;
+            sized.fbody = 0.0;
+            sized.min_isub = 0.0;
+            constants.cjswg = 0.0;
+            return Ok(Self {
+                core: FdCore::Xyce(sized, constants),
+            });
+        }
         let mut p = Self::default();
         let m = model;
 
@@ -69,10 +102,7 @@ impl B3SoiFdSized {
             .map_err(|reason| format!("B3SOIFD: {reason}"))?;
 
         soi_unbinned(&mut p, m);
-        p.abulk_cv_factor = match m.dialect {
-            B3SoiDialect::Ngspice => (1.0 + p.clc / p.leff).powf(p.cle),
-            B3SoiDialect::Xyce => 1.0 + (p.clc / p.leff).powf(p.cle),
-        };
+        p.abulk_cv_factor = (1.0 + p.clc / p.leff).powf(p.cle);
 
         soi_bin(&mut p, m);
 
@@ -144,6 +174,11 @@ impl B3SoiFdSized {
     /// 709-714), so `Xdep0` and all the temperature pass derives from `phi`,
     /// `vtm` or `ni` stay as computed at the ambient temperature.
     pub(crate) fn self_heated_at(&self, model: &B3SoiFdModel, temp: Value) -> Self {
+        if let (FdCore::Xyce(p, constants), FdCore::Xyce(m, _)) = (&self.core, &model.core) {
+            return Self {
+                core: FdCore::Xyce(p.self_heated_at(m, temp), *constants),
+            };
+        }
         let m = model;
         let mut p = self.clone();
         let temp_ratio = temp / p.tnom;

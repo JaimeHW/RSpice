@@ -1220,6 +1220,71 @@ fn fd_charges_moved(
         .collect()
 }
 
+#[test]
+fn level10_ideal_fd_uses_bsimsoi3_channel_and_conserves_charge() {
+    // Xyce 7.10, forced and auto-selected ideal FD. A gate drive moves
+    // CGEO * L through E (0.314159 µA at 1 GHz), with no buried-body Qe1.
+    for (selection, id, id_im) in [
+        ("SOIMOD=2 CAPMOD=2", 1.2876405422e-3, 66.95080474e-6),
+        (
+            "SOIMOD=3 VBS0FD=-1 CAPMOD=3 K1B=.5 MOINFD=2",
+            1.3572156122e-3,
+            61.73485165e-6,
+        ),
+    ] {
+        let deck = |gate: &str| {
+            format!(
+                "FD back gate\nVD d 0 .15\nVG g 0 {gate}\nVS s 0 .9\nVE e 0 -.1\n\
+             M1 d g s e n W=10u L=.25u\n.model n NMOS(LEVEL=10 {selection} \
+             TBOX=80n TSI=50n TOX=4.5n VTH0=.4 CGEO=2e-10)\n.end\n"
+            )
+        };
+        let net = Netlist::parse(&deck("DC 1.2 AC 1")).unwrap();
+        let id_at = |vg: &str| {
+            engine()
+                .run_dc_op(&Netlist::parse(&deck(vg)).unwrap())
+                .unwrap()
+                .branch_current_named("VD")
+                .unwrap()
+        };
+        let drain = id_at("1.2");
+        assert!((drain - id).abs() < 1e-10, "{selection} I(VD)={drain:e}");
+        // Sources in deck order: VD, VG, VS, VE. Xyce floors the
+        // derivative at the absent body contact. The default follows
+        // the actual current and charge slopes.
+        let xyce = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));
+        let drain = xyce.run_ac(&net, &[1e9]).unwrap()[0].currents[0].im;
+        assert!(
+            (drain - id_im).abs() < 1e-10,
+            "{selection} Xyce Im I(VD)={drain:e}"
+        );
+        let ac = &engine().run_ac(&net, &[1e9]).unwrap()[0];
+        let gm = (id_at("1.20001") - id_at("1.19999")) / 2e-5;
+        assert!(
+            (ac.currents[0].re - gm).abs() < 1e-9,
+            "{selection} gm={gm:e}"
+        );
+        let overlap = 2e-10 * 0.25e-6;
+        let omega = std::f64::consts::TAU * 1e9;
+        assert!((ac.currents[3].im - omega * overlap).abs() < 1e-14);
+        assert!(ac.currents.iter().map(|i| i.im).sum::<f64>().abs() < 1e-14);
+        let moved = fd_charges_moved(
+            &deck("PWL(0 1.195 1p 1.195 3p 1.205)"),
+            4e-12,
+            0.01e-12,
+            &["ve", "vg"],
+            &[(1.25e-12, 2.75e-12)],
+            false,
+        );
+        assert!((moved[0][0] - 0.0075 * overlap).abs() < 1e-21, "{moved:?}");
+        let gate = ac.currents[1].im / omega * 0.0075;
+        assert!(
+            (moved[1][0] - gate).abs() < 0.005 * gate.abs(),
+            "{moved:?} vs {gate:e}"
+        );
+    }
+}
+
 /// ngspice-46 B3SOIFD runs one charge block for CAPMOD 2 and 3; CAPMOD 3 only
 /// re-derives the back-gate charge's drain voltage from the IV Vdsat. Along a
 /// gate ramp at VE = 0.5 V the charge each 0.3 V window moves through the gate
