@@ -118,8 +118,9 @@ fn run() -> Result<ExitCode, String> {
             for candidate in chosen(&root, &[], selection)? {
                 let generation = if selection.sv {
                     format!(
-                        "\t{}",
-                        select::sv_generation(&candidate.entry).unwrap_or("legacy")
+                        "\t{}\t{}",
+                        select::sv_generation(&candidate.entry).unwrap_or("legacy"),
+                        select::sv_eligibility(&candidate),
                     )
                 } else {
                     String::new()
@@ -390,6 +391,19 @@ fn run_selection(
             .ne(candidates.iter().map(|c| &c.entry.name))
         {
             return Err("SV runner did not report exactly the requested tests".into());
+        }
+        let mut groups: BTreeMap<_, BTreeMap<_, usize>> = BTreeMap::new();
+        for (candidate, report) in candidates.iter().zip(&reports) {
+            let scope = select::sv_eligibility(candidate);
+            let status = report.failure.unwrap_or_else(|| report.row.outcome.kind());
+            *groups.entry(scope).or_default().entry(status).or_default() += 1;
+        }
+        for (scope, counts) in groups {
+            let details = counts
+                .iter()
+                .map(|(status, n)| format!("{status} {n}"))
+                .collect::<Vec<_>>();
+            println!("  SV {scope}: {}", details.join(", "));
         }
         let passed = candidates
             .iter()

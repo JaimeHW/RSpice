@@ -204,6 +204,65 @@ fn sv_inventory(reason: &str) -> bool {
         || reason.starts_with("systemverilog-systf:")
 }
 
+// Each source omits at least one for-loop component. Icarus requires a
+// diagnostic under 2009 and a successful simulation under 2012. Run both.
+const EDITION_PAIRS: [(&str, &str); 4] = [
+    ("br_gh1143e", "br_gh1143a"),
+    ("br_gh1143f", "br_gh1143b"),
+    ("br_gh1143g", "br_gh1143c"),
+    ("br_gh1143h", "br_gh1143d"),
+];
+
+/// Reviewed scope of a v13_0 SV inventory row. This label never changes
+/// selection, the original class, the live reference or the verdict.
+pub fn sv_eligibility(candidate: &Candidate) -> &'static str {
+    let name = candidate.entry.name.as_str();
+    if let Some(reason) = candidate.exclusion.as_deref() {
+        return match reason {
+            "flag-gno-xtypes" => "compiler-extension",
+            "flag-I./ivltests" => "include-path",
+            "vvp-flag-vcd" | "vvp-flag-lxt" | "vvp-flag-lxt2" => "runtime-format",
+            "systemverilog-systf:$bits" => "legacy-bits",
+            "systemverilog:var" if name == "vardly_undefined_vec" => "macro-parameter",
+            "systemverilog:-=" | "systemverilog:+="
+                if matches!(name, "pr1587634" | "pr1587669" | "pr2972866") =>
+            {
+                "specify-polarity"
+            }
+            "systemverilog:int" if matches!(name, "pr3015421" | "task_in_expr_fail") => {
+                "implicit-syntax"
+            }
+            "systemverilog:logic"
+            | "systemverilog:^="
+            | "systemverilog:|="
+            | "systemverilog:+="
+            | "systemverilog:++" => "implicit-syntax",
+            _ => "legacy-identifier",
+        };
+    }
+    if EDITION_PAIRS.iter().any(|&(old, _)| old == name) {
+        "2009-only-rejection"
+    } else if candidate.class == Some(Class::CompileError) {
+        "expected-rejection"
+    } else {
+        "simulation"
+    }
+}
+
+fn verify_edition_pairs(rows: &[Candidate]) -> Result<(), String> {
+    let find = |id: &str| rows.iter().find(|c| c.entry.name == id && c.selected());
+    for (old, new) in EDITION_PAIRS {
+        if !matches!((find(old),find(new)), (Some(ce),Some(pass))
+            if ce.class==Some(Class::CompileError) && pass.class==Some(Class::Passed)
+            && ce.entry.source==pass.entry.source
+            && ce.entry.args==["-g2009"] && pass.entry.args==["-g2012"])
+        {
+            return Err(format!("changed SV edition pair: {old}, {new}"));
+        }
+    }
+    Ok(())
+}
+
 /// Reconcile the original exclusions before applying --only. This catches a
 /// missing case, an edition change or a changed expected-error class even
 /// when the total number of selected cases remains the same.
@@ -264,6 +323,7 @@ pub fn sv_candidates(root: &Path) -> Result<Vec<Candidate>, String> {
     if !expected.is_empty() {
         return Err(format!("missing SV candidates: {:?}", expected.keys()));
     }
+    verify_edition_pairs(&out)?;
     Ok(out)
 }
 

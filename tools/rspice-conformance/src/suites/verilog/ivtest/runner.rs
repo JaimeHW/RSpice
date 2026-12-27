@@ -355,6 +355,8 @@ pub fn default_jobs() -> usize {
 #[derive(Debug, Clone)]
 pub struct TestReport {
     pub row: Row,
+    /// Distinguish a failed comparison from a failure to reach it.
+    pub failure: Option<&'static str>,
     /// The longer of its runs' wall times.
     pub elapsed_s: f64,
     /// Whether either run hit the budget.
@@ -502,6 +504,7 @@ fn excluded(candidate: &Candidate, reason: &str) -> TestReport {
         },
         elapsed_s: 0.0,
         timed_out: false,
+        failure: None,
     }
 }
 
@@ -519,7 +522,9 @@ fn classify(root: &Path, candidate: &Candidate, runs: Pending) -> Result<TestRep
     };
     let timed_out =
         matches!(source, RunEnd::Timeout { .. }) || matches!(reverse, Some(RunEnd::Timeout { .. }));
-    let (outcome, detail) = match expectation(root, candidate) {
+    let expected = expectation(root, candidate);
+    let missing_expectation = expected.is_err();
+    let (outcome, detail) = match expected {
         Err(detail) => (Outcome::Fail, detail),
         // ivtest's CE marker is only an expectation for the requested
         // Icarus mode. For example br_gh1143e rejects the very same loop
@@ -541,8 +546,9 @@ fn classify(root: &Path, candidate: &Candidate, runs: Pending) -> Result<TestRep
             // The reverse run counts only when the source compiled: a source
             // that did not has the same verdict on any schedule.
             let second = reverse
+                .as_ref()
                 .filter(|_| source.compiled())
-                .map(|reverse| judge::judge(class, &expectation, &reverse));
+                .map(|reverse| judge::judge(class, &expectation, reverse));
             judge::combine(first, second)
         }
     };
@@ -550,6 +556,23 @@ fn classify(root: &Path, candidate: &Candidate, runs: Pending) -> Result<TestRep
         Some(gap) => format!("{gap}; {detail}"),
         None => detail,
     };
+    // Preserve typed failure causes. The manifest and its ratchet use the
+    // original outcome, including a race when only one schedule succeeds.
+    let failure = matches!(outcome, Outcome::Fail).then(|| match &source {
+        _ if missing_expectation => "missing-reference",
+        _ if timed_out => "timeout",
+        _ if matches!(reverse, Some(RunEnd::InternalError { .. })) => "internal-error",
+        RunEnd::CompileError { .. } if class == Class::CompileError => "unverified-rejection",
+        RunEnd::CompileError { .. } => "compile-error",
+        RunEnd::RuntimeError { .. } => "runtime-error",
+        RunEnd::Completed { .. } if class == Class::CompileError => "accepted",
+        RunEnd::Completed { .. } => "output-mismatch",
+        RunEnd::NoContent { .. } => "no-content",
+        RunEnd::InternalError { .. } => "internal-error",
+        RunEnd::Timeout { .. } => "timeout",
+        RunEnd::Crash { .. } => "crash",
+        RunEnd::Refused { .. } => "refused",
+    });
     Ok(TestReport {
         row: Row {
             name: candidate.entry.name.clone(),
@@ -561,6 +584,7 @@ fn classify(root: &Path, candidate: &Candidate, runs: Pending) -> Result<TestRep
         },
         elapsed_s: source_s.max(reverse_s),
         timed_out,
+        failure,
     })
 }
 

@@ -36,6 +36,26 @@ fn pinned_sv_selection_keeps_the_original_editions_and_all_exclusions_visible() 
     assert_eq!(candidates.len(), 206);
     let selected: Vec<_> = candidates.iter().filter(|c| c.selected()).collect();
     assert_eq!(selected.len(), 122);
+    let mut groups = std::collections::BTreeMap::new();
+    for candidate in &candidates {
+        *groups.entry(select::sv_eligibility(candidate)).or_insert(0) += 1;
+    }
+    assert_eq!(
+        groups,
+        std::collections::BTreeMap::from([
+            ("legacy-identifier", 42),
+            ("legacy-bits", 22),
+            ("macro-parameter", 1),
+            ("specify-polarity", 3),
+            ("implicit-syntax", 10),
+            ("runtime-format", 3),
+            ("include-path", 1),
+            ("compiler-extension", 2),
+            ("2009-only-rejection", 4),
+            ("expected-rejection", 33),
+            ("simulation", 85),
+        ])
+    );
     for (flag, count) in [("-g2005-sv", 66), ("-g2009", 45), ("-g2012", 11)] {
         assert_eq!(
             selected
