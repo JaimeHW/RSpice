@@ -47,6 +47,54 @@ fn repeated_dynamic_power_derivatives_share_only_evaluated_operands() {
 }
 
 #[test]
+fn nested_power_jacobian_reuses_pure_values_within_the_selected_arm() {
+    use rspice_veriloga::VerilogACompiler;
+    use rspice_veriloga::codegen::AssignmentStep;
+    use rspice_veriloga::vm::{Vm, VmContext};
+
+    let model = VerilogACompiler::default()
+        .compile(
+            "module nested_power(p); inout p; electrical p; real x;
+             analog begin
+               x=V(p);
+               I(p)<+x > -1 ? ddx(ddx(pow(1.25+x,0.125+x),V(p)),V(p)) : 3*x;
+             end endmodule",
+        )
+        .unwrap();
+    let program = &model.stamp_programs[0].jacobian_programs[0].program;
+    // Re-emitting this third derivative as a tree exceeded a million
+    // instructions per entry. Only the chosen arm may define a local.
+    assert!(program.instructions.len() < 32_768);
+    let mut context = VmContext::new(model.num_terminals);
+    context.variables.resize(model.num_variables, 0.);
+    let mut vm = Vm::new(&mut context);
+    for x in [0.625_f64, -2., -0.5, 1., -3., 0.] {
+        vm.context.voltages[0] = x;
+        for step in &model.assignment_steps {
+            let AssignmentStep::Assign(write) = step else {
+                panic!("unexpected control flow")
+            };
+            vm.context.variables[write.var_index] = vm.execute(&write.program).unwrap();
+        }
+        let expected = if x > -1. {
+            // f = exp(b ln a). Differentiate the exponent three times.
+            let (a, b) = (1.25 + x, 0.125 + x);
+            let d = a.ln() + b / a;
+            let d2 = (2. - b / a) / a;
+            let d3 = (2. * b / a - 3.) / (a * a);
+            a.powf(b) * (d.powi(3) + 3. * d * d2 + d3)
+        } else {
+            3.
+        };
+        let value = vm.execute(program).unwrap();
+        assert!(
+            (value - expected).abs() < 1e-11,
+            "{x}: {value} vs {expected}"
+        );
+    }
+}
+
+#[test]
 fn integral_math_calls_preserve_division_and_loop_bounds() {
     for call in ["abs(-k)", "min(k,5)", "max(k,2)", "min(abs(-k),5)"] {
         for (kind, expected, count) in [("integer", 1., 1.), ("real", 1.5, 2.)] {

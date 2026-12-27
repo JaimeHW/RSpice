@@ -1184,7 +1184,16 @@ impl CodeGenerator {
         emit_ctx: &EmitContext,
     ) -> CompileResult<BytecodeProgram> {
         let mut program = BytecodeProgram::default();
-        self.emit_expr(arena, id, emit_ctx, &mut program)?;
+        // Higher derivatives can refer to one power or normalization
+        // subexpression thousands of times. Keep the same dominance and
+        // side-effect checks used by assignment programs.
+        if arena.has_ddx()
+            && let Some(mut sharing) = AssignmentSharing::prepare(arena, id)
+        {
+            self.emit_with_sharing(arena, id, emit_ctx, &mut program, Some(&mut sharing))?;
+        } else {
+            self.emit_expr(arena, id, emit_ctx, &mut program)?;
+        }
         // Grown by `push`, a program's vector carries up to half its length
         // again in slack; over the eighteen million instructions of a large
         // compact model that was 0.4 GB per assignment pass held for the
