@@ -94,7 +94,7 @@ impl Engine {
         rhs: &mut [Value],
         probe: OperatingPointProbe<'_>,
     ) -> Result<(), SimulationError> {
-        self.try_stamp_operating_point_devices(circuit, matrix, rhs, probe, true, false)
+        self.try_stamp_operating_point_devices(circuit, matrix, (rhs, None), probe, true, false)
     }
 
     /// Complete a partially assembled operating-point system in correction
@@ -106,7 +106,7 @@ impl Engine {
         &self,
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
-        rhs: &mut [Value],
+        (rhs, currents): (&mut [Value], Option<BiasCurrents>),
         probe: OperatingPointProbe<'_>,
         static_probe: bool,
         correction_rhs: &mut Vec<Value>,
@@ -114,9 +114,16 @@ impl Engine {
         let solution = probe.solution;
         let analysis = probe.analysis;
         let time = probe.time;
-        self.try_stamp_operating_point_devices(circuit, matrix, rhs, probe, static_probe, true)?;
+        self.try_stamp_operating_point_devices(
+            circuit,
+            matrix,
+            (rhs, None),
+            probe,
+            static_probe,
+            true,
+        )?;
         matrix.correction_rhs_into(rhs, solution, correction_rhs)?;
-        circuit.stamp_behavioral_system::<true>(matrix, correction_rhs, solution, time)?;
+        circuit.stamp_bias_sources::<true>(matrix, correction_rhs, solution, time, currents)?;
         circuit.stamp_promoted_vbic_correction(matrix, correction_rhs, solution);
         if self.generated_rows_are_physical(circuit) {
             circuit
@@ -144,7 +151,7 @@ impl Engine {
         &self,
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
-        rhs: &mut [Value],
+        (rhs, currents): (&mut [Value], Option<BiasCurrents>),
         probe: OperatingPointProbe<'_>,
         static_probe: bool,
         correction_rhs: &mut Vec<Value>,
@@ -153,7 +160,7 @@ impl Engine {
             self.try_stamp_operating_point_correction(
                 circuit,
                 matrix,
-                rhs,
+                (rhs, currents),
                 probe,
                 static_probe,
                 correction_rhs,
@@ -161,7 +168,14 @@ impl Engine {
             rhs.copy_from_slice(correction_rhs);
             Ok(())
         } else {
-            self.try_stamp_operating_point_devices(circuit, matrix, rhs, probe, static_probe, false)
+            self.try_stamp_operating_point_devices(
+                circuit,
+                matrix,
+                (rhs, currents),
+                probe,
+                static_probe,
+                false,
+            )
         }
     }
 
@@ -169,7 +183,7 @@ impl Engine {
         &self,
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
-        rhs: &mut [Value],
+        (rhs, currents): (&mut [Value], Option<BiasCurrents>),
         probe: OperatingPointProbe<'_>,
         static_probe: bool,
         defer_physical: bool,
@@ -217,7 +231,7 @@ impl Engine {
         }
         .map_err(SimulationError::from)?;
         if !defer_physical {
-            circuit.stamp_behavioral_sources(matrix, rhs, solution, time)?;
+            circuit.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents)?;
         }
         if !defer_physical || !self.generated_rows_are_physical(circuit) {
             circuit.stamp_generated_veriloga_companions(
@@ -359,18 +373,11 @@ impl Engine {
         time: Value,
         gmin: Value,
         stamp_generic_switches: bool,
-    ) {
+    ) -> Option<BiasCurrents> {
         Self::stamp_nodal_gmin(circuit, matrix, gmin);
 
         circuit.stamp_transient_operating_point_direct(matrix, rhs);
-        let num_nodes = circuit.num_nodes();
-        circuit
-            .voltage_sources
-            .update_transient_rhs(rhs, time, |br_ordinal| num_nodes + br_ordinal);
-        circuit.current_sources.stamp_transient_rhs(rhs, time);
-        if stamp_generic_switches {
-            circuit.stamp_generic_switches(matrix, rhs, time);
-        }
+        Self::stamp_transient_bias_sources(circuit, matrix, rhs, time, stamp_generic_switches)
     }
 
     #[inline]
@@ -381,18 +388,30 @@ impl Engine {
         time: Value,
         gmin: Value,
         stamp_generic_switches: bool,
-    ) {
+    ) -> Option<BiasCurrents> {
         Self::stamp_nodal_gmin(circuit, matrix, gmin);
 
         circuit.stamp_transient_current_seed_direct(matrix, rhs);
+        Self::stamp_transient_bias_sources(circuit, matrix, rhs, time, stamp_generic_switches)
+    }
+
+    fn stamp_transient_bias_sources(
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        time: Value,
+        stamp_generic_switches: bool,
+    ) -> Option<BiasCurrents> {
         let num_nodes = circuit.num_nodes();
         circuit
             .voltage_sources
             .update_transient_rhs(rhs, time, |br_ordinal| num_nodes + br_ordinal);
-        circuit.current_sources.stamp_transient_rhs(rhs, time);
+        let currents =
+            circuit.stamp_transient_currents(rhs, time, crate::circuit::SourceTimeSide::Published);
         if stamp_generic_switches {
             circuit.stamp_generic_switches(matrix, rhs, time);
         }
+        currents
     }
 
     /// How this assembly reports a device that is not finite at the all-zero
@@ -432,24 +451,24 @@ impl Engine {
         gmin: Value,
         linear_system: TransientOperatingPointLinearSystem,
     ) -> Result<(), SimulationError> {
-        match linear_system {
+        let currents = match linear_system {
             TransientOperatingPointLinearSystem::IdealInductorShorts => {
-                Self::stamp_transient_operating_point_linear(
-                    circuit, matrix, rhs, time, gmin, true,
-                );
+                Self::stamp_transient_operating_point_linear(circuit, matrix, rhs, time, gmin, true)
             }
             TransientOperatingPointLinearSystem::CurrentSeededInductors => {
-                Self::stamp_transient_current_seed_linear(circuit, matrix, rhs, time, gmin, true);
+                Self::stamp_transient_current_seed_linear(circuit, matrix, rhs, time, gmin, true)
             }
-        }
+        };
 
         if !circuit.behavioral_sources.is_empty()
             && !circuit.behavioral_sources.has_solution_dependent_sources()
         {
             let zero_solution = vec![0.0; rhs.len()];
             circuit
-                .stamp_behavioral_sources(matrix, rhs, &zero_solution, time)
+                .stamp_bias_sources::<false>(matrix, rhs, &zero_solution, time, currents)
                 .map_err(SimulationError::from)?;
+        } else if let Some(currents) = currents {
+            currents.stamp(&circuit.current_sources, rhs);
         }
         if circuit.has_xspice_devices() {
             let zero_solution = vec![0.0; rhs.len()];

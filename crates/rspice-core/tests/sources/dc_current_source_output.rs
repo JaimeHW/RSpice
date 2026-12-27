@@ -37,6 +37,35 @@ fn behavioral_offsets_survive_large_node_and_branch_slopes() {
 }
 
 #[test]
+fn mixed_source_bias_keeps_sub_ulp_currents_in_every_startup_path() {
+    // The opposing 100 A leave a femtoamp through a petaohm. An unrelated
+    // nonlinear device or a dependent readout must not change that voltage.
+    let engine = Engine::default();
+    for extra in [
+        "",
+        "D1 aux 0 dm\nR2 aux 0 1k\n.model dm D",
+        "B2 aux 0 V={100*V(out)}\nR2 aux 0 1k",
+    ] {
+        for trim in ["I2 0 out 1f", "B3 0 out I=1f"] {
+            let deck = Netlist::parse(&format!(
+                "bias\nI1 0 out 100\n{trim}\nB1 out 0 I=100\nR1 out 0 1e15\n\
+                 .options gmin=0 abstol=1e-18\n{extra}\n.end",
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&deck).unwrap();
+            let voltage = op.try_voltage_named("out").unwrap();
+            assert!((voltage - 1.).abs() < 1e-10, "{extra} {trim} {voltage}");
+            let tran = engine.run_tran(&deck, 1e-8, 1e-9).unwrap();
+            let values = tran.try_voltage_waveform_named("out").unwrap();
+            assert!(
+                values.iter().all(|v| (v - 1.).abs() < 1e-10),
+                "{extra} {trim}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tied_current_terminals_cannot_erase_other_sources_in_dc_or_transient() {
     use rspice_core::engine::{SimulationConfig, SpiceDialect};
     for dialect in [

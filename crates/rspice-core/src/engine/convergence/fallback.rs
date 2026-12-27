@@ -304,7 +304,7 @@ impl Engine {
             Self::stamp_nodal_gmin_stage(circuit, matrix, nodal_gmin, gmin_floor);
             let node_count = circuit.num_nodes().min(solution.len());
 
-            circuit.stamp_dc_direct_scaled(matrix, &mut rhs, source_scale);
+            let currents = circuit.stamp_dc_bias(matrix, &mut rhs, source_scale);
             let static_probe = matches!(
                 seed_mode,
                 CorrectorSeedMode::StaticJfetEveryIteration
@@ -317,7 +317,7 @@ impl Engine {
             if let Err(error) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
-                &mut rhs,
+                (&mut rhs, currents),
                 OperatingPointProbe {
                     solution: &solution,
                     time: 0.0,
@@ -1037,16 +1037,19 @@ impl Engine {
         mut linear_stamp: F,
     ) -> Option<Vec<Value>>
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         let size = circuit.matrix_size();
         let num_nodes = circuit.num_nodes();
 
         matrix.clear_values();
         let mut rhs = vec![0.0; size];
-        linear_stamp(circuit, matrix, &mut rhs);
+        let currents = linear_stamp(circuit, matrix, &mut rhs);
         circuit.stamp_memoryless_xspice_at_rest(matrix, &mut rhs);
         circuit.stamp_behavioral_currents_at_rest(matrix, &mut rhs);
+        if let Some(currents) = currents {
+            currents.stamp(&circuit.current_sources, &mut rhs);
+        }
 
         for i in 0..num_nodes {
             if let Some(idx) = matrix.get_index(i, i) {
@@ -1087,7 +1090,7 @@ impl Engine {
         matrix: &mut StaticMatrix,
     ) -> Option<Vec<Value>> {
         self.linear_presolve_for_guess_with_linear_stamp(circuit, matrix, |circuit, matrix, rhs| {
-            circuit.stamp_dc_direct(matrix, rhs);
+            circuit.stamp_dc_bias(matrix, rhs, 1.)
         })
     }
 }

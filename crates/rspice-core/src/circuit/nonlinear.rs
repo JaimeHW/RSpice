@@ -2201,55 +2201,50 @@ impl CircuitData {
         self.generic_switches.len()
     }
 
-    /// Solution-independent B currents can be assembled before the
-    /// independent sources. Leave all Newton and correction systems on
-    /// their usual stamp order, including nonlinear devices on other rows.
-    pub(crate) fn has_linear_dc_current_mix(&self) -> bool {
-        !self.behavioral_sources.current_sources.is_empty()
-            && !self.current_sources.is_empty()
-            && !self.has_nonlinear_devices()
+    pub(crate) fn has_current_mix(&self) -> bool {
+        !self.behavioral_sources.current_sources.is_empty() && !self.current_sources.is_empty()
     }
 
-    /// Stamp a complete linear DC system containing both I and B currents.
-    /// Independent-source compensation must include the existing B sum:
-    /// rounding (100 A + 1 fA) before the opposing 100 A loses 1 fA.
-    /// Likewise retain any low part from summing multiple B contributions.
+    pub(crate) fn has_linear_dc_current_mix(&self) -> bool {
+        self.has_current_mix() && !self.has_nonlinear_devices()
+    }
+
     pub(crate) fn stamp_linear_dc_current_mix(
         &mut self,
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
         solution: &[Value],
     ) -> Result<(), StampError> {
-        for source in &mut self.behavioral_sources.voltage_sources {
-            source
-                .stamp(matrix, rhs, solution, self.num_nodes, 0.)
-                .map_err(behavioral_stamp_error)?;
-        }
-        let mut remainders = rustc_hash::FxHashMap::default();
-        for source in &mut self.behavioral_sources.current_sources {
-            // Obtain both signed terms from the source's own stamp. Never
-            // evaluate the expression a second time to recover rounding.
-            let previous = [source.node_pos, source.node_neg].map(|node| {
-                let row = node.checked_sub(1)?;
-                let old = std::mem::take(rhs.get_mut(row)?);
-                (old != 0.).then_some((row, old))
-            });
-            source
-                .stamp(matrix, rhs, solution, 0.)
-                .map_err(behavioral_stamp_error)?;
-            for (row, old) in previous.into_iter().flatten() {
-                let mut low = 0.;
-                crate::numerics::compensated_add(&mut rhs[row], &mut low, old);
-                if low != 0. {
-                    *remainders.entry(row).or_insert(0.) += low;
-                }
-            }
-        }
-        self.stamp_dc_direct(matrix, rhs);
-        for (row, low) in remainders {
-            rhs[row] += low;
-        }
-        Ok(())
+        let currents = self.stamp_dc_bias(matrix, rhs, 1.);
+        self.stamp_bias_sources::<false>(matrix, rhs, solution, 0., currents)
+    }
+
+    /// A mixed load needs one sum across independent and behavioral
+    /// currents, including any small residual left by converting b - A*x
+    /// to correction coordinates. Each source is evaluated exactly once.
+    pub(crate) fn stamp_bias_sources<const CORRECTION: bool>(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        currents: Option<BiasCurrents>,
+    ) -> Result<(), StampError> {
+        let Some(currents) = currents else {
+            return self.stamp_behavioral_system::<CORRECTION>(matrix, rhs, solution, time);
+        };
+        self.behavioral_sources
+            .stamp_system_with_currents::<CORRECTION, true>(
+                matrix,
+                rhs,
+                solution,
+                self.num_nodes,
+                time,
+                (&mut self.behavioral_rhs, |rhs: &mut [Value]| {
+                    currents.stamp(&self.current_sources, rhs)
+                }),
+            )
+            .map_err(behavioral_stamp_error)
     }
 
     /// Stamp behavioral sources with the given analysis time.
@@ -2352,12 +2347,13 @@ impl CircuitData {
         solution: &[Value],
         time: Value,
         analysis: crate::xspice::AnalysisType,
+        currents: Option<BiasCurrents>,
     ) -> Result<(), StampError> {
-        self.stamp_behavioral_with_generated_mode(
+        self.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents)?;
+        self.stamp_generated_veriloga_companions(
             matrix,
             rhs,
             solution,
-            time,
             analysis,
             crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticDaeProbe,
         )

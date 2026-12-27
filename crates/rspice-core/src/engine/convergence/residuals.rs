@@ -208,23 +208,21 @@ impl Engine {
                 ));
             }
             circuit.refresh_jiles_atherton_inductances(solution);
-            match contract.linear_system {
+            let currents = match contract.linear_system {
                 TransientOperatingPointLinearSystem::IdealInductorShorts => {
                     Self::stamp_transient_operating_point_linear(
                         circuit, probe, rhs, time, 0.0, false,
-                    );
+                    )
                 }
                 TransientOperatingPointLinearSystem::CurrentSeededInductors => {
-                    Self::stamp_transient_current_seed_linear(
-                        circuit, probe, rhs, time, 0.0, false,
-                    );
+                    Self::stamp_transient_current_seed_linear(circuit, probe, rhs, time, 0.0, false)
                 }
-            }
+            };
             let mut correction_rhs = Vec::new();
             self.try_stamp_operating_point_newton_system(
                 circuit,
                 probe,
-                rhs,
+                (rhs, currents),
                 OperatingPointProbe {
                     solution,
                     time,
@@ -941,12 +939,12 @@ impl Engine {
             circuit.stamp_linear_dc_current_mix(probe, rhs, solution)?;
             return Ok(());
         }
-        circuit.stamp_dc_direct(probe, rhs);
+        let currents = circuit.stamp_dc_bias(probe, rhs, 1.);
         let mut correction_rhs = Vec::new();
         self.try_stamp_operating_point_newton_system(
             circuit,
             probe,
-            rhs,
+            (rhs, currents),
             OperatingPointProbe {
                 solution,
                 time: 0.0,
@@ -1299,7 +1297,7 @@ impl Engine {
         mut linear_stamp: F,
     ) -> bool
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         let OperatingPointProbe {
             solution,
@@ -1314,13 +1312,13 @@ impl Engine {
 
         let snapshot = circuit.nonlinear_state_snapshot();
         let converged = matrix.with_probe_values(|probe, rhs| {
-            linear_stamp(circuit, probe, rhs);
+            let currents = linear_stamp(circuit, probe, rhs);
             let mut correction_rhs = Vec::new();
             if self
                 .try_stamp_operating_point_newton_system(
                     circuit,
                     probe,
-                    rhs,
+                    (rhs, currents),
                     OperatingPointProbe {
                         solution,
                         time,
@@ -1355,7 +1353,7 @@ impl Engine {
         mut linear_stamp: F,
     ) -> Result<bool, SimulationError>
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         let size = circuit.matrix_size();
         if solution.len() != size || solution.iter().any(|v| !v.is_finite()) {
@@ -1365,12 +1363,12 @@ impl Engine {
         let snapshot = circuit.nonlinear_state_snapshot();
         let mut stamp_error = None;
         let converged = matrix.with_probe_values(|probe, rhs| {
-            linear_stamp(circuit, probe, rhs);
+            let currents = linear_stamp(circuit, probe, rhs);
             let mut correction_rhs = Vec::new();
             if let Err(err) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 probe,
-                rhs,
+                (rhs, currents),
                 OperatingPointProbe {
                     solution,
                     time: 0.0,
@@ -1410,7 +1408,7 @@ impl Engine {
             self.effective_device_junction_gmin(self.config.convergence_config.gmin_target),
             |circuit, matrix, rhs| {
                 Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
-                circuit.stamp_dc_direct(matrix, rhs);
+                circuit.stamp_dc_bias(matrix, rhs, 1.)
             },
         )
     }
@@ -1433,7 +1431,7 @@ impl Engine {
             self.effective_device_junction_gmin(self.config.convergence_config.gmin_target),
             |circuit, matrix, rhs| {
                 Self::stamp_nodal_gmin_stage(circuit, matrix, nodal_gmin, gmin_floor);
-                circuit.stamp_dc_direct_scaled(matrix, rhs, source_scale);
+                circuit.stamp_dc_bias(matrix, rhs, source_scale)
             },
         )
     }
@@ -1453,7 +1451,7 @@ impl Engine {
             stage.junction,
             |circuit, matrix, rhs| {
                 Self::stamp_nodal_gmin_stage(circuit, matrix, stage.nodal, floor);
-                circuit.stamp_dc_direct(matrix, rhs);
+                circuit.stamp_dc_bias(matrix, rhs, 1.)
             },
         )
     }
@@ -1480,7 +1478,7 @@ impl Engine {
                     pseudo_conductance,
                 );
                 Self::stamp_node_conditioning_diagonal(circuit, matrix, rhs.len(), 1e-12);
-                circuit.stamp_dc_direct(matrix, rhs);
+                circuit.stamp_dc_bias(matrix, rhs, 1.)
             },
         )
     }
@@ -1493,7 +1491,7 @@ impl Engine {
         linear_stamp: F,
     ) -> Option<Value>
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         let junction_gmin =
             self.effective_device_junction_gmin(self.config.convergence_config.gmin_target);
@@ -1515,7 +1513,7 @@ impl Engine {
         linear_stamp: F,
     ) -> Option<Value>
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         self.nonlinear_merit_with_linear_stamp_for_operating_point(
             circuit,
@@ -1538,7 +1536,7 @@ impl Engine {
         linear_stamp: F,
     ) -> Option<Value>
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         self.nonlinear_merit_with_startup_constraints(circuit, matrix, probe, &[], linear_stamp)
     }
@@ -1555,7 +1553,7 @@ impl Engine {
         mut linear_stamp: F,
     ) -> Option<Value>
     where
-        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]),
+        F: FnMut(&mut CircuitData, &mut StaticMatrix, &mut [Value]) -> Option<BiasCurrents>,
     {
         let OperatingPointProbe {
             solution,
@@ -1570,12 +1568,12 @@ impl Engine {
 
         let snapshot = circuit.nonlinear_state_snapshot();
         let merit = matrix.with_probe_values(|probe, rhs| {
-            linear_stamp(circuit, probe, rhs);
+            let currents = linear_stamp(circuit, probe, rhs);
             let mut correction_rhs = Vec::new();
             self.try_stamp_operating_point_newton_system(
                 circuit,
                 probe,
-                rhs,
+                (rhs, currents),
                 OperatingPointProbe {
                     solution,
                     time,
@@ -1636,7 +1634,7 @@ impl Engine {
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
         self.nonlinear_merit_with_linear_stamp(circuit, matrix, solution, |circuit, matrix, rhs| {
             Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
-            circuit.stamp_dc_direct(matrix, rhs);
+            circuit.stamp_dc_bias(matrix, rhs, 1.)
         })
     }
 
@@ -1670,7 +1668,7 @@ impl Engine {
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
         self.nonlinear_merit_with_linear_stamp(circuit, matrix, solution, |circuit, matrix, rhs| {
             Self::stamp_nodal_gmin_stage(circuit, matrix, nodal_gmin, gmin_floor);
-            circuit.stamp_dc_direct_scaled(matrix, rhs, source_scale);
+            circuit.stamp_dc_bias(matrix, rhs, source_scale)
         })
     }
 
@@ -1689,7 +1687,7 @@ impl Engine {
             stage.junction,
             |circuit, matrix, rhs| {
                 Self::stamp_nodal_gmin_stage(circuit, matrix, stage.nodal, floor);
-                circuit.stamp_dc_direct(matrix, rhs);
+                circuit.stamp_dc_bias(matrix, rhs, 1.)
             },
         )
     }
@@ -1712,7 +1710,7 @@ impl Engine {
                 pseudo_conductance,
             );
             Self::stamp_node_conditioning_diagonal(circuit, matrix, rhs.len(), gmin_floor);
-            circuit.stamp_dc_direct(matrix, rhs);
+            circuit.stamp_dc_bias(matrix, rhs, 1.)
         })
     }
 }
@@ -1749,7 +1747,7 @@ mod startup_constraint_tests {
                             junction_gmin: 0.0,
                         },
                         constraints,
-                        |circuit, matrix, rhs| circuit.stamp_dc_direct(matrix, rhs),
+                        |circuit, matrix, rhs| circuit.stamp_dc_bias(matrix, rhs, 1.),
                     )
                     .unwrap()
             };

@@ -3123,6 +3123,7 @@ pub struct LinearizationTolerances {
 #[derive(Debug, Clone, Default)]
 pub struct BehavioralRhs {
     incidence: Option<Arc<super::current_rows::CurrentRows>>,
+    mixed: bool,
     errors: Vec<Value>,
 }
 
@@ -3461,30 +3462,57 @@ impl BehavioralSources {
         time: Value,
         scratch: &mut BehavioralRhs,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.stamp_system_with_currents::<CORRECTION, false>(
+            matrix,
+            rhs,
+            solution,
+            num_nodes,
+            time,
+            (scratch, |_: &mut [Value]| {}),
+        )
+    }
+
+    /// A mixed load keeps the rounding of every B contribution until its
+    /// independent currents have been stamped. Even one B current can
+    /// cancel one independent source and expose a small residual.
+    #[doc(hidden)]
+    pub fn stamp_system_with_currents<const CORRECTION: bool, const MIXED: bool>(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        num_nodes: usize,
+        time: Value,
+        (scratch, independent): (&mut BehavioralRhs, impl FnOnce(&mut [Value])),
+    ) -> Result<(), BehavioralEvaluationError> {
         for vs in &mut self.voltage_sources {
             vs.stamp_voltage::<CORRECTION>(matrix, rhs, solution, num_nodes, time)?;
         }
         let own_rows = [usize::MAX; 2];
         let currents = &mut self.current_sources;
-        if currents.len() < 2 {
+        if !MIXED && currents.len() < 2 {
             if let Some(cs) = currents.first_mut() {
                 cs.stamp_current::<CORRECTION>(matrix, rhs, solution, time, &mut [], own_rows)?;
             }
+            independent(rhs);
             return Ok(());
         }
         let incidence = scratch.incidence.get_or_insert_with(Default::default);
-        if incidence.positive.len() != currents.len()
+        if scratch.mixed != MIXED
+            || incidence.positive.len() != currents.len()
             || currents.iter().enumerate().any(|(i, source)| {
                 source.node_pos != incidence.positive[i] || source.node_neg != incidence.negative[i]
             })
         {
             let (p, n) = currents.iter().map(|cs| (cs.node_pos, cs.node_neg)).unzip();
-            *incidence = Arc::new(super::current_rows::CurrentRows::from_nodes(p, n));
+            *incidence = Arc::new(super::current_rows::CurrentRows::from_nodes(p, n, MIXED));
+            scratch.mixed = MIXED;
         }
         if incidence.shared.is_empty() {
             for cs in currents {
                 cs.stamp_current::<CORRECTION>(matrix, rhs, solution, time, &mut [], own_rows)?;
             }
+            independent(rhs);
             return Ok(());
         }
         let errors = &mut scratch.errors;
@@ -3493,6 +3521,7 @@ impl BehavioralSources {
         for (cs, &slots) in currents.iter_mut().zip(&incidence.slots) {
             cs.stamp_current::<CORRECTION>(matrix, rhs, solution, time, errors, slots)?;
         }
+        independent(rhs);
         for (&row, &error) in incidence.shared.iter().zip(errors.iter()) {
             rhs[row] += error;
             if !rhs[row].is_finite() {

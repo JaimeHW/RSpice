@@ -715,13 +715,13 @@ impl Engine {
                 );
                 Self::stamp_node_conditioning_diagonal(circuit, matrix, size, 1e-12);
 
-                circuit.stamp_dc_direct(matrix, &mut rhs);
+                let currents = circuit.stamp_dc_bias(matrix, &mut rhs, 1.);
                 // As for a failed linear solve: a non-finite device evaluation
                 // ends this pseudo-transient stage, not the run.
                 if let Err(error) = self.try_stamp_operating_point_newton_system(
                     circuit,
                     matrix,
-                    &mut rhs,
+                    (&mut rhs, currents),
                     OperatingPointProbe {
                         solution: &solution,
                         time: 0.0,
@@ -1474,14 +1474,14 @@ impl Engine {
             Self::stamp_nodal_gmin_stage(circuit, matrix, stage.nodal, floor);
             let node_count = circuit.num_nodes().min(solution.len());
 
-            circuit.stamp_dc_direct(matrix, &mut rhs);
+            let currents = circuit.stamp_dc_bias(matrix, &mut rhs, 1.);
             // A non-finite device evaluation at this corrector iterate fails
             // the continuation step, exactly as a failed linear solve does;
             // the caller then shortens its stride instead of ending the run.
             if let Err(error) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
-                &mut rhs,
+                (&mut rhs, currents),
                 OperatingPointProbe {
                     solution: &solution,
                     time: 0.0,
@@ -2048,7 +2048,7 @@ m1 d g 0 vmod
                             let _ = engine.try_stamp_operating_point_newton_system(
                                 &mut circuit,
                                 &mut matrix,
-                                &mut rhs,
+                                (&mut rhs, None),
                                 OperatingPointProbe {
                                     solution: &far,
                                     time: 0.0,

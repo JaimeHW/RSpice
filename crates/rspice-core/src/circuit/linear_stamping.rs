@@ -10,6 +10,22 @@
 use super::*;
 use crate::Complex64;
 
+/// Independent currents carried by a linear load until its behavioral
+/// currents on the same rows can join them in a single compensated sum.
+pub(crate) enum BiasCurrents {
+    Dc(Value),
+    Transient(Value, SourceTimeSide),
+}
+
+impl BiasCurrents {
+    pub(crate) fn stamp(self, sources: &CurrentSources, rhs: &mut [Value]) {
+        match self {
+            Self::Dc(scale) => sources.stamp_all_scaled(rhs, scale),
+            Self::Transient(time, side) => sources.stamp_transient_rhs_on_side(rhs, time, side),
+        }
+    }
+}
+
 /// A controlled branch's KVL row: the two node pairs it reads and the
 /// coefficient each pair contributes.
 #[derive(Clone, Copy)]
@@ -1067,6 +1083,44 @@ impl CircuitData {
 
     /// Stamp all linear devices for DC analysis using O(1) direct stamping
     pub fn stamp_dc_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value]) {
+        self.stamp_dc_linear(matrix, rhs, 1., false);
+    }
+
+    /// Defer independent currents when an opposite B source can expose
+    /// their low part. This token belongs to this assembly alone.
+    pub(crate) fn stamp_dc_bias(
+        &self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        scale: Value,
+    ) -> Option<BiasCurrents> {
+        let mixed = self.has_current_mix();
+        self.stamp_dc_linear(matrix, rhs, scale, mixed);
+        mixed.then_some(BiasCurrents::Dc(scale))
+    }
+
+    pub(crate) fn stamp_transient_currents(
+        &self,
+        rhs: &mut [Value],
+        time: Value,
+        side: SourceTimeSide,
+    ) -> Option<BiasCurrents> {
+        if self.has_current_mix() {
+            Some(BiasCurrents::Transient(time, side))
+        } else {
+            self.current_sources
+                .stamp_transient_rhs_on_side(rhs, time, side);
+            None
+        }
+    }
+
+    fn stamp_dc_linear(
+        &self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        scale: Value,
+        defer_currents: bool,
+    ) {
         self.stamp_global_shunt_direct(matrix);
         self.resistors.stamp_all_direct(matrix);
         let num_nodes = self.num_nodes;
@@ -1077,8 +1131,10 @@ impl CircuitData {
         self.inductors.stamp_dc_short_direct(matrix, rhs, num_nodes);
         self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
         self.voltage_sources
-            .stamp_all_direct(matrix, rhs, |br_ordinal| num_nodes + br_ordinal);
-        self.current_sources.stamp_all(rhs);
+            .stamp_all_direct_scaled(matrix, rhs, scale, |br_ordinal| num_nodes + br_ordinal);
+        if !defer_currents {
+            self.current_sources.stamp_all_scaled(rhs, scale);
+        }
 
         // Stamp controlled sources
         self.vcvs
@@ -1290,30 +1346,7 @@ impl CircuitData {
         rhs: &mut [Value],
         scale: Value,
     ) {
-        self.stamp_global_shunt_direct(matrix);
-        self.resistors.stamp_all_direct(matrix);
-        let num_nodes = self.num_nodes;
-        self.resistor_branches
-            .stamp_all_direct(matrix, rhs, |br_ordinal| num_nodes + br_ordinal);
-        self.capacitors
-            .stamp_ic_operating_point_direct(matrix, rhs, num_nodes);
-        self.inductors.stamp_dc_short_direct(matrix, rhs, num_nodes);
-        self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
-        self.voltage_sources
-            .stamp_all_direct_scaled(matrix, rhs, scale, |br_ordinal| num_nodes + br_ordinal);
-        self.current_sources.stamp_all_scaled(rhs, scale);
-        self.vcvs
-            .stamp_all_direct(matrix, |br_ordinal| num_nodes + br_ordinal);
-        self.vccs.stamp_all_direct(matrix);
-        self.cccs
-            .stamp_all_direct(matrix, |br_ordinal| num_nodes + br_ordinal);
-        self.ccvs
-            .stamp_all_direct(matrix, |br_ordinal| num_nodes + br_ordinal);
-        self.stamp_tlines_dc_direct(matrix);
-        self.stamp_coupled_tlines_dc_direct(matrix);
-        self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
-        self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
-        self.stamp_dc_initial_condition_ties_direct(matrix, rhs);
+        self.stamp_dc_linear(matrix, rhs, scale, false);
     }
 
     /// Stamp all linear devices for DC analysis

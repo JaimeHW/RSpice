@@ -2,8 +2,8 @@
 
 use crate::NodeId;
 
-/// Shared rows receive dense scratch slots. A circuit with one source
-/// per row never allocates correction storage. The node arrays are public,
+/// Shared rows receive dense scratch slots. A single source family with
+/// one source per row needs no correction storage. The node arrays are public,
 /// so a cached proof must match their current contents before reuse.
 #[derive(Debug, Default)]
 #[doc(hidden)]
@@ -16,10 +16,15 @@ pub struct CurrentRows {
 
 impl CurrentRows {
     pub fn new(positive: &[NodeId], negative: &[NodeId]) -> Self {
-        Self::from_nodes(positive.to_vec(), negative.to_vec())
+        Self::from_nodes(positive.to_vec(), negative.to_vec(), false)
     }
 
-    pub(crate) fn from_nodes(positive: Vec<NodeId>, negative: Vec<NodeId>) -> Self {
+    /// When a second source family follows, any terminal can be shared.
+    pub(crate) fn from_nodes(
+        positive: Vec<NodeId>,
+        negative: Vec<NodeId>,
+        include_singletons: bool,
+    ) -> Self {
         let mut first = std::collections::HashMap::new();
         let mut shared = Vec::new();
         let mut slots = Vec::new();
@@ -32,7 +37,7 @@ impl CurrentRows {
                     continue;
                 }
                 let (source, terminal) = *first.entry(node).or_insert((i, side));
-                if source == i {
+                if source == i && !include_singletons {
                     continue;
                 }
                 if slots.is_empty() {

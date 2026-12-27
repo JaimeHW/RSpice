@@ -837,21 +837,43 @@ impl Engine {
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
         let verdict = matrix.with_probe_values(|probe, rhs| {
             Self::stamp_nodal_gmin(circuit, probe, gmin_floor);
-            circuit.stamp_dc_direct(probe, rhs);
+            let currents = circuit.stamp_dc_bias(probe, rhs, 1.);
+            let direct = self.requires_operating_point_correction_form(circuit);
             if self
-                .try_stamp_static_probe_nonlinear_devices_for_dc(circuit, probe, rhs, solution)
+                .try_stamp_operating_point_newton_system(
+                    circuit,
+                    probe,
+                    (rhs, currents),
+                    OperatingPointProbe {
+                        solution,
+                        time: 0.,
+                        analysis: crate::xspice::AnalysisType::DcOp,
+                        junction_gmin: self.effective_device_junction_gmin(
+                            self.config.convergence_config.gmin_target,
+                        ),
+                    },
+                    true,
+                    &mut Vec::new(),
+                )
                 .is_err()
             {
                 return false;
             }
-            let residual_norm = self
-                .residual_inf_norm(circuit, probe, solution, rhs)
-                .unwrap_or(Value::INFINITY);
-            let residual_converged = residual_norm.is_finite() && residual_norm <= 1.0;
+            let residual_converged = if direct {
+                self.direct_operating_point_residual_norm(circuit, probe, solution, rhs)
+            } else {
+                self.residual_inf_norm(circuit, probe, solution, rhs)
+            }
+            .is_some_and(|norm| norm.is_finite() && norm <= 1.);
 
-            let Ok(next_solution) = probe.solve(rhs) else {
+            let Ok(mut next_solution) = probe.solve(rhs) else {
                 return false;
             };
+            if direct {
+                for (new, old) in next_solution.iter_mut().zip(solution) {
+                    *new += old;
+                }
+            }
 
             let node_count = circuit
                 .num_nodes()

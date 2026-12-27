@@ -1210,43 +1210,27 @@ impl Engine {
             self.effective_device_junction_gmin(self.config.convergence_config.gmin_target);
         let result = matrix.with_probe_values(|probe, rhs| -> Result<bool, SimulationError> {
             Self::stamp_nodal_gmin_stage(circuit, probe, nodal_gmin, gmin_floor);
-            circuit.stamp_dc_direct(probe, rhs);
-            if self.requires_operating_point_correction_form(circuit) {
-                let mut correction_rhs = Vec::new();
-                self.try_stamp_operating_point_correction(
-                    circuit,
-                    probe,
-                    rhs,
-                    OperatingPointProbe {
-                        solution,
-                        time: 0.0,
-                        analysis: crate::xspice::AnalysisType::DcOp,
-                        junction_gmin,
-                    },
-                    true,
-                    &mut correction_rhs,
-                )?;
-                Self::apply_node_voltage_correction_constraints(
-                    circuit,
-                    probe,
-                    &mut correction_rhs,
-                    node_hints,
-                    solution,
-                )?;
-                return Ok(self.direct_probe_correction_converged(
-                    circuit,
-                    probe,
-                    solution,
-                    &correction_rhs,
-                ));
-            }
-            self.try_stamp_static_probe_nonlinear_devices_for_dc_with_junction_gmin(
+            let currents = circuit.stamp_dc_bias(probe, rhs, 1.);
+            let mut correction_rhs = Vec::new();
+            self.try_stamp_operating_point_newton_system(
                 circuit,
                 probe,
-                rhs,
-                solution,
-                junction_gmin,
+                (rhs, currents),
+                OperatingPointProbe {
+                    solution,
+                    time: 0.0,
+                    analysis: crate::xspice::AnalysisType::DcOp,
+                    junction_gmin,
+                },
+                true,
+                &mut correction_rhs,
             )?;
+            if self.requires_operating_point_correction_form(circuit) {
+                Self::apply_node_voltage_correction_constraints(
+                    circuit, probe, rhs, node_hints, solution,
+                )?;
+                return Ok(self.direct_probe_correction_converged(circuit, probe, solution, rhs));
+            }
             Self::apply_node_voltage_constraints(circuit, probe, rhs, node_hints)?;
             Ok(self.residual_probe_fixed_point_converged(circuit, probe, solution, rhs))
         });
@@ -1271,20 +1255,20 @@ impl Engine {
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| -> Result<bool, SimulationError> {
             circuit.refresh_jiles_atherton_inductances(solution);
-            if use_transient_current_seed {
+            let currents = if use_transient_current_seed {
                 Self::stamp_transient_current_seed_linear(
                     circuit, probe, rhs, time, nodal_gmin, false,
-                );
+                )
             } else {
                 Self::stamp_transient_operating_point_linear(
                     circuit, probe, rhs, time, nodal_gmin, false,
-                );
-            }
+                )
+            };
             let mut correction_rhs = Vec::new();
             self.try_stamp_operating_point_newton_system(
                 circuit,
                 probe,
-                rhs,
+                (rhs, currents),
                 OperatingPointProbe {
                     solution,
                     time,
@@ -1525,11 +1509,11 @@ impl Engine {
             matrix.clear_values();
             rhs.fill(0.0);
             Self::stamp_nodal_gmin_stage(circuit, matrix, nodal_gmin, gmin_floor);
-            circuit.stamp_dc_direct(matrix, &mut rhs);
+            let currents = circuit.stamp_dc_bias(matrix, &mut rhs, 1.);
             self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
-                &mut rhs,
+                (&mut rhs, currents),
                 OperatingPointProbe {
                     solution: &solution,
                     time: 0.0,
@@ -2056,11 +2040,11 @@ impl Engine {
         let mut correction_rhs = Vec::new();
         matrix.clear_values();
         Self::stamp_nodal_gmin(circuit, matrix, 0.0);
-        circuit.stamp_dc_direct(matrix, &mut rhs);
+        let currents = circuit.stamp_dc_bias(matrix, &mut rhs, 1.);
         let stamped = self.try_stamp_operating_point_newton_system(
             circuit,
             matrix,
-            &mut rhs,
+            (&mut rhs, currents),
             OperatingPointProbe {
                 solution,
                 time: 0.0,
@@ -2309,7 +2293,7 @@ impl Engine {
             let node_count = circuit.num_nodes().min(size);
             Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
             // Stamp linear devices
-            circuit.stamp_dc_direct(matrix, &mut rhs);
+            let currents = circuit.stamp_dc_bias(matrix, &mut rhs, 1.);
             // A device that cannot evaluate finitely at this iterate has
             // rejected the iterate, not the circuit: the operating point is
             // exactly where GMIN and source stepping exist to walk in from a
@@ -2319,7 +2303,7 @@ impl Engine {
             if let Err(error) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
-                &mut rhs,
+                (&mut rhs, currents),
                 OperatingPointProbe {
                     solution: &solution,
                     time: 0.0,
@@ -2547,12 +2531,12 @@ impl Engine {
             let snapshot = circuit.nonlinear_state_snapshot();
             let failure = matrix.with_probe_values(|probe, rhs| {
                 Self::stamp_nodal_gmin(circuit, probe, gmin_floor);
-                circuit.stamp_dc_direct(probe, rhs);
+                let currents = circuit.stamp_dc_bias(probe, rhs, 1.);
                 if self
                     .try_stamp_operating_point_newton_system(
                         circuit,
                         probe,
-                        rhs,
+                        (rhs, currents),
                         OperatingPointProbe {
                             solution: &solution,
                             time: 0.0,
@@ -3208,13 +3192,13 @@ impl Engine {
             matrix.clear_values();
             rhs.fill(0.0);
             circuit.refresh_jiles_atherton_inductances(&solution);
-            Self::stamp_transient_operating_point_linear(
+            let currents = Self::stamp_transient_operating_point_linear(
                 circuit, matrix, &mut rhs, time, gmin_floor, false,
             );
             if let Err(error) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
-                &mut rhs,
+                (&mut rhs, currents),
                 OperatingPointProbe {
                     solution: &solution,
                     time,
@@ -3602,9 +3586,7 @@ impl Engine {
             circuit,
             matrix,
             |circuit, matrix, rhs| {
-                Self::stamp_transient_operating_point_linear(
-                    circuit, matrix, rhs, time, 0.0, false,
-                );
+                Self::stamp_transient_operating_point_linear(circuit, matrix, rhs, time, 0.0, false)
             },
         ) {
             Some(solution) => solution,
@@ -3622,7 +3604,7 @@ impl Engine {
                     |circuit, matrix, rhs| {
                         Self::stamp_transient_current_seed_linear(
                             circuit, matrix, rhs, time, 0.0, true,
-                        );
+                        )
                     },
                 );
                 if seeded.is_some() {
@@ -3979,19 +3961,19 @@ impl Engine {
             rhs.fill(0.0);
 
             circuit.refresh_jiles_atherton_inductances(&solution);
-            if use_transient_current_seed {
+            let currents = if use_transient_current_seed {
                 Self::stamp_transient_current_seed_linear(
                     circuit, matrix, &mut rhs, time, gmin_floor, false,
-                );
+                )
             } else {
                 Self::stamp_transient_operating_point_linear(
                     circuit, matrix, &mut rhs, time, gmin_floor, false,
-                );
-            }
+                )
+            };
             self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
-                &mut rhs,
+                (&mut rhs, currents),
                 OperatingPointProbe {
                     solution: &solution,
                     time,
@@ -4122,11 +4104,11 @@ impl Engine {
                             if use_transient_current_seed {
                                 Self::stamp_transient_current_seed_linear(
                                     circuit, matrix, rhs, time, gmin_floor, false,
-                                );
+                                )
                             } else {
                                 Self::stamp_transient_operating_point_linear(
                                     circuit, matrix, rhs, time, gmin_floor, false,
-                                );
+                                )
                             }
                         },
                     )
@@ -4209,11 +4191,11 @@ impl Engine {
                             if use_transient_current_seed {
                                 Self::stamp_transient_current_seed_linear(
                                     circuit, matrix, rhs, time, gmin_floor, false,
-                                );
+                                )
                             } else {
                                 Self::stamp_transient_operating_point_linear(
                                     circuit, matrix, rhs, time, gmin_floor, false,
-                                );
+                                )
                             }
                         },
                     )

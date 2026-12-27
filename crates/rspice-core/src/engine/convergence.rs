@@ -7,6 +7,7 @@
 
 use super::{DampingStrategy, Engine, SimulationError};
 use crate::abort_signal::AbortSignal;
+use crate::circuit::BiasCurrents;
 use crate::device::NonlinearConvergenceCriteria;
 use crate::diagnostics::{
     ConvergenceDiagnostic, ConvergenceFailureClass, ConvergenceSite, ConvergenceSiteKind,

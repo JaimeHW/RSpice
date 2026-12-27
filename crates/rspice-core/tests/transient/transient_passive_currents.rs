@@ -519,6 +519,25 @@ c1 n 0 40u ic=1
 }
 
 #[test]
+fn opposing_currents_preserve_the_load_residual_through_a_transient() {
+    // The matched line selects the general transient load. The 10 pA
+    // source is constant and the resistor must balance it at every step.
+    for pair in [
+        "I1 0 out 100\nB1 out 0 I=100\nB2 0 out I={1e9*(V(in)-1)+10p}",
+        "B2 0 out I={1e9*(V(in)-1)+10p}\nB1 out 0 I=100\nI1 0 out 100",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "mixed residual\nV1 in 0 1\n{pair}\nR1 out 0 1e11\n\
+             T1 in 0 far 0 Z0=50 TD=1n\nRL far 0 50\n.end"
+        ))
+        .unwrap();
+        let tran = Engine::default().run_tran(&deck, 1e-8, 1e-9).unwrap();
+        let values = tran.try_voltage_waveform_named("out").unwrap();
+        assert!(values.iter().all(|v| (v - 1.).abs() < 1e-9), "{pair}");
+    }
+}
+
+#[test]
 fn high_gain_behavioral_sources_predict_from_the_stamped_controls() {
     // At one volt the intercept rounds to -1e17, but the source is one
     // volt. Exercise both transient loads and a current-controlled slope.

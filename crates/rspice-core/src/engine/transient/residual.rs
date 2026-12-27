@@ -366,12 +366,7 @@ impl Engine {
             |br_ordinal| num_nodes + br_ordinal,
             ctx.source_time_side,
         );
-        let mut current_tails = circuit.current_sources.transient_rhs_with_tails(
-            rhs,
-            time,
-            ctx.source_time_side,
-            !circuit.behavioral_sources.current_sources.is_empty(),
-        );
+        let mut currents = circuit.stamp_transient_currents(rhs, time, ctx.source_time_side);
         circuit.stamp_transient_injections(rhs, time);
 
         // Xyce's OneStep order-2 residual scales the complete static DAE
@@ -676,7 +671,13 @@ impl Engine {
                     .map_err(SimulationError::from)?;
             }
             if !behavioral_physical {
-                circuit.stamp_behavioral_sources(matrix, rhs, solution, time)?;
+                circuit.stamp_bias_sources::<false>(
+                    matrix,
+                    rhs,
+                    solution,
+                    time,
+                    currents.take(),
+                )?;
             }
             if !generated_physical {
                 circuit.stamp_generated_veriloga_companions(
@@ -700,7 +701,7 @@ impl Engine {
                 .xyce_one_step_order2
                 .then(|| (matrix.values_mut().to_vec(), rhs.to_vec()));
             circuit
-                .stamp_behavioral_sources(matrix, rhs, solution, time)
+                .stamp_bias_sources::<false>(matrix, rhs, solution, time, currents.take())
                 .map_err(SimulationError::from)?;
             if let Some((before_values, before_rhs)) = static_behavioral_snapshot {
                 for (value, before) in matrix.values_mut().iter_mut().zip(before_values) {
@@ -710,21 +711,6 @@ impl Engine {
                     *value = before + 0.5 * (*value - before);
                 }
             }
-        }
-
-        // Keep each independent current sum's low part until the behavioral
-        // currents on that row have had a chance to cancel its high part.
-        let mut finish_currents = |rows: &mut [Value]| {
-            for (row, tail) in current_tails.by_ref() {
-                rows[row] += if ctx.xyce_one_step_order2 {
-                    0.5 * tail
-                } else {
-                    tail
-                };
-            }
-        };
-        if !behavioral_physical {
-            finish_currents(rhs);
         }
 
         if circuit.has_xspice_devices() {
@@ -811,8 +797,9 @@ impl Engine {
                     ctx.xyce_one_step_order2,
                     |matrix, rows| {
                         if behavioral_physical {
-                            circuit
-                                .stamp_behavioral_system::<true>(matrix, rows, solution, time)?;
+                            circuit.stamp_bias_sources::<true>(
+                                matrix, rows, solution, time, currents,
+                            )?;
                         }
                         if generated_physical {
                             circuit.stamp_generated_veriloga_physical(
@@ -826,7 +813,6 @@ impl Engine {
                         Ok(())
                     },
                 )?;
-                finish_currents(correction);
             }
         }
         circuit
@@ -904,9 +890,7 @@ impl Engine {
                 |br_ordinal| num_nodes + br_ordinal,
                 side,
             );
-            let mut current_tails = circuit.current_sources.transient_rhs_with_tails(
-                probe_rhs, time, side, !circuit.behavioral_sources.current_sources.is_empty(),
-            );
+            let mut currents = circuit.stamp_transient_currents(probe_rhs, time, side);
             circuit.stamp_transient_injections(probe_rhs, time);
             circuit.stamp_generic_switches_with_solution(probe, probe_rhs, solution, time);
             circuit.stamp_xyce_core_static_residual(probe, solution);
@@ -925,7 +909,9 @@ impl Engine {
                         )?;
                     }
                 } else if generated_physical {
-                    circuit.stamp_behavioral_sources(probe, probe_rhs, solution, time)?;
+                    circuit.stamp_bias_sources::<false>(
+                        probe, probe_rhs, solution, time, currents.take(),
+                    )?;
                 } else {
                     circuit
                         .stamp_behavioral_static_dae_probe(
@@ -934,18 +920,14 @@ impl Engine {
                             solution,
                             time,
                             crate::xspice::AnalysisType::Transient,
+                            currents.take(),
                         )
                         .map_err(SimulationError::from)?;
                 }
             } else {
                 circuit
-                    .stamp_behavioral_sources(probe, probe_rhs, solution, time)
+                    .stamp_bias_sources::<false>(probe, probe_rhs, solution, time, currents.take())
                     .map_err(SimulationError::from)?;
-            }
-            if !behavioral_physical {
-                for (row, tail) in current_tails.by_ref() {
-                    probe_rhs[row] += tail;
-                }
             }
             if circuit.has_xspice_devices() {
                 // OneStep's order-2 history term applies to the complete
@@ -963,10 +945,9 @@ impl Engine {
                 // Use the same physical sources as the Newton load. The
                 // matrix has already been read, so their slopes are discarded.
                 if behavioral_physical {
-                    circuit.stamp_behavioral_system::<true>(probe, &mut correction, solution, time)?;
-                    for (row, tail) in current_tails {
-                        correction[row] += tail;
-                    }
+                    circuit.stamp_bias_sources::<true>(
+                        probe, &mut correction, solution, time, currents,
+                    )?;
                 }
                 if vbic_correction {
                     circuit.stamp_promoted_vbic_correction_rhs(&mut correction, solution);

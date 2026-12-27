@@ -98,6 +98,7 @@ pub use introspection::{
 };
 pub(crate) use introspection::{RowStamp, StampedFamily};
 mod linear_stamping;
+pub(crate) use linear_stamping::BiasCurrents;
 mod magnetic;
 pub(crate) mod mixed_checkpoint;
 #[cfg(feature = "veriloga")]
