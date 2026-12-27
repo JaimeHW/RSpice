@@ -58,9 +58,9 @@ use super::error::SimulationError;
 use super::measure::stream::StreamedStatements;
 use super::measure::{
     AcceptedRowAtMatch, Accumulation, ContinuousMeasureResult, DelayConditionTracker, EdgeType,
-    ErrorFunctionNorm, ExtremaOutput, LegacyFracDelayTracker, MeasureConditionDirection,
-    MeasureData, MeasureEngine, MeasureOperand, MeasureResult, MeasureStatement, MeasureType,
-    MeasureWindow, OUTGOING_PREFIX, TrigSpec, TriggerEvent, WhenCondition, WindowedIntegral,
+    ErrorFunctionNorm, LegacyFracDelayTracker, MeasureConditionDirection, MeasureData,
+    MeasureEngine, MeasureOperand, MeasureResult, MeasureStatement, MeasureType, MeasureWindow,
+    OUTGOING_PREFIX, TrigSpec, TriggerEvent, WhenCondition, WindowedIntegral,
     accepted_row_at_match, accepted_row_secant_slope, canonical_measure_signal_name, outgoing_name,
 };
 use super::transient::{TransientDeviceOpTrace, TransientResult};
@@ -1292,6 +1292,12 @@ impl LiveMeasureOperand {
     }
 }
 
+enum LiveExtremum {
+    Minimum,
+    Maximum,
+    PeakToPeak,
+}
+
 enum LiveMeasureState {
     Equation {
         source: LiveEquationSource,
@@ -1304,19 +1310,11 @@ enum LiveMeasureState {
         signal: LiveMeasureOperand,
         lower: Value,
         upper: Value,
-        output: ExtremaOutput,
-        is_max: bool,
+        kind: LiveExtremum,
         crossing: Option<crate::analysis::measure::RiseFallCrossTracker>,
-        selected: Option<(Value, Value)>,
-    },
-    PeakToPeak {
-        signal: LiveMeasureOperand,
-        lower: Value,
-        upper: Value,
-        crossing: Option<crate::analysis::measure::RiseFallCrossTracker>,
-        minimum: Value,
-        maximum: Value,
-        initialized: bool,
+        interpolate_ends: bool,
+        previous: Option<(Value, Value)>,
+        range: Option<(Value, Value)>,
     },
     OnOff {
         statistic: crate::netlist::measure::OnOffStatistic,
@@ -4326,28 +4324,50 @@ fn compile_live_measure_state(
             from,
             to,
             td,
-            output,
             crossing,
             rfc_level,
+            ..
         }
         | MeasureType::Max {
             signal,
             from,
             to,
             td,
-            output,
+            crossing,
+            rfc_level,
+            ..
+        }
+        | MeasureType::PeakToPeak {
+            signal,
+            from,
+            to,
+            td,
             crossing,
             rfc_level,
         } => {
             let (lower, upper) = bounds(delayed(*from, *td), *to);
+            let crossing =
+                crate::analysis::measure::RiseFallCrossTracker::of(*crossing, *rfc_level);
+            // As in the final measurement, an RFC selector operates on accepted
+            // samples only. Never cut a window across a nested DC rollover.
+            let interpolate_ends = statement.interpolate_extrema_window_ends
+                && crossing.is_none()
+                && lower <= upper
+                && (lower.is_finite() || upper.is_finite())
+                && (axis.windows(2).all(|p| p[0] <= p[1]) || axis.windows(2).all(|p| p[0] >= p[1]));
             LiveMeasureState::Extremum {
                 signal: LiveMeasureOperand::compile(signal, params)?,
                 lower,
                 upper,
-                output: *output,
-                is_max: matches!(statement.measure_type, MeasureType::Max { .. }),
-                crossing: crate::analysis::measure::RiseFallCrossTracker::of(*crossing, *rfc_level),
-                selected: None,
+                kind: match statement.measure_type {
+                    MeasureType::Min { .. } => LiveExtremum::Minimum,
+                    MeasureType::Max { .. } => LiveExtremum::Maximum,
+                    _ => LiveExtremum::PeakToPeak,
+                },
+                crossing,
+                interpolate_ends,
+                previous: None,
+                range: None,
             }
         }
         MeasureType::Fourier { .. } | MeasureType::FftMetric { .. } => {
@@ -4373,25 +4393,6 @@ fn compile_live_measure_state(
             minval: *minval,
             accumulator: crate::analysis::measure::OnOffAccumulator::default(),
         },
-        MeasureType::PeakToPeak {
-            signal,
-            from,
-            to,
-            td,
-            crossing,
-            rfc_level,
-        } => {
-            let (lower, upper) = bounds(delayed(*from, *td), *to);
-            LiveMeasureState::PeakToPeak {
-                signal: LiveMeasureOperand::compile(signal, params)?,
-                lower,
-                upper,
-                crossing: crate::analysis::measure::RiseFallCrossTracker::of(*crossing, *rfc_level),
-                minimum: Value::INFINITY,
-                maximum: Value::NEG_INFINITY,
-                initialized: false,
-            }
-        }
         MeasureType::Avg {
             signal,
             from,
@@ -5028,7 +5029,6 @@ impl LiveMeasureState {
                 names.extend(dependencies.iter().cloned());
             }
             Self::Extremum { signal, .. }
-            | Self::PeakToPeak { signal, .. }
             | Self::OnOff { signal, .. }
             | Self::IntegralStatistic { signal, .. }
             | Self::FileError { signal, .. } => {
@@ -5116,35 +5116,65 @@ impl LiveMeasureState {
                 signal,
                 lower,
                 upper,
-                output,
-                is_max,
+                kind,
                 crossing,
-                selected,
+                interpolate_ends,
+                previous,
+                range,
             } => {
-                if !live_axis_in_window(axis_value, *lower, *upper, 1.0e-12) {
+                let inside = live_axis_in_window(axis_value, *lower, *upper, 1.0e-12);
+                if !inside && !*interpolate_ends {
                     return Ok(None);
                 }
-                let value = signal.value(row, signals, reads, params)?;
-                match crossing.as_mut().map(|crossing| crossing.step(value)) {
-                    Some(None) => return Ok(None),
-                    Some(Some(true)) => *selected = None,
-                    _ => {}
-                }
-                let replaces = selected.is_none_or(|(_, selected_value)| {
-                    if *is_max {
-                        value > selected_value
-                    } else {
-                        value < selected_value
+                let value = match signal.value(row, signals, reads, params) {
+                    Ok(value) => value,
+                    Err(_) if !inside => {
+                        *previous = None;
+                        return Ok(None);
                     }
-                });
-                if replaces {
-                    *selected = Some((axis_value, value));
+                    Err(error) => return Err(error),
+                };
+                if let Some(tracker) = crossing {
+                    match tracker.step(value) {
+                        None => return Ok(None),
+                        Some(true) => *range = None,
+                        Some(false) => {}
+                    }
                 }
-                // Xyce's live getMeasureResult() for MIN/MAX always returns
-                // the dependent extrema value. OUTPUT=SV/FREQ/TIME affects
-                // terminal printing only.
-                let _ = output;
-                Ok(selected.map(|(_, value)| value))
+                // A window can lie wholly between two accepted rows. Publish
+                // its interpolated endpoints as soon as the pair is known.
+                let mut contributed = false;
+                let mut include = |v| {
+                    let (lo, hi) = range.get_or_insert((v, v));
+                    if v < *lo {
+                        *lo = v;
+                    }
+                    if v > *hi {
+                        *hi = v;
+                    }
+                    contributed = true;
+                };
+                if inside {
+                    include(value);
+                }
+                if *interpolate_ends
+                    && let Some((x0, y0)) = previous.replace((axis_value, value))
+                    && !starts_segment
+                {
+                    for bound in [*lower, *upper] {
+                        if x0.min(axis_value) < bound && bound < x0.max(axis_value) {
+                            include(super::measure::interpolate_sample(
+                                x0, y0, axis_value, value, bound,
+                            ));
+                        }
+                    }
+                }
+                // OUTPUT=SV/FREQ/TIME projects the terminal result only.
+                Ok(range.filter(|_| contributed).map(|(lo, hi)| match kind {
+                    LiveExtremum::Minimum => lo,
+                    LiveExtremum::Maximum => hi,
+                    LiveExtremum::PeakToPeak => hi - lo,
+                }))
             }
             Self::OnOff {
                 statistic,
@@ -5165,38 +5195,6 @@ impl LiveMeasureState {
                 let value = signal.value(row, signals, reads, params)?;
                 accumulator.push(axis_value, value, *on, *off, *minval);
                 Ok(accumulator.result(*statistic))
-            }
-            Self::PeakToPeak {
-                signal,
-                lower,
-                upper,
-                crossing,
-                minimum,
-                maximum,
-                initialized,
-            } => {
-                if !live_axis_in_window(axis_value, *lower, *upper, 1.0e-12) {
-                    return Ok(None);
-                }
-                let value = signal.value(row, signals, reads, params)?;
-                match crossing.as_mut().map(|crossing| crossing.step(value)) {
-                    Some(None) => return Ok(None),
-                    Some(Some(true)) => *initialized = false,
-                    _ => {}
-                }
-                if !*initialized {
-                    *minimum = value;
-                    *maximum = value;
-                    *initialized = true;
-                } else {
-                    if value < *minimum {
-                        *minimum = value;
-                    }
-                    if value > *maximum {
-                        *maximum = value;
-                    }
-                }
-                Ok(Some(*maximum - *minimum))
             }
             Self::IntegralStatistic {
                 signal,
@@ -13554,6 +13552,37 @@ mod tests {
         assert_eq!(results[1].value, Some(9.5));
         assert!(!results[2].passed, "barrier event must not bridge segments");
         assert_eq!(results[3].value, Some(-7.0));
+    }
+
+    #[test]
+    fn live_extrema_match_windows_between_accepted_rows_in_both_directions() {
+        for (start, stop) in [(-2., 2.), (2., -2.)] {
+            let netlist = Netlist::parse(&format!(
+                "live extrema\nV1 out 0 0\n.dc V1 {start} {stop} {}\n\
+                 .meas dc low MIN V(out) FROM=-1 TO=1\n\
+                 .meas dc high MAX V(out) FROM=-1 TO=1\n\
+                 .meas dc span PP V(out) FROM=-1 TO=1\n\
+                 .meas dc lo_live EQN low\n.meas dc hi_live EQN high\n\
+                 .meas dc span_live EQN span\n.end\n",
+                stop - start,
+            ))
+            .unwrap();
+            let sweep = [start, stop].map(|x| {
+                let mut point = SimulationResult::new(1, 0);
+                point.node_voltages = vec![0., 2. * x];
+                point.node_names = vec!["0".into(), "out".into()];
+                (x, point)
+            });
+            let results = evaluate_dc_measurements(&netlist, &sweep);
+            assert_eq!(results.len(), 6);
+            for (result, expected) in results.iter().zip([-2., 2., 4., -2., 2., 4.]) {
+                assert_eq!(
+                    result.value,
+                    Some(expected),
+                    "{start} to {stop}: {result:?}"
+                );
+            }
+        }
     }
 
     #[test]

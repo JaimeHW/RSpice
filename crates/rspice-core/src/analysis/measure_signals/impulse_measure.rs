@@ -174,7 +174,6 @@ pub(super) fn scalar_window(state: &LiveMeasureState, axis: &[Value]) -> Option<
         | LiveMeasureState::Point { at: Some(_), .. } => None,
         LiveMeasureState::IntegralStatistic { lower, upper, .. }
         | LiveMeasureState::Extremum { lower, upper, .. }
-        | LiveMeasureState::PeakToPeak { lower, upper, .. }
         | LiveMeasureState::Point { lower, upper, .. }
         | LiveMeasureState::ErrorFunction { lower, upper, .. } => {
             inclusive_window(axis, *lower, *upper)
@@ -293,12 +292,6 @@ pub(super) fn compile<'a>(
             ..
         }
         | LiveMeasureState::Extremum {
-            signal,
-            lower,
-            upper,
-            ..
-        }
-        | LiveMeasureState::PeakToPeak {
             signal,
             lower,
             upper,

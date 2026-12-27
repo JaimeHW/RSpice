@@ -4008,7 +4008,7 @@ fn scaled_difference(a: Value, b: Value) -> ScaledValue {
     ScaledValue::new(a).plus(ScaledValue::new(-b))
 }
 
-fn interpolate_sample(x0: Value, y0: Value, x1: Value, y1: Value, x: Value) -> Value {
+pub(super) fn interpolate_sample(x0: Value, y0: Value, x1: Value, y1: Value, x: Value) -> Value {
     let fraction = difference_ratio(x, x0, x1, x0);
     interpolate_extended_real(y0, y1, fraction)
 }
