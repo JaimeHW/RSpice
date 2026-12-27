@@ -6087,21 +6087,6 @@ impl Engine {
             )));
         }
 
-        // Independent XSPICE models do not pass through the coupled HDL
-        // acceptance barrier at t=0. Promote the solved bias once for models
-        // whose first step reads it (e.g. the DAC latch and settling ramp).
-        if !resumed
-            && !uic_requested
-            && initial_solution_mode != startup::InitialSolutionMode::LinearizedSeed
-            && circuit.has_independent_xspice_evaluation()
-        {
-            for instance in &mut circuit.xspice_instances {
-                if instance.needs_bias_acceptance() {
-                    instance.make_mut().accept_timestep();
-                }
-            }
-        }
-
         // Resume primes derived device caches from the accepted solution;
         // complete checkpoint histories are injected below after setup.
         let resume_time = resume.map_or_else(
@@ -6235,6 +6220,21 @@ impl Engine {
                 return Err(SimulationError::Circuit(format!(
                     "Code-model evaluation failed: {message}"
                 )));
+            }
+        }
+
+        // Independent XSPICE models skip the coupled HDL acceptance barrier
+        // at t=0. Promote a solved bias or a requested UIC sample once, so
+        // the first crossing chord starts at the sampled rail, not zero.
+        if !resumed
+            && (uic_requested
+                || initial_solution_mode != startup::InitialSolutionMode::LinearizedSeed)
+            && circuit.has_independent_xspice_evaluation()
+        {
+            for instance in &mut circuit.xspice_instances {
+                if instance.needs_initial_acceptance(uic_requested) {
+                    instance.make_mut().accept_timestep();
+                }
             }
         }
 

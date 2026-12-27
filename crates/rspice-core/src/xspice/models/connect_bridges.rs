@@ -998,6 +998,10 @@ impl CodeModel for ConnectAdc {
         Ok(())
     }
 
+    fn starts_from_initial_sample(&self) -> bool {
+        self.tracking
+    }
+
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let Reading { width, law } = Reading::adc(ctx, self.name(), self.tracking)?;
         evaluate_adc(ctx, law, self.tracking, ADC_SLOTS, width)
@@ -1755,6 +1759,10 @@ impl CodeModel for ConnectDac {
         Ok(())
     }
 
+    fn starts_from_initial_sample(&self) -> bool {
+        self.tracking
+    }
+
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let Reading { width, law } = Reading::dac(ctx, self.name(), self.tracking)?;
         evaluate_dac(ctx, &law, self.tracking, DAC_SLOTS, width)
@@ -1985,6 +1993,10 @@ impl CodeModel for ConnectBidi {
         debug_assert_eq!(bidi_adc_slots(width).state, dac_states);
         init_dac_power(ctx, self.tracking);
         Ok(())
+    }
+
+    fn starts_from_initial_sample(&self) -> bool {
+        self.tracking
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {

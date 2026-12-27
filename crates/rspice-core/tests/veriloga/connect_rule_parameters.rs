@@ -1330,6 +1330,46 @@ fn uncoupled_converter_dates_a_moving_band_and_power_threshold() {
     }
 }
 
+/// UIC supplies the initial rail without a bias solve. The first step must
+/// not invent a rising power edge, nor may resume reset the falling chord.
+#[test]
+fn uncoupled_converter_keeps_the_initial_rail_across_uic_and_resume() {
+    use rspice_core::engine::{TransientCheckpoint, TransientCheckpointEncoding};
+    let directory = TempDirectory::new("tracking-uic");
+    let rules = directory.write(
+        "live.va",
+        "connectrules live;\n    \
+         connect a2d #(.vsup(vdd), .vtlo(0.7), .vthi(0.7), .vsupmin(2.5));\n    \
+         connect d2a #(.vsup(3.3));\nendconnectrules\n",
+    );
+    let deck = format!(
+        "* XSPICE tracking converter under UIC\n.veriloga \"{rules}\"\n\
+         vdd vdd 0 pwl(0 3 1u 2)\nvin din 0 1.5\nrin din 0 1meg\n\
+         ainv din dout inverter\n.model inverter d_inverter(rise_delay=2n fall_delay=2n)\n\
+         rout dout 0 1meg\n.ic v(vdd)=3 v(din)=1.5\n.tran 70n 1u uic\n.end\n"
+    );
+    let netlist = Netlist::parse(&deck).unwrap();
+    let engine = Engine::default();
+    let (initial, checkpoint) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 495e-9, 70e-9, &rspice_core::NoAbort)
+        .expect("power starts good");
+    assert!(value_at(&initial, "dout", 490e-9).abs() < 1e-6);
+    let bytes = checkpoint
+        .into_checkpoint()
+        .unwrap()
+        .to_bytes(TransientCheckpointEncoding::Packed)
+        .unwrap();
+    let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(&netlist, &restored, 1e-6, 70e-9, &rspice_core::NoAbort)
+        .expect("resume just before power loss");
+    let at = crossing(&resumed, "dout", 0.8, 495e-9);
+    assert!(
+        (at - 502e-9).abs() < 2e-12,
+        "power loss reached dout at {at:e}"
+    );
+}
+
 /// An XSPICE inverter holds a constant one. The D/A alone must request
 /// a landing where its live supply changes power state. Equality is powered.
 #[test]

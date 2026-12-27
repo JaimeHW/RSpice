@@ -1173,6 +1173,12 @@ pub trait CodeModel: Send + Sync {
         false
     }
 
+    /// Whether the model needs its sampled time-zero state as history even
+    /// when UIC supplies the initial voltages instead of a bias solve.
+    fn starts_from_initial_sample(&self) -> bool {
+        false
+    }
+
     /// Evaluate the model
     ///
     /// Called during simulation to compute outputs from inputs.

@@ -4733,8 +4733,10 @@ impl XspiceInstance {
         self.context.advance_state_is_noop()
     }
 
-    pub(crate) fn needs_bias_acceptance(&self) -> bool {
-        self.model.starts_from_operating_point() && !self.accept_timestep_is_noop()
+    pub(crate) fn needs_initial_acceptance(&self, uic: bool) -> bool {
+        (self.model.starts_from_initial_sample()
+            || (!uic && self.model.starts_from_operating_point()))
+            && !self.accept_timestep_is_noop()
     }
 
     /// Accept the current timestep

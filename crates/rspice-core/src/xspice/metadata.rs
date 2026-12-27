@@ -274,6 +274,10 @@ impl CodeModel for MetadataOverlayModel {
         self.inner.starts_from_operating_point()
     }
 
+    fn starts_from_initial_sample(&self) -> bool {
+        self.inner.starts_from_initial_sample()
+    }
+
     fn output_input_vector_ac_partials(
         &self,
         ctx: &CmContext,
