@@ -943,15 +943,7 @@ impl AppState {
         match rspice_app_services::workbench::lifecycle::project_lifecycle::read_native_binding(
             path,
         ) {
-            Ok((project, binding)) => {
-                let canonical_path = binding.canonical_path.clone();
-                self.apply_loaded_project_authorized(
-                    project,
-                    ProjectLoadOrigin::PersistentPath(&canonical_path),
-                    Some(binding),
-                    transaction,
-                )
-            }
+            Ok((project, binding)) => self.open_read_project(project, binding, transaction),
             Err(error) => {
                 rspice_app_services::workbench::lifecycle::project_lifecycle::cancel_transaction(
                     &mut self.platform,
@@ -967,6 +959,51 @@ impl AppState {
                 self.report_failure_with_cause("Project open failed", message, error.cause());
                 false
             }
+        }
+    }
+
+    /// Open `project`, read from the file `binding` names, in place of the
+    /// open one.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_read_project(
+        &mut self,
+        project: ProjectSnapshot,
+        binding: PersistenceBinding,
+        transaction: TransactionId,
+    ) -> bool {
+        let path = binding.canonical_path.clone();
+        self.apply_loaded_project_authorized(
+            project,
+            ProjectLoadOrigin::PersistentPath(&path),
+            Some(binding),
+            transaction,
+        )
+    }
+
+    /// Open the last session's project as its file holds it now, where the
+    /// file changed since RSpice last closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_changed_session_project(
+        &mut self,
+        project: ProjectSnapshot,
+        binding: PersistenceBinding,
+    ) {
+        use rspice_app_services::workbench::lifecycle::project_lifecycle;
+        let path = binding.canonical_path.clone();
+        match project_lifecycle::begin_project_replacement(self) {
+            Ok(transaction) => {
+                if self.open_read_project(project, binding, transaction) {
+                    self.record(
+                        LogSeverity::Info,
+                        LogSource::Studio,
+                        format!(
+                            "{} changed since RSpice last closed and was opened as it is now.",
+                            path.display()
+                        ),
+                    );
+                }
+            }
+            Err(error) => lifecycle_error(self, error, "Project open blocked"),
         }
     }
 

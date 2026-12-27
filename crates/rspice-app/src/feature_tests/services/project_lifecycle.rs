@@ -669,19 +669,24 @@ fn native_session_restore_requires_exact_path_project_and_digest_receipt() {
     let mut digest_conflict =
         serde_json::from_str::<Box<AppState>>(&session).expect("restore conflicted session");
     initialize_from_session(digest_conflict.as_mut());
+    assert_eq!(
+        digest_conflict.model.workspace.content.project.name(),
+        "Externally renamed project",
+        "the file's version opens, not the session's"
+    );
     assert!(
         digest_conflict
             .platform
             .project_lifecycle
             .accepted()
-            .is_none()
+            .is_some()
     );
-    assert!(canonical_native_path(&digest_conflict.platform).is_none());
     assert_eq!(
-        digest_conflict.platform.native_project_binding_receipt,
-        Some(receipt.clone()),
-        "conflict evidence must be retained"
+        canonical_native_path(&digest_conflict.platform),
+        Some(canonical.clone()),
+        "the project saves to its own file"
     );
+    assert!(!has_unsaved_changes(digest_conflict.as_mut()));
     assert_eq!(
         std::fs::read(&canonical).expect("read preserved replacement"),
         changed_bytes,

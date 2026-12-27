@@ -566,7 +566,15 @@ fn apply_registry_dirty_flags(state: &mut LifecycleParts<'_>) {
 /// Bind the open project the restored session holds to its file. A session
 /// saved with no project open is never bound or opened; whoever restores it
 /// lands it on the no-project landing instead of calling this.
-pub fn bind_restored_project(state: &mut dyn LifecycleSourceMut) {
+///
+/// The session keeps no unsaved work, so a file that no longer holds the
+/// version the session was stored with holds the newer one: its project is
+/// returned for the caller to open in place of the session's copy. That copy
+/// stays only where the file is missing, cannot be read or is now another
+/// project.
+pub fn bind_restored_project(
+    state: &mut dyn LifecycleSourceMut,
+) -> Option<(ProjectSnapshot, PersistenceBinding)> {
     let state = &mut state.lifecycle_parts();
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -575,7 +583,17 @@ pub fn bind_restored_project(state: &mut dyn LifecycleSourceMut) {
         match (restored_path, receipt) {
             (Some(path), Some(receipt)) => {
                 let session_project_id = state.model.workspace.content.project.id().to_string();
-                match persistence::restore_native_binding(&path, &session_project_id, &receipt) {
+                let restored =
+                    persistence::restore_native_binding(&path, &session_project_id, &receipt);
+                if matches!(
+                    restored,
+                    Err(rspice_project::persistence::PersistenceError::ExternalChange)
+                ) && let Ok((project, binding)) = read_native_binding(&path)
+                    && project.file.workspace.project.id().to_string() == session_project_id
+                {
+                    return Some((project, binding));
+                }
+                match restored {
                     Ok((baseline, binding)) => {
                         state
                             .platform
@@ -662,6 +680,7 @@ pub fn bind_restored_project(state: &mut dyn LifecycleSourceMut) {
         }
     }
     let _ = refresh_registry(state);
+    None
 }
 
 /// Delete, once a page, the results stores of the projects this browser keeps nothing else of:

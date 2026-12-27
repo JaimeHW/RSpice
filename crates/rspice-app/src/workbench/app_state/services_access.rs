@@ -88,7 +88,13 @@ pub(crate) fn initialize_from_session(state: &mut AppState) {
             .activate(rspice_app_state::workbench::workspace::Workspace::Project);
         return;
     }
-    project_lifecycle::bind_restored_project(state);
+    if let Some((project, binding)) = project_lifecycle::bind_restored_project(state) {
+        #[cfg(not(target_arch = "wasm32"))]
+        state.open_changed_session_project(project, binding);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (project, binding);
+        return;
+    }
     // The browser has no exit to ask about unsaved work at: its session keeps
     // that work, and the autosave the last session left is looked for once
     // the project is bound again (in the browser, when its binding restore
