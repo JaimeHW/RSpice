@@ -1441,6 +1441,34 @@ fn an_integral_is_refused_at_dc_only_where_a_signal_reaches_it() {
 }
 
 #[test]
+fn a_dynamic_integral_input_keeps_its_pole_even_when_ddt_vanishes_at_dc() {
+    for (expression, driven) in [
+        ("idt(ddt(V(a,b)),0)", true),
+        ("ddt(idt(V(a,b),0))", true),
+        ("idt(ddt(ddt(V(a,b))),0)", true),
+        ("idt(ddt((V(a,b)-0.75)*(V(a,b)-0.75)),0)", false),
+        ("idt(ddx(ddt(V(a))*ddt(V(a)),V(a)),0)", true),
+    ] {
+        let fixture = Fixture::two_terminal(&format!("I(a,b) <+ {expression};"));
+        let model = fixture
+            .device()
+            .try_small_signal_model(fixture.bias)
+            .unwrap();
+        let dc = model.stamp(0., |_, _, _, _| {});
+        if driven {
+            let err = dc.expect_err(expression);
+            assert!(
+                err.to_string().contains("zero frequency"),
+                "{expression}: {err}"
+            );
+        } else {
+            dc.unwrap();
+        }
+        model.stamp(1., |_, _, _, _| {}).unwrap();
+    }
+}
+
+#[test]
 fn a_linearization_needs_a_small_signal_analysis() {
     let fixture = Fixture::two_terminal("I(a,b) <+ ddt(V(a,b));");
     let mut device = fixture.device();

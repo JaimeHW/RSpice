@@ -506,6 +506,12 @@ impl Transfer {
         })
     }
 
+    fn dc_integral_error() -> VmError {
+        VmError::InvalidNumericResult(
+            "idt/idtmod small-signal transfer is singular at zero frequency".into(),
+        )
+    }
+
     /// The transfer at `frequency_hz`, or the reason it has none there.
     fn response(&self, frequency_hz: f64) -> Result<Phasor, VmError> {
         match self {
@@ -513,9 +519,7 @@ impl Transfer {
             Self::Derivative => Ok(Phasor::angular(frequency_hz, false)),
             Self::Integral => {
                 if frequency_hz == 0.0 {
-                    return Err(VmError::InvalidNumericResult(
-                        "idt/idtmod small-signal transfer is singular at zero frequency".into(),
-                    ));
+                    return Err(Self::dc_integral_error());
                 }
                 Ok(Phasor::angular(frequency_hz, true))
             }
@@ -559,6 +563,9 @@ enum Dynamics {
     /// Cuts feed cuts. With `y_c = T_c(ω) (A_c + Σ_{c' < c} B_{cc'} y_{c'})`,
     /// `Y = G + C y`: a forward substitution in evaluation order.
     Nested {
+        /// A driven integral remains singular at zero frequency even if a
+        /// preceding derivative would reduce the numerical input to zero.
+        driven_integral: bool,
         transfers: Vec<Transfer>,
         /// The class of each call, indexing `transfers`.
         calls: Vec<usize>,
@@ -800,6 +807,7 @@ impl SmallSignalModel {
                     entries
                 }
                 Dynamics::Nested {
+                    driven_integral,
                     transfers,
                     calls,
                     probe_factors,
@@ -807,6 +815,9 @@ impl SmallSignalModel {
                     feeds,
                     entries,
                 } => {
+                    if frequency_hz == 0. && *driven_integral {
+                        return Err(Transfer::dc_integral_error());
+                    }
                     responses.clear();
                     responses.resize(transfers.len(), None);
                     for ((&class, &input), feed) in calls.iter().zip(inputs).zip(feeds) {
@@ -1430,6 +1441,7 @@ impl SmallSignalDynamics {
         let mut calls = Calls::measure_with_probes(base, run, transfer, Some(&mut probe_factors))?;
         calls.entries.sort_unstable_by_key(|t| (t.0, t.1));
         Ok(Self(Dynamics::Nested {
+            driven_integral: calls.driven_integral(),
             transfers: calls.transfers,
             calls: calls.cuts.iter().map(|&(_, class)| class).collect(),
             probe_factors,
@@ -1564,6 +1576,51 @@ pub(crate) struct Calls {
     feeds: Vec<Vec<(usize, f64)>>,
     /// Each entry's dependence on calls' outputs: (entry, call, value).
     entries: Vec<(usize, usize, f64)>,
+}
+
+impl Calls {
+    /// Follow direct inputs and measured, nonzero edges before applying
+    /// any frequency response. An undriven ddt is different from one whose
+    /// input is nonzero and whose response vanishes only at DC.
+    fn driven_integral(&self) -> bool {
+        if !self
+            .transfers
+            .iter()
+            .any(|t| matches!(t, Transfer::Integral))
+        {
+            return false;
+        }
+        let mut driven = Vec::with_capacity(self.cuts.len());
+        for (i, &(cut, _)) in self.cuts.iter().enumerate() {
+            let incoming = || {
+                self.feeds[i]
+                    .iter()
+                    .any(|&(j, gain)| gain != 0. && driven[j])
+            };
+            let signal = match cut {
+                Cut::Operand => incoming(),
+                Cut::Product(op) => {
+                    let base = i - op.operands();
+                    let pair = |j| {
+                        let a = base + 2 * j;
+                        let b = if op == Product::Square { a } else { a + 1 };
+                        (driven[a] && (driven[b] || self.inputs[b] != 0.))
+                            || (driven[b] && self.inputs[a] != 0.)
+                    };
+                    match op {
+                        Product::Sum(n) => (0..n).any(pair),
+                        _ => pair(0),
+                    }
+                }
+                _ => self.inputs[i] != 0. || incoming(),
+            };
+            if signal && matches!(cut, Cut::Integral(_)) {
+                return true;
+            }
+            driven.push(signal);
+        }
+        false
+    }
 }
 
 /// Where one measured entry lands in a descriptor.
