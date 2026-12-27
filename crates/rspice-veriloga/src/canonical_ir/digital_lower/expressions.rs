@@ -260,7 +260,7 @@ pub(crate) fn operator_shape(
     })
 }
 
-fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
+pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes {
     let mut result = Shapes::default();
     let mut pending = vec![(root, false)];
     while let Some((expression, ready)) = pending.pop() {

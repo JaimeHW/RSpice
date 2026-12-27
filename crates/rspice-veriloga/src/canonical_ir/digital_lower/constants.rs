@@ -109,21 +109,22 @@ fn scalar_impl(
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
-    let shape = shapes.map_or_else(
-        || expressions::shape(&lowerer, expression),
-        |shapes| shapes.get(expression),
-    );
+    let prepared;
+    let shapes = match shapes {
+        Some(shapes) => shapes,
+        None => {
+            prepared = expressions::shapes(&lowerer, expression);
+            &prepared
+        }
+    };
+    let shape = shapes.get(expression);
     let signed = shape.signed;
     let mode = if shape.real {
         expressions::Mode::Real
     } else {
         expressions::Mode::Bits(Context::SELF_DETERMINED)
     };
-    let value = if let Some(shapes) = shapes {
-        expressions::lower_prepared(&mut lowerer, entry, expression, mode, shapes)
-    } else {
-        expressions::lower(&mut lowerer, entry, expression, mode)
-    };
+    let value = expressions::lower_prepared(&mut lowerer, entry, expression, mode, shapes);
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
     if !lowerer.diagnostics.is_empty() {
         return None;
@@ -552,6 +553,19 @@ pub(super) fn parameter_assignments(
     Ok(result)
 }
 
+/// Constants have no destination write to perform the final truncation or
+/// zero padding. `assigned_value` has already sign-extended any narrow signed
+/// RHS, including a signed function result.
+fn fixed_assignment(
+    lowerer: &mut ProcessLowerer<'_>,
+    block: BlockId,
+    expression: &Expression,
+    width: u32,
+) -> ValueId {
+    let value = lowerer.assigned_value(block, expression, width);
+    lowerer.resize(block, value, width, false)
+}
+
 fn resolve_one(
     name: &str,
     declaration: &ParameterDecl,
@@ -633,28 +647,31 @@ fn resolve_one(
         })
         .transpose()?;
     let integer = declaration.type_is_explicit && declaration.param_type == ParamType::Integer;
-    let signed = integer
-        || declaration.signedness.map_or_else(
-            || bounds.is_none() && lowerer.self_signed(expression),
-            |signing| signing == crate::ast::Signedness::Signed,
-        );
-    let value = if let Some(bounds) = bounds {
-        let rhs_signed = lowerer.self_signed(expression);
-        let value = lowerer.assigned_value(entry, expression, bounds.width());
-        lowerer.resize(entry, value, bounds.width(), rhs_signed)
-    } else if integer {
-        // The signed target does not change an unsigned RHS. Comparisons,
-        // logical operators and reductions produce a one-bit unsigned result.
-        let rhs_signed = lowerer.self_signed(expression);
-        let value = lowerer.assigned_value(entry, expression, 32);
-        lowerer.resize(entry, value, 32, rhs_signed)
-    } else if (declaration.type_is_explicit && declaration.param_type == ParamType::Real)
-        || lowerer.is_real_expression(expression)
-    {
-        lowerer.real_expression(entry, expression)
+    let width = bounds
+        .map(VectorBounds::width)
+        .or_else(|| integer.then_some(32));
+    let (value, inferred_signed) = if let Some(width) = width {
+        (
+            fixed_assignment(&mut lowerer, entry, expression, width),
+            false,
+        )
     } else {
-        lowerer.expression(entry, expression)
+        let shapes = expressions::shapes(&lowerer, expression);
+        let shape = shapes.get(expression);
+        let mode = if shape.real
+            || (declaration.type_is_explicit && declaration.param_type == ParamType::Real)
+        {
+            expressions::Mode::Real
+        } else {
+            expressions::Mode::Bits(Context::SELF_DETERMINED)
+        };
+        let value = expressions::lower_prepared(&mut lowerer, entry, expression, mode, &shapes);
+        (value, shape.signed)
     };
+    let signed = integer
+        || declaration.signedness.map_or(inferred_signed, |signing| {
+            signing == crate::ast::Signedness::Signed
+        });
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
     if !lowerer.diagnostics.is_empty() {
         return Err(parameter_diagnostics(lowerer.diagnostics));
@@ -830,9 +847,7 @@ pub(super) fn initializer(
     let value = if signal.class.is_real() {
         lowerer.real_expression(entry, expression)
     } else {
-        let signed = lowerer.self_signed(expression);
-        let value = lowerer.assigned_value(entry, expression, signal.width);
-        lowerer.resize(entry, value, signal.width, signed)
+        fixed_assignment(&mut lowerer, entry, expression, signal.width)
     };
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
     if !lowerer.diagnostics.is_empty() {

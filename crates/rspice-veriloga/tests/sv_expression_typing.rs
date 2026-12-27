@@ -1,0 +1,258 @@
+//! IEEE 1800-2017 11.6–11.8. Compare independently specified bit strings
+//! with typed local parameters, live signals and function results.
+use rspice_veriloga::{
+    CompilerOptions, VerilogACompiler,
+    ast::SourceLanguage::SystemVerilog,
+    canonical_ir::{
+        DigitalClock,
+        digital::DigitalInitialValue,
+        digital_eval::{
+            DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalProcessOutcome,
+            DigitalRealDrive, start,
+        },
+        digital_value::FourStateValue,
+        ids::{DigitalAnalogProbeId, DigitalSignalId},
+    },
+};
+
+// An unwritten signal must never satisfy an all-X expectation.
+struct Signals(Vec<Option<FourStateValue>>);
+
+impl DigitalEnvironment for Signals {
+    fn read_clock(&self) -> Option<DigitalClock> {
+        None
+    }
+    fn read_signal(&self, id: DigitalSignalId) -> Option<FourStateValue> {
+        self.0[usize::from(id)].clone()
+    }
+    fn write_signal(&mut self, id: DigitalSignalId, value: FourStateValue) {
+        self.0[usize::from(id)] = Some(value);
+    }
+    fn defer_update(&mut self, _: DigitalDeferredUpdate) {
+        unreachable!()
+    }
+    fn drive_signal(&mut self, _: DigitalDrive) {
+        unreachable!()
+    }
+    fn write_real_signal(&mut self, _: DigitalSignalId, _: f64) {
+        unreachable!()
+    }
+    fn read_real_signal(&self, _: DigitalSignalId) -> Option<f64> {
+        None
+    }
+    fn read_analog_potential(&self, _: DigitalAnalogProbeId) -> Option<f64> {
+        None
+    }
+    fn drive_real_signal(&mut self, _: DigitalRealDrive) {
+        unreachable!()
+    }
+}
+
+fn check(lhs: &str, rhs: &str, expression: &str, expected: &str) {
+    // Operands have the declared width and sign of their binary literals.
+    let range = |value: &str| {
+        let (width, digits) = value.split_once('\'').unwrap();
+        let sign = if digits.starts_with('s') {
+            "signed "
+        } else {
+            ""
+        };
+        format!("{sign}[{}:0]", width.parse::<usize>().unwrap() - 1)
+    };
+    let (left, right) = (range(lhs), range(rhs));
+    let result = format!("[{}:0]", expected.len() - 1);
+    let rewrite = |l: &str, r: &str| expression.replace("lhs", l).replace("rhs", r);
+    let folded = rewrite("L", "R");
+    let function = rewrite("a", "b");
+    let source = format!(
+        "module m;
+        localparam {left} L={lhs};
+        localparam {right} R={rhs};
+        function {result} calc(input {left} a, input {right} b);
+            calc = {function};
+        endfunction
+        localparam {result} FOLDED={folded};
+        localparam {result} BY_FN=calc(L,R);
+        logic {result} initialized={folded};
+        logic {left} lhs;
+        reg {right} rhs;
+        logic {result} constant_result, constant_call, live, called;
+        initial begin
+            lhs={lhs}; rhs={rhs};
+            constant_result=FOLDED; constant_call=BY_FN;
+            live={expression}; called=calc(lhs,rhs);
+        end endmodule"
+    );
+    let outputs = [
+        "constant_result",
+        "constant_call",
+        "initialized",
+        "live",
+        "called",
+    ];
+    assert_eq!(execute(&source, outputs), [expected; 5], "{source}");
+}
+
+fn execute<const N: usize>(source: &str, outputs: [&str; N]) -> [String; N] {
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    let plan = compiler
+        .prepare_testbench_roots(&[("m.sv".into(), source.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap_or_else(|error| panic!("{error}\n{source}"))
+        .digital;
+    let mut signals = Signals(
+        plan.signals
+            .iter()
+            .map(|s| match &s.initial_value {
+                Some(DigitalInitialValue::FourState(value)) => Some(value.clone()),
+                _ => None,
+            })
+            .collect(),
+    );
+    assert_eq!(plan.processes.len(), 1);
+    assert!(matches!(
+        start(&plan, &plan.processes[0], &mut signals).unwrap(),
+        DigitalProcessOutcome::Finished
+    ));
+    outputs.map(|name| {
+        let id = plan.signals.iter().find(|s| s.name == name).unwrap().id;
+        signals.0[usize::from(id)]
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} was not written"))
+            .spelling()
+    })
+}
+
+const WIDTHS: [usize; 11] = [1, 7, 8, 31, 32, 33, 53, 63, 64, 65, 129];
+
+#[test]
+fn specialized_child_keeps_the_operand_types_and_product_width() {
+    let source = "module leaf #(parameter W=4) ();
+        logic signed [W-1:0] a;
+        reg [W-1:0] b;
+        logic [2*W-1:0] product;
+        logic [1:0] negative;
+        initial begin
+            a=-2; b=131;
+            product=a*b;
+            negative={a<0,b<0};
+        end endmodule
+        module m; leaf #(.W(8)) u(); endmodule";
+    assert_eq!(
+        execute(source, ["u.a", "u.b", "u.product", "u.negative"]),
+        ["11111110", "10000011", "1000000111111010", "10"]
+    );
+}
+
+#[test]
+fn signed_returns_extend_after_truncation_and_reals_round_once() {
+    let source = "module m;
+        function signed [6:0] f(input integer n);
+            f = n * 2;
+        endfunction
+        localparam integer N = -2;
+        localparam integer CMP = N < 0;
+        localparam [15:0] RETURNED = f(N);
+        integer x;
+        reg [15:0] folded, live;
+        logic [7:0] flag, from_real = -2.5, mixed;
+        initial begin
+            x=N; folded=RETURNED; live=f(x);
+            flag=CMP; mixed=x + 0.5;
+        end endmodule";
+    // The result -4 first occupies seven bits. Conversion to an unsigned
+    // destination sign-extends it. -2.5 and -1.5 round away from zero.
+    assert_eq!(
+        execute(source, ["folded", "live", "flag", "from_real", "mixed"]),
+        [
+            "1111111111111100",
+            "1111111111111100",
+            "00000001",
+            "11111101",
+            "11111110"
+        ]
+    );
+}
+
+#[test]
+fn signedness_is_determined_by_the_operands_before_extension() {
+    // Mixed signs zero-extend both operands. 254 * 131 = 33274.
+    check("8'shfe", "8'h83", "lhs * rhs", "1000000111111010");
+    check("8'shfe", "8'sh83", "lhs * rhs", "0000000011111010");
+    check("8'shfe", "8'h83", "lhs < rhs", "0");
+    check("8'shfe", "8'h83", "lhs > rhs", "1");
+    check("8'shfe", "8'h83", "lhs * $signed(rhs)", "0000000011111010");
+    check("8'sh80", "8'h7f", "lhs < rhs", "0");
+    check("8'sh80", "8'h7f", "lhs < $signed(rhs)", "1");
+}
+
+#[test]
+fn context_reaches_carries_and_left_shift_operands() {
+    for width in WIDTHS {
+        let ones = format!("{width}'b{}", "1".repeat(width));
+        let carry = format!("1{}", "0".repeat(width));
+        check(&ones, "1'b1", "lhs + rhs", &carry);
+        check(
+            &format!("{width}'b1{}", "0".repeat(width - 1)),
+            "1'b1",
+            "lhs << rhs",
+            &carry,
+        );
+        if width >= 3 {
+            // An unsigned multiplier makes 3 * (2^(W-1) + 1) a positive
+            // W+1 bit value. The odd low bit detects rounding via binary64.
+            let distant = format!("{width}'sb1{}1", "0".repeat(width - 2));
+            check(
+                &distant,
+                "2'b11",
+                "lhs * rhs",
+                &format!("11{}11", "0".repeat(width - 3)),
+            );
+            check(
+                &distant,
+                "1'b0",
+                "lhs",
+                &format!("{}1", "0".repeat(width - 2)),
+            );
+        }
+    }
+}
+
+#[test]
+fn arithmetic_shift_uses_the_left_sign_and_a_self_determined_count() {
+    for width in WIDTHS {
+        let negative = format!("{width}'sb{}", "1".repeat(width));
+        check(&negative, "8'd200", "lhs >>> rhs", &"1".repeat(width + 1));
+        check(&negative, "8'd200", "lhs >> rhs", &"0".repeat(width + 1));
+    }
+}
+
+#[test]
+fn fills_and_concatenations_receive_different_contexts() {
+    for width in WIDTHS {
+        check("1'b0", "1'b1", "'1", &"1".repeat(width));
+        check("1'b0", "1'b1", "'z", &"z".repeat(width));
+        check("1'b0", "1'b1", "'x", &"x".repeat(width));
+        check("1'b1", "1'b1", "lhs & '0", &"0".repeat(width));
+        check(
+            "1'b0",
+            "1'b1",
+            "{lhs,'1}",
+            &format!("{}1", "0".repeat(width - 1)),
+        );
+    }
+}
+
+#[test]
+fn unknowns_merge_equal_bits_and_case_equality_distinguishes_z() {
+    // IEEE 1800-2017 Table 11-20. Two Z bits merge to X.
+    check("4'b1x0z", "4'b110z", "1'bx ? lhs : rhs", "1x0x");
+    check("4'b1x0z", "4'b110z", "lhs == rhs", "x");
+    check("4'b1x0z", "4'b110z", "lhs === rhs", "0");
+    check("4'b1x0z", "4'b1x0z", "lhs === rhs", "1");
+    check("4'b1x0z", "4'b1x0x", "lhs !== rhs", "1");
+    check("4'b1x0z", "4'b010z", "lhs == rhs", "0");
+}

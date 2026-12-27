@@ -4455,17 +4455,25 @@ impl ProcessLowerer<'_> {
     /// signed one. So only the signed half is emitted here; stating the
     /// unsigned half as well would put a node where the rule already applies.
     fn assigned_value(&mut self, block: BlockId, value: &Expression, width: u32) -> ValueId {
-        if self.is_real_expression(value) {
-            let input = self.real_expression(block, value);
+        // Resolve each operand once, then propagate the destination context
+        // through that same table for both constant and live assignments.
+        use expressions::{Mode, lower_prepared};
+        let shapes = expressions::shapes(self, value);
+        let shape = shapes.get(value);
+        if shape.real {
+            let input = lower_prepared(self, block, value, Mode::Real, &shapes);
             return self.builder.push(
                 block,
                 CfgValueType::FourState { width },
                 CfgValueKind::DigitalRealToInteger { input, width },
             );
         }
-        let signed = self.self_signed(value);
-        let lowered = self.sized(block, value, Context { width, signed });
-        if signed && self.value_width(lowered) < width {
+        let context = Context {
+            width,
+            signed: shape.signed,
+        };
+        let lowered = lower_prepared(self, block, value, Mode::Bits(context), &shapes);
+        if shape.signed && self.value_width(lowered) < width {
             return self.resize(block, lowered, width, true);
         }
         lowered
