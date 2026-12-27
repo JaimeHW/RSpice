@@ -504,7 +504,34 @@ fn a_refused_temperature_leaves_the_reference_as_it_was() {
     type_temperature(&mut user, "warm");
     assert_eq!(user.app.state.model.sim_setup.reference_pvt, before);
     assert!(
-        prompt(&user).contains("is not a temperature"),
+        prompt(&user).contains("'warm' is not a number"),
+        "{}",
+        prompt(&user)
+    );
+}
+
+/// Kelvin and Fahrenheit are converted, and nothing is simulated at absolute
+/// zero.
+#[test]
+fn a_nominal_temperature_is_read_in_the_unit_it_is_typed_in() {
+    let mut user = User::new(RSpiceApp::test_instance());
+    press_chip(&mut user);
+    let celsius = |user: &User| {
+        user.app
+            .state
+            .model
+            .sim_setup
+            .reference_pvt
+            .temperature_celsius
+    };
+    type_temperature(&mut user, "300 K");
+    assert!((celsius(&user) - 26.85).abs() < 1e-9, "{}", celsius(&user));
+    type_temperature(&mut user, "77 F");
+    assert!((celsius(&user) - 25.0).abs() < 1e-9, "{}", celsius(&user));
+    type_temperature(&mut user, "0 K");
+    assert!((celsius(&user) - 25.0).abs() < 1e-9, "{}", celsius(&user));
+    assert!(
+        prompt(&user).contains("above absolute zero"),
         "{}",
         prompt(&user)
     );

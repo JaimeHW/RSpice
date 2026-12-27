@@ -198,7 +198,8 @@ mod tests {
                     scope: rspice_results::specification::SpecPointScope::AllPoints,
                 },
             );
-        let mut authored = SpecDraft::from_definition(&definition);
+        let mut authored =
+            SpecDraft::from_definition(&definition, Default::default(), Default::default());
         authored.adopt_reference_exchange(&mut live);
         assert!(!authored.reference_exchange_pending());
         assert!(live.reference_exchange_pending());

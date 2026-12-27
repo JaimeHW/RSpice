@@ -23,6 +23,9 @@ use rspice_simulation_contract::run_set::{
     MonteCarloSetup, RunMode, RunSetDimensionKind, RunSetState,
 };
 
+use rspice_app_state::workbench::app_state::sim_setup::ReferencePvtPoint;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
+
 use super::{pvt_temperature_label, sections_label};
 use crate::product::SimulationPlanId;
 use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
@@ -644,6 +647,7 @@ fn run_config_chip_width(title_width: f32, summary_width: f32, chevron: bool) ->
 pub(in crate::workbench) fn run_config_selector(
     ui: &mut egui::Ui,
     model: &Model,
+    locale: UiNumberLocale,
     state: &ChipState<'_>,
     add: CommandAvailability,
     height: f32,
@@ -805,7 +809,7 @@ pub(in crate::workbench) fn run_config_selector(
         }
     }
     if egui::Popup::is_id_open(ui.ctx(), popover) {
-        let rows = PopoverRows::of(model, &modes);
+        let rows = PopoverRows::of(model, locale, &modes);
         // Within the room left of the chip's right edge, which the
         // popover's right edge stands under.
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
@@ -876,6 +880,8 @@ struct ModeRow {
 /// sections the test chooses on its Models card.
 struct ReferenceRow {
     celsius: f64,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
 }
 
 /// What the popover lists: the run modes, the plans Run can run, and the
@@ -894,7 +900,7 @@ struct PopoverRows {
 impl PopoverRows {
     /// Every test of the project in the tests list's order, so picking one
     /// leaves every row where it was.
-    fn of(model: &Model, modes: &ModeRuns) -> Self {
+    fn of(model: &Model, locale: UiNumberLocale, modes: &ModeRuns) -> Self {
         let setup = &model.sim_setup;
         let open = setup.stable_analysis_plan().ok().map(|plan| plan.id());
         let plans: Vec<PlanRow> = setup
@@ -928,6 +934,8 @@ impl PopoverRows {
             plans,
             reference: ReferenceRow {
                 celsius: reference.temperature_celsius,
+                policy: model.preferences.quantity_presentation_policy(),
+                locale,
             },
             monte_carlo: setup.run_set.mode == RunMode::MonteCarlo,
             over_corners: setup.run_set.enabled_corners().next().is_some()
@@ -1419,7 +1427,7 @@ fn reference_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<R
     section_head(ui, "workbench.run_chip.reference", rows.nominal_column());
     let label_width = rows.reference_label_width(ui);
     let field = reference_row(ui, TEMPERATURE, label_width);
-    let asked = temperature_field(ui, field, reference.celsius, opening);
+    let asked = temperature_field(ui, field, reference, opening);
     // Why the nominal temperature typed was refused, under its row, while
     // the field still holds it.
     if let Some((_, reason)) = temperature_refusal(ui.ctx()) {
@@ -1510,7 +1518,7 @@ fn reference_row(ui: &mut Ui, label: &str, label_width: f32) -> Rect {
 fn temperature_field(
     ui: &mut Ui,
     rect: Rect,
-    celsius: f64,
+    reference: &ReferenceRow,
     opening: bool,
 ) -> Option<Result<f64, String>> {
     let draft = ui.id().with("workbench.run_chip.temperature");
@@ -1518,7 +1526,7 @@ fn temperature_field(
         ui.data_mut(|data| data.remove::<String>(draft));
         clear_temperature_refusal(ui.ctx());
     }
-    let shown = celsius_text(celsius);
+    let shown = celsius_text(reference.celsius);
     let refused = temperature_refusal(ui.ctx());
     let mut text = ui
         .data(|data| data.get_temp::<String>(draft))
@@ -1576,7 +1584,10 @@ fn temperature_field(
     if text.trim() == shown || refused.is_some_and(|(words, _)| words == text) {
         return None;
     }
-    let read = read_celsius(&text);
+    let read = StatedUnit::of(CELSIUS)
+        .read(&text, reference.policy, reference.locale)
+        .map_err(|error| error.to_string())
+        .and_then(|celsius| ReferencePvtPoint::at(celsius).map(|point| point.temperature_celsius));
     if let Err(words) = &read {
         let refused = (text.clone(), sentence_of(words));
         ui.data_mut(|data| data.insert_temp(temperature_refusal_id(), refused));
@@ -1588,20 +1599,6 @@ fn temperature_field(
 /// `-40`, `27.5`.
 fn celsius_text(celsius: f64) -> String {
     format!("{celsius}")
-}
-
-/// The temperature in °C that `text` states, a number with or without the
-/// unit after it, or why it states none.
-fn read_celsius(text: &str) -> Result<f64, String> {
-    let trimmed = text.trim();
-    let number = ["\u{00b0}C", "\u{2103}", "C", "c", "\u{00b0}"]
-        .iter()
-        .find_map(|unit| trimmed.strip_suffix(unit))
-        .unwrap_or(trimmed)
-        .trim()
-        .replace('\u{2212}', "-");
-    rspice_app_state::quantity::parse_engineering_value(&number)
-        .map_err(|_| format!("\u{201c}{trimmed}\u{201d} is not a temperature in \u{00b0}C"))
 }
 
 /// The foot under the sections' last rule: New test, then Edit setup, each

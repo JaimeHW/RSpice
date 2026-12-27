@@ -63,6 +63,7 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
         && let Some(request) = run_config_selector(
             ui,
             cx.model,
+            cx.wb.number_locale,
             &chip_state(cx),
             cx.foreign_availability(SimulateCommand::AddAnalysis.key()),
             layout.run_control_height,

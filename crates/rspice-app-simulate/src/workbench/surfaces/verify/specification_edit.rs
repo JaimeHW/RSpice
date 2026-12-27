@@ -9,11 +9,10 @@
 //! after a run changes the verdict without running again.
 
 use rspice_project::ProjectWorkspace;
-use rspice_vocabulary::quantity::{
-    QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale, parse_ui_quantity,
-};
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 
 use rspice_results::specification::SpecificationComparison;
+use rspice_results::verification::written_bound;
 use rspice_vocabulary::product::{SimulationPlanId, SpecificationId};
 
 use crate::state::{
@@ -187,38 +186,26 @@ pub fn definition_index(
 
 pub use rspice_results::verification::limit_text;
 
-/// The words a limit cell opens with: what it shows, when typing that back
-/// gives the same limit, otherwise every digit of it, which always does.
+/// The words a limit cell opens with: what it shows, with every digit of a
+/// value whose shown digits are not all of it.
 pub fn limit_spelling(
     comparison: &SpecificationComparison,
     unit: &str,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> String {
-    let Some(shown) = limit_text(comparison, unit) else {
-        return String::new();
-    };
-    if parse_limit(&shown, unit, comparison, policy, locale)
-        .is_ok_and(|parsed| parsed.bitwise_eq(comparison))
-    {
-        return shown;
-    }
-    let value = |value: f64| {
-        if unit.is_empty() {
-            format!("{value}")
-        } else {
-            format!("{value} {unit}")
-        }
-    };
+    let value = |value: f64| written_bound(value, StatedUnit::of(unit), policy, locale);
     match *comparison {
         SpecificationComparison::Tracked => String::new(),
-        SpecificationComparison::Minimum { limit } => format!(">= {}", value(limit)),
-        SpecificationComparison::Maximum { limit } => format!("<= {}", value(limit)),
+        SpecificationComparison::Minimum { limit } => format!("\u{2265} {}", value(limit)),
+        SpecificationComparison::Maximum { limit } => format!("\u{2264} {}", value(limit)),
         SpecificationComparison::Range { minimum, maximum } => {
-            format!("{} .. {}", value(minimum), value(maximum))
+            format!("{} \u{2026} {}", value(minimum), value(maximum))
         }
         SpecificationComparison::EqualWithin { target, tolerance } => {
-            format!("{} +/- {}", value(target), value(tolerance))
+            let tolerance =
+                written_bound(tolerance, StatedUnit::difference_in(unit), policy, locale);
+            format!("{} \u{b1} {tolerance}", value(target))
         }
     }
 }
@@ -243,7 +230,11 @@ pub fn parse_limit(
     if text.is_empty() || text == "\u{2014}" || text == "-" {
         return Ok(SpecificationComparison::Tracked);
     }
-    let value = |text: &str| parse_quantity(text, unit, policy, locale);
+    let read = |text: &str, unit: StatedUnit<'_>| {
+        unit.read_understood(text, policy, locale)
+            .map_err(|error| error.to_string())
+    };
+    let value = |text: &str| read(text, StatedUnit::of(unit));
     for (prefix, minimum) in [
         ("\u{2265}", true),
         (">=", true),
@@ -273,7 +264,7 @@ pub fn parse_limit(
         if let Some((target, tolerance)) = text.split_once(separator) {
             return Ok(SpecificationComparison::EqualWithin {
                 target: value(target)?,
-                tolerance: value(tolerance)?,
+                tolerance: read(tolerance, StatedUnit::difference_in(unit))?,
             });
         }
     }
@@ -285,32 +276,6 @@ pub fn parse_limit(
             "say which way {text} bounds: \u{2265} {text} or \u{2264} {text}"
         )),
     }
-}
-
-/// One typed value in `unit`, through the interactive quantity parser.
-fn parse_quantity(
-    text: &str,
-    unit: &str,
-    policy: QuantityPresentationPolicy,
-    locale: UiNumberLocale,
-) -> Result<f64, String> {
-    let text = text.trim();
-    let kind = match unit {
-        "s" => QuantityInputKind::Time,
-        "Hz" => QuantityInputKind::Frequency,
-        _ => QuantityInputKind::EngineeringScalar,
-    };
-    if kind == QuantityInputKind::EngineeringScalar {
-        let source = text.strip_suffix(unit).unwrap_or(text).trim_end();
-        return parse_ui_quantity(source, kind, policy, locale).map_err(|error| error.to_string());
-    }
-    // A time or a frequency is typed in the specification's own unit, so a
-    // bare `10M` is ten megahertz the way `10 MHz` is.
-    parse_ui_quantity(text, kind, policy, locale)
-        .or_else(|error| {
-            parse_ui_quantity(&format!("{text}{unit}"), kind, policy, locale).map_err(|_| error)
-        })
-        .map_err(|error| error.to_string())
 }
 
 /// Set `definition`'s limit to `comparison`, and say what changed.

@@ -12,6 +12,8 @@ use rspice_simulation_contract::run_set::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup,
     RunSetAction,
 };
+use rspice_vocabulary::quantity::StatedUnit;
+
 use rspice_ui_kit::panels::{
     panel_body, property_row_control, property_row_number_input, section_header,
     section_header_words,
@@ -777,30 +779,27 @@ fn commit_number(
         return Ok(());
     };
     let text = typed.text.trim();
-    let unit = unit(row);
-    let stem = text
-        .strip_suffix(unit)
-        .filter(|_| !unit.is_empty())
-        .unwrap_or(text)
-        .trim();
-    let number = crate::quantity::spice_value::parse_spice_value_checked(stem)
-        .ok()
-        .filter(|value| value.is_finite());
+    let unit = match typed.field {
+        NumberField::Target => unit(row),
+        NumberField::Weight => "",
+    };
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    let number = StatedUnit::of(unit).read_understood(text, policy, cx.wb.number_locale);
     let change = match (typed.field, number) {
         (NumberField::Target, _) if text.is_empty() => OptimizationEdit::SetGoalTarget {
             id: row.id.clone(),
             target: None,
         },
-        (NumberField::Target, Some(target)) => OptimizationEdit::SetGoalTarget {
+        (NumberField::Target, Ok(target)) => OptimizationEdit::SetGoalTarget {
             id: row.id.clone(),
             target: Some(target),
         },
-        (NumberField::Weight, Some(weight)) => OptimizationEdit::SetGoalWeight {
+        (NumberField::Weight, Ok(weight)) => OptimizationEdit::SetGoalWeight {
             id: row.id.clone(),
             weight,
         },
-        (_, None) => {
-            let reason = format!("{text} is not a number.");
+        (_, Err(error)) => {
+            let reason = error.to_string();
             record_plan_refusal(cx, reason.clone());
             return Err(reason);
         }

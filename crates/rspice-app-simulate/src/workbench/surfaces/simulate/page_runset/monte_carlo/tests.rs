@@ -4,7 +4,7 @@ use rspice_simulation_contract::run_set::{
     StatisticalDistribution, StatisticalParameter, VariesIn,
 };
 
-use super::sigma_column;
+use super::{OpenSigma, commit_sigma, sigma_column, sigma_written};
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
 fn row(parameter: &str, card: &str, sigma: f64, percent: bool) -> StatisticalParameter {
@@ -48,4 +48,37 @@ fn a_vto_row_s_sigma_carries_volts() {
         4,
     );
     assert_eq!(sigmas, ["4.2 mV", "2.5 %", "4.2 mV", "4.2m"]);
+}
+
+/// A sigma is typed as its cell shows it.
+#[test]
+fn a_sigma_is_read_in_its_parameter_s_unit() {
+    let mut harness = SimulateTestHost::harness();
+    harness
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            "devices.lib",
+            b".model nch NMOS (VTO=0.7 KP=2e-5)\n".to_vec(),
+            None,
+        )
+        .expect("the file loads");
+    let vto = row("vto", "nch", 0.0042, false);
+    harness.model.sim_setup.run_set.monte_carlo.parameters = vec![vto.clone()];
+    assert_eq!(sigma_written(&vto, &harness.cx()), "4.2 mV");
+    for (text, sigma, percent) in [
+        ("5 mV", 5e-3, false),
+        ("6m", 6e-3, false),
+        ("7 %", 7.0, true),
+    ] {
+        let typed = OpenSigma {
+            row: vto.id.clone(),
+            text: text.to_owned(),
+            focus: false,
+            refused: None,
+        };
+        commit_sigma(&mut harness.cx(), &typed).expect(text);
+        let row = &harness.model.sim_setup.run_set.monte_carlo.parameters[0];
+        assert_eq!((row.sigma, row.percent), (sigma, percent), "{text}");
+    }
 }

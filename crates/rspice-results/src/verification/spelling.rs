@@ -9,6 +9,8 @@
 //! letter never stands alone where a unit would be: half of a unitless
 //! number is `0.5`, never `500 m`, which reads as metres.
 
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
+
 use crate::number_format::{fmt_si_significant, is_plane_angle, names_no_unit, unit_takes_prefix};
 use crate::specification::SpecificationComparison;
 
@@ -50,6 +52,33 @@ pub fn format_value(value: f64, unit: &str) -> String {
 #[must_use]
 pub fn format_bound(value: f64, unit: &str) -> String {
     fmt_si_significant(value, printed(unit), 4)
+}
+
+/// The words a field that states `unit` opens with: the bound as it is
+/// shown, when reading that back gives `value` again, otherwise every digit
+/// of it, which always does.
+#[must_use]
+pub fn written_bound(
+    value: f64,
+    unit: StatedUnit<'_>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) -> String {
+    let shown = format_bound(value, unit.unit());
+    let reads_back = |words: &str| {
+        unit.read_understood(words, policy, locale)
+            .is_ok_and(|read| read.to_bits() == value.to_bits())
+    };
+    if reads_back(&shown) {
+        return shown;
+    }
+    let plain = format!("{value}");
+    let digits = if plain.len() > 12 {
+        format!("{value:e}")
+    } else {
+        plain
+    };
+    with_unit(&digits, unit.unit())
 }
 
 /// A limit as a verdict states it: `≥ 40 dB`, `≤ 1.2 mA`, `10 MHz … 20 MHz`,

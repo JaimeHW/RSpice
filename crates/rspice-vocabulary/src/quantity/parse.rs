@@ -141,6 +141,14 @@ fn normalize_decimal_separator(
     }
 }
 
+/// What follows the number `text` begins with, trimmed.
+pub(super) fn suffix_of(text: &str) -> &str {
+    // The marks replaced are as long as what replaces them, but for the
+    // minus sign.
+    let number = text.trim().trim_start_matches('\u{2212}');
+    number[numeric_prefix_len(&number.replace(',', "."))..].trim()
+}
+
 fn numeric_prefix_len(source: &str) -> usize {
     let bytes = source.as_bytes();
     let mut index = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));

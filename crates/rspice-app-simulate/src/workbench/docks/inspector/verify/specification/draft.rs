@@ -7,9 +7,9 @@ use rspice_results::specification::{
     MeasurementReferenceSource, SpecEntry, SpecPointScope, SpecificationComparison,
     SpecificationDefinition, SpecificationRole,
 };
-use rspice_vocabulary::{
-    product::AnalysisInstanceId, quantity::engineering::parse_engineering_value,
-};
+use rspice_results::verification::written_bound;
+use rspice_vocabulary::product::AnalysisInstanceId;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 
 use super::reference_import::{self, ReferenceExchange};
 
@@ -45,7 +45,8 @@ impl ComparisonDraftKind {
 
 /// One specification being edited: a limit on an output, or on a
 /// measurement the run writes. Numeric values remain text so partial
-/// engineering notation survives frames. `original` carries what no row
+/// engineering notation survives frames, each written in the unit the
+/// specification had when it was opened. `original` carries what no row
 /// edits: the identity and requirement key, the measurement it is judged
 /// under, an imported `.MEAS` card, and the requirement table and waiver it
 /// came with.
@@ -69,33 +70,39 @@ pub struct SpecDraft {
     pub role: SpecificationRole,
     pub scope: SpecPointScope,
     pub producing_analysis: Option<AnalysisInstanceId>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
 }
 
 impl SpecDraft {
-    pub fn from_definition(definition: &SpecificationDefinition) -> Self {
+    /// `definition` as its rows edit it, its numbers written and read under
+    /// the reader's own `policy` and `locale`.
+    pub fn from_definition(
+        definition: &SpecificationDefinition,
+        policy: QuantityPresentationPolicy,
+        locale: UiNumberLocale,
+    ) -> Self {
+        let unit = definition.unit.trim();
+        let value = |value| written_bound(value, StatedUnit::of(unit), policy, locale);
+        let difference =
+            |value| written_bound(value, StatedUnit::difference_in(unit), policy, locale);
         let (comparison, primary_limit, secondary_limit) = match definition.comparison {
             SpecificationComparison::Tracked => {
                 (ComparisonDraftKind::Tracked, String::new(), String::new())
             }
-            SpecificationComparison::Minimum { limit } => (
-                ComparisonDraftKind::Minimum,
-                limit.to_string(),
-                String::new(),
-            ),
-            SpecificationComparison::Maximum { limit } => (
-                ComparisonDraftKind::Maximum,
-                limit.to_string(),
-                String::new(),
-            ),
-            SpecificationComparison::Range { minimum, maximum } => (
-                ComparisonDraftKind::Range,
-                minimum.to_string(),
-                maximum.to_string(),
-            ),
+            SpecificationComparison::Minimum { limit } => {
+                (ComparisonDraftKind::Minimum, value(limit), String::new())
+            }
+            SpecificationComparison::Maximum { limit } => {
+                (ComparisonDraftKind::Maximum, value(limit), String::new())
+            }
+            SpecificationComparison::Range { minimum, maximum } => {
+                (ComparisonDraftKind::Range, value(minimum), value(maximum))
+            }
             SpecificationComparison::EqualWithin { target, tolerance } => (
                 ComparisonDraftKind::EqualWithin,
-                target.to_string(),
-                tolerance.to_string(),
+                value(target),
+                difference(tolerance),
             ),
         };
         Self {
@@ -108,14 +115,13 @@ impl SpecDraft {
             comparison,
             primary_limit,
             secondary_limit,
-            guard_band: definition
-                .guard_band
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
+            guard_band: definition.guard_band.map(difference).unwrap_or_default(),
             unit: definition.unit.clone(),
             role: definition.role,
             scope: definition.scope.clone(),
             producing_analysis: definition.producing_analysis,
+            policy,
+            locale,
         }
     }
 
@@ -148,7 +154,7 @@ impl SpecDraft {
     /// from does not read either: nothing typed here is at fault then.
     pub(super) fn refusal(&self) -> Option<String> {
         let problem = self.parse().err()?;
-        let original = Self::from_definition(self.original.as_ref()?);
+        let original = Self::from_definition(self.original.as_ref()?, self.policy, self.locale);
         original.parse().is_ok().then_some(problem)
     }
 
@@ -159,13 +165,17 @@ impl SpecDraft {
         if name.is_empty() {
             return Ok(None); // a draft of no specification defines none
         }
-        let required_value = |text: &str, field: &str| -> Result<f64, String> {
-            let text = text.trim();
-            if text.is_empty() {
-                return Err(format!("{field} is required"));
-            }
-            parse_engineering_value(text).map_err(|_| format!("{field} is invalid"))
+        let unit = self
+            .original
+            .as_ref()
+            .map_or(self.unit.trim(), |original| original.unit.trim());
+        let read = |text: &str, field: &str, unit: StatedUnit<'_>| -> Result<f64, String> {
+            unit.read_understood(text, self.policy, self.locale)
+                .map_err(|error| format!("{field}: {error}"))
         };
+        let required_value = |text: &str, field: &str| read(text, field, StatedUnit::of(unit));
+        let required_difference =
+            |text: &str, field: &str| read(text, field, StatedUnit::difference_in(unit));
         let comparison = match self.comparison {
             ComparisonDraftKind::Tracked => SpecificationComparison::Tracked,
             ComparisonDraftKind::Minimum => SpecificationComparison::Minimum {
@@ -180,7 +190,7 @@ impl SpecDraft {
             },
             ComparisonDraftKind::EqualWithin => SpecificationComparison::EqualWithin {
                 target: required_value(&self.primary_limit, "equality target")?,
-                tolerance: required_value(&self.secondary_limit, "equality tolerance")?,
+                tolerance: required_difference(&self.secondary_limit, "equality tolerance")?,
             },
         };
         let projected = SpecEntry {
@@ -215,7 +225,7 @@ impl SpecDraft {
         definition.guard_band = if self.guard_band.trim().is_empty() {
             None
         } else {
-            Some(required_value(&self.guard_band, "guard band")?)
+            Some(required_difference(&self.guard_band, "guard band")?)
         };
         definition.role = self.role;
         definition.scope = self.scope.clone();

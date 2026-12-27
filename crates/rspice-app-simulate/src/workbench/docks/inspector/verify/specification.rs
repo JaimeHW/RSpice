@@ -90,7 +90,11 @@ fn specification(
     };
     if cx.state.verification.specification_draft.as_ref() != Some(&fresh) {
         cx.state.verification.specification_draft = Some(SpecificationInspectorDraft {
-            draft: SpecDraft::from_definition(definition),
+            draft: SpecDraft::from_definition(
+                definition,
+                cx.model.preferences.quantity_presentation_policy(),
+                cx.wb.number_locale,
+            ),
             ..fresh
         });
     }

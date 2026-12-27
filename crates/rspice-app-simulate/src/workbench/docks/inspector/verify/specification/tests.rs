@@ -89,7 +89,7 @@ fn commit_edit(harness: &mut Harness, property: &str, edit: impl FnOnce(&mut Spe
         .clone()
         .expect("a selected specification");
     let definition = plan_definition(&harness.model, &measurement).expect("its definition");
-    let mut draft = SpecDraft::from_definition(&definition);
+    let mut draft = SpecDraft::from_definition(&definition, Default::default(), Default::default());
     edit(&mut draft);
     let before = revision(harness);
     harness.state.verification.specification_draft = Some(SpecificationInspectorDraft {
@@ -241,7 +241,7 @@ fn an_imported_card_survives_a_row_edit_until_an_output_is_limited() {
     let mut imported = SpecificationDefinition::new_from_projection(&entry);
     imported.define_measurement = true;
 
-    let mut draft = SpecDraft::from_definition(&imported);
+    let mut draft = SpecDraft::from_definition(&imported, Default::default(), Default::default());
     draft.requirement_name = "Trim settles".to_owned();
     let renamed = draft.parse().expect("a definition").expect("named");
     assert!(renamed.define_measurement);
@@ -254,6 +254,32 @@ fn an_imported_card_survives_a_row_edit_until_an_output_is_limited() {
     assert!(limited.expression.is_empty());
 }
 
+/// A limit typed in the inspector is the limit the table's cell reads from the
+/// same words, and a unit changed beside it keeps the number.
+#[test]
+fn a_limit_is_read_in_the_specification_s_unit() {
+    let mut harness = harness_with_gain();
+    harness.state.selected_specification = Some("gain".to_owned());
+    commit_edit(&mut harness, "unit", |draft| {
+        draft.unit = "Hz".to_owned();
+    });
+    assert_eq!(selected(&harness).unit, "Hz");
+    for (text, limit) in [("10 MHz", 10e6), ("20M", 20e6), ("50k", 50e3)] {
+        commit_edit(&mut harness, "limit", |draft| {
+            draft.comparison = ComparisonDraftKind::Minimum;
+            draft.primary_limit = text.to_owned();
+        });
+        assert_eq!(
+            selected(&harness).comparison,
+            SpecificationComparison::Minimum { limit },
+            "{text}"
+        );
+    }
+    let draft =
+        SpecDraft::from_definition(&selected(&harness), Default::default(), Default::default());
+    assert_eq!(draft.primary_limit, "50 kHz");
+}
+
 /// A draft that does not make a valid definition commits nothing: the plan
 /// keeps what it had and the reason is on the inspector.
 #[test]
@@ -261,7 +287,7 @@ fn a_draft_that_is_not_a_definition_commits_nothing() {
     let mut harness = harness_with_gain();
     harness.state.selected_specification = Some("gain".to_owned());
     let definition = selected(&harness);
-    let mut draft = SpecDraft::from_definition(&definition);
+    let mut draft = SpecDraft::from_definition(&definition, Default::default(), Default::default());
     draft.primary_limit = "forty".to_owned();
     let before = revision(&harness);
     harness.state.verification.specification_draft = Some(SpecificationInspectorDraft {
@@ -275,7 +301,7 @@ fn a_draft_that_is_not_a_definition_commits_nothing() {
     assert!(
         words
             .iter()
-            .any(|word| word.contains("minimum limit is invalid")),
+            .any(|word| word.contains("minimum limit: 'forty' is not a number.")),
         "{words:?}"
     );
 }
@@ -418,7 +444,7 @@ fn a_draft_keeps_what_its_rows_do_not_show() {
         rationale: "Characterization disposition".to_owned(),
     });
 
-    let mut draft = SpecDraft::from_definition(&definition);
+    let mut draft = SpecDraft::from_definition(&definition, Default::default(), Default::default());
     draft.requirement_name = "Input-referred offset".to_owned();
     let retained = draft
         .parse()

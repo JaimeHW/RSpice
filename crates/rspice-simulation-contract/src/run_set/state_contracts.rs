@@ -77,6 +77,22 @@ pub struct ReferencePoint {
     pub temperature_celsius: f64,
 }
 
+impl ReferencePoint {
+    /// The nominal point at `temperature_celsius`, or why nothing is
+    /// simulated there.
+    pub fn at(temperature_celsius: f64) -> Result<Self, String> {
+        if !temperature_celsius.is_finite() {
+            return Err("Reference temperature must be finite".to_owned());
+        }
+        if temperature_celsius <= -273.15 {
+            return Err("Reference temperature must be above absolute zero".to_owned());
+        }
+        Ok(Self {
+            temperature_celsius,
+        })
+    }
+}
+
 impl Default for ReferencePoint {
     fn default() -> Self {
         Self {

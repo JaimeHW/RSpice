@@ -106,16 +106,7 @@ impl SimulationSetup {
 
     /// Select the nominal/reference PVT point consumed by subsequent runs.
     pub fn set_reference_pvt(&mut self, temperature_celsius: f64) -> Result<(), String> {
-        if !temperature_celsius.is_finite() {
-            return Err("Reference temperature must be finite".to_owned());
-        }
-        if temperature_celsius <= -273.15 {
-            return Err("Reference temperature must be above absolute zero".to_owned());
-        }
-
-        self.reference_pvt = ReferencePvtPoint {
-            temperature_celsius,
-        };
+        self.reference_pvt = ReferencePvtPoint::at(temperature_celsius)?;
         Ok(())
     }
 

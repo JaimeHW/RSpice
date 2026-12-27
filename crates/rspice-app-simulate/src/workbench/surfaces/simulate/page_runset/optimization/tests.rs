@@ -137,3 +137,45 @@ fn use_best_values_keeps_a_shared_variables_best_value_as_the_tests_own() {
     harness.model.undo_simulation_setup();
     assert_eq!(values(&harness, plan), ["RB = 1k"], "one Undo");
 }
+
+/// A goal's target is read in its output's unit, as a limit is: with the unit
+/// or without it, and an M before hertz is mega.
+#[test]
+fn a_goal_s_target_is_read_in_its_outputs_unit() {
+    let mut harness = SimulateTestHost::harness();
+    let output = SavedOutputId::new();
+    let goal = OptimizationGoal {
+        id: "bandwidth".to_owned(),
+        output,
+        kind: GoalKind::AtLeast,
+        target: None,
+        weight: 1.0,
+    };
+    harness.model.sim_setup.run_set.optimization.goals = vec![goal.clone()];
+    let rows = [GoalRow {
+        id: goal.id.clone(),
+        output: Some(OutputChoice {
+            id: output,
+            name: "BW".to_owned(),
+            unit: "Hz".to_owned(),
+            limit: None,
+        }),
+        goal: goal.clone(),
+        best: None,
+    }];
+    let mut target = |text: &str| {
+        let typed = OpenCell {
+            goal: "bandwidth".to_owned(),
+            field: NumberField::Target,
+            text: text.to_owned(),
+            focus: false,
+            refused: None,
+        };
+        commit_number(&mut harness.cx(), &rows, &typed)
+            .map(|()| harness.model.sim_setup.run_set.optimization.goals[0].target)
+    };
+    for text in ["50MHz", "50 MHz", "50M", "50000k"] {
+        assert_eq!(target(text), Ok(Some(50e6)), "{text}");
+    }
+    assert_eq!(target("fast"), Err("'fast' is not a number.".to_owned()));
+}

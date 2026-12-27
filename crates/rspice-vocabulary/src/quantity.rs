@@ -10,6 +10,7 @@ mod format;
 mod parse;
 mod preferences;
 mod standard_series;
+mod stated_unit;
 
 pub use axis_caption::axis_caption;
 pub use elapsed::format_elapsed;
@@ -18,10 +19,11 @@ pub use engineering::{
     format_engineering_display_with, format_engineering_value, format_engineering_value_with,
     parse_engineering_value,
 };
-pub use parse::{QuantityInputKind, UiNumberLocale, parse_ui_quantity};
+pub use parse::{QuantityInputError, QuantityInputKind, UiNumberLocale, parse_ui_quantity};
 pub use preferences::{
     AngleDisplay, CopiedValueFormat, DecimalSeparatorInput, EngineeringSuffixPolicy,
     FrequencyDisplay, QuantityPresentationPolicy, TemperatureDisplay, TimeFrequencyInput,
     UnitsPreferences,
 };
 pub use standard_series::ESeries;
+pub use stated_unit::StatedUnit;

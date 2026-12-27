@@ -17,6 +17,8 @@ use rspice_simulation_contract::run_set::{
     MonteCarloEdit, RunSetAction, SamplingMethod, StatisticalDistribution, StatisticalParameter,
     Variation, VariesIn,
 };
+use rspice_vocabulary::quantity::StatedUnit;
+
 use rspice_ui_kit::panels::{
     panel_body, property_row_control, property_row_number_input, section_header,
 };
@@ -566,13 +568,19 @@ fn padded(text: &str, decimals: usize) -> String {
     out
 }
 
-/// A sigma as its cell opens for entry: every digit.
-fn sigma_written(row: &StatisticalParameter) -> String {
-    if row.percent {
-        format!("{} %", row.sigma)
+/// A sigma as its cell opens for entry: every digit, in its unit.
+fn sigma_written(row: &StatisticalParameter, cx: &Cx<'_, SimulateFeature>) -> String {
+    let unit = if row.percent {
+        "%"
     } else {
-        format!("{}", row.sigma)
-    }
+        parameter_unit(cx.model, row).unwrap_or_default()
+    };
+    rspice_results::verification::written_bound(
+        row.sigma,
+        StatedUnit::difference_in(unit),
+        cx.model.preferences.quantity_presentation_policy(),
+        cx.wb.number_locale,
+    )
 }
 
 /// The statistical parameters: the test's rows, then the model files'
@@ -732,7 +740,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
             SIGMA => {
                 open = Some(OpenSigma {
                     row: row.id.clone(),
-                    text: sigma_written(row),
+                    text: sigma_written(row, cx),
                     focus: true,
                     refused: None,
                 });
@@ -768,13 +776,32 @@ fn commit_sigma(cx: &mut Cx<'_, SimulateFeature>, typed: &OpenSigma) -> Result<(
         Some(stem) => (stem.trim(), true),
         None => (text, false),
     };
-    let sigma = crate::quantity::spice_value::parse_spice_value_checked(stem)
-        .ok()
-        .filter(|value| value.is_finite() && *value >= 0.0);
-    let Some(sigma) = sigma else {
-        let reason = format!("{text} is not a sigma: give a number, or a percentage.");
-        record_plan_refusal(cx, reason.clone());
-        return Err(reason);
+    let unit = cx
+        .model
+        .sim_setup
+        .run_set
+        .monte_carlo
+        .parameter(&typed.row)
+        .filter(|_| !percent)
+        .and_then(|row| parameter_unit(cx.model, row))
+        .unwrap_or_default();
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    let sigma = StatedUnit::difference_in(unit)
+        .read_understood(stem, policy, cx.wb.number_locale)
+        .map_err(|error| error.to_string())
+        .and_then(|sigma| {
+            if sigma >= 0.0 {
+                Ok(sigma)
+            } else {
+                Err(format!("{text}: a sigma is zero or more."))
+            }
+        });
+    let sigma = match sigma {
+        Ok(sigma) => sigma,
+        Err(reason) => {
+            record_plan_refusal(cx, reason.clone());
+            return Err(reason);
+        }
     };
     commit_one(
         cx,
