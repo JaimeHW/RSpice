@@ -826,10 +826,17 @@ struct ChordCrossing {
 impl ChordCrossing {
     fn at(ctx: &CmContext, before: Value, after: Value, edge: Value) -> Self {
         let start = ctx.time_prev;
-        let time = threshold_crossing_time(ctx.time, start, ctx.time - start, before, after, edge);
+        // Leaving an exact threshold dates the edge at the accepted point.
+        // Sample just beyond it so a following band exit or a downstream
+        // gate delay cannot pass before this change is published. Timed
+        // band entry has its own deadline handling in chord_crossing.
+        let time = if before == edge {
+            start
+        } else {
+            threshold_crossing_time(ctx.time, start, ctx.time - start, before, after, edge)
+        };
         let window = endpoint_root_window(ctx.time, start, ctx.coincidence);
-        // A sample resting on the edge dates the change at that sample.
-        let landing = (before != edge && ctx.time - time > window)
+        let landing = (before == edge || ctx.time - time > window)
             .then(|| root_landing(time, start, first_landing_after(start, ctx.coincidence)));
         Self { time, landing }
     }
@@ -855,18 +862,7 @@ fn power_crossing(
     {
         return None;
     }
-    let mut crossing = ChordCrossing::at(ctx, before, after, minimum);
-    // Equality is powered. On leaving a plateau downward the edge belongs
-    // to its end, so sample just beyond it before a full step can elapse.
-    if before == minimum {
-        let start = ctx.time_prev;
-        crossing.landing = Some(root_landing(
-            start,
-            start,
-            first_landing_after(start, ctx.coincidence),
-        ));
-    }
-    Some(crossing)
+    Some(ChordCrossing::at(ctx, before, after, minimum))
 }
 
 /// Without a coupled run there is no root to locate a crossing.

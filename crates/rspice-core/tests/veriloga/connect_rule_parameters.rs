@@ -1293,6 +1293,49 @@ fn a_weak_one_and_a_strong_zero_divide_on_an_xspice_node() {
 // 8. Tracking A/D thresholds in transient analysis and the operating point
 //=============================================================================
 
+/// An input departing an accepted threshold crosses the entire X band
+/// in 50 ps, before the first 100 ps post-breakpoint sample. The inverter
+/// must see both edges, each with its own 20 ps delay.
+#[test]
+fn uncoupled_adc_publishes_threshold_departures_before_the_next_edge() {
+    let up = "vin din 0 pwl(0 1 5n 1 6n 3)";
+    let down = "vin din 0 pwl(0 1.1 5n 1.1 6n -0.9)";
+    let rest = "bvin din 0 v=1+max(0,(time-5.123n)*2e9)";
+    // Times in ps at which the inverter crosses 2.4 V and 0.8 V.
+    for (rule, source, upper, lower) in [
+        (".vsup(3.3), .vthi(1.1), .txdel(0)", up, 5020., 5070.),
+        (".vsup(vdd), .vthi(1.1), .txdel(0)", down, 5070., 5020.),
+        (".vsup(3.3), .vthi(1.1), .txdel(20p)", up, 5040., 5070.),
+        (".vsup(vdd), .vthi(1.0)", up, 5020., 5020.),
+        // An unscheduled plateau must advance even if an early landing
+        // samples the same voltage again.
+        (".vsup(vdd), .vthi(1.0)", rest, 5143., 5143.),
+    ] {
+        let directory = TempDirectory::new("threshold-departure");
+        let rules = directory.write(
+            "edge.va",
+            &format!(
+                "connectrules edge_rules;\n    connect a2d #(.vtlo(1.0), {rule});\n    \
+                 connect d2a #(.vsup(3.3));\nendconnectrules\n"
+            ),
+        );
+        let deck = format!(
+            "* XSPICE inverter at a band edge\n.veriloga \"{rules}\"\n\
+             vdd vdd 0 3.3\n{source}\nrin din 0 1meg\n\
+             ainv din dout inverter\n.model inverter d_inverter(rise_delay=20p fall_delay=20p)\n\
+             rout dout 0 1meg\n.end\n"
+        );
+        let result = run(&deck, 10e-9, 2e-9);
+        for (level, expected) in [(2.4, upper), (0.8, lower)] {
+            let at = crossing(&result, "dout", level, 0.0) * 1e12;
+            assert!(
+                (at - expected).abs() < 2.0,
+                "{rule}, {source}: {level} V at {at} ps vs {expected} ps"
+            );
+        }
+    }
+}
+
 /// An XSPICE inverter has no coupled HDL host to locate its input edges.
 /// Both 0.6 V(vdd) crossing 1.5 V and V(vdd) crossing 2.5 V occur at
 /// 500 ns. The inverter adds 2 ns, and a timed band adds its own 3 ns.
