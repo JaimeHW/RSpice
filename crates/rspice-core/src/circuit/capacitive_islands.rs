@@ -543,9 +543,7 @@ impl ChargeRows {
         for (pos, &i) in self.active.iter().enumerate() {
             positions[i] = Some(pos);
         }
-        // Dense pivoting is attractive only for tiny systems. Charge
-        // graphs are Laplacians, so no dense factor is needed for a chain
-        // or a larger network.
+        // Tiny systems can store the charge graph in one dense triangle.
         let far = |edge: &IslandCoupling| {
             edge.far
                 .and_then(|row| circuit.dc_floating_component_for_matrix_row(row))
@@ -560,10 +558,13 @@ impl ChargeRows {
                         return Err(SimulationError::Aborted);
                     }
                     let voltage = edge.far.map_or(0., |j| solution[j]);
-                    system[row * size + row] += edge.capacitance;
                     charge[row] -= edge.capacitance * (solution[edge.near] - voltage);
                     if let Some(col) = far(edge) {
-                        system[row * size + col] -= edge.capacitance;
+                        if row < col {
+                            system[row * size + col] += edge.capacitance;
+                        }
+                    } else {
+                        system[row * size + row] += edge.capacitance;
                     }
                 }
             }
@@ -702,53 +703,40 @@ fn solve_charge_graph(
     Ok(solution)
 }
 
-/// Solve the dense `size` x `size` system by elimination with partial
-/// pivoting; `None` when it is singular, as a group of islands with no
-/// capacitive path to a solved node is.
+/// Dense version of the positive star elimination in `solve_charge_graph`.
+/// A diagonal initially holds only the path to a fixed potential. Keeping
+/// it separate avoids adding a tiny boundary to a large mutual capacitance
+/// just to subtract that capacitance again at the next pivot.
 fn solve_dense(size: usize, mut system: Vec<Value>, mut rhs: Vec<Value>) -> Option<Vec<Value>> {
-    let scale = system
-        .iter()
-        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
-    if !(scale.is_finite() && scale > 0.0) {
-        return None;
-    }
     for pivot in 0..size {
-        let best = (pivot..size).max_by(|&left, &right| {
-            system[left * size + pivot]
-                .abs()
-                .total_cmp(&system[right * size + pivot].abs())
-        })?;
-        if system[best * size + pivot].abs() <= 1.0e-12 * scale {
+        let start = pivot * size;
+        let boundary = system[start + pivot];
+        let diag: Value = system[start + pivot..start + size].iter().sum();
+        if !diag.is_finite() || diag <= 0. {
             return None;
         }
-        if best != pivot {
-            for column in 0..size {
-                system.swap(pivot * size + column, best * size + column);
-            }
-            rhs.swap(pivot, best);
-        }
-        for row in pivot + 1..size {
-            let factor = system[row * size + pivot] / system[pivot * size + pivot];
-            if factor == 0.0 {
+        system[start + pivot] = diag;
+        for i in pivot + 1..size {
+            let a = system[start + i];
+            if a == 0. {
                 continue;
             }
-            for column in pivot..size {
-                system[row * size + column] -= factor * system[pivot * size + column];
+            let ratio = a / diag;
+            system[i * size + i] += ratio * boundary;
+            rhs[i] += ratio * rhs[pivot];
+            for j in i + 1..size {
+                let b = system[start + j];
+                system[i * size + j] += (a.max(b) / diag) * a.min(b);
             }
-            rhs[row] -= factor * rhs[pivot];
         }
     }
-    let mut solution = vec![0.0; size];
     for row in (0..size).rev() {
         let tail: Value = (row + 1..size)
-            .map(|column| system[row * size + column] * solution[column])
+            .map(|column| system[row * size + column] * rhs[column])
             .sum();
-        solution[row] = (rhs[row] - tail) / system[row * size + row];
+        rhs[row] = (rhs[row] + tail) / system[row * size + row];
     }
-    solution
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(solution)
+    rhs.iter().all(|value| value.is_finite()).then_some(rhs)
 }
 
 #[cfg(test)]

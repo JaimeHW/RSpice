@@ -1371,6 +1371,26 @@ fn a_zero_volt_meter_in_a_capacitive_feedback_path_preserves_the_bias() {
     }
 }
 
+#[test]
+fn tiny_outer_plates_set_the_common_voltage_of_a_large_capacitor() {
+    for middle in [1e-6, 1e-3, 1e-1] {
+        let deck = parse(&format!(
+            "capacitive divider\nV1 in 0 1\nC1 in x 1f\nC2 x y {middle:e}\nC3 y 0 1f\n.end"
+        ));
+        let op = engine().run_dc_op(&deck).unwrap();
+        let tran = engine().run_tran(&deck, 1e-9, 1e-11).unwrap();
+        // All three plates in series carry the same charge.
+        let ratio = 1e-15 / middle;
+        let y = 1. / (2. + ratio);
+        for (node, expected) in [("x", 1. - y), ("y", y)] {
+            let dc = voltage(&op, node);
+            assert!((dc - expected).abs() < 1e-12, "{middle} {node}: {dc}");
+            let start = tran.try_voltage_at_named(node, 0).unwrap();
+            assert!((start - expected).abs() < 1e-12, "{middle} {node}: {start}");
+        }
+    }
+}
+
 /// A floating pair joined by 1 mOhm: 1000 S rounds the 1e-15 S nodal floor
 /// away, so its rows cancel exactly. It is still a capacitive divider, and
 /// used to be refused as a singular matrix.
