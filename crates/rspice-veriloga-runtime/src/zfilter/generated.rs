@@ -291,6 +291,10 @@ impl GeneratedZi {
 }
 
 impl GeneratedFrequencyResponse for GeneratedZi {
+    fn report_component_underflow(&self) -> bool {
+        true
+    }
+
     fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str> {
         self.response_at_hz(omega / std::f64::consts::TAU)
     }
@@ -299,5 +303,38 @@ impl GeneratedFrequencyResponse for GeneratedZi {
         self.filter
             .frequency_response_rectangular(frequency)
             .map_err(|_| "singular or unrepresentable zi response")
+    }
+
+    fn response_scaled_at(&self, omega: f64) -> Result<crate::arithmetic::Phasor, &'static str> {
+        self.response_scaled_at_hz(omega / std::f64::consts::TAU)
+    }
+
+    fn response_scaled_at_hz(
+        &self,
+        frequency: f64,
+    ) -> Result<crate::arithmetic::Phasor, &'static str> {
+        self.filter
+            .frequency_response_scaled(frequency)
+            .map_err(|_| "singular or unrepresentable zi response")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_zi_preserves_small_components_for_later_gain() {
+        let site = GeneratedZi {
+            layout: ZiRuntimeLayout::unit_coefficients(0),
+            filter: ZiFilter::new(vec![1e-200], vec![1e200], 1.).unwrap(),
+            verify_on_use: false,
+        };
+        for response in [site.response_scaled_at(1.), site.response_scaled_at_hz(0.5)] {
+            let value = response.unwrap().finish(1e250);
+            assert!((value.re / 1e-150 - 1.).abs() < 2e-15);
+            assert_eq!(value.im, 0.);
+        }
+        assert!(site.response_scaled_at(-1.).is_err());
     }
 }

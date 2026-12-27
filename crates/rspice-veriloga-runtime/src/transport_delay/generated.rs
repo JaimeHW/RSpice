@@ -245,15 +245,38 @@ impl GeneratedDelay {
 
 impl GeneratedFrequencyResponse for GeneratedDelay {
     fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str> {
-        let phase = -omega
-            * self
-                .signal_delay
-                .ok_or("unresolved absdelay frequency point")?;
+        let response = self.response_scaled_at(omega)?.finish(1.);
+        Ok((response.re, response.im))
+    }
+
+    fn response_scaled_at(&self, omega: f64) -> Result<crate::arithmetic::Phasor, &'static str> {
+        use crate::arithmetic::{Phasor, ScaledValue};
+        let delay = self
+            .signal_delay
+            .ok_or("unresolved absdelay frequency point")?;
+        let phase = -omega * delay;
         if !phase.is_finite() {
             return Err("non-finite absdelay phase");
         }
+        if !phase.is_normal() {
+            return Ok(Phasor {
+                re: ScaledValue::new(1.),
+                im: ScaledValue::new(-omega).multiply(ScaledValue::new(delay)),
+            });
+        }
         let (im, re) = phase.va_sin_cos();
-        Ok((re, im))
+        let response = Phasor::new(re, im);
+        if phase.abs() > 0.125 {
+            // With angular input there is no exact cycle count. Retain the
+            // residual of the product as a separate rotation: for long
+            // delays the discarded angle can be many radians.
+            let residual = (-omega).mul_add(delay, -phase);
+            if residual != 0. {
+                let (sin, cos) = residual.va_sin_cos();
+                return Ok(response.multiply(Phasor::new(cos, sin)));
+            }
+        }
+        Ok(response)
     }
 
     fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
@@ -261,5 +284,41 @@ impl GeneratedFrequencyResponse for GeneratedDelay {
             .signal_delay
             .ok_or("unresolved absdelay frequency point")?;
         crate::polynomial::delay_response(frequency, delay).map_err(|_| "non-finite absdelay phase")
+    }
+
+    fn response_scaled_at_hz(
+        &self,
+        frequency: f64,
+    ) -> Result<crate::arithmetic::Phasor, &'static str> {
+        let delay = self
+            .signal_delay
+            .ok_or("unresolved absdelay frequency point")?;
+        crate::polynomial::delay_response_scaled(frequency, delay)
+            .map_err(|_| "non-finite absdelay phase")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn angular_frequency_uses_the_entire_product_and_retains_tiny_angles() {
+        let mut delay = GeneratedDelay::new(0, false);
+        delay.signal_delay = Some(0.1);
+        // The exact binary64 operands give an extra 166.53345369...
+        // radians beyond the rounded angular product 3e18.
+        for sign in [-1., 1.] {
+            let (re, im) = delay.response_at(sign * 3e19).unwrap();
+            assert!((re - 0.3755532119155542).abs() < 2e-15);
+            assert!((im - sign * 0.9268008335235305).abs() < 2e-15);
+        }
+        delay.signal_delay = Some(1e-250);
+        let angular = delay.response_scaled_at(1e-150).unwrap().finish(1e250);
+        let hertz = delay.response_scaled_at_hz(1e-150).unwrap().finish(1e250);
+        assert_eq!(angular.re, 1e250);
+        assert_eq!(hertz.re, 1e250);
+        assert!((angular.im / -1e-150 - 1.).abs() < 2e-15);
+        assert!((hertz.im / -1e-150 - std::f64::consts::TAU).abs() < 2e-15);
     }
 }

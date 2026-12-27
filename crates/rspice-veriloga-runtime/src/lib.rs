@@ -2729,6 +2729,20 @@ impl From<f64> for GeneratedFrequency {
 pub trait GeneratedFrequencyResponse {
     fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str>;
 
+    /// Laplace and Zi transfers require a diagnostic if a nonzero final
+    /// component vanishes. A pure delay may round its tiny phase to zero.
+    #[doc(hidden)]
+    fn report_component_underflow(&self) -> bool {
+        false
+    }
+
+    /// Retain the caller's angular frequency when no hertz input was supplied.
+    #[doc(hidden)]
+    fn response_scaled_at(&self, omega: f64) -> Result<arithmetic::Phasor, &'static str> {
+        self.response_at(omega)
+            .map(|(re, im)| arithmetic::Phasor::new(re, im))
+    }
+
     fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
         self.response_at(std::f64::consts::TAU * frequency)
     }
@@ -2792,9 +2806,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
         for filter in filters {
             let response = match self.hertz {
                 Some(frequency) => filter.response_scaled_at_hz(frequency),
-                None => filter
-                    .response_at(self.omega)
-                    .map(|(re, im)| Phasor::new(re, im)),
+                None => filter.response_scaled_at(self.omega),
             };
             match response {
                 Ok(value) => product = product.multiply(value),
@@ -2822,6 +2834,16 @@ impl<'a> GeneratedReactiveStamper<'a> {
         let value = product.finish(scale);
         if !value.re.is_finite() || !value.im.is_finite() {
             ctx.report_small_signal_error("frequency response overflows");
+            return None;
+        }
+        if scale != 0.
+            && ((value.re == 0. && !product.re.is_zero())
+                || (value.im == 0. && !product.im.is_zero()))
+            && filters
+                .iter()
+                .any(|filter| filter.report_component_underflow())
+        {
+            ctx.report_small_signal_error("frequency response underflows");
             return None;
         }
         Some(match exponent.rem_euclid(4) {
@@ -3438,6 +3460,34 @@ mod fixed_lane_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn generated_filter_reports_underflow_only_after_frequency_and_instance_gain() {
+        let structure = StaticMatrix::from_triplets(1, 1, &[(0, 0, 0.)]).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&structure);
+        let cache = GeneratedStaticStampCache::default();
+        let ctx = GeneratedEvalContext::with_analysis(&[0.], 300.15, 1, GeneratedAnalysisKind::Ac);
+        let stamper = GeneratedReactiveStamper::new_with_local_maps_and_static_cache(
+            &mut matrix,
+            &[],
+            &[],
+            1,
+            GeneratedFrequency::from_hz(1e307),
+            &cache,
+        );
+        let filter = laplace::GeneratedLaplace::new(0, &[1.], &[1., 1.]).unwrap();
+        let response =
+            |scale| stamper.filtered_frequency_coefficient(&ctx, 1., scale, 0, 0, &[&filter]);
+        let (real, imag) = response(1e308).unwrap();
+        let tau = std::f64::consts::TAU;
+        assert!((real / (1e-306 / (tau * tau)) - 1.).abs() < 2e-15);
+        assert!((imag / (-10. / tau) - 1.).abs() < 2e-15);
+        assert_eq!(response(0.), Some((0., 0.)));
+        assert!(response(1.).is_none());
+        assert!(
+            matches!(ctx.take_evaluation_error(),Some(GeneratedEvaluationError::SmallSignal{reason}) if reason.contains("underflows"))
+        );
     }
 
     #[test]

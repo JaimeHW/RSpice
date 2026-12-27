@@ -265,6 +265,10 @@ impl GeneratedLaplace {
 }
 
 impl crate::GeneratedFrequencyResponse for GeneratedLaplace {
+    fn report_component_underflow(&self) -> bool {
+        true
+    }
+
     fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str> {
         self.response(omega)
             .map_err(|_| "singular or unrepresentable laplace response")
@@ -275,12 +279,44 @@ impl crate::GeneratedFrequencyResponse for GeneratedLaplace {
             .frequency_response_rectangular(frequency)
             .map_err(|_| "singular or unrepresentable laplace response")
     }
+
+    fn response_scaled_at(&self, omega: f64) -> Result<crate::arithmetic::Phasor, &'static str> {
+        self.filter
+            .transfer_at_scaled(omega)
+            .map_err(|_| "singular or unrepresentable laplace response")
+    }
+
+    fn response_scaled_at_hz(
+        &self,
+        frequency: f64,
+    ) -> Result<crate::arithmetic::Phasor, &'static str> {
+        self.filter
+            .frequency_response_scaled(frequency)
+            .map_err(|_| "singular or unrepresentable laplace response")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::GeneratedAnalysisKind;
+
+    #[test]
+    fn generated_laplace_preserves_small_components_for_later_gain() {
+        use crate::GeneratedFrequencyResponse;
+        let site = GeneratedLaplace::new(0, &[1.], &[1., 1.]).unwrap();
+        // 1/(1+s) has a real component of order 1e-400 here.
+        for sign in [-1., 1.] {
+            let value = site.response_scaled_at(sign * 1e200).unwrap().finish(1e200);
+            assert!((value.re / 1e-200 - 1.).abs() < 2e-15);
+            assert!((value.im + sign).abs() < 2e-15);
+        }
+        let value = site.response_scaled_at_hz(1e200).unwrap().finish(1e200);
+        let tau = std::f64::consts::TAU;
+        assert!((value.re / (1e-200 / (tau * tau)) - 1.).abs() < 2e-15);
+        assert!((value.im + 1. / tau).abs() < 2e-15);
+    }
+
     #[test]
     fn laplace_rejection_rollback_and_checkpoint_resume() {
         let make = || GeneratedLaplace::new(2, &[1.0], &[1.0, 1.0]).unwrap();
