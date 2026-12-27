@@ -6500,6 +6500,93 @@ endmodule"#
     assert_eq!(result.try_voltage_waveform(p).unwrap().last(), Some(&1.0));
 }
 
+/// A stepped drive also moves its resistive tap instantaneously. The RC and
+/// RL responses and an independent ramp still need their full LTE checks.
+#[test]
+fn xyce_resolves_discrete_drives_before_checking_the_load() {
+    let model = ModelFile::new(
+        "xyce_step",
+        r#"`timescale 1fs/1fs
+module xyce_step(p);
+  inout p; electrical p; reg q=0;
+  initial #(64'd1000000000) q=1;
+  analog V(p)<+q;
+endmodule"#,
+    );
+    let current = ModelFile::new(
+        "xyce_current",
+        r#"`timescale 1fs/1fs
+module xyce_current(i);
+  inout i; electrical i; reg q=0;
+  initial #(64'd1000000000) q=1;
+  analog I(i)<+ -0.001*q;
+endmodule"#,
+    );
+    let mut config = SimulationConfig {
+        spice_dialect: rspice_core::engine::SpiceDialect::Xyce,
+        ..SimulationConfig::default()
+    };
+    config.resource_limits.max_result_values = 10_000;
+    let engine = Engine::new(config);
+    let load = "X2 inj xyce_current\nRi inj 0 1k\n\
+        R1 p tap 500\nR2 tap held 500\nC1 held 0 1n\n\
+        R3 p rl 1k\nL1 rl 0 1m\nVr r 0 PWL(0 0 1u 0 2u 1)\nR4 r slow 1k\nC2 slow 0 1n\n";
+    for devices in ["", load] {
+        let deck = format!(
+            "* digital voltage step\n.va \"{}\"\n.va \"{}\"\nX1 p xyce_step\n{devices}\
+             .options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n",
+            model.deck_path(),
+            current.deck_path()
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let (stop, step) = (1.5e-6, 1e-7);
+        let (result, scheduled) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &netlist,
+                stop,
+                step,
+                TransientStartupMode::OperatingPoint,
+                &[1e-6],
+                &NoAbort,
+            )
+            .unwrap();
+        let saved = through_disk(&scheduled[0].checkpoint);
+        assert_eq!(saved.time, 1e-6);
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
+            .unwrap();
+        assert_resumes_bit_for_bit(&result, &resumed, saved.time);
+        let waveform = |name| {
+            result
+                .try_voltage_waveform(result.node_index_named(name).unwrap())
+                .unwrap()
+        };
+        let p = waveform("p");
+        let edge = result.time.iter().position(|&t| t == saved.time).unwrap();
+        assert_eq!((p[edge], p[edge + 1]), (0.0, 1.0));
+        if !devices.is_empty() {
+            let held = waveform("held");
+            let tap = waveform("tap");
+            let rl = waveform("rl");
+            let inj = waveform("inj");
+            let slow = waveform("slow");
+            for (i, &t) in result.time.iter().enumerate() {
+                let x = t / 1e-6;
+                let step_response = 1.0 - (-(x - 1.0).max(0.0)).exp();
+                let ramp_response = (x - 1.0).max(0.0) - step_response;
+                assert!((inj[i] - p[i]).abs() < 1e-8, "current drive at t={t}");
+                assert!((tap[i] - 0.5 * (p[i] + held[i])).abs() < 1e-8);
+                assert!(
+                    (rl[i] - (p[i] - step_response)).abs() < 0.001,
+                    "rl at t={t}"
+                );
+                assert!((held[i] - step_response).abs() < 0.001, "held at t={t}");
+                assert!((slow[i] - ramp_response).abs() < 0.001, "slow at t={t}");
+            }
+        }
+    }
+}
+
 /// With a 10 fs minimum step, a timer can overlap the first tick and a
 /// later pulse even though the tick and pulse are separately reachable.
 /// A nearby pulse can also hide the following tick in the breakpoint list.

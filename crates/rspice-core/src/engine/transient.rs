@@ -13209,18 +13209,38 @@ impl Engine {
                 // acceptance criterion.
                 (0.0, true)
             } else {
-                Self::estimate_transient_lte(
-                    &circuit,
-                    &new_solution,
-                    predicted.then_some(predicted_solution.as_slice()),
-                    truncation_step,
-                    is_strictly_linear_transient,
-                    VoltageLteConfig {
-                        estimator: &lte_estimator,
-                        excluded_nodes: &voltage_lte_excluded_nodes,
-                        xyce_excluded_indices: &xyce_lte_excluded_indices,
-                    },
-                )
+                let estimate = |prediction: Option<&[Value]>| {
+                    Self::estimate_transient_lte(
+                        &circuit,
+                        &new_solution,
+                        prediction,
+                        truncation_step,
+                        is_strictly_linear_transient,
+                        VoltageLteConfig {
+                            estimator: &lte_estimator,
+                            excluded_nodes: &voltage_lte_excluded_nodes,
+                            xyce_excluded_indices: &xyce_lte_excluded_indices,
+                        },
+                    )
+                };
+                let ordinary = estimate(predicted.then_some(predicted_solution.as_slice()));
+                #[cfg(feature = "veriloga")]
+                let ordinary = if !ordinary.1
+                    && xyce_lte_restart_first_step
+                    && !xyce_iteration_error_control
+                    && locked_grid.is_none()
+                    && let Some(endpoint) = self.discrete_edge_predictor(
+                        &circuit,
+                        &matrix,
+                        &solution,
+                        &new_solution,
+                        abort,
+                    )? {
+                    estimate(Some(&endpoint))
+                } else {
+                    ordinary
+                };
+                ordinary
             };
             // Xyce CONSTSTEP still evaluates LTE for integration-order
             // selection, but the estimate cannot reject or resize a

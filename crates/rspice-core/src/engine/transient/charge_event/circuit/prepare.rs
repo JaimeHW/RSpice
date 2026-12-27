@@ -334,12 +334,19 @@ impl<'a> PreparedEventCircuit<'a> {
     /// A resistive solve can have two finite solutions at a source jump
     /// even though the integrator has no charge or flux to transfer.
     pub(in crate::engine::transient) fn has_linear_equations(circuit: &crate::CircuitData) -> bool {
+        PeriodicDeviceFamily::MixedSignalHost.instance_count(circuit) == 0
+            && Self::linear_except_mixed(circuit)
+    }
+
+    /// A mixed caller must separately establish its hosts' linearity.
+    pub(in crate::engine::transient) fn linear_except_mixed(circuit: &crate::CircuitData) -> bool {
         use PeriodicDeviceFamily::{
             Capacitor, Cccs, Ccvs, CoupledInductorPair, CurrentSource, Inductor, InductorCoupling,
             Resistor, ResistorBranch, Vccs, Vcvs, VoltageSource,
         };
         PeriodicDeviceFamily::ALL.into_iter().all(|family| {
             family.instance_count(circuit) == 0
+                || matches!(family, PeriodicDeviceFamily::MixedSignalHost)
                 || matches!(
                     family,
                     Resistor

@@ -6173,13 +6173,19 @@ impl MixedSignalHost {
     /// took the next sample there.
     #[doc(hidden)]
     pub fn read_step_completion(&self) -> Option<f64> {
-        let read = !self.state.accepted_steps_sampled_holds && self.accepted_point_stepped_a_read();
+        let read = self.accepted_discrete_read_step();
         // An analog event at the accepted point is read the same way: its
         // lane acts from the first instant after it
         // ([`VerilogADevice::accepted_event_step`]).
         let event = self.analog.accepted_event_step().is_some();
         (self.state.started && (read || event))
             .then_some(self.state.accepted_time + OFFICIAL_BRIDGE_TIMING_MIN)
+    }
+
+    pub(crate) fn accepted_discrete_read_step(&self) -> bool {
+        self.state.started
+            && !self.state.accepted_steps_sampled_holds
+            && self.accepted_point_stepped_a_read()
     }
 
     /// Whether a discrete value the analog equations read at its left limit

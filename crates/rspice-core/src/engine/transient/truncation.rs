@@ -3507,6 +3507,123 @@ impl Engine {
             && veriloga_controlled
     }
 
+    /// A discrete drive is read at its left limit at t, and at its new
+    /// level on (t,t+h]. The first Xyce predictor is the solution at t.
+    /// Its error includes a finite algebraic jump which no smaller h removes.
+    ///
+    /// For a linear load, recover just that jump. In A x = b, applying
+    /// A to the solution difference on a prescribed drive's row gives
+    /// its exact RHS change. Solve for that excitation with state increments
+    /// fixed at zero. The remaining correction still includes the full
+    /// capacitor voltages and inductor currents, their response elsewhere
+    /// and every independent source ramp. Keep the ordinary rejection when
+    /// we cannot establish this split, including impulsive constraints.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn discrete_edge_predictor(
+        &self,
+        circuit: &crate::CircuitData,
+        matrix: &crate::solver::StaticMatrix,
+        accepted: &[Value],
+        candidate: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Vec<Value>>, SimulationError> {
+        let size = candidate.len();
+        let limits = &self.config.resource_limits;
+        if !circuit.has_mixed_signal_hosts()
+            || !charge_event::circuit::PreparedEventCircuit::linear_except_mixed(circuit)
+            || size > limits.max_matrix_unknowns
+            || size.saturating_mul(64) > limits.max_result_values
+        {
+            return Ok(None);
+        }
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let mut drive = vec![false; size];
+        for host in &circuit.mixed_signal_hosts {
+            let changed = host.accepted_discrete_read_step();
+            if !host
+                .analog_device()
+                .visit_discrete_drive_rows(|row| drive[row] |= changed)
+            {
+                return Ok(None);
+            }
+        }
+        // A current source on the same KCL row could contribute an
+        // independent continuous RHS change. A voltage source has its own row.
+        let sources = &circuit.current_sources;
+        if !drive.iter().any(|&changed| changed)
+            || sources
+                .node_pos
+                .iter()
+                .chain(&sources.node_neg)
+                .any(|&node| node > 0 && drive[node - 1])
+        {
+            return Ok(None);
+        }
+        let mut held = vec![false; size];
+        for stamp in &circuit.capacitors.stamps {
+            for node in [stamp.pp.row, stamp.nn.row] {
+                if node > 0 {
+                    held[node - 1] = true;
+                }
+            }
+        }
+        for &branch in &circuit.inductors.branch_indices {
+            held[circuit.num_nodes() + branch - 1] = true;
+        }
+
+        // The probe uses the existing sparse pattern. Budget its separate
+        // numeric storage and vectors before cloning the workspace.
+        let storage = matrix.stored_positions().count().saturating_mul(12);
+        if storage.saturating_add(size.saturating_mul(64)) > limits.max_result_values {
+            return Ok(None);
+        }
+        let mut rhs = vec![0.0; size];
+        let mut endpoint = matrix.clone_structure();
+        for (index, (row, col, value)) in matrix.stored_entries().enumerate() {
+            if index % 2048 == 0 && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if !held[row] {
+                if drive[row] {
+                    rhs[row] += value * (candidate[col] - accepted[col]);
+                }
+                if !held[col] {
+                    endpoint.add(row, col, value);
+                }
+            }
+        }
+        for (i, &fixed) in held.iter().enumerate() {
+            if fixed && endpoint.try_add(i, i, 1.0).is_err() {
+                return Ok(None);
+            }
+        }
+        if rhs.iter().any(|v| !v.is_finite()) || rhs.iter().all(|&v| v == 0.0) {
+            return Ok(None);
+        }
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let Ok(mut predictor) = endpoint.solve(&rhs) else {
+            return Ok(None);
+        };
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        for (i, value) in predictor.iter_mut().enumerate() {
+            *value = if held[i] {
+                accepted[i]
+            } else {
+                accepted[i] + *value
+            };
+            if !value.is_finite() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(predictor))
+    }
+
     #[inline]
     pub(super) fn estimate_transient_lte(
         circuit: &crate::circuit::CircuitData,

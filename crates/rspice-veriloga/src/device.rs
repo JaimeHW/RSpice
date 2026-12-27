@@ -7561,6 +7561,72 @@ impl VerilogADevice {
             })
     }
 
+    /// Visit the right-hand-side rows of a mixed module whose electrical
+    /// outputs are exclusively static functions of discrete reads and
+    /// constants. The caller must discard visits on an inconclusive proof.
+    #[doc(hidden)]
+    pub fn visit_discrete_drive_rows(&self, mut visit: impl FnMut(usize)) -> bool {
+        use crate::codegen::BytecodeProgram;
+        use Instruction::*;
+        let discrete = |code: &BytecodeProgram| {
+            code.instructions.iter().all(|op| {
+                matches!(
+                    op,
+                    PushConst(_)
+                        | PushParam(_)
+                        | PushParamGiven(_)
+                        | PushVariable(_)
+                        | DiscreteValue
+                        | Add
+                        | Sub
+                        | Mul
+                        | Div
+                        | Neg
+                        | Eq
+                        | Ne
+                        | Lt
+                        | Gt
+                        | Le
+                        | Ge
+                        | And
+                        | Or
+                        | Not
+                        | JumpIfFalse(_)
+                        | Jump(_)
+                )
+            })
+        };
+        let model = &self.model;
+        if model.internal_nodes != 0
+            || !model.shorting_switches.is_empty()
+            || !model.analog_operator_origins.is_empty()
+            || !model.noise_sources.is_empty()
+            || model.assignment_steps.iter().any(|step| {
+                !matches!(step, AssignmentStep::Assign(assignment) if discrete(&assignment.program))
+            })
+        {
+            return false;
+        }
+        for (index, program) in model.stamp_programs.iter().enumerate() {
+            if !self.program_active[index] {
+                continue;
+            }
+            if program.indirect
+                || !program.jacobian_programs.is_empty()
+                || !program.reactive_jacobians.is_empty()
+                || !discrete(&program.value_program)
+            {
+                return false;
+            }
+            for location in &program.stamp_locations {
+                if let Some(row) = self.stamp_index_to_node(&location.row) {
+                    visit(row);
+                }
+            }
+        }
+        true
+    }
+
     fn nodes_of(&self, from: &crate::codegen::FormedFrom) -> Vec<usize> {
         from.nodes
             .iter()
