@@ -35,10 +35,20 @@ fn staircase() -> String {
 /// switched to the input, the reference or ground; the register under the
 /// comparator; the switch drives in a bank below the array; and the code
 /// probe along the bottom.
-fn project(stop: &str) -> RunTestHost {
+fn project(stop: &str, sv: bool, swap: bool) -> RunTestHost {
     use NetLabelSide::{Above, Left, Right};
     let mut drawing = Drawing::new("sar");
-    let sar8 = drawing.source_view("sar8", ViewType::Verilog, "c04-sar8/net/sar8.v");
+    let sar8 = if sv {
+        drawing.compile_view(
+            "sar8",
+            ViewType::SystemVerilog,
+            "sar8.sv",
+            super::super::test_support::SAR8_SV,
+            &[],
+        )
+    } else {
+        drawing.source_view("sar8", ViewType::Verilog, "c04-sar8/net/sar8.v")
+    };
     let cmp = drawing.source_view("cmp_va", ViewType::VerilogA, "c04-sar8/net/cmp_va.va");
     let d = &mut drawing;
 
@@ -84,7 +94,11 @@ fn project(stop: &str) -> RunTestHost {
         ("samp", "samp"),
         ("eoc", "eoc"),
     ];
-    register.extend(bits.iter().map(|bit| (*bit, *bit)));
+    let mut nets = bits;
+    if swap {
+        nets.swap(0, 7);
+    }
+    register.extend(bits.into_iter().zip(nets));
     d.instance(&sar8, "xsar", (1400, 330), &register);
     let comparator = d.instance(
         &cmp,
@@ -252,7 +266,7 @@ fn codes(run: &SimulationRun) -> Vec<u32> {
 /// and to the corpus deck route over `conversions` conversions.
 fn exit_run(conversions: usize) {
     let stop = format!("{conversions}u");
-    let built = project(&stop);
+    let built = project(&stop, false, false);
     let reopened = save_and_reopen(&built, "c04");
     let designed = design_route(built);
     let rerun = design_route(reopened);
@@ -309,4 +323,110 @@ fn c4_drawn_saved_and_reopened_converts_as_its_deck() {
 #[ignore = "the corpus's whole 32 us staircase; run with --ignored for the exit evidence"]
 fn c4_converts_the_whole_staircase_as_its_deck() {
     exit_run(32);
+}
+
+/// The ports circuit is driven by the same staircase and clock as the CLI
+/// fixture. Predict decisions from the input, never from the observed word.
+fn verify_trials(run: &SimulationRun, conversions: usize) {
+    let cmp = events(run, "cmp");
+    let bits = (0..8)
+        .rev()
+        .map(|k| events(run, &format!("b{k}")))
+        .collect::<Vec<_>>();
+    let word = |t| {
+        bits.iter().fold(0, |value, bit| {
+            let level = level_at(bit, t);
+            assert!(level <= 1);
+            value << 1 | u32::from(level)
+        })
+    };
+    let samples = events(run, "samp");
+    let starts = events(run, "start");
+    let completions = events(run, "eoc");
+    let clock = events(run, "clk");
+    assert_eq!(samples.len(), 2 * conversions + 1);
+    assert_eq!(starts.len(), 2 * conversions + 1);
+    assert_eq!(starts[0], (0., 1));
+    assert_eq!(completions.len(), 2 * conversions);
+    assert_eq!(clock.len(), 20 * conversions + 1);
+    assert_eq!(
+        (samples[0], completions[0], clock[0]),
+        ((0., 1), (0., 0), (0., 0))
+    );
+    let edge = |(at, level): (f64, u8), time: f64, high: bool| {
+        assert_eq!(level, u8::from(high));
+        assert!((at - time).abs() <= 2.000001e-12, "{at:e} vs {time:e}");
+    };
+    for (k, &code) in CODES[..conversions].iter().enumerate() {
+        let start = k as f64 * 1e-6 + 0.5e-9;
+        for j in 0..20 {
+            edge(clock[20 * k + j + 1], start + j as f64 * 50e-9, j % 2 == 0);
+        }
+        edge(starts[2 * k + 1], start + 50e-9, false);
+        edge(starts[2 * k + 2], start + 949e-9, true);
+        edge(samples[2 * k + 1], start, false);
+        edge(samples[2 * k + 2], start + 900e-9, true);
+        if k > 0 {
+            edge(completions[2 * k], start, false);
+        }
+        edge(completions[2 * k + 1], start + 900e-9, true);
+        let interval = completions[2 * k + 1].0 - samples[2 * k + 1].0;
+        assert!((interval - 900e-9).abs() <= 2.000001e-12, "conversion {k}");
+        let vin = (f64::from(code) + 0.5) / 256.0;
+        assert!((held_at(run, "vin", start + 90e-9) - vin).abs() < 1e-8);
+        let mut prefix = 0;
+        for j in 0..8 {
+            let trial = start + f64::from(j) * 100e-9;
+            let phase = trial + 90e-9;
+            let bit = 128 >> j;
+            let candidate = prefix | bit;
+            let keep = candidate <= code;
+            let ideal = f64::from(candidate) / 256.0 - vin;
+            assert_eq!(word(phase), candidate, "trial {k}/{j}");
+            assert!((held_at(run, "code", phase) - f64::from(candidate)).abs() < 1e-6);
+            assert!(
+                (held_at(run, "top", phase) - ideal).abs() <= 0.25 / 256.0,
+                "DAC {k}/{j}"
+            );
+            assert!((held_at(run, "cmp", phase) - if keep { 1.8 } else { 0.0 }).abs() <= 1e-3);
+            assert_eq!(level_at(&cmp, phase), u8::from(keep), "comparator {k}/{j}");
+            assert_eq!(level_at(&cmp, trial + 100e-9 - 5e-12), u8::from(keep));
+            if keep {
+                prefix = candidate;
+            }
+            assert_eq!(
+                word(trial + 110e-9),
+                prefix | (bit >> 1),
+                "decision {k}/{j}"
+            );
+        }
+        assert_eq!(word(start + 970e-9), code);
+    }
+}
+
+fn sv_sar_project(conversions: usize) {
+    run_reopen_rerun(
+        project(&format!("{conversions}u"), true, false),
+        &format!("sar-sv-{conversions}"),
+        &["clk", "start", "cmp"],
+        &[
+            "samp", "eoc", "b7", "b6", "b5", "b4", "b3", "b2", "b1", "b0",
+        ],
+        |run| verify_trials(run, conversions),
+    );
+}
+
+#[test]
+fn sv_sar_reopens_and_a_bit_swap_breaks_the_first_trial() {
+    sv_sar_project(1);
+    // Both drawings finish with zero. Only the trial exposes the wiring fault.
+    let swapped = design_route(project("1u", true, true));
+    assert_eq!(codes(&swapped), [0]);
+    assert!((held_at(&swapped, "code", 90.5e-9) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+#[ignore = "full project staircase before and after reopening"]
+fn sv_sar_reopens_and_converts_all_256_trials() {
+    sv_sar_project(CODES.len());
 }
