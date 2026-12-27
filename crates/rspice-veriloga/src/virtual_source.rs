@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -45,8 +46,15 @@ pub struct VirtualSourceBundle {
     root_path: String,
     unit_roots: Vec<String>,
     root_languages: Vec<Option<SourceLanguage>>,
-    files: Vec<VirtualSourceFile>,
+    documents: Arc<BundleDocuments>,
     include_paths: Vec<String>,
+}
+
+// A prepared unit and each runtime specialization retain the same sealed
+// source. Cloning their authority must not duplicate the text of every file.
+#[derive(Debug, PartialEq, Eq)]
+struct BundleDocuments {
+    files: Vec<VirtualSourceFile>,
     case_folded_index: BTreeMap<String, usize>,
 }
 
@@ -104,9 +112,11 @@ impl VirtualSourceBundle {
             root_path,
             unit_roots: Vec::new(),
             root_languages: Vec::new(),
-            files: normalized_files,
+            documents: Arc::new(BundleDocuments {
+                files: normalized_files,
+                case_folded_index,
+            }),
             include_paths: normalized_include_paths,
-            case_folded_index,
         })
     }
 
@@ -200,7 +210,7 @@ impl VirtualSourceBundle {
     }
 
     pub fn files(&self) -> &[VirtualSourceFile] {
-        &self.files
+        &self.documents.files
     }
 
     pub fn include_paths(&self) -> &[String] {
@@ -208,9 +218,10 @@ impl VirtualSourceBundle {
     }
 
     fn find(&self, path: &str) -> Option<&VirtualSourceFile> {
-        self.case_folded_index
+        self.documents
+            .case_folded_index
             .get(&case_fold_path(path))
-            .and_then(|index| self.files.get(*index))
+            .and_then(|index| self.documents.files.get(*index))
     }
 }
 
@@ -785,15 +796,15 @@ pub(crate) fn validate_bundle_request(
             limit: limits.max_files,
         });
     }
-    if bundle.files.len() > limits.max_files {
+    if bundle.files().len() > limits.max_files {
         return Err(VirtualSourceError::TooManyFiles {
-            actual: bundle.files.len(),
+            actual: bundle.files().len(),
             limit: limits.max_files,
         });
     }
 
     let mut total_bytes = 0usize;
-    for file in &bundle.files {
+    for file in bundle.files() {
         if file.logical_path.len() > limits.max_path_bytes {
             return Err(VirtualSourceError::PathTooLong {
                 path: file.logical_path.clone(),
@@ -855,8 +866,8 @@ pub(crate) fn includes_from_preprocessor(
 pub(crate) fn source_bundle_identity(bundle: &VirtualSourceBundle) -> String {
     let mut hasher = ContractHasher::new("source-bundle");
     hasher.field(bundle.root_path.as_bytes());
-    hasher.usize(bundle.files.len());
-    for file in &bundle.files {
+    hasher.usize(bundle.files().len());
+    for file in bundle.files() {
         hasher.field(file.logical_path.as_bytes());
         hasher.field(file.source.as_bytes());
     }

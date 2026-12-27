@@ -90,6 +90,13 @@ pub struct MapConfig {
     pub text: String,
 }
 
+/// Ranges follow the expanded byte stream. Empty roots between nonempty
+/// ones contribute no declarations and may share an end offset.
+fn unit_file_at(ranges: &[std::ops::Range<usize>], offset: usize) -> Option<usize> {
+    let index = ranges.partition_point(|range| range.end <= offset);
+    ranges.get(index)?.contains(&offset).then_some(index)
+}
+
 /// A module name two files of one library both declare, refused before
 /// analysis so the refusal can name both files: a library declares a module
 /// name once. Without a library map the unit is the one library `work`; with
@@ -122,9 +129,7 @@ pub(crate) fn unit_duplicate_module(
         if token.kind == TokenKind::Package
             && let Some(declaration) = tokens.get(index + 1)
             && let Some(name) = declaration.text.as_deref()
-            && let Some(file) = ranges
-                .iter()
-                .position(|range| range.contains(&(declaration.span.start as usize)))
+            && let Some(file) = unit_file_at(ranges, declaration.span.start as usize)
         {
             let first = *packages.entry(name).or_insert(file);
             if first != file {
@@ -164,7 +169,7 @@ pub(crate) fn unit_duplicate_module(
             continue;
         };
         let offset = declaration.span.start as usize;
-        let Some(file) = ranges.iter().position(|range| range.contains(&offset)) else {
+        let Some(file) = unit_file_at(ranges, offset) else {
             continue;
         };
         let first = *declared.entry((library, name)).or_insert(file);
@@ -222,11 +227,7 @@ pub(crate) fn unit_layout(
             modules: Vec::new(),
         })
         .collect();
-    let file_at = |offset: u32| {
-        ranges
-            .iter()
-            .position(|range| range.contains(&(offset as usize)))
-    };
+    let file_at = |offset: u32| unit_file_at(ranges, offset as usize);
     // The first module each file declares, for the inheritance warning.
     let mut first_module: Vec<Option<(&str, crate::Span)>> = vec![None; files.len()];
     for item in &analyzed.source.items {

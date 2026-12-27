@@ -232,3 +232,35 @@ fn invalid_roots_and_cumulative_unit_limits_stop_before_execution() {
         .unwrap_err();
     assert!(format!("{error:?}").to_ascii_lowercase().contains("cancel"));
 }
+
+#[test]
+fn empty_occurrences_do_not_shift_module_ownership_or_copy_source_bytes() {
+    let base = VirtualSourceBundle::from_sources(
+        "A.sv",
+        [
+            ("a.sv", "module a; endmodule\n"),
+            ("empty.sv", ""),
+            ("b.sv", "module b; endmodule\n"),
+        ],
+    )
+    .unwrap();
+    let unit = ordered(
+        base.clone(),
+        ["a.sv", "empty.sv", "empty.sv", "b.sv", "empty.sv"],
+    );
+    assert!(std::ptr::eq(base.files(), unit.files()));
+    let prepared = compiler()
+        .prepare_virtual_runtime_source(&unit, Default::default())
+        .unwrap();
+    let modules: Vec<Vec<_>> = prepared
+        .unit_files()
+        .iter()
+        .map(|file| file.modules.iter().map(|name| name.as_str()).collect())
+        .collect();
+    assert_eq!(modules, [vec!["a"], vec![], vec![], vec!["b"], vec![]]);
+    prepared
+        .compile_runtime("b")
+        .unwrap()
+        .validate_integrity()
+        .unwrap();
+}
