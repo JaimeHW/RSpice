@@ -2390,7 +2390,7 @@ impl BehavioralCurrentSource {
     /// at zero as the coefficients over the whole operating range.
     #[doc(hidden)]
     pub fn static_differential_conductance(&self) -> Option<(&str, &str, Value)> {
-        use Instruction::*;
+        use Instruction::{Add, Div, Dup, LoadVoltage, Mul, Neg, PushConst, Sub};
         if !self.jacobian
             || self.two_terminal_observables
             || !(1..=2).contains(&self.program.node_map.len())

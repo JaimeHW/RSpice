@@ -6604,7 +6604,7 @@ fn scale_parameter_direction(
             *d = *d * m + dm * *transconductance * multiplicity.value;
         }
         (ElementKind::CurrentSource(spec), Source { dc, magnitude, .. }) => {
-            use SourceSpec::*;
+            use SourceSpec::{Ac, AcTransient, Dc, DcAc, DcAcTransient, DcTransient};
             let (bias, ac) = match spec {
                 Dc(v) | DcTransient { dc_value: v, .. } => (*v, 0.0),
                 Ac { magnitude: a, .. }

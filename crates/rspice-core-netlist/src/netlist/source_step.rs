@@ -13,7 +13,10 @@ impl SourceSpec {
         value: Value,
         multiplier: Value,
     ) -> Result<(), String> {
-        use SourceSpec::*;
+        use SourceSpec::{
+            Ac, AcTransient, Dc, DcAc, DcAcTransient, DcTransient, Distortion, MultiTone, Pat,
+            RfPort, Sin,
+        };
         // A wrapper's port and distortion tones are independent of these fields.
         if let Distortion { inner, .. } | RfPort { inner, .. } = self {
             return inner.set_step_field(field, value, multiplier);
