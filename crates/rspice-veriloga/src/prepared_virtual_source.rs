@@ -32,6 +32,24 @@ impl PreparedVirtualSource {
         self.prepared.module_names()
     }
 
+    /// Document declaring an ordinary module and its language at the
+    /// declaration. The owner may be an included file in a later root.
+    pub fn module_origin(&self, name: &str) -> Option<(&str, crate::ast::SourceLanguage)> {
+        self.prepared.analyzed.source.items.iter().find_map(|item| {
+            let crate::ast::Item::Module(module) = item else {
+                return None;
+            };
+            if module.name != name {
+                return None;
+            }
+            let (path, _) = self
+                .prepared
+                .source_map
+                .physical_location(module.span.start as usize)?;
+            Some((path.to_str()?, module.language))
+        })
+    }
+
     /// Nonfatal findings in the original sealed source documents.
     pub fn diagnostics(&self) -> &[crate::SourceCompileDiagnostic] {
         self.prepared.diagnostics()
@@ -275,6 +293,24 @@ pub struct VirtualSourceClosure {
     pub include_graph: Vec<VirtualSourceInclude>,
 }
 
+/// Expanded syntax input and the sealed source files it came from.
+#[derive(Debug)]
+pub struct MappedVirtualSource(crate::preprocessor::PreprocessedSource);
+
+impl MappedVirtualSource {
+    pub fn source(&self) -> &str {
+        &self.0.source
+    }
+    pub fn into_source(self) -> String {
+        self.0.source
+    }
+
+    /// Use an expanded syntax span's byte offset, not its reported line number.
+    pub fn physical_path(&self, offset: usize) -> Option<&str> {
+        self.0.segment_at(offset)?.logical_path.to_str()
+    }
+}
+
 impl VerilogACompiler {
     /// The files a compile of `bundle`'s root reads and the includes that
     /// reach them, as [`VirtualRuntimeCompilation::dependency_closure`] and
@@ -301,13 +337,24 @@ impl VerilogACompiler {
         bundle: &VirtualSourceBundle,
         limits: VirtualCompileLimits,
     ) -> Result<(String, VirtualSourceClosure), VirtualRuntimeCompileFailure> {
+        self.preprocess_virtual_source_mapped(bundle, limits)
+            .map(|(source, closure)| (source.into_source(), closure))
+    }
+
+    /// The syntax-only path uses the same ordered roots and origin map as
+    /// runtime preparation, without analyzing or emitting the modules.
+    pub fn preprocess_virtual_source_mapped(
+        &self,
+        bundle: &VirtualSourceBundle,
+        limits: VirtualCompileLimits,
+    ) -> Result<(MappedVirtualSource, VirtualSourceClosure), VirtualRuntimeCompileFailure> {
         let limits = virtual_source::validate_bundle_request(bundle, limits)
             .map_err(CompileError::from)
             .map_err(VirtualRuntimeCompileFailure::unmapped)?;
         let provider = virtual_source::VirtualBundleProvider::new(bundle, limits);
         let mut preprocessor = self.configured_in_memory_preprocessor();
         let expanded = preprocessor
-            .preprocess_provider_root_mapped(&provider, std::path::Path::new(bundle.root_path()))
+            .preprocess_bundle_mapped(&provider, bundle, &bundle.root_paths())
             .map_err(|error| {
                 VirtualRuntimeCompileFailure::from_preprocessor(
                     error,
@@ -315,7 +362,7 @@ impl VerilogACompiler {
                 )
             })?;
         Ok((
-            expanded.source,
+            MappedVirtualSource(expanded.0),
             VirtualSourceClosure {
                 dependency_closure: virtual_source::dependencies_from_preprocessor(
                     preprocessor.take_dependency_documents(),
@@ -343,7 +390,10 @@ impl VerilogACompiler {
         limits: VirtualCompileLimits,
         control: &dyn PipelineControl,
     ) -> Result<PreparedVirtualSource, VirtualRuntimeCompileFailure> {
-        self.prepare_virtual_roots(bundle, &[], limits, control)
+        let limits = virtual_source::validate_bundle_request(bundle, limits)
+            .map_err(CompileError::from)
+            .map_err(VirtualRuntimeCompileFailure::unmapped)?;
+        self.prepare_virtual_roots(bundle.clone(), limits, control)
     }
 
     /// Prepare several documents of a sealed bundle as one compilation unit,
@@ -374,50 +424,59 @@ impl VerilogACompiler {
                 )),
             ));
         }
-        self.prepare_virtual_roots(bundle, roots, limits, &NoPipelineControl)
+        let limits = virtual_source::validate_bundle_request(bundle, limits)
+            .map_err(CompileError::from)
+            .map_err(VirtualRuntimeCompileFailure::unmapped)?;
+        if roots.len() > limits.max_files {
+            return Err(VirtualRuntimeCompileFailure::unmapped(CompileError::from(
+                virtual_source::VirtualSourceError::TooManyRoots {
+                    actual: roots.len(),
+                    limit: limits.max_files,
+                },
+            )));
+        }
+        let paths: Vec<_> = roots.iter().map(|root| root.to_string()).collect();
+        if !bundle.unit_roots().is_empty() && bundle.unit_roots() != paths {
+            return Err(VirtualRuntimeCompileFailure::unmapped(
+                CompileError::io_error("explicit roots conflict with the sealed compilation order"),
+            ));
+        }
+        let unit = bundle
+            .clone()
+            .with_unit_roots(&paths)
+            .map_err(CompileError::from)
+            .map_err(VirtualRuntimeCompileFailure::unmapped)?;
+        self.prepare_virtual_roots(unit, limits, &NoPipelineControl)
     }
 
-    /// Prepare `roots` of `bundle` as one unit; none prepares the bundle's
-    /// root alone.
+    /// Prepare the validated root occurrences without rereading source files.
     fn prepare_virtual_roots(
         &self,
-        bundle: &VirtualSourceBundle,
-        roots: &[&str],
+        bundle: VirtualSourceBundle,
         limits: VirtualCompileLimits,
         control: &dyn PipelineControl,
     ) -> Result<PreparedVirtualSource, VirtualRuntimeCompileFailure> {
         let input_bytes = bundle.files().iter().fold(0usize, |total, file| {
             total.saturating_add(file.source.len())
         });
-        let limits = virtual_source::validate_bundle_request(bundle, limits)
-            .map_err(CompileError::from)
-            .map_err(VirtualRuntimeCompileFailure::unmapped)?;
         let mut measurements = crate::metrics::MetricsRecorder::with_control(input_bytes, control);
-        let provider = virtual_source::VirtualBundleProvider::new(bundle, limits);
+        let provider =
+            virtual_source::VirtualBundleProvider::new(&bundle, limits).with_control(control);
         let mut preprocessor = self.configured_in_memory_preprocessor();
         measurements
             .checkpoint(PipelinePhase::Preprocess)
             .map_err(CompileError::from)
             .map_err(VirtualRuntimeCompileFailure::unmapped)?;
         let started = web_time::Instant::now();
-        let root_paths: Vec<&std::path::Path> =
-            roots.iter().copied().map(std::path::Path::new).collect();
-        let (preprocessed, unit_ranges) = if root_paths.is_empty() {
-            preprocessor
-                .preprocess_provider_root_mapped(
-                    &provider,
-                    std::path::Path::new(bundle.root_path()),
+        let root_paths = bundle.root_paths();
+        let (preprocessed, unit_ranges) = preprocessor
+            .preprocess_bundle_mapped(&provider, &bundle, &root_paths)
+            .map_err(|error| {
+                VirtualRuntimeCompileFailure::from_preprocessor(
+                    error,
+                    preprocessor.dependency_documents(),
                 )
-                .map(|preprocessed| (preprocessed, Vec::new()))
-        } else {
-            preprocessor.preprocess_provider_roots_mapped(&provider, &root_paths, None)
-        }
-        .map_err(|error| {
-            VirtualRuntimeCompileFailure::from_preprocessor(
-                error,
-                preprocessor.dependency_documents(),
-            )
-        })?;
+            })?;
         if let Some((message, _)) = (!root_paths.is_empty())
             .then(|| {
                 crate::prepared_source::unit_duplicate_module(
@@ -518,12 +577,13 @@ impl VerilogACompiler {
                 metrics: measurements.finish(),
                 replay_origins: Default::default(),
             },
-            source_bundle: bundle.clone(),
-            source_bundle_identity: virtual_source::source_bundle_identity(bundle),
+            source_bundle_identity: virtual_source::source_bundle_identity(&bundle),
             dependency_closure_identity: virtual_source::dependency_closure_identity(
+                &bundle,
                 &dependency_closure,
                 &include_graph,
             ),
+            source_bundle: bundle,
             dependency_closure,
             include_graph,
             limits,

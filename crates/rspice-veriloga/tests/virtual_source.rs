@@ -4,6 +4,9 @@ use rspice_veriloga::{
     VirtualSourceFile,
 };
 
+#[path = "virtual_source/ordered.rs"]
+mod ordered;
+
 const TOP: &str = r#"`include "disciplines.vams"
 `include "support/gain.vams"
 module helper(p, n);

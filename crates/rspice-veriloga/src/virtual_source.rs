@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::ast::SourceLanguage;
 use crate::canonical_ir::CanonicalValueType;
 use crate::preprocessor::{
     PreprocessedDependency, PreprocessedInclude, SourceDocument, SourceDocumentOrigin,
@@ -42,6 +43,8 @@ impl VirtualSourceFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualSourceBundle {
     root_path: String,
+    unit_roots: Vec<String>,
+    root_languages: Vec<Option<SourceLanguage>>,
     files: Vec<VirtualSourceFile>,
     include_paths: Vec<String>,
     case_folded_index: BTreeMap<String, usize>,
@@ -83,9 +86,10 @@ impl VirtualSourceBundle {
         if normalized_files.is_empty() {
             return Err(VirtualSourceError::EmptyBundle);
         }
-        if !case_folded_index.contains_key(&case_fold_path(&root_path)) {
+        let Some(&first) = case_folded_index.get(&case_fold_path(&root_path)) else {
             return Err(VirtualSourceError::RootNotFound(root_path));
-        }
+        };
+        let root_path = normalized_files[first].logical_path.clone();
 
         let mut normalized_include_paths = Vec::new();
         let mut include_path_keys = std::collections::BTreeSet::new();
@@ -98,6 +102,8 @@ impl VirtualSourceBundle {
 
         Ok(Self {
             root_path,
+            unit_roots: Vec::new(),
+            root_languages: Vec::new(),
             files: normalized_files,
             include_paths: normalized_include_paths,
             case_folded_index,
@@ -123,6 +129,74 @@ impl VirtualSourceBundle {
 
     pub fn root_path(&self) -> &str {
         &self.root_path
+    }
+
+    /// Files read as roots of a shared compilation unit in authored order.
+    /// An empty list reads only `root_path`, as in older single-file projects.
+    /// Includes never suppress a later occurrence as a root.
+    pub fn unit_roots(&self) -> &[String] {
+        &self.unit_roots
+    }
+
+    /// Set the root occurrences before setting any per-occurrence languages.
+    pub fn with_unit_roots(mut self, roots: &[String]) -> Result<Self, VirtualSourceError> {
+        let normalized = roots
+            .iter()
+            .map(|root| {
+                let path = normalize_logical_path(root)?;
+                self.find(&path)
+                    .map(|file| file.logical_path.clone())
+                    .ok_or(VirtualSourceError::RootNotFound(path))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(first) = normalized.first()
+            && first != self.root_path()
+        {
+            return Err(VirtualSourceError::WrongFirstRoot {
+                first: first.clone(),
+                root: self.root_path.clone(),
+            });
+        }
+        if normalized != self.unit_roots
+            && !self.root_languages.is_empty()
+            && !(self.unit_roots.len() <= 1 && normalized.len() <= 1)
+        {
+            return Err(VirtualSourceError::RootOrderChanged);
+        }
+        self.unit_roots = normalized;
+        Ok(self)
+    }
+
+    /// One optional language per occurrence, or empty for inference throughout.
+    pub fn root_languages(&self) -> &[Option<SourceLanguage>] {
+        &self.root_languages
+    }
+
+    pub fn with_root_languages(
+        mut self,
+        languages: &[Option<SourceLanguage>],
+    ) -> Result<Self, VirtualSourceError> {
+        let count = self.unit_roots.len().max(1);
+        if !languages.is_empty() && languages.len() != count {
+            return Err(VirtualSourceError::LanguageCount {
+                roots: count,
+                languages: languages.len(),
+            });
+        }
+        self.root_languages = if languages.iter().all(Option::is_none) {
+            Vec::new()
+        } else {
+            languages.to_vec()
+        };
+        Ok(self)
+    }
+
+    pub(crate) fn root_paths(&self) -> Vec<&Path> {
+        if self.unit_roots.is_empty() && !self.root_languages.is_empty() {
+            vec![Path::new(&self.root_path)]
+        } else {
+            self.unit_roots.iter().map(Path::new).collect()
+        }
     }
 
     pub fn files(&self) -> &[VirtualSourceFile] {
@@ -408,6 +482,13 @@ impl VirtualRuntimeCompilation {
                 )));
             }
         }
+        for root in self.source_bundle.unit_roots() {
+            if !paths.contains_key(&case_fold_path(root)) {
+                return Err(VirtualSourceError::ArtifactIntegrity(format!(
+                    "compilation root '{root}' is absent from the active source closure"
+                )));
+            }
+        }
         for edge in &self.include_graph {
             if !paths.contains_key(&case_fold_path(&edge.including_path))
                 || !paths.contains_key(&case_fold_path(&edge.included_path))
@@ -423,8 +504,11 @@ impl VirtualRuntimeCompilation {
                 ));
             }
         }
-        let closure_identity =
-            dependency_closure_identity(&self.dependency_closure, &self.include_graph);
+        let closure_identity = dependency_closure_identity(
+            &self.source_bundle,
+            &self.dependency_closure,
+            &self.include_graph,
+        );
         if closure_identity != self.dependency_closure_identity {
             return Err(VirtualSourceError::ArtifactIntegrity(
                 "dependency closure identity mismatch".into(),
@@ -458,6 +542,14 @@ pub enum VirtualSourceError {
     EmptyBundle,
     #[error("virtual source root '{0}' is not present in the bundle")]
     RootNotFound(String),
+    #[error("first compilation root '{first}' does not match bundle root '{root}'")]
+    WrongFirstRoot { first: String, root: String },
+    #[error("clear per-root languages before changing compilation order")]
+    RootOrderChanged,
+    #[error("expected one language for each of {roots} ordered roots, got {languages}")]
+    LanguageCount { roots: usize, languages: usize },
+    #[error("virtual source unit has {actual} root occurrences, limit is {limit}")]
+    TooManyRoots { actual: usize, limit: usize },
     #[error("logical path must not be empty")]
     EmptyPath,
     #[error("logical path '{0}' contains a NUL byte")]
@@ -509,11 +601,21 @@ pub enum VirtualSourceError {
 pub(crate) struct VirtualBundleProvider<'a> {
     bundle: &'a VirtualSourceBundle,
     limits: VirtualCompileLimits,
+    control: &'a dyn crate::PipelineControl,
 }
 
 impl<'a> VirtualBundleProvider<'a> {
     pub(crate) fn new(bundle: &'a VirtualSourceBundle, limits: VirtualCompileLimits) -> Self {
-        Self { bundle, limits }
+        Self {
+            bundle,
+            limits,
+            control: &crate::NoPipelineControl,
+        }
+    }
+
+    pub(crate) fn with_control(mut self, control: &'a dyn crate::PipelineControl) -> Self {
+        self.control = control;
+        self
     }
 
     fn document(&self, path: &str) -> Option<SourceDocument> {
@@ -524,6 +626,14 @@ impl<'a> VirtualBundleProvider<'a> {
 }
 
 impl SourceProvider for VirtualBundleProvider<'_> {
+    fn checkpoint(&self) -> Result<(), PreprocessorError> {
+        if self.control.is_cancelled() {
+            Err(PreprocessorError::cancelled())
+        } else {
+            Ok(())
+        }
+    }
+
     fn load_root(&self, requested: &Path) -> Result<SourceDocument, crate::PreprocessorError> {
         let requested = path_to_logical(requested);
         self.document(&requested).ok_or_else(|| {
@@ -669,6 +779,12 @@ pub(crate) fn validate_bundle_request(
     limits: VirtualCompileLimits,
 ) -> Result<VirtualCompileLimits, VirtualSourceError> {
     let limits = limits.validate()?;
+    if bundle.unit_roots.len() > limits.max_files {
+        return Err(VirtualSourceError::TooManyRoots {
+            actual: bundle.unit_roots.len(),
+            limit: limits.max_files,
+        });
+    }
     if bundle.files.len() > limits.max_files {
         return Err(VirtualSourceError::TooManyFiles {
             actual: bundle.files.len(),
@@ -744,10 +860,42 @@ pub(crate) fn source_bundle_identity(bundle: &VirtualSourceBundle) -> String {
         hasher.field(file.logical_path.as_bytes());
         hasher.field(file.source.as_bytes());
     }
+    hash_unit(&mut hasher, bundle);
+    if !bundle.include_paths.is_empty() {
+        hasher.field(b"include-paths");
+        hasher.usize(bundle.include_paths.len());
+        for path in &bundle.include_paths {
+            hasher.field(path.as_bytes());
+        }
+    }
     hasher.finish()
 }
 
+// Dependencies are unique documents. Repeated roots and per-occurrence
+// language choices can change expansion without changing that set or any
+// include edge. Preserve old single-root identities without an extension.
+fn hash_unit(hasher: &mut ContractHasher, bundle: &VirtualSourceBundle) {
+    if bundle.unit_roots.is_empty() && bundle.root_languages.is_empty() {
+        return;
+    }
+    hasher.field(b"ordered-compilation-unit");
+    hasher.usize(bundle.unit_roots.len());
+    for root in &bundle.unit_roots {
+        hasher.field(root.as_bytes());
+    }
+    hasher.usize(bundle.root_languages.len());
+    for language in &bundle.root_languages {
+        hasher.byte(match language {
+            None => 0,
+            Some(SourceLanguage::VerilogAms) => 1,
+            Some(SourceLanguage::Verilog2005) => 2,
+            Some(SourceLanguage::SystemVerilog) => 3,
+        });
+    }
+}
+
 pub(crate) fn dependency_closure_identity(
+    bundle: &VirtualSourceBundle,
     dependencies: &[VirtualSourceDependency],
     include_graph: &[VirtualSourceInclude],
 ) -> String {
@@ -768,6 +916,7 @@ pub(crate) fn dependency_closure_identity(
         hasher.usize(edge.include_index);
         hasher.field(edge.included_path.as_bytes());
     }
+    hash_unit(&mut hasher, bundle);
     hasher.finish()
 }
 

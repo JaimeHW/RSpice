@@ -434,8 +434,24 @@ impl VerilogACompiler {
         limits: VirtualCompileLimits,
         control: &dyn PipelineControl,
     ) -> Option<SourceReading> {
-        let limits =
-            crate::virtual_source::validate_bundle_request(bundle, limits).unwrap_or(limits);
+        if control.is_cancelled() {
+            return None;
+        }
+        let limits = match crate::virtual_source::validate_bundle_request(bundle, limits) {
+            Ok(limits) => limits,
+            Err(error) => {
+                let mut builder = Builder::default();
+                let file = builder.file(bundle.root_path(), false);
+                builder.reading.stops.push(ReadingStop {
+                    file: Some(file),
+                    line: 0,
+                    message: error.to_string(),
+                    ended: true,
+                    unit: vec![file],
+                });
+                return Some(builder.finish());
+            }
+        };
         let provider = ReadingProvider {
             inner: crate::virtual_source::VirtualBundleProvider::new(bundle, limits),
             control,
@@ -454,13 +470,19 @@ impl VerilogACompiler {
                 .map(|file| file.logical_path.clone())
                 .filter(|path| fold_path(path) != fold_path(bundle.root_path())),
         );
-        for root in roots {
+        for (index, root) in roots.into_iter().enumerate() {
             if reached.contains(&fold_path(&root)) {
                 continue;
             }
             let mut preprocessor = self.configured_in_memory_preprocessor();
             preprocessor.recorder = Some(Box::default());
-            let result = preprocessor.preprocess_provider_root_mapped(&provider, Path::new(&root));
+            let result = if index == 0 {
+                preprocessor
+                    .preprocess_bundle_mapped(&provider, bundle, &bundle.root_paths())
+                    .map(|(source, _)| source)
+            } else {
+                preprocessor.preprocess_provider_root_mapped(&provider, Path::new(&root))
+            };
             if control.is_cancelled() {
                 return None;
             }

@@ -900,6 +900,31 @@ impl Preprocessor {
         roots: &[&Path],
         libraries: Option<&crate::UnitLibraries>,
     ) -> Result<(PreprocessedSource, Vec<std::ops::Range<usize>>), PreprocessorError> {
+        self.preprocess_unit_mapped(provider, roots, libraries, &[])
+    }
+
+    pub(crate) fn preprocess_bundle_mapped(
+        &mut self,
+        provider: &dyn SourceProvider,
+        bundle: &crate::VirtualSourceBundle,
+        roots: &[&Path],
+    ) -> Result<(PreprocessedSource, Vec<std::ops::Range<usize>>), PreprocessorError> {
+        if roots.is_empty() {
+            self.preprocess_provider_root_mapped(provider, Path::new(bundle.root_path()))
+                .map(|source| (source, Vec::new()))
+        } else {
+            self.preprocess_unit_mapped(provider, roots, None, bundle.root_languages())
+        }
+    }
+
+    fn preprocess_unit_mapped(
+        &mut self,
+        provider: &dyn SourceProvider,
+        roots: &[&Path],
+        libraries: Option<&crate::UnitLibraries>,
+        languages: &[Option<crate::ast::SourceLanguage>],
+    ) -> Result<(PreprocessedSource, Vec<std::ops::Range<usize>>), PreprocessorError> {
+        debug_assert!(languages.is_empty() || languages.len() == roots.len());
         self.reset_dependency_capture();
         let mut unit = PreprocessedSource::default();
         let mut ranges = Vec::with_capacity(roots.len());
@@ -918,7 +943,12 @@ impl Preprocessor {
             provider.checkpoint()?;
             let document = provider.load_root(root)?;
             let logical_path = document.logical_path.clone();
-            let mut expanded = self.preprocess_document(provider, document, 1)?;
+            let mut expanded = self.preprocess_document_as(
+                provider,
+                document,
+                1,
+                languages.get(index).copied().flatten(),
+            )?;
             if !expanded.source.is_empty() && !expanded.source.ends_with('\n') {
                 let line = expanded
                     .segments
@@ -934,6 +964,14 @@ impl Preprocessor {
                     1,
                 );
             }
+            if let Some(recorder) = self.recorder.as_deref_mut() {
+                recorder.prepended(unit.source.len());
+            }
+            // Include occurrences, file markers and separators all count.
+            self.check_expanded_bytes(
+                unit.source.len().saturating_add(expanded.source.len()),
+                provider,
+            )?;
             unit.append(expanded);
             ranges.push(start..unit.source.len());
         }
@@ -949,6 +987,7 @@ impl Preprocessor {
             }
         }
         self.capture_spectra(&mut unit, provider)?;
+        self.ensure_expanded_size(&unit.source, provider)?;
         Ok((unit, ranges))
     }
 
@@ -1059,6 +1098,16 @@ impl Preprocessor {
         document: SourceDocument,
         include_depth: usize,
     ) -> Result<PreprocessedSource, PreprocessorError> {
+        self.preprocess_document_as(provider, document, include_depth, None)
+    }
+
+    fn preprocess_document_as(
+        &mut self,
+        provider: &dyn SourceProvider,
+        document: SourceDocument,
+        include_depth: usize,
+        language: Option<crate::ast::SourceLanguage>,
+    ) -> Result<PreprocessedSource, PreprocessorError> {
         provider.checkpoint()?;
         let limits = provider.limits();
         if include_depth > limits.max_include_depth {
@@ -1104,7 +1153,13 @@ impl Preprocessor {
         }
 
         self.record_dependency(provider, &document)?;
-        self.preprocess_named_source(provider, logical_path, &document.source, include_depth)
+        self.preprocess_named_source(
+            provider,
+            logical_path,
+            &document.source,
+            include_depth,
+            language,
+        )
     }
 
     /// Standalone roots already belong to the caller. Borrow their text while
@@ -1115,6 +1170,7 @@ impl Preprocessor {
         logical_path: PathBuf,
         source: &str,
         include_depth: usize,
+        language: Option<crate::ast::SourceLanguage>,
     ) -> Result<PreprocessedSource, PreprocessorError> {
         // Providers search the including file's directory first. Visiting a
         // header must never add its directory to a sibling's search path.
@@ -1131,9 +1187,18 @@ impl Preprocessor {
             self.keyword_floor,
             self.keyword_set(),
         );
-        let wrapped = KeywordSet::for_path(&logical_path) == KeywordSet::SystemVerilog2017;
-        if wrapped {
-            self.keyword_stack.push(KeywordSet::SystemVerilog2017);
+        use crate::ast::SourceLanguage;
+        let selected = match language {
+            Some(SourceLanguage::SystemVerilog) => KeywordSet::SystemVerilog2017,
+            Some(SourceLanguage::Verilog2005) => KeywordSet::Verilog2005,
+            Some(SourceLanguage::VerilogAms) => KeywordSet::VerilogAms,
+            None if KeywordSet::for_path(&logical_path) == KeywordSet::SystemVerilog2017 => {
+                KeywordSet::SystemVerilog2017
+            }
+            None => before,
+        };
+        if selected != before {
+            self.keyword_stack.push(selected);
         }
         self.keyword_floor = self.keyword_stack.len();
         let presumed = self.presumed.take();
@@ -1163,13 +1228,15 @@ impl Preprocessor {
                 .unwrap_or_default()
                 .to_string_lossy()
         };
-        if wrapped && before != KeywordSet::SystemVerilog2017 {
+        if selected != before {
+            let dialect = match selected {
+                KeywordSet::SystemVerilog2017 => "SystemVerilog",
+                KeywordSet::Verilog2005 => "Verilog",
+                KeywordSet::VerilogAms => "Verilog-AMS",
+            };
             let length = result.source.len();
             result.prepend_source(
-                &keyword_marker(
-                    KeywordSet::SystemVerilog2017,
-                    &format!("the SystemVerilog file `{}`", label()),
-                ),
+                &keyword_marker(selected, &format!("the {dialect} file `{}`", label())),
                 &logical_path,
                 1,
             );
@@ -1317,7 +1384,7 @@ impl Preprocessor {
                     0,
                 ));
             }
-            let expanded = self.preprocess_named_source(provider, path.clone(), text, 0)?;
+            let expanded = self.preprocess_named_source(provider, path.clone(), text, 0, None)?;
             if unit.source.is_empty() {
                 unit = expanded;
             } else {
@@ -1963,11 +2030,19 @@ impl Preprocessor {
         output: &str,
         provider: &dyn SourceProvider,
     ) -> Result<(), PreprocessorError> {
+        self.check_expanded_bytes(output.len(), provider)
+    }
+
+    fn check_expanded_bytes(
+        &self,
+        bytes: usize,
+        provider: &dyn SourceProvider,
+    ) -> Result<(), PreprocessorError> {
         let limit = provider.limits().max_expanded_bytes;
-        if output.len() > limit {
+        if bytes > limit {
             return Err(PreprocessorError::resource_limit(
                 SourceResource::ExpandedBytes,
-                output.len(),
+                bytes,
                 limit,
                 self.current_file.clone(),
                 0,
