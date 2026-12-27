@@ -333,7 +333,9 @@ fn parent_net_at(
         .iter()
         .find(|vector| vector.terminals.contains(&position))?;
     let member = vector.declaration.members().into_iter().nth(bit)?;
-    Some(deck_bit_name(&vector.declaration.name, member.index))
+    extracted
+        .net_named(&deck_bit_name(&vector.declaration.name, member.index))
+        .map(super::Net::spice_name)
 }
 
 /// Resolved terminal names for every placed component, in the same order and
@@ -372,14 +374,9 @@ fn collect_design_nets(
     hierarchy: Option<&HierarchySource<'_>>,
     visiting: &mut Vec<String>,
 ) -> Vec<(DesignNet, NetEndpoints)> {
-    let super::ExtractedConnectivity {
-        nets: extracted_nets,
-        point_to_net,
-        ground_net,
-        vector_nets,
-        ..
-    } = extract_with_hierarchy(schematic, hierarchy);
-    let net_at = |point| net_at_schematic_point(schematic, &extracted_nets, &point_to_net, point);
+    let extracted = extract_with_hierarchy(schematic, hierarchy);
+    let net_at =
+        |point| net_at_schematic_point(schematic, &extracted.nets, &extracted.point_to_net, point);
 
     let ports: HashMap<String, PortDirection> = schematic
         .interface_ports()
@@ -393,7 +390,8 @@ fn collect_design_nets(
     let mut endpoints: HashMap<usize, NetEndpoints> = HashMap::new();
     // What the pin at each vector terminal carries, for the bits of its bus.
     let mut vector_pins = HashMap::new();
-    let vector_terminals: HashSet<_> = vector_nets
+    let vector_terminals: HashSet<_> = extracted
+        .vector_nets
         .nets
         .iter()
         .flat_map(|vector| vector.terminals.iter().copied())
@@ -459,11 +457,7 @@ fn collect_design_nets(
     // A vector pin puts one conductor on every bit of the bus it meets; a
     // placed schematic's vector pin puts on each bit what meets on that bit
     // inside, bit for bit in declared order, as the deck wires them.
-    let net_ids: HashMap<String, usize> = extracted_nets
-        .iter()
-        .map(|net| (net.spice_name().to_ascii_lowercase(), net.id))
-        .collect();
-    for vector in &vector_nets.nets {
+    for vector in &extracted.vector_nets.nets {
         for point in &vector.terminals {
             let Some((pin_endpoints, bits)) = vector_pins.get(point) else {
                 continue;
@@ -477,8 +471,8 @@ fn collect_design_nets(
                 } else {
                     *pin_endpoints
                 };
-                if let Some(id) = net_ids.get(&name.to_ascii_lowercase()) {
-                    join(endpoints.entry(*id).or_default(), carried);
+                if let Some(net) = extracted.net_named(&name) {
+                    join(endpoints.entry(net.id).or_default(), carried);
                 }
             }
         }
@@ -496,13 +490,14 @@ fn collect_design_nets(
         }
     }
 
-    let mut nets: Vec<(DesignNet, NetEndpoints)> = extracted_nets
+    let mut nets: Vec<(DesignNet, NetEndpoints)> = extracted
+        .nets
         .iter()
         .map(|net| {
             let name = net.spice_name();
             let authored_name = net.label.is_some();
             let port = ports.get(&name.to_ascii_lowercase()).copied();
-            let ground = ground_net == Some(net.id) || name == "0";
+            let ground = extracted.ground_net == Some(net.id) || name == "0";
             let mut met = endpoints.remove(&net.id).unwrap_or_default();
             met.ground = ground;
             let class = if ground {
@@ -530,13 +525,9 @@ fn collect_design_nets(
     }
     // Reading order: interface ports, then named nets, then autonamed, each
     // counted as a designer counts (`net3` before `net10`).
-    let autonamed = |name: &str| {
-        name.strip_prefix("net")
-            .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
-    };
     nets.sort_by(|(a, _), (b, _)| {
-        (!a.is_port(), autonamed(&a.name))
-            .cmp(&(!b.is_port(), autonamed(&b.name)))
+        (!a.is_port(), !a.authored_name)
+            .cmp(&(!b.is_port(), !b.authored_name))
             .then_with(|| natural_cmp(&a.name, &b.name))
     });
     nets

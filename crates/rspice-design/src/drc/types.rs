@@ -146,11 +146,11 @@ pub enum DrcViolationType {
     /// One wire runs through both pins of a two-terminal part, so the part
     /// is shorted out of the circuit.
     ShortedPart,
+    /// An interface pin wired to another pin of the cell, or to ground, inside
+    /// the cell: a placed copy could not connect it.
+    TiedInterfacePin,
     /// A node that joins declared inputs and nothing that drives them.
     UndrivenNet,
-    /// A ground label whose net took another name — an interface port's, an
-    /// earlier label's — which the deck writes instead of node 0.
-    GroundNotNodeZero,
     /// A global net tied to ground in one cellview — a ground symbol on the
     /// net its label names — while the rest of the design writes it as a node
     /// of its own.
@@ -254,8 +254,8 @@ impl DrcViolationType {
         Self::MissingGround,
         Self::SourceToSource,
         Self::ShortedPart,
+        Self::TiedInterfacePin,
         Self::UndrivenNet,
-        Self::GroundNotNodeZero,
         Self::SupplyTiedToGround,
         Self::RecursiveInstantiation,
         Self::UnusedCellView,
@@ -300,8 +300,8 @@ impl DrcViolationType {
             | Self::MissingGround
             | Self::SourceToSource
             | Self::ShortedPart
+            | Self::TiedInterfacePin
             | Self::UndrivenNet
-            | Self::GroundNotNodeZero
             | Self::SupplyTiedToGround => DrcRuleCategory::Electrical,
             Self::RecursiveInstantiation | Self::UnusedCellView => DrcRuleCategory::Hierarchy,
             Self::DuplicateName
@@ -389,13 +389,13 @@ impl DrcViolationType {
             Self::AmbiguousCrossing => "Label, pin or bus tap on an unmarked wire crossing",
             Self::ShortedOutputs => "Multiple logic outputs connected to the same net",
             Self::UndrivenNet => "Net joins declared inputs and nothing drives it",
-            Self::GroundNotNodeZero => "Ground label's net is written under another name",
             Self::SupplyTiedToGround => "Global net is tied to ground in only one cellview",
             Self::RecursiveInstantiation => "Cellview reaches itself through its instances",
             Self::UnusedCellView => "Cellview is not reached from the simulation root",
             Self::MissingGround => "Circuit has no ground reference (node 0)",
             Self::SourceToSource => "Voltage sources form a closed loop",
             Self::ShortedPart => "One wire runs through both pins of a part",
+            Self::TiedInterfacePin => "Interface pin is wired to another pin or to ground",
             Self::DuplicateName => "Multiple components have the same name",
             Self::EmptyName => "Component has no reference designator",
             Self::InvalidName => "Component name contains invalid characters",
@@ -446,9 +446,6 @@ impl DrcViolationType {
             Self::UndrivenNet => {
                 "Connect a driver to the net, or declare one of its pins an output"
             }
-            Self::GroundNotNodeZero => {
-                "Remove the net's other name, or move this label to the net meant as ground"
-            }
             Self::SupplyTiedToGround => {
                 "Remove the tie to ground, or give this net a name of its own"
             }
@@ -463,6 +460,9 @@ impl DrcViolationType {
                 "Put a series element in the loop, or remove one of its sources"
             }
             Self::ShortedPart => "Break the wire between the pins, or move the part off it",
+            Self::TiedInterfacePin => {
+                "Separate the pin from the other pin or from ground, or remove it"
+            }
             Self::DuplicateName => "Rename components to have unique identifiers",
             Self::EmptyName => "Assign a reference designator to the component",
             Self::InvalidName => "Use only alphanumeric characters and underscores",

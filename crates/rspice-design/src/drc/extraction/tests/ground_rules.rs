@@ -2,9 +2,8 @@
 //!
 //! The extractor merges every net a ground name labels — `0`, `GND`, `GND!`,
 //! `GROUND`, any case — into the ground net, and the netlister writes it as
-//! node 0. Every rule here is held to that, flat and one level down. A
-//! ground label can still lose its net to a name that claimed the net first,
-//! and then the deck writes that name.
+//! node 0, whatever else is written on the net. Every rule here is held to
+//! that, flat and one level down.
 
 use super::*;
 
@@ -125,16 +124,11 @@ fn only(cell: &str) -> SchematicDocument {
 fn a_design_returned_only_through_a_ground_global_has_its_ground() {
     let views = buffers([("top", grounded_by_bang())]);
     let result = checked(&views["work/top/schematic"], &views);
-    for kind in [
-        DrcViolationType::MissingGround,
-        DrcViolationType::GroundNotNodeZero,
-    ] {
-        assert!(
-            of_type(&result, kind).is_empty(),
-            "{kind:?}: {:?}",
-            result.violations()
-        );
-    }
+    assert!(
+        of_type(&result, DrcViolationType::MissingGround).is_empty(),
+        "{:?}",
+        result.violations()
+    );
 }
 
 /// Node 0 is global, so the design's ground is asked over the whole walk, and
@@ -143,16 +137,11 @@ fn a_design_returned_only_through_a_ground_global_has_its_ground() {
 fn a_ground_global_below_the_subject_grounds_the_design() {
     let views = buffers([("leg", grounded_by_bang())]);
     let result = checked(&only("leg"), &views);
-    for kind in [
-        DrcViolationType::MissingGround,
-        DrcViolationType::GroundNotNodeZero,
-    ] {
-        assert!(
-            of_type(&result, kind).is_empty(),
-            "{kind:?}: {:?}",
-            result.violations()
-        );
-    }
+    assert!(
+        of_type(&result, DrcViolationType::MissingGround).is_empty(),
+        "{:?}",
+        result.violations()
+    );
 }
 
 /// V1 from `vdd` to `0` beside V2 from `vdd` to ground, however the drawing
@@ -201,151 +190,16 @@ fn a_loop_across_cellviews_closes_through_a_ground_global() {
     );
 }
 
-const GND_WRITTEN_AS_VSS: &str =
-    "Net label 'GND' reads as ground, but the deck writes its net as node 'VSS', not as node 0";
-
-/// A ground label on a net that another name claimed first is not node 0: the
-/// deck writes that name. Once per node, at the label that says ground.
+/// A ground label is node 0 wherever it stands, whichever name the net had
+/// first: a source returned to `VSS` and a load returned to `0` are one loop
+/// once the `VSS` net carries a `GND` label.
 #[test]
-fn a_ground_label_whose_net_took_another_name_is_an_error() {
-    let views = buffers([("top", ground_label_after_vss())]);
-    let result = checked(&views["work/top/schematic"], &views);
-
-    let stray = of_type(&result, DrcViolationType::GroundNotNodeZero);
-    assert_eq!(stray.len(), 1, "{:?}", result.violations());
-    assert_eq!(stray[0].severity, DrcSeverity::Error);
-    assert_eq!(stray[0].message, GND_WRITTEN_AS_VSS);
-    assert_eq!(
-        stray[0].location,
-        DrcLocation::NetLabel {
-            name: "GND".to_owned()
-        }
-    );
-    assert_eq!(
-        stray[0].related,
-        [DrcRelated::new(
-            DrcLocation::NetLabel {
-                name: "VSS".to_owned()
-            },
-            DrcRelation::NetName
-        )],
-        "the finding involves the label whose name the net took"
-    );
-}
-
-/// An interface port's name claims its net over a ground label on it, and the
-/// finding involves the port, named as the port is.
-#[test]
-fn a_ground_label_lost_to_a_port_involves_the_port() {
-    let port =
-        Component::new(5, ComponentType::Port, Point::new(4000, 0)).with_name_value("", "VSS");
-    let pin = terminal_positions_with_hierarchy(&port, None)[0].1;
-    let mut drawing = labelled(vec![
-        two(1, ComponentType::VoltageSource, "V1", "in", "0"),
-        two(2, ComponentType::Resistor, "R1", "in", "0"),
-    ]);
-    drawing.components.push(port);
-    drawing.net_labels.push(NetLabel::new(900, pin, "GND"));
-    let views = buffers([("top", drawing)]);
-    let result = checked(&views["work/top/schematic"], &views);
-
-    let stray = of_type(&result, DrcViolationType::GroundNotNodeZero);
-    assert_eq!(stray.len(), 1, "{:?}", result.violations());
-    assert_eq!(
-        stray[0].related,
-        [DrcRelated::new(
-            DrcLocation::Component {
-                id: 5,
-                name: "VSS".to_owned()
-            },
-            DrcRelation::NetName
-        )]
-    );
-    assert_eq!(stray[0].related_items(), ["VSS"]);
-}
-
-/// A waiver names a lost ground label by the label's name, so no two findings
-/// of the rule in one cellview may share it. Two `GND` labels placed on two
-/// nets that `VSS` and `VEE` claimed first are one name, and labels of one
-/// name are one node: the extractor joins the two nets, and the rule states
-/// the one node it writes once.
-#[test]
-fn ground_labels_of_one_name_lose_one_node_and_are_stated_once() {
-    let mut drawing = labelled(vec![
-        two(1, ComponentType::VoltageSource, "V1", "in", "VSS"),
-        two(2, ComponentType::Resistor, "R1", "in", "0"),
-        two(3, ComponentType::VoltageSource, "V2", "in2", "VEE"),
-        two(4, ComponentType::Resistor, "R2", "in2", "0"),
-    ]);
-    let vss = drawing.net_labels[1].pos;
-    let vee = drawing.net_labels[5].pos;
-    drawing.net_labels.push(NetLabel::new(900, vss, "GND"));
-    drawing.net_labels.push(NetLabel::new(901, vee, "GND"));
-    let views = buffers([("top", drawing)]);
-    let result = checked(&views["work/top/schematic"], &views);
-
-    let keys = of_type(&result, DrcViolationType::GroundNotNodeZero)
-        .into_iter()
-        .map(|finding| crate::drc::location_key(&finding.location))
-        .collect::<Vec<_>>();
-    assert_eq!(keys, ["label:GND"], "{:?}", result.violations());
-}
-
-/// Inside a placed cell, the label is stated at the occurrence.
-#[test]
-fn a_ground_label_below_the_subject_is_stated_inside_its_occurrence() {
-    let views = buffers([("leg", ground_label_after_vss())]);
-
-    let result = checked(&only("leg"), &views);
-    let stray = of_type(&result, DrcViolationType::GroundNotNodeZero);
-    assert_eq!(stray.len(), 1, "{:?}", result.violations());
-    let DrcLocation::InsideInstance { path, view, inner } = &stray[0].location else {
-        panic!("stated inside the occurrence: {:?}", stray[0].location);
-    };
-    assert_eq!(
-        (path.to_string(), view.key(), inner.as_ref().clone()),
-        (
-            "/X1".to_owned(),
-            "work/leg/schematic".to_owned(),
-            DrcLocation::NetLabel {
-                name: "GND".to_owned()
-            }
-        )
-    );
-    assert!(
-        matches!(
-            stray[0].related.as_slice(),
-            [DrcRelated {
-                location: DrcLocation::InsideInstance { path: within, .. },
-                relation: DrcRelation::NetName,
-            }] if within == path
-        ),
-        "the label that named the net is stated in the same occurrence: {:?}",
-        stray[0].related
-    );
-    assert_eq!(stray[0].related_items(), ["VSS"]);
-}
-
-/// Every ground name is node 0 however it is spelled, and so is any label
-/// that shares its net with a ground symbol, which names the net `0`. A
-/// ground label whose net took another name, because an earlier label
-/// claimed the net, is not.
-#[test]
-fn a_ground_name_is_judged_by_the_node_its_net_is_written_as() {
-    let stray = |drawing: SchematicDocument| {
-        let views = buffers([("top", drawing)]);
-        let result = checked(&views["work/top/schematic"], &views);
-        messages(&result, DrcViolationType::GroundNotNodeZero)
-    };
-    for ground in ["0", "GND", "gnd", "Ground", "GND!", "gnd!"] {
-        let returned = labelled(vec![
-            two(1, ComponentType::VoltageSource, "V1", "in", ground),
-            two(2, ComponentType::Resistor, "R1", "in", ground),
-        ]);
-        assert_eq!(stray(returned), Vec::<String>::new(), "{ground}");
-    }
-    assert_eq!(stray(tied_to_ground("GND!")), Vec::<String>::new());
-    assert_eq!(stray(ground_label_after_vss()), [GND_WRITTEN_AS_VSS]);
+fn a_ground_label_makes_a_named_net_node_zero() {
+    let drawing = ground_label_after_vss();
+    let connectivity = crate::connectivity::extract(&drawing, |_| None, |_| None);
+    let vss = connectivity.net_named("VSS").expect("the net named VSS");
+    assert_eq!(vss.spice_name(), "0");
+    assert_eq!(connectivity.ground_net, Some(vss.id));
 }
 
 /// The top of a design that drives `VDD!` from V1 into a load, beside an
@@ -406,36 +260,19 @@ fn a_supply_global_tied_to_ground_in_one_cellview_is_an_error() {
     );
 }
 
-/// A ground label that named the net before the global's label did ties the
-/// global to node 0 as a ground symbol does. Placed after it, the ground label
-/// is the one that lost: the net is the global's, and the label is the
-/// finding.
+/// A ground label ties a global to node 0 as a ground symbol does, whichever
+/// of the two was placed first.
 #[test]
-fn a_global_and_a_ground_label_on_one_net_are_judged_by_the_name_the_net_took() {
-    let findings = |cell: SchematicDocument| {
-        let views = buffers([("tie", cell)]);
+fn a_ground_label_ties_a_global_in_either_order() {
+    for (first, second) in [("GND", "VDD!"), ("VDD!", "GND")] {
+        let views = buffers([("tie", named_twice(first, second))]);
         let result = checked(&supplied_beside("tie"), &views);
-        (
+        assert_eq!(
             messages(&result, DrcViolationType::SupplyTiedToGround),
-            messages(&result, DrcViolationType::GroundNotNodeZero),
-        )
-    };
-
-    assert_eq!(
-        findings(named_twice("GND", "VDD!")),
-        (vec![VDD_TIED.to_owned()], Vec::new())
-    );
-    assert_eq!(
-        findings(named_twice("VDD!", "GND")),
-        (
-            Vec::new(),
-            vec![
-                "Net label 'GND' reads as ground, but the deck writes its net as node 'VDD!', \
-                 not as node 0"
-                    .to_owned()
-            ]
-        )
-    );
+            [VDD_TIED],
+            "{first} then {second}"
+        );
+    }
 }
 
 /// A global no other cellview names is only another name for node 0 where it

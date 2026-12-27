@@ -57,6 +57,13 @@ pub enum NetlistDefect {
     },
     /// An interface port is shorted to the reference node inside its own cell.
     PortTiedToGround { master: CellViewRef, port: String },
+    /// Two interface ports of different names stand on one net of their cell,
+    /// which has one name, so only one of them could be connected.
+    PortsTiedTogether {
+        master: CellViewRef,
+        port: String,
+        other: String,
+    },
     /// A vector join whose two ends declare different conductors. The deck
     /// would have to invent or drop conductors the drawing never named, so it
     /// is refused rather than emitted narrower.
@@ -97,6 +104,7 @@ impl NetlistDefect {
             Self::StaleInterface { .. } => "stale-interface",
             Self::ParameterWithoutDefault { .. } => "parameter-without-default",
             Self::PortTiedToGround { .. } => "port-tied-to-ground",
+            Self::PortsTiedTogether { .. } => "ports-tied-together",
             Self::WidthMismatch { .. } => "vector-width-mismatch",
             Self::UnresolvedOccurrence { .. } => "unresolved-occurrence",
             Self::DirectiveLine { .. } => "directive-line",
@@ -144,6 +152,16 @@ impl fmt::Display for NetlistDefect {
                 formatter,
                 "Interface port '{port}' of cell '{}/{}' is tied to ground inside the cell — \
                  its pin would float at every instantiation",
+                master.library, master.cell
+            ),
+            Self::PortsTiedTogether {
+                master,
+                port,
+                other,
+            } => write!(
+                formatter,
+                "Pins '{other}' and '{port}' are wired together inside cell '{}/{}', and one net \
+                 of a cell can be only one of its pins — separate the two, or keep one pin",
                 master.library, master.cell
             ),
             Self::WidthMismatch { detail, .. } => formatter.write_str(detail),
@@ -399,26 +417,42 @@ impl<'a> MasterIndex<'a> {
                     .geometry
                     .push(nested.net_geometry(draft.reference.clone()));
             }
-            // A port tied to ground inside the cell emits node 0 in the body
-            // while the header still declares the port: the pin would float at
-            // every instantiation.
+            // The header's formals have to be nodes of the body. A net the
+            // body writes under another name leaves the formal, and every
+            // copy's pin, connected to nothing.
             for component in &draft.schematic.components {
                 let Some(spec) = component.port_spec() else {
                     continue;
                 };
-                if let Some((_, terminal)) = component.terminal_positions().into_iter().next()
-                    && nested
-                        .net_at(terminal)
-                        .is_some_and(|net| net.spice_name() == "0")
-                {
-                    emission.defects.push((
-                        Some(DrawnPart::new(Some(draft.reference.clone()), component)),
-                        NetlistDefect::PortTiedToGround {
-                            master: draft.reference.clone(),
-                            port: spec.name.clone(),
-                        },
-                    ));
-                }
+                let Some(node) = super::vector_nets::formals_of(&spec.name)
+                    .into_iter()
+                    .find_map(|formal| {
+                        let net = nested.connectivity.net_named(&formal)?;
+                        let node = net.spice_name();
+                        (!node.eq_ignore_ascii_case(&formal)).then_some(node)
+                    })
+                else {
+                    continue;
+                };
+                let master = draft.reference.clone();
+                let port = spec.name.clone();
+                emission.defects.push((
+                    Some(DrawnPart::new(Some(draft.reference.clone()), component)),
+                    if node == "0" {
+                        NetlistDefect::PortTiedToGround { master, port }
+                    } else {
+                        NetlistDefect::PortsTiedTogether {
+                            master,
+                            port,
+                            other: nested
+                                .connectivity
+                                .display_names
+                                .get(&node)
+                                .cloned()
+                                .unwrap_or(node),
+                        }
+                    },
+                ));
             }
             nested.generate_directive_notes(super::DirectiveScope::Block {
                 parameters: &parameter_names,
@@ -427,6 +461,11 @@ impl<'a> MasterIndex<'a> {
             nested.tolerances = std::mem::take(&mut emission.tolerances);
             nested.generate_instances();
             nested.tolerances.finish_master(name, &mut parameters);
+            emission.view_nodes.push(nested.take_view_nodes(Some((
+                name,
+                &draft.reference,
+                &draft.formals,
+            ))));
             emission.tolerances = std::mem::take(&mut nested.tolerances);
             nested.generate_models();
             emission
@@ -533,6 +572,8 @@ pub(super) struct MasterEmission {
     pub(super) kept_parts: BTreeMap<String, String>,
     /// Each master cell view's nets, once however many bodies it emitted.
     pub(super) geometry: Vec<MasterNetGeometry>,
+    /// The nodes each master shares with the rest of the deck.
+    pub(super) view_nodes: Vec<super::shared_nodes::ViewNodes>,
 }
 
 /// The walk that decides master identity.

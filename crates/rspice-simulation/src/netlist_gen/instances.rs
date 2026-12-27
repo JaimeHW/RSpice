@@ -1513,6 +1513,7 @@ impl<'a> NetlistGenerator<'a> {
         } else {
             String::new()
         };
+        let placed_master = indexed_master.clone();
         let subckt_name = bound_card.or(indexed_master).unwrap_or_else(|| {
             binding
                 .module_name
@@ -1533,6 +1534,13 @@ impl<'a> NetlistGenerator<'a> {
             return None;
         }
 
+        if let Some(master) = placed_master {
+            self.placed_masters.push(super::shared_nodes::PlacedMaster {
+                instance: instance_name.to_owned(),
+                master,
+                nodes: node_names.to_vec(),
+            });
+        }
         let nodes = node_names.join(" ");
         // The instance's multiplicity ends its line, templated or not: on an
         // `X` line `m` means what the subcircuit makes of it, as in ngspice,

@@ -290,58 +290,53 @@ fn a_cellview_check_leaves_standing_what_only_the_design_check_computes() {
     assert!(gate.has_errors(), "the run gate refuses on the loop");
 }
 
-const GROUND_NOT_ZERO: &str = "DRC-GROUND-NOT-NODE-ZERO";
+const SHORTED_PART: &str = "DRC-SHORTED-PART";
 
-/// A resistor drawn in the open `amp` whose leg is labelled `vx` and then
-/// `gnd` at the same point: the name that claimed the net first keeps it, so
-/// the deck writes `vx` where the drawing says ground.
-fn draw_lost_ground_label(state: &mut AppState) {
+/// A resistor drawn in the open `amp` with one wire through both its legs.
+fn draw_shorted_part(state: &mut AppState) {
     let schematic = &mut state.model.schematic;
     let id = schematic.add_component(ComponentType::Resistor, Point::new(3000, 3600));
-    let leg = schematic
+    let legs = schematic
         .document()
         .components
         .iter()
         .find(|component| component.id == id)
         .expect("the resistor is placed")
-        .terminal_positions()[0]
-        .1;
-    let end = Point::new(leg.x - 40, leg.y);
+        .terminal_positions();
+    let (first, last) = (legs[0].1, legs[1].1);
     schematic
-        .add_wire(vec![leg, end])
+        .add_wire(vec![first, last])
         .expect("a two-point wire commits");
-    schematic.add_net_label(end, "vx".to_owned());
-    schematic.add_net_label(end, "gnd".to_owned());
 }
 
-/// A ground label the deck does not write as node 0 is a fact of the
-/// cellview that draws it, whoever checks it. Waived where Check Design
+/// A part one wire shorts is a fact of the cellview that draws it, whoever
+/// checks it. Waived where Check Design
 /// found it inside `amp`, it is still found, and still waived, by a check of
 /// `amp` alone — which therefore never reports the waiver as covering
 /// nothing, or offers to delete it.
 #[test]
-fn a_cell_states_its_own_lost_ground_label_and_keeps_its_waiver() {
+fn a_cell_states_its_own_shorted_part_and_keeps_its_waiver() {
     let mut fixture = fixture();
-    draw_lost_ground_label(&mut fixture.state);
+    draw_shorted_part(&mut fixture.state);
 
     fixture.state.check_design().expect("the design checks");
     let target = {
         let listed = listing::listing(&fixture.state);
         (0..listed.len())
             .filter_map(|index| listed.row(index))
-            .find(|row| row.code == GROUND_NOT_ZERO)
+            .find(|row| row.code == SHORTED_PART)
             .and_then(|row| match row.waiver_action {
                 Some(rspice_app_state::workbench::app_state::waivers::WaiverAction::Waive(
                     target,
                 )) => Some(target.clone()),
                 _ => None,
             })
-            .expect("Check Design finds the lost label inside amp, and it may be waived")
+            .expect("Check Design finds the shorted part inside amp, and it may be waived")
     };
     assert_eq!(target.cell_view, fixture.amp, "the waiver is amp's own");
     fixture
         .state
-        .waive_finding(&target, "vx is the local return on purpose")
+        .waive_finding(&target, "the part is shorted on purpose")
         .expect("the finding is waived");
 
     fixture
@@ -358,14 +353,14 @@ fn a_cell_states_its_own_lost_ground_label_and_keeps_its_waiver() {
         unmatched.is_empty(),
         "the waiver still covers its finding: {unmatched:?}"
     );
-    let lost = (0..listed.len())
+    let shorted = (0..listed.len())
         .filter_map(|index| listed.row(index))
-        .filter(|row| row.code == GROUND_NOT_ZERO)
+        .filter(|row| row.code == SHORTED_PART)
         .map(|row| row.waived())
         .collect::<Vec<_>>();
     assert!(
-        !lost.is_empty() && lost.iter().all(|waived| *waived),
-        "amp's own check states the lost label, waived: {lost:?}"
+        !shorted.is_empty() && shorted.iter().all(|waived| *waived),
+        "amp's own check states the shorted part, waived: {shorted:?}"
     );
 }
 

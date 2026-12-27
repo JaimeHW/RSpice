@@ -9,9 +9,7 @@ use rspice_design::properties::component::missing_value;
 
 impl<'a> NetlistGenerator<'a> {
     pub(super) fn get_node_name(&self, point: Point) -> String {
-        if let Some(&net_id) = self.point_to_net.get(&point)
-            && let Some(net) = self.nets.iter().find(|n| n.id == net_id)
-        {
+        if let Some(net) = self.connectivity.net_at(point) {
             return net.spice_name();
         }
         // Floating terminal - assign a unique net

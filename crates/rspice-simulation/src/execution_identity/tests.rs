@@ -1508,7 +1508,6 @@ fn drc_identity_tags_are_never_renumbered() {
         DrcViolationType::AmbiguousCrossing => 30,
         DrcViolationType::ShortedPart => 31,
         DrcViolationType::UndrivenNet => 32,
-        DrcViolationType::GroundNotNodeZero => 33,
         DrcViolationType::SupplyTiedToGround => 34,
         DrcViolationType::UnusedCellView => 35,
         DrcViolationType::SymbolModelFamily => 39,
@@ -1517,6 +1516,7 @@ fn drc_identity_tags_are_never_renumbered() {
         DrcViolationType::MissingModel => 42,
         DrcViolationType::PinOrderChanged => 43,
         DrcViolationType::RefusedSetting => 44,
+        DrcViolationType::TiedInterfacePin => 45,
     };
     // Every rule the checker has, by the list a test in the design crate
     // holds to the enum: a rule added there is pinned here or this fails.

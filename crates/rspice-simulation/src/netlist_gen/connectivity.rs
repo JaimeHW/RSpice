@@ -6,6 +6,7 @@
 //! electrical rule check.
 
 use super::*;
+use rspice_design::connectivity::ConnectivityDiagnosticKind;
 
 impl<'a> NetlistGenerator<'a> {
     /// Resolve this schematic's connectivity and adopt it.
@@ -20,6 +21,9 @@ impl<'a> NetlistGenerator<'a> {
         for diagnostic in &extracted.diagnostics {
             let message = diagnostic.message.clone();
             match diagnostic.component {
+                // Only a placed copy of the cell loses the pin, so the pass
+                // that writes the cell's definition refuses it.
+                _ if diagnostic.kind == ConnectivityDiagnosticKind::TiedInterfacePin => {}
                 _ if !diagnostic.blocking => self.warnings.push(message),
                 Some(component) => self.refuse_by_id(component, message),
                 None => self.errors.push(message.into()),
@@ -33,9 +37,6 @@ impl<'a> NetlistGenerator<'a> {
                 detail: mismatch.message(),
             });
         }
-        self.nets = extracted.nets;
-        self.point_to_net = extracted.point_to_net;
-        self.ground_net = extracted.ground_net;
-        self.vector_nets = extracted.vector_nets;
+        self.connectivity = extracted;
     }
 }

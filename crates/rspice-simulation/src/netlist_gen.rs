@@ -56,12 +56,15 @@ mod magnetics;
 mod master_index;
 mod models;
 #[cfg(test)]
+mod net_name_tests;
+#[cfg(test)]
 mod nport_tests;
 mod nports;
 mod part_sweeps;
 mod passives;
 #[cfg(test)]
 mod placed_source_runs;
+mod shared_nodes;
 mod sheet_geometry;
 mod source_tables;
 mod subcircuits;
@@ -338,18 +341,8 @@ pub struct NetlistGenerator<'a> {
     /// Reference to the schematic
     schematic: &'a SchematicDocument,
 
-    /// Extracted nets (connected node groups)
-    nets: Vec<Net>,
-
-    /// Map from grid point to net ID
-    point_to_net: HashMap<Point, usize>,
-
-    /// Ground net ID (if found)
-    ground_net: Option<usize>,
-
-    /// The vector nets the connectivity extraction found, and which bus
-    /// each vector terminal joined.
-    vector_nets: rspice_design::schematic::bus::VectorConnectivity,
+    /// What the drawing connects, and what each net is called.
+    connectivity: rspice_design::connectivity::ExtractedConnectivity,
 
     /// Generated netlist lines, each with what it was written for.
     lines: WrittenLines,
@@ -394,6 +387,10 @@ pub struct NetlistGenerator<'a> {
     emission_map: EmissionMap,
     /// Each emitted master's net geometry, published by the definition pass.
     master_geometry: Vec<MasterNetGeometry>,
+    /// The placements this cell view writes of cells the deck defines.
+    placed_masters: Vec<shared_nodes::PlacedMaster>,
+    /// The nodes each emitted master shares with the rest of the deck.
+    view_nodes: Vec<shared_nodes::ViewNodes>,
     /// The parts' parameters a run sweeps, which the deck writes as deck
     /// parameters; `None` writes every part as drawn.
     part_sweeps: Option<&'a PartSweepRoutes>,
@@ -411,10 +408,7 @@ impl<'a> NetlistGenerator<'a> {
     ) -> Self {
         Self {
             schematic: schematic.as_ref(),
-            nets: Vec::new(),
-            point_to_net: HashMap::new(),
-            ground_net: None,
-            vector_nets: Default::default(),
+            connectivity: Default::default(),
             lines: WrittenLines::default(),
             cell_view: None,
             card_nets: Vec::new(),
@@ -431,6 +425,8 @@ impl<'a> NetlistGenerator<'a> {
             unmodelled: BTreeMap::new(),
             emission_map: EmissionMap::default(),
             master_geometry: Vec::new(),
+            placed_masters: Vec::new(),
+            view_nodes: Vec::new(),
             part_sweeps: None,
             tolerances: Default::default(),
             core_windings: HashMap::new(),
@@ -533,10 +529,9 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     fn reset_generation_state(&mut self) {
-        self.nets.clear();
-        self.point_to_net.clear();
-        self.ground_net = None;
-        self.vector_nets = Default::default();
+        self.connectivity = Default::default();
+        self.placed_masters.clear();
+        self.view_nodes.clear();
         self.lines.clear();
         self.models.clear();
         self.subcircuits.clear();
@@ -605,6 +600,7 @@ impl<'a> NetlistGenerator<'a> {
 
         // Phase 5: Generate component instances
         self.generate_instances();
+        self.refuse_split_globals();
 
         // Phase 6: Add models if needed
         self.generate_models();
@@ -646,7 +642,7 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     pub fn nets(&self) -> &[Net] {
-        &self.nets
+        &self.connectivity.nets
     }
 
     /// The extracted nets as geometry: the net at each node point, each net's
@@ -663,7 +659,7 @@ impl<'a> NetlistGenerator<'a> {
     ) {
         let mut net_to_points: HashMap<String, Vec<Point>> = HashMap::new();
         let mut point_to_net: HashMap<Point, String> = HashMap::new();
-        for net in &self.nets {
+        for net in &self.connectivity.nets {
             let name = net.spice_name();
             let points: Vec<Point> = net.points.iter().copied().collect();
             for &point in &points {
@@ -704,8 +700,8 @@ impl<'a> NetlistGenerator<'a> {
     pub fn net_at(&self, point: Point) -> Option<&Net> {
         rspice_design::connectivity::net_at_schematic_point(
             self.schematic,
-            &self.nets,
-            &self.point_to_net,
+            &self.connectivity.nets,
+            &self.connectivity.point_to_net,
             point,
         )
     }

@@ -13,8 +13,12 @@ pub struct Net {
     /// All grid points that belong to this net
     pub points: HashSet<Point>,
 
-    /// User-assigned label (if any, from net label component)
+    /// The name the drawing gives it: of the names written on it, the one it
+    /// carries. `None` for a net nobody named.
     pub label: Option<String>,
+
+    /// Whether that name is one node in every cell that writes it.
+    pub global: bool,
 
     /// Conductors belonging to this net, for a finding or a highlight that has
     /// to name the drawn object rather than the node.
@@ -28,6 +32,7 @@ impl Net {
             id,
             points: HashSet::new(),
             label: None,
+            global: false,
             wires: Vec::new(),
         }
     }
@@ -35,15 +40,6 @@ impl Net {
     /// Add a point to this net
     pub fn add_point(&mut self, point: Point) {
         self.points.insert(point);
-    }
-
-    /// Merge another net into this one
-    pub fn merge(&mut self, other: &Net) {
-        self.points.extend(&other.points);
-        self.wires.extend(&other.wires);
-        if self.label.is_none() {
-            self.label = other.label.clone();
-        }
     }
 
     /// Get SPICE node name

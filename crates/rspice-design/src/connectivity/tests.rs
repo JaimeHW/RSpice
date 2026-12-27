@@ -274,3 +274,52 @@ fn a_vector_terminal_on_its_bus_is_attached() {
         .collect::<Vec<_>>();
     assert_eq!(attached, [(1, true), (2, true), (3, false)]);
 }
+
+/// Every name written on a net finds it, whichever of them the net carries,
+/// and the one it carries does not depend on the order the labels came in.
+#[test]
+fn every_name_of_a_joined_net_leads_to_it() {
+    let labels = [
+        ("VDDA", 20),
+        ("VDDD", 60),
+        ("VDDA", 100),
+        ("VDDD", 100),
+        ("VDDD", 140),
+    ];
+    for reversed in [false, true] {
+        let document = SchematicDocument {
+            wires: (0..4)
+                .map(|row| {
+                    Wire::segment(
+                        row,
+                        Point::new(0, 20 + 40 * row as i32),
+                        Point::new(40, 20 + 40 * row as i32),
+                    )
+                })
+                .collect(),
+            net_labels: labels
+                .iter()
+                .enumerate()
+                .map(|(index, (name, y))| {
+                    let id = if reversed { 90 - index } else { 10 + index };
+                    NetLabel::new(id as u64, Point::new(20, *y), *name)
+                })
+                .collect(),
+            ..SchematicDocument::default()
+        };
+        let extracted = extracted(&document);
+        assert_eq!(extracted.nets.len(), 1, "{:?}", extracted.nets);
+        assert_eq!(
+            extracted.nets[0].spice_name(),
+            if reversed { "VDDD" } else { "VDDA" },
+            "the oldest label"
+        );
+        for name in ["VDDA", "vddd"] {
+            assert_eq!(
+                extracted.net_named(name).map(|net| net.id),
+                Some(extracted.nets[0].id),
+                "{name}"
+            );
+        }
+    }
+}

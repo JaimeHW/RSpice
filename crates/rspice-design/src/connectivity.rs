@@ -28,12 +28,14 @@ use crate::schematic::wire::{WireSegment, WiresThrough};
 use rspice_design_model::Point;
 
 pub mod bus;
+mod names;
 mod net;
 pub mod summary;
 #[cfg(test)]
 mod tests;
 mod vector_names;
 use bus::{BusConnectivityAnalysis, BusDiagnosticKind, analyze_bus_connectivity};
+use names::{NetNames, Right, Writer, WrittenName};
 pub use net::Net;
 pub use vector_names::{deck_bit_name, display_bit_name};
 
@@ -129,6 +131,9 @@ pub enum ConnectivityDiagnosticKind {
     /// One wire runs through both pins of a two-terminal part, so the part
     /// is shorted out of the circuit.
     ShortedPart,
+    /// An interface pin stands on the net of another pin, or on ground. One
+    /// net of a cell is one node, so a placed copy could not connect it.
+    TiedInterfacePin,
 }
 
 /// Where a connectivity diagnostic points.
@@ -199,6 +204,11 @@ pub struct ExtractedConnectivity {
     /// one can author. A message that quoted the deck spelling would be naming
     /// a net the drawing does not contain.
     pub display_names: HashMap<String, String>,
+    /// Every name the drawing writes on a net, folded, to that net's
+    /// identity: the names it does not carry as well as the one it does.
+    net_of_name: HashMap<String, usize>,
+    /// Each global written on a net that carries another name, with that net.
+    renamed_globals: Vec<(String, usize)>,
 }
 
 impl ExtractedConnectivity {
@@ -212,6 +222,22 @@ impl ExtractedConnectivity {
     pub fn net_at(&self, point: Point) -> Option<&Net> {
         let id = *self.point_to_net.get(&point)?;
         self.nets.iter().find(|net| net.id == id)
+    }
+
+    /// The net the drawing knows by `name`, in any letter case: the name the
+    /// netlist gives it, or any other name written on it.
+    pub fn net_named(&self, name: &str) -> Option<&Net> {
+        let id = *self.net_of_name.get(&name_key(name))?;
+        self.nets.iter().find(|net| net.id == id)
+    }
+
+    /// Each global the drawing writes on a net that carries another name: the
+    /// global as written, and that net.
+    pub fn renamed_globals(&self) -> impl Iterator<Item = (&str, &Net)> {
+        self.renamed_globals.iter().filter_map(|(name, id)| {
+            let net = self.nets.iter().find(|net| net.id == *id)?;
+            Some((name.as_str(), net))
+        })
     }
 
     /// The net a drawn conductor belongs to.
@@ -265,9 +291,9 @@ pub fn open_terminals(
 }
 
 /// The pass with every phase that joins nets run: conductors traced, vectors
-/// projected, then ports, labels and ground applied, in the label-winner
-/// order. Told to stop (see [`crate::interrupt`]), it runs no further phase,
-/// and what it joined is unfinished.
+/// projected, then every written name collected, and the nets one name stands
+/// on made one. Told to stop (see [`crate::interrupt`]), it runs no further
+/// phase, and what it joined is unfinished.
 fn joined<'a, S, G>(
     schematic: &'a SchematicDocument,
     resolve_symbol: &'a S,
@@ -291,6 +317,7 @@ where
         }
         phase(&mut pass);
     }
+    pass.join_named_nets();
     pass
 }
 
@@ -342,9 +369,12 @@ fn net_name_key(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
-/// Identity again, for a direct comparison: see [`net_name_key`].
-fn net_names_equal(left: &str, right: &str) -> bool {
-    left.eq_ignore_ascii_case(right)
+/// [`net_name_key`] with every spelling of ground read as node 0.
+fn name_key(name: &str) -> String {
+    if is_ground_reference(name) {
+        return "0".to_owned();
+    }
+    net_name_key(name)
 }
 
 fn validate_net_name(name: &str, policy: NetNamingPolicy) -> Result<(), &'static str> {
@@ -362,11 +392,9 @@ struct BoundTerminal {
 
 /// The extraction in progress.
 ///
-/// The phases run in one fixed order, and the order is the label-winner rule:
-/// an interface port names its net first because the port list is the cell's
-/// contract, then a typed bus member because a tap is an electrical
-/// declaration, then the lowest-numbered ordinary label, and finally the
-/// ground symbol, which overrides every name with node 0.
+/// The phases trace the drawn conductors and collect the names written on
+/// them. Which of a net's names it carries is decided once, when every name is
+/// in: see [`names`].
 struct Pass<'a, S, G> {
     schematic: &'a SchematicDocument,
     resolve_symbol: &'a S,
@@ -377,7 +405,7 @@ struct Pass<'a, S, G> {
     /// extraction is asked for them as a set.
     nets: Vec<Net>,
     point_to_net: FastMap<Point, usize>,
-    ground_net: Option<usize>,
+    names: NetNames,
     vector_nets: VectorConnectivity,
     diagnostics: Vec<ConnectivityDiagnostic>,
     /// Labels, pins and tap ends on an unmarked crossing: they join neither
@@ -422,7 +450,7 @@ where
             buses,
             nets: Vec::new(),
             point_to_net: FastMap::default(),
-            ground_net: None,
+            names: NetNames::default(),
             vector_nets: VectorConnectivity::default(),
             diagnostics: Vec::new(),
             ambiguous_points: FastSet::default(),
@@ -588,10 +616,6 @@ where
 
     fn naming_error(&mut self, message: String, anchor: ConnectivityAnchor) {
         self.report(ConnectivityDiagnosticKind::NetNaming, true, message, anchor);
-    }
-
-    fn net(&self, id: usize) -> Option<&Net> {
-        self.nets.iter().find(|net| net.id == id)
     }
 
     /// Extract electrical nets from wire connectivity.
@@ -791,6 +815,7 @@ where
             self.point_to_net.insert(*point, nets[position].id);
         }
         self.nets.extend(nets);
+        self.names.add_nets(self.nets.len());
     }
 
     /// Project every vector net of this schematic into named scalar nodes.
@@ -816,38 +841,32 @@ where
             self.about_component(mismatch.component);
         }
 
-        let mut taken: HashSet<String> = self
-            .nets
-            .iter()
-            .filter_map(|net| net.label.as_ref())
-            .map(|label| label.to_ascii_lowercase())
-            .collect();
-        let mut next_id = self.nets.iter().map(|net| net.id).max().unwrap_or(0) + 1;
         for vector in &connectivity.nets {
             for member in vector.declaration.members() {
                 let name = deck_bit_name(&vector.declaration.name, member.index);
-                if !taken.insert(name.to_ascii_lowercase()) {
+                // A label or a tap reaches the bit by the spelling the
+                // drawing shows, which is not the one the netlist carries.
+                self.names.declare_bit(&member.to_string(), &name);
+                if self.names.net_of(&name).is_some() {
                     continue;
                 }
-                let mut projected = Net::new(next_id);
-                projected.label = Some(name);
-                self.nets.push(projected);
-                next_id += 1;
+                let id = self.nets.len() + 1;
+                self.nets.push(Net::new(id));
+                self.names.add_nets(id);
+                self.names.write(id, &name, Writer::Bus, id as u64);
             }
         }
         self.vector_nets = connectivity;
     }
 
-    /// Fold interface ports into the extracted nets.
+    /// Collect the names of the interface ports.
     ///
-    /// A port names its net exactly like a label, and same-name ports connect
-    /// their nets. This runs before [`Pass::apply_net_labels`] so the interface
-    /// name wins label conflicts — the port list is the cell's contract. An
-    /// unnamed port is an error: the interface cannot contain an anonymous pin.
+    /// A port names its net exactly like a label, so ports of one name connect
+    /// their nets. An unnamed port is an error: the interface cannot contain
+    /// an anonymous pin.
     fn apply_interface_ports(&mut self) {
         let schematic = self.schematic;
         let policy = schematic.document_policy.net_naming;
-        let mut name_to_net: HashMap<String, usize> = HashMap::new();
         for (index, component) in schematic.components.iter().enumerate() {
             if component.kind != ComponentType::Port {
                 continue;
@@ -863,21 +882,23 @@ where
                 self.about_component(component.id);
                 continue;
             };
+            // A vector port names no scalar node. Its conductors are the bits
+            // of the bus it joins, which are the nodes the header declares.
+            if let Some(declaration) = spec.vector() {
+                for member in declaration.members() {
+                    let name = deck_bit_name(&declaration.name, member.index);
+                    if let Some(net) = self.names.net_of(&name) {
+                        self.names.write(net, &name, Writer::Pin, index as u64);
+                    }
+                }
+                continue;
+            }
             let Some(&(_, terminal)) = self.terminals[index].first() else {
                 continue;
             };
-            let Some(&net_id) = self.point_to_net.get(&terminal) else {
+            let Some(&net) = self.point_to_net.get(&terminal) else {
                 continue;
             };
-            // A vector port names no scalar node. Its conductors are the
-            // projected bits of the vector net it joins, which already carry
-            // the deck names the header declares; writing `DATA[7:0]` onto the
-            // terminal's own net would put the authored delimiters — which no
-            // probe survives — into the emitted deck.
-            if spec.vector().is_some() {
-                continue;
-            }
-
             if let Err(error) = validate_net_name(&spec.name, policy) {
                 self.naming_error(
                     format!("Invalid interface port name '{}': {error}", spec.name),
@@ -886,58 +907,24 @@ where
                 self.about_component(component.id);
                 continue;
             }
-            let key = net_name_key(&spec.name);
-            match name_to_net.get(&key) {
-                // Same port name elsewhere: one interface pin, one net.
-                Some(&primary) if primary != net_id => self.merge_nets(primary, net_id),
-                _ => {
-                    name_to_net.insert(key, net_id);
-                    if let Some(net) = self.nets.iter_mut().find(|net| net.id == net_id) {
-                        net.label = Some(spec.name.clone());
-                    }
-                }
-            }
+            self.names.write(net, &spec.name, Writer::Pin, index as u64);
         }
     }
 
-    /// Fold user net labels into the extracted nets.
+    /// Collect the names of the bus taps and the net labels.
     ///
-    /// A label names the net beneath it, and labels sharing a name connect
-    /// their nets (standard schematic-label semantics). Conflicts keep the
-    /// lowest-numbered label and warn; a label off any wire or terminal is
-    /// reported as an orphan.
+    /// A tap writes the bit it takes onto the wire it ends on. A label names
+    /// the net beneath it, and labels sharing a name connect their nets; one
+    /// off any wire or terminal is reported as an orphan.
     fn apply_net_labels(&mut self) {
         let schematic = self.schematic;
         let policy = schematic.document_policy.net_naming;
-        // Typed scalar aliases are the electrical contract, so resolve them
-        // before ordinary labels. A conflicting free-form label is a blocking
-        // error rather than a warning that silently changes DATA[n] into an
-        // unrelated scalar node name.
-        let typed_bindings = self.buses.scalar_taps.clone();
-
-        // Seed with names already assigned (interface ports run first), so a
-        // label matching a port name connects to the port's net instead of
-        // minting a same-named twin.
-        let mut name_to_net: HashMap<String, usize> = HashMap::new();
-        for net in &self.nets {
-            let Some(label) = net.label.as_ref() else {
-                continue;
-            };
-            name_to_net.insert(net_name_key(label), net.id);
-            // A projected bit is named in the deck spelling, which no one can
-            // author; a label reaches it by the spelling its declaration
-            // shows, with or without a tap anywhere selecting it.
-            let authored = display_net_name(schematic, label);
-            if authored != *label {
-                name_to_net.entry(net_name_key(&authored)).or_insert(net.id);
-            }
-        }
         // The authored spelling is what a user could have written, so it is
-        // what gets validated, keyed and reported; the deck spelling is what
-        // the net is actually named, because `<3>` does not survive a probe.
-        for binding in &typed_bindings {
+        // what gets validated and reported; the netlist spelling is what the
+        // net is actually named, because `<3>` does not survive a probe.
+        for index in 0..self.buses.scalar_taps.len() {
+            let binding = self.buses.scalar_taps[index].clone();
             let name = binding.member_name.as_str();
-            let deck_name = binding.deck_name.as_str();
             if let Err(error) = validate_net_name(name, policy) {
                 self.naming_error(
                     format!("Invalid typed bus member '{name}': {error}"),
@@ -945,61 +932,24 @@ where
                 );
                 continue;
             }
-            let bound = self.point_to_net.get(&binding.point).copied();
-            let Some(net_id) = bound else {
-                if self.ambiguous_points.contains(&binding.point) {
-                    continue;
+            let Some(&net) = self.point_to_net.get(&binding.point) else {
+                if !self.ambiguous_points.contains(&binding.point) {
+                    self.naming_error(
+                        format!(
+                            "Typed bus member '{name}' at ({}, {}) is not on a scalar net",
+                            binding.point.x, binding.point.y
+                        ),
+                        ConnectivityAnchor::BusTap(binding.tap_id),
+                    );
                 }
-                self.naming_error(
-                    format!(
-                        "Typed bus member '{name}' at ({}, {}) is not on a scalar net",
-                        binding.point.x, binding.point.y
-                    ),
-                    ConnectivityAnchor::BusTap(binding.tap_id),
-                );
                 continue;
             };
-            let assigned = self.net(net_id).and_then(|net| net.label.clone());
-            if let Some(existing) = assigned
-                && !net_names_equal(&existing, name)
-                && !net_names_equal(&existing, deck_name)
-            {
-                let existing = display_net_name(schematic, &existing);
-                self.report(
-                    ConnectivityDiagnosticKind::BusRangeConflict,
-                    true,
-                    format!("Typed bus member '{name}' conflicts with net name '{existing}'"),
-                    ConnectivityAnchor::Net(name.to_owned()),
-                );
-                continue;
-            }
-
-            // The bit this tap selects may already exist as a projected node of
-            // its bus. Both spellings are looked up so the tap merges into that
-            // node instead of creating a second one under the same deck name.
-            let key = net_name_key(name);
-            let deck_key = net_name_key(deck_name);
-            let effective_net_id = match name_to_net
-                .get(&key)
-                .or_else(|| name_to_net.get(&deck_key))
-                .copied()
-            {
-                Some(primary) if primary != net_id => {
-                    self.merge_nets(primary, net_id);
-                    primary
-                }
-                _ => net_id,
-            };
-            name_to_net.insert(key, effective_net_id);
-            name_to_net.insert(deck_key, effective_net_id);
-            if let Some(net) = self.nets.iter_mut().find(|net| net.id == effective_net_id) {
-                net.label = Some(deck_name.to_owned());
-            }
+            self.names.declare_bit(name, &binding.deck_name);
+            self.names
+                .write(net, &binding.deck_name, Writer::Tap, binding.tap_id);
         }
 
-        let mut labels: Vec<&NetLabel> = schematic.net_labels.iter().collect();
-        labels.sort_by_key(|label| label.id);
-        for label in labels {
+        for label in &schematic.net_labels {
             let authored_name = label.name.trim();
             if authored_name.is_empty() {
                 continue;
@@ -1011,147 +961,191 @@ where
                 );
                 continue;
             }
-            let declaration = label.global_declaration();
-            let promoted_name =
-                (self.promote_label)(declaration.as_deref().unwrap_or(authored_name));
-            let name = promoted_name.as_deref().unwrap_or(authored_name);
-            let bound = self.point_to_net.get(&label.pos).copied();
-            let Some(net_id) = bound else {
-                if self.ambiguous_points.contains(&label.pos) {
-                    continue;
+            let Some(&net) = self.point_to_net.get(&label.pos) else {
+                if !self.ambiguous_points.contains(&label.pos) {
+                    self.report(
+                        ConnectivityDiagnosticKind::OrphanNetLabel,
+                        false,
+                        format!(
+                            "Net label '{authored_name}' at ({}, {}) is not on a wire or terminal",
+                            label.pos.x, label.pos.y
+                        ),
+                        ConnectivityAnchor::NetLabel(label.name.clone()),
+                    );
                 }
-                self.report(
-                    ConnectivityDiagnosticKind::OrphanNetLabel,
-                    false,
-                    format!(
-                        "Net label '{authored_name}' at ({}, {}) is not on a wire or terminal",
-                        label.pos.x, label.pos.y
-                    ),
-                    ConnectivityAnchor::NetLabel(label.name.clone()),
-                );
                 continue;
             };
-
-            let typed_conflict = typed_bindings.iter().find_map(|binding| {
-                (self.point_to_net.get(&binding.point) == Some(&net_id)
-                    && !net_names_equal(&binding.member_name, name))
-                .then(|| binding.member_name.clone())
-            });
-            if let Some(typed_name) = typed_conflict {
-                let message =
-                    format!("Net label '{name}' conflicts with typed bus member '{typed_name}'");
-                self.report(
-                    ConnectivityDiagnosticKind::BusRangeConflict,
-                    true,
-                    message,
-                    ConnectivityAnchor::Net(typed_name),
-                );
-                continue;
-            }
-
-            let key = net_name_key(name);
-            match name_to_net.get(&key) {
-                // Same name on another net: connect them.
-                Some(&primary) if primary != net_id => self.merge_nets(primary, net_id),
-                _ => {
-                    name_to_net.insert(key, net_id);
-                    // A tap already named this net in the deck spelling, and a
-                    // label that disagreed with the member errored above. This
-                    // one agrees, so it must not rewrite the node's identity
-                    // back into the authored delimiters.
-                    if typed_bindings
-                        .iter()
-                        .any(|binding| self.point_to_net.get(&binding.point) == Some(&net_id))
-                    {
-                        continue;
-                    }
-                    let existing = self.net(net_id).and_then(|net| net.label.clone());
-                    match existing {
-                        Some(existing) if !net_names_equal(&existing, name) => {
-                            let existing = display_net_name(schematic, &existing);
-                            let message = format!(
-                                "Net carries conflicting labels '{existing}' and '{name}'; \
-                                 keeping '{existing}'"
-                            );
-                            self.report(
-                                ConnectivityDiagnosticKind::NetNaming,
-                                false,
-                                message,
-                                ConnectivityAnchor::Net(existing),
-                            );
-                        }
-                        _ => {
-                            if let Some(net) = self.nets.iter_mut().find(|net| net.id == net_id) {
-                                net.label = Some(name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
+            // Which names are global, and how, is the hierarchy's to say.
+            let declaration = label.global_declaration();
+            let global = (self.promote_label)(declaration.as_deref().unwrap_or(authored_name));
+            let (name, writer) = match &global {
+                Some(global) => (global.as_str(), Writer::Global),
+                None => (authored_name, Writer::Label),
+            };
+            self.names.write(net, name, writer, label.id);
         }
     }
 
-    /// Merge net `loser` into `winner`: repoint the lookup, which carries its
-    /// points over, fold in its label, and drop it from the net list.
-    fn merge_nets(&mut self, winner: usize, loser: usize) {
-        if winner == loser {
-            return;
-        }
-        let Some(index) = self.nets.iter().position(|net| net.id == loser) else {
-            return;
-        };
-        let loser_net = self.nets.remove(index);
-        for net_id in self.point_to_net.values_mut() {
-            if *net_id == loser {
-                *net_id = winner;
-            }
-        }
-        if let Some(net) = self.nets.iter_mut().find(|net| net.id == winner) {
-            net.merge(&loser_net);
-        }
-    }
-
-    /// Bind every ground symbol's net, and every net named by a ground alias
-    /// (`0`, `GND`, `GND!`, `GROUND`, any case), to node 0.
+    /// Write node 0 onto the net of every ground symbol.
     ///
-    /// Standard schematic semantics: separate ground symbols are the same
-    /// electrical node even with no drawn wire between them, as the deck's
-    /// one `0` makes them. They are merged into one net, the way same-named
-    /// labels are, so the design has the node count the deck has.
+    /// Separate ground symbols are one electrical node even with no drawn wire
+    /// between them, and so is every net named by a ground alias (`0`, `GND`,
+    /// `GND!`, `GROUND`, any case), as the deck's one `0` makes them.
     fn identify_ground(&mut self) {
         let schematic = self.schematic;
         for (index, component) in schematic.components.iter().enumerate() {
             if crate::interrupt::interrupted() {
                 return;
             }
-            if component.kind != ComponentType::Ground {
-                continue;
-            }
-            if let Some((_, terminal_pos)) = self.terminals[index].first()
-                && let Some(&net_id) = self.point_to_net.get(terminal_pos)
+            if component.kind == ComponentType::Ground
+                && let Some((_, terminal)) = self.terminals[index].first()
+                && let Some(&net) = self.point_to_net.get(terminal)
             {
-                self.join_ground(net_id);
+                self.names
+                    .write(net, "0", Writer::GroundSymbol, component.id);
             }
-        }
-        // The same predicate decides the deck's node name, so the design has
-        // exactly the ground nets the deck has: one.
-        let labelled_ground: Vec<usize> = self
-            .nets
-            .iter()
-            .filter(|net| net.label.as_deref().is_some_and(is_ground_reference))
-            .map(|net| net.id)
-            .collect();
-        for net_id in labelled_ground {
-            self.join_ground(net_id);
         }
     }
 
-    fn join_ground(&mut self, net_id: usize) {
-        let ground = *self.ground_net.get_or_insert(net_id);
-        self.merge_nets(ground, net_id);
-        if let Some(net) = self.nets.iter_mut().find(|net| net.id == ground) {
-            net.label = Some("0".to_string());
+    /// Make every set of nets the names joined one net, under the lowest
+    /// identity among them.
+    fn join_named_nets(&mut self) {
+        self.names.settle();
+        for net in self.point_to_net.values_mut() {
+            *net = self.names.net(*net);
         }
+        let names = &mut self.names;
+        self.nets.retain(|net| names.net(net.id) == net.id);
+    }
+
+    /// Give every net its name: the first of the names written on it by right,
+    /// or a number no written name uses.
+    fn name_nets(&mut self) -> (HashMap<String, usize>, Vec<(String, usize)>) {
+        let (names, bits) = std::mem::take(&mut self.names).into_nets();
+        let mut of_name: HashMap<String, usize> = names
+            .iter()
+            .map(|name| (name.key.clone(), name.net))
+            .collect();
+        for (authored, netlist) in bits {
+            if let Some(&net) = of_name.get(&net_name_key(&netlist)) {
+                of_name.entry(authored).or_insert(net);
+            }
+        }
+        for on_net in names.chunk_by(|a, b| a.net == b.net) {
+            if let Ok(position) = self.nets.binary_search_by_key(&on_net[0].net, |net| net.id) {
+                self.nets[position].label = Some(on_net[0].spelling.clone());
+                self.nets[position].global = on_net[0].right == Right::Global;
+            }
+            self.judge_names(on_net);
+        }
+        let renamed_globals = names
+            .chunk_by(|a, b| a.net == b.net)
+            .flat_map(|on_net| &on_net[1..])
+            .filter(|name| name.right == Right::Global)
+            .map(|name| (name.spelling.clone(), name.net))
+            .collect();
+        (of_name, renamed_globals)
+    }
+
+    /// Report what is wrong with the names one net carries, given in the order
+    /// of their right.
+    fn judge_names(&mut self, names: &[WrittenName]) {
+        let schematic = self.schematic;
+        let shown = |name: &WrittenName| display_net_name(schematic, &name.spelling);
+        let member = names.iter().find(|name| name.by_tap);
+        for (index, name) in names.iter().enumerate() {
+            // A tap ties its wire to one conductor of its bus. Another name
+            // there would change which conductor that is, so it is refused;
+            // ground is not one, and may tie a bit down.
+            if let Some(member) = member
+                && name.key != member.key
+                && name.right != Right::Ground
+            {
+                let member = shown(member);
+                let name_shown = shown(name);
+                self.report(
+                    ConnectivityDiagnosticKind::BusRangeConflict,
+                    true,
+                    if name.by_tap || name.pin.is_some() {
+                        format!(
+                            "Typed bus member '{member}' conflicts with net name '{name_shown}'"
+                        )
+                    } else {
+                        format!(
+                            "Net label '{name_shown}' conflicts with typed bus member '{member}'"
+                        )
+                    },
+                    ConnectivityAnchor::Net(member),
+                );
+                continue;
+            }
+            let kept = &names[0];
+            if index > 0
+                && let Some(pin) = name.pin
+            {
+                self.report_tied_pin(pin, kept.pin);
+                continue;
+            }
+            // A supply and a label of its name are lettered alike.
+            if index == 0
+                || kept.right == Right::Global && kept.key.trim_end_matches('!') == name.key
+            {
+                continue;
+            }
+            let (kept, other) = (shown(kept), shown(name));
+            self.report(
+                ConnectivityDiagnosticKind::NetNaming,
+                false,
+                format!("'{kept}' and '{other}' name one net; the netlist calls it '{kept}'"),
+                ConnectivityAnchor::Net(kept),
+            );
+        }
+    }
+
+    /// Report the interface pin drawn at `pin` in the drawing's list, which
+    /// stands on the net of the pin at `kept`, or on ground. A vector pin is
+    /// reported once, however many of its bits are tied.
+    fn report_tied_pin(&mut self, pin: usize, kept: Option<usize>) {
+        let schematic = self.schematic;
+        let named = |index: usize| {
+            let component = &schematic.components[index];
+            let name = component
+                .port_spec()
+                .map_or_else(|| component.name.clone(), |spec| spec.name);
+            (component.id, name)
+        };
+        let (id, name) = named(pin);
+        let (message, related) = match kept.map(named) {
+            Some((id, kept)) => (
+                format!(
+                    "Pins '{kept}' and '{name}' are wired together. One net of a cell can be only \
+                     one of its pins, so a placed copy could not connect '{name}'"
+                ),
+                vec![ConnectivityAnchor::Component { id, name: kept }],
+            ),
+            None => (
+                format!(
+                    "Pin '{name}' is wired to ground inside the cell, so a placed copy could not \
+                     connect it"
+                ),
+                Vec::new(),
+            ),
+        };
+        let kind = ConnectivityDiagnosticKind::TiedInterfacePin;
+        if self
+            .diagnostics
+            .iter()
+            .any(|known| known.kind == kind && known.message == message)
+        {
+            return;
+        }
+        self.report_about(
+            kind,
+            false,
+            message,
+            ConnectivityAnchor::Component { id, name },
+            related,
+        );
     }
 
     /// Bind every placed terminal to its net, in drawing order, and judge
@@ -1217,6 +1211,8 @@ where
 
     fn finish(mut self) -> ExtractedConnectivity {
         let schematic = self.schematic;
+        let ground_net = self.names.net_of("0");
+        let (net_of_name, renamed_globals) = self.name_nets();
 
         // A wire belongs to exactly one net; index it under that net so a
         // conductor-level finding can name the drawn object. The net is found
@@ -1282,9 +1278,11 @@ where
             terminals,
             vector_nets: self.vector_nets,
             diagnostics: self.diagnostics,
-            ground_net: self.ground_net,
+            ground_net,
             tapped_nets,
             display_names,
+            net_of_name,
+            renamed_globals,
         }
     }
 }

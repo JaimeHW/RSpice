@@ -77,6 +77,7 @@ impl<'a> NetlistGenerator<'a> {
                 continue;
             };
             let joined = self
+                .connectivity
                 .vector_nets
                 .nets
                 .iter()
@@ -84,11 +85,14 @@ impl<'a> NetlistGenerator<'a> {
                 .map(|vector| &vector.declaration)
                 .filter(|bus| bus.width() == declaration.width());
             match joined {
-                Some(bus) => nodes.extend(
-                    bus.members()
-                        .into_iter()
-                        .map(|member| deck_bit_name(&bus.name, member.index)),
-                ),
+                // A bit tied to ground or to another net is written under
+                // that net's name, as every other pin on it is.
+                Some(bus) => nodes.extend(bus.members().into_iter().map(|member| {
+                    let bit = deck_bit_name(&bus.name, member.index);
+                    self.connectivity
+                        .net_named(&bit)
+                        .map_or(bit, rspice_design::connectivity::Net::spice_name)
+                })),
                 None => {
                     let base = self.get_node_name(*point);
                     nodes.extend(

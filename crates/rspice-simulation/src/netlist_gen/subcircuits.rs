@@ -23,6 +23,7 @@ impl<'a> NetlistGenerator<'a> {
         self.masters = Some(index);
         self.master_geometry = emission.geometry;
         self.tolerances = emission.tolerances;
+        self.view_nodes = emission.view_nodes;
 
         self.errors.extend(emission.errors);
         self.warnings.extend(emission.warnings);

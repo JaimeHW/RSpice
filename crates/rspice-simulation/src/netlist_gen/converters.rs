@@ -12,10 +12,11 @@ impl NetlistGenerator<'_> {
     /// Whether anything meets the terminal of `component_id` at `point`: a
     /// wire, a label, or another part's terminal.
     pub(super) fn catalog_terminal_is_connected(&self, component_id: u64, point: Point) -> bool {
-        let Some(net_id) = self.point_to_net.get(&point).copied() else {
+        let Some(net_id) = self.connectivity.point_to_net.get(&point).copied() else {
             return false;
         };
         if self
+            .connectivity
             .nets
             .iter()
             .find(|net| net.id == net_id)

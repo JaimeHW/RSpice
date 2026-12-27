@@ -5,9 +5,8 @@
 //! the deck will actually write, so a finding quotes what the engine sees.
 
 use super::checker::{
-    DrcChecker, DrcConfig, append_case_collision_violations, append_ground_not_node_zero,
-    append_off_sheet_connector_violations, append_vector_width_violations, component_identity,
-    diagnostic_location,
+    DrcChecker, DrcConfig, append_case_collision_violations, append_off_sheet_connector_violations,
+    append_vector_width_violations, component_identity, diagnostic_location,
 };
 use super::input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo, SettingFinding};
 use super::source_loops::{self, GROUND_KEY};
@@ -544,20 +543,6 @@ fn check_subject(
             if !report.completed {
                 return DrcResult::new();
             }
-            // A ground mark the deck does not write as node 0 is a fact of the
-            // cellview that draws it, unlike whether the design reaches node 0
-            // at all, so it is stated with that cellview's findings — whoever
-            // checks it. A cell that takes its reference through its ports is
-            // not asked whether it reaches ground, and still states its own
-            // ground labels: otherwise its check would find nothing where the
-            // design's check found a waived error, and report the waiver as
-            // covering nothing.
-            append_ground_not_node_zero(
-                view.document,
-                &connectivity,
-                &mut report,
-                &config.severity_overrides,
-            );
             graph.append_recursive_findings(
                 index,
                 reach,
@@ -1480,6 +1465,10 @@ fn append_connectivity_diagnostics(
             ConnectivityDiagnosticKind::ShortedPart => (
                 DrcViolationType::ShortedPart,
                 Some(DrcRelation::ShortingWire),
+            ),
+            ConnectivityDiagnosticKind::TiedInterfacePin => (
+                DrcViolationType::TiedInterfacePin,
+                Some(DrcRelation::NetName),
             ),
             // The checker raises the orphan label itself, under the gate that
             // governs attachment findings. A width mismatch is raised by

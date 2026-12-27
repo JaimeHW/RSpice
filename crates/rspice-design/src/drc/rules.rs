@@ -338,6 +338,19 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: true,
             },
+            Self::TiedInterfacePin => &DrcRule {
+                code: "DRC-TIED-INTERFACE-PIN",
+                title: "Interface pin tied inside its cell",
+                explanation: "An interface pin of the cell is wired to another of its pins, or to \
+                    ground, inside the cell. One net of a cell is one node of its definition, so \
+                    a placed copy could connect only one of the pins and the other would be open. \
+                    A cell drawn this way cannot be placed in a run. Separate the two, or remove \
+                    one pin.",
+                default_severity: DrcSeverity::Error,
+                floor: ENGINE_REFUSES,
+                max_severity: DrcSeverity::Critical,
+                waivable: false,
+            },
             Self::UndrivenNet => &DrcRule {
                 code: "DRC-UNDRIVEN-NET",
                 title: "Undriven net",
@@ -346,19 +359,6 @@ impl DrcViolationType {
                     bidirectional terminal, no port and no global. The inputs read a node no \
                     element sets. Connect a driver to the net, or declare one of its pins an \
                     output.",
-                default_severity: DrcSeverity::Error,
-                floor: ANY,
-                max_severity: DrcSeverity::Critical,
-                waivable: true,
-            },
-            Self::GroundNotNodeZero => &DrcRule {
-                code: "DRC-GROUND-NOT-NODE-ZERO",
-                title: "Ground not node 0",
-                explanation: "A ground label sits on a net that already took another name, an \
-                    interface port's or a label placed before it, so the deck writes the net \
-                    under that name rather than as node 0. Everything returned through the label \
-                    is returned to that node, not to the reference. Remove the net's other name, \
-                    or move the label to the net meant as ground.",
                 default_severity: DrcSeverity::Error,
                 floor: ANY,
                 max_severity: DrcSeverity::Critical,
@@ -659,8 +659,8 @@ mod tests {
             DrcViolationType::MissingGround => "DRC-MISSING-GROUND",
             DrcViolationType::SourceToSource => "DRC-SOURCE-TO-SOURCE",
             DrcViolationType::ShortedPart => "DRC-SHORTED-PART",
+            DrcViolationType::TiedInterfacePin => "DRC-TIED-INTERFACE-PIN",
             DrcViolationType::UndrivenNet => "DRC-UNDRIVEN-NET",
-            DrcViolationType::GroundNotNodeZero => "DRC-GROUND-NOT-NODE-ZERO",
             DrcViolationType::SupplyTiedToGround => "DRC-SUPPLY-TIED-TO-GROUND",
             DrcViolationType::RecursiveInstantiation => "DRC-RECURSIVE-INSTANTIATION",
             DrcViolationType::UnusedCellView => "DRC-UNUSED-CELLVIEW",
