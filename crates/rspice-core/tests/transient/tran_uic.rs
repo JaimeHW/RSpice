@@ -574,6 +574,41 @@ fn uic_checkpoint_preserves_the_pre_source_current_only_at_zero() {
 }
 
 #[test]
+fn xyce_capacitor_ic_retains_its_bias_current_at_a_zero_time_checkpoint() {
+    let engine = Engine::new(SimulationConfig {
+        spice_dialect: SpiceDialect::Xyce,
+        ..SimulationConfig::default()
+    });
+    let deck = Netlist::parse("IC bias\nI1 0 x 1m\nR1 x 0 1k\nC1 x 0 1u IC=.5\n.end").unwrap();
+    let (full, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            1e-9,
+            1e-10,
+            TransientStartupMode::OperatingPoint,
+            &[0., 5e-10],
+            &NoAbort,
+        )
+        .unwrap();
+    let plate = full.try_branch_current_waveform_named("C1").unwrap();
+    assert!((plate[0] - 5e-4).abs() < 1e-15);
+    for point in scheduled {
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &point.checkpoint, 1e-9, 1e-10, &NoAbort)
+            .unwrap();
+        let offset = full
+            .time
+            .iter()
+            .position(|&t| t == point.checkpoint.time)
+            .unwrap();
+        assert_eq!(
+            resumed.try_branch_current_waveform_named("C1").unwrap(),
+            &plate[offset..]
+        );
+    }
+}
+
+#[test]
 fn uic_honors_inductor_ic_branch_current() {
     let deck = "\
 * inductor IC under uic

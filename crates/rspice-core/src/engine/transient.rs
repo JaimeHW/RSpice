@@ -7991,24 +7991,27 @@ impl Engine {
                 )?;
                 rows.amend_first_current(circuit.num_branches() + derived_index, current)?;
             }
-            // The checkpointed companion history is authoritative for the
-            // accepted capacitor lead current across an integration restart.
-            for (capacitor, branch_ordinal) in circuit
-                .capacitors
-                .ic_branch_indices
-                .iter()
-                .copied()
-                .enumerate()
-            {
-                let Some(branch_ordinal) = branch_ordinal else {
-                    continue;
-                };
-                let current = circuit.transient_lead_current(
-                    branch_ordinal - 1,
-                    &solution,
-                    circuit.capacitors.i_prev[capacitor],
-                );
-                rows.amend_first_current(branch_ordinal - 1, current)?;
+            // At zero the IC branch still reports the bias current
+            // holding its plate voltage. Companion history is authoritative
+            // only once a transient step has actually been accepted.
+            if resume_time > 0. {
+                for (capacitor, branch_ordinal) in circuit
+                    .capacitors
+                    .ic_branch_indices
+                    .iter()
+                    .copied()
+                    .enumerate()
+                {
+                    let Some(branch_ordinal) = branch_ordinal else {
+                        continue;
+                    };
+                    let current = circuit.transient_lead_current(
+                        branch_ordinal - 1,
+                        &solution,
+                        circuit.capacitors.i_prev[capacitor],
+                    );
+                    rows.amend_first_current(branch_ordinal - 1, current)?;
+                }
             }
         }
 
