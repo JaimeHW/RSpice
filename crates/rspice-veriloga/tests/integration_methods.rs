@@ -1,5 +1,6 @@
 mod support;
 
+use rspice_veriloga::device::{VerilogADevice, VerilogADeviceCheckpoint};
 use rspice_veriloga::vm::IntegrationCoefficients;
 use support::DeviceFixture;
 
@@ -541,6 +542,126 @@ endmodule
     assert_close(gear2[2], 0.5, "direct-start Gear-2 idtmod");
 }
 
+fn unit_trapezoid() -> IntegrationCoefficients {
+    IntegrationCoefficients {
+        active: true,
+        derivative_scale: 2.0,
+        previous_value_scale: 2.0,
+        older_value_scale: 0.0,
+        previous_derivative_scale: 1.0,
+    }
+}
+
+fn resume_one_port(model: &DeviceFixture, device: &VerilogADevice) -> VerilogADevice {
+    let saved = device.checkpoint_state().unwrap();
+    let decoded = VerilogADeviceCheckpoint::from_words(
+        saved.instance_name.clone(),
+        saved.model_name.clone(),
+        saved.source_digest.clone(),
+        saved.shape_identity.clone(),
+        &saved.to_words(),
+    )
+    .unwrap();
+    assert_eq!(decoded, saved);
+    let mut resumed = model.device("A", &[1, 0]);
+    resumed.validate_checkpoint_state(&decoded).unwrap();
+    resumed.apply_validated_checkpoint_state(&decoded);
+    resumed
+}
+
+#[test]
+fn consecutive_events_sample_the_transition_already_in_flight() {
+    let model = DeviceFixture::compile(
+        "`default_transition 0
+         module ramps(p,n); inout p,n; electrical p,n;
+         integer level;
+         real ramp, delayed, direct, held, late, now;
+         analog begin
+            @(timer(1)) level=1;
+            @(timer(2)) level=0;
+            ramp=transition(level,0,2,2);
+            delayed=transition(level,0.25,2,2);
+            direct=transition(level,0,0,0);
+            @(timer(2)) begin held=ramp; late=delayed; now=direct; end
+            I(p,n)<+idt(ramp,0);
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    device.set_analysis_type(2);
+    device.update_voltages(&[0.0]);
+    device.try_evaluate().unwrap();
+    device.advance_state();
+    // No intermediate sample separates the two events. The second one
+    // interrupts the ramp halfway through, so its area is 1/2.
+    for (time, area) in [(1.0, 0.0), (2.0, 0.25), (3.0, 0.5)] {
+        device.set_time(time);
+        device.set_timestep(1.0);
+        device.set_integration_coefficients(unit_trapezoid());
+        device.update_voltages(&[0.0]);
+        for _ in 0..2 {
+            assert_eq!(device.try_evaluate().unwrap()[0], area);
+            if time == 2.0 {
+                assert_eq!(device.variable_after_events("held"), Some(0.5));
+                assert_eq!(device.variable_after_events("late"), Some(0.375));
+                assert_eq!(device.variable_after_events("now"), Some(0.0));
+            }
+        }
+        device.advance_state();
+        device = resume_one_port(&model, &device);
+    }
+}
+
+#[test]
+fn laplace_trapezoid_restarts_with_the_outgoing_derivative() {
+    let model = DeviceFixture::compile(
+        "module filters(p,n); inout p,n; electrical p,n;
+         integer level;
+         real low,high,held,feed;
+         analog begin
+            @(timer(1)) level=1;
+            @(timer(2)) level=0;
+            low=laplace_nd(level*V(p,n),'{1},'{1,1});
+            high=laplace_nd(level*V(p,n),'{0,1},'{1,1});
+            @(timer(2)) begin held=low; feed=high; end
+            I(p,n)<+low;
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    device.set_analysis_type(2);
+    device.update_voltages(&[1.0]);
+    device.try_evaluate().unwrap();
+    device.advance_state();
+    // With x'=u-x and dt=1, trap gives 3*x_next=x+u_start+u_end.
+    for (time, expected) in [(1.0, 0.0), (2.0, 2.0 / 3.0), (3.0, 2.0 / 9.0)] {
+        device.set_time(time);
+        device.set_timestep(1.0);
+        device.set_integration_coefficients(unit_trapezoid());
+        device.update_voltages(&[9.0]);
+        device.try_evaluate().unwrap();
+        device.update_voltages(&[1.0]);
+        assert_close(device.try_evaluate().unwrap()[0], expected, "lowpass");
+        if time == 1.0 {
+            assert_eq!(
+                device.default_state_truncation_limit(None, 1.0, 1.0, 1e-4, 1e-9),
+                None
+            );
+        } else if time == 2.0 {
+            assert_close(
+                device.variable_after_events("held").unwrap(),
+                expected,
+                "held",
+            );
+            assert_close(
+                device.variable_after_events("feed").unwrap(),
+                -expected,
+                "feed",
+            );
+        }
+        device.advance_state();
+        device = resume_one_port(&model, &device);
+    }
+}
+
 #[test]
 fn integral_steps_use_the_incoming_rate_for_error_and_outgoing_rate_for_trap() {
     let model = DeviceFixture::compile(
@@ -560,13 +681,7 @@ fn integral_steps_use_the_incoming_rate_for_error_and_outgoing_rate_for_trap() {
     device.try_evaluate().unwrap();
     device.advance_state();
     device.set_timestep(1.0);
-    device.set_integration_coefficients(IntegrationCoefficients {
-        active: true,
-        derivative_scale: 2.0,
-        previous_value_scale: 2.0,
-        older_value_scale: 0.0,
-        previous_derivative_scale: 1.0,
-    });
+    device.set_integration_coefficients(unit_trapezoid());
     for (time, value, phase) in [
         (1.0, 0.375, 0.375),
         (2.0, 2.375, 2.375),
@@ -610,7 +725,6 @@ fn idt_reset_rebases_an_explicit_companion_without_a_separate_timestep() {
 
 #[test]
 fn idt_reset_discards_large_history_and_restarts_with_the_outgoing_rate() {
-    use rspice_veriloga::device::{VerilogADevice, VerilogADeviceCheckpoint};
     let model = DeviceFixture::compile(
         "module gated(p,n); inout p,n; electrical p,n;
          integer stage; real y,peak,held;
@@ -650,16 +764,7 @@ fn idt_reset_discards_large_history_and_restarts_with_the_outgoing_rate() {
         assert_eq!(device.variable_after_events("held"), Some(ic));
     }
     device.advance_state();
-    let saved = device.checkpoint_state().unwrap();
-    let decoded = VerilogADeviceCheckpoint::from_words(
-        saved.instance_name.clone(),
-        saved.model_name.clone(),
-        saved.source_digest.clone(),
-        saved.shape_identity.clone(),
-        &saved.to_words(),
-    )
-    .unwrap();
-    assert_eq!(decoded, saved);
+    let restored = resume_one_port(&model, &device);
     // Trap starts with the outgoing 2 V/s. Gear2 starts with both
     // history samples at the released IC. Neither inherits the old rate.
     for (scale, previous, older, slope, expected) in [
@@ -667,9 +772,7 @@ fn idt_reset_discards_large_history_and_restarts_with_the_outgoing_rate() {
         (2.0, 2.0, 0.0, 1.0, 4.625),
         (1.5, 2.0, -0.5, 0.0, 4.625),
     ] {
-        let mut resumed = model.device("A", &[1, 0]);
-        resumed.validate_checkpoint_state(&decoded).unwrap();
-        resumed.apply_validated_checkpoint_state(&decoded);
+        let mut resumed = restored.clone();
         for trial in [&mut device, &mut resumed] {
             trial.set_time(4.0);
             trial.set_timestep(1.0);
@@ -828,7 +931,6 @@ endmodule
 
 #[test]
 fn idtmod_dynamic_modulus_preserves_accumulated_integral() {
-    use rspice_veriloga::device::VerilogADeviceCheckpoint;
     let model = DeviceFixture::compile(
         r#"
 `include "disciplines.vams"

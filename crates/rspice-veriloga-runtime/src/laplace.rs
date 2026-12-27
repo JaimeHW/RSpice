@@ -210,6 +210,10 @@ pub struct StateSpaceFilter {
     state: Vec<f64>,
     /// Physical derivative of the in-flight state candidate.
     state_derivative: Vec<f64>,
+    /// Outgoing derivative when an event changes the input at this point.
+    /// The incoming derivative remains available to truncation control.
+    #[cfg_attr(any(feature = "serde", test), serde(skip))]
+    event_derivative: Vec<f64>,
     /// State at the last accepted timestep
     state_prev: Vec<f64>,
     /// State at the accepted timestep before [`Self::state_prev`].
@@ -290,6 +294,7 @@ impl StateSpaceFilter {
             output_abstol: None,
             candidate_valid: false,
             candidate_seeds_history: false,
+            event_derivative: Vec::new(),
             order,
         };
         filter.validate_structure()?;
@@ -365,6 +370,7 @@ impl StateSpaceFilter {
                 output_abstol: None,
                 candidate_valid: false,
                 candidate_seeds_history: false,
+                event_derivative: Vec::new(),
                 order: 0,
             });
         }
@@ -435,6 +441,7 @@ impl StateSpaceFilter {
             output_abstol: None,
             candidate_valid: false,
             candidate_seeds_history: false,
+            event_derivative: Vec::new(),
             order: n,
         };
         filter.validate_structure()?;
@@ -470,6 +477,7 @@ impl StateSpaceFilter {
                 output_abstol: None,
                 candidate_valid: false,
                 candidate_seeds_history: false,
+                event_derivative: Vec::new(),
                 order: 0,
             });
         }
@@ -574,6 +582,7 @@ impl StateSpaceFilter {
             output_abstol: None,
             candidate_valid: false,
             candidate_seeds_history: false,
+            event_derivative: Vec::new(),
             order: 0,
         }
     }
@@ -656,8 +665,7 @@ impl StateSpaceFilter {
         coefficients: IntegrationCoefficients,
         work: &mut RealSolve,
     ) -> Result<f64, LaplaceError> {
-        self.candidate_valid = false;
-        self.candidate_seeds_history = false;
+        self.begin_evaluation();
         self.validate_structure()?;
         validate_integration_coefficients(coefficients)?;
         if !input.is_finite() {
@@ -758,8 +766,7 @@ impl StateSpaceFilter {
         input: f64,
         work: &mut RealSolve,
     ) -> Result<f64, LaplaceError> {
-        self.candidate_valid = false;
-        self.candidate_seeds_history = false;
+        self.begin_evaluation();
         let output = self.dc_equilibrium(input, work)?;
         if self.order != 0 {
             self.state.copy_from_slice(&work.rhs);
@@ -788,6 +795,25 @@ impl StateSpaceFilter {
             &self.state_prev
         };
         checked_state_output(&self.c, state, self.d, input)
+    }
+
+    /// On an isolated event image keep x fixed and update only the
+    /// outgoing derivative Ax + Bu. Direct feedthrough still follows u.
+    pub fn event_sample(&mut self, input: f64) -> Result<f64, LaplaceError> {
+        let output = self.static_dae_output(input)?;
+        if self.candidate_valid && !self.candidate_seeds_history {
+            let mut rate = std::mem::take(&mut self.event_derivative);
+            self.physical_derivative(&self.state, input, &mut rate)?;
+            self.event_derivative = rate;
+        }
+        Ok(output)
+    }
+
+    /// Transfer only the event derivative from this filter's image.
+    pub fn take_event_rate(&mut self, image: &mut Self) {
+        if self.candidate_valid && image.event_derivative.len() == self.order {
+            std::mem::swap(&mut self.event_derivative, &mut image.event_derivative);
+        }
     }
 
     /// The realization `(A, B, C, D)` this filter integrates in transient,
@@ -936,11 +962,15 @@ impl StateSpaceFilter {
                 self.derivative_prev.fill(0.0);
             } else {
                 self.state_older.clone_from(&self.state_prev);
-                self.derivative_prev.clone_from(&self.state_derivative);
+                let rate = if self.event_derivative.is_empty() {
+                    &self.state_derivative
+                } else {
+                    &self.event_derivative
+                };
+                self.derivative_prev.clone_from(rate);
             }
             self.state_prev.clone_from(&self.state);
-            self.candidate_valid = false;
-            self.candidate_seeds_history = false;
+            self.begin_evaluation();
         }
     }
 
@@ -957,6 +987,7 @@ impl StateSpaceFilter {
     pub fn begin_evaluation(&mut self) {
         self.candidate_valid = false;
         self.candidate_seeds_history = false;
+        self.event_derivative.clear();
     }
 
     /// Validate the candidate that would be committed, without mutation.
@@ -1030,8 +1061,7 @@ impl StateSpaceFilter {
         self.state.copy_from_slice(&checkpoint.state);
         self.state_derivative
             .copy_from_slice(&checkpoint.derivative);
-        self.candidate_valid = false;
-        self.candidate_seeds_history = false;
+        self.begin_evaluation();
     }
 
     fn step_checked(
@@ -1226,8 +1256,7 @@ impl StateSpaceFilter {
         self.state_prev.fill(0.0);
         self.state_older.fill(0.0);
         self.derivative_prev.fill(0.0);
-        self.candidate_valid = false;
-        self.candidate_seeds_history = false;
+        self.begin_evaluation();
     }
 
     /// Set initial state
@@ -1250,8 +1279,7 @@ impl StateSpaceFilter {
         self.state_prev.copy_from_slice(initial);
         self.state_older.copy_from_slice(initial);
         self.derivative_prev.fill(0.0);
-        self.candidate_valid = false;
-        self.candidate_seeds_history = false;
+        self.begin_evaluation();
         Ok(())
     }
 

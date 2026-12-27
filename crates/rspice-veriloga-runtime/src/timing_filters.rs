@@ -140,11 +140,32 @@ impl TransitionFilter {
         fall_time: f64,
     ) -> Result<StatefulEvaluation, String> {
         let (state, evaluation, refinement) =
-            self.candidate_evaluation(input, time, delay, rise_time, fall_time)?;
+            self.candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)?;
         self.candidate = state;
         self.candidate_refinement = refinement;
         self.candidate_valid = true;
         Ok(evaluation)
+    }
+
+    /// Sample an input change at a solved landing. The previous edge can
+    /// still be in flight, even when this is the first sample since it
+    /// began. Apply any instantaneous action at the landing without
+    /// advancing the committed queue or replacing the incoming candidate.
+    pub fn event_sample(
+        &self,
+        input: f64,
+        time: f64,
+        delay: f64,
+        rise_time: f64,
+        fall_time: f64,
+    ) -> Result<StatefulEvaluation, String> {
+        let start = if self.candidate_valid && self.candidate.time == time {
+            &self.candidate
+        } else {
+            &self.committed
+        };
+        self.candidate_evaluation(start, input, time, delay, rise_time, fall_time)
+            .map(|(_, evaluation, _)| evaluation)
     }
 
     /// Observe the settled trajectory without accepting an input change or
@@ -226,7 +247,7 @@ impl TransitionFilter {
         }
         match analysis_type {
             2 => self
-                .candidate_evaluation(input, time, delay, rise_time, fall_time)
+                .candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)
                 .map(|(_, evaluation, _)| evaluation.input_coefficient * input_derivative),
             0 | 1 | 3 | 4 => {
                 Self::validate_operands(input, time, delay, rise_time, fall_time)?;
@@ -240,6 +261,7 @@ impl TransitionFilter {
 
     fn candidate_evaluation(
         &self,
+        start: &TransitionState,
         input: f64,
         time: f64,
         delay: f64,
@@ -247,7 +269,7 @@ impl TransitionFilter {
         fall_time: f64,
     ) -> Result<(TransitionState, StatefulEvaluation, Option<f64>), String> {
         Self::validate_operands(input, time, delay, rise_time, fall_time)?;
-        let mut state = self.committed.clone();
+        let mut state = start.clone();
         if !state.initialized {
             state = TransitionState {
                 input,

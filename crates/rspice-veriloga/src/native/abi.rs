@@ -2113,7 +2113,9 @@ pub unsafe extern "C" fn rspice_laplace_step_native(
     let filters =
         unsafe { std::slice::from_raw_parts_mut(ctx.laplace_filters, ctx.laplace_filters_len) };
     let coefficients = state_integration_coefficients(ctx);
-    let result = if ctx.static_dae_probe != 0 || samples_landing(ctx) {
+    let result = if samples_landing(ctx) {
+        filters[filter_id].event_sample(input)
+    } else if ctx.static_dae_probe != 0 {
         filters[filter_id].static_dae_output(input)
     } else if ctx.analysis_type == 2 && coefficients.active {
         filters[filter_id].step_with_integration(input, coefficients)
@@ -3353,7 +3355,11 @@ pub unsafe extern "C" fn rspice_transition_state_native(
     let filters = unsafe {
         std::slice::from_raw_parts_mut(ctx.transition_filters, ctx.transition_filters_len)
     };
-    let result = if ctx.static_dae_probe != 0 {
+    let result = if samples_landing(ctx) {
+        filters[filter_id]
+            .event_sample(input, ctx.time, delay, rise_time, fall_time)
+            .map(|evaluation| evaluation.output)
+    } else if ctx.static_dae_probe != 0 {
         filters[filter_id]
             .static_dae_with_input_coefficient(input, ctx.time, delay, rise_time, fall_time)
             .map(|evaluation| evaluation.output)
@@ -3454,7 +3460,11 @@ pub unsafe extern "C" fn rspice_transition_derivative_native(
     }
     let filters =
         unsafe { std::slice::from_raw_parts(ctx.transition_filters, ctx.transition_filters_len) };
-    let result = if ctx.static_dae_probe != 0 {
+    let result = if samples_landing(ctx) {
+        filters[filter_id]
+            .event_sample(operands[0], ctx.time, operands[2], operands[3], operands[4])
+            .map(|evaluation| evaluation.input_coefficient * operands[1])
+    } else if ctx.static_dae_probe != 0 {
         filters[filter_id].static_dae_derivative(
             operands[0],
             operands[1],

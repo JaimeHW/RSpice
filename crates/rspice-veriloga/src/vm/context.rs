@@ -2708,13 +2708,13 @@ impl VmContext {
         for buffer in &mut self.delay_buffers {
             buffer.begin_evaluation();
         }
-        for filter in &mut self.transition_filters {
-            filter.begin_evaluation();
-        }
         for detector in &mut self.cross_detectors {
             detector.begin_evaluation();
         }
         if !sample {
+            for filter in &mut self.transition_filters {
+                filter.begin_evaluation();
+            }
             for filter in &mut self.slew_filters {
                 filter.begin_evaluation();
             }
@@ -3126,6 +3126,13 @@ impl VmContext {
         // without changing the solved interval's truncation estimate.
         self.event_integrals.clear();
         if pass.samples_landing() {
+            for (filter, image) in self
+                .laplace_filters
+                .iter_mut()
+                .zip(&mut pass.laplace_filters)
+            {
+                filter.take_event_rate(image);
+            }
             for &slot in integrals {
                 if self.state_candidate_valid.get(slot) != Some(&INTEGRATION_CANDIDATE_VALID) {
                     continue;

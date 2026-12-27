@@ -1628,8 +1628,13 @@ impl<'a> Vm<'a> {
                         .transition_filters
                         .resize_with(*filter_id + 1, Default::default);
                 }
+                let sample = self.context.samples_landing();
                 let filter = &mut self.context.transition_filters[*filter_id];
-                let result = if !self.context.evaluation_mode.dynamic_operators_enabled()
+                let result = if sample {
+                    filter
+                        .event_sample(input, time, delay, rise_time, fall_time)
+                        .map(|evaluation| evaluation.output)
+                } else if !self.context.evaluation_mode.dynamic_operators_enabled()
                     && matches!(self.context.analysis_type, 0..=4)
                 {
                     filter
@@ -1678,7 +1683,11 @@ impl<'a> Vm<'a> {
                 let filter = self.context.transition_filters.get(*filter_id).ok_or(
                     VmError::InvalidInstruction("missing transition derivative filter"),
                 )?;
-                let result = if !self.context.evaluation_mode.dynamic_operators_enabled()
+                let result = if self.context.samples_landing() {
+                    filter
+                        .event_sample(input, self.context.time, delay, rise_time, fall_time)
+                        .map(|evaluation| evaluation.input_coefficient * input_derivative)
+                } else if !self.context.evaluation_mode.dynamic_operators_enabled()
                     && matches!(self.context.analysis_type, 0..=4)
                 {
                     filter.static_dae_derivative(
@@ -2024,14 +2033,15 @@ impl<'a> Vm<'a> {
                     return Ok(());
                 }
                 let coefficients = self.context.state_integration_coefficients();
-                let dynamic = self.context.evaluation_mode.dynamic_operators_enabled()
-                    && !self.context.samples_landing();
+                let sample = self.context.samples_landing();
                 let filter = self
                     .context
                     .laplace_filters
                     .get_mut(*filter_id)
                     .ok_or(VmError::InvalidInstruction("missing laplace filter"))?;
-                let result = if !dynamic {
+                let result = if sample {
+                    filter.event_sample(input)
+                } else if !self.context.evaluation_mode.dynamic_operators_enabled() {
                     filter.static_dae_output(input)
                 } else if self.context.analysis_type == 2 && coefficients.active {
                     filter.step_with_integration(input, coefficients)
