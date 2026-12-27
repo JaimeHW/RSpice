@@ -861,6 +861,28 @@ fn ring_oscillator_period_matches_ngspice() {
 }
 
 #[test]
+fn nqs_deficit_at_equilibrium_does_not_load_high_impedance_nets() {
+    for (nqs, gmin) in [(0, "1e-12"), (1, "1e-12"), (1, "0")] {
+        let netlist = Netlist::parse(&format!(
+            "BSIM3 equilibrium\nVG in 0 .9\nRG in g 1e14\nVD d 0 1\n\
+             M1 d g 0 0 n W=1u L=180n NQSMOD={nqs}\n\
+             .model n NMOS(LEVEL=49 TOX=5n VTH0=.5)\n.options GMIN={gmin}\n.end\n"
+        ))
+        .unwrap();
+        let op = engine().run_dc_op(&netlist).unwrap();
+        assert!((op.try_voltage_named("g").unwrap() - 0.9).abs() < 1e-10);
+        for (vg, row) in engine()
+            .run_dc_sweep(&netlist, "vg", 0.7, 0.9, 0.1)
+            .unwrap()
+        {
+            assert!((row.try_voltage_named("g").unwrap() - vg).abs() < 1e-10);
+        }
+        let tran = engine().run_tran(&netlist, 10e-12, 1e-12).unwrap();
+        assert!((tran.try_voltage_waveform_named("g").unwrap()[0] - 0.9).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn nqsmod1_common_source_transient_matches_ngspice46() {
     // ngspice-46 console reference for the BSIM3 charge-deficit transient NQS
     // topology (`NQSMOD=1`, `ACNQSMOD=0`). Xyce 7.10's regression tree has

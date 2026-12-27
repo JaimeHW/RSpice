@@ -190,6 +190,15 @@ impl Engine {
         circuit.set_b3soi_operating_point_mode(true);
         circuit.set_xyce_memristor_operating_point_mode(true);
         circuit.set_semiconductor_junction_gmin(junction_gmin);
+        // The BSIM3 channel charge deficit relaxes to zero at equilibrium.
+        // Close this private row here, since the dynamic stamps supply their
+        // own relaxation equation. An empty row forces GMIN onto every net.
+        for mos in &circuit.bsim3v3.devices {
+            if mos.node_charge_deficit != 0 {
+                let row = mos.node_charge_deficit - 1;
+                matrix.add(row, row, 1.0);
+            }
+        }
         self.update_operating_point_nonlinear(circuit, matrix.team(), solution);
         if static_probe {
             circuit.update_bjt_static_linearizations(solution);
