@@ -24,7 +24,9 @@ fn deck(defaults: &DeviceModelDefaults, card: &str) -> String {
     let element = match defaults.spice_type {
         "D" => "D1 a 0 m",
         "NPN" | "PNP" => "Q1 a b 0 m",
-        "NMOS" | "PMOS" if defaults.level == Some(18) => "M1 a b 0 m",
+        // At L=L0 and W=W0 all four body-effect scaling terms vanish.
+        // Keep that instance for the size defaults and add a scaled one.
+        "NMOS" | "PMOS" if defaults.level == Some(18) => "M1 a b 0 m\nM2 a b 0 m L=50u W=200u",
         "NMOS" | "PMOS" => "M1 a b 0 0 m L=2u W=10u",
         "NJF" | "PJF" => "J1 a b 0 m",
         "NMF" | "PMF" | "NHFET" | "PHFET" => "Z1 a b 0 m",

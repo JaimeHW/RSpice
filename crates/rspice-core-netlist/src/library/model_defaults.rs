@@ -358,7 +358,7 @@ pub const DEVICE_MODEL_DEFAULTS: &[DeviceModelDefaults] = &[
         "PMOS",
         Some(18),
         "P-channel vertical power MOSFET (level 18)",
-        vdmos::VDMOS_LEVEL18_PMOS,
+        vdmos::VDMOS_LEVEL18,
     ),
     device(
         "NMOS",

@@ -778,7 +778,7 @@ impl Vdmos {
         if is_xyce_level18 {
             // Xyce LEVEL=18 defaults differ from RSpice's generic VDMOS
             // defaults; honor the UCCM model-card baseline before overrides.
-            self.vth = 0.0;
+            self.vth = self.normalized_threshold(0.0);
             self.lambda = 0.048;
             self.cgs0 = 0.0;
             self.cgd0 = 0.0;
