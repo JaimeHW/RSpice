@@ -332,6 +332,7 @@ define_messages! {
     SourceNavigatorIncludeLine => "line {line}",
     SourceNavigatorIncludeBuiltIn => "built-in",
     SourceNavigatorIncludeMissing => "not found",
+    SourceNavigatorNotIncluded => "not included",
     SourceNavigatorIncludeLookedFor => "{name} was not found. RSpice looked for it at:\n{places}\nand among the built-in headers.",
     SourceNavigatorOutline => "Outline",
     SourceNavigatorOutlineModule => "Module",

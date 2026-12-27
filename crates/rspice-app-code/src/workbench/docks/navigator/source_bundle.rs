@@ -364,7 +364,8 @@ impl RowSource<'_> {
 /// The rows of the Files section: the main file, then each include as the
 /// reading of the source reaches it, under the file that writes it. Before
 /// the source has been read, the includes the bundle records stand in for
-/// it, without their lines.
+/// it, without their lines. A file the source holds and nothing includes any
+/// more, as one with an unsaved edit is held, comes last.
 fn file_rows(
     bundle: &ProjectSourceBundle,
     read: Option<&rspice_veriloga::source_reading::SourceReading>,
@@ -384,6 +385,25 @@ fn file_rows(
         }
         None => walk_edges(&source, root, 1, &mut vec![root.to_owned()], &mut rows),
     }
+    let left_out = bundle
+        .files()
+        .iter()
+        .map(crate::state::ProjectSourceFile::logical_path)
+        .filter(|path| {
+            !bundle.is_build_profile(path)
+                && !rows.iter().any(|row| match &row.target {
+                    FileTarget::File(listed) => {
+                        crate::state::project_source_paths_equal(listed, path)
+                    }
+                    FileTarget::BuiltIn(_) | FileTarget::Missing => false,
+                })
+        })
+        .map(|path| FileRow {
+            meta: Some(messages.text(MessageId::SourceNavigatorNotIncluded)),
+            ..source.file(path, 0, None)
+        })
+        .collect::<Vec<_>>();
+    rows.extend(left_out);
     rows
 }
 
