@@ -191,6 +191,38 @@ fn invalid_package_layouts_are_checked_even_if_not_imported() {
 }
 
 #[test]
+fn named_fields_keep_declared_bounds_and_scalar_rank_in_queries() {
+    let source = r#"module m;
+        typedef struct packed {
+            logic [15:8] f;
+            logic signed [-2:2] a;
+            logic [3:3] one;
+            bit flag;
+        } s_t;
+        s_t s;
+        s_t slots[2];
+        localparam LEFT=$left(s.f), RIGHT=$right(s.f);
+        logic [9:0] checks;
+        int calls, dim;
+        function automatic int row(); calls=calls+1; return 0; endfunction
+        initial begin
+            calls=0; dim=1; checks=0;
+            checks[9]=LEFT==15 && RIGHT==8 && $left(s.f)==15 && $right(s.f)==8;
+            checks[8]=$size(s.f)==8 && $low(s.f)==8 && $high(s.f)==15 && $increment(s.f)==1;
+            checks[7]=$left(s.a,dim)==-2 && $right(s.a,dim)==2 && $increment(s.a)==-1;
+            checks[6]=$low(s.a)==-2 && $high(s.a)==2 && $size(s.a)==5;
+            checks[5]=$bits(s.a)==5 && $dimensions(s.a)==1 && $unpacked_dimensions(s.a)==0;
+            checks[4]=$dimensions(s.flag)==0 && $dimensions(s.one)==1 && $left(s.one)==3;
+            checks[3]=$bits(s.f[dim])==1 && $dimensions(s.f[dim])==0;
+            checks[2]=$bits(slots[row()].f)==8 && $left(slots[row()].a)==-2;
+            checks[1]=$right(slots[row()].one)==3 && $unpacked_dimensions(slots[row()].f)==0;
+            checks[0]=calls==0;
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["1111111111"]);
+}
+
+#[test]
 fn member_subscripts_respect_both_guards_across_a_word() {
     let source = r#"module m;
         typedef struct packed {logic hi; logic [64:0] field; logic lo;} packet_t;

@@ -1288,6 +1288,9 @@ impl Unroller<'_> {
                 {
                     self.rename(&mut selector.value);
                 }
+                if let Some(access) = self.aggregates {
+                    access.query(function);
+                }
                 for argument in &mut function.args {
                     self.substitute(argument);
                 }

@@ -144,6 +144,18 @@ impl<'a> Access<'a> {
             self.check(layout.pattern(&mut cast.operand, None));
         }
     }
+    /// A member's declared type has its original bounds, whereas a slice of
+    /// the backing vector is normalized to [width-1:0]. The selector of an
+    /// unpacked element isn't evaluated by an object query.
+    pub(crate) fn query(&self, function: &mut SystemFunction) {
+        if function.is_object_query()
+            && let Some(Expression::Identifier(id)) = function.args.first_mut()
+            && let Some(member) = self.fields.get(&id.name)
+        {
+            id.name = member.layout.key.clone();
+        }
+    }
+
     pub(crate) fn read(&self, expr: &mut Expression) {
         if let Expression::ArrayLiteral(a) = expr
             && a.keys.is_some()
