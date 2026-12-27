@@ -12030,7 +12030,10 @@ impl Engine {
                         // Reassemble once with the same bounded exact-sum
                         // fallback used at bias. A true singularity stays
                         // singular and follows the usual rejection path.
-                        if matches!(e, rspice_matrix::SolverError::SingularMatrix)
+                        let lost_pivot = matches!(e, rspice_matrix::SolverError::SingularMatrix)
+                            || (matches!(e, rspice_matrix::SolverError::InaccurateSolution(_))
+                                && matrix.unsettled_correction().is_some());
+                        if lost_pivot
                             && size <= Self::largest_certified_transient_solve()
                             && !circuit.capacitors.is_empty()
                             && !matrix.extends_unsettled_solves()
