@@ -52,10 +52,18 @@ pub(super) fn select_outputs(artifact: &CanonicalIrArtifact) -> Vec<(usize, Outp
 
 /// The `OUTPUTS` table: one descriptor per reported variable.
 pub(super) fn descriptor_table(variables: &[OutputVariable], runtime_path: &str) -> String {
-    let mut out = format!(
-        "    pub const OUTPUTS: [{runtime_path}::GeneratedVerilogAOutputDescriptor; {}] = [\n",
+    // A model may expose hundreds of outputs. Bind the runtime types
+    // once per module so every row contains just the descriptor data.
+    let mut out = format!("use {runtime_path}::GeneratedVerilogAOutputDescriptor as Output;\n");
+    if !variables.is_empty() {
+        out.push_str(&format!(
+            "use {runtime_path}::GeneratedVerilogAOutputScaling as Scaling;\n"
+        ));
+    }
+    out.push_str(&format!(
+        "\nimpl Instance {{\n    pub const OUTPUTS: [Output; {}] = [\n",
         variables.len()
-    );
+    ));
     for variable in variables {
         let scaling = match variable.scaling {
             HirOutputScaling::Unscaled => "Unscaled",
@@ -63,11 +71,11 @@ pub(super) fn descriptor_table(variables: &[OutputVariable], runtime_path: &str)
             HirOutputScaling::Divide => "Divide",
         };
         out.push_str(&format!(
-            "        {runtime_path}::GeneratedVerilogAOutputDescriptor {{ name: {:?}, units: {:?}, description: {:?}, scaling: {runtime_path}::GeneratedVerilogAOutputScaling::{scaling} }},\n",
+            "        Output {{ name: {:?}, units: {:?}, description: {:?}, scaling: Scaling::{scaling} }},\n",
             variable.name, variable.units, variable.description
         ));
     }
-    out.push_str("    ];\n");
+    out.push_str("    ];\n}\n");
     out
 }
 
