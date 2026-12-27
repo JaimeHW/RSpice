@@ -297,6 +297,29 @@ impl Parser<'_> {
             ));
         }
         type_arguments(&mut arguments, &mut variables, &mut digital_variables);
+        // Earlier formal references need a callee frame, otherwise a
+        // caller or package variable could accidentally supply their value.
+        for (position, argument) in arguments.iter().enumerate() {
+            let Some(default) = &argument.default else {
+                continue;
+            };
+            let mut reference = None;
+            crate::ast::visit_expression(default, &mut |expr| {
+                if let Some(name) = super::generate::default_read(expr)
+                    && arguments[..position].iter().any(|a| a.name == *name)
+                {
+                    reference = Some((name.clone(), expr.span()));
+                }
+            });
+            if let Some((name, span)) = reference {
+                return Err(ParseError::new(
+                    ParseErrorKind::SvRefused(format!(
+                        "a default argument referring to earlier formal `{name}` is not supported"
+                    )),
+                    span,
+                ));
+            }
+        }
 
         let end = if is_task {
             TokenKind::Endtask
@@ -503,6 +526,7 @@ impl Parser<'_> {
             let dynamic_array = self.parse_dynamic_array_suffix(&name)?;
             let (direction, ty) = current.clone().expect("set above");
             arguments.push(DigitalRoutineArgument {
+                default: self.routine_default(direction, dynamic_array)?,
                 direction,
                 ty,
                 name,
@@ -528,6 +552,7 @@ impl Parser<'_> {
             let name: SmolStr = self.expect_identifier("argument name")?.into();
             let dynamic_array = self.parse_dynamic_array_suffix(&name)?;
             arguments.push(DigitalRoutineArgument {
+                default: self.routine_default(direction, dynamic_array)?,
                 direction,
                 ty: ty.clone(),
                 name,
@@ -706,19 +731,91 @@ impl Parser<'_> {
         }))
     }
 
+    fn routine_default(
+        &mut self,
+        direction: PortDirection,
+        dynamic: bool,
+    ) -> Result<Option<Box<Expression>>, ParseError> {
+        if self.language != SourceLanguage::SystemVerilog || !self.check(TokenKind::Assign_) {
+            return Ok(None);
+        }
+        if direction != PortDirection::Input || dynamic {
+            return Err(self.error(ParseErrorKind::SvRefused(
+                "only scalar and packed input arguments support default expressions".into(),
+            )));
+        }
+        self.last_routine_default = Some(self.current_span().start);
+        self.advance();
+        self.parse_expression().map(Box::new).map(Some)
+    }
+
+    /// IEEE 1800-2017 sections 13.5.2–13.5.3. Keep source positions for
+    /// errors and defer formal lookup until package imports have been bound.
+    pub(super) fn parse_routine_actuals(
+        &mut self,
+        site: Span,
+    ) -> Result<Vec<Expression>, ParseError> {
+        if self.language != SourceLanguage::SystemVerilog {
+            return self.parse_arg_list();
+        }
+        self.expect(TokenKind::LParen)?;
+        let mut args = Vec::new();
+        let mut names = Vec::new();
+        let mut omitted = false;
+        if !self.check(TokenKind::RParen) {
+            loop {
+                if self.match_token(TokenKind::Dot) {
+                    let span = self.current_span();
+                    let name = self.expect_identifier("routine argument name")?;
+                    self.expect(TokenKind::LParen)?;
+                    let value = if self.check(TokenKind::RParen) {
+                        Expression::NullArgument(span)
+                    } else {
+                        self.parse_expression()?
+                    };
+                    self.expect(TokenKind::RParen)?;
+                    names.push((name.into(), span));
+                    args.push(value);
+                } else if !names.is_empty() {
+                    return Err(self.error(ParseErrorKind::SvRefused(
+                        "a positional argument cannot follow a named argument".into(),
+                    )));
+                } else if self.check(TokenKind::Comma) || self.check(TokenKind::RParen) {
+                    omitted = true;
+                    args.push(Expression::NullArgument(self.current_span()));
+                } else {
+                    args.push(self.parse_expression()?);
+                }
+                if !self.match_token(TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RParen)?;
+        if omitted || !names.is_empty() {
+            self.named_arguments
+                .insert(site.start, names.into_boxed_slice());
+        }
+        Ok(args)
+    }
+
     /// `name;` or `name(args);`, told from an assignment by what follows the
     /// name. Returns `None` with the cursor restored when it is not one.
     pub(super) fn try_parse_task_enable(&mut self) -> Result<Option<DigitalStatement>, ParseError> {
         let saved = self.pos;
         let start = self.current_span();
-        let Ok(name) = self.parse_reference_name("task name") else {
+        let name = if self.scoped_name_follows() {
+            self.parse_type_ref()?.written().into()
+        } else if let Ok(name) = self.parse_reference_name("task name") {
+            name
+        } else {
             self.pos = saved;
             return Ok(None);
         };
         let args = if self.check(TokenKind::Semicolon) {
             Vec::new()
         } else if self.check(TokenKind::LParen) {
-            self.parse_arg_list()?
+            self.parse_routine_actuals(start)?
         } else {
             self.pos = saved;
             return Ok(None);

@@ -49,7 +49,9 @@ impl Parser<'_> {
                 TokenKind::Parameter | TokenKind::Localparam => {
                     package.parameters.extend(self.parse_parameter(&[])?);
                 }
-                TokenKind::Function => package.functions.push(self.parse_digital_routine()?),
+                TokenKind::Function | TokenKind::Task => {
+                    package.functions.push(self.parse_digital_routine()?);
+                }
                 TokenKind::Semicolon => {
                     self.advance();
                 }
@@ -90,10 +92,6 @@ impl Parser<'_> {
                 "a variable in package `{package}`: package variables are not supported; a \
                  package here holds nettypes, parameters and imports (IEEE 1800-2017 section \
                  26.2)"
-            ),
-            (TokenKind::Task, _) => format!(
-                "a task in package `{package}`: a package task is not supported; a package \
-                 here holds types, parameters, imports and functions"
             ),
             _ => return self.unsupported_current("package item"),
         };

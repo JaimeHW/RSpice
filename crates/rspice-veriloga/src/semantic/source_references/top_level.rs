@@ -192,6 +192,7 @@ impl Resolver {
                 .iter()
                 .map(|argument| {
                     Ok(DigitalRoutineArgument {
+                        default: None,
                         direction: argument.direction,
                         ty: close(&argument.ty)?,
                         name: argument.name.clone(),

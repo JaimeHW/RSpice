@@ -18,6 +18,9 @@ pub(crate) use walk::{visit_expression, visit_expression_while};
 /// A complete Verilog-A source file
 #[derive(Debug, Clone)]
 pub struct SourceFile {
+    /// Named arguments are a contiguous suffix. Bind these once, after
+    /// imports are known, without growing every expression in the AST.
+    pub(crate) named_arguments: NamedArguments,
     /// All items in the file (modules, disciplines, natures)
     pub items: Vec<Item>,
     /// `config` declarations, in source order (IEEE 1364-2005 section 13.3).
@@ -3752,6 +3755,8 @@ pub enum DigitalRoutineValueKind {
 /// One argument of a task or function, in declaration order.
 #[derive(Debug, Clone)]
 pub struct DigitalRoutineArgument {
+    /// SystemVerilog default evaluated when an input is omitted.
+    pub default: Option<Box<Expression>>,
     pub direction: PortDirection,
     pub ty: DigitalRoutineType,
     pub name: SmolStr,
@@ -3762,6 +3767,8 @@ pub struct DigitalRoutineArgument {
     pub dynamic_array: bool,
     pub span: Span,
 }
+
+pub(crate) type NamedArguments = std::collections::BTreeMap<u32, Box<[(SmolStr, Span)]>>;
 
 /// A `task` or `function` declared in a module (IEEE 1364-2005 section 10).
 #[derive(Debug, Clone)]

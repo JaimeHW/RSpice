@@ -36,6 +36,9 @@
 //! lowering. Local constants are available to nested generate schemes; local
 //! storage, branches and analog functions remain independent per occurrence.
 
+mod calls;
+pub(crate) use calls::bind_routine_calls;
+pub(super) use calls::{bind_before_generate, default_read};
 mod hierarchy;
 mod packed;
 mod scope;
@@ -345,6 +348,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
 
     let mut unroller = Unroller {
         aggregates: None,
+        calls: None,
         package_name: None,
         packed: Default::default(),
         packed_error: Default::default(),
@@ -479,6 +483,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     let mut next_process_id = 0;
     let mut unroller = Unroller {
         aggregates: None,
+        calls: None,
         package_name: None,
         packed: Default::default(),
         packed_error: Default::default(),
@@ -580,6 +585,7 @@ impl<'a> Unroller<'a> {
     fn for_bindings(next_process_id: &'a mut u32) -> Self {
         Unroller {
             aggregates: None,
+            calls: None,
             package_name: None,
             packed: Default::default(),
             packed_error: Default::default(),
@@ -601,6 +607,7 @@ impl<'a> Unroller<'a> {
 
 struct Unroller<'a> {
     aggregates: Option<&'a Access<'a>>,
+    calls: Option<&'a calls::Bindings<'a>>,
     package_name: Option<&'a dyn Fn(&mut SmolStr)>,
     packed: HashMap<SmolStr, packed::Shape>,
     packed_error: std::cell::RefCell<Option<ParseError>>,
@@ -1035,6 +1042,9 @@ impl Unroller<'_> {
         }
         for argument in &mut routine.arguments {
             self.substitute_range(&mut argument.ty.range);
+            if let Some(value) = &mut argument.default {
+                self.substitute(value);
+            }
         }
         let locals: Vec<SmolStr> =
             routine
@@ -1228,6 +1238,9 @@ impl Unroller<'_> {
                 self.qualify_noise_label(call);
                 for argument in &mut call.args {
                     self.substitute(argument);
+                }
+                if let Some(calls) = self.calls {
+                    calls.bind(self, &call.name, &mut call.args, call.span);
                 }
             }
             Expression::SystemFunction(function) => {
@@ -1510,6 +1523,9 @@ impl Unroller<'_> {
                 self.rename(&mut enable.name);
                 for argument in &mut enable.args {
                     self.substitute(argument);
+                }
+                if let Some(calls) = self.calls {
+                    calls.bind(self, &enable.name, &mut enable.args, enable.span);
                 }
             }
             DigitalStatement::Fork(block) => {

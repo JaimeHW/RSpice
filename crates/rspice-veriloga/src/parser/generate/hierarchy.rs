@@ -321,6 +321,9 @@ impl Unroller<'_> {
         let constants_len = self.constants.definitions.len();
         let genvars_len = self.genvars.len();
         let mut rewritten = Module::new(module.name.clone(), module.span);
+        // The root routines are rewritten in place below. Do not visit a
+        // throwaway copy, which would apply a binding callback twice.
+        let mut routines = std::mem::take(&mut module.digital_routines);
         self.expand_items(module, &mut rewritten, false);
         macro_rules! replace { ($($field:ident),*) => { $(module.$field = rewritten.$field;)* }; }
         replace!(
@@ -342,7 +345,13 @@ impl Unroller<'_> {
         // A task or function body names other scopes as a process body does
         // (IEEE 1364-2005 section 12.5); it is declared only at module level,
         // so it is rewritten in place.
-        let mut routines = std::mem::take(&mut module.digital_routines);
+        if self.calls.is_some() {
+            replace!(net_delays, gate_arrays);
+            for (original, bound) in module.defparams.iter_mut().zip(rewritten.defparams) {
+                original.indices = bound.indices;
+                original.value = bound.value;
+            }
+        }
         for routine in &mut routines {
             self.substitute_routine(routine);
         }

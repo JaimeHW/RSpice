@@ -32,7 +32,7 @@ mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
-pub(crate) use generate::{bind_package_routine, rewrite_aggregate_accesses};
+pub(crate) use generate::{bind_package_routine, bind_routine_calls, rewrite_aggregate_accesses};
 pub(crate) use paramset::PARAMSET_OVERLOAD_MARK;
 
 /// Declared attributes carried forward to the bare names that follow a typed
@@ -90,6 +90,8 @@ pub struct Parser<'a> {
     /// not declared an array keeps the hierarchical reading.
     dynamic_arrays: Vec<SmolStr>,
     parameter_scopes: digital_routines::ParameterScopes,
+    named_arguments: NamedArguments,
+    last_routine_default: Option<u32>,
     icarus_extensions: bool,
 }
 
@@ -139,6 +141,8 @@ impl<'a> Parser<'a> {
             elaborates: true,
             dynamic_arrays: Vec::new(),
             parameter_scopes: Default::default(),
+            named_arguments: Default::default(),
+            last_routine_default: None,
             icarus_extensions: false,
         }
     }
@@ -525,6 +529,7 @@ impl<'a> Parser<'a> {
 
         let end_span = self.previous_span();
         Ok(SourceFile {
+            named_arguments: std::mem::take(&mut self.named_arguments),
             items,
             configs,
             library_order: self.library_order.take(),
@@ -1047,11 +1052,21 @@ impl<'a> Parser<'a> {
             scope_rules::reject_block_name_collisions(&module)?;
             return Ok(module);
         }
-        let template = (!module.generates.is_empty()
+        let needs_template = !module.generates.is_empty()
             || !module.packed_rows.is_empty()
             || !module.hierarchical_names.is_empty()
-            || generate::declares_instance_arrays(&module))
-        .then(|| {
+            || generate::declares_instance_arrays(&module);
+        if needs_template && module.language == SourceLanguage::SystemVerilog {
+            let extent = module.span.start..module.span.end;
+            if self
+                .last_routine_default
+                .is_some_and(|site| extent.contains(&site))
+                || self.named_arguments.range(extent).next().is_some()
+            {
+                generate::bind_before_generate(&mut module, &mut self.named_arguments)?;
+            }
+        }
+        let template = needs_template.then(|| {
             Box::new(GenerateTemplate {
                 defparams: Vec::new(),
                 module: module.clone(),
@@ -4679,7 +4694,7 @@ impl<'a> Parser<'a> {
                     }
 
                     // Regular function call
-                    let args = self.parse_arg_list()?;
+                    let args = self.parse_routine_actuals(start)?;
                     return Ok(Expression::Call(CallExpr {
                         resolved_builtin: false,
                         name,
@@ -4783,7 +4798,7 @@ impl<'a> Parser<'a> {
 
                 // Check if it's a function call
                 if self.check(TokenKind::LParen) {
-                    let args = self.parse_arg_list()?;
+                    let args = self.parse_routine_actuals(start)?;
                     return Ok(Expression::Call(CallExpr {
                         resolved_builtin: false,
                         name: name.into(),

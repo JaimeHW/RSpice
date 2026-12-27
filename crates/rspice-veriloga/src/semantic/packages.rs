@@ -85,6 +85,11 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
                 .splice(0..0, added.iter().cloned());
         }
         module.localparams.splice(0..0, added);
+        // Bind before evaluating any widths that depend on a function call.
+        crate::parser::bind_routine_calls(module, &source.named_arguments)?;
+        if let Some(template) = &mut module.generate_template {
+            crate::parser::bind_routine_calls(&mut template.module, &source.named_arguments)?;
+        }
         aggregates::specialize(module)?;
     }
     Ok(())
@@ -139,6 +144,7 @@ impl Declared<'_> {
             Self::Nettype(_) => "a nettype",
             Self::Typedef(_) => "a data type",
             Self::Parameter(_) => "a parameter",
+            Self::Routine(routine) if !routine.is_function() => "a task",
             Self::Routine(_) => "a function",
         }
     }

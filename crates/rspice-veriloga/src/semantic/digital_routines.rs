@@ -105,8 +105,15 @@ impl SemanticAnalyzer {
     ) -> Vec<AnalyzedDigitalRoutine> {
         let mut analyzed = Vec::new();
         for routine in &module.digital_routines {
-            let scope = self.routine_scope(routine);
+            // A supplied value does not excuse an invalid declaration. Check
+            // the defaults in their defining scope, before entering the body.
             self.digital_scopes.clear();
+            for argument in &routine.arguments {
+                if let Some(default) = &argument.default {
+                    self.check_digital_expression(default, signals, index);
+                }
+            }
+            let scope = self.routine_scope(routine);
             self.digital_scopes.push(scope);
             if routine.is_function() {
                 self.check_function_restrictions(routine);
