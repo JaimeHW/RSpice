@@ -138,6 +138,7 @@ pub struct HdlVariable {
     pub real: bool,
     /// `[msb:lsb]` as declared, for a vector; a scalar and a real have none.
     pub range: Option<(i64, i64)>,
+    pub coding: crate::xspice::WordCoding,
 }
 
 impl HdlVariable {
@@ -302,6 +303,7 @@ impl MixedSignalHost {
             identifier,
             real,
             range,
+            coding: super::BoundaryBus::coding_for(signal),
         }
     }
 

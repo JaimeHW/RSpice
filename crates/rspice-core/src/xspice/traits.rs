@@ -155,26 +155,7 @@ pub enum PortDirection {
     InOut,
 }
 
-/// How a bus's words read as numbers. A converter knows its word is a
-/// binary code, straight or two's complement; most declarers do not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WordCoding {
-    /// The declarer does not say.
-    #[default]
-    Unstated,
-    /// An unsigned binary number.
-    Unsigned,
-    /// A signed number in two's complement.
-    TwosComplement,
-}
-
-impl WordCoding {
-    /// Whether the declarer said nothing.
-    pub fn is_unstated(&self) -> bool {
-        *self == Self::Unstated
-    }
-}
+pub use crate::event_net::WordCoding;
 
 /// How a code model's digital vector port reads as one word: the bus a run
 /// declares over its bits.

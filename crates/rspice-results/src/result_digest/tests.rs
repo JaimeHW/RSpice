@@ -120,6 +120,65 @@ fn stb_circuit_modes_and_unavailability_participate_in_the_digest() {
 }
 
 #[test]
+fn bus_word_identity_preserves_uncoded_bytes_and_binds_sign_and_order() {
+    use crate::events::{DigitalBusEvidence, WordCoding};
+    let writer = || ResultDigestWriter::new("test-bus-coding", ResultDigestEncoding::CURRENT);
+    let bus = |name: &str| DigitalBusEvidence {
+        name: name.into(),
+        msb: 0,
+        lsb: 1,
+        members: vec![format!("{name}0"), format!("{name}1")],
+        source: DigitalBusSourceEvidence::Engine,
+        coding: WordCoding::Unstated,
+    };
+    let digest = |buses: &[DigitalBusEvidence]| {
+        let mut writer = writer();
+        encode_result_payload(
+            &mut writer,
+            &AnalysisResultPayload::TransientEvents {
+                digital_traces: vec![],
+                real_traces: vec![],
+                digital_buses: buses.to_vec(),
+                voltage_impulses: None,
+                current_impulses: None,
+                hdl_sources: vec![],
+            },
+        );
+        writer.finish()
+    };
+    let mut old = writer();
+    old.u8(7);
+    old.option::<()>(None, |_, _| unreachable!());
+    old.sequence(0);
+    old.sequence(0);
+    old.sequence(2);
+    for name in ["a", "b"] {
+        old.string(name);
+        old.i64(0);
+        old.i64(1);
+        old.sequence(2);
+        old.string(&format!("{name}0"));
+        old.string(&format!("{name}1"));
+        old.u8(0);
+    }
+    let mut buses = [bus("a"), bus("b")];
+    let plain = digest(&buses);
+    assert_eq!(plain, old.finish());
+    buses[0].coding = WordCoding::Unsigned;
+    let unsigned = digest(&buses);
+    buses[0].coding = WordCoding::TwosComplement;
+    let signed = digest(&buses);
+    assert_ne!(plain, unsigned);
+    assert_ne!(plain, signed);
+    assert_ne!(signed, unsigned);
+    buses[0].members.reverse();
+    assert_ne!(signed, digest(&buses));
+    buses[0] = bus("a");
+    buses[1].coding = WordCoding::TwosComplement;
+    assert_ne!(signed, digest(&buses));
+}
+
+#[test]
 fn current_impulse_derivatives_participate_in_authenticated_identity() {
     let point = rspice_core::CurrentImpulseDerivative {
         time: 0.3,

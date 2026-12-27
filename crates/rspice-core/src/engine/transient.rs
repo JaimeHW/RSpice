@@ -1744,6 +1744,7 @@ fn transient_sample_buses(
             msb: bus.msb,
             lsb: bus.lsb,
             members,
+            coding: bus.coding,
         });
     }
     Ok(resolved)
@@ -1790,7 +1791,8 @@ fn mixed_module_bus_declarations(
                         "mixed boundary bus '{}' is not a well-formed declaration: {error}",
                         bus.name
                     ))
-                })?,
+                })?
+                .with_coding(bus.coding),
         );
     }
     Ok(declarations)
@@ -21740,13 +21742,15 @@ mod bus_retention_tests {
     #[test]
     fn a_declaration_naming_a_node_the_circuit_does_not_have_is_refused_for_the_hook() {
         let names = node_names();
+        let coding = crate::xspice::WordCoding::TwosComplement;
         assert_eq!(
-            transient_sample_buses(&[data_bus()], &names),
+            transient_sample_buses(&[data_bus().with_coding(coding)], &names),
             Ok(vec![TransientDigitalBus {
                 name: "DATA".to_string(),
                 msb: 3,
                 lsb: 0,
                 members: vec![1, 2, 3, 4],
+                coding,
             }]),
             "the hook keys by node id, one-based, in declaration order"
         );

@@ -1432,6 +1432,20 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                 }
                 writer.u8(digital_bus_source_tag(bus.source));
             }
+            // Include the bus position in this extension, and keep the
+            // original encoding whenever no word declares a numeric type.
+            if digital_buses.iter().any(|bus| !bus.coding.is_unstated()) {
+                use crate::events::WordCoding;
+                writer.string("digital-bus-coding-v1");
+                writer.sequence(digital_buses.len());
+                for bus in digital_buses {
+                    writer.u8(match bus.coding {
+                        WordCoding::Unstated => 0,
+                        WordCoding::Unsigned => 1,
+                        WordCoding::TwosComplement => 2,
+                    });
+                }
+            }
             // A typed extension, so every result without a source map keeps
             // the digest it had before the map was retained.
             if !hdl_sources.is_empty() {

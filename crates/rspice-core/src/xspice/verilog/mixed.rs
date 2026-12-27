@@ -1275,6 +1275,22 @@ pub struct BoundaryBus {
     pub lsb: i64,
     /// Circuit-node ids of the members, declared MSB first.
     pub members: Vec<usize>,
+    pub coding: crate::xspice::WordCoding,
+}
+
+impl BoundaryBus {
+    pub(crate) fn coding_for(
+        signal: &rspice_veriloga::canonical_ir::digital::DigitalSignal,
+    ) -> crate::xspice::WordCoding {
+        use crate::xspice::WordCoding;
+        if !signal.sv_word {
+            WordCoding::Unstated
+        } else if signal.signed {
+            WordCoding::TwosComplement
+        } else {
+            WordCoding::Unsigned
+        }
+    }
 }
 
 /// The solver inputs the host pushes into the analog device before it is

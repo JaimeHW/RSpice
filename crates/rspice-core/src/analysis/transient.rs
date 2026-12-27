@@ -1199,8 +1199,7 @@ pub struct DigitalBusDeclaration {
     pub coding: WordCoding,
 }
 
-/// How a bus's words read as numbers. The code models that state a word's
-/// coding own the type, so it lives beside them.
+/// The numeric interpretation of the bus, shared with the live observer.
 pub use crate::xspice::WordCoding;
 
 impl DigitalBusDeclaration {

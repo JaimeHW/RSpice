@@ -114,6 +114,11 @@ pub struct TransientDigitalBusSample {
     /// Member node names, declared MSB first — the engine's node ids resolved
     /// through the run's node table, because a live viewer holds names.
     pub members: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "rspice_core::engine::WordCoding::is_unstated"
+    )]
+    pub coding: rspice_core::engine::WordCoding,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -408,6 +413,7 @@ impl LiveTransientPublisher {
                 msb: bus.msb,
                 lsb: bus.lsb,
                 members,
+                coding: bus.coding,
             });
         }
         published.buses = true;

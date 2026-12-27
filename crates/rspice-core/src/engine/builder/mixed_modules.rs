@@ -652,6 +652,7 @@ fn classify_boundary_ports(
                 msb,
                 lsb,
                 members: terminal_nodes[first..first + bits.len()].to_vec(),
+                coding: BoundaryBus::coding_for(signal),
             });
         }
     }

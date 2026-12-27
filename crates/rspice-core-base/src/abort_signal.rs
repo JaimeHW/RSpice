@@ -96,6 +96,8 @@ pub struct TransientDigitalBus {
     pub lsb: i64,
     /// Member node ids in declaration order, declared MSB first.
     pub members: Vec<crate::NodeId>,
+    /// The numeric interpretation declared for these bits, if any.
+    pub coding: crate::event_net::WordCoding,
 }
 
 /// An accepted event change on its own physical time axis.

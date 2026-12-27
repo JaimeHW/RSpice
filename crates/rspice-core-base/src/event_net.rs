@@ -14,6 +14,27 @@
 //! `analysis::transient` re-exports all three, which is where every
 //! frontend still spells them.
 
+/// How a bus's words read as numbers. Shared by mixed ports, converter
+/// models, live observations and retained results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordCoding {
+    /// The declarer does not say.
+    #[default]
+    Unstated,
+    /// An unsigned binary number.
+    Unsigned,
+    /// A signed number in two's complement.
+    TwosComplement,
+}
+
+impl WordCoding {
+    /// Whether the declarer said nothing.
+    pub fn is_unstated(&self) -> bool {
+        *self == Self::Unstated
+    }
+}
+
 /// Which event domain resolves a net that the analog system does not.
 ///
 /// The two domains publish their values under different spellings, so the
