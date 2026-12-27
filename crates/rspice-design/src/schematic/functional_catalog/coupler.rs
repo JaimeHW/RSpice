@@ -63,7 +63,7 @@ const COUPLER_PARAMETERS: &[FunctionalParameter] = &[
         "Directivity",
         "dB",
         "100",
-        "How far ISO lies below CPL. A 90° coupler reaches it at the centre frequency.",
+        "How far ISO lies below CPL. A 90° coupler reaches it at the centre frequency. A finite directivity also makes every port reflect a little: at 20 dB the return loss is 23 dB for a 3 dB coupler and 60 dB for a 20 dB one.",
     ),
     number(
         "LOSS",
@@ -77,7 +77,7 @@ const COUPLER_PARAMETERS: &[FunctionalParameter] = &[
         "Port impedance",
         "Ω",
         "50",
-        "Impedance that every port is matched to.",
+        "Impedance that every port is matched to, as far as the directivity allows.",
     ),
 ];
 

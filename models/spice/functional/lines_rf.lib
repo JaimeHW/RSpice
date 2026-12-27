@@ -44,8 +44,9 @@ TO O1 0 O2 0 Z0={ZREF*sqrt((1-c)/(1+c))} TD={(1-dl)/(4*F0)}
 * Directional coupler. Pins: IN THRU CPL ISO. Passes the power entering at IN
 * on to THRU and couples a set part of it to CPL alike at every frequency, in
 * phase with THRU at PHASE=0 and opposite at PHASE=180; each pin is a port
-* against ground. The four modes of a real scattering matrix, each a
-* resistance behind ideal transformers. Every path loses LOSS in matched pads
+* against ground. The four modes of a real scattering matrix, two shorted and
+* two open, behind ideal transformers: a finite directivity reflects a little
+* at every port, and nothing is lost. Every path loses LOSS in matched pads
 * at the ports. The waves into CPL and ISO are held to add up to less than the
 * one into IN, so all of it is passive.
 .subckt RSPICE_FN_COUPLER_FLAT IN THRU CPL ISO COUPLING=20 PHASE=0 DIRECTIVITY=100 LOSS=0 ZREF=50
@@ -63,22 +64,19 @@ RB1 M1 F1 {rs/2}
 RB2 M2 F2 {rs/2}
 RB3 M3 F3 {rs/2}
 RB4 M4 F4 {rs/2}
-.param sg={if(PHASE==0,1,-1)} t={sqrt(1-(c*(1+d))**2)} r={sqrt(t*t+(c*(1-d))**2)}
+.param sg={if(PHASE==0,1,-1)} t={sqrt(1-(c*(1+d))**2)} u={sqrt(1-(c*(1-d))**2)}
 .param ca={h*sqrt((1+t)/2)} sa={sg*h*c*(1+d)/(2*sqrt((1+t)/2))}
-.param cb={h*sqrt((1+t/r)/2)} sb={sg*h*c*(1-d)/r/(2*sqrt((1+t/r)/2))}
+.param cb={h*sqrt((1+u)/2)} sb={sg*h*c*(1-d)/(2*sqrt((1+u)/2))}
 EF1 N1 0 POLY(4) F1 0 F2 0 F3 0 F4 0 0 {ca} {-ca} {-sa} {-sa}
 RN1 N1 S1 1u NOISY=0
 VF1 S1 0 0
 EF2 N2 0 POLY(4) F1 0 F2 0 F3 0 F4 0 0 {sb} {sb} {-cb} {cb}
-RN2 N2 S2 {max(ZREF*(1-r)/(1+r),1u)}
+RN2 N2 S2 1u NOISY=0
 VF2 S2 0 0
-EF3 N3 0 POLY(4) F1 0 F2 0 F3 0 F4 0 0 {cb} {cb} {sb} {-sb}
-RN3 N3 S3 {min(ZREF*(1+r)/max(1-r,1e-12),1e12)}
-VF3 S3 0 0
-FF1 F1 0 POLY(3) VF1 VF2 VF3 0 {ca} {sb} {cb}
-FF2 F2 0 POLY(3) VF1 VF2 VF3 0 {-ca} {sb} {cb}
-FF3 F3 0 POLY(3) VF1 VF2 VF3 0 {-sa} {-cb} {sb}
-FF4 F4 0 POLY(3) VF1 VF2 VF3 0 {-sa} {cb} {-sb}
+FF1 F1 0 POLY(2) VF1 VF2 0 {ca} {sb}
+FF2 F2 0 POLY(2) VF1 VF2 0 {-ca} {sb}
+FF3 F3 0 POLY(2) VF1 VF2 0 {-sa} {-cb}
+FF4 F4 0 POLY(2) VF1 VF2 0 {-sa} {cb}
 .ends RSPICE_FN_COUPLER_FLAT
 
 * Microstrip line. Pins: P1 G1 P2 G2.
