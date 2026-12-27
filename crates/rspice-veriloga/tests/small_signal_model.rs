@@ -731,6 +731,14 @@ fn every_composition_meets_its_closed_form() {
         |h: fn(Complex64) -> Complex64| -> Expected { Box::new(move |s| branch_admittance(h(s))) };
     let cases: Vec<(&str, Expected)> = vec![
         (
+            "I(a,b) <+ 2*ddt(V(a,b)) + absdelay(ddt(V(a,b)),1e-6);",
+            branch(|s| (2.0 + (-s * 1e-6).exp()) * s),
+        ),
+        (
+            "I(a,b) <+ laplace_nd(ddt(V(a,b)),{1},{1,0.5}); I(a,b)<+ddt(V(a,b));",
+            branch(|s| s / (1.0 + 0.5 * s) + s),
+        ),
+        (
             "I(a,b) <+ V(a,b) + 3.0*transition(V(a,b), 0, 1e-9);",
             branch(|_| 4.0.into()),
         ),

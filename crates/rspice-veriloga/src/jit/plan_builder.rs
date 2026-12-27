@@ -871,6 +871,10 @@ fn canonical_is_ddt_call(name: &str) -> bool {
         .eq_ignore_ascii_case("ddt")
 }
 
+/// Mirror the direct charge projection in `ir::extract_charge`. A nested or
+/// nonlinear use of `ddt` contributes no direct charge here. The complete
+/// Jacobian still linearizes it, including when a sibling term has a direct
+/// charge and therefore needs this separate program.
 fn canonical_extract_reactive_charge(
     model: &CompiledModel,
     mir: &mut MirModel,
@@ -916,33 +920,23 @@ fn canonical_extract_reactive_charge(
                 (false, true) => {
                     let charge = canonical_extract_reactive_charge(model, mir, right)?;
                     let left = append_canonical_frozen_derivative(mir, left, expression.span);
-                    Ok(charge
-                        .map(|charge| append_canonical_binary(mir, "Mul", left, charge, expression.span)))
+                    Ok(charge.map(|charge| {
+                        append_canonical_binary(mir, "Mul", left, charge, expression.span)
+                    }))
                 }
                 (true, false) => {
                     let charge = canonical_extract_reactive_charge(model, mir, left)?;
                     let right = append_canonical_frozen_derivative(mir, right, expression.span);
-                    Ok(charge
-                        .map(|charge| append_canonical_binary(mir, "Mul", charge, right, expression.span)))
+                    Ok(charge.map(|charge| {
+                        append_canonical_binary(mir, "Mul", charge, right, expression.span)
+                    }))
                 }
-                (true, true) => Err(JitError::InvalidCanonicalIr {
-                    model: model.name.clone(),
-                    detail: format!(
-                        "canonical equation with reactive Jacobian places ddt on both sides of product {expr_id}"
-                    )
-                    .into(),
-                }),
+                (true, true) => Ok(None),
             }
         }
         HirExprKind::Binary { op, left, right } if op == "Div" => {
             if canonical_expr_contains_ddt(model, mir, right)? {
-                return Err(JitError::InvalidCanonicalIr {
-                    model: model.name.clone(),
-                    detail: format!(
-                        "canonical equation with reactive Jacobian places ddt in divisor {expr_id}"
-                    )
-                    .into(),
-                });
+                return Ok(None);
             }
             let charge = canonical_extract_reactive_charge(model, mir, left)?;
             let right = append_canonical_frozen_derivative(mir, right, expression.span);
@@ -991,19 +985,7 @@ fn canonical_extract_reactive_charge(
             }
             Ok(charge)
         }
-        _ => {
-            if canonical_expr_contains_ddt(model, mir, expr_id)? {
-                return Err(JitError::InvalidCanonicalIr {
-                    model: model.name.clone(),
-                    detail: format!(
-                        "canonical equation with reactive Jacobian contains ddt in unsupported expression {}",
-                        expression.kind.label()
-                    )
-                    .into(),
-                });
-            }
-            Ok(None)
-        }
+        _ => Ok(None),
     }
 }
 
