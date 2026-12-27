@@ -568,12 +568,21 @@ fn source_editor(
     // file's name shows however long the folders before it are.
     let path_right = (status_left - 9.0).max(path_clip.left());
     let path_font = theme::mono(tokens::FS_0, FontWeight::Medium);
-    let path = crate::ui::panels::elide_path_front(
-        ui,
-        &selected.bundle().shown_path(active_path),
-        &path_font,
-        path_right - path_clip.left(),
-    );
+    let shown = selected.bundle().shown_path(active_path);
+    // The source of a cell in a library kept in a folder of its own is in
+    // that folder, so the folder is what says where it is.
+    let view = selected.view();
+    let shown = match cx.model.library_manager.reference(&view.library) {
+        Some(library) if editable => format!(
+            "{}/{}/{}: {shown}",
+            library.path.as_str(),
+            view.cell,
+            view.view
+        ),
+        _ => shown,
+    };
+    let path =
+        crate::ui::panels::elide_path_front(ui, &shown, &path_font, path_right - path_clip.left());
     ui.painter().text(
         egui::pos2(path_clip.left(), toolbar.center().y),
         egui::Align2::LEFT_CENTER,
