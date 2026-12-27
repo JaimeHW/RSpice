@@ -26,7 +26,12 @@ use super::measure::real_series;
 pub const REGISTRY: Registry = &[("first_rise", first_rise), ("ivp", ivp)];
 
 /// Probe assertions evaluated by [`assert`] (`kind = "assert"`).
-pub const ASSERTIONS: [&str; 1] = ["p06c::one_step"];
+pub const ASSERTIONS: [&str; 4] = [
+    "p06c::one_step",
+    "c08::sv_clock",
+    "c08::sv_biquad",
+    "c08::sv_codes",
+];
 
 /// `cnt` counts on a 10 ns process and raises `q` when the count is 3.
 fn first_rise(_: &Context<'_>) -> Result<Expected, String> {
@@ -49,6 +54,11 @@ fn ivp(context: &Context<'_>) -> Result<Expected, String> {
 pub fn assert(quantity: &Quantity, observation: &Observation) -> Result<Verdict, String> {
     match quantity.expect.as_deref() {
         Some("p06c::one_step") => one_step(quantity, observation),
+        Some("c08::sv_clock") => super::analytic::c08::sv_clock(observation),
+        Some("c08::sv_biquad") => {
+            super::analytic::c08::sv_biquad(observation, quantity.abs.unwrap_or(0.0))
+        }
+        Some("c08::sv_codes") => super::analytic::c08::sv_codes(observation),
         other => Err(format!("unknown probe assertion {other:?}")),
     }
 }

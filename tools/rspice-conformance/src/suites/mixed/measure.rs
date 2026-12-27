@@ -602,7 +602,7 @@ fn missing(observation: &Observation, name: &str) -> String {
     )
 }
 
-fn event_trace<'a>(observation: &'a Observation, net: &str) -> MeasureResult<&'a Trace> {
+pub(super) fn event_trace<'a>(observation: &'a Observation, net: &str) -> MeasureResult<&'a Trace> {
     observation.events.get(net).ok_or_else(|| {
         // Retention keeps only the nets the tolerance file names, so the
         // retained set cannot show what the producer called the net instead.

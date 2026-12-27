@@ -64,7 +64,7 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    fn pass(severity: f64, detail: String) -> Self {
+    pub(super) fn pass(severity: f64, detail: String) -> Self {
         Self {
             pass: true,
             severity,
@@ -72,7 +72,7 @@ impl Verdict {
         }
     }
 
-    fn fail(detail: impl Into<String>) -> Self {
+    pub(super) fn fail(detail: impl Into<String>) -> Self {
         Self {
             pass: false,
             severity: f64::INFINITY,

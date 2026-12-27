@@ -55,7 +55,53 @@ nets = ["q3", "q2", "q1", "q0"]
 strobe = "clk"
 oracle = "O7"
 why = "codes agree across the rungs: supporting evidence only (O7), evaluated structurally by the harness"
+insensitive = "O7 here checks only that codes can be read. Numeric agreement is required separately by O6"
 insensitive_time = "codes strobed by the deck's own clock, which a stretch moves with the data: a uniform stretch keeps every edge on the same side of every strobe, so the codes cannot change"
+
+# Independent of the delivered strobe count and phase. Check the clock,
+# real net, registered codes and electrical output through 700 us.
+[[q]]
+id = "sv_clock"
+analysis = "tran"
+variants = ["sv"]
+kind = "assert"
+nets = ["clk"]
+oracle = "O6"
+expect = "c08::sv_clock"
+why = "CLK starts low and toggles every 5 us including the last fall at 700 us"
+
+[[q]]
+id = "sv_biquad"
+analysis = "tran"
+variants = ["sv"]
+kind = "assert"
+nets = ["xbq.y__event"]
+oracle = "O6"
+expect = "c08::sv_biquad"
+abs = 1e-10
+why = "internal real net changes at 20.5 us + k us, bilinear filter driven by an independently evaluated sine"
+
+[[q]]
+id = "sv_codes"
+analysis = "tran"
+variants = ["sv"]
+kind = "assert"
+nets = ["q3", "q2", "q1", "q0"]
+oracle = "O6"
+expect = "c08::sv_codes"
+why = "Q changes only on scheduled rises, settles to the new code at each rise + 1 ns and holds the last sample through 700 us"
+
+[[q]]
+id = "sv_plateaus"
+analysis = "tran"
+variants = ["sv"]
+kind = "held_at"
+signal = "v(out)"
+times = { start = 7.5e-7, step = 1e-6, count = 700 }
+oracle = "O6"
+expect = "c08::sv_plateaus"
+abs = 2e-3
+why = "allow the same 2 mV as the electrical peak, sampled 250 ns into each hold after the real-to-voltage bridge settles"
 
 # --- small-signal --------------------------------------------------------
 
