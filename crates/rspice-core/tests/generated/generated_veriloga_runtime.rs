@@ -21,6 +21,37 @@ use rspice_core::{CircuitData, netlist::ParamContext};
 
 #[cfg(feature = "veriloga-model-diode-cmc")]
 #[test]
+fn generated_x_cards_reject_conflicting_parameter_aliases() {
+    use rspice_core::{Engine, Netlist};
+    let run = |tail: &str| {
+        let deck = format!(
+            "diode aliases\nV1 in 0 1\nR1 in out 1k\n\
+             X1 out 0 diode_cmc lg=0 {tail}\n.op\n.end\n"
+        );
+        Engine::default()
+            .run_dc_op(&Netlist::parse(&deck).unwrap())
+            .map(|op| op.try_voltage_named("out").unwrap())
+    };
+    let voltage = run("ab=1e-6").unwrap();
+    assert_eq!(run("area=1e-6").unwrap(), voltage);
+    for (card, declared, first, second) in [
+        ("ab=1e-6 area=1e-8", "ab", "ab", "area"),
+        ("area=1e-8 ab=1e-6", "ab", "area", "ab"),
+        ("perim=1e-6 pj=1e-6", "ls", "perim", "pj"),
+        ("dtemp=2 trise={1+1}", "dta", "dtemp", "trise"),
+    ] {
+        let error = run(card).unwrap_err().to_string().to_ascii_lowercase();
+        assert!(
+            error.contains(&format!(
+                "parameter '{declared}' is set twice, as '{first}' and as '{second}'"
+            )),
+            "{card}: {error}"
+        );
+    }
+}
+
+#[cfg(feature = "veriloga-model-diode-cmc")]
+#[test]
 fn generated_x_cards_use_the_instance_temperature_for_expressions_and_evaluation() {
     use rspice_core::{Engine, Netlist};
     let voltage = |ambient: i32, tail: &str| {

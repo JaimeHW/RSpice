@@ -3557,6 +3557,9 @@ module scoped_parameters(p, n);
     (* type = "instance", xyceAlsoModel = "yes" *) parameter real dual = 4.0;
     parameter real model_from_dual = dual * 2.0;
     (* type = "instance" *) parameter real dual_seen_given = $param_given(dual) ? 1.0 : 0.0;
+    aliasparam m_alt = model_only;
+    aliasparam d_alt = dual;
+    aliasparam d_other = dual;
     real shape;
     analog begin
         shape = model_only * model_only + instance_only * dual + model_from_dual;
@@ -3581,6 +3584,30 @@ assert_eq!(scope("instance_only"), Some(Scope::Instance));
 assert_eq!(scope("dual"), Some(Scope::Dual));
 assert_eq!(scope("missing"), None);
 
+for (declared, first, second) in [
+    ("model_only", Assignment::for_declared_scope("model_only", 7.0), Assignment::new("m_alt", 7.0, Origin::ModelCard)),
+    ("dual", Assignment::new("d_alt", 1.0, Origin::ModelCard), Assignment::new("dual", 5.0, Origin::ModelCard)),
+    ("dual", Assignment::new("D_ALT", 1.0, Origin::Instance), Assignment::for_declared_scope("d_other", 1.0)),
+] {
+    for assignments in [[first, second], [second, first]] {
+        let expected = format!("parameter '{declared}' is set twice, as '{}' and as '{}'", assignments[0].name, assignments[1].name);
+        let error = device::state::Instance::try_new_with_parameters(&[0, 1], &assignments).err().unwrap();
+        assert!(error.contains(&expected), "{error}");
+        let error = instance.apply_parameters(&assignments).unwrap_err();
+        assert!(error.contains(&expected), "{error}");
+        assert_eq!(instance.params.values, defaults);
+        assert_eq!(instance.parameter_state(declared).unwrap().1, false);
+    }
+}
+let model = Assignment::new("d_alt", 11.0, Origin::ModelCard);
+let local = Assignment::for_declared_scope("dual", 9.0);
+for assignments in [[model, local], [local, model]] {
+    let device = device::state::Instance::try_new_with_parameters(&[0, 1], &assignments).unwrap();
+    assert_eq!(device.parameter_state("dual"), Some((9.0, true)));
+    assert_eq!(device.parameter_state("model_from_dual"), Some((22.0, false)));
+    assert_eq!(device.parameter_state("dual_seen_given"), Some((1.0, false)));
+}
+
 let error = instance.apply_parameters(&[
     Assignment::new("model_only", 7.0, Origin::Instance),
 ]).unwrap_err();
@@ -3603,7 +3630,8 @@ assert_eq!(instance.params.values[3], 16.0);
 assert_eq!(instance.params.values[4], 0.0, "model fallback must not set the instance given bit");
 
 instance.apply_parameters(&[
-    Assignment::new("dual", 9.0, Origin::Instance),
+    Assignment::new("d_other", 8.0, Origin::Instance),
+    Assignment::new("D_OTHER", 9.0, Origin::Instance),
 ]).unwrap();
 assert_eq!(instance.params.values[2], 9.0);
 assert_eq!(instance.params.values[3], 16.0, "model default must keep using dual-scope model storage");

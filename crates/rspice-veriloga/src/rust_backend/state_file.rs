@@ -1230,6 +1230,25 @@ impl Default for ParameterContext {
         ));
         out.push_str("        }\n");
     } else {
+        // Most compact models have at most a handful of aliased slots.
+        // Generate the membership test once instead of scanning descriptors
+        // for every assignment or tracking all parameters in a large model.
+        let aliased_slots = artifact
+            .mir
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.is_public && !parameter.aliases.is_empty())
+            .map(|parameter| usize::from(parameter.id).to_string())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        if !aliased_slots.is_empty() {
+            writeln!(
+                out,
+                "        let mut overrides = {}::ParameterOverrideNames::default();",
+                options.runtime_path
+            )
+            .unwrap();
+        }
         out.push_str("        for assignment in assignments {\n");
         out.push_str("            let lower = assignment.name.to_ascii_lowercase();\n");
         out.push_str(
@@ -1245,6 +1264,16 @@ impl Default for ParameterContext {
         out.push_str("            validate_parameter_scalar_metadata(index, value)?;\n");
         out.push_str("            let is_model = PARAMETER_MODEL_FLAGS[index];\n");
         out.push_str("            let is_dual_scope = PARAMETER_DUAL_SCOPE_FLAGS[index];\n");
+        if !aliased_slots.is_empty() {
+            writeln!(
+                out,
+                "            if assignments.len() > 1 && matches!(index, {aliased_slots}) {{"
+            )
+            .unwrap();
+            out.push_str("                let model_storage = is_model || assignment.origin == GeneratedParameterOrigin::ModelCard;\n");
+            out.push_str("                overrides.record(index, model_storage, PARAMETER_DISPLAY_NAMES[index], assignment.name)?;\n");
+            out.push_str("            }\n");
+        }
         out.push_str("            match assignment.origin {\n");
         out.push_str("                GeneratedParameterOrigin::DeclaredScope if is_model => {\n");
         out.push_str("                    params.values[index] = value;\n");
