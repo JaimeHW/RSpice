@@ -1052,6 +1052,10 @@ impl ExprArena {
         self.len == 0
     }
 
+    pub(crate) fn has_ddx(&self) -> bool {
+        !self.ddx_axes.is_empty()
+    }
+
     /// Whether the primal forest needs a limiter displacement direction.
     pub(crate) fn has_limiters(&self) -> bool {
         self.chunks

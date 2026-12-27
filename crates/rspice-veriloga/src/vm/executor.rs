@@ -192,7 +192,9 @@ pub(crate) fn execute_zi_state_derivative(
             )
         })?;
     }
-    if let Some(tape) = context.small_signal_tape.as_deref_mut() {
+    if let Some(tape) = context.small_signal_tape.as_deref_mut()
+        && !tape.capturing_readbacks()
+    {
         return Ok(tape.zi_cut(filter_id, derivative, transition, layout.direct_assignment));
     }
     let time = context.time;
@@ -2073,6 +2075,7 @@ impl<'a> Vm<'a> {
                 let input_derivative = self.pop()?;
                 if !self.frames_noise(PeriodicOperatorKind::Laplace, *filter_id)
                     && let Some(tape) = self.context.small_signal_tape.as_deref_mut()
+                    && !tape.capturing_readbacks()
                 {
                     let output = tape.cut(Cut::Laplace(*filter_id), input_derivative);
                     self.stack.push(output);

@@ -9371,6 +9371,7 @@ impl VerilogADevice {
             }
         }
 
+        let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
         let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
             device.context.variables.clone_from(&variable_seed);
@@ -9390,6 +9391,9 @@ impl VerilogADevice {
             Ok(Run { entries, tape })
         };
         let measured = (|| {
+            if capture {
+                run(self, Seed::Readback)?;
+            }
             let base = run(self, Seed::Zero)?;
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();
@@ -9400,6 +9404,13 @@ impl VerilogADevice {
         self.context.small_signal_tape = None;
         self.context.variables.clone_from(&operating_point);
         measured
+    }
+
+    fn needs_filter_readbacks(&self) -> bool {
+        self.model.has_ddx
+            && !(self.context.delay_buffers.is_empty()
+                && self.context.laplace_filters.is_empty()
+                && self.context.zi_filters.is_empty())
     }
 
     /// One run of the compiled assignment pass and every positioned Jacobian
@@ -13213,6 +13224,7 @@ impl VerilogADevice {
         use crate::small_signal::{Replay, Run, Seed, Transfer};
 
         let operating_point = self.context.variables.clone();
+        let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
         // What the first run found each process to add to a solved operator.
         let mut into_operators = None;
@@ -13233,7 +13245,9 @@ impl VerilogADevice {
                 return Err(error);
             }
             tape.finish_entry(true);
-            if let Some(record) = device.periodic_operator_record() {
+            if !tape.capturing_readbacks()
+                && let Some(record) = device.periodic_operator_record()
+            {
                 let first = into_operators.get_or_insert_with(|| record.noise_partials.clone());
                 if *first != record.noise_partials {
                     return Err(VmError::InvalidRuntimeConfiguration(format!(
@@ -13246,6 +13260,9 @@ impl VerilogADevice {
             Ok(Run { entries, tape })
         };
         let measured = (|| {
+            if capture {
+                run(self, Seed::Readback)?;
+            }
             let base = run(self, Seed::Zero)?;
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();

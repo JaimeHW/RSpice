@@ -573,6 +573,33 @@ fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
 }
 
 #[test]
+fn checked_filter_partials_use_dc_gain_in_coefficients_and_selectors() {
+    for (expression, gain) in [
+        ("ddx(absdelay(V(a,b),0.5),V(a,b))", 1.),
+        ("ddx(laplace_nd(V(a,b),'{2},'{1,1}),V(a,b))", 2.),
+        ("ddx(zi_nd(V(a,b),'{1},'{1,-0.5},1,0.1),V(a,b))", 2.),
+        ("(ddx(absdelay(V(a,b),0.5),V(a,b))>0.5?7:2)", 7.),
+        (
+            "ddx(laplace_nd(absdelay(V(a,b),0.25),'{3},'{2,1}),V(a,b))",
+            1.5,
+        ),
+    ] {
+        let body = format!("I(a,b)<+{expression}*ddt(V(a,b));");
+        let frequencies = [0.23 / TAU, 1. / TAU, 3.];
+        let actual = Fixture::two_terminal(&body).measured(&frequencies);
+        for (frequency, y) in frequencies.into_iter().zip(actual) {
+            assert_close(
+                &body,
+                frequency,
+                &y,
+                &branch_admittance(jw(frequency) * gain),
+                1e-12,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_reactive_term_survives_cancellation_inside_the_transfer() {
     for scale in [100, 200, 290] {
         let body = format!("I(a,b)<+1e{scale}*(V(a,b)+1e-{scale}*ddt(V(a,b)))-1e{scale}*V(a,b);");

@@ -2199,7 +2199,9 @@ pub unsafe extern "C" fn rspice_laplace_derivative_native(
         return 0.0;
     }
 
-    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) }
+        && !tape.capturing_readbacks()
+    {
         return tape.cut(
             crate::small_signal::Cut::Laplace(filter_id),
             input_derivative,
@@ -2469,7 +2471,9 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
     }
     let derivative = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
-    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) } {
+    if let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) }
+        && !tape.capturing_readbacks()
+    {
         return tape.zi_cut(filter_id, derivative, transition, layout.direct_assignment);
     }
     match filters[filter_id].eval_derivative_with_constraint(

@@ -250,6 +250,8 @@ pub struct DeviceIR {
     /// Dropped with the IR, after [`crate::codegen::CodeGenerator`] has
     /// emitted from it.
     pub exprs: ExprArena,
+    /// Recorded before AD resolves the readbacks and dead nodes are pruned.
+    pub has_ddx: bool,
     /// Terminal/port definitions
     pub terminals: Vec<Terminal>,
     /// Internal node definitions (not in port list)
@@ -722,6 +724,7 @@ impl DeviceIR {
         let mut ir = DeviceIR {
             name: module.name.clone(),
             exprs: ExprArena::new(),
+            has_ddx: false,
             terminals: Vec::new(),
             internal_nodes: Vec::new(),
             parameters: Vec::new(),
@@ -1208,6 +1211,7 @@ impl DeviceIR {
         // Forward AD carries precisely the derivative orders read by the
         // equations and by ddx, including reads through mutable assignments.
         // Check the small primal arena before physical shadows expand it.
+        ir.has_ddx = ir.exprs.has_ddx();
         let has_limiters = ir.exprs.has_limiters();
         let mut shadow_roots = HashSet::new();
         for &expr in &converted_contribs {

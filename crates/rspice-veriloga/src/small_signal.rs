@@ -175,6 +175,8 @@ impl Cut {
 /// What the cuts of one run return.
 #[derive(Clone, Debug)]
 pub(crate) enum Seed {
+    /// Capture physical readbacks before opening the operator paths.
+    Readback,
     /// Every cut returns zero: the static linearization.
     Zero,
     /// Scaled zero-run inputs of one transfer class, zero elsewhere.
@@ -409,13 +411,20 @@ impl SmallSignalTape {
                 .all(|(cut, _)| matches!(cut, Cut::Derivative(_)));
     }
 
+    /// Keep the ordinary DC action of a filter while collecting the
+    /// checked source values. Derivatives and integrators still freeze.
+    pub(crate) fn capturing_readbacks(&self) -> bool {
+        matches!(self.seed, Seed::Readback)
+    }
+
     /// Record a cut and return its seeded output.
     #[inline]
     pub(crate) fn cut(&mut self, cut: Cut, input: f64) -> f64 {
         let index = self.cuts.len();
         self.cuts.push((cut, input));
         match self.seed {
-            Seed::Zero => 0.0,
+            Seed::Readback if matches!(cut, Cut::Delay { .. }) => input,
+            Seed::Readback | Seed::Zero => 0.0,
             Seed::Class(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
             Seed::Call {
                 index: seeded,

@@ -584,6 +584,7 @@ impl CodeGenerator {
             source_digest: SmolStr::default(),
             limexp: crate::LimexpMode::Legacy,
             requires_nodeset_phase: false,
+            has_ddx: ir.has_ddx,
             num_terminals: ir.terminals.len(),
             terminal_names: ir.terminals.iter().map(|t| t.name.clone()).collect(),
             parameters,

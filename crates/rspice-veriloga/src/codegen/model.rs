@@ -73,6 +73,9 @@ pub struct CompiledModel {
     /// do not request a nodeset solve. Required in serialized artifacts so an
     /// older cache cannot silently disable model-defined nodesets.
     pub requires_nodeset_phase: bool,
+    /// An authored derivative readback may depend on the DC gain of
+    /// a delay or filter, even after symbolic differentiation removes it.
+    pub has_ddx: bool,
     /// Number of terminals
     pub num_terminals: usize,
     /// Terminal names
