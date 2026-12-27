@@ -5797,10 +5797,13 @@ pub mod autodiff {
                         if matches!(arena.node(dr), Node::Const(0.0)) {
                             return binary!(BinaryOp::Div, dl, right);
                         }
-                        let (scale, quotient) =
-                            crate::derivative_rules::quotient_factors(left, right, None, |op| {
-                                factor_op(arena, op)
-                            });
+                        let (scale, quotient) = crate::derivative_rules::quotient_factors(
+                            left,
+                            right,
+                            None,
+                            variable_derivatives.is_some() || arena.has_ddx(),
+                            |op| factor_op(arena, op),
+                        );
                         let dr = binary!(BinaryOp::Mul, dr, scale);
                         let negative = arena.push(Node::Unary(IrUnaryOp::Neg, quotient));
                         let one = constant!(1.0);

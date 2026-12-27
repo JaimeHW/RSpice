@@ -704,6 +704,7 @@ fn resolve_ddx_primal_with_control<'a>(
         drop(requested);
         check_cancelled(control).map_err(DifferentiationError::Cancelled)?;
         let mut builder = ScalarDdxBuilder::new(&resolved, seeds, active, partials, selected);
+        builder.source_values = function.values.len();
         builder.add_block_parameters();
         builder
             .rewrite_blocks(control)
@@ -1465,6 +1466,8 @@ impl ScalarPartials {
 /// Sparse scalar forward mode used only to materialize `ddx` primals. The
 /// ordinary packed pass follows it and differentiates these expressions again.
 struct ScalarDdxBuilder<'a> {
+    /// Original values precede the tangents added while resolving ddx.
+    source_values: usize,
     choices: activity::Choices,
     source: &'a CfgFunction,
     seed_indices: HashMap<AdSeed, usize>,
@@ -1521,6 +1524,7 @@ impl<'a> ScalarDdxBuilder<'a> {
             seed_indices,
             live,
             second_order,
+            source_values: source.values.len(),
             values,
             blocks: source.blocks.clone(),
             derivatives: ScalarPartials::new(source_value_count, lane_count, partials),
@@ -2203,11 +2207,16 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let Some(d_right) = d_right else {
                     return d_left.map(|d_left| self.push_binary(CfgBinaryOp::Div, d_left, right));
                 };
-                let (scale, quotient) =
-                    crate::derivative_rules::quotient_factors(left, right, None, |op| {
+                let (scale, quotient) = crate::derivative_rules::quotient_factors(
+                    left,
+                    right,
+                    None,
+                    usize::from(left) >= self.source_values,
+                    |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)
-                    });
+                    },
+                );
                 let d_right = self.push_binary(CfgBinaryOp::Mul, d_right, scale);
                 let negative = self.push_unary(CfgUnaryOp::Neg, quotient);
                 let mut terms = Vec::with_capacity(2);
@@ -2824,6 +2833,7 @@ fn differentiate_with_control_for_optional_roots(
     // through a loop as well as every branch.
     let seed_instructions = std::mem::take(&mut builder.emitted);
     // Only generated Rust stamps consume the roots-specific entry point.
+    builder.source_values = function.values.len();
     builder.lazy_select = roots.is_some();
     builder
         .add_block_parameters(control)
@@ -2873,6 +2883,8 @@ fn check_cancelled(control: &dyn PipelineControl) -> Result<(), PipelineCancelle
 }
 
 struct AdBuilder<'a> {
+    /// Original values precede the tangents added while resolving ddx.
+    source_values: usize,
     /// One-use select operands are lazy in emitted Rust.
     lazy_select: bool,
     choices: activity::Choices,
@@ -2928,6 +2940,7 @@ impl<'a> AdBuilder<'a> {
             source,
             lanes: lanes.to_vec(),
             lazy_select: false,
+            source_values: source.values.len(),
             target: vec![None; source.values.len()],
             derivatives: vec![None; values.len()],
             values,
@@ -3842,6 +3855,7 @@ impl<'a> AdBuilder<'a> {
                     left,
                     right,
                     self.lazy_select.then_some(result),
+                    usize::from(left) >= self.source_values,
                     |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)

@@ -737,6 +737,12 @@ fn products_of_tangents_retain_static_linear_and_higher_frequency_terms() {
             "x=V(a,b)+ddt(V(a,b)); I(a,b)<+ddx(ddx(atan(x),V(a,b)),V(a,b));",
             [angle, 3. * angle, 3. * angle, angle],
         ),
+        // The first derivative has no DC component. Repeatedly shifting
+        // its nonzero AC coefficient would overflow or underflow.
+        (
+            "x=1+ddt(V(a,b)); I(a,b)<+ddx(ddx(sqrt(x),V(a,b)),V(a,b));",
+            [0., 0., 0., 0.375],
+        ),
     ] {
         let fixture = Fixture::two_terminal(body);
         let frequencies = [0.23 / TAU, 1. / TAU, 3.];

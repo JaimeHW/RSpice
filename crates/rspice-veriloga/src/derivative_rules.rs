@@ -1059,19 +1059,35 @@ pub(crate) fn quotient_factors<T: Copy>(
     left: T,
     right: T,
     cached: Option<T>,
+    tangent_numerator: bool,
     mut emit: impl FnMut(Factor<T>) -> T,
 ) -> (T, T) {
     use Factor::*;
     let min = emit(Constant(f64::MIN_POSITIVE));
-    let tiny = if let Some(q) = cached {
-        let magnitude = emit(Abs(q));
-        emit(Lt(magnitude, min))
+    let (magnitude, bound) = if let Some(q) = cached {
+        (emit(Abs(q)), min)
     } else {
         let a = emit(Abs(left));
         let b = emit(Abs(right));
-        let bound = emit(Mul(min, b));
-        emit(Lt(a, bound))
+        (a, emit(Mul(min, b)))
     };
+    // An exactly zero numerator needs no correction. Its higher derivatives
+    // may have ordinary magnitudes even here. Shifting them by 768 bits at
+    // each level can overflow or erase a representable product. A nonzero
+    // numerator whose quotient rounded to zero still needs the shift.
+    let cutoff = if tangent_numerator {
+        let a = if cached.is_some() {
+            emit(Abs(left))
+        } else {
+            magnitude
+        };
+        let zero = emit(Constant(0.));
+        let nonzero = emit(Lt(zero, a));
+        emit(Select(nonzero, bound, zero))
+    } else {
+        bound
+    };
+    let tiny = emit(Lt(magnitude, cutoff));
     let up = emit(Constant(f64::from_bits((1023 + 768) << 52)));
     let down = emit(Constant(f64::from_bits((1023 - 768) << 52)));
     let one = emit(Constant(1.0));
