@@ -447,8 +447,7 @@ impl Transfer {
                 .map(|(re, im)| Phasor::new(re, im))
                 .map_err(|error| VmError::InvalidNumericResult(format!("zi filter {id}: {error}"))),
             Self::Delay(delay) => {
-                rspice_veriloga_runtime::polynomial::delay_response(frequency_hz, *delay)
-                    .map(|(re, im)| Phasor::new(re, im))
+                rspice_veriloga_runtime::polynomial::delay_response_scaled(frequency_hz, *delay)
                     .map_err(|error| {
                         VmError::InvalidNumericResult(format!(
                             "absdelay phase at {frequency_hz} Hz and delay {delay}: {error:?}"

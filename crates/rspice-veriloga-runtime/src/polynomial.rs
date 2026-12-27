@@ -6,7 +6,8 @@
 //! precision, preserving exact component zeros and final rounding boundaries.
 
 use crate::arithmetic::{
-    ArithmeticError, BigMagnitude, SmallExact, scaled_exact_ratio_to_f64, small_exact_ratio_to_f64,
+    ArithmeticError, BigMagnitude, Phasor, ScaledValue, SmallExact, scaled_exact_ratio_to_f64,
+    small_exact_ratio_to_f64,
 };
 mod bounded;
 mod recovery;
@@ -34,6 +35,23 @@ pub fn delay_response(frequency: f64, delay: f64) -> Result<(f64, f64), Arithmet
         2 => (-cos, -sin),
         _ => (-sin, cos),
     })
+}
+
+/// Keep a subnormal or smaller phase for subsequent gain or integration.
+#[doc(hidden)]
+pub fn delay_response_scaled(frequency: f64, delay: f64) -> Result<Phasor, ArithmeticError> {
+    let cycles = frequency * delay;
+    if cycles.abs() < f64::MIN_POSITIVE && frequency != 0. && delay != 0. {
+        // Here sin(theta) rounds to theta and cos(theta) to one. Keep the
+        // factors separate until the product has an independent exponent.
+        return Ok(Phasor {
+            re: ScaledValue::new(1.),
+            im: ScaledValue::new(frequency)
+                .multiply(ScaledValue::new(delay))
+                .multiply(ScaledValue::new(-std::f64::consts::TAU)),
+        });
+    }
+    delay_response(frequency, delay).map(|(re, im)| Phasor::new(re, im))
 }
 
 fn offset_angle(offset: SmallExact) -> Result<f64, ArithmeticError> {
@@ -698,6 +716,17 @@ mod tests {
             bounded_complex_polynomial_ratio(&[f64::MIN_POSITIVE], &[f64::MAX], argument),
             Err(ArithmeticError::Underflow)
         );
+    }
+
+    #[test]
+    fn delay_keeps_subnormal_cycles_until_final_scaling() {
+        for frequency in [1e-100, 1e-200, 1e-220] {
+            let gain = delay_response_scaled(frequency, 1e-210)
+                .unwrap()
+                .finish(1. / frequency);
+            assert_eq!(gain.re, 1. / frequency);
+            assert!((gain.im / (-std::f64::consts::TAU * 1e-210) - 1.).abs() < 1e-14);
+        }
     }
 
     #[test]
