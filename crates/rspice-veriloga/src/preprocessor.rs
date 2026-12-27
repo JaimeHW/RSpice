@@ -605,6 +605,9 @@ struct Substitution {
 struct DefinedMacro {
     // Source F() requires parentheses even though its parameter list is empty.
     function_like: bool,
+    // SV defaults are raw text, expanded only if substituted at a call.
+    // Keep ordinary definitions allocation-free for this field.
+    defaults: Box<[(usize, Box<str>)]>,
     site: Option<std::sync::Arc<origins::Definition>>,
     def: MacroDef,
     substitutions: Box<[Substitution]>,
@@ -750,6 +753,7 @@ impl Preprocessor {
             name.into(),
             DefinedMacro {
                 function_like: !def.params.is_empty(),
+                defaults: Box::default(),
                 def,
                 substitutions,
                 site: None,
@@ -2369,6 +2373,7 @@ impl Preprocessor {
             ));
         }
         let after_name = &rest[name.len()..];
+        let mut defaults = Vec::new();
 
         // A macro is function-like only when '(' immediately follows the
         // name (LRM 10.2). `define X (expr) defines a simple macro whose
@@ -2383,11 +2388,44 @@ impl Preprocessor {
             };
 
             let params_str = after_paren[..close_paren].trim();
-            let params: Vec<String> = params_str
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|_| !params_str.is_empty())
-                .collect();
+            let (params, body): (Vec<String>, &str) = if self.keyword_set()
+                == crate::keyword_sets::KeywordSet::SystemVerilog2017
+                && params_str.contains('=')
+            {
+                // The first ')' may belong to a nested call in a default.
+                // Defaults use the same delimiter rules as actuals (IEEE 1800-2017 22.5).
+                let mut cursor = TextCursor {
+                    text: after_paren,
+                    at: 0,
+                };
+                let fields = Self::parse_macro_args(&mut cursor).map_err(|error| {
+                    PreprocessorError::new(
+                        format!("Malformed parameters for macro `{name}: {error}"),
+                        self.current_file.clone(),
+                        line_num,
+                    )
+                })?;
+                let params = fields
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        if let Some((formal, value)) = field.split_once('=') {
+                            defaults.push((index, Box::<str>::from(value.trim())));
+                            formal.trim().to_owned()
+                        } else {
+                            field.to_owned()
+                        }
+                    })
+                    .collect();
+                (params, after_paren[cursor.at..].trim())
+            } else {
+                let params = params_str
+                    .split(',')
+                    .map(|s| s.trim().to_owned())
+                    .filter(|_| !params_str.is_empty())
+                    .collect();
+                (params, after_paren[close_paren + 1..].trim())
+            };
 
             let mut seen = HashSet::new();
             for param in &params {
@@ -2407,7 +2445,6 @@ impl Preprocessor {
                 }
             }
 
-            let body = after_paren[close_paren + 1..].trim().to_string();
             self.define(name, MacroDef::with_params(params, body));
         } else {
             let body = after_name.trim();
@@ -2415,6 +2452,7 @@ impl Preprocessor {
         }
         if let Some(definition) = self.macros.get_mut(name) {
             definition.function_like = after_name.starts_with('(');
+            definition.defaults = defaults.into_boxed_slice();
             definition.site = Some(std::sync::Arc::new(origins::Definition {
                 path: self
                     .current_file
@@ -2605,52 +2643,106 @@ impl Preprocessor {
     fn macro_cycle(&self, text: &str, direct_only: bool) -> Option<Vec<String>> {
         // Traverse on the heap. A chain can be much longer than the depth
         // limit, and diagnosing it must not use a stack frame per macro.
-        let mut open = HashMap::<&str, usize>::new();
+        // A default can recursively call the same macro, yet `F() whose
+        // default is `F(1) terminates. Track which defaults are active.
+        let mut open = HashMap::<(&str, Vec<&str>), usize>::new();
         let mut done = HashSet::new();
-        let mut stack = vec![("", TextCursor { text, at: 0 })];
-        while let Some((parent, cursor)) = stack.last_mut() {
+        let mut stack = vec![(("", Vec::<&str>::new()), TextCursor { text, at: 0 }, 0)];
+        while let Some((parent, cursor, next)) = stack.last_mut() {
             let Some((_, name)) = cursor.invocation() else {
-                done.insert(*parent);
-                open.remove(*parent);
-                stack.pop();
+                if let Some(text) = parent.1.get(*next) {
+                    *cursor = TextCursor { text, at: 0 };
+                    *next += 1;
+                    continue;
+                }
+                open.remove(parent);
+                done.insert(stack.pop()?.0);
                 continue;
             };
             let Some(definition) = self.macros.get(name) else {
                 continue;
             };
-            if direct_only {
-                if cursor.text[cursor.at..].starts_with("``")
-                    || self
-                        .macros
-                        .get(*parent)
-                        .is_some_and(|m| m.def.params.iter().any(|p| p == name))
-                {
+            if direct_only
+                && (cursor.text[cursor.at..].starts_with("``")
+                    || *next == 0
+                        && self
+                            .macros
+                            .get(parent.0)
+                            .is_some_and(|m| m.def.params.iter().any(|p| p == name)))
+            {
+                continue;
+            }
+            let mut defaults = Vec::new();
+            if !definition.defaults.is_empty() {
+                let mut call = TextCursor {
+                    text: cursor.text,
+                    at: cursor.at,
+                };
+                call.skip_whitespace();
+                if call.next()? != '(' {
                     continue;
                 }
-                if definition.function_like {
-                    cursor.at = invocation_end(cursor.text, cursor.at)?;
+                let args = Self::parse_macro_args(&mut call).ok()?;
+                for (index, value) in &definition.defaults {
+                    if args.get(*index).is_none_or(|s| s.is_empty())
+                        && value.contains('`')
+                        && self.substitutes_directly(definition, *index)
+                    {
+                        defaults.push(value.as_ref());
+                    }
                 }
+                if direct_only {
+                    cursor.at = call.at;
+                }
+            } else if direct_only && definition.function_like {
+                cursor.at = invocation_end(cursor.text, cursor.at)?;
             }
-            if let Some(&start) = open.get(name) {
+            let key = (name, defaults);
+            if let Some(&start) = open.get(&key) {
                 let mut path: Vec<_> = stack[start..]
                     .iter()
-                    .map(|(name, _)| name.to_string())
+                    .map(|((name, _), _, _)| name.to_string())
                     .collect();
                 path.push(name.to_string());
                 return Some(path);
             }
-            if !done.contains(name) {
-                open.insert(name, stack.len());
+            if !done.contains(&key) {
+                open.insert(key.clone(), stack.len());
                 stack.push((
-                    name,
+                    key,
                     TextCursor {
                         text: &definition.def.body,
                         at: 0,
                     },
+                    0,
                 ));
             }
         }
         None
+    }
+
+    // A default passed to another call might be discarded by that call.
+    // Only unconditional substitutions prove recursion in a growing line.
+    fn substitutes_directly(&self, definition: &DefinedMacro, index: usize) -> bool {
+        let text = &definition.def.body;
+        let mut cursor = TextCursor { text, at: 0 };
+        let mut start = 0;
+        let used_in = |range: std::ops::Range<usize>| {
+            definition
+                .substitutions
+                .iter()
+                .any(|sub| sub.argument == Some(index) && range.contains(&sub.span.start))
+        };
+        while let Some((at, name)) = cursor.invocation() {
+            if self.macros.get(name).is_some_and(|m| m.function_like) {
+                if used_in(start..at) {
+                    return true;
+                }
+                cursor.at = invocation_end(text, cursor.at).unwrap_or(text.len());
+                start = cursor.at;
+            }
+        }
+        used_in(start..text.len())
     }
 
     /// The value of a predefined macro the source has not defined itself:
@@ -2719,12 +2811,19 @@ impl Preprocessor {
                     if arity == 0 && args.as_slice() == [""] {
                         args.clear();
                     }
+                    let supplied = args.len();
+                    for (index, default) in &definition.defaults {
+                        if *index == args.len() {
+                            args.push(default);
+                        } else if let Some(actual) = args.get_mut(*index)
+                            && actual.is_empty()
+                        {
+                            *actual = default;
+                        }
+                    }
                     if args.len() != arity {
                         return Err(PreprocessorError::new(
-                            format!(
-                                "Macro `{name} expects {arity} argument(s), got {}",
-                                args.len()
-                            ),
+                            format!("Macro `{name} expects {arity} argument(s), got {supplied}"),
                             self.current_file.clone(),
                             line_num,
                         ));
@@ -2808,6 +2907,7 @@ impl Preprocessor {
             }
             match ch {
                 '"' => in_string = true,
+                '\\' => chars.skip_escaped_identifier(),
                 '(' => delimiters.push(MacroArgumentDelimiter::Parenthesis),
                 '{' => delimiters.push(MacroArgumentDelimiter::Brace),
                 '[' => delimiters.push(MacroArgumentDelimiter::Bracket),
@@ -2867,6 +2967,12 @@ impl<'a> TextCursor<'a> {
         self.at = self.text.len() - self.text[self.at..].trim_start().len();
     }
 
+    fn skip_escaped_identifier(&mut self) {
+        self.at += self.text[self.at..]
+            .find(|c: char| c.is_whitespace() || c == '`')
+            .unwrap_or(self.text.len() - self.at);
+    }
+
     /// Read text operators and macro uses outside literal strings. When
     /// compiling a definition, also return each whole identifier that could
     /// be a formal, including one used to construct another macro name.
@@ -2889,9 +2995,7 @@ impl<'a> TextCursor<'a> {
                 '\\' => {
                     // Escaped identifier. Leave a following text operator
                     // visible (e.g. a newline escape before a macro quote).
-                    self.at += self.text[self.at..]
-                        .find(|c: char| c.is_whitespace() || c == '`')
-                        .unwrap_or(self.text.len() - self.at);
+                    self.skip_escaped_identifier();
                     continue;
                 }
                 '`' => {
@@ -2980,6 +3084,7 @@ fn invocation_end(text: &str, name_end: usize) -> Option<usize> {
             '\\' if in_string => {
                 chars.next();
             }
+            '\\' => chars.skip_escaped_identifier(),
             '(' if !in_string => depth += 1,
             ')' if !in_string => {
                 depth -= 1;

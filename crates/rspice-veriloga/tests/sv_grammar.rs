@@ -637,3 +637,156 @@ fn plain_verilog_requires_an_input_port_even_in_a_parameterized_function() {
     }
     plain("module m; task t; begin end endtask initial t; endmodule").unwrap();
 }
+
+#[test]
+fn sv_macro_defaults_preserve_nested_text_and_expand_at_the_call() {
+    let compiler = compiler();
+    let roots = [
+        (
+            "library.svh".into(),
+            r#"
+`define CLK old_clk
+`define SEQ(q,d,clk=`CLK,rst=reset_n) always @(posedge clk or negedge rst) q <= d;
+`define PAIR(a,b) {a,b}
+`define ITEMS(a=`PAIR(1,2),b=fn("a,)",{3,4}),c=5) [a|b|c]
+`define SKIP(x,y=`IGNORED) x
+`define NOTHING
+`define OPTIONAL(a=1,b,c=3) [a|b|c]
+"#
+            .into(),
+        ),
+        (
+            "top.sv".into(),
+            r#"`define CLK new_clk
+`SEQ(q,d)
+`SEQ(r,e, ,clear_n)
+`ITEMS()
+`ITEMS(,fn(7,8),`NOTHING)
+`SKIP(kept)
+`OPTIONAL(,)
+`OPTIONAL(,v,)
+"#
+            .into(),
+        ),
+    ];
+    let unit = compiler
+        .prepare_testbench_roots(&roots, Verilog2005, None)
+        .unwrap();
+    let text = unit.source();
+    for expected in [
+        "always @(posedge new_clk or negedge reset_n) q <= d;",
+        "always @(posedge new_clk or negedge clear_n) r <= e;",
+        r#"[{1,2}|fn("a,)",{3,4})|5]"#,
+        "[{1,2}|fn(7,8)|]",
+        "kept",
+        "[1||3]",
+        "[1|v|3]",
+    ] {
+        assert!(text.contains(expected), "{expected} missing from {text}");
+    }
+    assert_eq!(
+        unit.origin(text.find("new_clk").unwrap()),
+        Some((roots[1].0.as_path(), 2))
+    );
+}
+
+#[test]
+fn sv_macro_default_keeps_its_call_site_and_obeys_the_expansion_limit() {
+    let files = Sources::new();
+    files.write("defs.svh", "`define ASSIGN(dst, value=?) dst = value;\n");
+    files.write(
+        "call.sv",
+        "module top;\ninteger x;\ninitial `ASSIGN(x)\nendmodule\n",
+    );
+    let error = files.refusal(&["defs.svh", "call.sv"], "top");
+    assert_eq!(
+        (file_of(&error), error.line),
+        ("call.sv", Some(3)),
+        "{error:?}"
+    );
+    let path = files.write(
+        "large.sv",
+        &format!("`define F(x={}) x x x\n`F()\n", "a".repeat(500)),
+    );
+    let prepared = compiler().prepare_unit_runtime_source_with_diagnostics(
+        &[path.as_path()],
+        SourceProviderLimits {
+            max_expanded_bytes: 1024,
+            ..SourceProviderLimits::UNBOUNDED
+        },
+        &NoPipelineControl,
+    );
+    assert!(matches!(prepared, Err(ProviderCompileError::Source(e)) if e.resource_limit.is_some()));
+}
+
+#[test]
+fn macro_defaults_need_sv_and_cannot_hide_missing_or_extra_arguments() {
+    let compiler = compiler();
+    let prepare = |path: &str, body: &str| {
+        compiler
+            .prepare_testbench_roots(&[(path.into(), body.into())], Verilog2005, None)
+            .map(|unit| unit.source().to_owned())
+    };
+    let definition = "`define F(a=1,b,c=3) [a|b|c]\n";
+    assert!(prepare("old.v", definition).is_err());
+    assert!(
+        prepare(
+            "old.v",
+            &format!("`begin_keywords \"1800-2017\"\n{definition}`F(,2)\n`end_keywords\n")
+        )
+        .unwrap()
+        .contains("[1|2|3]")
+    );
+    for call in ["`F", "`F(2)", "`F()", "`F(1,2,3,4)"] {
+        assert!(
+            prepare("m.sv", &format!("{definition}{call}\n")).is_err(),
+            "{call}"
+        );
+    }
+    for invalid in ["x=1,x=2", "x=fn(,1]", "=123", "x=1,,b"] {
+        assert!(
+            prepare("m.sv", &format!("`define F({invalid}) x\n")).is_err(),
+            "{invalid}"
+        );
+    }
+    for path in ["old.v", "m.sv"] {
+        assert!(
+            prepare(path, "`define G(a,b) [a|b]\n`G(,)\n")
+                .unwrap()
+                .contains("[|]")
+        );
+        assert!(prepare(path, "`define G(a,b) [a|b]\n`G(x)\n").is_err());
+    }
+}
+
+#[test]
+fn only_active_macro_defaults_can_cause_recursion() {
+    let files = Sources::new();
+    let path = files.write("loop.sv", "`define F(x=`F()) x x\n`F()\n");
+    let error = compiler().prepare_unit_runtime_source_with_diagnostics(
+        &[path.as_path()],
+        SourceProviderLimits {
+            max_expanded_bytes: 256,
+            ..SourceProviderLimits::UNBOUNDED
+        },
+        &NoPipelineControl,
+    );
+    assert!(
+        matches!(error, Err(ProviderCompileError::Source(e)) if e.message.contains("recursive macro"))
+    );
+    let roots = [(
+        "safe.sv".into(),
+        "\
+        `define IGNORE(x) 1\n\
+        `define SKIP(x=`SKIP()) `IGNORE(x)\n\
+        `define F(x=`F(3)) x x\n\
+        `define G `SKIP() `F()\n\
+        `G\n"
+            .into(),
+    )];
+    let compiler = compiler();
+    let unit = compiler
+        .prepare_testbench_roots(&roots, Verilog2005, None)
+        .unwrap();
+    assert!(unit.source().contains("1 3 3 3 3"));
+}

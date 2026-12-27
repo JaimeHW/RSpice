@@ -83,10 +83,13 @@ impl Trace {
             for sub in &def.substitutions {
                 written += sub.span.start - copied;
                 if let Some(index) = sub.argument {
-                    // The argument parser returns trimmed slices of this pass.
+                    // Defaults belong to the definition. Map them to the
+                    // invocation and its definition note, as for body text.
                     let actual = args[index];
-                    let start = actual.as_ptr() as usize - line.as_ptr() as usize;
-                    arguments.push((written..written + actual.len(), start));
+                    let start = super::column_in(line, actual);
+                    if start < line.len() {
+                        arguments.push((written..written + actual.len(), start));
+                    }
                     written += actual.len();
                 }
                 copied = sub.span.end;
