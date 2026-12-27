@@ -612,8 +612,16 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// digests twice. Relative to 603797045b, 58 images shrank, r2_et_cmc
 /// grew by 208 bytes and vbic_4T_et_cf was unchanged. Total image
 /// size fell from 451,017,072 to 448,740,240 bytes.
+///
+/// 36e04895… reflects the revised derivative guards and ddx lowering.
+/// Serial and parallel System V re-emission agreed for all 60 models.
+/// The images for Angelov and Angelov-GaN, EPFL-HEMT, BSIM-BULK,
+/// BSIM-CMG 108/110/111/112, BSIM-IMG, BSIM-SOI 4.6.1/4.7.0/100.1.1,
+/// the three HiSIM-HV variants, HiSIM-SOTB, HICUM L0/L2, r2_et_cmc and
+/// ekv3_rf changed. Total size rose by 32,400 bytes to 448,772,640,
+/// with 796,213 helper calls as before.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "0358139c33a6a5f880a4f7775cf52c736557835fe0ec8d2889fe4fb3b3e23f6b";
+    "36e048951d0bd68e7dd781e43e8923b45cfcdb1c003c0f20a82ebfdf4685045f";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
