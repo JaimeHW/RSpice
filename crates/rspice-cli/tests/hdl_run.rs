@@ -1,5 +1,7 @@
 //! The digital-only CLI runs the same event host as a mixed circuit.
 mod common;
+#[path = "hdl_run/mixed.rs"]
+mod mixed;
 
 use serde_json::Value;
 use std::{
