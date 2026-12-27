@@ -77,9 +77,15 @@ fn devices(deck: &str, dialect: SpiceDialect) -> Result<String, String> {
         .iter()
         .filter(|card| super::igbt::is_igbt_type(&card.model_type))
         .map(|card| {
-            super::igbt::IgbtLaw::from_card("Z1", card, &[], TEMPERATURE)
-                .map(|law| format!("{law:?}"))
-                .map_err(|error| error.to_string())
+            super::igbt::IgbtLaw::from_card(
+                "Z1",
+                card,
+                &[],
+                TEMPERATURE,
+                netlist.options.tnom.unwrap_or(27.0),
+            )
+            .map(|law| format!("{law:?}"))
+            .map_err(|error| error.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(without_hash_maps(format!(

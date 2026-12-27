@@ -2812,6 +2812,22 @@ fn an_igbt_follows_ltspice_over_temperature() {
     }
 }
 
+#[test]
+fn igbt_inherits_nominal_temperature_and_bounds_mobility_reduction() {
+    let current = |model, options| igbt_collector_current(model, "N1", options, 10.0, 8.0);
+    // LTspice 26.1.1, ambient 27 C. RSpice also accepts a model TNOM
+    // that overrides the global default.
+    let global = current("NIGBT", ".options tnom=50");
+    assert_igbt_current("TNOM", global, 5.94944, 2e-3);
+    assert_eq!(global, current("NIGBT TNOM=50", ".options tnom=15"));
+    assert_igbt_current(
+        "negative THETA",
+        current("NIGBT THETA=-0.1", ""),
+        5.79145,
+        2e-3,
+    );
+}
+
 // LTspice 26.1.1: a 10 ohm gate drive, 1 ohm collector load, gate driven by AC.
 #[test]
 fn an_igbt_small_signal_gain_and_input_follow_ltspice() {

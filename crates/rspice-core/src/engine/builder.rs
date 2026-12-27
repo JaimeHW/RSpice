@@ -10751,6 +10751,7 @@ impl Engine {
                         igbt_card.as_deref(),
                         instance_params,
                         self.config.temperature,
+                        nominal_temperature,
                     )? {
                         continue;
                     }

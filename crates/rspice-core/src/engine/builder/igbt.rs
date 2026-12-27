@@ -308,6 +308,7 @@ impl IgbtLaw {
         card: &crate::netlist::ModelDef,
         instance_params: &[(String, Value)],
         ambient_kelvin: Value,
+        nominal_celsius: Value,
     ) -> Result<Self, SimulationError> {
         const INSTANCE: [&str; 5] = ["AREA", "M", "MULT", "TEMP", "OFF"];
         for (name, _) in instance_params {
@@ -369,7 +370,7 @@ impl IgbtLaw {
         )?;
         let nominal = positive(
             "TNOM (K)",
-            crate::constants::celsius_to_kelvin(read("TNOM", 27.0)),
+            crate::constants::celsius_to_kelvin(read("TNOM", nominal_celsius)),
         )?;
         let thermal_voltage = BOLTZMANN_OVER_CHARGE * kelvin;
         let ambipolar_diffusivity = positive(
@@ -603,7 +604,9 @@ impl IgbtLaw {
         } else {
             overdrive.square() * (0.5 * self.transconductance)
         };
-        current / (overdrive * self.transverse_field + 1.0) + vds * CHANNEL_LEAK
+        // LTspice treats negative THETA as no mobility reduction. Letting
+        // it reduce the denominator instead creates a pole at finite Vgs.
+        current / (overdrive * self.transverse_field.max(0.0) + 1.0) + vds * CHANNEL_LEAK
     }
 
     fn static_equations(&self, bias: [Dual; BIAS_COUNT]) -> Evaluation {
@@ -717,11 +720,18 @@ pub(super) fn build_if_igbt(
     card: Option<&crate::netlist::ModelDef>,
     instance_params: &[(String, Value)],
     temperature: Value,
+    nominal_celsius: Value,
 ) -> Result<bool, SimulationError> {
     let Some(card) = card.filter(|card| is_igbt_type(&card.model_type)) else {
         return Ok(false);
     };
-    let law = IgbtLaw::from_card(&element.name, card, instance_params, temperature)?;
+    let law = IgbtLaw::from_card(
+        &element.name,
+        card,
+        instance_params,
+        temperature,
+        nominal_celsius,
+    )?;
     let model: Arc<dyn CodeModel> = Arc::new(Igbt { law });
     let ports = [
         element.nodes[0].clone(),
@@ -1005,7 +1015,7 @@ mod tests {
     }
 
     fn law() -> IgbtLaw {
-        IgbtLaw::from_card("Z1", &card(&[]), &[], 300.15).expect("a default card")
+        IgbtLaw::from_card("Z1", &card(&[]), &[], 300.15, 27.0).expect("a default card")
     }
 
     #[test]
@@ -1079,15 +1089,16 @@ mod tests {
 
     #[test]
     fn a_card_is_refused_for_what_it_cannot_mean() {
-        let refusal = IgbtLaw::from_card("Z1", &card(&[]), &[("foo".to_owned(), 2.0)], 300.15)
-            .expect_err("an instance parameter it does not read");
+        let refusal =
+            IgbtLaw::from_card("Z1", &card(&[]), &[("foo".to_owned(), 2.0)], 300.15, 27.0)
+                .expect_err("an instance parameter it does not read");
         assert!(refusal.to_string().contains("foo"), "{refusal}");
-        let refusal = IgbtLaw::from_card("Z1", &card(&[("AGD", 1.0)]), &[], 300.15)
+        let refusal = IgbtLaw::from_card("Z1", &card(&[("AGD", 1.0)]), &[], 300.15, 27.0)
             .expect_err("an overlap larger than the die");
         assert!(refusal.to_string().contains("Agd"), "{refusal}");
         for (name, value) in [("M", -1.0), ("MULT", 0.0), ("TEMP", -273.15)] {
-            let error =
-                IgbtLaw::from_card("Z1", &card(&[]), &[(name.into(), value)], 300.15).unwrap_err();
+            let error = IgbtLaw::from_card("Z1", &card(&[]), &[(name.into(), value)], 300.15, 27.0)
+                .unwrap_err();
             assert!(error.to_string().contains(name), "{error}");
         }
         for (name, value) in [
@@ -1099,7 +1110,8 @@ mod tests {
             ("NB", 1e160),
             ("VTD", f64::NAN),
         ] {
-            let error = IgbtLaw::from_card("Z1", &card(&[(name, value)]), &[], 300.15).unwrap_err();
+            let error =
+                IgbtLaw::from_card("Z1", &card(&[(name, value)]), &[], 300.15, 27.0).unwrap_err();
             assert!(error.to_string().contains(name), "{error}");
         }
     }
