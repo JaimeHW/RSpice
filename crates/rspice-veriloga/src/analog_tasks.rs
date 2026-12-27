@@ -4,8 +4,12 @@ pub use rspice_veriloga_runtime::AnalogTaskKind;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
-/// Hidden scalar results read by simulator-control task consumers.
-pub(crate) const SIMULATOR_CONTROL_TASK_VARIABLES: [&str; 2] = ["$bound_step", "$discontinuity"];
+/// A task's spelling is also a legal escaped variable name. Reserve a
+/// separate slot for its result, including when aggregating child calls.
+pub(crate) const BOUND_STEP_SLOT: &str = "@task $bound_step";
+pub(crate) const DISCONTINUITY_SLOT: &str = "@task $discontinuity";
+pub(crate) const SIMULATOR_CONTROL_TASK_VARIABLES: [&str; 2] =
+    [BOUND_STEP_SLOT, DISCONTINUITY_SLOT];
 
 /// Where one task call was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

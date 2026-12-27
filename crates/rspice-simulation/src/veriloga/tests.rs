@@ -392,7 +392,7 @@ fn a_bound_step_module_seals_with_its_infinite_step_sentinel_intact() {
     let var_index = var_index.expect("the step sentinel is assigned to a variable");
     assert_eq!(
         decoded.variable_names[var_index].as_str(),
-        "$bound_step",
+        "@task $bound_step",
         "the surviving sentinel belongs to the step bound"
     );
     assert_eq!(

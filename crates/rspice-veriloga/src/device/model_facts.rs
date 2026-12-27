@@ -51,8 +51,8 @@ impl ModelFacts {
         let slot = |wanted: &str| model.variable_names.iter().position(|name| name == wanted);
         Arc::new(Self {
             has_initialization: model.has_initialization(),
-            bound_step_slot: slot("$bound_step"),
-            discontinuity_slot: slot("$discontinuity"),
+            bound_step_slot: slot(crate::analog_tasks::BOUND_STEP_SLOT),
+            discontinuity_slot: slot(crate::analog_tasks::DISCONTINUITY_SLOT),
             runtime_layout: OnceLock::new(),
             #[cfg(feature = "native")]
             native_layout: OnceLock::new(),

@@ -7,6 +7,7 @@
 //! - Expression validation
 //! - Parameter range checking
 
+use crate::analog_tasks::{BOUND_STEP_SLOT, DISCONTINUITY_SLOT};
 use crate::ast::*;
 use crate::canonical_ir::digital::{AnalogDigitalEvent, DigitalEdge};
 use crate::canonical_ir::digital_value::DigitalMathFunction;
@@ -6863,7 +6864,8 @@ impl SemanticAnalyzer {
             );
             return Ok(());
         };
-        let var_index = self.ensure_task_variable("$bound_step", f64::INFINITY, module, call.span);
+        let var_index =
+            self.ensure_task_variable(BOUND_STEP_SLOT, f64::INFINITY, module, call.span);
         // A negative value survives every subsequent min and is rejected by
         // try_transient_bound_step. Evaluate the argument once, under its
         // original guard, even when it draws a random sample or calls a task.
@@ -6888,7 +6890,7 @@ impl SemanticAnalyzer {
             })
         };
         let current = Expression::Identifier(Identifier {
-            name: "$bound_step".into(),
+            name: BOUND_STEP_SLOT.into(),
             span: call.span,
         });
         let min = Expression::Call(CallExpr {
@@ -6900,7 +6902,7 @@ impl SemanticAnalyzer {
         let expression_guard = self.active_site_guard();
         let mut assignment = AnalyzedAssignment {
             occurrence_source: None,
-            target: "$bound_step".into(),
+            target: BOUND_STEP_SLOT.into(),
             var_index,
             index: None,
             expression: min,
@@ -6965,15 +6967,15 @@ impl SemanticAnalyzer {
                 span: call.span,
             })
         };
-        let var_index = self.ensure_task_variable("$discontinuity", 0.0, module, call.span);
+        let var_index = self.ensure_task_variable(DISCONTINUITY_SLOT, 0.0, module, call.span);
         let current = Expression::Identifier(Identifier {
-            name: "$discontinuity".into(),
+            name: DISCONTINUITY_SLOT.into(),
             span: call.span,
         });
         let expression_guard = self.active_site_guard();
         let mut assignment = AnalyzedAssignment {
             occurrence_source: None,
-            target: "$discontinuity".into(),
+            target: DISCONTINUITY_SLOT.into(),
             var_index,
             index: None,
             expression: binary(BinaryOp::BitOr, current.clone(), mask),

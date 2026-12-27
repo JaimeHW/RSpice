@@ -5845,7 +5845,7 @@ endmodule
             .model
             .variable_names
             .iter()
-            .position(|name| name == "$discontinuity")
+            .position(|name| name == crate::analog_tasks::DISCONTINUITY_SLOT)
             .unwrap();
         for postfix in [false, true] {
             let mut harness = FusedKernelHarness::for_source_with_plan(source, "hints", postfix);

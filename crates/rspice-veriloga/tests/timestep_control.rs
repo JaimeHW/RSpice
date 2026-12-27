@@ -24,6 +24,32 @@ fn stamp_once(device: &mut VerilogADevice, voltages: &[f64]) {
 }
 
 #[test]
+fn escaped_control_names_neither_issue_nor_overwrite_simulator_requests() {
+    for (calls, expected) in [
+        ("", None),
+        ("$bound_step(0.001); $discontinuity(0);", Some(0.001)),
+    ] {
+        let source = format!(
+            r"module hints(p,n); inout p,n; electrical p,n;
+                real \$bound_step , \$discontinuity ;
+                analog begin
+                    \$bound_step =V(p,n);
+                    \$discontinuity =5;
+                    {calls}
+                    I(p,n)<+\$bound_step +\$discontinuity ;
+                end endmodule"
+        );
+        let mut device = compile_device("HINTS", &source);
+        let mut slope = 0.0;
+        device.stamp(&[2.], |_, _, g| slope += g, |_, _| {});
+        assert_eq!(slope, 1.);
+        assert_eq!(device.try_evaluate().unwrap(), [7.]);
+        assert_eq!(device.try_transient_bound_step().unwrap(), expected);
+        assert_eq!(device.discontinuity_rising(), expected.is_some());
+    }
+}
+
+#[test]
 fn switch_branch_discontinuity_follows_acceptance_and_checkpoint_restore() {
     let report = VerilogACompiler::default()
         .compile_runtime(
@@ -705,7 +731,7 @@ fn discontinuity_checkpoints_reject_old_semantics_and_invalid_flags() {
     );
     let slot = device
         .variables()
-        .position(|(name, _)| name == "$discontinuity")
+        .position(|(name, _)| name == "@task $discontinuity")
         .unwrap();
     let mut invalid = accepted.clone();
     invalid.accepted.variables[slot] = 4.0;

@@ -564,7 +564,7 @@ impl<'a> HierarchyElaborator<'a> {
                 let mut next = Vec::with_capacity(values.len().div_ceil(2));
                 while let Some(left) = values.next() {
                     next.push(if let Some(right) = values.next() {
-                        if task == "$bound_step" {
+                        if task == crate::analog_tasks::BOUND_STEP_SLOT {
                             Expression::Call(CallExpr {
                                 resolved_builtin: false,
                                 name: "min".into(),
