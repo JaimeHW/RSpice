@@ -49,10 +49,10 @@ pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 26] {
         ),
         (
             "differential_tiny",
-            "analog I(y)<+ddx(4.94e-324*V(x,y),V(x,y))/4.94e-324;",
-            0.,
+            "analog I(y)<+V(x)*(ddx(4.94e-324*V(x,y),V(x,y))/4.94e-324);",
             1.,
-            0.,
+            1.,
+            1.,
         ),
         (
             "outer_axis",
