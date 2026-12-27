@@ -98,6 +98,42 @@ fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
 }
 
 #[test]
+fn shunted_current_ramps_keep_ordinary_ladders_nodal() {
+    let engine = Engine::default();
+    for (ramp, plate, protect) in [
+        ("0 0 1u 1m", "1p", false),
+        ("0 0 1u -1m", "1p", false),
+        ("0 0 1u 1m", "1e-23", true),
+        ("0 0 1u 1m 2u 0", "1p", true),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Norton\nI1 0 rail PWL({ramp})\nR0 rail 0 1k\nR1 rail x 1k\nR2 x y 1k\n\
+             C1 x 0 1p\nC2 y 0 {plate}\n.end"
+        ))
+        .unwrap();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        for link in ["R1", "R2"] {
+            assert_eq!(
+                circuit.get_branch_by_name(link).is_some(),
+                protect,
+                "{ramp} {plate}"
+            );
+        }
+    }
+    let deck = Netlist::parse(
+        "strong Norton\nI1 0 rail PWL(0 0 1u 100Meg)\nR0 rail 0 1\nR1 rail z 1\nC1 z 0 1e-23\n.end",
+    )
+    .unwrap();
+    let trace = engine.run_tran(&deck, 0.5e-6, 20e-9).unwrap();
+    let end = trace
+        .try_branch_current_waveform_named("R1")
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!((end - 1e-9).abs() < 1e-13, "{end}");
+}
+
+#[test]
 fn a_ramp_can_supply_a_weak_capacitor_through_one_link() {
     // There is no DC voltage to reveal the cancellation. The ramp
     // delivers 1 nA, including when the capacitor names an initial charge.

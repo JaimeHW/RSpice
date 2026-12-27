@@ -1020,6 +1020,104 @@ impl CircuitData {
         Ok(levels)
     }
 
+    // A shunted current ramp can drive an ordinary passive RC ladder.
+    // The peak voltage is bounded by |I| / G_return with positive links
+    // and grounded, uncharged plates. Budget the slowest displacement
+    // current too. Keep the full analysis for steps or reversing slopes.
+    fn bounded_norton_ramp(
+        &self,
+        excitation: Excitation<'_>,
+        max: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, SimulationError> {
+        use crate::engine::periodic_capability::PeriodicDeviceFamily as Family;
+        let Excitation::Dc {
+            sweep: None,
+            initial: [],
+            current_abstol,
+        } = excitation
+        else {
+            return Ok(false);
+        };
+        let loads = &self.current_sources;
+        let [
+            Some(SourceSpec::Pwl {
+                points,
+                repeat_from: None,
+                delay,
+            }),
+        ] = loads.source_specs.as_slice()
+        else {
+            return Ok(false);
+        };
+        let (p, n) = (loads.node_pos[0], loads.node_neg[0]);
+        let [(first, 0.), .., (_, peak)] = points.as_slice() else {
+            return Ok(false);
+        };
+        if (p != 0 && n != 0)
+            || loads.dc_values[0] != 0.
+            || !loads.dc_multipliers.is_empty()
+            || self.global_shunt_conductance < 0.
+            || *delay < 0.
+            || *first < 0.
+            || *peak == 0.
+            || Family::ALL.into_iter().any(|f| {
+                !matches!(
+                    f,
+                    Family::CurrentSource | Family::Resistor | Family::Capacitor
+                ) && f.instance_count(self) != 0
+            })
+        {
+            return Ok(false);
+        }
+        let mut slew = Value::INFINITY;
+        for (i, pair) in points.windows(2).enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let (dt, di) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+            if dt <= 0. || (di != 0. && di.signum() != peak.signum()) {
+                return Ok(false);
+            }
+            if di != 0. {
+                slew = slew.min((di / dt).abs());
+            }
+        }
+        if !slew.is_finite() {
+            return Ok(false);
+        }
+        let peak = peak.abs();
+        let mut shunt = 0.0_f64;
+        for (i, stamp) in self.resistors.stamps.iter().enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let g = self.resistors.conductances[i];
+            if g <= 0. || !self.can_promote_link(i) {
+                return Ok(false);
+            }
+            let pair = (stamp.pp.row, stamp.nn.row);
+            if pair == (p, n) || pair == (n, p) {
+                shunt = shunt.max(g);
+            }
+        }
+        let caps = &self.capacitors;
+        for (i, stamp) in caps.stamps.iter().enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if (stamp.pp.row != 0 && stamp.nn.row != 0)
+                || caps.capacitances[i] <= 0.
+                || at_risk(max, caps.capacitances[i] * (slew / peak))
+                || caps.value_expressions[i].is_some()
+                || caps.ic[i].is_some_and(|v| v != 0.)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(shunt > 0. && !at_risk(max, load_scale(0., current_abstol) / (peak / shunt)))
+    }
+
     fn vulnerable_links(
         &self,
         excitation: Excitation<'_>,
@@ -1064,7 +1162,7 @@ impl CircuitData {
                 min = min.min(link.weak);
             }
         }
-        if max == 0. {
+        if max == 0. || (!at_risk(max, min) && self.bounded_norton_ramp(excitation, max, abort)?) {
             return Ok(());
         }
 
