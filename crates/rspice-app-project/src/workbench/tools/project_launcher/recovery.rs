@@ -259,7 +259,7 @@ fn project_checkpoints(
     cx: &mut Cx<'_, ProjectFeature>,
     projects: &[crate::workbench::lifecycle::recovery::RecentProjectCheckpoints],
 ) {
-    use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, Group, RowKey};
+    use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, Group, RowKey, SortKey};
 
     let t = Tokens::get(ui.ctx());
     Frame::new()
@@ -299,6 +299,9 @@ fn project_checkpoints(
     let columns = [
         Column::name("Checkpoint", 180.0),
         Column::words("Taken", 260.0),
+        Column::number("Size", 90.0).tooltip(
+            "With the results it reads. Checkpoints that read the same results share them on disk.",
+        ),
     ];
     let now_unix_ms = crate::time_compat::checked_unix_time_ms().ok();
     let catalog = &mut cx.platform.recovery_catalog;
@@ -324,7 +327,15 @@ fn project_checkpoints(
                     ),
                     None => taken,
                 };
-                vec![Cell::text(checkpoint.title()), Cell::text(taken)]
+                let size = checkpoint
+                    .snapshot_byte_len()
+                    .saturating_add(checkpoint.results_bytes());
+                vec![
+                    Cell::text(checkpoint.title()),
+                    Cell::text(taken),
+                    Cell::number(rspice_simulation_contract::run_set::format_bytes(size))
+                        .sort_by(SortKey::Number(size as f64)),
+                ]
             })
         })
         .inner;
