@@ -333,7 +333,8 @@ use smol_str::SmolStr;
 /// packed expression widths and guards for overwritten derivative operands.
 /// Version 221 preserves sampled real array types, reaching array definitions,
 /// strict parameter setup and guarded and scaled derivative semantics.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 221;
+/// Version 222 preserves locally constant expressions and indexed derivative guards.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 222;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

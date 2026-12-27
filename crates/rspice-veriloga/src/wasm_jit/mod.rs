@@ -227,7 +227,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 85 uses pre-write guard values, corrected bounded exponential
 /// derivatives and tag-aware digital comparisons.
 /// Version 86 rebuilds array snapshots, guarded derivatives and angle quotients.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 86;
+/// Version 87 rebuilds directional, guarded and scaled derivatives.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 87;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
