@@ -656,6 +656,48 @@ impl Jfet {
         )
     }
 
+    /// HFET mobile sheet density and its slope with respect to gate overdrive.
+    /// The optional second density participates in both current and charge.
+    pub(super) fn hfet_sheet_density(
+        &self,
+        vgt: Value,
+        vto: Value,
+        vt: Value,
+        n0: Value,
+        etavth: Value,
+    ) -> (Value, Value) {
+        let p = &self.params;
+        let b = Self::exp_limited(vgt / etavth);
+        let nsn = 2.0 * n0 * (1.0 + 0.5 * b).ln();
+        let slope = n0 / etavth / (1.0 / b + 0.5);
+        if !(p.hfet_eta2.is_finite()
+            && p.hfet_eta2 > 0.0
+            && p.hfet_d2.is_finite()
+            && p.hfet_d2 > 0.0)
+        {
+            return (nsn, slope);
+        }
+        let eta2 = p.hfet_eta2.max(1e-12);
+        let eta2_vt = (eta2 * vt).max(1e-30);
+        let n02 = p.hfet_epsi.max(1e-30) * eta2 * vt
+            / (2.0 * self.physical_constants.electron_charge * p.hfet_d2.max(1e-12));
+        // ngspice HFET1 sets the default VT2 after folding VTO's polarity.
+        // HFET2 uses the original card value instead.
+        let vt2 = if p.hfet_vt2.is_finite() {
+            p.hfet_vt2
+        } else if p.hfet_level == 6 {
+            p.vto
+        } else {
+            self.jfet_type.polarity() * p.vto
+        };
+        let nsc = n02 * Self::exp_limited((vgt + vto - vt2) / eta2_vt);
+        let sum = (nsn + nsc).max(1e-30);
+        (
+            nsn * nsc / sum,
+            nsc * (nsc * slope + nsn * nsn / eta2_vt) / (sum * sum),
+        )
+    }
+
     /// HFET1 channel evaluation, optionally with the GATEMOD=1 thermal
     /// gate model (hfetload.c hfeta, `gatemod != 0` sections). The gate
     /// branch values are returned in the internal (polarity-folded)
@@ -718,29 +760,7 @@ impl Jfet {
         let delta = p.hfet_delta.max(1e-9);
         let t = (delta * delta + u * u).sqrt();
         let vgte = vt * (2.0 + u + t);
-        let b = (vgt / etavth).clamp(-80.0, 80.0).exp();
-        let nsn = 2.0 * n0 * (1.0 + 0.5 * b).ln();
-        let eta2_d2_given = p.hfet_eta2.is_finite()
-            && p.hfet_eta2 > 0.0
-            && p.hfet_d2.is_finite()
-            && p.hfet_d2 > 0.0;
-        let nsm = if p.hfet_level == 6 && eta2_d2_given {
-            let eta2 = p.hfet_eta2.max(1e-12);
-            let d2 = p.hfet_d2.max(1e-12);
-            let n02 = p.hfet_epsi.max(1e-30) * eta2 * vt / (2.0 * q_electron * d2);
-            let vt2 = if p.hfet_vt2.is_finite() {
-                p.hfet_vt2
-            } else {
-                p.vto
-            };
-            let nsc = n02
-                * ((vgt + vto - vt2) / (eta2 * vt).max(1e-30))
-                    .clamp(-80.0, 80.0)
-                    .exp();
-            nsn * nsc / (nsn + nsc).max(1e-30)
-        } else {
-            nsn
-        };
+        let (nsm, delnsmvgt) = self.hfet_sheet_density(vgt, vto, vt, n0, etavth);
         if !nsm.is_finite() || nsm < 1e-38 {
             return (0.0, 0.0, 0.0, None);
         }
@@ -788,25 +808,6 @@ impl Jfet {
         let delgchins = gchi0;
         let delnsnsm = ns / nsm * (1.0 - c / (1.0 + c));
         let delvgtevgt = 0.5 * (1.0 + u / t.max(1e-30));
-        let delnsnvgt = n0 / etavth / (1.0 / b + 0.5);
-        let delnsmvgt = if p.hfet_level == 6 && eta2_d2_given {
-            let eta2 = p.hfet_eta2.max(1e-12);
-            let d2 = p.hfet_d2.max(1e-12);
-            let n02 = p.hfet_epsi.max(1e-30) * eta2 * vt / (2.0 * q_electron * d2);
-            let vt2 = if p.hfet_vt2.is_finite() {
-                p.hfet_vt2
-            } else {
-                p.vto
-            };
-            let nsc = n02
-                * ((vgt + vto - vt2) / (eta2 * vt).max(1e-30))
-                    .clamp(-80.0, 80.0)
-                    .exp();
-            let denom = (nsc + nsn).max(1e-30);
-            nsc * (nsc * delnsnvgt + nsn * nsn / (eta2 * vt).max(1e-30)) / (denom * denom)
-        } else {
-            delnsnvgt
-        };
         let delvsateisat = 1.0 / gch;
         let delisatisatm = isat / isatm.max(1e-30) * (1.0 - g / (1.0 + g));
         let delisatmvgte =

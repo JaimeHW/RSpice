@@ -471,29 +471,7 @@ impl Jfet {
         let u = 0.5 * vgt / vt - 1.0;
         let t = (p.hfet_delta.max(1e-9).powi(2) + u * u).sqrt();
         let vgte = vt * (2.0 + u + t);
-        let b = (vgt / etavth).clamp(-80.0, 80.0).exp();
-        let nsn = 2.0 * n0 * (1.0 + 0.5 * b).ln();
-        let eta2_d2_given = p.hfet_eta2.is_finite()
-            && p.hfet_eta2 > 0.0
-            && p.hfet_d2.is_finite()
-            && p.hfet_d2 > 0.0;
-        let nsm = if p.hfet_level == 6 && eta2_d2_given {
-            let eta2 = p.hfet_eta2.max(1e-12);
-            let d2 = p.hfet_d2.max(1e-12);
-            let n02 = epsi * eta2 * vt / (2.0 * q_electron * d2);
-            let vt2 = if p.hfet_vt2.is_finite() {
-                p.hfet_vt2
-            } else {
-                p.vto
-            };
-            let nsc = n02
-                * ((vgt + vto - vt2) / (eta2 * vt).max(1e-30))
-                    .clamp(-80.0, 80.0)
-                    .exp();
-            nsn * nsc / (nsn + nsc).max(1e-30)
-        } else {
-            nsn
-        };
+        let (nsm, delnsmvgt) = self.hfet_sheet_density(vgt, vto, vt, n0, etavth);
         if !nsm.is_finite() || nsm < 1.0e-38 {
             return (cf.max(1e-18), cf.max(1e-18));
         }
@@ -523,25 +501,6 @@ impl Jfet {
         let vsate = (isat / gch).abs().max(1e-30);
 
         let delnsnsm = ns / nsm * (1.0 - c / (1.0 + c));
-        let delnsnvgt = n0 / etavth / (1.0 / b + 0.5);
-        let delnsmvgt = if p.hfet_level == 6 && eta2_d2_given {
-            let eta2 = p.hfet_eta2.max(1e-12);
-            let d2 = p.hfet_d2.max(1e-12);
-            let n02 = epsi * eta2 * vt / (2.0 * q_electron * d2);
-            let vt2 = if p.hfet_vt2.is_finite() {
-                p.hfet_vt2
-            } else {
-                p.vto
-            };
-            let nsc = n02
-                * ((vgt + vto - vt2) / (eta2 * vt).max(1e-30))
-                    .clamp(-80.0, 80.0)
-                    .exp();
-            let denom = (nsc + nsn).max(1e-30);
-            nsc * (nsc * delnsnvgt + nsn * nsn / (eta2 * vt).max(1e-30)) / (denom * denom)
-        } else {
-            delnsnvgt
-        };
         let delvgtvgs = 1.0 - vds_int * sigma0 / vsigma * s / ((1.0 + s) * (1.0 + s));
 
         let eta1 = p.hfet_eta1.max(1e-9);

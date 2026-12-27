@@ -67,6 +67,22 @@ fn hfet1_channel_and_charge_use_the_temperature_coefficients() {
 }
 
 #[test]
+fn hfet1_second_density_controls_current_and_gate_charge() {
+    assert_hfet1_channel(
+        1.0,
+        "",
+        "eta2=2 d2=.2u vt2=.16",
+        [-1.22428229e-4, -1.65964861e-3, -1.16862121e-4],
+    );
+    assert_hfet1_channel(
+        -1.0,
+        "",
+        "eta2=2 d2=.2u",
+        [1.32246371e-4, -1.47236165e-3, -1.22697135e-4],
+    );
+}
+
+#[test]
 fn hfet_coupled_gate_shot_noise_uses_the_dc_gate_current() {
     // Both branches conduct forward. The noiseless 1-ohm gate drive refers
     // their summed shot noise to the input with unit transimpedance.
