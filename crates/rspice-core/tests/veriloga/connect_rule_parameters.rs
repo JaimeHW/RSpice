@@ -1336,6 +1336,39 @@ fn uncoupled_adc_publishes_threshold_departures_before_the_next_edge() {
     }
 }
 
+/// Two independent converters share 80 landing times. The solver's limit
+/// applies to retries at a single edge, even without a coupled HDL host.
+#[test]
+fn uncoupled_converters_get_a_fresh_refinement_budget_per_edge() {
+    let directory = TempDirectory::new("converter-clock");
+    let rules = directory.write(
+        "clock.va",
+        "connectrules clock_rules;\n    \
+         connect a2d #(.vsup(3.3), .vtlo(1.1), .vthi(1.1));\n    \
+         connect d2a #(.vsup(3.3));\nendconnectrules\n",
+    );
+    let deck = format!(
+        "* Simultaneous XSPICE crossings\n.veriloga \"{rules}\"\n\
+         va a 0 pulse(0 3 100p 2n 2n 3n 10n)\nra a 0 1meg\n\
+         vb b 0 pulse(0 3 100p 2n 2n 3n 10n)\nrb b 0 1meg\n\
+         ainva a qa inverter\nrqa qa 0 1meg\nainvb b qb inverter\nrqb qb 0 1meg\n\
+         .model inverter d_inverter(rise_delay=20p fall_delay=20p)\n.end\n"
+    );
+    let result = run(&deck, 400e-9, 1e-9);
+    for node in ["qa", "qb"] {
+        let trace = result.digital_trace_named(node).unwrap();
+        let mut edges = trace.iter().filter(|point| point.time > 0.0);
+        for cycle in 0..40 {
+            for offset in [0.1 + 2.0 * 1.1 / 3.0, 5.1 + 2.0 * 1.9 / 3.0] {
+                let edge = edges.next().expect("each ramp crosses the threshold");
+                let expected = (10.0 * f64::from(cycle) + offset + 0.02) * 1e-9;
+                assert!((edge.time - expected).abs() < 1e-15, "{node} cycle {cycle}");
+            }
+        }
+        assert!(edges.next().is_none(), "extra edge on {node}");
+    }
+}
+
 /// An XSPICE inverter has no coupled HDL host to locate its input edges.
 /// Both 0.6 V(vdd) crossing 1.5 V and V(vdd) crossing 2.5 V occur at
 /// 500 ns. The inverter adds 2 ns, and a timed band adds its own 3 ns.

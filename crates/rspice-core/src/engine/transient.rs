@@ -10685,16 +10685,16 @@ impl Engine {
                             total_middle_nanos += $phase_start.elapsed().as_nanos();
                             continue;
                         }
-                        // Any accepted point changes the interpolation lower
-                        // endpoint. The acceptance path below replaces an old
-                        // secant target with the next accepted timer target (or
-                        // `None`) after it commits the Verilog-A state.
-                        veriloga_event_refinement_count = 0;
-                        model_root_slow_cuts = 0;
-                        model_root_last_cut = None;
                         candidate_model_finish = model_candidate.finish;
                         discontinuity = model_candidate.discontinuity;
                     }
+                    // A candidate that needs no further cut ends this search.
+                    // At an independent converter's landing its event is no
+                    // longer interior, so model inspection can be skipped.
+                    // The next edge still needs a fresh refinement budget.
+                    veriloga_event_refinement_count = 0;
+                    model_root_slow_cuts = 0;
+                    model_root_last_cut = None;
                     discontinuity
                 }};
             }
