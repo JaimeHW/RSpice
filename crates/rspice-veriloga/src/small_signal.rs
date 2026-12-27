@@ -2121,7 +2121,9 @@ pub(crate) fn circular_modulus_term(
 /// Linearizations (or noise measurements) kept for the operating point they
 /// were measured at.
 ///
-/// A sweep asks once per frequency point and only its first ask measures.
+/// A sweep asks once per frequency point and reuses the first measurement.
+/// Concurrent cold requests may measure independently. Callbacks are free to
+/// use the cache themselves, including at another operating point.
 /// The owner forgets them ([`Self::forget`]) whenever an instance they were
 /// measured from changes, or names that change in `revision`; a copy starts
 /// empty.
@@ -2172,32 +2174,42 @@ impl<T> SmallSignalCache<T> {
         point: &[f64],
         measure: impl FnOnce() -> Result<Vec<T>, E>,
     ) -> Result<std::sync::Arc<[T]>, E> {
-        let mut kept = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cached) = kept.as_ref()
-            && cached.analysis == analysis
-            && cached.revision == revision
-            && cached.time == time.to_bits()
-            && cached.point.len() == point.len()
-            && cached
-                .point
-                .iter()
-                .zip(point)
-                .all(|(&kept, value)| kept == value.to_bits())
-        {
+        let lock = || {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let matches = |cached: &&CachedModels<T>| {
+            cached.analysis == analysis
+                && cached.revision == revision
+                && cached.time == time.to_bits()
+                && cached.point.len() == point.len()
+                && cached
+                    .point
+                    .iter()
+                    .zip(point)
+                    .all(|(&kept, value)| kept == value.to_bits())
+        };
+        if let Some(cached) = lock().as_ref().filter(matches) {
             return Ok(cached.models.clone());
         }
-        *kept = None;
+        // Measurement may re-enter this cache. Preserve the last good entry
+        // on failure and check for a completed request before publishing.
         let models: std::sync::Arc<[T]> = measure()?.into();
-        *kept = Some(CachedModels {
+        let mut kept = lock();
+        if let Some(cached) = kept.as_ref().filter(matches) {
+            return Ok(cached.models.clone());
+        }
+        let previous = kept.replace(CachedModels {
             analysis,
             revision,
             time: time.to_bits(),
             point: point.iter().map(|value| value.to_bits()).collect(),
             models: models.clone(),
         });
+        // A model's destructor may itself call back into the host.
+        drop(kept);
+        drop(previous);
         Ok(models)
     }
 }

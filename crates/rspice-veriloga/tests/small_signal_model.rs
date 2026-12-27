@@ -15,6 +15,31 @@ use support::DeviceFixture;
 const FREQUENCIES: [f64; 5] = [0.01, 0.3, 1.0, 3.0, 50.0];
 
 #[test]
+fn nested_measurement_cannot_deadlock_or_discard_a_good_operating_point() {
+    use rspice_veriloga::small_signal::SmallSignalCache;
+    use std::sync::Arc;
+    let cache = SmallSignalCache::default();
+    let outer = cache
+        .get_or_measure(1, 0, 0., &[1.], || {
+            let other = cache.get_or_measure(3, 0, 0., &[1.], || Ok(vec![3]))?;
+            assert_eq!(&*other, &[3]);
+            Ok::<_, ()>(vec![1])
+        })
+        .unwrap();
+    let failed = cache.get_or_measure(1, 1, 0., &[1.], || Err("no convergence"));
+    assert_eq!(failed.unwrap_err(), "no convergence");
+    let hit = cache.get_or_measure(1, 0, 0., &[1.], || Err(())).unwrap();
+    assert!(Arc::ptr_eq(&hit, &outer));
+    let shared = cache
+        .get_or_measure(1, 2, 0., &[1.], || {
+            cache.get_or_measure(1, 2, 0., &[1.], || Ok(vec![4]))?;
+            Ok::<_, ()>(vec![5])
+        })
+        .unwrap();
+    assert_eq!(&*shared, &[4]);
+}
+
+#[test]
 fn first_ac_seed_includes_declaration_initializers() {
     let fixture = DeviceFixture::compile(&module(
         "p,q",
