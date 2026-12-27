@@ -257,8 +257,13 @@ impl<T> Flat<T> {
         mut visit: impl FnMut(T, Option<A>) -> Result<Self, E>,
     ) -> Result<Self, E>
     where
-        T: Copy,
+        T: Copy + PartialEq,
     {
+        // A shared operand needs only one proof, even when its value is
+        // zero. A moving square at zero still has no such proof.
+        if left == right {
+            return visit(left, axis);
+        }
         let directional = if axis.is_some() {
             match (visit(left, axis)?, visit(right, axis)?) {
                 (Self::Always, Self::Always) => return Ok(Self::Always),
@@ -295,7 +300,7 @@ impl<T> Flat<T> {
         mut visit: impl FnMut(T, Option<A>) -> Self,
     ) -> Self
     where
-        T: Copy,
+        T: Copy + PartialEq,
     {
         let Ok(proof) = Self::try_product(left, right, axis, |id, dir| {
             Ok::<_, std::convert::Infallible>(visit(id, dir))

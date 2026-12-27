@@ -192,6 +192,14 @@ impl Proof<'_> {
         match (&yes, &no) {
             (Flat::Never, Flat::Never) => return Flat::Never,
             (Flat::Always, Flat::Always) => return Flat::Always,
+            // The branch condition already dominates both arms and their
+            // join. Reuse it when the proof just identifies the taken arm.
+            (Flat::Always, Flat::Never)
+                if self.source.value(d.condition).value_type == CfgValueType::Boolean =>
+            {
+                return Flat::Predicate(d.condition);
+            }
+            (Flat::Never, Flat::Always) => return Flat::Zero(d.condition),
             _ => {}
         }
         // Neither arm's values dominate the join. Emit each witness
