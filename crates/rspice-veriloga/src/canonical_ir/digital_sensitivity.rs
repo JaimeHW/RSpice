@@ -321,17 +321,37 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, (i64, i64)> {
                 signed,
                 width,
                 ascending,
+                member_offset,
                 bounds: (msb, lsb),
             } => {
                 let bounds = VectorBounds { msb, lsb };
-                let Some(base) = constant_index(function, base, signed) else {
-                    continue;
-                };
-                let Some((left, right)) = indexed_part_bounds(bounds, base, width, ascending)
-                else {
-                    continue;
-                };
-                (input, (bounds.position_of(left), bounds.position_of(right)))
+                if let Some(offset) = member_offset.checked_sub(1) {
+                    if let Some(base) = constant_index(function, base, signed) {
+                        let Some(slice) = super::digital::indexed_slice(
+                            bounds,
+                            base,
+                            width,
+                            ascending,
+                            member_offset,
+                        ) else {
+                            continue;
+                        };
+                        let low = i64::from(slice.storage);
+                        (input, (low + i64::from(slice.width) - 1, low))
+                    } else {
+                        let low = i64::from(offset);
+                        (input, (low + i64::from(bounds.width()) - 1, low))
+                    }
+                } else {
+                    let Some(base) = constant_index(function, base, signed) else {
+                        continue;
+                    };
+                    let Some((left, right)) = indexed_part_bounds(bounds, base, width, ascending)
+                    else {
+                        continue;
+                    };
+                    (input, (bounds.position_of(left), bounds.position_of(right)))
+                }
             }
             _ => continue,
         };

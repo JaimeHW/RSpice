@@ -656,10 +656,11 @@ fn kernel_region_metrics(
                 bounds,
                 width,
                 ascending,
+                member_offset,
                 ..
             } => write!(
                 out,
-                "digital-indexed-part-select:{bounds:?}:{signed}:{width}:{ascending}"
+                "digital-indexed-part-select:{bounds:?}:{signed}:{width}:{ascending}:{member_offset}"
             ),
             CfgValueKind::DigitalPackedUpdate { bounds, select, .. } => {
                 write!(out, "digital-packed-update:{bounds:?}:{select:?}")

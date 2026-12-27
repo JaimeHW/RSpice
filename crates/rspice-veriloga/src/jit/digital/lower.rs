@@ -1783,8 +1783,8 @@ impl<'p> Lowering<'p> {
                 let plan = cx.plan;
                 let (ops, environment, _) = cx.split();
                 match operands::packed_write_target(plan, &ops, signal, bounds, select)? {
-                    Some(target) => {
-                        operands::blocking_write(plan, environment, &ops, &target, value)
+                    Some((target, offset)) => {
+                        operands::blocking_write(plan, environment, &ops, (&target, offset), value)
                     }
                     None => Ok(DigitalScalar::Effect),
                 }
@@ -1806,11 +1806,11 @@ impl<'p> Lowering<'p> {
                 let plan = cx.plan;
                 let (ops, environment, _) = cx.split();
                 match operands::packed_write_target(plan, &ops, signal, bounds, select)? {
-                    Some(target) => operands::nonblocking_write(
+                    Some((target, offset)) => operands::nonblocking_write(
                         plan,
                         environment,
                         &ops,
-                        &target,
+                        (&target, offset),
                         value,
                         region,
                         wait,
@@ -1831,8 +1831,8 @@ impl<'p> Lowering<'p> {
                 match operands::array_write_target(
                     plan, &ops, array, index, signed, bounds, select,
                 )? {
-                    Some(target) => {
-                        operands::blocking_write(plan, environment, &ops, &target, value)
+                    Some((target, offset)) => {
+                        operands::blocking_write(plan, environment, &ops, (&target, offset), value)
                     }
                     None => Ok(DigitalScalar::Effect),
                 }
@@ -1856,11 +1856,11 @@ impl<'p> Lowering<'p> {
                 match operands::array_write_target(
                     plan, &ops, array, index, signed, bounds, select,
                 )? {
-                    Some(target) => operands::nonblocking_write(
+                    Some((target, offset)) => operands::nonblocking_write(
                         plan,
                         environment,
                         &ops,
-                        &target,
+                        (&target, offset),
                         value,
                         region,
                         wait,
@@ -2129,6 +2129,7 @@ impl<'p> Lowering<'p> {
                 bounds,
                 width,
                 ascending,
+                member_offset,
             } => self.node(id, move |cx| {
                 operands::indexed_part_select(
                     &cx.ops(),
@@ -2138,6 +2139,7 @@ impl<'p> Lowering<'p> {
                     bounds,
                     width,
                     ascending,
+                    member_offset,
                 )
             }),
             CfgValueKind::DigitalPartSelect { input, msb, lsb } => self.node(id, move |cx| {
@@ -2168,7 +2170,7 @@ impl<'p> Lowering<'p> {
             CfgValueKind::DigitalBlockingWrite { target, value } => self.node(id, move |cx| {
                 let plan = cx.plan;
                 let (ops, environment, _) = cx.split();
-                operands::blocking_write(plan, environment, &ops, &target, value)
+                operands::blocking_write(plan, environment, &ops, (&target, 0), value)
             }),
             CfgValueKind::DigitalDriverWrite {
                 driver,
@@ -2192,7 +2194,15 @@ impl<'p> Lowering<'p> {
                 };
                 let plan = cx.plan;
                 let (ops, environment, _) = cx.split();
-                operands::nonblocking_write(plan, environment, &ops, &target, value, region, wait)
+                operands::nonblocking_write(
+                    plan,
+                    environment,
+                    &ops,
+                    (&target, 0),
+                    value,
+                    region,
+                    wait,
+                )
             }),
             // A block parameter is defined by the edge that entered its
             // block, so reaching one as an instruction means nothing did.

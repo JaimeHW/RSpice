@@ -4776,6 +4776,7 @@ impl<'a> Parser<'a> {
                     if let Some((ascending, width)) = self.parse_indexed_part_width()? {
                         return Ok(Expression::Digital(DigitalExpr::IndexedPartSelect(
                             IndexedPartSelectExpr {
+                                member: None,
                                 name,
                                 indices: Vec::new(),
                                 base: Box::new(index),

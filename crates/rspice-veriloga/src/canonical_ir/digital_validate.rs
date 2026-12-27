@@ -29,6 +29,21 @@ fn valid_frame_slots(
             .is_some_and(|declarations| declarations.iter().all(|t| *t == ty))
 }
 
+/// An ordinary select describes the entire input. A packed member may
+/// describe a smaller range, but every bit must be backed by the object.
+fn fits_storage(bounds: (i64, i64), member_offset: u32, width: u32) -> bool {
+    let Some(size) = bounds.0.abs_diff(bounds.1).checked_add(1) else {
+        return false;
+    };
+    if member_offset == 0 {
+        size == u64::from(width)
+    } else {
+        width
+            .checked_sub(member_offset - 1)
+            .is_some_and(|room| size <= u64::from(room))
+    }
+}
+
 fn packed_write_type(
     function: &super::CfgFunction,
     signal: &DigitalSignal,
@@ -50,7 +65,9 @@ fn packed_write_type(
             msb: i64::from(signal.width) - 1,
             lsb: 0,
         };
-        if authored.width() != signal.width || (actual != authored && actual != normalized) {
+        if !fits_storage(bounds, select.member_offset(), signal.width)
+            || (select.member_offset() == 0 && actual != authored && actual != normalized)
+        {
             return Err(error(
                 "digital packed write has inconsistent authored bounds",
             ));
@@ -1084,9 +1101,9 @@ impl CanonicalDigitalPlan {
                             base,
                             bounds,
                             width,
+                            member_offset,
                             ..
                         } => {
-                            let declared = bounds.0.abs_diff(bounds.1).checked_add(1);
                             if *width == 0
                                 || *width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
                                 || value.value_type != (CfgValueType::FourState { width: *width })
@@ -1096,7 +1113,7 @@ impl CanonicalDigitalPlan {
                                         | CfgValueType::Integer
                                         | CfgValueType::Real
                                 )
-                                || !matches!(function.value(*input).value_type, CfgValueType::FourState { width: w } if Some(u64::from(w)) == declared)
+                                || !matches!(function.value(*input).value_type, CfgValueType::FourState { width: w } if fits_storage(*bounds,*member_offset,w))
                             {
                                 return Err(error(
                                     "digital indexed part-select has inconsistent input, base, width or declared bounds",
@@ -1109,18 +1126,14 @@ impl CanonicalDigitalPlan {
                             select,
                             value: rhs,
                         } => {
-                            let width = bounds
-                                .0
-                                .abs_diff(bounds.1)
-                                .checked_add(1)
-                                .filter(|width| {
-                                    *width <= u64::from(crate::semantic::MAX_DIGITAL_VECTOR_WIDTH)
-                                })
-                                .ok_or_else(|| {
-                                    error("digital packed update has invalid input bounds")
-                                })? as u32;
-                            let input_type = CfgValueType::FourState { width };
-                            if function.value(*input).value_type != input_type
+                            let input_type = function.value(*input).value_type;
+                            let CfgValueType::FourState { width } = input_type else {
+                                return Err(error(
+                                    "digital packed update requires a four-state input",
+                                ));
+                            };
+                            if width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
+                                || !fits_storage(*bounds, select.member_offset(), width)
                                 || value.value_type != input_type
                             {
                                 return Err(error(

@@ -889,10 +889,21 @@ pub enum DigitalArrayWriteSelect {
         signed: bool,
         width: u32,
         ascending: bool,
+        /// One plus the physical offset of the packed member's low bit,
+        /// or zero for an ordinary indexed select of the entire vector.
+        #[serde(default)]
+        member_offset: u32,
     },
 }
 
 impl DigitalArrayWriteSelect {
+    pub(crate) fn member_offset(self) -> u32 {
+        match self {
+            Self::Indexed { member_offset, .. } => member_offset,
+            _ => 0,
+        }
+    }
+
     pub fn operand(self) -> Option<ValueId> {
         match self {
             Self::Bit { index, .. } => Some(index),
@@ -935,6 +946,42 @@ pub(crate) fn indexed_part_bounds(
         (high, low)
     } else {
         (low, high)
+    })
+}
+
+/// The overlapping part of an indexed select. `storage` counts from the
+/// backing object's low bit and `operand` from the selected value's low bit.
+/// Do the clipping in the member's own range before adding its physical offset.
+pub(crate) struct IndexedSlice {
+    pub storage: u32,
+    pub operand: u32,
+    pub width: u32,
+}
+
+pub(crate) fn indexed_slice(
+    bounds: VectorBounds,
+    base: i64,
+    width: u32,
+    ascending: bool,
+    member_offset: u32,
+) -> Option<IndexedSlice> {
+    let position = bounds.position_of(base);
+    let low = if ascending == (bounds.msb >= bounds.lsb) {
+        position
+    } else {
+        position.saturating_sub(i64::from(width) - 1)
+    };
+    let start = low.max(0);
+    let end = low
+        .saturating_add(i64::from(width))
+        .min(i64::from(bounds.width()));
+    if start >= end {
+        return None;
+    }
+    Some(IndexedSlice {
+        storage: member_offset.saturating_sub(1).checked_add(start as u32)?,
+        operand: (start - low) as u32,
+        width: (end - start) as u32,
     })
 }
 

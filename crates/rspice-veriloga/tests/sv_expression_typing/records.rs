@@ -223,6 +223,73 @@ fn named_fields_keep_declared_bounds_and_scalar_rank_in_queries() {
 }
 
 #[test]
+fn indexed_member_parts_clip_the_read_and_write_in_field_coordinates() {
+    let source = r#"module m;
+        typedef struct packed {logic [7:0] head; logic [80:16] field; logic [7:0] tail;} packet_t;
+        packet_t slots[2];
+        integer j;
+        int count;
+        logic [7:0] saved, word_after, clipped;
+        logic [15:0] guards;
+        logic [3:0] unknown;
+        function automatic int index(); count=count+1; return 69; endfunction
+        initial begin
+            slots[0]='1; slots[1]='0; count=0;
+            slots[1].head=8'h5a; slots[1].tail=8'ha5;
+            j=14; slots[1].field[j+:4]=4'b10xz;
+            j=82; slots[1].field[j-:4]=4'bzx01;
+            clipped={slots[1].field[j-:4],slots[1].field[17:14]};
+            slots[1].field[index()+:8]=8'b01zx1001;
+            saved=slots[1].field[index()+:8];
+            slots[1].field[index()+:8]^=8'hff;
+            j='x; slots[1].field[j+:4]='1;
+            unknown=slots[1].field[j-:4];
+            j=76; word_after=slots[1].field[j-:8];
+            guards={slots[1].head,slots[1].tail};
+        end
+    endmodule"#;
+    let [old, new, clipped, guards, unknown, count] = execute(
+        source,
+        [
+            "saved",
+            "word_after",
+            "clipped",
+            "guards",
+            "unknown",
+            "count",
+        ],
+    );
+    assert_eq!(old, "01zx1001");
+    assert_eq!(new, "10xx0110");
+    assert_eq!(clipped, "xx0110xx");
+    assert_eq!(guards, "0101101010100101");
+    assert_eq!(unknown, "xxxx");
+    assert_eq!(count, format!("{:032b}", 3));
+}
+
+#[test]
+fn ascending_member_parts_clip_at_offset_zero_and_wider_than_the_field() {
+    let source = r#"module m;
+        typedef struct packed {logic [3:0] guard; logic [4:9] data;} r_t;
+        r_t r;
+        int j;
+        logic [7:0] edges, wide_read;
+        initial begin
+            r='0; r.guard=4'b1010;
+            j=2; r.data[j+:4]=4'b0110;
+            j=11; r.data[j-:4]=4'b0101;
+            edges={r.data[2+:4],r.data[j-:4]};
+            j=3; wide_read=r.data[j+:8];
+            r.data[3:10]=8'b011z1x01;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["edges", "wide_read", "r"]),
+        ["xx1001xx", "x100001x", "101011z1x0"]
+    );
+}
+
+#[test]
 fn member_subscripts_respect_both_guards_across_a_word() {
     let source = r#"module m;
         typedef struct packed {logic hi; logic [64:0] field; logic lo;} packet_t;

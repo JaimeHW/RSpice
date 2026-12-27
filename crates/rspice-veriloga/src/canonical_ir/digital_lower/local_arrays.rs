@@ -454,6 +454,8 @@ impl ProcessLowerer<'_> {
             return true;
         }
         let range = self.locals[usize::from(local)].bounds;
+        let mut bounds = (range.msb, range.lsb);
+        let mut coerce = false;
         let ((coordinate, signed), select) = match target {
             DigitalLValue::BitSelect { index, .. } => (
                 (
@@ -501,6 +503,10 @@ impl ProcessLowerer<'_> {
                 let Some(width) = self.indexed_part_width(select) else {
                     return true;
                 };
+                if let Some(member) = &select.member {
+                    bounds = member.bounds;
+                    coerce = member.coerce;
+                }
                 let indices: Vec<_> = select.indices.iter().collect();
                 (
                     self.array_element_index(block, name, &indices),
@@ -509,6 +515,7 @@ impl ProcessLowerer<'_> {
                         base: self.array_index_value(block, &select.base),
                         width,
                         ascending: select.ascending,
+                        member_offset: select.member_offset(),
                     },
                 )
             }
@@ -524,6 +531,11 @@ impl ProcessLowerer<'_> {
         } else {
             let width = self.lvalue_width(target);
             let value = self.resize(block, value, width, false);
+            let value = if coerce {
+                self.convert_two_state(block, value)
+            } else {
+                value
+            };
             if matches!(select, Select::Whole) {
                 value
             } else {
@@ -535,7 +547,7 @@ impl ProcessLowerer<'_> {
                     },
                     CfgValueKind::DigitalPackedUpdate {
                         input,
-                        bounds: (range.msb, range.lsb),
+                        bounds,
                         select,
                         value,
                     },

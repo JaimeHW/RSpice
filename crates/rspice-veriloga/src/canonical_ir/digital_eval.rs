@@ -3355,7 +3355,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         signal: DigitalSignalId,
         bounds: (i64, i64),
         select: super::digital::DigitalArrayWriteSelect,
-    ) -> Result<Option<DigitalWriteTarget>, DigitalEvalError> {
+    ) -> Result<Option<(DigitalWriteTarget, u32)>, DigitalEvalError> {
         operands::packed_write_target(self.plan, &self.ops(), signal, bounds, select)
     }
 
@@ -3366,13 +3366,13 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         signed: bool,
         bounds: (i64, i64),
         select: super::digital::DigitalArrayWriteSelect,
-    ) -> Result<Option<DigitalWriteTarget>, DigitalEvalError> {
+    ) -> Result<Option<(DigitalWriteTarget, u32)>, DigitalEvalError> {
         operands::array_write_target(self.plan, &self.ops(), array, index, signed, bounds, select)
     }
 
     fn blocking_write(
         &mut self,
-        target: &DigitalWriteTarget,
+        target: (&DigitalWriteTarget, u32),
         value: ValueId,
     ) -> Result<DigitalScalar, DigitalEvalError> {
         let Interpreter {
@@ -3391,7 +3391,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
 
     fn nonblocking_write(
         &mut self,
-        target: &DigitalWriteTarget,
+        target: (&DigitalWriteTarget, u32),
         value: ValueId,
         region: DigitalSchedulingRegion,
         wait: Option<DigitalWaitRequest>,
@@ -3560,7 +3560,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 bounds,
                 value,
             } => match self.packed_write_target(*signal, *bounds, *select)? {
-                Some(target) => self.blocking_write(&target, *value),
+                Some((target, offset)) => self.blocking_write((&target, offset), *value),
                 None => Ok(DigitalScalar::Effect),
             },
             CfgValueKind::DigitalPackedNonblockingWrite {
@@ -3577,7 +3577,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     None => None,
                 };
                 match self.packed_write_target(*signal, *bounds, *select)? {
-                    Some(target) => self.nonblocking_write(&target, *value, *region, wait),
+                    Some((target, offset)) => {
+                        self.nonblocking_write((&target, offset), *value, *region, wait)
+                    }
                     None => Ok(DigitalScalar::Effect),
                 }
             }
@@ -3589,7 +3591,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 select,
                 value,
             } => match self.array_write_target(*array, *index, *signed, *bounds, *select)? {
-                Some(target) => self.blocking_write(&target, *value),
+                Some((target, offset)) => self.blocking_write((&target, offset), *value),
                 None => Ok(DigitalScalar::Effect),
             },
             CfgValueKind::DigitalArrayNonblockingWrite {
@@ -3608,7 +3610,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     None => None,
                 };
                 match self.array_write_target(*array, *index, *signed, *bounds, *select)? {
-                    Some(target) => self.nonblocking_write(&target, *value, *region, wait),
+                    Some((target, offset)) => {
+                        self.nonblocking_write((&target, offset), *value, *region, wait)
+                    }
                     None => Ok(DigitalScalar::Effect),
                 }
             }
@@ -3883,6 +3887,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 bounds,
                 width,
                 ascending,
+                member_offset,
             } => operands::indexed_part_select(
                 &self.ops(),
                 *input,
@@ -3891,6 +3896,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 *bounds,
                 *width,
                 *ascending,
+                *member_offset,
             ),
             CfgValueKind::DigitalPartSelect { input, msb, lsb } => {
                 let (input, msb, lsb) = (*input, *msb, *lsb);
@@ -3927,7 +3933,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 )))
             }
             CfgValueKind::DigitalBlockingWrite { target, value } => {
-                self.blocking_write(target, *value)
+                self.blocking_write((target, 0), *value)
             }
             CfgValueKind::DigitalDriverWrite {
                 driver,
@@ -3966,7 +3972,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     Some(wait) => self.capture_wait(wait)?,
                     None => None,
                 };
-                self.nonblocking_write(target, *value, *region, wait)
+                self.nonblocking_write((target, 0), *value, *region, wait)
             }
             // A block parameter is defined by the edge that entered the block,
             // so reaching it here means nothing bound it.

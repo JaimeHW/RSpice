@@ -2498,6 +2498,7 @@ impl Parser<'_> {
         let first = self.parse_expression()?;
         if let Some((ascending, width)) = self.parse_indexed_part_width()? {
             return Ok(DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
+                member: None,
                 name,
                 indices: Vec::new(),
                 base: Box::new(first),
@@ -2544,6 +2545,7 @@ impl Parser<'_> {
                 let mut indices = vec![index];
                 indices.append(&mut additional_indices);
                 return Ok(PackedSelection::Indexed(IndexedPartSelectExpr {
+                    member: None,
                     name,
                     indices,
                     base: Box::new(first),

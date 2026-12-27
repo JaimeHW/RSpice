@@ -918,10 +918,6 @@ pub(crate) fn is_reference_symbol(name: &str) -> bool {
 /// extend before converting rows to bit addresses.
 pub(crate) const PACKED_ROW_INDEX: &str = "$rspice packed row index";
 
-/// Normalize one packed record member index without accessing adjacent
-/// fields. The generated name cannot be written as a system-function token.
-pub(crate) const PACKED_MEMBER_INDEX: &str = "$rspice packed member index";
-
 /// Packed type bounds of a `$bits` query, paired in declaration order.
 pub(crate) const BITS_TYPE: &str = "$rspice bits type";
 
@@ -2108,6 +2104,8 @@ pub struct PartSelectExpr {
 #[derive(Debug, Clone)]
 pub struct IndexedPartSelectExpr {
     pub name: SmolStr,
+    /// Set during specialization if a subscript must stay within a packed field.
+    pub member: Option<Box<IndexedPartMember>>,
     /// Unpacked coordinates before the select; empty for a vector.
     pub indices: Vec<Expression>,
     pub base: Box<Expression>,
@@ -2117,7 +2115,18 @@ pub struct IndexedPartSelectExpr {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct IndexedPartMember {
+    pub bounds: (i64, i64),
+    pub offset: u32,
+    pub coerce: bool,
+}
+
 impl IndexedPartSelectExpr {
+    pub(crate) fn member_offset(&self) -> u32 {
+        self.member.as_ref().map_or(0, |m| m.offset + 1)
+    }
+
     pub fn children(&self) -> Vec<&Expression> {
         let mut children: Vec<&Expression> = self.indices.iter().collect();
         children.extend([self.base.as_ref(), self.width.as_ref()]);

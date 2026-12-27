@@ -293,6 +293,7 @@ impl Shape {
             base = binary(BinaryOp::Add, base, integer(offset, span), span)
         }
         Ok(DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
+            member: None,
             name: name.clone(),
             indices: Vec::new(),
             base: Box::new(base),

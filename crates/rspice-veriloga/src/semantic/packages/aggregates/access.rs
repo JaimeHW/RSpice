@@ -233,45 +233,25 @@ fn two_state_bit(value: Expression) -> Expression {
 }
 
 impl Field<'_> {
-    /// Translate a dynamic subscript only after bounding it to this
-    /// field. Padding or neighbouring members must never be selected.
-    fn bit_target(&self, bit: &Expression, span: Span) -> DigitalLValue {
+    fn indexed_target(
+        &self,
+        base: &Expression,
+        width: i64,
+        ascending: bool,
+        span: Span,
+    ) -> DigitalLValue {
         let bounds = self.layout.bounds;
-        let coordinate = Expression::SystemFunction(SystemFunction {
-            name: PACKED_MEMBER_INDEX.into(),
-            args: vec![
-                bit.clone(),
-                number(bounds.msb, span),
-                number(bounds.lsb, span),
-            ],
-            span,
-        });
-        let ascending = bounds.msb < bounds.lsb;
-        let origin = if ascending {
-            self.offset + bounds.width() - 1
-        } else {
-            self.offset
-        };
-        let base = if origin == 0 && !ascending {
-            coordinate
-        } else {
-            Expression::Binary(BinaryExpr {
-                op: if ascending {
-                    BinaryOp::Sub
-                } else {
-                    BinaryOp::Add
-                },
-                left: Box::new(number(i64::from(origin), span)),
-                right: Box::new(coordinate),
-                span,
-            })
-        };
         DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
             name: self.name.clone(),
+            member: Some(Box::new(IndexedPartMember {
+                bounds: (bounds.msb, bounds.lsb),
+                offset: self.offset,
+                coerce: self.coerce,
+            })),
             indices: self.array_index.iter().cloned().collect(),
-            base: Box::new(base),
-            width: Box::new(number(1, span)),
-            ascending: true,
+            base: Box::new(base.clone()),
+            width: Box::new(number(width, span)),
+            ascending,
             span,
         })
     }
@@ -300,24 +280,38 @@ impl Field<'_> {
             Select::Whole => (index(bounds.msb)?, index(bounds.lsb)?),
             Select::Bit(bit) => {
                 let Ok(n) = shapes.integer(bit).and_then(index) else {
-                    return Ok(self.bit_target(bit, span));
+                    return Ok(self.indexed_target(bit, 1, true, span));
                 };
                 (n, n)
             }
-            Select::Part(a, b) => (index(shapes.integer(a)?)?, index(shapes.integer(b)?)?),
+            Select::Part(a, b) => {
+                let (msb, lsb) = (shapes.integer(a)?, shapes.integer(b)?);
+                let len = msb.abs_diff(lsb);
+                if len >= u64::from(MAX_DIGITAL_VECTOR_WIDTH)
+                    || (msb != lsb && (msb > lsb) != (bounds.msb >= bounds.lsb))
+                {
+                    return Err(err());
+                }
+                if self.coerce || !bounds.contains(msb) || !bounds.contains(lsb) {
+                    return Ok(self.indexed_target(b, len as i64 + 1, msb >= lsb, span));
+                }
+                (index(msb)?, index(lsb)?)
+            }
             Select::Indexed(sel) => {
                 if !sel.indices.is_empty() {
                     return Err(err());
                 }
-                let base = shapes.integer(&sel.base)?;
                 let size = shapes.integer(&sel.width)?;
-                if size < 1 || size > i64::from(bounds.width()) {
+                if size < 1 || size > i64::from(MAX_DIGITAL_VECTOR_WIDTH) {
                     return Err(err());
                 }
-                let end = base
-                    .checked_add(if sel.ascending { size - 1 } else { 1 - size })
-                    .ok_or_else(err)?;
-                let (l, r) = (index(base)?, index(end)?);
+                let fast = shapes.integer(&sel.base).ok().and_then(|base| {
+                    let end = base.checked_add(if sel.ascending { size - 1 } else { 1 - size })?;
+                    Some((index(base).ok()?, index(end).ok()?))
+                });
+                let Some((l, r)) = fast.filter(|_| !self.coerce) else {
+                    return Ok(self.indexed_target(&sel.base, size, sel.ascending, span));
+                };
                 (l.max(r), l.min(r))
             }
         };
@@ -327,6 +321,7 @@ impl Field<'_> {
         if let Some(index) = &self.array_index {
             return Ok(DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
                 name: self.name.clone(),
+                member: None,
                 indices: vec![index.clone()],
                 base: Box::new(number(lsb, span)),
                 width: Box::new(number(msb - lsb + 1, span)),

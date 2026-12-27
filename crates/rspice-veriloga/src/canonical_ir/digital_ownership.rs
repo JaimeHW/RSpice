@@ -314,7 +314,28 @@ pub(super) fn write_prefix(
             signed,
             width,
             ascending,
+            member_offset,
         } => {
+            if let Some(offset) = member_offset.checked_sub(1) {
+                let (low, size) = if let Some(base) = constant_index(function, base, signed) {
+                    let slice = super::digital::indexed_slice(
+                        bounds,
+                        base,
+                        width,
+                        ascending,
+                        member_offset,
+                    )?;
+                    (slice.storage, slice.width)
+                } else {
+                    (offset, bounds.width())
+                };
+                return Some(WritePrefix {
+                    first: signal,
+                    last: signal,
+                    low,
+                    high: low.checked_add(size - 1)?,
+                });
+            }
             if let Some(base) = constant_index(function, base, signed) {
                 let (msb, lsb) = indexed_part_bounds(bounds, base, width, ascending)?;
                 DigitalWriteSelect::Part { msb, lsb }

@@ -5068,11 +5068,23 @@ impl ProcessLowerer<'_> {
         };
         let name = &select.name;
         let value = self.resize(block, value, width, false);
+        let value = if select.member.as_ref().is_some_and(|m| m.coerce) {
+            self.convert_two_state(block, value)
+        } else {
+            value
+        };
+        let authored = |range: VectorBounds| {
+            select
+                .member
+                .as_ref()
+                .map_or((range.msb, range.lsb), |m| m.bounds)
+        };
         let packed = |lowerer: &mut Self, block| super::digital::DigitalArrayWriteSelect::Indexed {
             signed: lowerer.self_signed(&select.base),
             base: lowerer.array_index_value(block, &select.base),
             width,
             ascending: select.ascending,
+            member_offset: select.member_offset(),
         };
         if !select.indices.is_empty() {
             let Some(array) = self.digital_array(name) else {
@@ -5092,7 +5104,7 @@ impl ProcessLowerer<'_> {
             let indices: Vec<&Expression> = select.indices.iter().collect();
             let (index, signed) = self.array_element_index(block, name, &indices);
             let range = self.signals[usize::from(array.base)].declared_range();
-            let bounds = (range.msb, range.lsb);
+            let bounds = authored(range);
             let select = packed(self, block);
             let kind = if nonblocking {
                 CfgValueKind::DigitalArrayNonblockingWrite {
@@ -5145,7 +5157,7 @@ impl ProcessLowerer<'_> {
                 },
                 CfgValueKind::DigitalPackedUpdate {
                     input,
-                    bounds: (range.msb, range.lsb),
+                    bounds: authored(range),
                     select,
                     value,
                 },
@@ -5168,7 +5180,7 @@ impl ProcessLowerer<'_> {
             return;
         }
         let range = self.signals[usize::from(signal)].declared_range();
-        let bounds = (range.msb, range.lsb);
+        let bounds = authored(range);
         let select = packed(self, block);
         let kind = if nonblocking {
             CfgValueKind::DigitalPackedNonblockingWrite {

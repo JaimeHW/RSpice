@@ -951,6 +951,104 @@ fn disjoint_record_nbas_cross_a_word_and_preserve_intervening_writes() {
 }
 
 #[test]
+fn dynamic_packed_members_bound_sensitivity_and_writer_prefixes() {
+    let mut h = fixture(
+        "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;
+         p_t packet;
+         int k;
+         logic [2:0] observed;
+         always_comb observed=packet.data[k+:3];",
+    );
+    let stop = expect_suspended(h.run());
+    let terms = event(&stop);
+    assert_eq!(terms.len(), 2);
+    assert!(terms.contains(&DigitalSensitivityTerm::whole(h.signal("k"), None)));
+    assert!(
+        terms
+            .iter()
+            .any(|t| t.signal == h.signal("packet") && t.bits == Some((1, 9)))
+    );
+    let mut h = fixture(
+        "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;
+         p_t packet;
+         int k;
+         always_comb packet.hi=1;
+         always_comb packet.data[k+:3]='1;
+         always_comb packet.lo=1;",
+    );
+    h.set("k", &format!("{:032b}", 8));
+    for n in 0..3 {
+        expect_suspended(h.start(n));
+    }
+    assert_eq!(h.get("packet"), "1xxxxxx111");
+}
+
+#[test]
+fn indexed_member_nbas_clip_before_serialization_and_replay() {
+    let mut h = fixture(
+        "typedef struct packed {logic [2:0] head; logic [64:0] body; logic [2:0] tail;} packet_t;
+         packet_t slots[2];
+         int row, col;
+         logic [3:0] saved;
+         initial begin
+            slots[0]='1; slots[1]='0;
+            row=1; col=-2;
+            slots[row].body[col+:4] <= 4'b1011;
+            col=66;
+            slots[row].body[col-:4] <= 4'b111z;
+            saved=slots[row].body[col-:4];
+            col=67; slots[row].body[col+:4] <= '1;
+            slots[row].body[32]=1; slots[row].tail=3'b001;
+            row=0; col=1;
+         end",
+    );
+    h.plan = serde_json::from_slice(&serde_json::to_vec(&h.plan).unwrap()).unwrap();
+    h.plan.validate().unwrap();
+    expect_finished(h.run());
+    assert_eq!(h.get("saved"), "xx00");
+    assert_eq!(h.deferred_count(), 2);
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    for update in &mut h.store.deferred {
+        let image = DigitalDeferredCheckpoint::capture(&h.plan, update);
+        let bytes = serde_json::to_vec(&image).unwrap();
+        *update = reader
+            .restore_deferred(&serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
+    }
+    drop(reader);
+    h.flush_nonblocking();
+    assert_eq!(h.get("slots[0]"), "1".repeat(71));
+    let middle = "0".repeat(30);
+    assert_eq!(h.get("slots[1]"), format!("0001z{middle}1{middle}10001"));
+
+    // Neither reads nor writes may use out-of-object member metadata
+    // loaded from an untrusted or obsolete serialized plan.
+    use rspice_veriloga::canonical_ir::{cfg::CfgValueKind, digital::DigitalArrayWriteSelect};
+    for read in [true, false] {
+        let mut copy = h.plan.clone();
+        let offset = copy.processes[0]
+            .function
+            .values
+            .iter_mut()
+            .find_map(|v| match &mut v.kind {
+                CfgValueKind::DigitalIndexedPartSelect { member_offset, .. } if read => {
+                    Some(member_offset)
+                }
+                CfgValueKind::DigitalArrayNonblockingWrite {
+                    select: DigitalArrayWriteSelect::Indexed { member_offset, .. },
+                    ..
+                } if !read => Some(member_offset),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(*offset, 4);
+        *offset = u32::MAX;
+        assert!(copy.validate().is_err());
+    }
+}
+
+#[test]
 fn dynamic_member_bit_nbas_capture_coordinates_before_checkpoint() {
     let mut h = fixture(
         "typedef struct packed {logic hi; logic [64:0] data; logic lo;} packet_t;

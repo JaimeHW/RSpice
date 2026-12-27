@@ -232,6 +232,7 @@ pub(crate) fn resolve_indexed_select<O: DigitalOperands + ?Sized>(
         signed,
         width,
         ascending,
+        ..
     } = select
     else {
         return Ok(Some(select));
@@ -244,13 +245,35 @@ pub(crate) fn resolve_indexed_select<O: DigitalOperands + ?Sized>(
         .map(|(msb, lsb)| DigitalArrayWriteSelect::Part { msb, lsb }))
 }
 
+/// Resolve a field-relative select once, before capturing an NBA or mutating
+/// storage. Only the overlapping subsequence of the RHS belongs to the write.
+fn member_slice<O: DigitalOperands + ?Sized>(
+    ops: &O,
+    select: super::super::digital::DigitalArrayWriteSelect,
+    range: VectorBounds,
+) -> Result<Option<super::super::digital::IndexedSlice>, DigitalEvalError> {
+    let super::super::digital::DigitalArrayWriteSelect::Indexed {
+        base,
+        signed,
+        width,
+        ascending,
+        member_offset,
+    } = select
+    else {
+        unreachable!()
+    };
+    Ok(ops.selection_index(base, signed)?.and_then(|base| {
+        super::super::digital::indexed_slice(range, base, width, ascending, member_offset)
+    }))
+}
+
 pub(crate) fn packed_write_target<O: DigitalOperands + ?Sized>(
     plan: &CanonicalDigitalPlan,
     ops: &O,
     signal: DigitalSignalId,
     bounds: (i64, i64),
     select: super::super::digital::DigitalArrayWriteSelect,
-) -> Result<Option<DigitalWriteTarget>, DigitalEvalError> {
+) -> Result<Option<(DigitalWriteTarget, u32)>, DigitalEvalError> {
     use super::super::digital::DigitalArrayWriteSelect;
     let declaration = declared_signal(plan, signal)?;
     let authored = VectorBounds {
@@ -258,6 +281,30 @@ pub(crate) fn packed_write_target<O: DigitalOperands + ?Sized>(
         lsb: bounds.1,
     };
     let actual = declaration.declared_range();
+    if select.member_offset() != 0 {
+        let Some(slice) = member_slice(ops, select, authored)? else {
+            return Ok(None);
+        };
+        let index = |position: u32| {
+            let delta = i64::from(position);
+            if actual.msb >= actual.lsb {
+                actual.lsb.checked_add(delta)
+            } else {
+                actual.lsb.checked_sub(delta)
+            }
+            .ok_or(DigitalEvalError::InvalidWriteTarget(signal))
+        };
+        let end = slice
+            .storage
+            .checked_add(slice.width - 1)
+            .filter(|&bit| bit < declaration.width)
+            .ok_or(DigitalEvalError::InvalidWriteTarget(signal))?;
+        let select = DigitalWriteSelect::Part {
+            msb: index(end)?,
+            lsb: index(slice.storage)?,
+        };
+        return Ok(Some((DigitalWriteTarget { signal, select }, slice.operand)));
+    }
     let position = |index: i64| {
         if authored.msb >= authored.lsb {
             i128::from(index) - i128::from(authored.lsb)
@@ -301,7 +348,7 @@ pub(crate) fn packed_write_target<O: DigitalOperands + ?Sized>(
         }
         DigitalArrayWriteSelect::Indexed { .. } => unreachable!("resolved to a part above"),
     };
-    Ok(Some(DigitalWriteTarget { signal, select }))
+    Ok(Some((DigitalWriteTarget { signal, select }, 0)))
 }
 
 pub(crate) fn array_write_target<O: DigitalOperands + ?Sized>(
@@ -312,7 +359,7 @@ pub(crate) fn array_write_target<O: DigitalOperands + ?Sized>(
     signed: bool,
     bounds: (i64, i64),
     select: super::super::digital::DigitalArrayWriteSelect,
-) -> Result<Option<DigitalWriteTarget>, DigitalEvalError> {
+) -> Result<Option<(DigitalWriteTarget, u32)>, DigitalEvalError> {
     match array_element(ops, array, index, signed)? {
         Some(signal) => packed_write_target(plan, ops, signal, bounds, select),
         None => Ok(None),
@@ -323,11 +370,16 @@ pub(crate) fn array_write_target<O: DigitalOperands + ?Sized>(
 // Writes
 // ============================================================================
 
+fn clipped_rhs(value: &FourStateValue, offset: u32, width: u32) -> FourStateValue {
+    let low = i64::from(offset);
+    digital_value::part_select(value, low + i64::from(width) - 1, low)
+}
+
 pub(crate) fn blocking_write<O: DigitalOperands + ?Sized, E: DigitalEnvironment + ?Sized>(
     plan: &CanonicalDigitalPlan,
     environment: &mut E,
     ops: &O,
-    target: &DigitalWriteTarget,
+    (target, offset): (&DigitalWriteTarget, u32),
     value: ValueId,
 ) -> Result<DigitalScalar, DigitalEvalError> {
     if declared_signal(plan, target.signal)?.kind.is_real() {
@@ -335,7 +387,17 @@ pub(crate) fn blocking_write<O: DigitalOperands + ?Sized, E: DigitalEnvironment 
         environment.write_real_signal(target.signal, value);
     } else {
         let value = ops.four_state(value)?;
-        apply_write(plan, environment, target, &value)?;
+        if offset == 0 {
+            apply_write(plan, environment, target, &value)?;
+        } else {
+            let width = target_width(declared_signal(plan, target.signal)?, &target.select)?;
+            apply_write(
+                plan,
+                environment,
+                target,
+                &clipped_rhs(&value, offset, width),
+            )?;
+        }
     }
     Ok(DigitalScalar::Effect)
 }
@@ -344,7 +406,7 @@ pub(crate) fn nonblocking_write<O: DigitalOperands + ?Sized, E: DigitalEnvironme
     plan: &CanonicalDigitalPlan,
     environment: &mut E,
     ops: &O,
-    target: &DigitalWriteTarget,
+    (target, offset): (&DigitalWriteTarget, u32),
     value: ValueId,
     region: DigitalSchedulingRegion,
     wait: Option<DigitalWaitRequest>,
@@ -354,9 +416,13 @@ pub(crate) fn nonblocking_write<O: DigitalOperands + ?Sized, E: DigitalEnvironme
     let value = if signal.kind.is_real() {
         DigitalUpdate::Real(ops.real(value)?)
     } else {
-        let mut value = ops
-            .four_state(value)?
-            .resized(target_width(signal, &target.select)?);
+        let width = target_width(signal, &target.select)?;
+        let value = ops.four_state(value)?;
+        let mut value = if offset == 0 {
+            value.resized(width)
+        } else {
+            clipped_rhs(&value, offset, width)
+        };
         // Capture the converted RHS before the scheduler observes, queues
         // or checkpoints the update. The source retains its four states.
         if signal.kind.is_two_state() {
@@ -1066,6 +1132,14 @@ pub(crate) fn packed_update<O: DigitalOperands + ?Sized>(
         msb: bounds.0,
         lsb: bounds.1,
     };
+    if select.member_offset() != 0 {
+        if let Some(slice) = member_slice(ops, select, range)? {
+            let value = ops.four_state(value)?;
+            let part = clipped_rhs(&value, slice.operand, slice.width);
+            patch(&mut current, i64::from(slice.storage), &part);
+        }
+        return Ok(DigitalScalar::FourState(current));
+    }
     let Some(select) = resolve_indexed_select(ops, select, range)? else {
         return Ok(DigitalScalar::FourState(current));
     };
@@ -1100,27 +1174,20 @@ pub(crate) fn indexed_part_select<O: DigitalOperands + ?Sized>(
     bounds: (i64, i64),
     width: u32,
     ascending: bool,
+    member_offset: u32,
 ) -> Result<DigitalScalar, DigitalEvalError> {
     let range = VectorBounds {
         msb: bounds.0,
         lsb: bounds.1,
     };
-    // The stored position of the part's least significant bit.
-    let low = ops
-        .selection_index(base, signed)?
-        .and_then(|base| super::super::digital::indexed_part_bounds(range, base, width, ascending))
-        .and_then(|(msb, lsb)| {
-            let msb = range.checked_position_of(msb)?;
-            Some(msb.min(range.checked_position_of(lsb)?))
-        });
     let mut part = FourStateValue::splat(width, FourStateBit::Unknown);
-    if let Some(low) = low {
+    if let Some(base) = ops.selection_index(base, signed)?
+        && let Some(slice) =
+            super::super::digital::indexed_slice(range, base, width, ascending, member_offset)
+    {
         let input = ops.four_state(input)?;
-        for offset in 0..width {
-            let source = i128::from(low) + i128::from(offset);
-            if (0..i128::from(input.width())).contains(&source) {
-                part.set_bit(offset, input.bit(source as u32));
-            }
+        for offset in 0..slice.width {
+            part.set_bit(slice.operand + offset, input.bit(slice.storage + offset));
         }
     }
     Ok(DigitalScalar::FourState(part))

@@ -489,11 +489,6 @@ fn system_function_shape(
         real: true,
     };
     Some(match function.name.as_str() {
-        crate::ast::PACKED_MEMBER_INDEX => Shape {
-            width: 64,
-            signed: false,
-            real: false,
-        },
         crate::ast::PACKED_ROW_INDEX => {
             let operand = argument(function.args.first()?);
             // Reserve the sign and subtraction carry, then enough bits
@@ -590,7 +585,14 @@ enum Work<'a> {
     BitSelect(BlockId, ValueId, VectorBounds, bool, bool),
     ArraySelect(BlockId, &'a crate::ast::ArraySelectExpr, VectorBounds),
     /// Input, its authored range, base signedness, width, `+:`.
-    IndexedSelect(BlockId, ValueId, VectorBounds, bool, u32, bool),
+    IndexedSelect(
+        BlockId,
+        ValueId,
+        VectorBounds,
+        bool,
+        u32,
+        &'a crate::ast::IndexedPartSelectExpr,
+    ),
     /// An array element read, then its indexed part.
     IndexedArraySelect(
         BlockId,
@@ -777,32 +779,38 @@ pub(super) fn lower_prepared(
                 ));
                 continue;
             }
-            Work::IndexedSelect(block, input, range, signed, width, ascending) => {
+            Work::IndexedSelect(block, input, range, signed, width, select) => {
                 let base = values.pop().expect("indexed part base");
-                values.push(lowerer.builder.push(
-                    block,
-                    CfgValueType::FourState { width },
-                    CfgValueKind::DigitalIndexedPartSelect {
-                        input,
-                        base,
-                        signed,
-                        bounds: (range.msb, range.lsb),
-                        width,
-                        ascending,
-                    },
-                ));
+                let input = if select.member.as_ref().is_some_and(|m| m.coerce) {
+                    lowerer.convert_two_state(block, input)
+                } else {
+                    input
+                };
+                values.push(
+                    lowerer.builder.push(
+                        block,
+                        CfgValueType::FourState { width },
+                        CfgValueKind::DigitalIndexedPartSelect {
+                            input,
+                            base,
+                            signed,
+                            bounds: select
+                                .member
+                                .as_ref()
+                                .map_or((range.msb, range.lsb), |m| m.bounds),
+                            width,
+                            ascending: select.ascending,
+                            member_offset: select.member_offset(),
+                        },
+                    ),
+                );
                 continue;
             }
             Work::IndexedArraySelect(block, select, range, width) => {
                 let input = values.pop().expect("array word");
                 let signed = shapes.get(&select.base).signed;
                 pending.push(Work::IndexedSelect(
-                    block,
-                    input,
-                    range,
-                    signed,
-                    width,
-                    select.ascending,
+                    block, input, range, signed, width, select,
                 ));
                 pending.push(Work::Expression(
                     block,
@@ -1079,7 +1087,7 @@ pub(super) fn lower_prepared(
                         lowerer.declared_range_of(&select.name),
                         shapes.get(&select.base).signed,
                         width,
-                        select.ascending,
+                        select,
                     ));
                     pending.push(Work::Expression(
                         block,
@@ -1328,36 +1336,6 @@ pub(super) fn lower_prepared(
                     );
                 } else {
                     values.push(lowerer.unknown(REAL_BIT_PATTERN_WIDTH));
-                }
-            }
-            Expression::SystemFunction(function)
-                if function.name == crate::ast::PACKED_MEMBER_INDEX =>
-            {
-                // Keep the index self-determined. The existing offset node
-                // rejects an unknown or out-of-field coordinate before
-                // the slice is moved into the complete packed object.
-                if let [
-                    argument,
-                    Expression::Number(left),
-                    Expression::Number(right),
-                ] = function.args.as_slice()
-                    && let (Ok(left), Ok(right)) =
-                        (left.raw.parse::<i64>(), right.raw.parse::<i64>())
-                    && !shapes.get(argument).real
-                {
-                    pending.push(Work::ArrayOffset(
-                        block,
-                        vec![(left, right)],
-                        vec![shapes.get(argument).signed],
-                    ));
-                    pending.push(Work::Expression(
-                        block,
-                        argument,
-                        Mode::Bits(Context::SELF_DETERMINED),
-                    ));
-                } else {
-                    lowerer.error("a packed member index must be integral", function.span);
-                    values.push(lowerer.unknown(64));
                 }
             }
             Expression::SystemFunction(function)

@@ -1292,6 +1292,10 @@ pub enum CfgValueKind {
         bounds: (i64, i64),
         width: u32,
         ascending: bool,
+        /// One plus the physical offset of the packed member's low bit,
+        /// or zero for an ordinary indexed select of the entire vector.
+        #[serde(default)]
+        member_offset: u32,
     },
     /// A procedural write of a run-time packed selection (a bit index or an
     /// indexed part), whose selector is evaluated at this instruction.
