@@ -95,6 +95,83 @@ fn cache_relocation_keeps_the_current_origins_and_the_checkpoint_identity() {
 }
 
 #[test]
+fn ordered_roots_and_live_headers_key_disk_cache_and_checkpoint_replay() {
+    use std::fs::write;
+    let root = common::test_dir("sv_root_cache");
+    let cache = root.join("cache");
+    write(
+        root.join("defs.sv"),
+        "`timescale 1ns/1ps\n`include \"flags.sv\"\n`include \"empty.sv\"\n\
+        `include \"active.svh\"\n`ifdef OMIT\n`include \"unused.svh\"\n`endif\n",
+    )
+    .unwrap();
+    write(
+        root.join("flags.sv"),
+        "`ifdef SEEN\n`define TWICE\n`endif\n`define SEEN\n",
+    )
+    .unwrap();
+    write(root.join("empty.sv"), "// no definitions\n").unwrap();
+    write(
+        root.join("top.sv"),
+        "module top(output logic q);\n`ifdef TWICE\ninitial q=1;\n\
+        `else\ninitial q=0;\n`endif\nendmodule\n",
+    )
+    .unwrap();
+    write(root.join("active.svh"), "// clear\n").unwrap();
+    write(root.join("unused.svh"), "excluded\n").unwrap();
+
+    let run = |second: &str, args: &[&str], warm: bool| {
+        write(
+            root.join("deck.cir"),
+            format!(
+                "Ordered sources\n.hdl \"defs.sv\"\n.hdl \"{second}.sv\"\n.hdl \"top.sv\"\n\
+             x1 q top\nr1 q 0 1k\n.tran 100p 2n\n.end\n"
+            ),
+        )
+        .unwrap();
+        let output = run_switched_deck(&root, &cache, args);
+        common::passed(&output);
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            log.matches("Verilog-A cache hit (disk)").count(),
+            usize::from(warm),
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("Verilog-A cache miss, compiling").count(),
+            usize::from(!warm),
+            "{log}"
+        );
+        let doc = common::read_json(&root.join("out.json"));
+        let q = &doc["payload"]["digitalTraces"][0];
+        assert_eq!(q["nodeName"], "Q");
+        let points = q["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        points[0]["state"].as_str().unwrap().to_owned()
+    };
+
+    // Both extra roots were already included. Only the second use of flags
+    // defines TWICE. Each invocation starts a fresh process sharing one cache.
+    assert_eq!(run("empty", &[], false), "zero");
+    assert_eq!(run("flags", &[], false), "one");
+    let save = ["--checkpoint", "a.chk", "--tran-stop", "0.8n"];
+    assert_eq!(run("empty", &save, true), "zero");
+    write(root.join("unused.svh"), "still excluded\n").unwrap();
+    let resume = ["--resume", "a.chk"];
+    assert_eq!(run("empty", &resume, true), "zero");
+
+    write(root.join("active.svh"), "`define TWICE\n").unwrap();
+    assert_eq!(run("empty", &[], false), "one");
+    let stale = run_switched_deck(&root, &cache, &resume);
+    assert!(!stale.status.success());
+    let error = String::from_utf8_lossy(&stale.stderr);
+    assert!(
+        error.contains("checkpoint") && error.contains("differ"),
+        "{error}"
+    );
+}
+
+#[test]
 fn cached_line_directives_keep_presumed_sites_separate_from_real_header_paths() {
     let root = common::test_dir("sv_line_cache");
     let a = switched_deck(&root, "first", false);

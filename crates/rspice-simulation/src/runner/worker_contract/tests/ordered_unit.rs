@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::project_veriloga::build_profile::{VerilogABuildProfile, VerilogAUnitRoot};
-use crate::project_veriloga::project_bundle_source_closure;
 use crate::project_veriloga::receipt::compile_project_bundle_receipt;
+use crate::project_veriloga::{project_bundle_source_closure, project_source_bundle_runtime};
 use rspice_design::project_sources::{
     ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
 };
@@ -26,13 +26,16 @@ fn ordered_unit_changes_the_worker_value_even_with_the_same_include_graph() {
     let sources = [
         (
             "defs.sv",
-            "`timescale 1ns/1ps\n`include \"flags.sv\"\n`include \"empty.sv\"\n",
+            "`timescale 1ns/1ps\n`include \"flags.sv\"\n`include \"empty.sv\"\n\
+             `include \"active.svh\"\n`ifdef OMIT\n`include \"unused.svh\"\n`endif\n",
         ),
         (
             "flags.sv",
             "`ifdef SEEN\n`define TWICE\n`endif\n`define SEEN\n",
         ),
         ("empty.sv", "// no flags\n"),
+        ("active.svh", "// clear\n"),
+        ("unused.svh", "ignored\n"),
     ];
     let mut bundle = ProjectSourceBundle::try_new(
         ProjectSourceOwner::ProjectWide,
@@ -50,16 +53,37 @@ fn ordered_unit_changes_the_worker_value_even_with_the_same_include_graph() {
         )
         .unwrap();
     let first = project_bundle_source_closure(&bundle, "top").unwrap();
+    let compiled = |bundle: &ProjectSourceBundle| {
+        project_source_bundle_runtime(project, bundle, "top", None, Default::default())
+            .unwrap()
+            .1
+    };
+    let original = compiled(&bundle);
     let (once, _) = compile_project_bundle_receipt(project, &bundle, Some("top")).unwrap();
-    for (second, expected) in [("empty.sv", 0), ("flags.sv", 1), ("empty.sv", 0)] {
-        bundle
-            .replace_file_content(profile, ordered_profile(second))
-            .unwrap();
+    for (path, text, expected) in [
+        (profile, ordered_profile("empty.sv"), 0),
+        (profile, ordered_profile("flags.sv"), 1),
+        (profile, ordered_profile("empty.sv"), 0),
+        ("unused.svh", "still ignored\n".into(), 0),
+        ("active.svh", "`define TWICE\n".into(), 1),
+    ] {
+        bundle.replace_file_content(path, text).unwrap();
         let saved = serde_json::to_vec(&bundle).unwrap();
         let reopened: ProjectSourceBundle = serde_json::from_slice(&saved).unwrap();
         let closure = project_bundle_source_closure(&reopened, "top").unwrap();
         assert_eq!(closure.include_graph, first.include_graph);
-        assert_eq!(closure.dependency_closure, first.dependency_closure);
+        assert_eq!(
+            closure.dependency_closure == first.dependency_closure,
+            path != "active.svh"
+        );
+        // Reusing the live module across A/B/A or an excluded edit is safe.
+        // A changed occurrence or a reached header must produce a new module.
+        let module = compiled(&reopened);
+        assert_eq!(
+            std::sync::Arc::ptr_eq(&original, &module),
+            expected == 0,
+            "{path}"
+        );
         if expected == 1 {
             assert!(once.prepare_runtime(project, &reopened).is_err());
         }
@@ -106,6 +130,6 @@ fn ordered_unit_changes_the_worker_value_even_with_the_same_include_graph() {
             .iter()
             .find(|trace| trace.node_name == "Q")
             .unwrap();
-        assert_eq!(q.points.last().unwrap().value_code, expected, "{second}");
+        assert_eq!(q.points.last().unwrap().value_code, expected, "{path}");
     }
 }
