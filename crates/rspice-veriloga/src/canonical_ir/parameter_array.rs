@@ -580,6 +580,29 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
                     format!("identifier '{name}' is not an earlier scalar parameter")
                 })
             }
+            // A parameter subscript in a scalar default becomes a checked
+            // offset into the initializer. Later arrays may use that scalar.
+            HirExprKind::ArrayIndex { operand, lower, len } => {
+                if len == 0
+                    || u64::from(len) > crate::semantic::max_array_elements() as u64
+                    || lower.checked_add(i64::from(len) - 1).is_none()
+                {
+                    return Err("invalid checked array coordinate bounds".into());
+                }
+                let Some(index) = self.evaluate_at_depth(operand, next_depth)? else {
+                    return Ok(None);
+                };
+                match index {
+                    ConstantValue::Integer(value) => {
+                        crate::array_index::checked_integer_array_slot(value, 0, len as usize, lower)
+                    }
+                    ConstantValue::Real(value) => {
+                        crate::array_index::checked_array_slot(value, 0, len as usize, lower)
+                    }
+                }
+                .map(|offset| ConstantValue::Real(offset as f64))
+                .map_err(|error| format!("invalid array index: {error:?}"))
+            }
             // Only scalar defaults may capture instance inputs. An array
             // element must refer to the earlier scalar that captured one.
             HirExprKind::SystemFunction { name, args } if self.scalar_default => {

@@ -2129,6 +2129,28 @@ fn canonical_parameter_array_safety_rejects_deep_shared_constant_dag_with_bounde
 }
 
 #[test]
+fn canonical_parameter_array_contract_checks_scalar_defaults_with_indexed_reads() {
+    let source = r#"
+module chained(p);
+    inout p; electrical p;
+    parameter integer slot = 2;
+    parameter real samples[3:2] = '{9,1.5};
+    parameter integer q = samples[slot];
+    parameter real coeff[0:1] = '{q,0};
+    analog I(p) <+ V(p)*coeff[0];
+endmodule"#;
+    assert_matching_parameter_array_tamper_rejected(
+        source,
+        2,
+        "scalar parameter 'q' folded default 77 contradicts its default expression value 2",
+        |hir, mir| {
+            hir.parameters[2].default = Some(77.);
+            mir.parameters[2].default = Some(77.);
+        },
+    );
+}
+
+#[test]
 fn canonical_parameter_array_safety_rejects_contradictory_folded_scalar_default() {
     assert_matching_parameter_array_tamper_rejected(
         parameter_array_source(),
