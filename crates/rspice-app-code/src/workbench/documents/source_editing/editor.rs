@@ -534,12 +534,11 @@ fn show_code_document_impl(
     match findings {
         EditorFindings::Current(diagnostics) => held.take_current(
             source,
-            source_revision,
             std::ptr::from_ref(diagnostics).addr(),
             &diagnostics.view(diagnostic_path),
             included,
         ),
-        EditorFindings::Outdated => held.keep_through_edits(source, source_revision),
+        EditorFindings::Outdated => held.keep_through_edits(source),
     }
     // Before the reveal is taken, so the step lands in this frame.
     let stepped = take_problem_step(ui.ctx(), editor_id).map(|step| {

@@ -55,8 +55,6 @@ pub struct IncludedFinding {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HeldFindings {
     text: String,
-    /// The document revision `text` is.
-    revision: Option<u64>,
     /// The collection the findings were read from, while they are its own.
     origin: Option<usize>,
     /// The findings of included files taken with them.
@@ -79,22 +77,21 @@ impl HeldFindings {
     pub(crate) fn take_current(
         &mut self,
         source: &str,
-        revision: u64,
         origin: usize,
         view: &SourceDiagnosticView<'_>,
         included: &[IncludedFinding],
     ) {
-        // A revision is one text: the text is not compared again.
+        // The texts are compared, never their revisions: a project opened
+        // again counts its revisions again.
         if self.origin == Some(origin)
-            && self.revision == Some(revision)
             && !self.outdated
             && self.included == included
+            && self.text == source
         {
             return;
         }
         self.included = included.to_vec();
         source.clone_into(&mut self.text);
-        self.revision = Some(revision);
         self.origin = Some(origin);
         self.outdated = false;
         self.line_starts = line_starts(source);
@@ -144,13 +141,10 @@ impl HeldFindings {
 
     /// The editor's text is `source` now, which no check has read yet: keep
     /// the findings held, moved through whatever changed.
-    pub(crate) fn keep_through_edits(&mut self, source: &str, revision: u64) {
-        // A revision is one text: the text is not compared again.
-        let same = self.revision == Some(revision);
-        self.revision = Some(revision);
+    pub(crate) fn keep_through_edits(&mut self, source: &str) {
         self.origin = None;
         self.outdated = true;
-        if same || self.text == source {
+        if self.text == source {
             return;
         }
         if !self.findings.is_empty() {

@@ -44,7 +44,7 @@ fn held() -> HeldFindings {
     ])
     .expect("a collection");
     let mut held = HeldFindings::default();
-    held.take_current(SOURCE, 1, 7, &collection.view(Some("amp.va")), &[]);
+    held.take_current(SOURCE, 7, &collection.view(Some("amp.va")), &[]);
     held
 }
 
@@ -93,7 +93,7 @@ fn a_range_that_disagrees_with_its_line_and_column_gives_way_to_them() {
     )])
     .expect("a collection");
     let mut held = HeldFindings::default();
-    held.take_current(SOURCE, 1, 7, &collection.view(Some("amp.va")), &[]);
+    held.take_current(SOURCE, 7, &collection.view(Some("amp.va")), &[]);
     assert_eq!(covered(&held, SOURCE), ["gbww"]);
 }
 
@@ -102,7 +102,7 @@ fn findings_move_through_edits_and_go_when_their_text_does() {
     let mut held = held();
     // Typing above both moves them down a line and keeps them.
     let edited = format!("// gain stage\n{SOURCE}");
-    held.keep_through_edits(&edited, 2);
+    held.keep_through_edits(&edited);
     assert!(held.is_outdated());
     assert_eq!(covered(&held, &edited), ["out", "gbww"]);
     assert_eq!(
@@ -114,14 +114,14 @@ fn findings_move_through_edits_and_go_when_their_text_does() {
     );
     // Typing after both leaves them where they are.
     let edited = format!("{edited}// end\n");
-    held.keep_through_edits(&edited, 3);
+    held.keep_through_edits(&edited);
     assert_eq!(covered(&held, &edited), ["out", "gbww"]);
     // Deleting the offending word takes its finding with it.
     let edited = edited.replace("gbww * ", "");
-    held.keep_through_edits(&edited, 4);
+    held.keep_through_edits(&edited);
     assert_eq!(covered(&held, &edited), ["out"]);
     // The same text again moves nothing.
-    held.keep_through_edits(&edited, 5);
+    held.keep_through_edits(&edited);
     assert_eq!(covered(&held, &edited), ["out"]);
 }
 
@@ -137,15 +137,15 @@ fn a_deleted_line_takes_its_finding_even_when_its_neighbour_starts_alike() {
     )])
     .expect("a collection");
     let mut held = HeldFindings::default();
-    held.take_current(source, 1, 7, &collection.view(Some("amp.va")), &[]);
+    held.take_current(source, 7, &collection.view(Some("amp.va")), &[]);
     assert_eq!(covered(&held, source), ["vslw"]);
     // The next line starts with the same indentation and letter, so the
     // deletion could be read as starting inside the finding.
     let deleted = source.replace("  vslw = 2;\n", "");
-    held.keep_through_edits(&deleted, 2);
+    held.keep_through_edits(&deleted);
     assert!(held.iter().next().is_none());
     // A line typed back in the same place is new text, not the finding.
-    held.keep_through_edits(source, 3);
+    held.keep_through_edits(source);
     assert!(held.iter().next().is_none());
 }
 
@@ -154,11 +154,11 @@ fn an_edit_inside_a_finding_keeps_what_is_left_of_it() {
     let mut held = held();
     // A character typed inside the word widens the finding over it.
     let widened = SOURCE.replace("gbww", "gbXww");
-    held.keep_through_edits(&widened, 2);
+    held.keep_through_edits(&widened);
     assert_eq!(covered(&held, &widened), ["out", "gbXww"]);
     // Replacing its end cuts it back to the part that was not replaced.
     let cut = widened.replace("Xww *", "w +");
-    held.keep_through_edits(&cut, 3);
+    held.keep_through_edits(&cut);
     assert_eq!(covered(&held, &cut), ["out", "gb"]);
 }
 
@@ -166,11 +166,10 @@ fn an_edit_inside_a_finding_keeps_what_is_left_of_it() {
 fn a_fresh_check_replaces_the_held_findings() {
     let mut held = held();
     let edited = format!("{SOURCE}\n");
-    held.keep_through_edits(&edited, 2);
+    held.keep_through_edits(&edited);
     assert!(held.is_outdated());
     held.take_current(
         &edited,
-        2,
         8,
         &SourceDiagnosticCollection::default().view(None),
         &[],
@@ -238,7 +237,6 @@ fn an_included_files_finding_covers_the_include_line() {
     let mut held = HeldFindings::default();
     held.take_current(
         source,
-        1,
         7,
         &SourceDiagnosticCollection::default().view(Some("m.va")),
         &included,
@@ -266,7 +264,6 @@ fn held_on_an_include_line() -> HeldFindings {
     let mut held = HeldFindings::default();
     held.take_current(
         INCLUDE_LINE,
-        1,
         7,
         &SourceDiagnosticCollection::default().view(Some("m.va")),
         &included,
