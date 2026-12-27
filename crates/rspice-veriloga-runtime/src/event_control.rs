@@ -534,9 +534,17 @@ pub fn evaluate_generated_timer(
         // Verilog-AMS 2.4 section 5.10.3.3 specifies one shot for period <= 0.
         (start_time, None)
     };
+    // The ABI carries dt = round(now - accepted), not accepted itself.
+    // A long step can lose many ulps of a small accepted time. Bound the
+    // open endpoint by the half-ulp of dt that rounding could have lost.
+    // A full first step (dt == now) still starts at exactly zero.
+    let mut accepted = current_time - timestep;
+    if accepted > 0.0 && accepted < timestep {
+        accepted += 0.5 * (timestep - timestep.next_down());
+    }
     let fired = event >= 0.0
         && event <= horizon
-        && (event > endpoint(current_time - timestep) || (current_time == 0.0 && event == 0.0));
+        && (event > endpoint(accepted) || (current_time == 0.0 && event == 0.0));
     (fired, next)
 }
 
@@ -563,6 +571,26 @@ mod tests {
             let (fired, next) = timer(-31e-9 + offset, 0.0, 0.0);
             assert!(!fired);
             assert!((next.unwrap() - expected).abs() < 1e-22);
+        }
+    }
+
+    #[test]
+    fn large_steps_do_not_reopen_a_timer_at_the_accepted_endpoint() {
+        let accepted = 1e-12_f64;
+        for period in [0.0, 100e-9] {
+            let fires = |start, t, dt| evaluate_generated_timer(start, period, 0.0, 1.0, t, dt).0;
+            for (start, already_due) in [
+                (accepted, true),
+                (accepted.next_up(), true),
+                (accepted + 1e-24, false),
+                (accepted + 1e-12, false),
+            ] {
+                assert_eq!(fires(start, accepted, accepted), already_due);
+                for t in [2e-9, 4e-9, 10e-9] {
+                    assert_eq!(fires(start, t, t - accepted), !already_due);
+                }
+            }
+            assert!(fires(1e-26, 2e-9, 2e-9));
         }
     }
 
