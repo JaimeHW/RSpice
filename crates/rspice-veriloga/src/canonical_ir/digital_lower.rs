@@ -7604,10 +7604,13 @@ fn collect_reads(expression: &Expression, reads: &mut BTreeSet<String>, include_
             Expression::Identifier(identifier) => {
                 reads.insert(identifier.name.to_string());
             }
-            Expression::SystemFunction(function) if !include_types && function.is_object_query() => {
-                if function.name != crate::ast::BITS_TYPE {
-                    pending.extend(function.args.get(1));
-                }
+            Expression::SystemFunction(function)
+                if !include_types && function.name == crate::ast::BITS_TYPE => {}
+            Expression::SystemFunction(function)
+                if !include_types && function.is_object_query() =>
+            {
+                // Only an optional dimension argument can read a runtime value.
+                pending.extend(function.args.get(1));
             }
             Expression::SystemFunction(function) => pending.extend(&function.args),
             Expression::Call(call) => pending.extend(&call.args),
