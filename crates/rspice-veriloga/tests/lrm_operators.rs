@@ -148,6 +148,22 @@ fn unsigned_operands_keep_their_value_when_captured_in_a_temporary() {
     }
 }
 
+/// §4.7.2.3 leaves an unassigned inout actual untouched, even when the
+/// formal's type rounded its value on entry.
+#[test]
+fn reading_an_integer_inout_does_not_round_the_callers_real() {
+    assert_eq!(
+        current(
+            "real x; integer r;
+             analog function integer read_int; inout n; integer n;
+             begin read_int=n; end endfunction",
+            "x=V(a); r=read_int(x); I(o)<+x+r;",
+            7.25,
+        ),
+        14.25
+    );
+}
+
 /// The lowering of `^`, `~^` and `>>>` reads its operand several times; a
 /// draw or a call in it still happens once, and operators nest.
 #[test]

@@ -1402,6 +1402,54 @@ endmodule
 }
 
 #[test]
+fn inout_copy_out_follows_assignments_in_each_nested_activation() {
+    let source = Source::new(
+        r#"`timescale 1ps/1ps
+module touch(p,q);
+ inout p,q; electrical p,q;
+ real sample=7, unused;
+ integer calls=0, seen=0;
+ analog function real update;
+   input n; integer n;
+   inout x; real x;
+   begin
+     if(n==2) x=x;
+     if(n==3) x=x+1;
+     update=x;
+   end
+ endfunction
+ analog function real relay;
+   input n; integer n;
+   inout x; real x;
+   begin relay=update(n,x); end
+ endfunction
+ analog @(timer(125p,250p)) begin
+   calls=calls+1;
+   unused=relay(calls,sample);
+ end
+ always @(sample) seen=seen+1;
+ analog V(p)<+sample;
+ analog V(q)<+seen;
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* inout write events\nX1 p q touch\nRp p 0 1k\nRq q 0 1k\n.va \"{}\" touch\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 1e-9, 70e-12).unwrap();
+    for (time, sample, seen) in [
+        (0.2e-9, 7.0, 0.0),
+        (0.45e-9, 7.0, 1.0),
+        (0.7e-9, 8.0, 2.0),
+        (0.95e-9, 8.0, 2.0),
+    ] {
+        assert!((voltage(&result, "p", time) - sample).abs() < 1e-8);
+        assert!((voltage(&result, "q", time) - seen).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn implicit_sensitivity_subscribes_to_analog_assignments_with_lexical_scope() {
     let source = Source::new(
         r#"

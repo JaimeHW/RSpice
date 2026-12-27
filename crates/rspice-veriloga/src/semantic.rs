@@ -696,6 +696,9 @@ pub struct SemanticAnalyzer {
     /// Caller-visible assignments produced by analog function output/inout
     /// arguments while expression lowering is in progress.
     function_side_effects: Vec<AssignmentStmt>,
+    /// Active inout formals paired with the private slot recording whether
+    /// the current call assigned them, including through a nested call.
+    inout_writes: Vec<(SmolStr, usize)>,
     /// Counter for generating unique hoisted local names
     local_counter: usize,
     /// Next [`AnalogSiteId`] to mint.
@@ -876,6 +879,7 @@ impl SemanticAnalyzer {
             region_stack: vec![Vec::new()],
             subst_stack: Vec::new(),
             function_side_effects: Vec::new(),
+            inout_writes: Vec::new(),
             discard_output_tasks: false,
             limexp: crate::LimexpMode::default(),
             local_counter: 0,
@@ -1108,6 +1112,7 @@ impl SemanticAnalyzer {
                 self.region_stack.push(Vec::new());
                 self.subst_stack.clear();
                 self.function_side_effects.clear();
+                self.inout_writes.clear();
                 self.local_counter = 0;
                 self.next_analog_site = 0;
                 self.param_consts.clear();
@@ -7580,6 +7585,21 @@ impl SemanticAnalyzer {
 
         self.note_parameter_only_assignment(&target_name, assigned, symbol_name == target_name);
         self.push_scalar_assignment(&target_name, var_index, expression, value_type, span, sink);
+        if let Some(&(_, flag)) = self
+            .inout_writes
+            .iter()
+            .rev()
+            .find(|(name, _)| name == &target_name)
+        {
+            self.push_scalar_assignment(
+                &module.variables[flag].name,
+                flag,
+                exact_integer_expression(1, span),
+                ValueType::Integer,
+                span,
+                sink,
+            );
+        }
 
         if let Some(increment) =
             self.assignment_events
@@ -7932,7 +7952,29 @@ impl SemanticAnalyzer {
         self.inline_stack
             .push((call.name.clone(), self.subst_stack.len()));
         self.subst_stack.push(frame);
+        let first_inout = self.inout_writes.len();
         let body_result = (|| -> CompileResult<()> {
+            // Verilog-AMS 2.4 §4.7.2.3 leaves an unwritten inout actual
+            // untouched. Assignment, even of the same value, is observable
+            // through @(actual). Start tracking only after copy-in.
+            for param in &func.params {
+                if param.direction != ParamDirection::Inout {
+                    continue;
+                }
+                let flag = module.variables.len();
+                let name = SmolStr::from(format!("{prefix} @written_{}", param.name));
+                self.register_function_temp(module, name.clone(), VarType::Integer, param.span)?;
+                self.push_scalar_assignment(
+                    &name,
+                    flag,
+                    exact_integer_expression(0, param.span),
+                    ValueType::Integer,
+                    param.span,
+                    sink,
+                );
+                self.inout_writes
+                    .push((formal_temps[&param.name].clone(), flag));
+            }
             self.bind_function_parameters(&func)?;
             if let Some(block) = &local_block {
                 return self.analyze_statement(block, module, sink);
@@ -7965,6 +8007,7 @@ impl SemanticAnalyzer {
         })();
         self.inline_stack.pop();
         self.subst_stack.pop().expect("function frame");
+        let inouts = self.inout_writes.split_off(first_inout);
         body_result?;
 
         for (formal, target, span) in output_bindings {
@@ -7977,7 +8020,23 @@ impl SemanticAnalyzer {
                 }),
                 span,
             };
-            self.analyze_assignment(&assignment, module, sink)?;
+            if let Some(&(_, flag)) = inouts.iter().find(|(name, _)| name == formal_temp) {
+                self.analyze_statement(
+                    &AnalogStatement::Conditional(ConditionalStmt {
+                        condition: Expression::Identifier(Identifier {
+                            name: module.variables[flag].name.clone(),
+                            span,
+                        }),
+                        then_branch: Box::new(AnalogStatement::Assignment(assignment)),
+                        else_branch: None,
+                        span,
+                    }),
+                    module,
+                    sink,
+                )?;
+            } else {
+                self.analyze_assignment(&assignment, module, sink)?;
+            }
         }
 
         Ok(Expression::Identifier(Identifier {
