@@ -506,6 +506,14 @@ impl Engine {
             let d = jfet.drain;
             let g = jfet.gate;
             let s = jfet.source;
+            // RI and RF already allocate the two diagonal stamps. Reserve
+            // the gate coupling to each separate capacitance node too.
+            for (node, terminal) in jfet.gate_charge_nodes().into_iter().zip([s, d]) {
+                if node != terminal && node > 0 && g > 0 {
+                    triplets.push((node - 1, g - 1, 0.0));
+                    triplets.push((g - 1, node - 1, 0.0));
+                }
+            }
             for &row in &[d, g, s] {
                 for &col in &[d, g, s] {
                     if row > 0 && col > 0 {

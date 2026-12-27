@@ -581,36 +581,21 @@ impl Engine {
         jfet: &crate::device::Jfet,
         voltages: &[Value],
     ) -> (Value, Value) {
-        // ngspice HFET1 keeps two voltage tracks: limited vgs/vgd for nonlinear
-        // channel/capacitance evaluation, and raw vgspp/vgdpp for charge history.
-        // The transient qgs/qgd update must follow the raw branch voltage so a
-        // source edge injects the same charge current even when DEVfetlim limits
-        // the nonlinear control voltage during Newton iterations.
-        if matches!(
-            jfet.params.channel_model,
-            crate::device::JfetChannelModel::Hfet1
-        ) && jfet.params.hfet_level >= 5
+        // HFET uses raw capacitor voltages for history even during limiting.
+        // MESA retains each limited control unless RI or RF separates the
+        // branch from its source or drain (mesaload.c vgspp / vgdpp).
+        let [cs, cd] = jfet.gate_charge_nodes();
+        let raw = |node| Self::differential_voltage(voltages, jfet.gate, node);
+        if jfet.params.channel_model == crate::device::JfetChannelModel::Hfet1
+            && jfet.params.hfet_level >= 5
         {
-            let vg = Self::node_voltage(voltages, jfet.gate);
-            let vd = Self::node_voltage(voltages, jfet.drain);
-            let vs = Self::node_voltage(voltages, jfet.source);
-            return (vg - vs, vg - vd);
+            return (raw(cs), raw(cd));
         }
-
-        // MESA/HFET2-style devices keep using the limited internal branch state,
-        // matching the existing level-2..4 path and its convergence behavior.
-        if matches!(
-            jfet.params.channel_model,
-            crate::device::JfetChannelModel::Hfet1 | crate::device::JfetChannelModel::XyceSydney
-        ) && let Some((vgs, vgd, _vds)) = jfet.internal_branch_state_voltages()
-        {
-            return (vgs, vgd);
-        }
-
-        let vg = Self::node_voltage(voltages, jfet.gate);
-        let vd = Self::node_voltage(voltages, jfet.drain);
-        let vs = Self::node_voltage(voltages, jfet.source);
-        (vg - vs, vg - vd)
+        let (vgs, vgd) = Self::jfet_branch_voltages(jfet, voltages);
+        (
+            if cs == jfet.source { vgs } else { raw(cs) },
+            if cd == jfet.drain { vgd } else { raw(cd) },
+        )
     }
 
     #[inline]

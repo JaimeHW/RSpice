@@ -167,6 +167,7 @@ impl Engine {
             let (vgs_eval, vgd_eval) = Self::jfet_branch_voltages(jfet, accepted_solution);
             let (vgs_charge, vgd_charge) =
                 Self::jfet_charge_branch_voltages(jfet, accepted_solution);
+            let [cs, cd] = jfet.gate_charge_nodes();
             let (vgstrap, vgdtrap, power) = jfet.jfet2_next_transient_memory(
                 vgs_eval,
                 vgd_eval,
@@ -238,7 +239,7 @@ impl Engine {
                 jfet_history.qgs_prev[idx] = qgs_curr;
                 jfet_history.cqgs_prev[idx] = cqgs_curr;
                 if cgs.is_finite() && cgs > 0.0 {
-                    let raw = Self::differential_voltage(accepted_solution, jfet.gate, jfet.source);
+                    let raw = Self::differential_voltage(accepted_solution, jfet.gate, cs);
                     jfet_history.accepted_cqgs[idx] = cqgs_curr + geq_gs * (raw - vgs_charge);
                 }
 
@@ -274,7 +275,7 @@ impl Engine {
                 jfet_history.qgd_prev[idx] = qgd_curr;
                 jfet_history.cqgd_prev[idx] = cqgd_curr;
                 if cgd.is_finite() && cgd > 0.0 {
-                    let raw = Self::differential_voltage(accepted_solution, jfet.gate, jfet.drain);
+                    let raw = Self::differential_voltage(accepted_solution, jfet.gate, cd);
                     jfet_history.accepted_cqgd[idx] = cqgd_curr + geq_gd * (raw - vgd_charge);
                 }
             }

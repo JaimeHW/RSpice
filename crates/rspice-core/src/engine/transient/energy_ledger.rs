@@ -101,8 +101,8 @@ enum Tap {
     /// The bipolar transistor at `index`: the currents into its collector, base, emitter and
     /// substrate, and the base-collector charge outside its base resistance.
     Bjt { index: usize },
-    /// The JFET at `index`: the currents into its drain, gate and source.
-    Jfet { index: usize },
+    /// Currents into the drain, gate, source and any separate gate charge nodes.
+    Jfet { index: usize, split_charge: bool },
     /// The transmission line at `index`: each port's voltage and the current into its first
     /// node, which leaves by its second.
     Tline { index: usize },
@@ -112,16 +112,21 @@ enum Tap {
 }
 
 impl Tap {
-    /// How many voltage-current pairs the part has: a branch has one, a transistor one per
-    /// terminal, and a bipolar transistor one more for its base-collector charge outside its
-    /// base resistance.
+    /// One voltage-current pair per branch or transistor terminal, including
+    /// charge branches behind an internal resistance.
     fn terminals(&self) -> usize {
         match self {
             Self::Derived { .. } | Self::Branch { .. } | Self::Junction { .. } => 1,
             Self::Tline { .. } => 2,
             Self::Mosfet { .. } => 4,
             Self::Bjt { .. } => 5,
-            Self::Jfet { .. } => 3,
+            Self::Jfet { split_charge, .. } => {
+                if *split_charge {
+                    5
+                } else {
+                    3
+                }
+            }
             Self::Stamped { rows, .. } => *rows,
         }
     }
@@ -474,7 +479,15 @@ impl EnergyMeter {
         }
         for (index, jfet) in circuit.jfets.iter().enumerate() {
             let device = self.device(&jfet.name, LedgerKind::Device, false);
-            self.part(device, Tap::Jfet { index }, true);
+            let split_charge = jfet.gate_charge_nodes() != [jfet.source, jfet.drain];
+            self.part(
+                device,
+                Tap::Jfet {
+                    index,
+                    split_charge,
+                },
+                true,
+            );
         }
         for (index, line) in circuit.tlines.iter().enumerate() {
             // A line of an N-port's rational model carries waves.
@@ -685,7 +698,10 @@ impl EnergyMeter {
                     };
                     currents[0]
                 }
-                Tap::Jfet { index } => {
+                Tap::Jfet {
+                    index,
+                    split_charge,
+                } => {
                     let jfet = &circuit.jfets[index];
                     let history = sources.jfet_history;
                     let column = |column: &[Value]| column.get(index).copied().unwrap_or(0.0);
@@ -699,8 +715,23 @@ impl EnergyMeter {
                     let currents = jfet
                         .authored_reported_currents(solution, displacement)
                         .map_err(SimulationError::Circuit)?;
-                    let nodes = [jfet.drain, jfet.gate, jfet.source];
-                    fill(slots, &voltage, &nodes, &currents[..3]);
+                    if split_charge {
+                        // Account for each capacitor at its own terminal.
+                        // Its series resistor already has a separate tap.
+                        let [cs, cd] = jfet.gate_charge_nodes();
+                        let [id, ig, is, ..] = currents;
+                        let [igs, igd, _] = displacement;
+                        let nodes = [jfet.drain, jfet.gate, jfet.source, cs, cd];
+                        fill(
+                            slots,
+                            &voltage,
+                            &nodes,
+                            &[id + igd, ig, is + igs, -igs, -igd],
+                        );
+                    } else {
+                        let nodes = [jfet.drain, jfet.gate, jfet.source];
+                        fill(slots, &voltage, &nodes, &currents[..3]);
+                    }
                     currents[0]
                 }
                 Tap::Tline { index } => {

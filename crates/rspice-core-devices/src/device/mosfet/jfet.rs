@@ -382,6 +382,10 @@ pub struct JfetParams {
     pub hfet_m2d: Value,
     /// MESA/HFET1 gate lead resistance `RG`.
     pub hfet_rg: Value,
+    /// MESA/HFET1 gate-source charge resistance `RI`.
+    pub hfet_ri: Value,
+    /// MESA/HFET1 gate-drain charge resistance `RF`.
+    pub hfet_rf: Value,
     /// HFET/MESFET source gate resistance `RGS`.
     pub hfet_rgs: Value,
     /// HFET/MESFET drain gate resistance `RGD`.
@@ -614,6 +618,21 @@ impl Jfet {
         self.external_lead_conductances[2] = 1.0 / rs;
     }
 
+    /// The source and drain ends of the gate capacitances. RI and RF
+    /// affect these two charge branches only, leaving DC diode biases alone.
+    #[doc(hidden)]
+    pub fn gate_charge_nodes(&self) -> [NodeId; 2] {
+        [
+            self.charge_returns[0].unwrap_or(self.source),
+            self.charge_returns[1].unwrap_or(self.drain),
+        ]
+    }
+
+    #[doc(hidden)]
+    pub fn set_gate_charge_nodes(&mut self, nodes: [Option<NodeId>; 2]) {
+        self.charge_returns = nodes;
+    }
+
     #[doc(hidden)]
     pub fn checkpoint_runtime_tag(&self) -> &'static str {
         match self.params.channel_model {
@@ -769,6 +788,7 @@ pub struct Jfet {
     /// Kept after the model resistance is externalized so reports use the
     /// actual solved lead current without searching resistor storage.
     pub(crate) external_lead_conductances: [Value; 3],
+    charge_returns: [Option<NodeId>; 2],
     /// Model parameters
     pub params: JfetParams,
     /// Device multiplier

@@ -200,6 +200,110 @@ fn mesa_and_hfet_gate_leads_match_explicit_resistors_and_terminal_currents() {
 }
 
 #[test]
+fn mesa_and_hfet_charge_leads_follow_the_series_rc_admittance() {
+    for level in [2, 3, 4, 5] {
+        let measure = |series| {
+            let net = Netlist::parse(&format!(
+                "* Charge leads\n.options tnom=67\nVd d 0 1\nVg g 0 .3 AC 1\nVs s 0 0\n\
+                 Z1 d g s H L=1u W=10u M=2 ts=127 td=47\n\
+                 .model H NMF(level={level} vto=.13 rtc1=.01 {series})\n.end"
+            ))
+            .unwrap();
+            let ac = &engine().run_ac(&net, &[1e9]).unwrap()[0];
+            ["Vs", "Vd"].map(|name| {
+                ac.currents[ac
+                    .branch_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(name))
+                    .unwrap()]
+            })
+        };
+        let bare = measure("");
+        let split = measure("ri=5k rf=8k");
+        // RI follows TS and RF follows TD on MESA. All divide by M.
+        let resistances = if level == 5 {
+            [2500.0, 4000.0]
+        } else {
+            [4000.0, 3200.0]
+        };
+        for ((y, actual), r) in bare.into_iter().zip(split).zip(resistances) {
+            let x = r * y.im;
+            let b = y.im / (1.0 + x * x);
+            assert!(
+                b > 0.0 && (actual.im - b).abs() < b * 1e-7,
+                "{level}: {actual} vs {b}"
+            );
+            assert!(
+                (actual.re - y.re - x * b).abs() < 1e-12,
+                "{level}: {actual} vs {y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mesa_charge_leads_preserve_displacement_current_and_resume() {
+    use rspice_core::engine::TransientStartupMode;
+    use rspice_core::numerics::integration::IntegrationMethod;
+
+    let input = |gate, series| {
+        Netlist::parse(&format!(
+        "* Charge returns\nVd d 0 1\nVg g 0 {gate}\nVs s 0 0\nZ1 d g s H L=1u W=10u\n\
+         .model H NMF(level=3 vto=.13 {series})\n.print tran ID(Z1) IG(Z1) IS(Z1) I(Vd) I(Vg) I(Vs)\n.end"
+    )).unwrap()
+    };
+    let bare = input(".3 AC 1", "");
+    let ac = &engine().run_ac(&bare, &[1e9]).unwrap()[0];
+    // The first backward-Euler gate step charges each branch through R.
+    let mut ig = -engine()
+        .run_dc_op(&bare)
+        .unwrap()
+        .branch_current_named("Vg")
+        .unwrap();
+    for (source, r) in [("Vs", 5000.0), ("Vd", 8000.0)] {
+        let i = ac
+            .branch_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(source))
+            .unwrap();
+        let c = ac.currents[i].im / (std::f64::consts::TAU * 1e9);
+        ig += 0.05 * c / (1e-10 + r * c);
+    }
+    let net = input("PWL(0 .25 100p .3 300p .3)", "ri=5k rf=8k");
+    let engine = Engine::new(SimulationConfig {
+        integration_method: IntegrationMethod::BackwardEuler,
+        locked_time_grid: Some(std::sync::Arc::new(vec![0.0, 1e-10, 2e-10, 3e-10])),
+        ..Default::default()
+    });
+    let (full, saved) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &net,
+            3e-10,
+            1e-10,
+            TransientStartupMode::OperatingPoint,
+            &[1e-10],
+            &NoAbort,
+        )
+        .unwrap();
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(&net, &saved[0].checkpoint, 3e-10, 1e-10, &NoAbort)
+        .unwrap();
+    let gate = full.try_device_op_waveform_named("Z1", "IG").unwrap();
+    assert!((gate[1] - ig).abs() < ig * 1e-5, "{gate:?} vs {ig}");
+    for (pin, source) in [("ID", "Vd"), ("IG", "Vg"), ("IS", "Vs")] {
+        let reported = full.try_device_op_waveform_named("Z1", pin).unwrap();
+        let probe = full.try_branch_current_waveform_named(source).unwrap();
+        for (i, v) in reported.iter().zip(probe) {
+            assert!((i + v).abs() < 1e-10, "{pin}: {i} vs {v}");
+        }
+        assert_eq!(
+            resumed.try_device_op_waveform_named("Z1", pin).unwrap(),
+            &reported[1..]
+        );
+    }
+}
+
+#[test]
 fn mesa_noise_honors_absolute_source_and_drain_temperatures() {
     let net = Netlist::parse(
         "* MESA noise\nVdd vdd 0 1\nRd vdd d 470 noiseless\nVg g 0 .3 AC 1\n\

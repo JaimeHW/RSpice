@@ -1685,6 +1685,7 @@ impl Engine {
                 held.unwrap_or_else(|| Self::jfet_branch_voltages(jfet, voltages));
             let (vgs_charge, vgd_charge) =
                 held.unwrap_or_else(|| Self::jfet_charge_branch_voltages(jfet, voltages));
+            let [cs, cd] = jfet.gate_charge_nodes();
             let jfet2_charge = jfet.analytic_gate_charge_state(
                 vgs_eval,
                 vgd_eval,
@@ -1732,7 +1733,7 @@ impl Engine {
                         },
                     )
                 };
-                Self::stamp_two_terminal_companion(matrix, rhs, jfet.gate, jfet.source, geq, ieq);
+                Self::stamp_two_terminal_companion(matrix, rhs, jfet.gate, cs, geq, ieq);
             }
 
             if !suppress_gate_charge && cgd.is_finite() && cgd > 0.0 {
@@ -1763,7 +1764,7 @@ impl Engine {
                         },
                     )
                 };
-                Self::stamp_two_terminal_companion(matrix, rhs, jfet.gate, jfet.drain, geq, ieq);
+                Self::stamp_two_terminal_companion(matrix, rhs, jfet.gate, cd, geq, ieq);
             }
 
             if cds.is_finite() && cds > 0.0 {

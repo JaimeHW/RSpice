@@ -495,11 +495,16 @@ impl Jfet {
         {
             p.hfet_m2d = v;
         }
-        if matches!(p.channel_model, JfetChannelModel::Hfet1)
-            && matches!(p.hfet_level, 2..=5)
-            && let Some(&rg) = params.get("RG")
-        {
-            p.hfet_rg = rg;
+        if matches!(p.channel_model, JfetChannelModel::Hfet1) && matches!(p.hfet_level, 2..=5) {
+            for (name, value) in [
+                ("RG", &mut p.hfet_rg),
+                ("RI", &mut p.hfet_ri),
+                ("RF", &mut p.hfet_rf),
+            ] {
+                if let Some(&r) = params.get(name) {
+                    *value = r;
+                }
+            }
         }
         if let Some(v) = params
             .get("RGS")

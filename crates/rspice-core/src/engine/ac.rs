@@ -2275,12 +2275,13 @@ impl Engine {
             let vs = Self::ac_node_voltage(op_voltages, jfet.source);
             let (cgs, cgd, cds) =
                 jfet.ac_capacitances(vg - vs, vg - vd, jfet.analysis_temperature());
+            let [cs, cd] = jfet.gate_charge_nodes();
 
             if cgs.is_finite() && cgs > 0.0 {
-                Self::stamp_imag_two_terminal(matrix, jfet.gate, jfet.source, omega * cgs);
+                Self::stamp_imag_two_terminal(matrix, jfet.gate, cs, omega * cgs);
             }
             if cgd.is_finite() && cgd > 0.0 {
-                Self::stamp_imag_two_terminal(matrix, jfet.gate, jfet.drain, omega * cgd);
+                Self::stamp_imag_two_terminal(matrix, jfet.gate, cd, omega * cgd);
             }
             if cds.is_finite() && cds > 0.0 {
                 Self::stamp_imag_two_terminal(matrix, jfet.drain, jfet.source, omega * cds);

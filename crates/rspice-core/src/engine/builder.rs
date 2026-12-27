@@ -10901,9 +10901,9 @@ impl Engine {
                     jfet = jfet.with_instance_params(instance_params);
                     validate_fet_scale(&jfet, instance_params)?;
                     jfet.set_analysis_temperature(self.config.temperature);
-                    let [rd, rs, rg] = jfet.mesfet_series_terms().ok_or_else(|| {
+                    let [rd, rs, rg, ri, rf] = jfet.mesfet_series_terms().ok_or_else(|| {
                         SimulationError::Circuit(format!(
-                            "Instance '{}' has invalid MESFET resistance or thermal parameters (RG, RTC1/RTC2, TMU, TETA0, TLAMBDA)",
+                            "Instance '{}' has invalid MESFET resistance or thermal parameters (RG/RI/RF, RTC1/RTC2, TMU, TETA0, TLAMBDA)",
                             element.name
                         ))
                     })?;
@@ -10964,6 +10964,10 @@ impl Engine {
                     if let Some((gint, rg)) = series("g", gate, rg)? {
                         jfet.externalize_gate_resistance(gint, rg);
                     }
+                    jfet.set_gate_charge_nodes([
+                        series("i", jfet.source, ri)?.map(|(node, _)| node),
+                        series("f", jfet.drain, rf)?.map(|(node, _)| node),
+                    ]);
 
                     circuit.jfets.push(jfet);
                 }

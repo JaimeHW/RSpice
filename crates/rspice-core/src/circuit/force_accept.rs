@@ -229,6 +229,15 @@ impl CircuitData {
                 &mut graph,
                 &[jfet.drain, jfet.gate, jfet.source],
             );
+            for (node, terminal) in jfet
+                .gate_charge_nodes()
+                .into_iter()
+                .zip([jfet.source, jfet.drain])
+            {
+                if node != terminal {
+                    Self::add_force_accept_topology_edge(&mut graph, jfet.gate, node);
+                }
+            }
         }
         for switch in &self.vswitches {
             Self::add_force_accept_topology_edge(&mut graph, switch.node_pos, switch.node_neg);
