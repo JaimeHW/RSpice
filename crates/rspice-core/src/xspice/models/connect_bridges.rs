@@ -1018,6 +1018,13 @@ const TARGET_ONE: Value = 1.0;
 const TARGET_UNKNOWN: Value = 2.0;
 const TARGET_HIGH_Z: Value = 3.0;
 const TARGET_UNPOWERED: Value = 4.0;
+// A moving rail can reverse the ordering of the endpoints of an X or Z
+// change. Remember its original direction in the existing target slot.
+// Plain X/Z codes retain their meaning, including in older checkpoints.
+const TARGET_X_RISE: Value = 5.0;
+const TARGET_X_FALL: Value = 6.0;
+const TARGET_Z_RISE: Value = 7.0;
+const TARGET_Z_FALL: Value = 8.0;
 /// An element no evaluation has committed yet.
 const TARGET_UNCOMMITTED: Value = -1.0;
 
@@ -1153,6 +1160,7 @@ struct Change {
     start: Value,
     from: Level,
     target: Value,
+    duration: Value,
     g_from: Value,
     g_to: Value,
 }
@@ -1163,52 +1171,73 @@ impl Change {
             start: time,
             from: level,
             target,
+            duration: 0.0,
             g_from: conductance,
             g_to: conductance,
         }
     }
 
-    fn accepted(ctx: &CmContext, base: usize) -> Self {
+    fn accepted(ctx: &CmContext, base: usize, law: &DacLaw, supply: Option<Value>) -> Self {
+        let from = Level {
+            absolute: ctx.state_prev(base + 1),
+            fraction: ctx.state_prev(base + 2),
+        };
+        let (target, duration) = match ctx.state_prev(base + 3) {
+            TARGET_X_RISE => (TARGET_UNKNOWN, law.rise),
+            TARGET_X_FALL => (TARGET_UNKNOWN, law.fall),
+            TARGET_Z_RISE => (TARGET_HIGH_Z, law.rise),
+            TARGET_Z_FALL => (TARGET_HIGH_Z, law.fall),
+            target => (target, law.duration(from, target, supply)),
+        };
         Self {
             start: ctx.state_prev(base),
-            from: Level {
-                absolute: ctx.state_prev(base + 1),
-                fraction: ctx.state_prev(base + 2),
-            },
-            target: ctx.state_prev(base + 3),
+            from,
+            target,
+            duration,
             g_from: ctx.state_prev(base + 4),
             g_to: ctx.state_prev(base + 5),
         }
     }
 
-    fn store(self, ctx: &mut CmContext, base: usize) {
+    fn store(self, ctx: &mut CmContext, base: usize, law: &DacLaw) {
+        let target =
+            if law.rise != law.fall && self.from.fraction != law.level(self.target).fraction {
+                match (self.target, self.duration == law.rise) {
+                    (TARGET_UNKNOWN, true) => TARGET_X_RISE,
+                    (TARGET_UNKNOWN, false) => TARGET_X_FALL,
+                    (TARGET_HIGH_Z, true) => TARGET_Z_RISE,
+                    (TARGET_HIGH_Z, false) => TARGET_Z_FALL,
+                    _ => self.target,
+                }
+            } else {
+                self.target
+            };
         ctx.set_state(base, self.start);
         ctx.set_state(base + 1, self.from.absolute);
         ctx.set_state(base + 2, self.from.fraction);
-        ctx.set_state(base + 3, self.target);
+        ctx.set_state(base + 3, target);
         ctx.set_state(base + 4, self.g_from);
         ctx.set_state(base + 5, self.g_to);
     }
 
-    fn progress(self, time: Value, law: &DacLaw, supply: Option<Value>) -> Value {
-        let duration = law.duration(self.from, self.target, supply);
+    fn progress(self, time: Value) -> Value {
         if time <= self.start {
             0.0
-        } else if duration <= 0.0 {
+        } else if self.duration <= 0.0 {
             1.0
         } else {
-            ((time - self.start) / duration).min(1.0)
+            ((time - self.start) / self.duration).min(1.0)
         }
     }
 
     /// The level and conductance at `time`. At the change's own instant both
     /// are still the left limit: the solution at an edge is computed with
     /// the drive from before it.
-    fn drive_at(self, time: Value, law: &DacLaw, supply: Option<Value>) -> (Level, Value) {
+    fn drive_at(self, time: Value, law: &DacLaw) -> (Level, Value) {
         if time <= self.start {
             return (self.from, self.g_from);
         }
-        let progress = self.progress(time, law, supply);
+        let progress = self.progress(time);
         let level = self.from.toward(law.level(self.target), progress);
         // Releasing and seizing the net are switches at the edge instant;
         // between two driven states the conductance moves with the level.
@@ -1301,7 +1330,7 @@ fn dac_drive(
     };
     let settled = |time| Change::settled(time, law.level(target), target, g_target);
     let held = |change: Change| {
-        let (level, conductance) = change.drive_at(ctx.time, law, supply);
+        let (level, conductance) = change.drive_at(ctx.time, law);
         DacDrive {
             change,
             level,
@@ -1312,7 +1341,7 @@ fn dac_drive(
     if !ctx.is_transient() || ctx.time == 0.0 {
         return held(settled(ctx.time));
     }
-    let accepted = Change::accepted(ctx, base);
+    let accepted = Change::accepted(ctx, base, law, supply);
     if accepted.target == TARGET_UNCOMMITTED && event.is_none_or(|time| time <= 0.0) {
         return held(settled(ctx.time));
     }
@@ -1340,7 +1369,7 @@ fn dac_drive(
             ..held(accepted)
         };
     }
-    let (left_level, g_from) = accepted.drive_at(start, law, supply);
+    let (left_level, g_from) = accepted.drive_at(start, law);
     let from = match slots.sense {
         Some(sense) if g_from == 0.0 => ctx
             .input_analog_vector_values(sense)
@@ -1352,6 +1381,7 @@ fn dac_drive(
         start,
         from,
         target,
+        duration: law.duration(from, target, supply),
         g_from,
         g_to: g_target,
     })
@@ -1387,9 +1417,9 @@ fn evaluate_dac(
     for index in 0..width {
         let drive = dac_drive(ctx, law, slots, index, supply);
         if commit {
-            drive.change.store(ctx, index * DAC_STATE_STRIDE);
+            drive.change.store(ctx, index * DAC_STATE_STRIDE, law);
             if ctx.is_transient() {
-                request_dac_breakpoints(ctx, law, drive, supply);
+                request_dac_breakpoints(ctx, law, drive);
             }
         }
         let voltage = drive.level.at(supply);
@@ -1405,12 +1435,7 @@ fn evaluate_dac(
 
 /// The instants the stepper must land on: a delayed start, the end of a
 /// ramp, and the completion of a zero-duration edge.
-fn request_dac_breakpoints(
-    ctx: &mut CmContext,
-    law: &DacLaw,
-    drive: DacDrive,
-    supply: Option<Value>,
-) {
+fn request_dac_breakpoints(ctx: &mut CmContext, law: &DacLaw, drive: DacDrive) {
     // A delayed change waits on the one still in force, which may itself be
     // ramping toward an end of its own.
     if let Some(start) = drive.pending {
@@ -1426,7 +1451,7 @@ fn request_dac_breakpoints(
     // Match drive_at: finite conductances ramp, a release or seize switches
     // immediately even when the level itself has a finite transition time.
     let switches = conductance_changes && (change.g_from == 0.0 || change.g_to == 0.0);
-    let duration = law.duration(change.from, change.target, supply);
+    let duration = change.duration;
     if duration > 0.0 && (level_changes || !switches) {
         let end = change.start + duration;
         if ctx.is_ahead(end) {

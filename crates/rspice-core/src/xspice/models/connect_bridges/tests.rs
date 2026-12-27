@@ -993,6 +993,88 @@ fn an_unpowered_dac_drives_low_through_rx() {
     assert_eq!((value, g), (0.0, 1.0 / 50.0));
 }
 
+fn tracking_drive(
+    model: &dyn CodeModel,
+    port: &str,
+    ctx: &mut CmContext,
+    time: Value,
+    supply: Value,
+    (bit, event): (DigitalValue, Option<Value>),
+    phase: EvaluationPhase,
+) -> (Value, Value) {
+    ctx.time = time;
+    set_supply(ctx, Some(supply));
+    ctx.set_input(port, InputValue::DigitalVector(vec![bit]));
+    if port == "d" {
+        ctx.set_other_digital_drivers(port, 0, bit, event.unwrap_or(0.0));
+        ctx.set_input("sense", analog(&[0.0]));
+    } else if event.is_some() {
+        ctx.set_input_digital_vector_event_times(port, vec![event]);
+    }
+    ctx.set_evaluation_phase(phase);
+    model.evaluate(ctx).unwrap();
+    if phase == EvaluationPhase::AcceptedStep {
+        ctx.take_pending_events();
+        ctx.advance_state();
+    }
+    (
+        ctx.output_vector_value("out", 0),
+        ctx.partial_vector_value("out", 0),
+    )
+}
+
+#[test]
+fn a_moving_supply_cannot_retime_a_change_to_an_absolute_x_or_z() {
+    let dac = ConnectDac { tracking: true };
+    let bidi = ConnectBidi { tracking: true };
+    let cases: [(&dyn CodeModel, &str); 2] = [(&dac, "in"), (&bidi, "d")];
+    let params = [
+        ("vx", 1.8),
+        ("vz", 1.8),
+        ("rx", 100.0),
+        ("rz", 100.0),
+        ("trise", 4.0e-9),
+        ("tfall", 1.0e-9),
+    ];
+    let start = 10.0e-9;
+    let accept = EvaluationPhase::AcceptedStep;
+    for (model, port) in cases {
+        for target in [DigitalValue::unknown(), DigitalValue::high_z()] {
+            for (before, after, duration) in [(3.3, 1.0, 1.0e-9), (1.0, 3.3, 4.0e-9)] {
+                let mut ctx = context(model, 1, &params);
+                let high = (DigitalValue::one(), None);
+                tracking_drive(model, port, &mut ctx, 0.0, before, high, accept);
+                let edge = (target, Some(start));
+                let sample = |ctx: &mut CmContext, fraction, supply, phase| {
+                    let time = start + fraction * duration;
+                    tracking_drive(model, port, ctx, time, supply, edge, phase)
+                };
+                sample(&mut ctx, 0.0, before, accept);
+                assert_breakpoints(&mut ctx, &[start + duration]);
+                let saved = ctx.checkpoint_state();
+                sample(&mut ctx, 0.75, after, EvaluationPhase::RollbackableProbe);
+                assert_eq!(ctx.checkpoint_state().state, saved.state);
+                let mut resumed = context(model, 1, &params);
+                resumed.restore_checkpoint_state(&saved).unwrap();
+                for path in [&mut ctx, &mut resumed] {
+                    // The starting level tracks the rail, but the elapsed
+                    // fraction and the conductance keep the original timing.
+                    let mid = sample(path, 0.5, after, accept);
+                    assert!((level(mid) - (after + 1.8) / 2.0).abs() < 1.0e-12);
+                    assert!((mid.1 - 0.03).abs() < 1.0e-12);
+                    assert_breakpoints(path, &[start + duration]);
+                    for (fraction, rail) in [(1.5, before), (2.0, after)] {
+                        let end = sample(path, fraction, rail, accept);
+                        assert!((level(end) - 1.8).abs() < 1.0e-12);
+                        assert_eq!(end.1, 0.01);
+                        assert_breakpoints(path, &[]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_delayed_power_change_keeps_its_deadline_across_probes_and_restart() {
     let dac = ConnectDac { tracking: true };
@@ -1007,24 +1089,9 @@ fn a_delayed_power_change_keeps_its_deadline_across_probes_and_restart() {
     ];
     let cases: [(&dyn CodeModel, &str); 2] = [(&dac, "in"), (&bidi, "d")];
     for (model, port) in cases {
+        let high = (DigitalValue::one(), None);
         let sample = |ctx: &mut CmContext, time, supply, phase| {
-            ctx.time = time;
-            set_supply(ctx, Some(supply));
-            ctx.set_input(port, InputValue::DigitalVector(vec![DigitalValue::one()]));
-            if port == "d" {
-                ctx.set_other_digital_drivers(port, 0, DigitalValue::one(), 0.0);
-                ctx.set_input("sense", analog(&[0.0]));
-            }
-            ctx.set_evaluation_phase(phase);
-            model.evaluate(ctx).unwrap();
-            if phase == EvaluationPhase::AcceptedStep {
-                ctx.take_pending_events();
-                ctx.advance_state();
-            }
-            (
-                ctx.output_vector_value("out", 0),
-                ctx.partial_vector_value("out", 0),
-            )
+            tracking_drive(model, port, ctx, time, supply, high, phase)
         };
         let accept = EvaluationPhase::AcceptedStep;
         let mut ctx = context(model, 1, &params);
