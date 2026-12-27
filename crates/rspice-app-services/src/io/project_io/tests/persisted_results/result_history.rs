@@ -164,6 +164,87 @@ fn a_run_that_does_not_check_is_left_out_by_name_and_stays_in_the_file() {
     }
 }
 
+/// A history of two runs, and what a project file that holds it holds.
+fn history_and_file() -> (SimulationState, ProjectSimulationResults) {
+    let mut simulation = SimulationState::default();
+    let runs: Vec<_> = [2, 1]
+        .map(|id| {
+            let mut run = SimulationRun::new(id);
+            run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
+            seal_legacy_unattributed(&mut run);
+            run
+        })
+        .into();
+    simulation.retained.runs = runs.into();
+    simulation.retained.next_run_id = 2;
+    let file = crate::io::capture_simulation_results(&simulation);
+    (simulation, file)
+}
+
+/// A run deleted and restored before the file was written is no deleted run
+/// any more: a later start from a session without its runs has it.
+#[test]
+fn a_restored_run_is_no_longer_recorded_as_deleted() {
+    let (mut simulation, file) = history_and_file();
+    let deleted = simulation.retained.runs[1].run_id;
+    simulation.delete_runs(|run| run.run_id != deleted);
+    assert!(simulation.retained.runs.deleted().contains(&deleted));
+    assert_eq!(simulation.restore_deleted_runs(), 1);
+    assert!(simulation.retained.runs.deleted().is_empty());
+
+    let mut later = SimulationState::default();
+    let recorded = simulation.retained.runs.deleted().clone();
+    later.retained.runs.record_deleted(recorded);
+    crate::io::keep_runs_of_file(&file, &mut later);
+    let ids = |state: &SimulationState| -> Vec<_> {
+        state.retained.runs.iter().map(|run| run.run_id).collect()
+    };
+    assert_eq!(ids(&later), ids(&simulation));
+}
+
+/// A run of the file that does not come back whole is kept as one record,
+/// however often the history is held against the file, and its record is not
+/// put back once it was deleted.
+#[test]
+fn a_run_of_the_file_that_does_not_restore_is_left_out_once() {
+    let (_, mut file) = history_and_file();
+    file.runs[1].analyses[0].analysis_type = "FutureAnalysis".to_owned();
+    let mut simulation = SimulationState::default();
+    for _ in 0..3 {
+        crate::io::keep_runs_of_file(&file, &mut simulation);
+        assert_eq!(simulation.retained.runs.len(), 1);
+        assert_eq!(simulation.retained.left_out_runs.len(), 1);
+    }
+    assert_eq!(simulation.delete_left_out_runs(), 1);
+    crate::io::keep_runs_of_file(&file, &mut simulation);
+    assert!(simulation.retained.left_out_runs.is_empty());
+    assert_eq!(simulation.restore_deleted_runs(), 1);
+    crate::io::keep_runs_of_file(&file, &mut simulation);
+    assert_eq!(simulation.retained.left_out_runs.len(), 1);
+}
+
+/// A run the save could write only as a record, deleted afterwards, does not
+/// come back as that record.
+#[test]
+fn a_deleted_run_the_file_holds_only_the_record_of_stays_deleted() {
+    let (mut simulation, file) = history_and_file();
+    let deleted = simulation.retained.runs[1].run_id;
+    let record = rspice_formats::project_results::LeftOutRun::refused(
+        &file.runs[1],
+        "it does not check".to_owned(),
+    )
+    .expect("a run without samples in memory has a record");
+    let mut written = file.clone();
+    written.runs =
+        rspice_formats::project_results::ProjectRuns::new(vec![file.runs[0].clone()], vec![record]);
+    crate::io::keep_runs_of_file(&written, &mut simulation);
+    assert!(simulation.retained.left_out_runs.is_empty(), "it is held");
+    simulation.delete_runs(|run| run.run_id != deleted);
+    crate::io::keep_runs_of_file(&written, &mut simulation);
+    assert!(simulation.retained.left_out_runs.is_empty());
+    assert_eq!(simulation.retained.runs.len(), 1);
+}
+
 #[test]
 fn project_load_clears_legacy_regression_baseline_after_result_migration() {
     let mut project = project_with_execution_context();

@@ -169,18 +169,22 @@ pub fn keep_runs_of_file(
     state: &mut SimulationState,
 ) -> Vec<String> {
     let retained = &state.retained;
-    let held =
-        |id: &rspice_vocabulary::product::RunId| retained.runs.iter().any(|run| run.run_id == *id);
+    // A run held or deleted here, whether the file holds the run or only its record.
+    let settled = |id: &rspice_vocabulary::product::RunId| {
+        retained.runs.iter().any(|run| run.run_id == *id) || retained.runs.deleted().contains(id)
+    };
+    let records = retained
+        .left_out_runs
+        .iter()
+        .chain(&retained.deleted_left_out_runs);
     let left_out: Vec<LeftOutRun> = file
         .runs
         .left_out
         .iter()
         .filter(|record| {
-            !record.run_id.as_ref().is_some_and(held)
-                && !retained
-                    .left_out_runs
-                    .iter()
-                    .chain(&retained.deleted_left_out_runs)
+            !record.run_id.as_ref().is_some_and(settled)
+                && !records
+                    .clone()
                     .any(|known| known.is_of_the_same_run_as(record))
         })
         .cloned()
@@ -189,9 +193,9 @@ pub fn keep_runs_of_file(
         .runs
         .iter()
         .filter(|run| {
-            run.run_id
-                .as_ref()
-                .is_some_and(|id| !held(id) && !retained.runs.deleted().contains(id))
+            run.run_id.as_ref().is_some_and(|id| {
+                !settled(id) && !records.clone().any(|known| known.run_id == Some(*id))
+            })
         })
         .collect();
     if missing.is_empty() && left_out.is_empty() {

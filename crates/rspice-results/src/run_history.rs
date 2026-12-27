@@ -56,6 +56,17 @@ impl<R> RunHistory<R> {
 }
 
 impl<R> RunHistory<R> {
+    /// Put `run` into the history at `index`. A run in the history is no deleted one, so the
+    /// record of its deletion goes: a run restored after the project's file was asked to let go
+    /// of it is one the file keeps.
+    pub fn insert<A>(&mut self, index: usize, run: R)
+    where
+        R: AsRef<SimulationRun<A>>,
+    {
+        self.deleted.remove(&run.as_ref().run_id);
+        self.deref_mut().insert(index, run);
+    }
+
     /// Index of the newest run with retained analyses.
     #[must_use]
     pub fn newest_retained_result_run_index<A>(&self) -> Option<usize>

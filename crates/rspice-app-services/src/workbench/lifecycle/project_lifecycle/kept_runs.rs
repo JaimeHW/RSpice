@@ -104,6 +104,12 @@ pub(super) fn settle_deletions(parts: &mut LifecycleParts<'_>) {
             .simulation
             .retained
             .runs
-            .forget_deleted(|deleted| written.iter().any(|run| run.run_id == Some(*deleted)));
+            .forget_deleted(|deleted| {
+                written.iter().any(|run| run.run_id == Some(*deleted))
+                    || written
+                        .left_out
+                        .iter()
+                        .any(|run| run.run_id == Some(*deleted))
+            });
     }
 }
