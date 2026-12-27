@@ -7,7 +7,7 @@ use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_int
 use crate::numeric_literal::{exact_integer_as_f64, parse_integer_literal};
 use crate::semantic::MAX_PARAMETER_ARRAY_RANK;
 
-use super::hir::conditional_chain;
+use super::{digital_value::DigitalMathFunction, hir::conditional_chain};
 
 use super::{
     CanonicalValueType, CompilerPhase, ExprId, HirExprKind, HirExprRef, HirExpression,
@@ -117,7 +117,9 @@ pub(super) fn validate_parameter_array_contract<P: CanonicalParameterMetadata>(
     }
 
     let mut diagnostics = Vec::new();
-    let mut declared_scalars = HashMap::<SmolStr, ConstantValue>::new();
+    // None means an earlier numeric scalar whose value is known only during
+    // instance setup. An absent key is still an invalid dependency.
+    let mut declared_scalars = HashMap::<SmolStr, Option<ConstantValue>>::new();
     let mut remaining_work = expressions
         .len()
         .saturating_mul(4)
@@ -133,11 +135,16 @@ pub(super) fn validate_parameter_array_contract<P: CanonicalParameterMetadata>(
                 CanonicalValueType::Real | CanonicalValueType::Integer
             ) {
                 let expression_value = parameter.default_expr().map(|expression| {
-                    ConstantEvaluator::new(expressions, &declared_scalars, &mut remaining_work)
-                        .evaluate(expression.id)
+                    ConstantEvaluator::new(
+                        expressions,
+                        &declared_scalars,
+                        &mut remaining_work,
+                        true,
+                    )
+                    .evaluate(expression.id)
                 });
                 let value = match (parameter.default(), expression_value) {
-                    (Some(folded), Some(Ok(expression)))
+                    (Some(folded), Some(Ok(Some(expression))))
                         if folded.to_bits() != expression.as_f64().to_bits() =>
                     {
                         let reference = parameter.default_expr().expect("expression is present");
@@ -152,13 +159,17 @@ pub(super) fn validate_parameter_array_contract<P: CanonicalParameterMetadata>(
                         ));
                         None
                     }
-                    (Some(folded), Some(Ok(_))) | (Some(folded), None) => Some(folded),
-                    (None, Some(Ok(expression))) => Some(expression.as_f64()),
+                    (Some(folded), Some(Ok(Some(_)))) | (Some(folded), None) => Some(folded),
+                    (None, Some(Ok(Some(expression)))) => Some(expression.as_f64()),
+                    (None, Some(Ok(None))) => {
+                        declared_scalars.insert(parameter.name().clone(), None);
+                        continue;
+                    }
                     // An unevaluable expression is intentionally not replaced
                     // by potentially contradictory folded metadata. Any array
                     // that depends on it will then fail closed at its bound or
                     // initializer reference.
-                    (_, Some(Err(_))) | (None, None) => None,
+                    (_, Some(Err(_) | Ok(None))) | (None, None) => None,
                 };
                 if let Some(value) = value.filter(|value| value.is_finite()) {
                     let value = if parameter.value_type() == CanonicalValueType::Integer {
@@ -167,7 +178,7 @@ pub(super) fn validate_parameter_array_contract<P: CanonicalParameterMetadata>(
                         Some(ConstantValue::Real(value))
                     };
                     if let Some(value) = value {
-                        declared_scalars.insert(parameter.name().clone(), value);
+                        declared_scalars.insert(parameter.name().clone(), Some(value));
                     }
                 }
             }
@@ -233,7 +244,7 @@ pub(super) fn validate_parameter_array_contract<P: CanonicalParameterMetadata>(
         }
 
         let mut evaluator =
-            ConstantEvaluator::new(expressions, &declared_scalars, &mut remaining_work);
+            ConstantEvaluator::new(expressions, &declared_scalars, &mut remaining_work, false);
         let mut shape = Vec::with_capacity(parameter.dimensions().len());
         let mut total_elements = 1_u64;
         let mut shape_valid = true;
@@ -324,7 +335,15 @@ fn eval_integer_bound(
 ) -> Option<i64> {
     let owner = format!("{context} dimension {} {side} bound", dimension + 1);
     let value = match evaluator.evaluate(expression.id) {
-        Ok(value) => value,
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            diagnostics.push(IrDiagnostic::error(
+                phase,
+                format!("{owner} requires a declaration-time integer, not an instance value"),
+                expression.span,
+            ));
+            return None;
+        }
         Err(detail) => {
             diagnostics.push(IrDiagnostic::error(
                 phase,
@@ -434,13 +453,16 @@ fn validate_initializer_shape(
             }
             let element_span = element_node.span;
             match evaluator.evaluate(*element) {
-                Ok(value)
+                // Deferred elements have a scalar setup check. The shape and
+                // all scalar dependencies are still validated here.
+                Ok(None) => {}
+                Ok(Some(value))
                     if value.as_f64().is_finite()
                         && (value_type != CanonicalValueType::Integer
                             || (value.as_f64().fract() == 0.0
                                 && value.as_f64() >= f64::from(i32::MIN)
                                 && value.as_f64() <= f64::from(i32::MAX))) => {}
-                Ok(value) => diagnostics.push(IrDiagnostic::error(
+                Ok(Some(value)) => diagnostics.push(IrDiagnostic::error(
                     phase,
                     format!(
                         "{context} has invalid {value_type:?} element value {}",
@@ -471,17 +493,19 @@ fn validate_initializer_shape(
 
 struct ConstantEvaluator<'expressions, 'budget> {
     expressions: &'expressions [HirExpression],
-    env: &'expressions HashMap<SmolStr, ConstantValue>,
+    env: &'expressions HashMap<SmolStr, Option<ConstantValue>>,
     visiting: HashSet<ExprId>,
-    cache: HashMap<ExprId, Result<ConstantValue, String>>,
+    cache: HashMap<ExprId, Result<Option<ConstantValue>, String>>,
     remaining_work: &'budget mut usize,
+    scalar_default: bool,
 }
 
 impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
     fn new(
         expressions: &'expressions [HirExpression],
-        env: &'expressions HashMap<SmolStr, ConstantValue>,
+        env: &'expressions HashMap<SmolStr, Option<ConstantValue>>,
         remaining_work: &'budget mut usize,
+        scalar_default: bool,
     ) -> Self {
         Self {
             expressions,
@@ -489,10 +513,11 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
             visiting: HashSet::new(),
             cache: HashMap::new(),
             remaining_work,
+            scalar_default,
         }
     }
 
-    fn evaluate(&mut self, expression: ExprId) -> Result<ConstantValue, String> {
+    fn evaluate(&mut self, expression: ExprId) -> Result<Option<ConstantValue>, String> {
         self.evaluate_at_depth(expression, 0)
     }
 
@@ -500,7 +525,7 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
         &mut self,
         expression: ExprId,
         depth: usize,
-    ) -> Result<ConstantValue, String> {
+    ) -> Result<Option<ConstantValue>, String> {
         if let Some(cached) = self.cache.get(&expression) {
             return cached.clone();
         }
@@ -529,7 +554,7 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
         &mut self,
         expression: ExprId,
         depth: usize,
-    ) -> Result<ConstantValue, String> {
+    ) -> Result<Option<ConstantValue>, String> {
         let kind = self
             .expressions
             .get(usize::from(expression))
@@ -551,12 +576,30 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
                 None => Ok(ConstantValue::Real(value)),
             },
             HirExprKind::Identifier { name } => {
-                self.env.get(&name).copied().ok_or_else(|| {
+                return self.env.get(&name).copied().ok_or_else(|| {
                     format!("identifier '{name}' is not an earlier scalar parameter")
                 })
             }
+            // Only scalar defaults may capture instance inputs. An array
+            // element must refer to the earlier scalar that captured one.
+            HirExprKind::SystemFunction { name, args } if self.scalar_default => {
+                match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
+                    ("$temperature" | "$mfactor" | "$vt" | "$thermal_vt", [])
+                    | ("$param_given" | "$port_connected" | "$simparam", [_]) => {}
+                    ("$vt" | "$thermal_vt", [arg]) | ("$simparam", [_, arg]) => {
+                        self.evaluate_at_depth(*arg, next_depth)?;
+                    }
+                    _ => return Err(format!("'{name}' is not an instance input")),
+                }
+                return Ok(None);
+            }
             HirExprKind::Unary { op, operand } => {
-                let value = self.evaluate_at_depth(operand, next_depth)?;
+                let Some(value) = self.evaluate_at_depth(operand, next_depth)? else {
+                    return match op.as_str() {
+                        "ToInteger" | "Neg" | "Pos" | "Not" | "BitNot" => Ok(None),
+                        _ => Err(format!("unsupported unary operator '{op}'")),
+                    };
+                };
                 match op.as_str() {
                     "ToInteger" => real_to_integer(value.as_f64())
                         .map(|value| ConstantValue::Integer(i64::from(value)))
@@ -582,8 +625,20 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
                 }
             }
             HirExprKind::Binary { op, left, right } => {
-                let left = self.evaluate_at_depth(left, next_depth)?;
-                let right = self.evaluate_at_depth(right, next_depth)?;
+                let (Some(left), Some(right)) = (
+                    self.evaluate_at_depth(left, next_depth)?,
+                    self.evaluate_at_depth(right, next_depth)?,
+                ) else {
+                    // Deferred values still require a valid operation on two
+                    // validated operands, including in a serialized artifact.
+                    return match op.as_str() {
+                        "Add" | "Sub" | "Mul" | "Div" | "Mod" | "Pow"
+                        | "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" | "And" | "Or"
+                        | "Shl" | "Shr" | "BitAnd" | "BitOr" | "BitXor" => Ok(None),
+                        _ if crate::ast::BinaryOp::integer_arithmetic_from_name(&op).is_some() => Ok(None),
+                        _ => Err(format!("unsupported binary operator '{op}'")),
+                    };
+                };
                 match op.as_str() {
                     "IntAdd" | "IntSub" | "IntMul" | "IntDiv" | "IntMod" | "IntPow" => {
                         crate::integer_runtime::integer_arithmetic(
@@ -661,66 +716,52 @@ impl<'expressions, 'budget> ConstantEvaluator<'expressions, 'budget> {
                 // else-branches continue the conditional's level, as the
                 // parser counts them: a chain has no length limit.
                 let (arms, tail) = conditional_chain(self.expressions, expression);
+                let mut deferred = false;
                 for [_, condition, then_expr] in arms {
-                    if self.evaluate_at_depth(condition, next_depth)?.is_truthy() {
-                        return self.evaluate_at_depth(then_expr, next_depth);
+                    let cond = self.evaluate_at_depth(condition, next_depth)?;
+                    deferred |= cond.is_none();
+                    if cond.is_none_or(ConstantValue::is_truthy) {
+                        let value = self.evaluate_at_depth(then_expr, next_depth)?;
+                        if cond.is_some() {
+                            return Ok(if deferred { None } else { value });
+                        }
                     }
                 }
-                self.evaluate_at_depth(tail, depth)
+                let value = self.evaluate_at_depth(tail, depth)?;
+                return Ok(if deferred { None } else { value });
             }
-            HirExprKind::Call { name, args } => match (name.as_str(), args.as_slice()) {
-                ("abs", [value]) => match self.evaluate_at_depth(*value, next_depth)? {
-                    ConstantValue::Integer(value) => value
-                        .checked_abs()
-                        .map(ConstantValue::Integer)
-                        .ok_or_else(|| "integer absolute value overflows".to_string()),
-                    ConstantValue::Real(value) => Ok(ConstantValue::Real(value.abs())),
-                },
-                ("sqrt", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().sqrt(),
-                )),
-                ("exp", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?
-                        .as_f64()
-                        .va_exp(),
-                )),
-                ("ln", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().va_ln(),
-                )),
-                // LRM 2.4 section 4.3.2: `log` is the decimal logarithm.
-                ("log" | "log10", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?
-                        .as_f64()
-                        .va_log10(),
-                )),
-                ("floor", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().floor(),
-                )),
-                ("ceil", [value]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*value, next_depth)?.as_f64().ceil(),
-                )),
-                ("min", [left, right]) => Ok(constant_min(
-                    self.evaluate_at_depth(*left, next_depth)?,
-                    self.evaluate_at_depth(*right, next_depth)?,
-                )),
-                ("max", [left, right]) => Ok(constant_max(
-                    self.evaluate_at_depth(*left, next_depth)?,
-                    self.evaluate_at_depth(*right, next_depth)?,
-                )),
-                ("pow", [left, right]) => Ok(ConstantValue::Real(
-                    self.evaluate_at_depth(*left, next_depth)?
-                        .as_f64()
-                        .va_powf(self.evaluate_at_depth(*right, next_depth)?.as_f64()),
-                )),
-                _ => Err(format!(
-                    "call '{name}' is not a supported constant function"
-                )),
-            },
+            HirExprKind::Call { name, args } => {
+                let function = DigitalMathFunction::from_ams_name(&name)
+                    .filter(|function| function.arity() == args.len())
+                    .ok_or_else(|| format!("call '{name}' is not a supported constant function"))?;
+                let x = self.evaluate_at_depth(args[0], next_depth)?;
+                if let Some(second) = args.get(1) {
+                    let y = self.evaluate_at_depth(*second, next_depth)?;
+                    let (Some(x), Some(y)) = (x, y) else {
+                        return Ok(None);
+                    };
+                    Ok(match function {
+                        DigitalMathFunction::Min => constant_min(x, y),
+                        DigitalMathFunction::Max => constant_max(x, y),
+                        _ => ConstantValue::Real(function.apply(&[x.as_f64(), y.as_f64()])),
+                    })
+                } else if let Some(x) = x {
+                    if let (DigitalMathFunction::Abs, ConstantValue::Integer(value)) = (function, x) {
+                        value.checked_abs().map(ConstantValue::Integer)
+                            .ok_or_else(|| "integer absolute value overflows".to_string())
+                    } else {
+                        Ok(ConstantValue::Real(function.apply(&[x.as_f64()])))
+                    }
+                } else {
+                    return Ok(None);
+                }
+            }
             other => Err(format!(
                 "expression kind '{}' is not a parameter constant",
                 expression_kind_name(&other)
             )),
         }
+        .map(Some)
     }
 }
 

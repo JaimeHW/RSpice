@@ -2246,6 +2246,43 @@ assert_eq!(instance.parameter_state("selected"), Some((5.0,false)));
 }
 
 #[test]
+fn generated_parameter_arrays_validate_environment_dependent_elements() {
+    let name = "temperature dependent arrays";
+    let (state, stamp, noise) = generated_parts(
+        "module m(p,n); inout p,n; electrical p,n;
+         parameter real t=$temperature;
+         parameter real a[1:0]='{t,2*t} from [0:750];
+         parameter real coeff=1.0;
+         parameter integer hidden[0:0]='{coeff*1e7};
+         localparam integer taps[0:0]='{t/100.0};
+         analog I(p,n)<+a[0]+a[1]+taps[0]; endmodule",
+        name,
+    );
+    run_generated_main(
+        name,
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+for (temperature, expected) in [(300.0,903.0),(360.0,1084.0)] {
+    instance.set_thermal_context(temperature,8.62e-5).unwrap();
+    let ctx=runtime::GeneratedEvalContext{voltages:&[0.,0.],temperature};
+    let mut sink=[0.0;32];
+    instance.stamp(&ctx,&mut runtime::GeneratedStamper{sink:Some(&mut sink)});
+    assert_eq!(sink[28],expected);
+    assert!(!ctx.evaluation_failed());
+}
+assert!(instance.set_thermal_context(400.0,8.62e-5).is_err());
+assert_eq!(instance.parameter_state("t"),Some((360.0,false)));
+assert!(instance.set_parameter("coeff",300.0).is_err());
+assert_eq!(instance.parameter_state("coeff"),Some((1.0,false)));
+"#,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+}
+
+#[test]
 fn generated_parameter_array_values_preserve_initialization_jacobians_and_atomic_updates() {
     let (state, stamp, noise) = generated_parts(
         r#"

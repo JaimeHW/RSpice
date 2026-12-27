@@ -20,6 +20,69 @@ fn integer_parameter_defaults_and_overrides_use_numeric_assignment_conversion() 
 }
 
 #[test]
+fn array_elements_from_environment_defaults_validate_before_use() {
+    let fixture = DeviceFixture::compile(
+        "module m(p); inout p; electrical p;
+         parameter real t=$temperature;
+         parameter real a[1:0]='{t,2*t} from [0:750];
+         localparam integer taps[0:0]='{t/100.0};
+         analog I(p)<+a[0]+a[1]+taps[0]; endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    for (temp, expected) in [(300.0, 903.0), (360.0, 1084.0)] {
+        device.try_set_temperature(temp).unwrap();
+        device.update_voltages(&[0.0]);
+        assert_eq!(device.try_evaluate().unwrap(), [expected]);
+    }
+    let error = device.try_set_temperature(400.0).unwrap_err();
+    assert!(error.to_string().contains("a[0]"), "{error}");
+    assert_eq!(device.parameter_state("t"), Some((360.0, false)));
+
+    // An unused element still needs to be a valid value of its type.
+    for element in ["integer a[0:0]='{1e7*t}", "real a[0:0]='{1.0/(t-t)}"] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module m(p); inout p; electrical p;
+             parameter real t=$temperature; parameter {element};
+             analog I(p)<+V(p); endmodule"
+        ));
+        assert!(fixture.try_device("X", &[1]).is_err(), "{element}");
+    }
+}
+
+#[test]
+fn array_elements_follow_scalar_overrides_even_without_explicit_range() {
+    for decl in [
+        "parameter integer a[0:0]='{t*1e7}",
+        "localparam real a[0:0]='{1.0/(t-300.0)}",
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module m(p); inout p; electrical p;
+             parameter real t=10; {decl};
+             analog I(p)<+V(p); endmodule"
+        ));
+        let mut device = fixture.device("X", &[1]);
+        device.try_set_parameter("t", 300.0).unwrap();
+        assert!(device.try_resolve_parameter_defaults().is_err(), "{decl}");
+    }
+}
+
+#[test]
+fn array_elements_preserve_constant_math_and_deferred_selection() {
+    let fixture = DeviceFixture::compile(
+        "module m(p); inout p; electrical p;
+         parameter real t=$temperature;
+         parameter real a[1:0]='{hypot(3,4), t>320 ? cos(0)+t : sin(0)};
+         analog I(p)<+a[0]+a[1]; endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    for (temp, expected) in [(300.0, 5.0), (360.0, 366.0)] {
+        device.try_set_temperature(temp).unwrap();
+        device.update_voltages(&[0.0]);
+        assert_eq!(device.try_evaluate().unwrap(), [expected]);
+    }
+}
+
+#[test]
 fn packed_range_endpoints_and_exclusions_are_sized_before_validation() {
     // The eight-bit sum wraps to one at the numeric comparison boundary.
     for range in ["from [8'd255+8'd2:inf)", "from (-inf:8'd255+8'd2]"] {

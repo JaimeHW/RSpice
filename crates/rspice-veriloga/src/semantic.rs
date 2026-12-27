@@ -2282,7 +2282,7 @@ impl SemanticAnalyzer {
         };
         let mut local_arrays = Vec::new();
         let mut refused_parameter_array = false;
-        // Array elements whose range only an instance can check.
+        // Array elements whose value only an instance can check.
         let mut array_element_checks = Vec::new();
         for (local, parameter_index) in declarations {
             if local {
@@ -2307,6 +2307,8 @@ impl SemanticAnalyzer {
                         &local_defaults,
                         &array_declarations,
                         &all_indices,
+                        &param_names,
+                        &mut array_element_checks,
                     )?;
                     if array_reads.contains(&localparam.name)
                         && let Some(initializer) = &local.0.init
@@ -2402,12 +2404,9 @@ impl SemanticAnalyzer {
                         .map(|expression| self.coerce_integer_parameter_array_default(expression))
                         .transpose()?;
                 }
-                if self.errors.len() == errors_before
-                    && let Some(range) = &param.range
-                {
-                    self.check_parameter_array_range(
+                if self.errors.len() == errors_before {
+                    self.check_parameter_array_values(
                         param,
-                        range,
                         materialized_array_default.as_ref(),
                         &param_names,
                         &mut array_element_checks,
@@ -13063,41 +13062,68 @@ impl SemanticAnalyzer {
         Ok(materialized)
     }
 
+    /// Only an earlier, validated numeric parameter can defer the value
+    /// of an array element. A default reading e.g. `$temperature` has no
+    /// declaration-time number. Array dimensions still require constants.
+    fn array_needs_instance_value(&self, expression: &Expression) -> bool {
+        let mut deferred = false;
+        crate::ast::visit_expression_while(expression, &mut |value| {
+            if let Expression::Identifier(id) = value {
+                deferred = !self.param_consts.contains_key(&id.name)
+                    && self.exact_parameter_constants.is_given(&id.name).is_none()
+                    && self.symbols.lookup(&id.name).is_some_and(|symbol| {
+                        symbol.kind == SymbolKind::Parameter
+                            && matches!(symbol.value_type, ValueType::Real | ValueType::Integer)
+                    });
+            }
+            !deferred
+        });
+        deferred
+    }
+
     /// Check every element of a parameter array against the array's range
     /// (LRM 2.4 section 3.4.2 lets an array declaration carry one, and each
     /// element must satisfy it). `value` is the value this elaboration gives
     /// the array, so an instance's override is checked as well. An element
     /// that reads another parameter has its value only once an instance sets
     /// that one, so it becomes a hidden scalar parameter in `computed`,
-    /// checked with the instance's own.
-    fn check_parameter_array_range(
+    /// checked with the instance's own. Without an explicit range an override
+    /// can still make arithmetic nonfinite or an integer conversion overflow.
+    fn check_parameter_array_values(
         &mut self,
         parameter: &ParameterDecl,
-        range: &ParameterRange,
         value: Option<&Expression>,
         names: &HashSet<SmolStr>,
         computed: &mut Vec<AnalyzedParameter>,
     ) -> CompileResult<()> {
-        let ends_are_constant = range
-            .bounds
-            .iter()
-            .flat_map(|bound| [bound.lower.as_ref(), bound.upper.as_ref()])
-            .flatten()
-            .chain(&range.exclude)
-            .all(|end| !Self::references_identifiers(end, names) && self.eval_const(end).is_some());
-        if !ends_are_constant {
-            self.record_error_at(
-                SemanticErrorKind::InvalidExpression(format!(
-                    "The range of parameter array '{}' must have constant ends; a range that \
-                     reads other parameters is allowed only on a scalar parameter.",
-                    parameter.name
-                )),
-                range.span,
-            );
+        let typed = if let Some(range) = &parameter.range {
+            let ends_are_constant = range
+                .bounds
+                .iter()
+                .flat_map(|bound| [bound.lower.as_ref(), bound.upper.as_ref()])
+                .flatten()
+                .chain(&range.exclude)
+                .all(|end| {
+                    !Self::references_identifiers(end, names) && self.eval_const(end).is_some()
+                });
+            if !ends_are_constant {
+                self.record_error_at(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "The range of parameter array '{}' must have constant ends; a range that \
+                         reads other parameters is allowed only on a scalar parameter.",
+                        parameter.name
+                    )),
+                    range.span,
+                );
+                return Ok(());
+            }
+            self.check_range_arithmetic(parameter, range, names)?;
+            Some(self.parse_range(range, names))
+        } else if value.is_some_and(|expr| Self::references_identifiers(expr, names)) {
+            None
+        } else {
             return Ok(());
-        }
-        self.check_range_arithmetic(parameter, range, names)?;
-        let typed = self.parse_range(range, names);
+        };
         let Some(Expression::ArrayLiteral(value)) = value else {
             return Ok(());
         };
@@ -13122,9 +13148,13 @@ impl SemanticAnalyzer {
                     None => offset,
                 };
                 let name = format!("{path}[{index}]");
+                // A bare scalar without bounds or a conversion has already
+                // been checked. Replicating one needs no extra storage.
                 if let Expression::ArrayLiteral(nested) = element {
                     pending.push((name, depth + 1, nested));
-                } else if Self::references_identifiers(element, names) {
+                } else if (typed.is_some() || !matches!(element, Expression::Identifier(_)))
+                    && Self::references_identifiers(element, names)
+                {
                     let value_type = match parameter.param_type {
                         ParamType::Integer => ValueType::Integer,
                         _ => ValueType::Real,
@@ -13146,11 +13176,12 @@ impl SemanticAnalyzer {
                         dimensions: Vec::new(),
                         default: None,
                         default_expr: Some(element),
-                        range: Some(typed.clone()),
+                        range: typed.clone(),
                         units: None,
                         description: None,
                     });
-                } else if let Some(number) = self.eval_const(element)
+                } else if let Some(typed) = &typed
+                    && let Some(number) = self.eval_const(element)
                     && !typed.contains(number)
                 {
                     self.record_error_at(
@@ -13446,6 +13477,9 @@ impl SemanticAnalyzer {
         }
 
         let Some(value) = self.eval_const(expression) else {
+            if self.array_needs_instance_value(expression) {
+                return true;
+            }
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
                     "An element of {owner} cannot be computed from the parameter defaults."

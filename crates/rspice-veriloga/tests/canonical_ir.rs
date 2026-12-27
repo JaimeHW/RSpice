@@ -1966,6 +1966,55 @@ fn canonical_parameter_array_contract_rejects_matching_default_and_metadata_tamp
 }
 
 #[test]
+fn parameter_array_instance_values_cannot_determine_shape_or_hide_bad_dependencies() {
+    let source = "module m(p); inout p; electrical p;
+        parameter real t=$temperature;
+        parameter real a[0:0]='{2*t};
+        analog I(p)<+a[0]; endmodule";
+    assert_matching_parameter_array_tamper_rejected(
+        source,
+        1,
+        "requires a declaration-time integer",
+        |hir, mir| {
+            for expr in [
+                &mut hir.expressions[usize::from(hir.parameters[1].dimensions[0].left.id)],
+                &mut mir.expressions[usize::from(mir.parameters[1].dimensions[0].left.id)],
+            ] {
+                expr.kind = HirExprKind::Identifier { name: "t".into() };
+            }
+        },
+    );
+    assert_matching_parameter_array_tamper_rejected(
+        source,
+        1,
+        "is not an earlier scalar parameter",
+        |hir, mir| {
+            for (nodes, root) in [
+                (
+                    &mut hir.expressions,
+                    hir.parameters[1].default_expr.as_ref().unwrap().id,
+                ),
+                (
+                    &mut mir.expressions,
+                    mir.parameters[1].default_expr.as_ref().unwrap().id,
+                ),
+            ] {
+                let HirExprKind::ArrayLiteral { elements, .. } = &nodes[usize::from(root)].kind
+                else {
+                    panic!("expected array default");
+                };
+                let HirExprKind::Binary { left, .. } = nodes[usize::from(elements[0])].kind else {
+                    panic!("expected product");
+                };
+                nodes[usize::from(left)].kind = HirExprKind::Identifier {
+                    name: "missing".into(),
+                };
+            }
+        },
+    );
+}
+
+#[test]
 fn canonical_parameter_array_contract_rejects_matching_expression_and_shape_tampering() {
     assert_matching_parameter_array_tamper_rejected(
         parameter_array_source(),

@@ -246,6 +246,8 @@ impl SemanticAnalyzer {
         locals: &parameter_defaults::LocalDefaults,
         declarations: &[ParameterDecl],
         indices: &HashMap<SmolStr, usize>,
+        names: &HashSet<SmolStr>,
+        computed: &mut Vec<AnalyzedParameter>,
     ) -> CompileResult<(VariableItem, VarType)> {
         let mut parameter = declaration.clone();
         parameter.default = parameter
@@ -256,6 +258,10 @@ impl SemanticAnalyzer {
         for dimension in &mut parameter.dimensions {
             dimension.start = locals.expand(&dimension.start)?;
             dimension.end = locals.expand(&dimension.end)?;
+        }
+        if let Some(range) = &mut parameter.range {
+            locals.expand_range(range)?;
+            self.normalize_range_operands(range)?;
         }
         let default = parameter
             .default
@@ -294,6 +300,7 @@ impl SemanticAnalyzer {
         } else {
             default
         };
+        self.check_parameter_array_values(&parameter, default.as_ref(), names, computed)?;
         self.define_symbol(Symbol {
             name: parameter.name.clone(),
             kind: SymbolKind::Parameter,
