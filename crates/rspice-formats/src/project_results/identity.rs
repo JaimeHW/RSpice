@@ -19,6 +19,9 @@ use super::*;
 #[derive(Serialize)]
 pub struct ProjectResultsIdentity<'a> {
     runs: Vec<RunIdentity<'a>>,
+    /// The records left out, which never change: each by its number and name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<(Option<u64>, &'a str)>,
     imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     next_run_id: u64,
@@ -75,6 +78,12 @@ impl ProjectSimulationResultsData {
     pub fn identity(&self) -> ProjectResultsIdentity<'_> {
         ProjectResultsIdentity {
             runs: self.runs.iter().map(RunIdentity::of).collect(),
+            left_out: self
+                .runs
+                .left_out
+                .iter()
+                .map(|record| (record.id, record.label.as_str()))
+                .collect(),
             imported_transient_checkpoints: &self.imported_transient_checkpoints,
             next_run_id: self.next_run_id,
             retained_dataset_limit: self.retained_dataset_limit,

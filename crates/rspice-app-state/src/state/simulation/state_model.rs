@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::product::{DatasetId, RunId};
+use rspice_formats::project_results::LeftOutRun;
 
 /// Coordinates operations that cross simulation state owners.
 #[derive(Debug, Clone, Default)]
@@ -179,6 +180,15 @@ pub struct RetainedSimulationState {
     /// Simulation run history (newest first, limited to
     /// [`Self::retained_dataset_limit`])
     pub runs: crate::state::RunHistory,
+
+    /// The runs of the project's file that could not be read, each as the
+    /// file wrote it. They are in no list of runs, and every save takes them
+    /// along until the reader clears the history.
+    pub left_out_runs: Vec<LeftOutRun>,
+
+    /// The records of [`Self::left_out_runs`] cleared since the project
+    /// opened, restorable with [`Self::deleted_runs`]. Never saved.
+    pub deleted_left_out_runs: Vec<LeftOutRun>,
 
     /// The runs deleted or cleared from the history since the project
     /// opened, each with its samples: restorable until the project closes,

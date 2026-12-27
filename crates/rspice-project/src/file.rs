@@ -443,13 +443,31 @@ impl ProjectFile {
         Ok(())
     }
 
-    fn validate_regression_baseline_eligibility(&self) -> Result<(), String> {
-        for record in &self.workspace.simulation_plan_payloads {
-            let Some(run_id) = record.payload.regression_baseline_run else {
-                continue;
-            };
-            let run = self
-                .simulation_results
+    /// Forget each regression baseline that is not a run of `results` fit to be one, and say
+    /// why, so a test never compares with a run the project does not hold.
+    fn clear_ineligible_regression_baselines(&mut self) -> Vec<String> {
+        let Self {
+            workspace,
+            simulation_results,
+            ..
+        } = self;
+        workspace
+            .simulation_plan_payloads
+            .iter_mut()
+            .filter_map(|record| {
+                let error = Self::check_regression_baseline(simulation_results, record).err()?;
+                record.payload.regression_baseline_run = None;
+                Some(error)
+            })
+            .collect()
+    }
+
+    fn check_regression_baseline(
+        results: &ProjectSimulationResults,
+        record: &rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord,
+    ) -> Result<(), String> {
+        if let Some(run_id) = record.payload.regression_baseline_run {
+            let run = results
                 .runs
                 .iter()
                 .find(|run| run.run_id == Some(run_id))
@@ -493,16 +511,6 @@ impl ProjectFile {
         Ok(())
     }
 
-    fn clear_regression_baseline_references(&mut self) -> usize {
-        let mut cleared = 0;
-        for record in &mut self.workspace.simulation_plan_payloads {
-            if record.payload.regression_baseline_run.take().is_some() {
-                cleared += 1;
-            }
-        }
-        cleared
-    }
-
     /// Validate the cross-document edge from retained results to the exact
     /// simulation-plan identity that produced them. Execution context and
     /// result history are independently well-formed documents, but a project
@@ -511,9 +519,22 @@ impl ProjectFile {
     /// Closure is over *authored* instances, and a run may dispatch more tasks
     /// than the plan authored — see [`authored_instance_for_task`] for the one
     /// rule that closes a derived task over the instance it derived from.
-    fn validate_result_plan_references(&self) -> Result<(), String> {
-        Self::validate_result_plan_references_for(
-            &self.simulation_results,
+    ///
+    /// A run that fails it, or its own check, is left out of the history, never the others with
+    /// it. What was refused, in order.
+    pub fn leave_out_refused_runs(
+        simulation_results: &mut ProjectSimulationResults,
+        simulation_plan: Option<&rspice_simulation_contract::setup_state::SimulationSetup>,
+        project_revision: ObjectRevision,
+    ) -> Vec<RefusedRun> {
+        simulation_results.leave_out_refused_runs(|run_idx, run| {
+            Self::check_run_plan_references(run_idx, run, simulation_plan, project_revision)
+        })
+    }
+
+    fn leave_out_own_refused_runs(&mut self) -> Vec<RefusedRun> {
+        Self::leave_out_refused_runs(
+            &mut self.simulation_results,
             self.execution_context
                 .as_ref()
                 .map(|context| &context.simulation_plan),
@@ -521,28 +542,13 @@ impl ProjectFile {
         )
     }
 
-    pub fn validate_result_plan_references_for(
-        simulation_results: &ProjectSimulationResults,
+    fn check_run_plan_references(
+        run_idx: usize,
+        run: &ProjectSimulationRun,
         simulation_plan: Option<&rspice_simulation_contract::setup_state::SimulationSetup>,
         project_revision: ObjectRevision,
     ) -> Result<(), String> {
-        let has_plan_receipt = simulation_results.runs.iter().any(|run| {
-            run.prepared_receipt.as_ref().is_some_and(|receipt| {
-                receipt.source_domain == AnalysisResultSourceDomain::SimulationPlan
-            })
-        });
-        let plans = if has_plan_receipt {
-            Some(simulation_plan.ok_or_else(|| {
-                "simulation-plan result history has no persisted simulation plan".to_owned()
-            })?)
-        } else {
-            None
-        };
-
-        for (run_idx, run) in simulation_results.runs.iter().enumerate() {
-            let Some(receipt) = run.prepared_receipt.as_ref() else {
-                continue;
-            };
+        if let Some(receipt) = run.prepared_receipt.as_ref() {
             if receipt.project_revision > project_revision {
                 return Err(format!(
                     "runs[{run_idx}].prepared_receipt.project_revision {} is newer than project revision {}",
@@ -557,7 +563,9 @@ impl ProjectFile {
                             "runs[{run_idx}].prepared_receipt has simulation-plan provenance without a plan identity"
                         )
                     })?;
-                    let plans = plans.expect("plan receipt precondition established above");
+                    let plans = simulation_plan.ok_or_else(|| {
+                        "simulation-plan result history has no persisted simulation plan".to_owned()
+                    })?;
                     let persisted = plans
                         .stable_analysis_plan()
                         .ok()
@@ -1483,6 +1491,8 @@ impl ProjectFile {
 /// A project checked for saving, as its file holds it: what a save writes.
 pub struct SavableProject<'a> {
     project: std::borrow::Cow<'a, ProjectFile>,
+    /// The runs the file does not hold as runs that open again, each with why.
+    pub refused_runs: Vec<RefusedRun>,
 }
 
 impl ProjectFile {
@@ -1515,16 +1525,31 @@ impl ProjectFile {
             std::borrow::Cow::Borrowed(self)
         };
         project.validate()?;
-        project
-            .simulation_results
-            .validate()
-            .map_err(ProjectIoError::InvalidData)?;
-        project
-            .validate_result_plan_references()
-            .map_err(ProjectIoError::InvalidData)?;
-        project
-            .validate_regression_baseline_eligibility()
-            .map_err(ProjectIoError::InvalidData)?;
+        // A run that would not open again never keeps the design or the other runs from being
+        // saved: the file takes its record as one left out, and the save names it. A project
+        // whose runs all pass is written from where it stands.
+        let mut results = project.simulation_results.clone();
+        let refused_runs = Self::leave_out_refused_runs(
+            &mut results,
+            project
+                .execution_context
+                .as_ref()
+                .map(|context| &context.simulation_plan),
+            project.workspace.project.revision(),
+        );
+        let baselines_stand = project
+            .workspace
+            .simulation_plan_payloads
+            .iter()
+            .all(|record| Self::check_regression_baseline(&results, record).is_ok());
+        let project = if refused_runs.is_empty() && baselines_stand {
+            project
+        } else {
+            let mut written = project.into_owned();
+            written.simulation_results = results;
+            written.clear_ineligible_regression_baselines();
+            std::borrow::Cow::Owned(written)
+        };
         let devices = project.devices_named();
         let project = if (project.execution_context.as_ref())
             .is_some_and(|context| context.library_devices != devices)
@@ -1561,7 +1586,10 @@ impl ProjectFile {
         } else {
             project
         };
-        Ok(SavableProject { project })
+        Ok(SavableProject {
+            project,
+            refused_runs,
+        })
     }
 }
 
@@ -1637,6 +1665,27 @@ pub(crate) fn keep_segments_beside(source_path: Option<&Path>) -> Option<Vec<Pat
     Some(vec![own])
 }
 
+/// What to say of the runs a project's file holds that were left out of its history.
+pub fn left_out_runs_warning(left_out: &[LeftOutRun]) -> Option<String> {
+    let runs = left_out
+        .iter()
+        .map(|run| format!("{} ({})", run.label, run.reason))
+        .collect::<Vec<_>>();
+    match runs.as_slice() {
+        [] => None,
+        [run] => Some(format!(
+            "One run could not be read and is not in the run history: {run}. Its record and its \
+             results stay in the project file until the run history is cleared."
+        )),
+        runs => Some(format!(
+            "{} runs could not be read and are not in the run history: {}. Their records and \
+             their results stay in the project file until the run history is cleared.",
+            runs.len(),
+            runs.join("; ")
+        )),
+    }
+}
+
 /// Restore, repair and check a project just parsed from its file.
 pub(crate) fn finish_decoding(
     mut project: ProjectFile,
@@ -1686,42 +1735,39 @@ pub(crate) fn finish_decoding(
     project.validate()?;
     load_repairs.extend(project.validate_schematic_instance_masters());
     project.load_repair_warning = (!load_repairs.is_empty()).then(|| load_repairs.join(" "));
-    let mut simulation_results_error = project.simulation_results.validate().err();
-    if simulation_results_error.is_none() {
-        simulation_results_error = project.validate_result_plan_references().err();
-    }
-    if let Some(error) = simulation_results_error {
-        project.simulation_results = ProjectSimulationResults::default();
-        let cleared = project.clear_regression_baseline_references();
-        project.simulation_results_warning = Some(format!(
-            "Simulation results were not restored because their persisted data is invalid: {error}. Cleared {cleared} regression baseline reference(s) that could no longer be authenticated."
+    project.leave_out_own_refused_runs();
+    let mut warnings = Vec::new();
+    warnings.extend(left_out_runs_warning(
+        &project.simulation_results.runs.left_out,
+    ));
+    let unread = project.simulation_results.runs_without_results();
+    if !unread.is_empty() {
+        let runs: Vec<_> = unread
+            .iter()
+            .map(|(run, reason)| format!("{run} ({reason})"))
+            .collect();
+        // A browser has no folder for Locate results to look in: a run it does not keep is
+        // not here, and its reason says so.
+        let until = if cfg!(target_arch = "wasm32") {
+            ""
+        } else {
+            " until Locate results finds their results store"
+        };
+        warnings.push(format!(
+            "The results of {} cannot be read. Those runs show no samples{until}; the other runs opened.",
+            runs.join("; ")
         ));
-    } else {
-        let unread = project.simulation_results.runs_without_results();
-        if !unread.is_empty() {
-            let runs: Vec<_> = unread
-                .iter()
-                .map(|(run, reason)| format!("{run} ({reason})"))
-                .collect();
-            // A browser has no folder for Locate results to look in: a run it does not keep is
-            // not here, and its reason says so.
-            let until = if cfg!(target_arch = "wasm32") {
-                ""
-            } else {
-                " until Locate results finds their results store"
-            };
-            project.simulation_results_warning = Some(format!(
-                "The results of {} cannot be read. Those runs show no samples{until}; the other runs opened.",
-                runs.join("; ")
-            ));
-        }
-        if let Err(error) = project.validate_regression_baseline_eligibility() {
-            let cleared = project.clear_regression_baseline_references();
-            project.simulation_results_warning = Some(format!(
-                "Retained simulation results were restored, but {cleared} regression baseline reference(s) were cleared because the persisted selection is not eligible: {error}"
-            ));
-        }
     }
+    let cleared = project.clear_ineligible_regression_baselines();
+    if !cleared.is_empty() {
+        warnings.push(format!(
+            "{} no longer {} a baseline to compare with, because the run chosen as one is not fit to be: {}.",
+            if cleared.len() == 1 { "A test".to_owned() } else { format!("{} tests", cleared.len()) },
+            if cleared.len() == 1 { "has" } else { "have" },
+            cleared.join("; ")
+        ));
+    }
+    project.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
     match source_path {
         Some(path) => project.workspace.project.set_path(path.to_path_buf()),
         None => project.workspace.project.path = None,

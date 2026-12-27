@@ -95,15 +95,23 @@ fn cleared_run_sequence_survives_project_round_trip() {
 }
 
 #[test]
-fn project_text_load_drops_invalid_simulation_results_without_rejecting_workspace() {
+fn a_run_that_does_not_check_is_left_out_by_name_and_stays_in_the_file() {
     let mut libraries = LibraryManager::with_primitives();
     let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
     let mut simulation = SimulationState::default();
-    let mut run = SimulationRun::new(1);
-    run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
-    simulation.retained.runs = vec![run].into();
-    simulation.retained.next_run_id = 1;
-    simulation.view.active_run_idx = Some(0);
+    let runs: Vec<_> = (1..=4)
+        .rev()
+        .map(|id| {
+            let mut run = SimulationRun::new(id);
+            run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
+            seal_legacy_unattributed(&mut run);
+            run
+        })
+        .collect();
+    let ids: Vec<_> = runs.iter().map(|run| run.run_id).collect();
+    simulation.retained.runs = runs.into();
+    simulation.retained.next_run_id = 4;
+    simulation.view.active_run_idx = Some(1);
     simulation.view.active_analysis_idx = Some(0);
     let project = ProjectSnapshot::new_with_simulation_results(
         workspace,
@@ -111,20 +119,49 @@ fn project_text_load_drops_invalid_simulation_results_without_rejecting_workspac
         crate::io::capture_simulation_results(&simulation),
     );
     let mut value = serde_json::to_value(project).expect("project converts to JSON");
-    value["simulation_results"]["schema_version"] = serde_json::Value::from(999);
-    let json = serde_json::to_string_pretty(&value).expect("fixture serializes");
+    let runs = &mut value["simulation_results"]["runs"];
+    // The shown run's record does not read, and an older one reads and does not check.
+    runs[1]["analyses"] = "none".into();
+    runs[2]["analyses"][0]["analysis_type"] = "FutureAnalysis".into();
+    let damaged = [runs[1].clone(), runs[2].clone()];
 
-    let loaded = load_project_text(&json, None).expect("workspace still loads");
-
-    assert!(loaded.file.simulation_results.is_empty());
-    assert!(
-        loaded
+    // Opened and saved twice over: the second time from what the first save wrote.
+    for _ in 0..2 {
+        let json = serde_json::to_string(&value).expect("the file encodes");
+        let loaded = load_project_text(&json, None).expect("the project opens");
+        let results = &loaded.file.simulation_results;
+        let opened: Vec<_> = results.runs.iter().filter_map(|run| run.run_id).collect();
+        assert_eq!(opened, [ids[0], ids[3]], "the other runs open");
+        let warning = loaded
             .file
             .simulation_results_warning
             .as_deref()
-            .unwrap_or_default()
-            .contains("unsupported simulation results schema version")
-    );
+            .expect("the runs left out are named");
+        for reason in ["Run 3", "Run 2", "damaged", "unknown analysis type"] {
+            assert!(warning.contains(reason), "{reason}: {warning}");
+        }
+        assert_ne!(
+            results.active_run_stable_id,
+            Some(ids[1]),
+            "it is not shown"
+        );
+        assert_eq!(results.validate(), Ok(()));
+
+        let mut simulation =
+            crate::io::simulation_state_from_results(results.clone()).expect("the history opens");
+        assert_eq!(simulation.retained.left_out_runs.len(), 2);
+        let mut again = loaded.clone();
+        again.file.simulation_results = crate::io::capture_simulation_results(&simulation);
+        let text = serialize_project_file(&again).expect("the project saves");
+        value = serde_json::from_str(&text).expect("the saved file reads");
+        let runs = &value["simulation_results"]["runs"];
+        assert_eq!(runs.as_array().map(Vec::len), Some(4), "in their order");
+        assert_eq!([runs[1].clone(), runs[2].clone()], damaged);
+
+        assert_eq!(simulation.delete_left_out_runs(), 2);
+        let cleared = crate::io::capture_simulation_results(&simulation);
+        assert_eq!((cleared.runs.len(), cleared.runs.left_out.len()), (2, 0));
+    }
 }
 
 #[test]
@@ -173,7 +210,7 @@ fn project_load_clears_legacy_regression_baseline_after_result_migration() {
             .simulation_results_warning
             .as_deref()
             .unwrap_or_default()
-            .contains("not eligible")
+            .contains("no longer has a baseline to compare with")
     );
     serialize_project_file(&loaded).expect("cleaned project reserializes");
 }
@@ -222,7 +259,7 @@ fn project_load_clears_dangling_regression_baseline_without_rejecting_project() 
 }
 
 #[test]
-fn project_text_load_drops_unknown_analysis_type_results_without_parse_failure() {
+fn a_run_of_an_unknown_analysis_is_left_out_with_the_reason() {
     let mut libraries = LibraryManager::with_primitives();
     let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
     let mut simulation = SimulationState::default();
@@ -247,7 +284,8 @@ fn project_text_load_drops_unknown_analysis_type_results_without_parse_failure()
 
     let loaded = load_project_text(&json, None).expect("workspace still loads");
 
-    assert!(loaded.file.simulation_results.is_empty());
+    assert!(loaded.file.simulation_results.runs.is_empty());
+    assert_eq!(loaded.file.simulation_results.runs.left_out.len(), 1);
     assert!(
         loaded
             .file
@@ -270,7 +308,8 @@ fn project_results_restore_rejects_invalid_overlay_references() {
         runs: vec![
             ProjectSimulationRun::from(&run_one),
             ProjectSimulationRun::from(&run_two),
-        ],
+        ]
+        .into(),
         next_run_id: 2,
         active_run_stable_id: Some(run_one.run_id),
         active_dataset_id: Some(run_one.dataset_id),
@@ -303,7 +342,8 @@ fn project_results_validation_rejects_duplicate_run_ids() {
         runs: vec![
             ProjectSimulationRun::from(&run_one),
             ProjectSimulationRun::from(&run_duplicate),
-        ],
+        ]
+        .into(),
         next_run_id: 1,
         active_run_stable_id: Some(run_one.run_id),
         active_dataset_id: Some(run_one.dataset_id),
@@ -529,7 +569,8 @@ fn project_results_validation_rejects_duplicate_waveform_names_in_analysis() {
             reruns: Vec::new(),
             task_times: Vec::new(),
             monte_carlo_draws: Vec::new(),
-        }],
+        }]
+        .into(),
         next_run_id: 1,
         active_run_stable_id: Some(run_id),
         active_dataset_id: Some(dataset_id),
@@ -613,7 +654,8 @@ fn project_results_validation_rejects_non_monotonic_waveform_x() {
             reruns: Vec::new(),
             task_times: Vec::new(),
             monte_carlo_draws: Vec::new(),
-        }],
+        }]
+        .into(),
         next_run_id: 1,
         active_run_stable_id: Some(run_id),
         active_dataset_id: Some(dataset_id),
@@ -720,7 +762,8 @@ fn project_results_preserve_core_noise_mechanism_labels() {
             reruns: Vec::new(),
             task_times: Vec::new(),
             monte_carlo_draws: Vec::new(),
-        }],
+        }]
+        .into(),
         next_run_id: 1,
         active_run_stable_id: Some(run_id),
         active_dataset_id: Some(dataset_id),

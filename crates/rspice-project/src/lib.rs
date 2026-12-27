@@ -31,7 +31,7 @@ pub use workspace::{
 mod file;
 pub use file::{
     DecodedProject, FileDamage, ProjectFile, ProjectIoError, ProjectVersion, SavableProject,
-    decode_project_text, serialize_project_file,
+    decode_project_text, left_out_runs_warning, serialize_project_file,
 };
 
 pub mod library_folder;

@@ -21,6 +21,8 @@ pub struct ProjectSimulationResults {
 #[non_exhaustive]
 pub struct RestoredProjectSimulationResults<A> {
     pub runs: Vec<SimulationRun<A>>,
+    /// The records of runs left out of the history.
+    pub left_out: Vec<LeftOutRun>,
     pub next_run_id: u64,
     pub retained_dataset_limit: Option<usize>,
     pub disk_per_run_bytes: Option<u64>,
@@ -100,6 +102,26 @@ impl ProjectSimulationResults {
             .clone()
     }
 
+    /// Leave out each run that does not pass its check or that `check` refuses, so that one bad
+    /// run never costs the others: its record goes to [`ProjectRuns::left_out`], as the file
+    /// keeps it. What was refused, in order; none leaves these results as they are.
+    pub fn leave_out_refused_runs(
+        &mut self,
+        mut check: impl FnMut(usize, &ProjectSimulationRun) -> Result<(), String>,
+    ) -> Vec<RefusedRun> {
+        let sound = self.validate().is_ok()
+            && self
+                .runs
+                .iter()
+                .enumerate()
+                .all(|(run_idx, run)| check(run_idx, run).is_ok());
+        if sound {
+            return Vec::new();
+        }
+        let data: &mut ProjectSimulationResultsData = self;
+        data.leave_out_refused_runs(check)
+    }
+
     /// Consume a validated result document.
     pub fn into_validated_data(self) -> Result<ProjectSimulationResultsData, String> {
         self.validate()?;
@@ -115,8 +137,9 @@ impl ProjectSimulationResults {
     where
         A: AsRef<AnalysisResult<W>> + AsMut<AnalysisResult<W>>,
     {
-        let data = self.into_validated_data()?;
+        let mut data = self.into_validated_data()?;
         let executed_decks = data.executed_decks.into_archive()?;
+        let left_out = std::mem::take(&mut data.runs.left_out);
         let runs = data
             .runs
             .into_iter()
@@ -124,6 +147,7 @@ impl ProjectSimulationResults {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(RestoredProjectSimulationResults {
             runs,
+            left_out,
             next_run_id: data.next_run_id,
             retained_dataset_limit: data.retained_dataset_limit,
             disk_per_run_bytes: data.disk_per_run_bytes,

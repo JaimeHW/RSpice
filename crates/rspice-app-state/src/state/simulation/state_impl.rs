@@ -859,7 +859,12 @@ impl SimulationState {
             return;
         }
         let cleared = std::mem::take(&mut *self.retained.runs);
+        self.retained
+            .runs
+            .record_deleted(cleared.iter().map(|run| run.run_id));
         self.retained.deleted_runs.extend(cleared);
+        let left_out = std::mem::take(&mut self.retained.left_out_runs);
+        self.retained.deleted_left_out_runs.extend(left_out);
         let decks = std::mem::take(&mut self.retained.executed_decks);
         self.retained.deleted_decks.extend(decks.iter().cloned());
         self.view.active_run_idx = None;
@@ -887,6 +892,9 @@ impl SimulationState {
             .into_iter()
             .partition(|run| keep(run));
         *self.retained.runs = kept;
+        self.retained
+            .runs
+            .record_deleted(gone.iter().map(|run| run.run_id));
         let deleted = gone.len();
         let decks = &self.retained.executed_decks;
         let held: Vec<ExecutedDeck> = gone
@@ -912,20 +920,52 @@ impl SimulationState {
         deleted
     }
 
+    /// Delete the records of the runs that could not be read, and return how
+    /// many went. Nothing is deleted while an execution owns the history.
+    pub fn delete_left_out_runs(&mut self) -> usize {
+        if self.execution.has_active_execution() {
+            return 0;
+        }
+        let gone = std::mem::take(&mut self.retained.left_out_runs);
+        let deleted = gone.len();
+        let decks = &self.retained.executed_decks;
+        let held: Vec<ExecutedDeck> = gone
+            .iter()
+            .filter_map(|run| decks.get(run.id?).cloned())
+            .collect();
+        self.retained.deleted_decks.extend(held);
+        self.retained.deleted_left_out_runs.extend(gone);
+        self.prune_executed_decks();
+        deleted
+    }
+
     /// Put every run deleted or cleared since the project opened back into
     /// the history, each where its sequence places it among the runs there,
     /// with its samples and the decks it executed; return how many came
-    /// back. The decks rejoin the archive in run order under its ceilings, as
-    /// if never deleted. Yield evidence needs no holding: it is judged again
-    /// from the run shown.
+    /// back. Yield evidence needs no holding: it is judged again from the
+    /// run shown.
     /// Nothing is restored while an execution owns the history.
     pub fn restore_deleted_runs(&mut self) -> usize {
-        if self.execution.has_active_execution() || self.retained.deleted_runs.is_empty() {
+        if self.execution.has_active_execution()
+            || (self.retained.deleted_runs.is_empty()
+                && self.retained.deleted_left_out_runs.is_empty())
+        {
             return 0;
         }
         let restored = std::mem::take(&mut self.retained.deleted_runs);
-        let count = restored.len();
-        let held = std::mem::take(&mut self.retained.deleted_decks);
+        let left_out = std::mem::take(&mut self.retained.deleted_left_out_runs);
+        let count = restored.len() + left_out.len();
+        self.retained.left_out_runs.extend(left_out);
+        let decks = std::mem::take(&mut self.retained.deleted_decks);
+        self.put_runs_back(restored, decks);
+        count
+    }
+
+    /// Put `runs` into the history, each where its sequence places it, with
+    /// the `decks` they executed, which rejoin the archive in run order under
+    /// its ceilings. The run shown stays shown.
+    pub fn put_runs_back(&mut self, runs: Vec<SimulationRun>, held: Vec<ExecutedDeck>) {
+        let shown = self.active_run().map(|run| run.run_id);
         if !held.is_empty() {
             let mut decks: Vec<ExecutedDeck> = self
                 .retained
@@ -941,19 +981,22 @@ impl SimulationState {
             }
             self.retained.executed_decks = archive;
         }
-        for run in restored {
+        for run in runs {
             let at = self
                 .retained
                 .runs
                 .iter()
                 .position(|kept| kept.id < run.id)
                 .unwrap_or(self.retained.runs.len());
+            self.retained.next_run_id = self.retained.next_run_id.max(run.id);
             self.retained.runs.insert(at, run);
         }
-        if self.active_run().is_none() && !self.select_run(0) {
-            self.sync_selected_analysis_waveforms();
+        // The runs put back moved the ones made before them down the list.
+        match shown.and_then(|id| self.retained.runs.iter().position(|run| run.run_id == id)) {
+            Some(index) => self.view.active_run_idx = Some(index),
+            None if !self.select_run(0) => self.sync_selected_analysis_waveforms(),
+            None => {}
         }
-        count
     }
 
     /// Put every sample a retained run still holds in memory into results
@@ -994,6 +1037,8 @@ impl SimulationState {
         overlay_dataset_ids: Vec<DatasetId>,
     ) {
         self.retained.runs = runs.into();
+        self.retained.left_out_runs.clear();
+        self.retained.deleted_left_out_runs.clear();
         self.retained.deleted_runs.clear();
         self.retained.deleted_decks.clear();
         // Loading a project must not apply the retired project-global limit to
@@ -1143,9 +1188,11 @@ impl SimulationState {
     /// the project's storage, on it.
     fn prune_executed_decks(&mut self) {
         let runs = &self.retained.runs;
-        self.retained
-            .executed_decks
-            .retain_runs(|run_id| runs.iter().any(|run| run.id == run_id));
+        let left_out = &self.retained.left_out_runs;
+        self.retained.executed_decks.retain_runs(|run_id| {
+            runs.iter().any(|run| run.id == run_id)
+                || left_out.iter().any(|run| run.id == Some(run_id))
+        });
     }
 
     fn prune_yield_evidence_provenance(&mut self) {

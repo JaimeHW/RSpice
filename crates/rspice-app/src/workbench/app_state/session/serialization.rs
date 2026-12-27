@@ -56,33 +56,29 @@ impl AppState {
         Some(state)
     }
 
-    /// Put the runs a session kept back, checked against the simulation plan
-    /// they name. Returns what to say when they could not be.
+    /// Put the runs a session kept back, each checked against the simulation
+    /// plan it names. Returns what to say of those that could not be.
     pub(crate) fn restore_session_results(
         &mut self,
-        simulation_results: ProjectSimulationResults,
+        mut simulation_results: ProjectSimulationResults,
     ) -> Option<String> {
-        simulation_results
-            .validate()
-            .and_then(|()| {
-                rspice_project::ProjectFile::validate_result_plan_references_for(
-                    &simulation_results,
-                    Some(&self.model.sim_setup),
-                    self.model.workspace.content.project.revision(),
-                )
-            })
-            .and_then(|()| {
-                rspice_app_services::io::restore_simulation_results(
-                    simulation_results,
-                    &mut self.model.simulation,
-                )
-            })
-            .err()
-            .map(|error| {
-                format!(
-                    "Simulation results were not restored because their persisted session data is invalid: {error}"
-                )
-            })
+        rspice_project::ProjectFile::leave_out_refused_runs(
+            &mut simulation_results,
+            Some(&self.model.sim_setup),
+            self.model.workspace.content.project.revision(),
+        );
+        let left_out = rspice_project::left_out_runs_warning(&simulation_results.runs.left_out);
+        rspice_app_services::io::restore_simulation_results(
+            simulation_results,
+            &mut self.model.simulation,
+        )
+        .err()
+        .map(|error| {
+            format!(
+                "Simulation results were not restored because their persisted session data is invalid: {error}"
+            )
+        })
+        .or(left_out)
     }
 }
 
@@ -194,9 +190,6 @@ impl AppState {
         } else {
             rspice_app_services::io::capture_simulation_results_without_runs(&self.model.simulation)
         };
-        if simulation_results.validate().is_err() {
-            simulation_results = ProjectSimulationResults::default();
-        }
         let execution_context = rspice_app_services::io::capture_execution_context(
             &self.model.sim_setup,
             &self.model.model_library_manager,
@@ -206,15 +199,25 @@ impl AppState {
                 "session execution context is structurally invalid: {error}"
             ))
         })?;
-        if rspice_project::ProjectFile::validate_result_plan_references_for(
-            &simulation_results,
+        // A run that would not restore is kept as its record, and the others
+        // with it.
+        rspice_project::ProjectFile::leave_out_refused_runs(
+            &mut simulation_results,
             Some(&execution_context.simulation_plan),
             self.model.workspace.content.project.revision(),
-        )
-        .is_err()
-        {
-            simulation_results = ProjectSimulationResults::default();
-        }
+        );
+        // A deletion the project's file has not taken yet: the next start
+        // takes every other run of the file for the history.
+        let mut deleted_runs: Vec<_> = self
+            .model
+            .simulation
+            .retained
+            .runs
+            .deleted()
+            .iter()
+            .collect();
+        // In one order, so an unchanged session is stored as it was.
+        deleted_runs.sort_by_cached_key(|run| run.to_string());
         // The probe map of the shown run is kept beside the drawings it was
         // read off, while it is current for them, so a restart colours the
         // plotted signals' wires without running again.
@@ -224,7 +227,8 @@ impl AppState {
             (true, false) => 11,
             (false, true) => 3,
             (false, false) => 4,
-        } + usize::from(cross_probe.is_some());
+        } + usize::from(cross_probe.is_some())
+            + usize::from(!deleted_runs.is_empty());
         let mut state = serializer.serialize_struct("AppState", field_count)?;
         let mut committed_workspace;
         let in_place = self.model.symbol_in_place_layout.as_ref();
@@ -255,6 +259,9 @@ impl AppState {
         state.serialize_field("execution_context", &execution_context)?;
         if let Some(cross_probe) = &cross_probe {
             state.serialize_field("cross_probe", cross_probe)?;
+        }
+        if !deleted_runs.is_empty() {
+            state.serialize_field("deleted_runs", &deleted_runs)?;
         }
         if shell {
             self.serialize_shell(&mut state)?;
@@ -324,6 +331,8 @@ impl<'de> serde::Deserialize<'de> for AppState {
             license_key: Option<String>,
             #[serde(default)]
             simulation_results: Box<ProjectSimulationResults>,
+            #[serde(default)]
+            deleted_runs: Vec<rspice_vocabulary::product::RunId>,
             #[serde(default)]
             cross_probe: Option<Box<rspice_app_state::state::KeptCrossProbe>>,
             // A context that decodes but does not restore is reported below,
@@ -438,6 +447,12 @@ impl<'de> serde::Deserialize<'de> for AppState {
             )],
         };
         let simulation_results_warning = state.restore_session_results(*de.simulation_results);
+        state
+            .model
+            .simulation
+            .retained
+            .runs
+            .record_deleted(de.deleted_runs);
         for warning in simulation_results_warning
             .into_iter()
             .chain(execution_warnings)

@@ -320,9 +320,16 @@ impl super::ProjectSimulationRun {
 }
 
 impl super::ProjectSimulationResultsData {
-    /// Each segment these results read, once, in the order their runs read them.
+    /// Each segment these results read, once, in the order their runs read them, then those the
+    /// records left out may read.
     pub fn stored_segments(&self) -> Vec<StoredSegment> {
-        segments_of(self.runs.iter().flat_map(|run| &run.analyses))
+        let mut segments = segments_of(self.runs.iter().flat_map(|run| &run.analyses));
+        for left_out in self.runs.left_out_segments() {
+            if segments.iter().all(|held| held.digest != left_out.digest) {
+                segments.push(left_out);
+            }
+        }
+        segments
     }
 
     /// The runs whose results cannot be read, each with why: a kept segment gone from every

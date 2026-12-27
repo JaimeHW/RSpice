@@ -37,7 +37,8 @@ fn project(sample: f64, complex: bool) -> ProjectSimulationResults {
     ProjectSimulationResults::from(ProjectSimulationResultsData {
         runs: vec![ProjectSimulationRun::from_run(&run, |waveform| {
             ProjectWaveformData::from_waveform(waveform, "#ff0000".into(), true)
-        })],
+        })]
+        .into(),
         next_run_id: 1,
         ..Default::default()
     })

@@ -82,7 +82,7 @@ fn a_run_keeps_each_trials_draws_and_writes_each_table_and_row_once() {
 
     let persisted = ProjectSimulationRun::from_run(&run, |_| unreachable!("no waveforms"));
     let file = ProjectSimulationResults::from(ProjectSimulationResultsData {
-        runs: vec![persisted],
+        runs: vec![persisted].into(),
         next_run_id: 2,
         ..Default::default()
     });

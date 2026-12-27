@@ -4,6 +4,10 @@
 //! analysis, or sample storage. Reads and unchanged clones preserve revisions.
 //! Revision handles keep their allocation alive, so replacing or dropping a
 //! history cannot recycle an identity still held by a snapshot cache.
+//!
+//! The history records which runs were deleted on purpose: by the reader, or by the limit on
+//! kept runs. A project file lets go of a run only for a deletion recorded here, so a history
+//! that lost a run in any other way never costs the file that run.
 
 use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
@@ -25,11 +29,29 @@ pub type RunHistoryRevision = rspice_vocabulary::source_revision::SourceRevision
 pub struct RunHistory<R = SimulationRun> {
     runs: Vec<R>,
     revision: RunHistoryRevision,
+    /// The runs deleted on purpose that the project's file may still hold.
+    deleted: HashSet<RunId>,
 }
 
 impl<R> RunHistory<R> {
     pub fn revision(&self) -> RunHistoryRevision {
         self.revision.clone()
+    }
+
+    /// The runs deleted on purpose that the project's file may still hold.
+    #[must_use]
+    pub const fn deleted(&self) -> &HashSet<RunId> {
+        &self.deleted
+    }
+
+    /// Record `runs` as deleted on purpose: the project's file lets go of them.
+    pub fn record_deleted(&mut self, runs: impl IntoIterator<Item = RunId>) {
+        self.deleted.extend(runs);
+    }
+
+    /// Forget the deletions `file_holds` says no file waits for any more.
+    pub fn forget_deleted(&mut self, file_holds: impl Fn(&RunId) -> bool) {
+        self.deleted.retain(file_holds);
     }
 }
 
@@ -97,7 +119,8 @@ impl<R> RunHistory<R> {
             else {
                 break;
             };
-            self.deref_mut().remove(oldest_pruneable);
+            let dropped = self.deref_mut().remove(oldest_pruneable);
+            self.deleted.insert(dropped.as_ref().run_id);
         }
     }
 
@@ -125,7 +148,8 @@ impl<R> RunHistory<R> {
             }) else {
                 break;
             };
-            self.deref_mut().remove(index);
+            let dropped = self.deref_mut().remove(index);
+            self.deleted.insert(dropped.as_ref().run_id);
         }
     }
 
@@ -164,6 +188,7 @@ impl<R> From<Vec<R>> for RunHistory<R> {
         Self {
             runs,
             revision: RunHistoryRevision::default(),
+            deleted: HashSet::new(),
         }
     }
 }

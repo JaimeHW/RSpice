@@ -53,6 +53,30 @@ fn run(user: &mut User) {
     });
 }
 
+/// A run of the example with its resistor at `resistance`, saved, so that
+/// the run has results of its own: runs of equal results share one file.
+fn run_at(user: &mut User, resistance: &str) {
+    let model = &mut user.app.state.model;
+    let placed = model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.kind == ComponentType::Resistor)
+        .expect("the resistor")
+        .clone();
+    let mut changed = placed.clone();
+    changed.value = resistance.to_owned();
+    assert_eq!(
+        model.edit_component_transaction(&placed, changed, "edit value"),
+        Ok(true)
+    );
+    user.settle();
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
+    run(user);
+}
+
 /// Frames until the results have been written to the project file, as the
 /// application frames while the reader looks at them.
 fn written(user: &mut User) {
@@ -313,6 +337,21 @@ fn a_run_of_an_unsaved_plan_change_is_written_and_opens_with_the_project() {
     remove(&path);
 }
 
+/// Each run's results files in the folder beside the project at `path`.
+fn results_files(path: &Path) -> Vec<String> {
+    let mut files: Vec<String> =
+        std::fs::read_dir(rspice_formats::project_results::segment_folder(path))
+            .expect("the results folder")
+            .map(|entry| {
+                let entry = entry.expect("a file");
+                entry.file_name().to_string_lossy().into_owned()
+            })
+            .filter(|name| name.ends_with(".rsr"))
+            .collect();
+    files.sort();
+    files
+}
+
 /// A run made after a model file joins the project, before a save, ran a
 /// project its file does not hold yet: the file holds the project as last
 /// saved. Its results wait, with nothing said against them, and Save all
@@ -432,4 +471,95 @@ fn deleting_an_unused_cell_or_library_keeps_every_run() {
     drop(user);
     assert_eq!(kept(&reopened(&path)), before, "in the file");
     remove(&path);
+}
+
+/// One run of the file damaged: the others open, the damaged one is named,
+/// and no later write takes its record or its results out of the project.
+/// Clearing the history does.
+#[test]
+fn a_damaged_run_stays_in_the_file_and_the_others_open() {
+    let (mut user, path) = saved_example("run-results-damaged");
+    for resistance in ["2k", "3k", "4k"] {
+        run_at(&mut user, resistance);
+        written(&mut user);
+    }
+    let ran = run_ids(&user.app);
+    drop(user);
+    let files = results_files(&path);
+    assert_eq!(files.len(), 3);
+    let runs = |path: &Path| -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(path).expect("the project file");
+        let project: serde_json::Value = serde_json::from_str(&text).expect("a JSON file");
+        project["simulation_results"]["runs"]
+            .as_array()
+            .expect("the runs")
+            .clone()
+    };
+    // The middle run's record as no RSpice wrote it: once a value of the
+    // wrong kind, which does not read, and once an analysis it does not know.
+    for damage in ["does not read", "does not check"] {
+        let text = std::fs::read_to_string(&path).expect("the project file");
+        let mut project: serde_json::Value = serde_json::from_str(&text).expect("a JSON file");
+        let run = &mut project["simulation_results"]["runs"][1];
+        if damage == "does not read" {
+            run["success"] = "yes".into();
+        } else {
+            run["success"] = true.into();
+            run["analyses"][0]["analysis_type"] = "FutureAnalysis".into();
+        }
+        std::fs::write(&path, serde_json::to_string(&project).expect("it encodes"))
+            .expect("the damaged file is written");
+        let damaged = runs(&path)[1].clone();
+
+        let mut user = User::new(reopened(&path));
+        user.settle();
+        let opened = run_ids(&user.app);
+        assert_eq!(opened, [ran[0].clone(), ran[2].clone()], "{damage}");
+        assert!(
+            user.app
+                .state
+                .model
+                .log_buffer
+                .entries()
+                .any(|entry| entry.message.contains("One run could not be read")),
+            "{damage}: the run is named"
+        );
+        run_and_delete_it(&mut user);
+        assert_eq!(runs(&path)[1], damaged, "{damage}: its record is as it was");
+        assert_eq!(
+            results_files(&path),
+            files,
+            "{damage}: its results stay beside the project"
+        );
+        drop(user);
+    }
+    let mut user = User::new(reopened(&path));
+    user.settle();
+    user.app.state.model.simulation.clear_runs();
+    written(&mut user);
+    assert!(run_ids(&reopened(&path)).is_empty());
+    let text = std::fs::read_to_string(&path).expect("the project file");
+    assert!(!text.contains(&ran[1]), "clearing the history takes it out");
+    remove(&path);
+}
+
+/// A run, written to the file, and deleted again, which is written too.
+fn run_and_delete_it(user: &mut User) {
+    run(user);
+    written(user);
+    let made = user.app.state.model.simulation.retained.runs[0].run_id;
+    user.app
+        .state
+        .model
+        .simulation
+        .delete_runs(|run| run.run_id != made);
+    // The deleted run can be restored until the project closes.
+    user.app
+        .state
+        .model
+        .simulation
+        .retained
+        .deleted_runs
+        .clear();
+    written(user);
 }

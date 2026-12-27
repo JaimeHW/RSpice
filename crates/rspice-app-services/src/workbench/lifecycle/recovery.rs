@@ -847,11 +847,6 @@ fn project_owned_differences(model: &Model) -> Result<ProjectOwnedDifferences, S
                 project_path.display()
             )
         })?;
-        if let Some(warning) = project.file.simulation_results_warning.as_deref() {
-            return Err(format!(
-                "saved project result snapshot could not be verified: {warning}"
-            ));
-        }
         let execution = match project.file.execution_context.as_ref() {
             Some(context) => canonical_execution_context(context)?,
             None => canonical_execution_context(&pristine_execution_context(&model.sim_setup)?)?,

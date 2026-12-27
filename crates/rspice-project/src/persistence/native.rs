@@ -183,11 +183,12 @@ impl<E> NativeSaveDestination<E> {
     ) -> Result<NativeSavePublication, ProjectLifecycleError> {
         candidate.workspace.project.set_path(self.path.clone());
         let registry = prepare_registry(&candidate)?;
-        let accepted_digest = {
+        let (accepted_digest, refused_runs) = {
             let savable = candidate.savable().map_err(PersistenceError::from)?;
-            storage.publish_with(&self.path, self.expected, &|writer| {
+            let digest = storage.publish_with(&self.path, self.expected, &|writer| {
                 savable.write_to(writer)
-            })?
+            })?;
+            (digest, savable.refused_runs)
         };
         Ok(NativeSavePublication {
             candidate,
@@ -196,11 +197,14 @@ impl<E> NativeSaveDestination<E> {
                 accepted_digest,
             },
             registry,
+            refused_runs,
         })
     }
 }
 
 pub struct NativeSavePublication {
+    /// The runs the file does not hold as runs that open again, each with why.
+    pub refused_runs: Vec<crate::results::RefusedRun>,
     pub candidate: ProjectFile,
     pub binding: NativeBinding,
     pub registry: DocumentRegistry,

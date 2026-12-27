@@ -59,8 +59,10 @@ pub use codec::*;
 mod executed_deck;
 mod identity;
 pub use identity::ProjectResultsIdentity;
+mod runs;
 mod snapshot;
 mod stored_values;
+pub use runs::{LeftOutRun, ProjectRuns, RefusedRun};
 pub use snapshot::{ProjectSimulationResults, RestoredProjectSimulationResults};
 pub use stored_values::{SAMPLES_IN_MEMORY, StoredSegment, saving_file, segment_folder};
 mod unread_segments;
@@ -86,7 +88,7 @@ pub use provenance::*;
 pub struct ProjectSimulationResultsData {
     pub schema_version: u32,
     #[serde(default)]
-    pub runs: Vec<ProjectSimulationRun>,
+    pub runs: ProjectRuns,
     #[serde(
         default,
         skip_serializing_if = "rspice_results::transient_checkpoint::TransientCheckpointLibrary::is_empty"
@@ -126,7 +128,7 @@ impl Default for ProjectSimulationResultsData {
     fn default() -> Self {
         Self {
             schema_version: PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION,
-            runs: Vec::new(),
+            runs: ProjectRuns::default(),
             imported_transient_checkpoints: Default::default(),
             next_run_id: 0,
             retained_dataset_limit: None,
@@ -143,6 +145,7 @@ impl Default for ProjectSimulationResultsData {
 impl ProjectSimulationResultsData {
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
+            && self.runs.left_out.is_empty()
             && self.imported_transient_checkpoints.is_empty()
             && self.next_run_id == 0
             && self.active_run_stable_id.is_none()
@@ -164,36 +167,17 @@ impl ProjectSimulationResultsData {
             ));
         }
 
-        let mut run_sequences = HashSet::new();
-        let mut job_ids = HashSet::new();
-        let mut run_ids = HashSet::new();
-        let mut dataset_ids = HashSet::new();
+        let mut identities = runs::RunIdentities::default();
         for (run_idx, run) in self.runs.iter().enumerate() {
-            if run.id == 0 {
-                return Err(format!("runs[{run_idx}].id must be greater than zero"));
-            }
-            if !run_sequences.insert(run.id) {
-                return Err(format!("duplicate simulation run id {}", run.id));
-            }
-            if let Some(job_id) = run.job_id
-                && !job_ids.insert(job_id)
-            {
-                return Err(format!("duplicate stable simulation job id {job_id}"));
-            }
-            let run_id = run.run_id.ok_or_else(|| {
-                format!("runs[{run_idx}].run_id is required by simulation results schema v2")
-            })?;
-            if !run_ids.insert(run_id) {
-                return Err(format!("duplicate stable simulation run id {run_id}"));
-            }
-            let dataset_id = run.dataset_id.ok_or_else(|| {
-                format!("runs[{run_idx}].dataset_id is required by simulation results schema v2")
-            })?;
-            if !dataset_ids.insert(dataset_id) {
-                return Err(format!("duplicate immutable dataset id {dataset_id}"));
-            }
+            identities.admit(run_idx, run)?;
             run.validate(run_idx)?;
         }
+        let runs::RunIdentities {
+            sequences: mut run_sequences,
+            runs: run_ids,
+            datasets: dataset_ids,
+            ..
+        } = identities;
         if let Some(active_run_id) = self.active_run_stable_id
             && !run_ids.contains(&active_run_id)
         {
@@ -267,8 +251,55 @@ impl ProjectSimulationResultsData {
                 ));
             }
         }
+        // A run left out keeps the deck it ran.
+        run_sequences.extend(self.runs.left_out.iter().filter_map(|run| run.id));
         self.executed_decks.validate(&run_sequences)?;
         Ok(())
+    }
+
+    /// Leave out each run that does not pass its check, or that `check` refuses, and bring what
+    /// names a run back to the runs that are left, so what remains is a sound history. What was
+    /// refused, in order.
+    fn leave_out_refused_runs(
+        &mut self,
+        mut check: impl FnMut(usize, &ProjectSimulationRun) -> Result<(), String>,
+    ) -> Vec<RefusedRun> {
+        let refused = self.runs.leave_out(|run_idx, run| {
+            run.validate(run_idx)?;
+            check(run_idx, run)
+        });
+        // Each run has been judged by today's rules, whatever version wrote it.
+        self.schema_version = PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION;
+        let active = self
+            .runs
+            .iter()
+            .find(|run| run.run_id.is_some() && run.run_id == self.active_run_stable_id)
+            .filter(|run| run.dataset_id == self.active_dataset_id);
+        self.active_analysis_sequence = self.active_analysis_sequence.filter(|sequence| {
+            active.is_some_and(|run| run.analyses.iter().any(|kept| kept.id == *sequence))
+        });
+        if active.is_none() {
+            self.active_run_stable_id = None;
+            self.active_dataset_id = None;
+        }
+        let mut overlaid = HashSet::new();
+        let runs = &self.runs;
+        let shown = self.active_dataset_id;
+        self.overlay_dataset_ids.retain(|dataset| {
+            Some(*dataset) != shown
+                && runs.iter().any(|run| run.dataset_id == Some(*dataset))
+                && overlaid.insert(*dataset)
+        });
+        let sequences = self
+            .runs
+            .iter()
+            .map(|run| run.id)
+            .chain(self.runs.left_out.iter().filter_map(|run| run.id))
+            .collect::<HashSet<_>>();
+        if self.executed_decks.validate(&sequences).is_err() {
+            self.executed_decks.retain_readable(&sequences);
+        }
+        refused
     }
 }
 

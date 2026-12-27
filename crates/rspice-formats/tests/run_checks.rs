@@ -128,7 +128,7 @@ fn run_checks_survive_the_project_file_and_are_sealed_into_the_result_digest() {
         "a transient's SOA verdicts are part of its identity"
     );
     let current = ProjectSimulationResults::from(ProjectSimulationResultsData {
-        runs: vec![with],
+        runs: vec![with].into(),
         next_run_id: 1,
         ..Default::default()
     });
@@ -158,7 +158,7 @@ fn an_unknown_assertion_level_or_a_non_finite_violation_is_refused() {
         checks.assertions[0].level = "fatal".into();
     }
     let project = ProjectSimulationResults::from(ProjectSimulationResultsData {
-        runs: vec![bad_level],
+        runs: vec![bad_level].into(),
         next_run_id: 1,
         ..Default::default()
     });
@@ -169,7 +169,7 @@ fn an_unknown_assertion_level_or_a_non_finite_violation_is_refused() {
         checks.assertions[0].violations[0].extreme = Some(f64::NAN);
     }
     let project = ProjectSimulationResults::from(ProjectSimulationResultsData {
-        runs: vec![run],
+        runs: vec![run].into(),
         next_run_id: 1,
         ..Default::default()
     });
@@ -218,7 +218,7 @@ fn the_task_that_ended_the_run_survives_the_project_file() {
         "the task is part of the result's identity"
     );
     let current = ProjectSimulationResults::from(ProjectSimulationResultsData {
-        runs: vec![finished],
+        runs: vec![finished].into(),
         next_run_id: 1,
         ..Default::default()
     });
@@ -249,7 +249,7 @@ fn the_task_that_ended_the_run_survives_the_project_file() {
         finish.task = rspice_core::ModelFinishTask::Stop;
     }
     let project = ProjectSimulationResults::from(ProjectSimulationResultsData {
-        runs: vec![run],
+        runs: vec![run].into(),
         next_run_id: 1,
         ..Default::default()
     });

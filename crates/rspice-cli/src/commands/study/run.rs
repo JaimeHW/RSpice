@@ -455,7 +455,8 @@ fn run_point(
     let results = ProjectSimulationResults::from(ProjectSimulationResultsData {
         runs: vec![ProjectSimulationRun::from_run(&run, |waveform| {
             ProjectWaveformData::from_waveform(waveform, String::new(), true)
-        })],
+        })]
+        .into(),
         next_run_id: 1,
         ..Default::default()
     });

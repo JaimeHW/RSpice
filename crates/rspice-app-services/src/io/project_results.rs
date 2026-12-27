@@ -10,7 +10,7 @@ thread_local! {
 }
 
 pub fn capture_simulation_results(state: &SimulationState) -> ProjectSimulationResults {
-    if state.retained.runs.is_empty() {
+    if state.retained.runs.is_empty() && state.retained.left_out_runs.is_empty() {
         // Clearing datasets preserves both their allocation history and
         // the project's retention decision across save and session restore.
         return capture_simulation_results_without_runs(state);
@@ -25,7 +25,7 @@ pub fn capture_simulation_results(state: &SimulationState) -> ProjectSimulationR
 /// for a dirty check, which reads no signal. Never a file's results: it does
 /// not validate.
 pub fn capture_simulation_result_headers(state: &SimulationState) -> ProjectSimulationResults {
-    if state.retained.runs.is_empty() {
+    if state.retained.runs.is_empty() && state.retained.left_out_runs.is_empty() {
         return capture_simulation_results_without_runs(state);
     }
     with_runs(
@@ -41,7 +41,7 @@ pub fn capture_simulation_result_headers(state: &SimulationState) -> ProjectSimu
 
 fn with_runs(state: &SimulationState, runs: Vec<ProjectSimulationRun>) -> ProjectSimulationResults {
     ProjectSimulationResultsData {
-        runs,
+        runs: ProjectRuns::new(runs, state.retained.left_out_runs.clone()),
         imported_transient_checkpoints: state.retained.imported_transient_checkpoints.clone(),
         next_run_id: next_run_id(state),
         retained_dataset_limit: state.retained.retained_dataset_limit,
@@ -52,7 +52,12 @@ fn with_runs(state: &SimulationState, runs: Vec<ProjectSimulationRun>) -> Projec
         overlay_dataset_ids: state.view.overlay_dataset_ids.clone(),
         executed_decks: ProjectExecutedDecks::from_archive(
             &state.retained.executed_decks,
-            state.retained.runs.iter().map(|run| run.id),
+            state
+                .retained
+                .runs
+                .iter()
+                .map(|run| run.id)
+                .chain(state.retained.left_out_runs.iter().filter_map(|run| run.id)),
         ),
         ..ProjectSimulationResultsData::default()
     }
@@ -148,11 +153,77 @@ pub fn restore_simulation_results(
         data.active_analysis_sequence,
         data.overlay_dataset_ids,
     );
-    // After the history, because restoring it drops whatever decks this
-    // session was holding for a different project.
+    // After the history, because restoring it drops whatever decks and
+    // records this session was holding for a different project.
+    state.retained.left_out_runs = data.left_out;
     state.retained.executed_decks = data.executed_decks;
     state.retained.imported_transient_checkpoints = data.imported_transient_checkpoints;
     Ok(())
+}
+
+/// Put back into the history each run `file`, the project's file, holds that
+/// the history lacks without having deleted it, and the names of those put
+/// back. A run leaves the file only for a deletion the history records.
+pub fn keep_runs_of_file(
+    file: &ProjectSimulationResults,
+    state: &mut SimulationState,
+) -> Vec<String> {
+    let retained = &state.retained;
+    let held =
+        |id: &rspice_vocabulary::product::RunId| retained.runs.iter().any(|run| run.run_id == *id);
+    let left_out: Vec<LeftOutRun> = file
+        .runs
+        .left_out
+        .iter()
+        .filter(|record| {
+            !record.run_id.as_ref().is_some_and(held)
+                && !retained
+                    .left_out_runs
+                    .iter()
+                    .chain(&retained.deleted_left_out_runs)
+                    .any(|known| known.is_of_the_same_run_as(record))
+        })
+        .cloned()
+        .collect();
+    let missing: Vec<&ProjectSimulationRun> = file
+        .runs
+        .iter()
+        .filter(|run| {
+            run.run_id
+                .as_ref()
+                .is_some_and(|id| !held(id) && !retained.runs.deleted().contains(id))
+        })
+        .collect();
+    if missing.is_empty() && left_out.is_empty() {
+        return Vec::new();
+    }
+    state.retained.left_out_runs.extend(left_out);
+    state.retained.next_run_id = state.retained.next_run_id.max(file.next_run_id);
+    let names = missing.iter().map(|run| run.label.clone()).collect();
+    let decks = file
+        .executed_decks
+        .clone()
+        .into_archive()
+        .unwrap_or_default();
+    let decks = missing
+        .iter()
+        .map(|run| run.id)
+        .chain(state.retained.left_out_runs.iter().filter_map(|run| run.id))
+        .filter(|id| state.retained.executed_decks.get(*id).is_none())
+        .filter_map(|id| decks.get(id).cloned())
+        .collect();
+    let mut runs = Vec::with_capacity(missing.len());
+    for run in missing {
+        match restore_project_run(run.clone()) {
+            Ok(run) => runs.push(run),
+            Err(reason) => state
+                .retained
+                .left_out_runs
+                .extend(LeftOutRun::refused(run, reason)),
+        }
+    }
+    state.put_runs_back(runs, decks);
+    names
 }
 /// Restore one run from its project record, exactly as a project restores
 /// each run of its history.

@@ -203,6 +203,29 @@ impl ProjectExecutedDecks {
         rspice_results::executed_deck::ExecutedDeckArchive::restore(records)
     }
 
+    /// Keep the decks of the runs in `run_sequences` that read, one a run, with the sources
+    /// they name and no other.
+    pub(super) fn retain_readable(&mut self, run_sequences: &HashSet<u64>) {
+        let mut owners = HashSet::new();
+        let count = self.sources.len();
+        self.runs.retain(|deck| {
+            run_sequences.contains(&deck.run_id)
+                && !deck.points.is_empty()
+                && deck.points.iter().all(|point| point.source < count)
+                && owners.insert(deck.run_id)
+        });
+        let mut kept = vec![None; count];
+        let mut sources = Vec::new();
+        for point in self.runs.iter_mut().flat_map(|deck| &mut deck.points) {
+            let at = *kept[point.source].get_or_insert_with(|| {
+                sources.push(self.sources[point.source].clone());
+                sources.len() - 1
+            });
+            point.source = at;
+        }
+        self.sources = sources;
+    }
+
     /// What a persisted executed-deck set has to be before it is installed.
     ///
     /// The size and count ceilings are re-applied by

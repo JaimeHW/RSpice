@@ -14,6 +14,8 @@ workspace = true
 project-results = [
     "dep:rspice-core", "dep:rspice-design-model",
     "dep:rspice-model-library", "dep:rspice-results", "dep:uuid",
+    # A run that does not read is kept as the file wrote it.
+    "serde_json/raw_value",
 ]
 result-validation-observation = ["project-results"]
 # Hidden helpers that only the dependents' tests call.

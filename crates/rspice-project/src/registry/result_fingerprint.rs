@@ -126,7 +126,7 @@ mod tests {
 
         let history = |run: ProjectSimulationRun| {
             ProjectSimulationResults::from(ProjectSimulationResultsData {
-                runs: vec![run],
+                runs: vec![run].into(),
                 ..ProjectSimulationResultsData::default()
             })
         };

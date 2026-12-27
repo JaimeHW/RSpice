@@ -50,6 +50,7 @@ struct CachedHeaders {
 #[derive(Debug, Clone)]
 struct ResultKey {
     history: RunHistoryRevision,
+    left_out_runs: Vec<rspice_formats::project_results::LeftOutRun>,
     decks: ExecutedDeckArchive,
     imported_transient_checkpoints:
         rspice_results::transient_checkpoint::TransientCheckpointLibrary,
@@ -65,6 +66,7 @@ impl ResultKey {
     fn of(state: &SimulationState) -> Self {
         Self {
             history: state.retained.runs.revision(),
+            left_out_runs: state.retained.left_out_runs.clone(),
             decks: state.retained.executed_decks.clone(),
             imported_transient_checkpoints: state.retained.imported_transient_checkpoints.clone(),
             next_run_id: state.retained.next_run_id,
@@ -82,6 +84,7 @@ impl ResultKey {
             retained:
                 crate::state::RetainedSimulationState {
                     runs,
+                    left_out_runs,
                     executed_decks,
                     imported_transient_checkpoints,
                     next_run_id,
@@ -103,6 +106,7 @@ impl ResultKey {
                     // documents before anything that may prune.
                     held_by_documents: _,
                     // Runtime: restorable until the project closes, never saved.
+                    deleted_left_out_runs: _,
                     deleted_runs: _,
                     deleted_decks: _,
                 },
@@ -153,6 +157,7 @@ impl ResultKey {
                 },
         } = state;
         self.history == runs.revision()
+            && self.left_out_runs == *left_out_runs
             && self.decks.shares_content_with(executed_decks)
             && self
                 .imported_transient_checkpoints

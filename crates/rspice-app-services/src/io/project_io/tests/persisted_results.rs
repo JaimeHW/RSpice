@@ -381,8 +381,36 @@ fn manual_deck_result_provenance_round_trips_without_a_simulation_plan() {
     assert_eq!(provenance.prepared_snapshot_digest(), snapshot);
 }
 
+/// Why the file `project` is saved to keeps its one run only as a record left
+/// out. The save goes ahead, and the file opens again with the record in it.
+fn why_its_run_is_refused(project: &ProjectSnapshot) -> String {
+    let refused = project
+        .file
+        .savable()
+        .expect("a run never keeps the project from being saved")
+        .refused_runs;
+    let [refused] = refused.as_slice() else {
+        panic!("one run is refused: {refused:?}");
+    };
+    assert!(refused.kept, "its record is in the file");
+    let text = serialize_project_file(project).expect("the project serializes");
+    let opened = load_project_text(&text, None)
+        .expect("the project opens")
+        .file
+        .simulation_results;
+    assert!(opened.runs.is_empty());
+    let [left_out] = opened.runs.left_out.as_slice() else {
+        panic!("one record is left out: {:?}", opened.runs.left_out);
+    };
+    assert_eq!(left_out.run_id, refused.run_id);
+    assert_eq!(left_out.reason, refused.reason);
+    refused.reason.clone()
+}
+
+/// A run whose results the plan does not account for never keeps the project
+/// from being saved: the save names it, and the file keeps its record.
 #[test]
-fn project_save_requires_result_provenance_to_be_closed_over_plan_or_tombstones() {
+fn a_run_its_plan_does_not_account_for_is_named_by_the_save_and_kept() {
     let mut project = project_with_execution_context();
     let plan = project
         .file
@@ -440,9 +468,7 @@ fn project_save_requires_result_provenance_to_be_closed_over_plan_or_tombstones(
         .tasks[0]
         .source_revision = future_source_revision;
     assert!(
-        serialize_project_file(&future_revision)
-            .expect_err("result revision beyond the retained plan must block save")
-            .to_string()
+        why_its_run_is_refused(&future_revision)
             .contains("outside the retained analysis revision interval")
     );
 
@@ -460,9 +486,7 @@ fn project_save_requires_result_provenance_to_be_closed_over_plan_or_tombstones(
         .tasks[0]
         .source_instance_id = orphaned_source_id;
     assert!(
-        serialize_project_file(&missing)
-            .expect_err("orphaned prepared result must block save")
-            .to_string()
+        why_its_run_is_refused(&missing)
             .contains("absent from the persisted plan and its tombstones")
     );
 
@@ -505,9 +529,7 @@ fn project_save_requires_result_provenance_to_be_closed_over_plan_or_tombstones(
         .tasks[0]
         .source_revision = removed_revision;
     assert!(
-        serialize_project_file(&at_removal)
-            .expect_err("a result cannot be produced at the removal revision")
-            .to_string()
+        why_its_run_is_refused(&at_removal)
             .contains("outside the retained analysis revision interval")
     );
 
@@ -522,16 +544,11 @@ fn project_save_requires_result_provenance_to_be_closed_over_plan_or_tombstones(
         .expect("stable plan")
         .remove(source_id, Vec::new())
         .expect("remove without retained run");
-    assert!(
-        serialize_project_file(&unretained)
-            .expect_err("tombstone must retain the exact historical run")
-            .to_string()
-            .contains("is not retained by its tombstone")
-    );
+    assert!(why_its_run_is_refused(&unretained).contains("is not retained by its tombstone"));
 }
 
 #[test]
-fn project_save_rejects_result_revision_before_source_creation() {
+fn a_run_from_before_its_analysis_existed_is_named_by_the_save_and_kept() {
     let mut project = project_with_execution_context();
     let (source_id, plan_id, created_revision) = {
         let plan = project
@@ -573,12 +590,10 @@ fn project_save_rejects_result_revision_before_source_creation() {
     simulation.retained.next_run_id = 36;
     project.file.simulation_results = crate::io::capture_simulation_results(&simulation);
 
-    let error = serialize_project_file(&project)
-        .expect_err("source cannot own results from before it existed")
-        .to_string();
+    let reason = why_its_run_is_refused(&project);
     assert!(
-        error.contains("outside the retained analysis revision interval"),
-        "{error}"
+        reason.contains("outside the retained analysis revision interval"),
+        "{reason}"
     );
 }
 
