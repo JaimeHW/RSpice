@@ -84,11 +84,7 @@ fn schematic_for_workspace(
     }
     // Views from read-only libraries open for inspection, never for edit —
     // the docbar banner explains and every edit path checks this flag.
-    schematic.session.read_only = model.safe_mode.project_read_only()
-        || model
-            .library_manager
-            .get_library(&reference.library)
-            .is_some_and(|library| library.read_only);
+    schematic.session.read_only = model.drawing_read_only(reference);
     schematic
 }
 

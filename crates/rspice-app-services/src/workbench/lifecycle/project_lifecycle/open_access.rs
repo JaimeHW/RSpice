@@ -39,7 +39,7 @@ pub(super) fn claim(state: &mut LifecycleParts<'_>) {
         .filter(|lease| lease.covers(&path));
     let access = access_at(&path, held);
     state.platform.project_lifecycle.open_lease = access.lease;
-    state.model.safe_mode.opened_read_only = access.read_only;
+    state.model.set_opened_read_only(access.read_only);
     if let Some(warning) = access.warning {
         state
             .model
@@ -51,7 +51,7 @@ pub(super) fn claim(state: &mut LifecycleParts<'_>) {
 /// one open now has no file.
 pub(super) fn release(state: &mut LifecycleParts<'_>) {
     state.platform.project_lifecycle.open_lease = None;
-    state.model.safe_mode.opened_read_only = None;
+    state.model.set_opened_read_only(None);
 }
 
 /// After a save: the file was written, so this window can write it. A save
@@ -59,7 +59,7 @@ pub(super) fn release(state: &mut LifecycleParts<'_>) {
 /// over a file another window has open writes it all the same, as the
 /// reader chose.
 pub(super) fn follow_save(state: &mut LifecycleParts<'_>) {
-    state.model.safe_mode.opened_read_only = None;
+    state.model.set_opened_read_only(None);
     let Some(path) = bound_path(state) else {
         state.platform.project_lifecycle.open_lease = None;
         return;
@@ -85,7 +85,7 @@ pub fn open_anyway(state: &mut dyn LifecycleSourceMut) -> bool {
     else {
         return false;
     };
-    state.model.safe_mode.opened_read_only = None;
+    state.model.set_opened_read_only(None);
     let lease = bound_path(state).and_then(|path| try_lease(&path));
     let taken = lease.is_some();
     state.platform.project_lifecycle.open_lease = lease.map(Rc::new);

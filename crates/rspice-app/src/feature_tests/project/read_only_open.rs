@@ -123,9 +123,17 @@ fn a_project_in_a_folder_that_cannot_be_written_opens_read_only_and_says_why() {
         "read-only-folder-kept",
     );
     let kept = writable.join(PROJECT);
+    assert!(
+        app.state.model.schematic_edit_read_only(),
+        "the sheet of a read-only project is locked"
+    );
     assert!(app.state.save_project_as_to_path(&kept));
     assert_eq!(app.state.model.safe_mode.opened_read_only, None);
     assert!(!app.state.model.safe_mode.project_read_only());
+    assert!(
+        !app.state.model.schematic_edit_read_only(),
+        "the sheet takes a part once it can be saved"
+    );
     assert!(!painted(&shown(&mut app)).contains("Opened read-only"));
     drop(denied);
 }
@@ -152,6 +160,31 @@ fn a_project_file_marked_read_only_opens_read_only() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&path, permissions).unwrap();
+}
+
+/// The sheet follows the project it belongs to, whichever project was open
+/// before it: one that can be written is drawn in, one that cannot is not.
+#[test]
+fn a_sheet_is_locked_only_in_a_project_open_read_only() {
+    let writable = closed_project("sheet-writable").join(PROJECT);
+    let locked = closed_project("sheet-locked").join(PROJECT);
+    let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&locked, permissions.clone()).unwrap();
+
+    let mut app = RSpiceApp::test_instance();
+    for (path, takes_a_part) in [(&writable, true), (&locked, false), (&writable, true)] {
+        assert!(app.state.load_project_from_path(path));
+        assert_eq!(
+            app.state.model.schematic_edit_read_only(),
+            !takes_a_part,
+            "{}",
+            path.display()
+        );
+    }
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&locked, permissions).unwrap();
 }
 
 /// A project open read-only greys Save, and New deck on the Netlist page,
@@ -294,6 +327,10 @@ fn a_second_window_is_told_who_has_the_project_and_opens_it_read_only() {
     app_frame(&ctx, &mut second, click_on(&output, "Open anyway"));
     assert_eq!(second.state.model.safe_mode.opened_read_only, None);
     assert!(!second.state.model.safe_mode.project_read_only());
+    assert!(
+        !second.state.model.schematic_edit_read_only(),
+        "the sheet is unlocked with the project"
+    );
     assert!(!painted(&app_frame(&ctx, &mut second, Vec::new())).contains("Opened read-only"));
 
     // Once the first window lets the project go, a window that opens it

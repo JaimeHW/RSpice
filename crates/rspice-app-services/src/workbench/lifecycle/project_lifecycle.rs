@@ -868,7 +868,7 @@ pub fn reset_for_new_project(state: &mut dyn LifecycleSourceMut) {
         authority,
         ..ProjectLifecycleState::default()
     };
-    state.model.safe_mode.opened_read_only = None;
+    state.model.set_opened_read_only(None);
     state
         .platform
         .project_lifecycle
@@ -908,7 +908,7 @@ pub fn mark_project_closed(state: &mut dyn LifecycleSourceMut) {
         authority,
         ..ProjectLifecycleState::default()
     };
-    state.model.safe_mode.opened_read_only = None;
+    state.model.set_opened_read_only(None);
     state
         .platform
         .project_lifecycle

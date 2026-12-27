@@ -6,7 +6,8 @@
 
 use rspice_schematic_editor::requests::EditorRequestSource;
 
-use crate::state::{SchematicDocumentPolicy, SchematicSnapshot, Selection};
+use crate::state::write_policy::OpenedReadOnly;
+use crate::state::{CellViewRef, SchematicDocumentPolicy, SchematicSnapshot, Selection};
 
 use crate::workbench::app_state::model::Model;
 
@@ -57,6 +58,41 @@ impl Model {
         } else {
             None
         }
+    }
+
+    /// Whether the drawing of `view` takes no edit: the project is read-only,
+    /// the view's library is, or somebody else in a live session holds it.
+    pub fn drawing_read_only(&self, view: &CellViewRef) -> bool {
+        self.safe_mode.project_read_only()
+            || self
+                .library_manager
+                .get_library(&view.library)
+                .is_some_and(|library| library.read_only)
+            || self
+                .live_write_locks
+                .schematic_views
+                .contains_key(&view.key())
+    }
+
+    /// Set why this window does not write the open project, `None` once it
+    /// does. Every edit of a drawing asks the drawing, which holds the answer
+    /// it was opened with, so each drawing already open takes the new one.
+    pub fn set_opened_read_only(&mut self, why: Option<OpenedReadOnly>) {
+        self.safe_mode.opened_read_only = why;
+        let mut answers = std::collections::HashMap::new();
+        for key in self.workspace.content.schematic_buffers.keys() {
+            if let Some(view) = CellViewRef::from_key(key) {
+                answers.insert(key.clone(), self.drawing_read_only(&view));
+            }
+        }
+        self.workspace
+            .for_each_schematic_editor_mut(|key, drawing| {
+                if let Some(read_only) = answers.get(key) {
+                    drawing.session.read_only = *read_only;
+                }
+            });
+        self.schematic.session.read_only =
+            self.drawing_read_only(&self.workspace.content.active_schematic_reference());
     }
 
     /// Single late-bound authority for every schematic mutation surface.

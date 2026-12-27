@@ -64,7 +64,7 @@ pub fn follow(state: &mut dyn LifecycleSourceMut) {
         state.model.safe_mode.opened_read_only,
         Some(OpenedReadOnly::OpenElsewhere { .. })
     ) {
-        state.model.safe_mode.opened_read_only = None;
+        state.model.set_opened_read_only(None);
     }
     OPEN_LOCK.with(|lock| *lock.borrow_mut() = open.map(|id| (id, OpenLock::Asking)));
     if let Some(binding_id) = open {
@@ -94,7 +94,7 @@ pub fn open_anyway(state: &mut dyn LifecycleSourceMut) -> bool {
     ) {
         return false;
     }
-    state.model.safe_mode.opened_read_only = None;
+    state.model.set_opened_read_only(None);
     if let Some(binding_id) = open_binding(state) {
         OPEN_LOCK.with(|lock| *lock.borrow_mut() = Some((binding_id, OpenLock::Asking)));
         ask(binding_id, true);
@@ -138,8 +138,9 @@ fn answer(
             OpenLock::Anyway
         }
         BrowserOpenLockAttempt::HeldElsewhere => {
-            state.model.safe_mode.opened_read_only =
-                Some(OpenedReadOnly::OpenElsewhere { holder: None });
+            state
+                .model
+                .set_opened_read_only(Some(OpenedReadOnly::OpenElsewhere { holder: None }));
             OpenLock::Elsewhere
         }
         BrowserOpenLockAttempt::Unavailable => OpenLock::Unavailable,
