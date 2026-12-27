@@ -1,14 +1,22 @@
-//! The BSIM3 (LEVEL=8 and 49) and BSIM4 (LEVEL=14 and 54) parameters.
+//! The BSIM3 (LEVEL=8, 9 and 49) and BSIM4 (LEVEL=14 and 54) parameters.
 //! Defaults are the native devices'; meanings and units are the BSIM
 //! family's own, from the Verilog-A sources of its later releases.
 
 use super::{ModelParameterDefault, given, p};
 
+// The final entries of each polarity are the geometry parameters
+// absent from Xyce's MOSFET_B3. Keep one shared table for all other rows.
+pub(super) const NGSPICE_GEOMETRY: &[&str] = &[
+    "ACM", "CALCACM", "XL", "XW", "HDIF", "LDIF", "LD", "RD", "RS", "RDC", "RSC", "WMLT",
+];
+
+pub(super) const fn xyce_bsim3(rows: &[ModelParameterDefault]) -> &[ModelParameterDefault] {
+    rows.split_at(rows.len() - NGSPICE_GEOMETRY.len()).0
+}
+
 pub(super) const BSIM3_N: &[ModelParameterDefault] = &[
     p("MOBMOD", 1.0, "", "mobility model selector"),
     p("CAPMOD", 3.0, "", "capacitance model selector"),
-    p("ACM", 0.0, "", "area calculation method selector for the source and drain junctions"),
-    p("CALCACM", 0.0, "", "whether the junction areas and perimeters are computed under ACM 12"),
     p("NOIMOD", 1.0, "", "noise model selector"),
     p("NQSMOD", 0.0, "", "0: turn off NQS model; 1: NQS gate resistance (with gi node); 2: NQS charge deficit model from BSIM4 (with q node)"),
     p("ACNQSMOD", 0.0, "", "AC small-signal non-quasi-static model selector"),
@@ -125,16 +133,6 @@ pub(super) const BSIM3_N: &[ModelParameterDefault] = &[
     p("TPB", 0.0, "V/K", "temperature coefficient for PBS/PBD"),
     p("TPBSW", 0.0, "V/K", "temperature coefficient for PBSWS/PBSWD"),
     p("TPBSWG", 0.0, "V/K", "temperature coefficient of pbswgs"),
-    p("XL", 0.0, "m", "L offset for channel length due to mask/etch effect"),
-    p("XW", 0.0, "m", "W offset for channel width due to mask/etch effect"),
-    p("HDIF", 0.0, "m", "length of the heavily doped diffusion, for ACM"),
-    p("LDIF", 0.0, "m", "length of the lightly doped diffusion, for ACM"),
-    p("LD", 0.0, "m", "lateral diffusion, for ACM"),
-    p("RD", 0.0, "Ω", "drain resistance, for ACM"),
-    p("RS", 0.0, "Ω", "source resistance, for ACM"),
-    p("RDC", 0.0, "Ω", "drain contact resistance"),
-    p("RSC", 0.0, "Ω", "source contact resistance"),
-    p("WMLT", 1.0, "", "width shrinking parameter"),
     p("XPART", 0.0, "", "channel charge partition: 0 for 40/60, 0.5 for 50/50, 1 for 0/100"),
     p("RSH", 0.0, "Ω/sq", "source and drain sheet resistance"),
     p("JS", 0.0001, "A/m²", "bottom junction saturation current density"),
@@ -165,13 +163,24 @@ pub(super) const BSIM3_N: &[ModelParameterDefault] = &[
     p("AF", 1.0, "", "flicker noise exponent"),
     p("KF", 0.0, "", "flicker noise coefficient"),
     p("LINTNOI", 0.0, "m", "length reduction parameter offset"),
+    // ngspice geometry extensions (see xyce_bsim3 above).
+    p("ACM", 0.0, "", "area calculation method selector for the source and drain junctions"),
+    p("CALCACM", 0.0, "", "whether the junction areas and perimeters are computed under ACM 12"),
+    p("XL", 0.0, "m", "L offset for channel length due to mask/etch effect"),
+    p("XW", 0.0, "m", "W offset for channel width due to mask/etch effect"),
+    p("HDIF", 0.0, "m", "length of the heavily doped diffusion, for ACM"),
+    p("LDIF", 0.0, "m", "length of the lightly doped diffusion, for ACM"),
+    p("LD", 0.0, "m", "lateral diffusion, for ACM"),
+    p("RD", 0.0, "Ω", "drain resistance, for ACM"),
+    p("RS", 0.0, "Ω", "source resistance, for ACM"),
+    p("RDC", 0.0, "Ω", "drain contact resistance"),
+    p("RSC", 0.0, "Ω", "source contact resistance"),
+    p("WMLT", 1.0, "", "width shrinking parameter"),
 ];
 
 pub(super) const BSIM3_P: &[ModelParameterDefault] = &[
     p("MOBMOD", 1.0, "", "mobility model selector"),
     p("CAPMOD", 3.0, "", "capacitance model selector"),
-    p("ACM", 0.0, "", "area calculation method selector for the source and drain junctions"),
-    p("CALCACM", 0.0, "", "whether the junction areas and perimeters are computed under ACM 12"),
     p("NOIMOD", 1.0, "", "noise model selector"),
     p("NQSMOD", 0.0, "", "0: turn off NQS model; 1: NQS gate resistance (with gi node); 2: NQS charge deficit model from BSIM4 (with q node)"),
     p("ACNQSMOD", 0.0, "", "AC small-signal non-quasi-static model selector"),
@@ -288,16 +297,6 @@ pub(super) const BSIM3_P: &[ModelParameterDefault] = &[
     p("TPB", 0.0, "V/K", "temperature coefficient for PBS/PBD"),
     p("TPBSW", 0.0, "V/K", "temperature coefficient for PBSWS/PBSWD"),
     p("TPBSWG", 0.0, "V/K", "temperature coefficient of pbswgs"),
-    p("XL", 0.0, "m", "L offset for channel length due to mask/etch effect"),
-    p("XW", 0.0, "m", "W offset for channel width due to mask/etch effect"),
-    p("HDIF", 0.0, "m", "length of the heavily doped diffusion, for ACM"),
-    p("LDIF", 0.0, "m", "length of the lightly doped diffusion, for ACM"),
-    p("LD", 0.0, "m", "lateral diffusion, for ACM"),
-    p("RD", 0.0, "Ω", "drain resistance, for ACM"),
-    p("RS", 0.0, "Ω", "source resistance, for ACM"),
-    p("RDC", 0.0, "Ω", "drain contact resistance"),
-    p("RSC", 0.0, "Ω", "source contact resistance"),
-    p("WMLT", 1.0, "", "width shrinking parameter"),
     p("XPART", 0.0, "", "channel charge partition: 0 for 40/60, 0.5 for 50/50, 1 for 0/100"),
     p("RSH", 0.0, "Ω/sq", "source and drain sheet resistance"),
     p("JS", 0.0001, "A/m²", "bottom junction saturation current density"),
@@ -328,6 +327,19 @@ pub(super) const BSIM3_P: &[ModelParameterDefault] = &[
     p("AF", 1.0, "", "flicker noise exponent"),
     p("KF", 0.0, "", "flicker noise coefficient"),
     p("LINTNOI", 0.0, "m", "length reduction parameter offset"),
+    // ngspice geometry extensions (see xyce_bsim3 above).
+    p("ACM", 0.0, "", "area calculation method selector for the source and drain junctions"),
+    p("CALCACM", 0.0, "", "whether the junction areas and perimeters are computed under ACM 12"),
+    p("XL", 0.0, "m", "L offset for channel length due to mask/etch effect"),
+    p("XW", 0.0, "m", "W offset for channel width due to mask/etch effect"),
+    p("HDIF", 0.0, "m", "length of the heavily doped diffusion, for ACM"),
+    p("LDIF", 0.0, "m", "length of the lightly doped diffusion, for ACM"),
+    p("LD", 0.0, "m", "lateral diffusion, for ACM"),
+    p("RD", 0.0, "Ω", "drain resistance, for ACM"),
+    p("RS", 0.0, "Ω", "source resistance, for ACM"),
+    p("RDC", 0.0, "Ω", "drain contact resistance"),
+    p("RSC", 0.0, "Ω", "source contact resistance"),
+    p("WMLT", 1.0, "", "width shrinking parameter"),
 ];
 
 pub(super) const BSIM4_N: &[ModelParameterDefault] = &[

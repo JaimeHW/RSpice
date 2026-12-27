@@ -365,28 +365,44 @@ pub const DEVICE_MODEL_DEFAULTS: &[DeviceModelDefaults] = &[
         Some(49),
         "N-channel MOSFET (BSIM3, level 49)",
         bsim::BSIM3_N,
-    ),
+    )
+    .only_in(&[SpiceDialect::BestAvailable, SpiceDialect::Ngspice]),
     device(
         "PMOS",
         Some(49),
         "P-channel MOSFET (BSIM3, level 49)",
         bsim::BSIM3_P,
-    ),
+    )
+    .only_in(&[SpiceDialect::BestAvailable, SpiceDialect::Ngspice]),
+    device(
+        "NMOS",
+        Some(49),
+        "N-channel MOSFET (BSIM3, level 49)",
+        bsim::xyce_bsim3(bsim::BSIM3_N),
+    )
+    .only_in(&[SpiceDialect::Xyce]),
+    device(
+        "PMOS",
+        Some(49),
+        "P-channel MOSFET (BSIM3, level 49)",
+        bsim::xyce_bsim3(bsim::BSIM3_P),
+    )
+    .only_in(&[SpiceDialect::Xyce]),
     device(
         "NMOS",
         Some(9),
         "N-channel MOSFET (BSIM3, level 9)",
-        bsim::BSIM3_N,
+        bsim::xyce_bsim3(bsim::BSIM3_N),
     )
     .only_in(&[SpiceDialect::Xyce]),
     device(
         "PMOS",
         Some(9),
         "P-channel MOSFET (BSIM3, level 9)",
-        bsim::BSIM3_P,
+        bsim::xyce_bsim3(bsim::BSIM3_P),
     )
     .only_in(&[SpiceDialect::Xyce]),
-    // Xyce registers BSIM3 at LEVEL=9 and 49, never 8.,
+    // Xyce registers BSIM3 at LEVEL=9 and 49, never 8.
     device(
         "NMOS",
         Some(8),
@@ -636,6 +652,28 @@ mod tests {
             );
         }
         assert!(seen.contains(&("NMOS", Some(54))));
+    }
+
+    #[test]
+    fn bsim3_offers_only_the_geometry_parameters_of_the_dialect() {
+        for kind in ["NMOS", "PMOS"] {
+            let full = card_defaults(kind, Some(49)).unwrap();
+            for name in bsim::NGSPICE_GEOMETRY {
+                assert!(full.parameter(name).is_some(), "{kind} {name}");
+            }
+            for level in [9, 49] {
+                let xyce = card_defaults_in(kind, Some(level), SpiceDialect::Xyce).unwrap();
+                for row in full.parameters {
+                    let supported = !bsim::NGSPICE_GEOMETRY.contains(&row.name);
+                    assert_eq!(
+                        xyce.parameter(row.name),
+                        supported.then_some(row),
+                        "{kind} {}",
+                        row.name
+                    );
+                }
+            }
+        }
     }
 
     #[test]

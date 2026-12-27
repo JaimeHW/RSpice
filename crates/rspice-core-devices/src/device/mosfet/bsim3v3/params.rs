@@ -399,9 +399,13 @@ impl Bsim3v3Model {
         selector(p, "CALCACM", 0, &[0, 1])?;
         // Xyce 7.10 MOSFET_B3 ignores ACM and does not shift drawn
         // dimensions by XL or XW. Still validate authored selectors above.
-        let (acm_mod, xl, xw) = match equation_set {
-            Bsim3v3EquationSet::XyceV322 => (0, 0.0, 0.0),
-            Bsim3v3EquationSet::NgspiceV330 => (acm_mod, val(p, "XL", 0.0), val(p, "XW", 0.0)),
+        let acm_param = |key, default| match equation_set {
+            Bsim3v3EquationSet::XyceV322 => default,
+            Bsim3v3EquationSet::NgspiceV330 => val(p, key, default),
+        };
+        let acm_mod = match equation_set {
+            Bsim3v3EquationSet::XyceV322 => 0,
+            Bsim3v3EquationSet::NgspiceV330 => acm_mod,
         };
         let noi_mod = selector(p, "NOIMOD", 1, &[1, 2, 3, 4, 5, 6])?;
         let nqs_mod = selector_reset_to_default(p, "NQSMOD", 0, &[0, 1])?;
@@ -466,7 +470,7 @@ impl Bsim3v3Model {
             mob_mod,
             cap_mod,
             acm_mod,
-            acm_mod_value: val(p, "ACM", 0.0),
+            acm_mod_value: Value::from(acm_mod),
             noi_mod,
             nqs_mod,
             acnqs_mod,
@@ -616,16 +620,16 @@ impl Bsim3v3Model {
             tpbsw: val(p, "TPBSW", 0.0),
             tpbswg: val(p, "TPBSWG", 0.0),
 
-            xl,
-            xw,
-            hdif: val(p, "HDIF", 0.0),
-            ldif: val(p, "LDIF", 0.0),
-            ld: val(p, "LD", 0.0),
-            rd: val(p, "RD", 0.0),
-            rs: val(p, "RS", 0.0),
-            rdc: val(p, "RDC", 0.0),
-            rsc: val(p, "RSC", 0.0),
-            wmlt: val(p, "WMLT", 1.0),
+            xl: acm_param("XL", 0.0),
+            xw: acm_param("XW", 0.0),
+            hdif: acm_param("HDIF", 0.0),
+            ldif: acm_param("LDIF", 0.0),
+            ld: acm_param("LD", 0.0),
+            rd: acm_param("RD", 0.0),
+            rs: acm_param("RS", 0.0),
+            rdc: acm_param("RDC", 0.0),
+            rsc: acm_param("RSC", 0.0),
+            wmlt: acm_param("WMLT", 1.0),
 
             tnom,
             cgso,
