@@ -3522,6 +3522,8 @@ pub enum DigitalProcessKind {
     AlwaysFf,
     AlwaysComb,
     AlwaysLatch,
+    /// Runs once, in zero time, at normal termination (section 9.2.3).
+    Final,
 }
 
 impl DigitalProcessKind {
@@ -3532,6 +3534,7 @@ impl DigitalProcessKind {
             Self::AlwaysFf => "always_ff",
             Self::AlwaysComb => "always_comb",
             Self::AlwaysLatch => "always_latch",
+            Self::Final => "final",
         }
     }
 }

@@ -3001,6 +3001,7 @@ fn lower_process(
             DigitalProcessKind::Always
         }
         AstKind::Initial => DigitalProcessKind::Initial,
+        AstKind::Final => DigitalProcessKind::Final,
     };
 
     let entry = lowerer.builder.create_block();

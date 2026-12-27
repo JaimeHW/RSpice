@@ -1609,6 +1609,7 @@ mod checks;
 mod defparam;
 mod delays;
 mod files;
+mod finals;
 mod hierarchical;
 mod overrides;
 mod packages;

@@ -1195,6 +1195,14 @@ fn execute_testbench(
         release(host.drain_hdl_output());
         end_tick = next;
     }
+    let at_ceiling = end == HdlTestbenchEnd::TickCeiling;
+    if host.finals_pending() && (!at_ceiling || control.end_tick.is_some()) {
+        poll()?;
+        if at_ceiling {
+            end_tick = ceiling;
+        }
+        host.run_final_processes(end_tick, resolution.ticks_to_seconds(end_tick)?)?;
+    }
     let finish = host.hdl_finish().cloned();
     if let Some(finish) = &finish {
         end_tick = finish.tick;
@@ -1205,7 +1213,11 @@ fn execute_testbench(
         };
     }
     let end_seconds = resolution.ticks_to_seconds(end_tick)?;
-    host.end_hdl_run(end_tick, end_seconds);
+    if at_ceiling && control.end_tick.is_none() {
+        host.close_segment_dump(end_tick, end_seconds);
+    } else {
+        host.end_hdl_run(end_tick, end_seconds);
+    }
     release(host.drain_hdl_output());
     let severities = host.hdl_severities();
     Ok(HdlTestbenchReport {

@@ -15869,9 +15869,14 @@ impl Engine {
         };
         #[cfg(feature = "veriloga")]
         {
-            // The checkpoint above is the state still running at `t`; the
-            // closing line ends this run's dump only.
-            circuit.end_mixed_digital_run(t)?;
+            // A retained checkpoint before the authored stop is a segment
+            // boundary. Its dump closes here, but the resumed design owns
+            // the final procedures and the accumulated coverage.
+            let before_stop = final_checkpoint_retention.is_retained()
+                && netlist.analyses.iter().any(|analysis| {
+                    matches!(analysis, AnalysisCommand::Tran { stop, .. } if requested_stop < *stop)
+                });
+            circuit.end_mixed_digital_run(t, state_capture.is_none() && !before_stop)?;
             // A run that captures its state serves another analysis, or is
             // one segment of a longer run, and neither is a whole transient.
             if state_capture.is_none() {

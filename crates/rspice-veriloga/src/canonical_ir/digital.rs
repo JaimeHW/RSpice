@@ -999,6 +999,8 @@ pub enum DigitalProcessKind {
     ///
     /// [`CfgValueKind::DigitalDriverWrite`]: super::cfg::CfgValueKind::DigitalDriverWrite
     ContinuousAssign,
+    /// SystemVerilog zero-time procedure invoked only at normal termination.
+    Final,
 }
 
 impl DigitalProcessKind {
@@ -1007,6 +1009,7 @@ impl DigitalProcessKind {
             Self::Always => "always",
             Self::Initial => "initial",
             Self::ContinuousAssign => "assign",
+            Self::Final => "final",
         }
     }
 

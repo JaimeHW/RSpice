@@ -195,14 +195,20 @@ impl HdlVariableCapture {
                 drivers: source
                     .drivers
                     .into_iter()
-                    .map(|driver| HdlTraceDriver {
-                        scope: driver.scope,
-                        kind: match driver.kind {
+                    .filter_map(|driver| {
+                        let kind = match driver.kind {
                             DigitalProcessKind::Initial => HdlDriverKind::Initial,
                             DigitalProcessKind::Always => HdlDriverKind::Always,
                             DigitalProcessKind::ContinuousAssign => HdlDriverKind::Assign,
-                        },
-                        source: driver.origin.map(line),
+                            // Final procedures execute after the last accepted
+                            // waveform sample and cannot drive the trace.
+                            DigitalProcessKind::Final => return None,
+                        };
+                        Some(HdlTraceDriver {
+                            scope: driver.scope,
+                            kind,
+                            source: driver.origin.map(line),
+                        })
                     })
                     .collect(),
             })

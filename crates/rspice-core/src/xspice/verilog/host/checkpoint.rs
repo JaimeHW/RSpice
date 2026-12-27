@@ -286,6 +286,7 @@ enum StatusImage {
     Finished,
     /// At a `join`, waiting for the threads it forked.
     Join,
+    Final,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -406,6 +407,7 @@ impl DigitalHost {
                 parent: slot.parent.map(|parent| parent as u32),
                 status: match &slot.status {
                     ProcessStatus::Queued => StatusImage::Queued,
+                    ProcessStatus::AwaitingFinal => StatusImage::Final,
                     ProcessStatus::AwaitingEvent(terms) => {
                         StatusImage::Event(DigitalWaitCheckpoint::capture(
                             &self.plan,
@@ -742,6 +744,7 @@ impl DigitalHost {
                 .map_err(|e| e.to_string())?;
             let status = match &image.status {
                 StatusImage::Queued => ProcessStatus::Queued,
+                StatusImage::Final => ProcessStatus::AwaitingFinal,
                 StatusImage::Finished => ProcessStatus::Finished,
                 StatusImage::Event(image) => {
                     let DigitalWaitRequest::Event(terms) =
@@ -884,12 +887,28 @@ impl DigitalHost {
             {
                 return Err("process frame or event barrier belongs to another execution".into());
             }
+            if self.plan.processes[slot.process].kind == DigitalProcessKind::Final
+                && !matches!(
+                    slot.status,
+                    ProcessStatus::AwaitingFinal | ProcessStatus::Finished
+                )
+            {
+                return Err("a final procedure cannot have scheduled events".into());
+            }
             let require_frame = || {
                 slot.resume
                     .as_ref()
                     .ok_or_else(|| "suspended process has no continuation".to_string())
             };
             match &slot.status {
+                ProcessStatus::AwaitingFinal => {
+                    if slot.parent.is_some()
+                        || slot.resume.is_some()
+                        || self.plan.processes[slot.process].kind != DigitalProcessKind::Final
+                    {
+                        return Err("invalid final procedure continuation".into());
+                    }
+                }
                 ProcessStatus::Queued => reader
                     .validate_timed_resume(require_frame()?)
                     .map_err(|e| e.to_string())?,
@@ -1255,10 +1274,7 @@ endmodule
             let records = host.drain_hdl_output();
             assert_eq!(host.hdl_severities().errors, 3);
             assert_eq!(records.len(), 4);
-            assert_eq!(
-                records[3].text,
-                "immediate cover evaluations=3 successes=3"
-            );
+            assert_eq!(records[3].text, "immediate cover evaluations=3 successes=3");
         }
         let mut bad = saved;
         bad.effects
@@ -1276,6 +1292,57 @@ endmodule
                 .restored_checkpoint(&bad, HostCheckpointLimits::default())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn terminal_trial_restores_waiting_final_and_reports_once_after_acceptance() {
+        let source = r#"`timescale 1ns/1ns
+            module tb;
+                logic q;
+                initial begin q=0; #2 q=1; end
+                final begin
+                    cover(q);
+                    $display("final %0d %b",$time,q);
+                end
+            endmodule"#;
+        let compiler = rspice_veriloga::VerilogACompiler::default();
+        let unit = compiler
+            .prepare_testbench_roots(
+                &[("last.sv".into(), source.into())],
+                rspice_veriloga::ast::SourceLanguage::SystemVerilog,
+                None,
+            )
+            .unwrap();
+        let plan = unit.compile(Some("tb")).unwrap().digital;
+        let mut host = DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        );
+        host.start().unwrap();
+        host.advance_to(1).unwrap();
+        let saved = transport(&image(&host));
+        host.close_segment_dump(1, 1e-9);
+        assert!(host.drain_hdl_output().is_empty());
+        let mut resumed = host
+            .fresh()
+            .restored_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        let mut retry = host.clone();
+        retry.run_final_processes(1, 1e-9).unwrap();
+        retry.end_hdl_run(1, 1e-9);
+        retry.clone_from(&host);
+        for run in [&mut host, &mut retry, &mut resumed] {
+            run.advance_to(2).unwrap();
+            for _ in 0..2 {
+                run.run_final_processes(3, 3e-9).unwrap();
+                run.end_hdl_run(3, 3e-9);
+            }
+            let records = run.drain_hdl_output();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[0].text, "final 3 1\n");
+            assert_eq!(records[1].text, "immediate cover evaluations=1 successes=1");
+        }
     }
 
     #[test]

@@ -255,6 +255,39 @@ Rdst dst 0 1k
 }
 
 #[test]
+fn resumed_terminal_run_executes_final_once_after_the_last_accepted_step() {
+    let dir = common::test_dir("resumed_final");
+    fs::write(
+        dir.join("sample.sv"),
+        r#"`timescale 1ns/1ps
+module sample(output bit q);
+    initial begin
+        #1 q=1;
+        #2 q=0;
+    end
+    final $display("final %0d %b", $time, q);
+endmodule
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("test.cir"),
+        "* final procedure across checkpoint\n.hdl \"sample.sv\"\nX1 q sample\nR1 q 0 1k\n.tran 100p 4n\n.end\n",
+    )
+    .unwrap();
+    let (_, early) = run_logged(
+        &dir,
+        &["--tran-stop", "2n", "--checkpoint", "mid.chk"],
+        "first.json",
+    );
+    assert_eq!(early, "");
+    let (_, late) = run_logged(&dir, &["--resume", "mid.chk"], "last.json");
+    let (_, full) = run_logged(&dir, &[], "whole.json");
+    assert_eq!(late, "final 4 0\n");
+    assert_eq!(late, full);
+}
+
+#[test]
 fn one_reported_tick_keeps_both_physical_edges_and_the_timer_across_resume() {
     let dir = common::test_dir("coarse_grid");
     fs::write(

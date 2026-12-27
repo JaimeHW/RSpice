@@ -2149,13 +2149,25 @@ impl MixedDigitalCoordinator {
     /// `$finish`, `$stop` or `$fatal`. The design's dump closes with the tick
     /// that time reached, as a digital run's closes with its last event's,
     /// and the closing line is released with the run's output.
-    pub(crate) fn end_hdl_run(&mut self, time: f64) -> Result<(), MixedSignalError> {
+    pub(crate) fn end_hdl_run(
+        &mut self,
+        time: f64,
+        terminal: bool,
+    ) -> Result<(), MixedSignalError> {
         self.end_hdl_step(time)?;
         if !self.digital.needs_hdl_run_end() {
             return Ok(());
         }
         let tick = hdl_tick(time, |at| at.floor_tick(self.resolution))?;
-        self.digital.make_mut().end_hdl_run(tick, time);
+        if terminal || self.digital.hdl_finish().is_some() {
+            self.digital
+                .make_mut()
+                .run_final_processes(tick, time)
+                .map_err(|error| self.execution_error(error))?;
+            self.digital.make_mut().end_hdl_run(tick, time);
+        } else {
+            self.digital.make_mut().close_segment_dump(tick, time);
+        }
         self.release_hdl_output(crate::config::HdlPoint::Transient { time });
         Ok(())
     }

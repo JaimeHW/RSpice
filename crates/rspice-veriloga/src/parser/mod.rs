@@ -1419,6 +1419,7 @@ impl<'a> Parser<'a> {
                     (_, Some("always_ff")) => DigitalProcessKind::AlwaysFf,
                     (_, Some("always_comb")) => DigitalProcessKind::AlwaysComb,
                     (_, Some("always_latch")) => DigitalProcessKind::AlwaysLatch,
+                    (_, Some("final")) => DigitalProcessKind::Final,
                     _ => return Err(self.unsupported_current("module item")),
                 };
                 let process = self.parse_digital_process(kind)?;

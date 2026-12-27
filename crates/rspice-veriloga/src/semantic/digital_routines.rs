@@ -261,7 +261,7 @@ impl SemanticAnalyzer {
             );
         }
         let mut found = None;
-        find_function_violation(&routine.body, &mut found);
+        find_function_violation::<false>(&routine.body, &mut found);
         if let Some((what, span)) = found {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
@@ -721,7 +721,7 @@ fn automatic_nonblocking(
 }
 
 /// The first construct section 10.4.4 forbids in a function body.
-fn find_function_violation(
+pub(super) fn find_function_violation<const FINAL: bool>(
     statement: &DigitalStatement,
     found: &mut Option<(&'static str, crate::source::Span)>,
 ) {
@@ -730,6 +730,16 @@ fn find_function_violation(
     }
     match statement {
         DigitalStatement::Timing(timing) => *found = Some(("a timing control", timing.span)),
+        DigitalStatement::NonblockingAssign(assign) if FINAL => {
+            *found = Some(("a nonblocking assignment", assign.span))
+        }
+        DigitalStatement::SystemTask(call)
+            if FINAL
+                && crate::canonical_ir::digital::DigitalSystemCallKind::from_name(&call.name)
+                    .is_some_and(|kind| kind.is_observer()) =>
+        {
+            *found = Some(("a postponed observation", call.span))
+        }
         DigitalStatement::Wait(wait) => *found = Some(("a `wait`", wait.span)),
         DigitalStatement::TaskEnable(enable) => *found = Some(("a task enable", enable.span)),
         DigitalStatement::Fork(block) => *found = Some(("a `fork`", block.span)),
@@ -746,27 +756,35 @@ fn find_function_violation(
         }
         DigitalStatement::Block(block) => {
             for statement in &block.statements {
-                find_function_violation(statement, found);
+                find_function_violation::<FINAL>(statement, found);
             }
         }
         DigitalStatement::Conditional(conditional) => {
-            find_function_violation(&conditional.then_branch, found);
+            find_function_violation::<FINAL>(&conditional.then_branch, found);
             if let Some(branch) = &conditional.else_branch {
-                find_function_violation(branch, found);
+                find_function_violation::<FINAL>(branch, found);
             }
         }
         DigitalStatement::Case(case) => {
             for item in &case.items {
-                find_function_violation(&item.statement, found);
+                find_function_violation::<FINAL>(&item.statement, found);
             }
             if let Some(default) = &case.default {
-                find_function_violation(default, found);
+                find_function_violation::<FINAL>(default, found);
             }
         }
-        DigitalStatement::For(statement) => find_function_violation(&statement.body, found),
-        DigitalStatement::While(statement) => find_function_violation(&statement.body, found),
-        DigitalStatement::Repeat(statement) => find_function_violation(&statement.body, found),
-        DigitalStatement::Forever(statement) => find_function_violation(&statement.body, found),
+        DigitalStatement::For(statement) => {
+            find_function_violation::<FINAL>(&statement.body, found)
+        }
+        DigitalStatement::While(statement) => {
+            find_function_violation::<FINAL>(&statement.body, found)
+        }
+        DigitalStatement::Repeat(statement) => {
+            find_function_violation::<FINAL>(&statement.body, found)
+        }
+        DigitalStatement::Forever(statement) => {
+            find_function_violation::<FINAL>(&statement.body, found)
+        }
         DigitalStatement::BlockingAssign(_)
         | DigitalStatement::NonblockingAssign(_)
         | DigitalStatement::SystemTask(_)

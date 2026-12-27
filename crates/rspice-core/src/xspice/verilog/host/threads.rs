@@ -111,7 +111,9 @@ impl DigitalHost {
                     self.withdrawn.insert(index);
                 }
             }
-            ProcessStatus::AwaitingJoin | ProcessStatus::Finished => {}
+            ProcessStatus::AwaitingJoin
+            | ProcessStatus::AwaitingFinal
+            | ProcessStatus::Finished => {}
         }
         self.slots[index].status = ProcessStatus::Queued;
     }

@@ -183,7 +183,7 @@ pub(crate) struct HdlEffects {
     queue: Vec<MonitorTask>,
     violations: Vec<PendingViolation>,
     monitor_queued: bool,
-    finish: Option<HdlFinishRequest>,
+    pub(super) finish: Option<HdlFinishRequest>,
     severities: SeverityCounts,
     coverage: Option<Box<coverage::Coverage>>,
     design_precision: i8,

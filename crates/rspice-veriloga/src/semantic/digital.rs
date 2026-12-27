@@ -2718,6 +2718,19 @@ impl SemanticAnalyzer {
     fn check_specialized_process(&mut self, process: &DigitalProcess) {
         let body = match process.kind {
             DigitalProcessKind::Always | DigitalProcessKind::Initial => return,
+            DigitalProcessKind::Final => {
+                let mut found = None;
+                super::digital_routines::find_function_violation::<true>(&process.body, &mut found);
+                if let Some((what, span)) = found {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "`final` contains {what}. IEEE 1800-2017 section 9.2.3 requires execution in zero time"
+                        )),
+                        span,
+                    );
+                }
+                return;
+            }
             DigitalProcessKind::AlwaysComb | DigitalProcessKind::AlwaysLatch => &process.body,
             DigitalProcessKind::AlwaysFf => {
                 let DigitalStatement::Timing(DigitalTiming {

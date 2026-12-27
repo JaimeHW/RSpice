@@ -2037,9 +2037,13 @@ impl CircuitData {
     /// slot.
     /// The transient ended at `time` without the design's `$finish`: the HDL
     /// dump closes there.
-    pub(crate) fn end_mixed_digital_run(&mut self, time: Value) -> Result<(), SimulationError> {
+    pub(crate) fn end_mixed_digital_run(
+        &mut self,
+        time: Value,
+        terminal: bool,
+    ) -> Result<(), SimulationError> {
         if let Some(digital) = &mut self.scheduler.mixed_digital_coordinator {
-            digital.end_hdl_run(time).map_err(shared_error)?;
+            digital.end_hdl_run(time, terminal).map_err(shared_error)?;
         }
         Ok(())
     }
