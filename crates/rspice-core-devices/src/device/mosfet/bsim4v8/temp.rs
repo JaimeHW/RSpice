@@ -2485,7 +2485,7 @@ impl Bsim4v8InstTemp {
                     vjsm_fwd = Some((v, iv_fwd));
 
                     let mut t2 = mt.ijthsrev / source_sat_current;
-                    if t2 < 1.0 {
+                    if t2 <= 1.0 {
                         t2 = 10.0;
                         let stated =
                             warn_line!("BSIM4: ijthsrev too small and set to 10 times IsbSat");
@@ -2549,7 +2549,7 @@ impl Bsim4v8InstTemp {
                     vjdm_fwd = Some((v, iv_fwd));
 
                     let mut t2 = mt.ijthdrev / drain_sat_current;
-                    if t2 < 1.0 {
+                    if t2 <= 1.0 {
                         t2 = 10.0;
                         let stated =
                             warn_line!("BSIM4: ijthdrev too small and set to 10 times IdbSat");
@@ -2646,7 +2646,14 @@ impl Bsim4v8InstTemp {
 fn dio_ijth_vjm_eval(nvtm: Value, ijth: Value, isb: Value, xexp_bv: Value) -> Value {
     let tc = xexp_bv;
     let tb = 1.0 + ijth / isb - tc;
-    let evjm_ov_nv = 0.5 * (tb + (tb * tb + 4.0 * tc).sqrt());
+    // A cold junction can have a representable IJTH / Is whose square
+    // overflows. In that range compute the half-discriminant with hypot.
+    let evjm_ov_nv = if tb > 1.0e154 {
+        let half = 0.5 * tb;
+        half + half.hypot(tc.sqrt())
+    } else {
+        0.5 * (tb + (tb * tb + 4.0 * tc).sqrt())
+    };
     nvtm * evjm_ov_nv.ln()
 }
 

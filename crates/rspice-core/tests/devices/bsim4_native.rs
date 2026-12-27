@@ -649,6 +649,38 @@ fn bsim4_gate_body_and_nqs_overrides_stay_local_to_each_instance() {
     }
 }
 
+#[test]
+fn bsim4_diode_limits_stay_finite_at_low_temperature_and_equal_thresholds() {
+    let probe = |mode, temp, bias, reverse| {
+        let net = Netlist::parse(&format!(
+            "* body diodes\n.options temp={temp}\nVd d 0 0\nVb b 0 {bias} AC 1\n\
+             M1 d 0 0 b mx W=10u L=1u AS=1p AD=1p\n\
+             .model mx NMOS(level=54 DIOMOD={mode} TOXE=8n VTH0=.45 JSS=1e-4 \
+             IJTHSREV={reverse} IJTHDREV={reverse})\n.end\n"
+        ))
+        .unwrap();
+        let op = engine().run_dc_op(&net).unwrap();
+        let ac = engine().run_ac(&net, &[1e3]).unwrap().remove(0);
+        let i = ac
+            .branch_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("vd"))
+            .unwrap();
+        (op.branch_current_named("vd").unwrap(), ac.currents[i].re)
+    };
+    // At 30 K, Is=8.69859e-196 A and Vlim=Vt*ln(1+0.1/Is).
+    // Beyond Vlim the 0.1 A tangent has slope (0.1 + Is)/Vt.
+    for mode in [1, 2] {
+        let (i, g) = probe(mode, -243.15, 1.165, 0.1);
+        assert!((i - 0.4814067224).abs() < 1e-8 && (g - 38.68283253).abs() < 1e-6);
+    }
+    // At TNOM the reverse threshold equals Is. The forward branch is unchanged.
+    for threshold in [1e-16, 1.00000001e-16, 0.99999999e-16] {
+        let (i, g) = probe(2, 27.0, 0.5, threshold);
+        assert!((i - 2.48703e-8).abs() < 1e-13 && (g - 9.61555e-7).abs() < 1e-12);
+    }
+}
+
 fn bsim4_nmos_op_id(instance_suffix: &str) -> Result<f64, String> {
     let deck = format!(
         "* bsim4 native multiplier op\n\
