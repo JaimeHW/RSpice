@@ -1046,6 +1046,7 @@ pub fn save_native(
         // library file or deck moves.
         let design = scope != SaveScope::Results;
         if design {
+            drop_dead_references(state);
             record_saved_view_times(state);
         }
         kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
@@ -1379,6 +1380,36 @@ pub fn take_finished_results_save(
     Some((save, outcome))
 }
 
+/// Take out of the open project what its tests name and it no longer holds,
+/// so nothing dead stands in the way of a save: an analysis its test does
+/// not have, and a reference run that is gone or cannot be one. The reader
+/// is told what was taken out of which test.
+fn drop_dead_references(state: &mut dyn LifecycleSourceMut) {
+    let state = &mut state.lifecycle_parts();
+    let setup = &state.model.sim_setup;
+    let workspace = &mut state.model.workspace.content;
+    let mut said = workspace.forget_absent_analyses(setup);
+    if workspace
+        .simulation_plan_payloads
+        .iter()
+        .any(|record| record.payload.regression_baseline_run.is_some())
+    {
+        let refused = workspace.reference_runs_that_cannot_stand(
+            &state
+                .platform
+                .project_lifecycle
+                .result_cache
+                .headers(&state.model.simulation),
+        );
+        said.extend(workspace.clear_reference_runs(Some(setup), &refused));
+    }
+    for changed in said {
+        state
+            .model
+            .record(LogSeverity::Warning, LogSource::Studio, changed);
+    }
+}
+
 /// The cell views a save writes with a change, or `None` for a project never
 /// saved, every view of which is new to its file.
 fn changed_cell_views(view: &LifecycleView<'_>) -> Option<Vec<CellViewRef>> {
@@ -1522,6 +1553,7 @@ pub fn prepare_browser_save(
     let transaction = state.platform.project_lifecycle.authority.begin_save()?;
     let context = browser_operation_context(state.model, state.platform);
     let result = (|| {
+        drop_dead_references(state);
         if !project_copy {
             record_saved_view_times(state);
         }

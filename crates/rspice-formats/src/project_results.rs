@@ -143,6 +143,37 @@ impl Default for ProjectSimulationResultsData {
 }
 
 impl ProjectSimulationResultsData {
+    /// Why `run` cannot be the reference run of the test `plan`, as a clause
+    /// that follows "because"; `None` when it can.
+    #[must_use]
+    pub fn reference_run_refusal(
+        &self,
+        plan: SimulationPlanId,
+        run: RunId,
+    ) -> Option<&'static str> {
+        let Some(run) = self.runs.iter().find(|held| held.run_id == Some(run)) else {
+            return Some("the project no longer holds that run");
+        };
+        let receipt = run.prepared_receipt.as_ref().filter(|receipt| {
+            run.provenance_mode.as_ref() == Some(&ProjectRunProvenanceMode::PreparedTaskBound)
+                && receipt.source_domain == AnalysisResultSourceDomain::SimulationPlan
+        });
+        let Some(receipt) = receipt else {
+            return Some("that run does not record a test it ran");
+        };
+        if receipt.simulation_plan_id != Some(plan) {
+            Some("that run is a run of another test")
+        } else if run.analyses.len() != receipt.tasks.len()
+            || run.analyses.iter().any(|analysis| !analysis.success)
+        {
+            Some("that run did not finish every analysis")
+        } else if !run.retention.is_pinned() {
+            Some("that run is no longer kept as a reference")
+        } else {
+            None
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.runs.is_empty()
             && self.runs.left_out.is_empty()

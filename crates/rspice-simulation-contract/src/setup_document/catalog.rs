@@ -25,6 +25,21 @@ impl SimulationSetupDocument {
         &self.inactive_plans
     }
 
+    /// The analyses of the plan `id`, the active one or one put away; `None`
+    /// when the catalog holds no such plan.
+    #[must_use]
+    pub fn plan_analyses(&self, id: SimulationPlanId) -> Option<&SimulationPlan> {
+        self.analysis_plan
+            .as_ref()
+            .filter(|plan| plan.id() == id)
+            .or_else(|| {
+                self.inactive_plans
+                    .iter()
+                    .find(|plan| plan.id() == id)
+                    .map(StoredSimulationPlan::analysis_plan)
+            })
+    }
+
     /// The name of the plan `id`, the active one or one put away; `None`
     /// when the catalog no longer holds it.
     #[must_use]

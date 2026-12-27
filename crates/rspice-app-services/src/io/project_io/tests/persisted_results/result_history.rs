@@ -288,10 +288,12 @@ fn project_load_clears_legacy_regression_baseline_after_result_migration() {
     assert!(
         loaded
             .file
-            .simulation_results_warning
+            .load_repair_warning
             .as_deref()
             .unwrap_or_default()
-            .contains("no longer has a baseline to compare with")
+            .contains(
+                "no longer has a reference run, because that run does not record a test it ran"
+            )
     );
     serialize_project_file(&loaded).expect("cleaned project reserializes");
 }
@@ -331,10 +333,12 @@ fn project_load_clears_dangling_regression_baseline_without_rejecting_project() 
     assert!(
         loaded
             .file
-            .simulation_results_warning
+            .load_repair_warning
             .as_deref()
             .unwrap_or_default()
-            .contains("absent from retained result history")
+            .contains(
+                "no longer has a reference run, because the project no longer holds that run"
+            )
     );
     serialize_project_file(&loaded).expect("cleaned project reserializes");
 }
@@ -1391,4 +1395,69 @@ fn point_attribution_round_trips_exactly() {
             .pvt_point(),
         Some(&point)
     );
+}
+
+/// A file whose test names an analysis the test does not have opens: the
+/// output keeps the analyses that are there, one left with none is not
+/// saved, and the reader is told of both.
+#[test]
+fn an_analysis_a_test_does_not_have_is_dropped_and_named_when_the_file_opens() {
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+
+    let mut project = project_with_execution_context();
+    let plan = project
+        .file
+        .execution_context
+        .as_ref()
+        .expect("execution context")
+        .simulation_plan
+        .stable_analysis_plan()
+        .expect("stable plan");
+    let plan_id = plan.id();
+    let kept = plan.instances()[0].id();
+    let gone = crate::product::AnalysisInstanceId::new();
+    let output = |name: &str, analyses: &[crate::product::AnalysisInstanceId]| {
+        SavedOutput::new(
+            name,
+            "V(out)",
+            SavedOutputCompatibility::Chosen {
+                analyses: analyses.to_vec(),
+            },
+        )
+        .expect("a valid output")
+    };
+    project
+        .file
+        .workspace
+        .plan_data_mut(plan_id)
+        .expect("active plan payload")
+        .saved_outputs = vec![output("both", &[kept, gone]), output("alone", &[gone])];
+
+    let json = serde_json::to_string_pretty(&project).expect("a file naming a gone analysis");
+    let loaded = load_project_text(&json, None).expect("the project opens");
+
+    let outputs = &loaded
+        .file
+        .workspace
+        .plan_data(plan_id)
+        .expect("active plan payload")
+        .saved_outputs;
+    assert_eq!(
+        outputs[0].compatible_analyses,
+        SavedOutputCompatibility::only(kept)
+    );
+    assert!(outputs[0].save);
+    assert_eq!(
+        outputs[1].compatible_analyses,
+        SavedOutputCompatibility::Chosen {
+            analyses: Vec::new()
+        }
+    );
+    assert!(!outputs[1].save);
+    let said = loaded.file.load_repair_warning.as_deref();
+    assert!(
+        said.is_some_and(|said| said.contains("2 outputs (both and alone) named an analysis")),
+        "{said:?}"
+    );
+    serialize_project_file(&loaded).expect("the repaired project is saved");
 }

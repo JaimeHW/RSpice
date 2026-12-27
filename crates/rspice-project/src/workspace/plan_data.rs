@@ -8,6 +8,8 @@
 
 use super::*;
 use rspice_design_model::stimulus::{StimulusChoice, StimulusId, TestbenchSource};
+use rspice_simulation_contract::plan_payload::AnalysisNamers;
+use rspice_simulation_contract::setup_state::SimulationSetup;
 
 impl ProjectWorkspace {
     /// Resolve the payload owned by one named plan, active or not.
@@ -34,6 +36,100 @@ impl ProjectWorkspace {
             .iter_mut()
             .find(|record| record.plan_id == plan_id)
             .map(|record| &mut record.payload)
+    }
+
+    /// Take `analysis`, which the test `plan_id` no longer has, out of the
+    /// outputs, specifications and tolerances of the test that name it, and
+    /// return what named it.
+    pub fn forget_analysis(
+        &mut self,
+        plan_id: SimulationPlanId,
+        analysis: AnalysisInstanceId,
+    ) -> AnalysisNamers {
+        self.plan_data_mut(plan_id)
+            .map(|payload| payload.forget_analyses(|named| named == analysis))
+            .unwrap_or_default()
+    }
+
+    /// The tests of `setup` whose outputs, specifications or tolerances name
+    /// an analysis the test does not have, with what names one.
+    pub fn naming_absent_analyses(
+        &self,
+        setup: &SimulationSetup,
+    ) -> Vec<(SimulationPlanId, AnalysisNamers)> {
+        self.simulation_plan_payloads
+            .iter()
+            .filter_map(|record| {
+                let plan = setup.plan_analyses(record.plan_id)?;
+                let named = record
+                    .payload
+                    .naming_analyses(|analysis| plan.instance(analysis).is_none());
+                (!named.is_empty()).then_some((record.plan_id, named))
+            })
+            .collect()
+    }
+
+    /// Take every analysis a test of `setup` does not have out of what names
+    /// one in it, and say what was changed, a sentence for each test.
+    pub fn forget_absent_analyses(&mut self, setup: &SimulationSetup) -> Vec<String> {
+        let mut said = Vec::new();
+        for (plan_id, named) in self.naming_absent_analyses(setup) {
+            let (Some(plan), Some(payload)) =
+                (setup.plan_analyses(plan_id), self.plan_data_mut(plan_id))
+            else {
+                continue;
+            };
+            payload.forget_analyses(|analysis| plan.instance(analysis).is_none());
+            let test = setup
+                .plan_name(plan_id)
+                .map_or_else(String::new, ToString::to_string);
+            said.push(format!(
+                "In the test {test}, {} named an analysis the test does not have, and no longer \
+                 does. An output left with no analysis is not saved until one is chosen for it.",
+                named.listed()
+            ));
+        }
+        said
+    }
+
+    /// The tests whose reference run cannot stand among `results`, each with
+    /// why it cannot.
+    pub fn reference_runs_that_cannot_stand(
+        &self,
+        results: &crate::results::ProjectSimulationResults,
+    ) -> Vec<(SimulationPlanId, &'static str)> {
+        self.simulation_plan_payloads
+            .iter()
+            .filter_map(|record| {
+                let run = record.payload.regression_baseline_run?;
+                let refused = results.reference_run_refusal(record.plan_id, run)?;
+                Some((record.plan_id, refused))
+            })
+            .collect()
+    }
+
+    /// Leave each test of `refused` with no reference run, and say so, a
+    /// sentence for each. Its tolerances stay for the next reference.
+    pub fn clear_reference_runs(
+        &mut self,
+        setup: Option<&SimulationSetup>,
+        refused: &[(SimulationPlanId, &'static str)],
+    ) -> Vec<String> {
+        refused
+            .iter()
+            .map(|(plan_id, reason)| {
+                if let Some(payload) = self.plan_data_mut(*plan_id) {
+                    payload.regression_baseline_run = None;
+                }
+                let test = setup
+                    .and_then(|setup| setup.plan_name(*plan_id))
+                    .map_or_else(String::new, ToString::to_string);
+                format!(
+                    "The test {test} no longer has a reference run, because {reason}. Choose \
+                     another in Verify."
+                )
+            })
+            .collect()
     }
 
     /// Seed every plan's payload: the active plan's from the workspace's
@@ -585,13 +681,14 @@ impl ProjectWorkspace {
 
     /// Copy or initialize the payload for a newly cloned plan. The insertion
     /// is atomic with respect to validation: no target record is created on
-    /// any error.
+    /// any error. The source's reference run is never copied: it is a run of
+    /// that test, and the clone has none of its own yet.
     pub fn clone_plan_data(
         &mut self,
         source_plan_id: SimulationPlanId,
         cloned_plan_id: SimulationPlanId,
         copy_variables_outputs_specs: bool,
-        copy_regression_baseline: bool,
+        copy_regression_tolerances: bool,
         analysis_identity_map: &[(AnalysisInstanceId, AnalysisInstanceId)],
     ) -> Result<(), SimulationConfigurationError> {
         if self.plan_data(cloned_plan_id).is_some() {
@@ -599,7 +696,7 @@ impl ProjectWorkspace {
                 plan_id: cloned_plan_id,
             });
         }
-        let source = (copy_variables_outputs_specs || copy_regression_baseline)
+        let source = (copy_variables_outputs_specs || copy_regression_tolerances)
             .then(|| {
                 self.plan_data(source_plan_id).cloned().ok_or(
                     SimulationConfigurationError::PlanPayloadMissing {
@@ -678,19 +775,18 @@ impl ProjectWorkspace {
                 Vec::new(),
             )
         };
-        let (regression_baseline_run, regression_tolerances) = if copy_regression_baseline {
+        let regression_tolerances = if copy_regression_tolerances {
             let source = source.as_ref().expect("copy request resolves source above");
-            let tolerances = source
+            source
                 .regression_tolerances
                 .iter()
                 .map(|rule| rule.cloned_for_new_plan(&remap))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|analysis_id| {
                     SimulationConfigurationError::MissingClonedAnalysisMapping { analysis_id }
-                })?;
-            (source.regression_baseline_run, tolerances)
+                })?
         } else {
-            (None, Vec::new())
+            Vec::new()
         };
         let payload = SimulationPlanPayload {
             design_variables,
@@ -699,7 +795,7 @@ impl ProjectWorkspace {
             specs,
             specification_definitions,
             specification_policy,
-            regression_baseline_run,
+            regression_baseline_run: None,
             regression_tolerances,
             stimulus_choices,
         };

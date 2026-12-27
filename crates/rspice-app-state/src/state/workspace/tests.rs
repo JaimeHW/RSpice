@@ -570,6 +570,10 @@ fn plan_payload_clone_refreshes_row_ids_and_analysis_references() {
     let cloned = workspace.content.plan_data(cloned_plan_id).unwrap();
     assert_ne!(cloned.design_variables[0].id, variable_id);
     assert_ne!(cloned.saved_outputs[0].id, output_id);
+    assert_eq!(
+        cloned.regression_baseline_run, None,
+        "a run of the source is no reference of the clone"
+    );
     assert_eq!(cloned.regression_tolerances.len(), 1);
     assert_eq!(
         cloned.regression_tolerances[0].target.source_instance_id,

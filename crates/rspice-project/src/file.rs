@@ -358,157 +358,46 @@ impl ProjectFile {
     }
 
     fn validate_simulation_configuration_references(&self) -> Result<(), ProjectIoError> {
-        let setup = self
-            .execution_context
-            .as_ref()
-            .map(|context| &context.simulation_plan);
-        let find_plan = |plan_id: SimulationPlanId| {
-            setup.and_then(|setup| {
-                setup
-                    .analysis_plan
-                    .as_ref()
-                    .filter(|plan| plan.id() == plan_id)
-                    .or_else(|| {
-                        setup
-                            .inactive_plans()
-                            .iter()
-                            .find(|plan| plan.id() == plan_id)
-                            .map(rspice_simulation_contract::plan_catalog::StoredSimulationPlan::analysis_plan)
-                    })
-            })
+        let Some(context) = &self.execution_context else {
+            return if self.workspace.simulation_plan_payloads.is_empty() {
+                Ok(())
+            } else {
+                Err(ProjectIoError::InvalidData(
+                    "simulation plan payloads are present without an execution context".to_owned(),
+                ))
+            };
         };
-
+        let setup = &context.simulation_plan;
         for record in &self.workspace.simulation_plan_payloads {
             let plan_id = record.plan_id;
-            let plan = find_plan(plan_id).ok_or_else(|| {
-                ProjectIoError::InvalidData(format!(
+            if setup.plan_analyses(plan_id).is_none() {
+                return Err(ProjectIoError::InvalidData(format!(
                     "workspace.simulation_plan_payloads[{plan_id}] has no owning simulation plan"
-                ))
-            })?;
-            for (index, output) in record.payload.saved_outputs.iter().enumerate() {
-                if let rspice_simulation_contract::saved_output::SavedOutputCompatibility::Chosen {
-                    analyses,
-                } = &output.compatible_analyses
-                    && let Some(analysis_id) = analyses
-                        .iter()
-                        .find(|analysis| plan.instance(**analysis).is_none())
-                {
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "workspace.simulation_plan_payloads[{plan_id}].saved_outputs[{index}].compatible_analyses.analysis_id references analysis {analysis_id}, which is absent from its owning plan"
-                    )));
-                }
-            }
-            for (index, specification) in
-                record.payload.specification_definitions.iter().enumerate()
-            {
-                if let Some(analysis_id) = specification.producing_analysis
-                    && plan.instance(analysis_id).is_none()
-                {
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "workspace.simulation_plan_payloads[{plan_id}].specification_definitions[{index}].producing_analysis references analysis {analysis_id}, which is absent from its owning plan"
-                    )));
-                }
-            }
-            for (index, tolerance) in record.payload.regression_tolerances.iter().enumerate() {
-                if tolerance.target.source_domain
-                    == rspice_results::provenance::AnalysisResultSourceDomain::SimulationPlan
-                    && plan.instance(tolerance.target.source_instance_id).is_none()
-                {
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "workspace.simulation_plan_payloads[{plan_id}].regression_tolerances[{index}].target.source_instance_id references analysis {}, which is absent from its owning plan",
-                        tolerance.target.source_instance_id
-                    )));
-                }
+                )));
             }
         }
-
-        if let Some(setup) = setup {
-            let plan_ids = setup
-                .analysis_plan
-                .iter()
-                .map(rspice_simulation_contract::plan_model::SimulationPlan::id)
-                .chain(setup.inactive_plans().iter().map(|plan| plan.id()));
-            for plan_id in plan_ids {
-                if self.workspace.plan_data(plan_id).is_none() {
-                    return Err(ProjectIoError::InvalidData(format!(
-                        "simulation plan {plan_id} has no plan-owned configuration payload"
-                    )));
-                }
+        for plan_id in setup.plan_order() {
+            if self.workspace.plan_data(plan_id).is_none() {
+                return Err(ProjectIoError::InvalidData(format!(
+                    "simulation plan {plan_id} has no plan-owned configuration payload"
+                )));
             }
-        } else if !self.workspace.simulation_plan_payloads.is_empty() {
-            return Err(ProjectIoError::InvalidData(
-                "simulation plan payloads are present without an execution context".to_owned(),
-            ));
         }
         Ok(())
     }
 
-    /// Forget each regression baseline that is not a run of `results` fit to be one, and say
-    /// why, so a test never compares with a run the project does not hold.
-    fn clear_ineligible_regression_baselines(&mut self) -> Vec<String> {
-        let Self {
-            workspace,
-            simulation_results,
-            ..
-        } = self;
-        workspace
-            .simulation_plan_payloads
-            .iter_mut()
-            .filter_map(|record| {
-                let error = Self::check_regression_baseline(simulation_results, record).err()?;
-                record.payload.regression_baseline_run = None;
-                Some(error)
-            })
-            .collect()
-    }
-
-    fn check_regression_baseline(
-        results: &ProjectSimulationResults,
-        record: &rspice_simulation_contract::plan_payload::SimulationPlanPayloadRecord,
-    ) -> Result<(), String> {
-        if let Some(run_id) = record.payload.regression_baseline_run {
-            let run = results
-                .runs
-                .iter()
-                .find(|run| run.run_id == Some(run_id))
-                .ok_or_else(|| {
-                    format!(
-                        "simulation plan {} references regression baseline {run_id}, which is absent from retained result history",
-                        record.plan_id
-                    )
-                })?;
-            let receipt = run.prepared_receipt.as_ref().ok_or_else(|| {
-                format!("regression baseline {run_id} has no current prepared-run authority")
-            })?;
-            if run.provenance_mode.as_ref() != Some(&ProjectRunProvenanceMode::PreparedTaskBound)
-                || receipt.source_domain == AnalysisResultSourceDomain::LegacyUnclassified
-            {
-                return Err(format!(
-                    "regression baseline {run_id} is legacy or unclassified"
-                ));
-            }
-            if receipt.source_domain != AnalysisResultSourceDomain::SimulationPlan
-                || receipt.simulation_plan_id != Some(record.plan_id)
-            {
-                return Err(format!(
-                    "regression baseline {run_id} does not belong to simulation plan {}",
-                    record.plan_id
-                ));
-            }
-            if run.analyses.len() != receipt.tasks.len()
-                || run.analyses.iter().any(|analysis| !analysis.success)
-            {
-                return Err(format!(
-                    "regression baseline {run_id} is incomplete or unsuccessful"
-                ));
-            }
-            if !run.retention.is_pinned() {
-                return Err(format!(
-                    "regression baseline {run_id} is not pinned against retention pruning"
-                ));
-            }
-        }
-        Ok(())
+    /// Take each reference run that cannot stand out of the test that names
+    /// it, and say so, a sentence for each test.
+    fn clear_reference_runs_that_cannot_stand(&mut self) -> Vec<String> {
+        let refused = self
+            .workspace
+            .reference_runs_that_cannot_stand(&self.simulation_results);
+        self.workspace.clear_reference_runs(
+            self.execution_context
+                .as_ref()
+                .map(|context| &context.simulation_plan),
+            &refused,
+        )
     }
 
     /// Validate the cross-document edge from retained results to the exact
@@ -1537,17 +1426,16 @@ impl ProjectFile {
                 .map(|context| &context.simulation_plan),
             project.workspace.project.revision(),
         );
-        let baselines_stand = project
+        let references_stand = project
             .workspace
-            .simulation_plan_payloads
-            .iter()
-            .all(|record| Self::check_regression_baseline(&results, record).is_ok());
-        let project = if refused_runs.is_empty() && baselines_stand {
+            .reference_runs_that_cannot_stand(&results)
+            .is_empty();
+        let project = if refused_runs.is_empty() && references_stand {
             project
         } else {
             let mut written = project.into_owned();
             written.simulation_results = results;
-            written.clear_ineligible_regression_baselines();
+            written.clear_reference_runs_that_cannot_stand();
             std::borrow::Cow::Owned(written)
         };
         let devices = project.devices_named();
@@ -1732,9 +1620,15 @@ pub(crate) fn finish_decoding(
             ProjectIoError::InvalidData(format!("execution context restore failed: {error}"))
         })?;
     }
+    if let Some(context) = &project.execution_context {
+        load_repairs.extend(
+            project
+                .workspace
+                .forget_absent_analyses(&context.simulation_plan),
+        );
+    }
     project.validate()?;
     load_repairs.extend(project.validate_schematic_instance_masters());
-    project.load_repair_warning = (!load_repairs.is_empty()).then(|| load_repairs.join(" "));
     project.leave_out_own_refused_runs();
     let mut warnings = Vec::new();
     warnings.extend(left_out_runs_warning(
@@ -1758,16 +1652,9 @@ pub(crate) fn finish_decoding(
             runs.join("; ")
         ));
     }
-    let cleared = project.clear_ineligible_regression_baselines();
-    if !cleared.is_empty() {
-        warnings.push(format!(
-            "{} no longer {} a baseline to compare with, because the run chosen as one is not fit to be: {}.",
-            if cleared.len() == 1 { "A test".to_owned() } else { format!("{} tests", cleared.len()) },
-            if cleared.len() == 1 { "has" } else { "have" },
-            cleared.join("; ")
-        ));
-    }
     project.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
+    load_repairs.extend(project.clear_reference_runs_that_cannot_stand());
+    project.load_repair_warning = (!load_repairs.is_empty()).then(|| load_repairs.join(" "));
     match source_path {
         Some(path) => project.workspace.project.set_path(path.to_path_buf()),
         None => project.workspace.project.path = None,

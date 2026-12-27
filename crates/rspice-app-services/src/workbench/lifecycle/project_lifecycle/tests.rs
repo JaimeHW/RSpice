@@ -773,6 +773,83 @@ fn every_edited_part_of_the_project_stays_unsaved_until_a_save_writes_it() {
     remove_project_artifacts(&path);
 }
 
+/// A test that names an analysis it no longer has, and a reference run the
+/// project no longer holds, keep no save from being made: both are taken out
+/// of the test, the reader is told, and the file opens as it was saved.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_drops_and_names_what_a_test_names_and_the_project_no_longer_holds() {
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+
+    let path = unique_path("dead-references");
+    let mut state = ServicesHost::default();
+    let test = state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the project has a test")
+        .id();
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("establish baseline");
+    let data = state
+        .model
+        .workspace
+        .content
+        .plan_data_mut(test)
+        .expect("the test's own data");
+    data.saved_outputs.push(
+        SavedOutput::new(
+            "vout",
+            "V(out)",
+            SavedOutputCompatibility::only(crate::product::AnalysisInstanceId::new()),
+        )
+        .expect("a valid output"),
+    );
+    data.regression_baseline_run = Some(crate::product::RunId::new());
+    assert_eq!(
+        dirty_documents_fresh(&state),
+        [ProjectDocumentId::SimulationPlan],
+        "a dead reference does not stop the project being compared"
+    );
+
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::Canonical,
+    )
+    .expect("the project is saved");
+
+    assert!(!has_unsaved_changes_fresh(&state));
+    let said = state
+        .model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        said.iter()
+            .any(|said| said.contains("output vout named an analysis the test does not have")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|said| said.contains("no longer has a reference run")),
+        "{said:?}"
+    );
+    let saved = crate::io::load_project_file(&path).expect("reload the save");
+    assert_eq!(saved.file.load_repair_warning, None);
+    let data = saved.file.workspace.plan_data(test).expect("its data");
+    assert_eq!(data.regression_baseline_run, None);
+    assert!(!data.saved_outputs[0].save);
+    remove_project_artifacts(&path);
+}
+
 /// Reverting the project's settings takes back each of them and leaves a
 /// drawing the sheets it was given; reverting the drawing takes those back.
 #[cfg(not(target_arch = "wasm32"))]
