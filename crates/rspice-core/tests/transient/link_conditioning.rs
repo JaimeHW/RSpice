@@ -171,6 +171,10 @@ fn passive_voltage_bounds_stop_at_their_own_supply() {
     for supply in [
         "V1 low 0 0",
         "V1 low 0 1",
+        "V1 low reference 1\nRref reference 0 1k",
+        "V1 low reference .5\nV2 reference 0 .5",
+        "V1 a b 1\nRb b 0 1k\nE1 low 0 a b .5",
+        "V1 a 0 1\nV2 b 0 .5\nRref reference 0 1k\nE1 low reference a b 2",
         "V1 low 0 1\n.ic V(x)=0 V(y)=.5\nC3 aux 0 1u IC=100Meg\nR3 aux 0 1",
         "V1 in 0 PWL(0 0 1u 1)\nE1 low 0 in 0 .5",
         "V1 in 0 0\nE1 low 0 in 0 100Meg",
@@ -188,6 +192,32 @@ fn passive_voltage_bounds_stop_at_their_own_supply() {
                 "{supply} {link}"
             );
         }
+    }
+}
+
+#[test]
+fn a_series_stack_can_cross_the_current_budget_together() {
+    // Each ramp alone moves a one-ohm conductor by less than ABSTOL
+    // per ulp. The series combination needs the extra current equation.
+    for bias in [
+        "V2 ref 0 PWL(0 0 1u 3k)",
+        "V2 a b PWL(0 0 1u 3k)\nRa ref a 1\nRb b 0 1",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "series ramps\nV1 rail ref PWL(0 0 1u 3k)\n{bias}\nR1 rail z 1\nC1 z 0 1e-19\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        assert!(
+            engine
+                .build_circuit(&deck)
+                .unwrap()
+                .get_branch_by_name("R1")
+                .is_some()
+        );
+        let trace = engine.run_tran(&deck, 0.5e-6, 10e-9).unwrap();
+        let link = trace.try_branch_current_waveform_named("R1").unwrap();
+        assert!((link.last().unwrap() - 600e-12).abs() < 1e-14, "{bias}");
     }
 }
 

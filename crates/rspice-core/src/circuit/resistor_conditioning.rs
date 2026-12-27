@@ -53,6 +53,12 @@ fn scan_magnitudes(
     Ok(())
 }
 
+#[derive(Default)]
+struct VoltageBounds {
+    levels: Vec<Value>,
+    offsets: Vec<(NodeId, Value)>,
+}
+
 #[derive(Clone, Copy)]
 enum Excitation<'a> {
     Dc {
@@ -249,7 +255,8 @@ impl CircuitData {
 
     /// Voltage sources tie their terminals into supernodes. Those held
     /// to ground have representative zero and stop weak-load propagation.
-    fn voltage_groups(&self, contacts: &mut [u16], levels: &mut [Value]) -> Vec<usize> {
+    fn voltage_groups(&self, contacts: &mut [u16], bounds: &mut VoltageBounds) -> Vec<usize> {
+        let levels = &mut bounds.levels;
         let size = self.num_nodes() + 1;
         let mut parents: Vec<usize> = (0..size).collect();
         let mut join = |p: NodeId, n: NodeId| {
@@ -286,6 +293,14 @@ impl CircuitData {
             join(source.node_pos, source.node_neg);
         }
         if !contacts.is_empty() {
+            // Add each series source once, while a held supernode still
+            // has its own representative. Free groups are handled below.
+            for &(node, drop) in &bounds.offsets {
+                let id = root(&mut parents, node);
+                if contacts[id] & HELD != 0 {
+                    levels[id] += drop;
+                }
+            }
             // Every parent precedes its children. Collapse it last.
             for node in (1..size).rev() {
                 let representative = root(&mut parents, node);
@@ -334,7 +349,7 @@ impl CircuitData {
             return Ok(links);
         }
 
-        let mut group = self.voltage_groups(&mut [], &mut []);
+        let mut group = self.voltage_groups(&mut [], &mut VoltageBounds::default());
         let mut weakest = vec![Value::INFINITY; group.len()];
         let mut connect = |p: usize, n: usize, load: Value| {
             if p == n {
@@ -408,18 +423,27 @@ impl CircuitData {
         initial: &[(NodeId, NodeId, Value)],
         max: Value,
         abort: &dyn AbortSignal,
-    ) -> Result<(Value, Vec<Value>), SimulationError> {
+    ) -> Result<(Value, VoltageBounds), SimulationError> {
         let v = &self.voltage_sources;
         let e = &self.vcvs;
         let mut peak = 0.0_f64;
         let mut levels = Vec::new();
-        let mut floating = Vec::new();
-        let mut offset = 0.0;
+        let mut offsets = Vec::new();
+        let mut total_offset = 0.0;
+        let mut largest = 0.0_f64;
         let mut held = rustc_hash::FxHashMap::default();
-        if self.has_generated_drive() {
+        let pair = |a: NodeId, b: NodeId| (a.min(b), a.max(b));
+        // A small held level can still matter beneath a series source.
+        if self.has_generated_drive()
+            || v.node_pos
+                .iter()
+                .zip(&v.node_neg)
+                .any(|(&p, &n)| p != 0 && n != 0)
+        {
             levels.resize(self.num_nodes() + 1, 0.0_f64);
         }
         let mut record = |p: NodeId, n: NodeId, level: Value| {
+            largest = largest.max(level);
             if !levels.is_empty() || at_risk(max, load_scale(0., current_abstol) / level) {
                 levels.resize(self.num_nodes() + 1, 0.);
                 levels[p] = levels[p].max(level);
@@ -440,19 +464,16 @@ impl CircuitData {
                 bound = waveform_levels(spec, abort, |v| level = level.max(v.abs()))?;
             }
             let (p, n) = (v.node_pos[i], v.node_neg[i]);
+            if !e.is_empty() {
+                held.insert(pair(p, n), if bound { level } else { Value::INFINITY });
+            }
             if bound && p != 0 && n != 0 && level != 0. {
-                offset += level;
-                floating.push((p, n));
-                continue;
+                total_offset += level;
+                offsets.push((p, level));
+            } else {
+                peak = peak.max(level);
+                record(p, n, if bound { level } else { Value::INFINITY });
             }
-            peak = peak.max(level);
-            if !bound {
-                level = Value::INFINITY;
-            }
-            if !e.is_empty() && (p == 0 || n == 0) {
-                held.insert(p.max(n), level);
-            }
-            record(p, n, level);
         }
         // Stored charge can supply a large common mode with no independent
         // source at all. Neither a capacitor IC nor a .IC card is a permanent
@@ -469,35 +490,40 @@ impl CircuitData {
                 record(stamp.pp.row, stamp.nn.row, value.abs());
             }
         }
-        // With bounded independent drives, any passive path sees at
-        // most the largest grounded level plus the sum of floating drops.
-        // Keep a meter transparent and avoid adding rows just because a
-        // source uses a local reference instead of ground.
-        if !floating.is_empty() {
-            peak += offset;
-            if !levels.is_empty() || at_risk(max, load_scale(0., current_abstol) / peak) {
-                levels.resize(self.num_nodes() + 1, 0.);
-                for (p, n) in floating {
-                    levels[p] = Value::INFINITY;
-                    levels[n] = Value::INFINITY;
-                }
-            }
+        // The global sum can rule out cancellation without a graph.
+        // Otherwise each component adds only its own voltage offsets.
+        peak += total_offset;
+        if !self.has_generated_drive()
+            && !at_risk(
+                max,
+                load_scale(0., current_abstol) / (largest + total_offset),
+            )
+        {
+            return Ok((peak, VoltageBounds::default()));
         }
         if self.has_generated_drive() {
-            held.insert(0, 0.);
-            let sense = |node| held.get(&node).copied().unwrap_or(Value::INFINITY);
+            held.insert((0, 0), 0.);
+            let sense = |node| held.get(&(0, node)).copied().unwrap_or(Value::INFINITY);
             for (i, &gain) in e.gains.iter().enumerate() {
                 let (p, n) = (e.node_pos[i], e.node_neg[i]);
                 let (a, b) = (e.ctrl_pos[i], e.ctrl_neg[i]);
                 let level = if gain == 0. || a == b {
                     0.
-                } else if p != 0 && n != 0 {
-                    Value::INFINITY
                 } else {
-                    gain.abs() * (sense(a) + sense(b))
+                    // A floating input source fixes its differential
+                    // voltage even when neither terminal is held to ground.
+                    gain.abs()
+                        * held
+                            .get(&pair(a, b))
+                            .copied()
+                            .unwrap_or_else(|| sense(a) + sense(b))
                 };
-                levels[p] = levels[p].max(level);
-                levels[n] = levels[n].max(level);
+                if p != 0 && n != 0 && level != 0. {
+                    offsets.push((p, level));
+                } else {
+                    levels[p] = levels[p].max(level);
+                    levels[n] = levels[n].max(level);
+                }
             }
             for &node in self.ccvs.node_pos.iter().chain(&self.ccvs.node_neg) {
                 levels[node] = Value::INFINITY;
@@ -510,7 +536,7 @@ impl CircuitData {
         if !levels.is_empty() {
             levels[0] = 0.;
         }
-        Ok((peak, levels))
+        Ok((peak, VoltageBounds { levels, offsets }))
     }
 
     // In a current-fed group a controlled voltage can move every node
@@ -639,7 +665,7 @@ impl CircuitData {
         local: &[LocalConductance],
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
-        let mut path = self.voltage_groups(&mut [], &mut []);
+        let mut path = self.voltage_groups(&mut [], &mut VoltageBounds::default());
         for (node, &flags) in contacts.iter().enumerate() {
             if flags & OTHER_RETURN != 0 {
                 let owner = root(&mut path, node);
@@ -723,7 +749,7 @@ impl CircuitData {
         min: &mut Value,
         weakest: &mut Vec<Value>,
         abort: &dyn AbortSignal,
-    ) -> Result<Vec<Value>, SimulationError> {
+    ) -> Result<VoltageBounds, SimulationError> {
         let loads = &self.current_sources;
         let controlled = self.has_controlled_loads();
         let (mut voltage, levels, currents) = match excitation {
@@ -738,13 +764,13 @@ impl CircuitData {
             }
             Excitation::Ac { .. } => {
                 if !controlled && loads.is_empty() && self.capacitors.is_empty() {
-                    return Ok(Vec::new());
+                    return Ok(VoltageBounds::default());
                 }
                 let mut peak = 0.0_f64;
                 scan_magnitudes(&self.voltage_sources.ac_magnitudes, abort, |v| {
                     peak = peak.max(v)
                 })?;
-                (peak, Vec::new(), &loads.ac_magnitudes)
+                (peak, VoltageBounds::default(), &loads.ac_magnitudes)
             }
         };
         let mut swept_load = None;
@@ -958,10 +984,15 @@ impl CircuitData {
         }
 
         let mut weakest = Vec::new();
-        let mut levels =
+        let mut bounds =
             self.weak_current_loads(excitation, local, max, &mut min, &mut weakest, abort)?;
-        let mut contacts =
-            self.generated_load_contacts(excitation, !levels.is_empty(), switches, local, abort)?;
+        let mut contacts = self.generated_load_contacts(
+            excitation,
+            !bounds.levels.is_empty(),
+            switches,
+            local,
+            abort,
+        )?;
         if contacts.is_empty() && !at_risk(max, min) {
             return Ok(());
         }
@@ -969,7 +1000,11 @@ impl CircuitData {
         // when each intermediate link is itself well conditioned. Group
         // the passive paths between held nodes. A held voltage supplies
         // its own current, so risks on opposite sides are independent.
-        let mut group = self.voltage_groups(&mut contacts, &mut levels);
+        let mut group = self.voltage_groups(&mut contacts, &mut bounds);
+        let VoltageBounds {
+            mut levels,
+            offsets,
+        } = bounds;
         weakest.resize(group.len(), Value::INFINITY);
         let mut join = |p: usize, n: usize, resistive: bool| {
             // At a passive leaf the entire signal may be zero. A one-ulp
@@ -1075,6 +1110,12 @@ impl CircuitData {
                         }
                     }
                 }
+            }
+        }
+        for (node, drop) in offsets {
+            let id = group[node];
+            if id != 0 {
+                levels[id] += drop;
             }
         }
         // A link either joins one group to a held terminal (group zero)
