@@ -98,6 +98,68 @@ fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
 }
 
 #[test]
+fn local_current_laws_supply_a_real_dc_return_even_when_metered() {
+    for link in [
+        "G1 rail z rail z 1",
+        "G1 rail z z rail -1\nBobs seen 0 V={1e9*I(G1)}",
+        "B1 rail z I=V(rail,z)",
+        "G1 rail x rail x 1\nB1 x z I=V(x,z)",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "conductive return\nV1 in 0 PWL(0 1 1u 2)\nE1 rail 0 in 0 100Meg\n\
+             {link}\nI1 z 0 1n\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        assert!(circuit.no_dc_path_nodes().is_empty(), "{link}");
+        let op = engine.run_dc_op(&deck).unwrap();
+        assert!((op.branch_current_named("E1").unwrap() + 1e-9).abs() < 1e-13);
+        let trace = engine.run_tran(&deck, 1e-6, 50e-9).unwrap();
+        // A false 1 fS reference at the load would draw another 200 nA.
+        for &value in trace.try_branch_current_waveform_named("E1").unwrap() {
+            assert!((value + 1e-9).abs() < 1e-13, "{link} {value}");
+        }
+        if link.contains("Bobs") {
+            for &sense in trace.try_voltage_waveform_named("seen").unwrap() {
+                assert!((sense - 1.).abs() < 1e-6, "{sense}");
+            }
+        }
+    }
+}
+
+#[test]
+fn self_conductance_joins_floating_nodes_without_grounding_them() {
+    let engine = Engine::default();
+    for current in ["I1 x y 1n", "I1 x 0 1n"] {
+        let deck = Netlist::parse(&format!(
+            "floating pair\nV1 ref 0 1\nG1 x y x y 1\n{current}\n.end"
+        ))
+        .unwrap();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        assert_eq!(circuit.no_dc_path_nodes().len(), 2);
+        if current.contains("x y") {
+            let op = engine.run_dc_op(&deck).unwrap();
+            let drop = op.try_voltage_named("x").unwrap() - op.try_voltage_named("y").unwrap();
+            assert!((drop + 1e-9).abs() < 1e-13);
+        } else {
+            assert!(engine.run_dc_op(&deck).is_err());
+        }
+    }
+    for open in [
+        "G1 rail z rail z 0",
+        "B1 rail z I={0*V(rail,z)}",
+        "C1 rail z 1p",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "no DC return\nV1 rail 0 1 AC 1\n{open}\nI1 z 0 1n\n.end"
+        ))
+        .unwrap();
+        assert!(engine.run_dc_op(&deck).is_err(), "{open}");
+    }
+}
+
+#[test]
 fn a_generated_common_mode_preserves_passive_and_open_loads() {
     // The 100 MV/us ramp delivers 1 nA into the capacitor, even though
     // the one-ohm drop is below the spacing of voltages at either end.

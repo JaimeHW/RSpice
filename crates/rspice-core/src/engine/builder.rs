@@ -12457,7 +12457,7 @@ impl Engine {
         // Determine the resistor representation before resolving branch
         // references or freezing any topology, matrix layout or stamp tokens.
         let switch_row_base = circuit.num_nodes();
-        circuit.condition_resistors(
+        let conductive_links = circuit.condition_resistors(
             &flat_elements,
             match request {
                 Some(BranchRequest::DcSweep(name, points)) => Some((name, points)),
@@ -12846,6 +12846,7 @@ impl Engine {
             dc_floating_component_is_passive,
             dc_floating_component_has_module_terminal,
         );
+        circuit.join_conductive_links(conductive_links);
         circuit.fatal_no_dc_path_nodes =
             circuit.independent_dc_drive_nodes(self.current_abstol(), self.residual_reltol());
         // QSPICE's DC solve gives every inductor 1 pOhm, so a loop through a

@@ -67,7 +67,7 @@ enum Excitation<'a> {
 
 // Index the G sources first and the behavioral current sources second.
 #[derive(Clone, Copy)]
-struct LocalConductance {
+pub(crate) struct LocalConductance {
     index: usize,
     p: NodeId,
     n: NodeId,
@@ -1127,7 +1127,7 @@ impl CircuitData {
         current_abstol: Value,
         max_unknowns: usize,
         abort: &dyn AbortSignal,
-    ) -> Result<(), SimulationError> {
+    ) -> Result<Vec<LocalConductance>, SimulationError> {
         let r = &self.resistors;
         let switches = self
             .vswitches
@@ -1141,7 +1141,7 @@ impl CircuitData {
             .collect::<Vec<_>>();
         let local = self.local_conductances(abort)?;
         if switches.is_empty() && r.is_empty() && local.is_empty() {
-            return Ok(());
+            return Ok(local);
         }
         // A grounded resistor has no mutual stamp. With just one resistor
         // we can exclude it before inspecting any source or sweep columns.
@@ -1159,7 +1159,7 @@ impl CircuitData {
                     && !self.has_controlled_loads()
                     && !self.has_generated_drive())
             {
-                return Ok(());
+                return Ok(local);
             }
         }
         // Keep DC and AC scales separate. They never share a diagonal.
@@ -1192,7 +1192,69 @@ impl CircuitData {
                 abort,
             )?;
         }
-        self.reserve_resistive_links(promote, &local, max_unknowns)
+        self.reserve_resistive_links(promote, &local, max_unknowns)?;
+        Ok(local)
+    }
+
+    // The netlist walk leaves controlled currents open. An installed,
+    // offset-free self conductance proves a DC path, whether it kept its
+    // nodal stamp or acquired a branch equation. Merge only those paths
+    // before the current audit and transient reference selection.
+    pub(crate) fn join_conductive_links(&mut self, links: Vec<LocalConductance>) {
+        let count = self.dc_floating_component_nodes.len();
+        if count == 0 || links.is_empty() {
+            return;
+        }
+        // Group zero represents nodes already held through a DC path.
+        let component =
+            |node: NodeId| self.dc_floating_component_by_node[node].map_or(0, |i| i + 1);
+        let mut parent: Vec<_> = (0..=count).collect();
+        let mut changed = false;
+        for link in links {
+            let a = root(&mut parent, component(link.p));
+            let b = root(&mut parent, component(link.n));
+            if a != b {
+                parent[a.max(b)] = a.min(b);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let mut remap = vec![None; count];
+        let mut certain = Vec::new();
+        let mut passive = Vec::new();
+        let mut module = Vec::new();
+        let groups = std::mem::take(&mut self.dc_floating_component_nodes);
+        for (i, nodes) in groups.into_iter().enumerate() {
+            let Some(owner) = root(&mut parent, i + 1).checked_sub(1) else {
+                continue;
+            };
+            let id = *remap[owner].get_or_insert_with(|| {
+                certain.push(true);
+                passive.push(true);
+                module.push(false);
+                self.dc_floating_component_nodes.push(Vec::new());
+                certain.len() - 1
+            });
+            remap[i] = Some(id);
+            self.dc_floating_component_nodes[id].extend(nodes);
+            certain[id] &= self.dc_floating_component_is_certain[i];
+            passive[id] &= self.dc_floating_component_is_passive[i];
+            module[id] |= self.dc_floating_component_has_module_terminal[i];
+        }
+        self.dc_floating_component_is_certain = certain;
+        self.dc_floating_component_is_passive = passive;
+        self.dc_floating_component_has_module_terminal = module;
+        for id in &mut self.dc_floating_component_by_node {
+            *id = id.and_then(|i| remap[i]);
+        }
+        let mut missing = std::mem::take(&mut self.no_dc_path_nodes);
+        missing.retain(|name| {
+            self.get_node_by_name(name)
+                .is_none_or(|node| self.dc_floating_component_by_node[node].is_some())
+        });
+        self.no_dc_path_nodes = missing;
     }
 
     /// Bridges and machine internals can add nodes after link conditioning.
