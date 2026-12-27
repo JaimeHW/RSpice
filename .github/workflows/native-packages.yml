@@ -215,6 +215,7 @@ jobs:
         run: |
           mkdir -p target
           cargo metadata --locked --all-features --format-version 1 > target/security-metadata.json
+          python3 tools/ci/check_zbus_exception.py target/security-metadata.json
           cargo deny check --metadata-path target/security-metadata.json advisories bans licenses sources
       - name: Generate release SBOMs and checksums
         env:
