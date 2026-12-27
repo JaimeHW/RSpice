@@ -1329,6 +1329,48 @@ fn a_capacitive_island_takes_its_charge_neutral_voltage() {
     }
 }
 
+#[test]
+fn internal_voltage_branches_preserve_floating_charge() {
+    for (link, drop) in [("VM a b 0", 0.), ("VM b a -0.25", 0.25), ("L1 a b 1u", 0.)] {
+        for clamp in ["", ".ic V(a)=0.8"] {
+            let netlist = parse(&format!(
+                "floating sensor\nV1 in 0 1\nC1 in a 1n\n{link}\nC2 b 0 3n\n{clamp}\n.end"
+            ));
+            // Va - Vb = drop and (Va - 1) + 3 Vb = 0 unless a clamp
+            // supplies a different initial charge.
+            let a = if clamp.is_empty() {
+                (1. + 3. * drop) / 4.
+            } else {
+                0.8
+            };
+            let op = engine().run_dc_op(&netlist).unwrap();
+            let tran = engine().run_tran(&netlist, 1e-9, 1e-11).unwrap();
+            for (node, expected) in [("a", a), ("b", a - drop)] {
+                let dc = voltage(&op, node);
+                assert!((dc - expected).abs() < 1e-10, "{link} {clamp}: {dc}");
+                for &v in tran.try_voltage_waveform_named(node).unwrap() {
+                    assert!((v - expected).abs() < 1e-10, "{link} {clamp}: {v}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zero_volt_meter_in_a_capacitive_feedback_path_preserves_the_bias() {
+    let deck = parse(
+        "feedback\nV1 i 0 1\nR1 i a 1\nC1 a x 1n\nVM x out 0\nC2 out 0 1n\nG1 a 0 out 0 1\n.end",
+    );
+    // Charge balance gives x = out = a/2. KCL at a gives a + out = 1.
+    let op = engine().run_dc_op(&deck).unwrap();
+    let tran = engine().run_tran(&deck, 1e-9, 1e-11).unwrap();
+    for (node, expected) in [("a", 2. / 3.), ("x", 1. / 3.), ("out", 1. / 3.)] {
+        assert!((voltage(&op, node) - expected).abs() < 1e-10);
+        let start = tran.try_voltage_at_named(node, 0).unwrap();
+        assert!((start - expected).abs() < 1e-10);
+    }
+}
+
 /// A floating pair joined by 1 mOhm: 1000 S rounds the 1e-15 S nodal floor
 /// away, so its rows cancel exactly. It is still a capacitive divider, and
 /// used to be refused as a singular matrix.

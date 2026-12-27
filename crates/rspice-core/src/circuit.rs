@@ -704,8 +704,8 @@ pub struct CircuitData {
     /// Whether each floating component is untouched by a model-specific DC
     /// terminal grouping and can therefore support a fatal topology proof.
     pub(crate) dc_floating_component_is_certain: Vec<bool>,
-    /// Whether only resistors and capacitors have a terminal on each floating
-    /// component, so that its charge alone sets its common mode.
+    /// Whether the component can translate as a unit without changing
+    /// internal branch voltages, so its charge sets its common mode.
     pub(crate) dc_floating_component_is_passive: Vec<bool>,
     /// Whether a compiled module's terminal is on each floating component: the
     /// module can carry a current there that no deck element shows.

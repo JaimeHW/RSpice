@@ -313,6 +313,18 @@ impl CircuitData {
             }
         }
 
+        // A current meter or an internal source can lie on a feedback
+        // path too. Its branch row depends only on voltage differences.
+        let r = &self.resistor_branches;
+        let v = &self.voltage_sources;
+        let l = &self.inductors;
+        let branches = [
+            (&r.node_pos, &r.node_neg, &r.branch_indices),
+            (&v.node_pos, &v.node_neg, &v.branch_indices),
+            (&l.node_pos, &l.node_neg, &l.branch_indices),
+        ]
+        .into_iter()
+        .flat_map(|(p, n, ordinals)| p.iter().zip(n).zip(ordinals));
         // A CSC slot is not an owner. The control derivative can be zero
         // at the starting bias and can share a slot with a capacitor.
         let mut feedback = vec![false; count];
@@ -330,13 +342,7 @@ impl CircuitData {
                 .stamps
                 .iter()
                 .map(|stamp| (stamp.pp.row, stamp.nn.row))
-                .chain(
-                    self.resistor_branches
-                        .node_pos
-                        .iter()
-                        .copied()
-                        .zip(self.resistor_branches.node_neg.iter().copied()),
-                )
+                .chain(branches.clone().map(|((&p, &n), _)| (p, n)))
                 .chain(
                     plates
                         .iter()
@@ -377,19 +383,17 @@ impl CircuitData {
                 }
             }
         }
-        // A short or a resistor promoted for accuracy has its own MNA
-        // row. If both terminals belong to the same floating component,
-        // translating it preserves the voltage drop and the branch current.
-        let branches = &self.resistor_branches;
-        for index in 0..branches.len() {
-            let p = branches.node_pos[index].checked_sub(1);
-            let n = branches.node_neg[index].checked_sub(1);
+        // Do not mistake a branch within this component for an external
+        // reader of its common mode.
+        for ((&positive, &negative), &ordinal) in branches {
+            let p = positive.checked_sub(1);
+            let n = negative.checked_sub(1);
             if let (Some(p), Some(n)) = (p, n)
                 && let Some(i) = island_at(Some(p))
                 && eligible[i]
                 && island_at(Some(n)) == Some(i)
             {
-                let row = self.num_nodes() + branches.branch_indices[index] - 1;
+                let row = self.num_nodes() + ordinal - 1;
                 positions.insert((row, p));
                 positions.insert((row, n));
             }

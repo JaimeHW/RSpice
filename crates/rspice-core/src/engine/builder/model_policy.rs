@@ -2692,8 +2692,9 @@ impl CodeModelNodes {
     }
 }
 
-/// Whether only resistors and capacitors have a terminal on each of the
-/// floating `components`.
+/// Whether every branch of a floating component tolerates a common-mode
+/// shift. An independent source fixes a voltage difference, as does a
+/// winding at bias unless a current IC opens it.
 pub(super) fn passive_floating_components(
     circuit: &CircuitData,
     flat_elements: &[crate::netlist::Element],
@@ -2706,7 +2707,13 @@ pub(super) fn passive_floating_components(
     for element in flat_elements {
         if matches!(
             element.kind,
-            ElementKind::Resistor { .. } | ElementKind::Capacitor { .. }
+            ElementKind::Resistor { .. }
+                | ElementKind::Capacitor { .. }
+                | ElementKind::VoltageSource(_)
+                | ElementKind::Inductor {
+                    initial_current: None,
+                    ..
+                }
         ) {
             continue;
         }
