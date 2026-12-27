@@ -626,7 +626,7 @@ pub enum DigitalWaitRequest {
     Expressions(DigitalExpressionWait),
     /// Resume after this many ticks of the plan's resolved design precision,
     /// counted from suspension. Module-local delay rounding is already applied.
-    Delay(i64),
+    Delay(u64),
 }
 
 /// A call revisits its caller's block on return and runs the callee's
@@ -3464,6 +3464,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 *signed,
                 self.time_scale,
                 self.plan.timing.precision_exponent,
+                self.process.kind,
             ),
             CfgValueKind::DigitalDriverQuery {
                 query,

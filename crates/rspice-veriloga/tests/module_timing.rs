@@ -75,7 +75,7 @@ fn module_time_queries_preserve_scope_defaults_types_and_unused_fallbacks() {
     }
 }
 
-fn delay_ticks(artifact: &CanonicalIrArtifact) -> Vec<i64> {
+fn delay_ticks(artifact: &CanonicalIrArtifact) -> Vec<u64> {
     use rspice_veriloga::canonical_ir::{
         DigitalSignalId, digital_eval::*, digital_value::FourStateValue, ids::DigitalAnalogProbeId,
     };
@@ -208,6 +208,16 @@ fn timescale_delays_round_before_rescaling_and_never_clamp() {
         ("100s/10s", "1.25", 13),
         ("1ns/1ns", "2147483648", 2147483648),
         ("1ns/1ns", "9007199254740992+1", 9007199254740993),
+        (
+            "1ns/1ps",
+            "64'd10000000000000001",
+            10_000_000_000_000_001_000,
+        ),
+        ("1ns/1ps", "64'd20000000000000000", u64::MAX),
+        ("1ns/1ps", "-2", u64::MAX - 1999),
+        ("1ns/1ps", "-2.0", u64::MAX - 1999),
+        ("1ns/1ps", "-64'sd2", u64::MAX - 1999),
+        ("1ns/1ps", "64'hfffffffffffffffe", u64::MAX),
     ] {
         let source = format!(
             "`timescale {scale}\nmodule timed(q); output q; reg q; initial #({delay}) q=1; endmodule"

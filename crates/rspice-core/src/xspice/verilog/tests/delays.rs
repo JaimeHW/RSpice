@@ -281,6 +281,15 @@ endmodule"#;
     .expect_err("a variable delay must resolve")
     .to_string();
     assert!(error.contains("undefined_delay"), "{error}");
+
+    let negative = source.replace("reg [3:0] d = 3", "reg signed [3:0] d = -1");
+    let error = run_digital_testbench(
+        &[("tb.v".into(), negative)],
+        &HdlTestbenchOptions::default(),
+    )
+    .expect_err("only procedural waits interpret a negative operand as unsigned time")
+    .to_string();
+    assert!(error.contains("delay cannot be negative"), "{error}");
 }
 
 /// Section 5.3: elaboration keeps the selected value of every `min : typ :

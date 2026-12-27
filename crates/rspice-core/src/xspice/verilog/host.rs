@@ -2395,10 +2395,6 @@ impl DigitalHost {
             let Some(DigitalWaitRequest::Delay(delay)) = update.wait else {
                 unreachable!("timed capture")
             };
-            let delay = u64::try_from(delay).map_err(|_| DigitalRunError::NegativeDelay {
-                process: self.describe(index),
-                delay,
-            })?;
             let due =
                 tick.checked_add(delay)
                     .ok_or_else(|| DigitalRunError::DelayPastTimeRange {
@@ -2551,12 +2547,6 @@ impl DigitalHost {
                         Ok(())
                     }
                     DigitalWaitRequest::Delay(delay) => {
-                        if delay < 0 {
-                            return Err(DigitalRunError::NegativeDelay {
-                                process: self.describe(index),
-                                delay,
-                            });
-                        }
                         if delay == 0 {
                             // IEEE 1364-2005 section 9.7.7: `#0` defers to the
                             // inactive region of the *same* time slot, which is
@@ -2568,7 +2558,6 @@ impl DigitalHost {
                         // A delay past the run's stop waits beyond it, and
                         // the rest of the design keeps running; one past the
                         // last 64-bit tick has no time to resume at.
-                        let delay = delay.unsigned_abs();
                         let target = tick.checked_add(delay).ok_or_else(|| {
                             DigitalRunError::DelayPastTimeRange {
                                 what: format!("process {}", self.describe(index)),

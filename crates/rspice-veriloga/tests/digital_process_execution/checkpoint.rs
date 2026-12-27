@@ -18,6 +18,22 @@ fn restore(plan: &CanonicalDigitalPlan, state: &DigitalResumeState) -> DigitalRe
 }
 
 #[test]
+fn checkpoint_waits_preserve_unsigned_ticks() {
+    let h = Harness::new("initial #1;");
+    for ticks in [0, 1, 1 << 63, u64::MAX] {
+        let wait = DigitalWaitRequest::Delay(ticks);
+        let saved = DigitalWaitCheckpoint::capture(&h.plan, &wait);
+        let restored = DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default())
+            .unwrap()
+            .restore_wait(&transport(&saved))
+            .unwrap();
+        assert_eq!(restored, wait);
+        let image = serde_json::to_value(saved).unwrap();
+        assert_eq!(image["base"]["Delay"], json!(ticks));
+    }
+}
+
+#[test]
 fn checkpoint_analog_barriers_preserve_captured_operands_and_do_not_replay_writes() {
     let mut h = Harness::from_source(
         r#"
@@ -315,13 +331,8 @@ fn checkpoint_rejects_corrupted_frames_planes_subscriptions_and_pending_updates(
     }
     let mut image = original;
     image["wait"]["base"]["Delay"] = json!(-1);
-    let image: DigitalDeferredCheckpoint = serde_json::from_value(image).unwrap();
-    assert!(
-        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default())
-            .unwrap()
-            .restore_deferred(&image)
-            .is_err()
-    );
+    // An unsigned delay rejects a negative count at the wire boundary.
+    assert!(serde_json::from_value::<DigitalDeferredCheckpoint>(image).is_err());
 }
 
 #[test]

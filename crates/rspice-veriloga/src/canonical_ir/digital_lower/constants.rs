@@ -99,6 +99,25 @@ fn scalar_impl(
     shapes: Option<&expressions::Shapes>,
     context: Context,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
+    let (value, signed) = constant_value(expression, resolved, time_scale, shapes, context)?;
+    use crate::numeric_literal::NumericLiteralValue::{Integer, Real};
+    match value {
+        DigitalScalar::FourState(value) => value.bit_index(signed).map(Integer),
+        DigitalScalar::Integer(value) => Some(Integer(i64::from(value))),
+        DigitalScalar::Real(value) => Some(Real(value)),
+        DigitalScalar::Effect => None,
+    }
+}
+
+/// Keep the authored width and sign for consumers, such as module path
+/// delays, whose range differs from that of a signed index.
+pub(super) fn constant_value(
+    expression: &Expression,
+    resolved: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    shapes: Option<&expressions::Shapes>,
+    context: Context,
+) -> Option<(DigitalScalar, bool)> {
     let mut reads = BTreeSet::new();
     collect_reads(expression, &mut reads, false);
     if reads.iter().any(|name| {
@@ -165,20 +184,14 @@ fn scalar_impl(
         return None;
     }
     let (function, outputs) = lowerer.builder.finish_with_outputs(entry, &[value]).ok()?;
-    use crate::numeric_literal::NumericLiteralValue::{Integer, Real};
-    match evaluate_constant_expression(
+    let value = evaluate_constant_expression(
         function,
         outputs[0],
         expression.span().into(),
         functions.routines,
     )
-    .ok()?
-    {
-        DigitalScalar::FourState(value) => value.bit_index(signed).map(Integer),
-        DigitalScalar::Integer(value) => Some(Integer(i64::from(value))),
-        DigitalScalar::Real(value) => Some(Real(value)),
-        DigitalScalar::Effect => None,
-    }
+    .ok()?;
+    Some((value, signed))
 }
 
 fn required_parameters<'a>(

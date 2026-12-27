@@ -297,16 +297,13 @@ impl DigitalEvaluator {
             let DigitalScalar::FourState(value) = value else {
                 return Err(DigitalEvalError::ValueTypeMismatch(id));
             };
-            *slot = value
-                .to_u64()
-                .filter(|n| *n < crate::time_scale::DELAY_BEYOND_HORIZON as u64)
-                .ok_or_else(|| {
-                    invalid(
-                        id,
-                        value.spelling(),
-                        "transition delay exceeds the scheduler time range",
-                    )
-                })?;
+            *slot = value.to_u64().ok_or_else(|| {
+                invalid(
+                    id,
+                    value.spelling(),
+                    "transition delay exceeds the scheduler time range",
+                )
+            })?;
         }
         if site.components.len() == 1 {
             ticks[1] = ticks[0];

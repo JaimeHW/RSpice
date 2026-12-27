@@ -29,6 +29,39 @@ pub(crate) enum OperandRef<'v> {
 }
 
 impl OperandRef<'_> {
+    /// Only a procedural wait interprets negative operands as unsigned
+    /// time. A transition delay must be nonnegative whether it is a
+    /// module path constant or a value sampled at the driver's edge.
+    pub(crate) fn scaled_delay(
+        &self,
+        signed: bool,
+        scale: crate::time_scale::ModuleTimeScale,
+        precision: i8,
+        transition: bool,
+    ) -> Result<Option<u64>, &'static str> {
+        const NEGATIVE: &str = "A delay cannot be negative; write zero or a positive delay";
+        match self {
+            Self::Real(value) if transition && *value < 0.0 => Err(NEGATIVE),
+            Self::Integer(value) if transition && *value < 0 => Err(NEGATIVE),
+            Self::Real(value) => scale.delay_ticks(*value, precision),
+            Self::Integer(value) => {
+                scale.integer_delay_ticks(*value as i64 as u64, *value < 0, precision)
+            }
+            Self::FourState(value) => {
+                let negative =
+                    signed && value.sign_bit() == FourStateBit::One && !value.has_unknown();
+                if transition && negative {
+                    return Err(NEGATIVE);
+                }
+                match value.delay_units(signed) {
+                    Some(units) => scale.integer_delay_ticks(units, negative, precision),
+                    None => Ok(None),
+                }
+            }
+            Self::Effect => unreachable!("a delay operand must be a value"),
+        }
+    }
+
     pub(crate) fn into_owned(self) -> DigitalScalar {
         match self {
             Self::FourState(value) => DigitalScalar::FourState(value.into_owned()),
@@ -73,15 +106,20 @@ pub(crate) trait DigitalOperands {
     }
 
     /// Read converted design ticks for a wait.
-    fn integer(&self, id: ValueId) -> Result<i64, DigitalEvalError> {
+    fn wait_ticks(&self, id: ValueId) -> Result<u64, DigitalEvalError> {
         match self.operand(id)? {
-            OperandRef::Integer(value) => Ok(i64::from(value)),
+            OperandRef::Integer(value) => {
+                u64::try_from(value).map_err(|_| DigitalEvalError::InvalidDelay {
+                    value: id,
+                    delay: format!("of {value} design ticks"),
+                    detail: "converted delay must be nonnegative",
+                })
+            }
             // Waits consume converted design ticks. DigitalDelayTicks handles
             // the raw expression's X/Z and real conversion before this point.
-            OperandRef::FourState(value) => value
-                .to_u64()
-                .and_then(|bits| i64::try_from(bits).ok())
-                .ok_or(DigitalEvalError::NonIntegerDelay(id)),
+            OperandRef::FourState(value) => {
+                value.to_u64().ok_or(DigitalEvalError::NonIntegerDelay(id))
+            }
             // A raw real here is malformed IR: conversion was skipped.
             OperandRef::Real(_) => Err(DigitalEvalError::NonIntegerDelay(id)),
             OperandRef::Effect => Err(DigitalEvalError::EffectValueRead(id)),
@@ -444,17 +482,7 @@ pub(crate) fn capture_wait<O: DigitalOperands + ?Sized>(
                 detail: "a fork or a disable is not an event control".into(),
             });
         }
-        DigitalWait::Delay(delay) => {
-            let ticks = ops.integer(*delay)?;
-            if ticks < 0 {
-                return Err(DigitalEvalError::InvalidDelay {
-                    value: *delay,
-                    delay: format!("of {ticks} design ticks"),
-                    detail: "converted delay must be nonnegative",
-                });
-            }
-            DigitalWaitRequest::Delay(ticks)
-        }
+        DigitalWait::Delay(delay) => DigitalWaitRequest::Delay(ops.wait_ticks(*delay)?),
     }))
 }
 
@@ -545,29 +573,34 @@ pub(crate) fn delay_ticks<O: DigitalOperands + ?Sized>(
     signed: bool,
     scale: crate::time_scale::ModuleTimeScale,
     precision: i8,
+    process: super::super::digital::DigitalProcessKind,
 ) -> Result<DigitalScalar, DigitalEvalError> {
     let operand = ops.operand(input)?;
-    let ticks = match &operand {
-        OperandRef::Real(value) => scale.delay_ticks(*value, precision),
-        OperandRef::Integer(value) => scale.integer_delay_ticks(*value as i64 as u64, precision),
-        OperandRef::FourState(value) => {
-            scale.integer_delay_ticks(value.delay_units(signed), precision)
-        }
-        OperandRef::Effect => return Err(DigitalEvalError::EffectValueRead(input)),
+    if matches!(operand, OperandRef::Effect) {
+        return Err(DigitalEvalError::EffectValueRead(input));
     }
-    .map_err(|detail| DigitalEvalError::InvalidDelay {
-        value: id,
-        delay: match &operand {
-            OperandRef::Real(value) => value.to_string(),
-            OperandRef::Integer(value) => value.to_string(),
-            OperandRef::FourState(value) => value.spelling(),
-            OperandRef::Effect => unreachable!("an effect is refused above"),
-        },
-        detail,
-    })?;
+    let transition = process == super::super::digital::DigitalProcessKind::ContinuousAssign;
+    let ticks = operand
+        .scaled_delay(signed, scale, precision, transition)
+        .and_then(|ticks| match ticks {
+            Some(ticks) => Ok(ticks),
+            // A driver must provide a representable transition. A procedural
+            // delay instead suspends for the longest count on overflow.
+            None if transition => Err("transition delay exceeds the scheduler time range"),
+            None => Ok(u64::MAX),
+        })
+        .map_err(|detail| DigitalEvalError::InvalidDelay {
+            value: id,
+            delay: match &operand {
+                OperandRef::Real(value) => value.to_string(),
+                OperandRef::Integer(value) => value.to_string(),
+                OperandRef::FourState(value) => value.spelling(),
+                OperandRef::Effect => unreachable!("an effect is refused above"),
+            },
+            detail,
+        })?;
     Ok(DigitalScalar::FourState(FourStateValue::from_u64(
-        64,
-        ticks as u64,
+        64, ticks,
     )))
 }
 

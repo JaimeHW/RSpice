@@ -727,11 +727,13 @@ fn lower_with_analog_variables(
                 let ticks = decay
                     .map(|decay| time_scale.delay_ticks(decay.units(), timing.precision_exponent));
                 let decay = match ticks {
-                    None | Some(Ok(crate::time_scale::DELAY_BEYOND_HORIZON)) => None,
-                    Some(Ok(ticks)) if ticks > 0 => Some(super::digital::DigitalChargeDecay {
-                        ticks: ticks as u64,
-                        exponent: timing.precision_exponent,
-                    }),
+                    None | Some(Ok(None)) => None,
+                    Some(Ok(Some(ticks))) if ticks > 0 => {
+                        Some(super::digital::DigitalChargeDecay {
+                            ticks,
+                            exponent: timing.precision_exponent,
+                        })
+                    }
                     Some(_) => {
                         diagnostics.push(DigitalLoweringDiagnostic::refusal(
                             format!(
@@ -2056,37 +2058,51 @@ fn net_delay(
 /// `section` is the IEEE 1364-2005 section a refusal cites.
 fn delay_value_ticks(
     value: &Expression,
-    (constants, time_scale): (&ResolvedConstants, crate::time_scale::ModuleTimeScale),
+    constants: (&ResolvedConstants, crate::time_scale::ModuleTimeScale),
     precision: i8,
     section: &str,
 ) -> Result<u64, DigitalLoweringDiagnostic> {
-    use crate::numeric_literal::NumericLiteralValue::{Integer, Real};
+    constant_delay_ticks(value, constants, precision, section)?.ok_or_else(|| {
+        DigitalLoweringDiagnostic::refusal(
+            format!(
+                "A delay here must be a constant expression, because module paths and timing checks \
+                 are fixed at elaboration (IEEE 1364-2005 section {section})"
+            ),
+            value.span().into(),
+        )
+    })
+}
+
+fn constant_delay_ticks(
+    value: &Expression,
+    (constants, time_scale): (&ResolvedConstants, crate::time_scale::ModuleTimeScale),
+    precision: i8,
+    section: &str,
+) -> Result<Option<u64>, DigitalLoweringDiagnostic> {
+    use super::digital_eval::{DigitalScalar, operands::OperandRef};
+    let Some((scalar, signed)) =
+        constants::constant_value(value, constants, time_scale, None, Context::SELF_DETERMINED)
+    else {
+        return Ok(None);
+    };
+    let operand = match scalar {
+        DigitalScalar::FourState(bits) if !bits.has_unknown() => {
+            OperandRef::FourState(std::borrow::Cow::Owned(bits))
+        }
+        DigitalScalar::Integer(units) => OperandRef::Integer(units),
+        DigitalScalar::Real(units) => OperandRef::Real(units),
+        _ => return Ok(None),
+    };
     let refuse = |what: &str| {
         DigitalLoweringDiagnostic::refusal(
             format!("{what} (IEEE 1364-2005 section {section})"),
             value.span().into(),
         )
     };
-    let converted = match constants::scalar(value, constants, time_scale) {
-        Some(Integer(units)) if units >= 0 => {
-            time_scale.integer_delay_ticks(units as u64, precision)
-        }
-        Some(Real(units)) if units >= 0.0 => time_scale.delay_ticks(units, precision),
-        Some(_) => {
-            return Err(refuse(
-                "A delay cannot be negative; write zero or a positive delay",
-            ));
-        }
-        None => {
-            return Err(refuse(
-                "A delay here must be a constant expression, because module paths and timing checks \
-                 are fixed at elaboration",
-            ));
-        }
-    };
-    match converted {
-        Ok(value) if value != crate::time_scale::DELAY_BEYOND_HORIZON => Ok(value as u64),
-        _ => Err(refuse(
+    match operand.scaled_delay(signed, time_scale, precision, true) {
+        Ok(Some(ticks)) => Ok(Some(ticks)),
+        Err(detail) => Err(refuse(detail)),
+        Ok(None) => Err(refuse(
             "This delay is longer than the simulator's time can count at the module's \
                          time precision; write a shorter delay or a coarser `timescale precision",
         )),
@@ -2274,20 +2290,17 @@ fn transition_delay(
     let mut fixed = [0; 3];
     let mut variable = false;
     for (target, value) in fixed.iter_mut().zip(&delay.values) {
-        if constants::scalar(value, lowerer.constants, lowerer.time_scale).is_none() {
-            variable = true;
-        } else {
-            match delay_value_ticks(
-                value,
-                (lowerer.constants, lowerer.time_scale),
-                delays.precision,
-                "6.1.3",
-            ) {
-                Ok(ticks) => *target = ticks,
-                Err(diagnostic) => {
-                    lowerer.diagnostics.push(diagnostic);
-                    return None;
-                }
+        match constant_delay_ticks(
+            value,
+            (lowerer.constants, lowerer.time_scale),
+            delays.precision,
+            "6.1.3",
+        ) {
+            Ok(Some(ticks)) => *target = ticks,
+            Ok(None) => variable = true,
+            Err(diagnostic) => {
+                lowerer.diagnostics.push(diagnostic);
+                return None;
             }
         }
     }

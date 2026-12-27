@@ -135,9 +135,14 @@ impl ModuleTimeScale {
 
     /// Round at module precision, then rescale exactly. Negative procedural
     /// delays convert to unsigned 64-bit time, IEEE 1364-2005 section 9.7.1.
-    /// A delay too long for a tick count, which that conversion makes of every
-    /// negative one, is [`DELAY_BEYOND_HORIZON`].
-    pub(crate) fn delay_ticks(self, units: f64, design_precision: i8) -> Result<i64, &'static str> {
+    /// Every unsigned tick count is valid, including the last one. Return
+    /// `None` for a duration beyond that range so the caller can distinguish
+    /// an unrepresentable delay from a representable one.
+    pub(crate) fn delay_ticks(
+        self,
+        units: f64,
+        design_precision: i8,
+    ) -> Result<Option<u64>, &'static str> {
         self.ticks_per_unit(design_precision)?;
         if !units.is_finite() {
             return Err("a delay must be finite");
@@ -146,7 +151,7 @@ impl ModuleTimeScale {
         let local_ticks = (units * local_scale as f64).round();
         const TIME_MODULUS: f64 = 18_446_744_073_709_551_616.0;
         if !local_ticks.is_finite() || local_ticks >= TIME_MODULUS {
-            return Ok(DELAY_BEYOND_HORIZON);
+            return Ok(None);
         }
         let local_ticks = if local_ticks < 0.0 {
             ((-local_ticks % TIME_MODULUS) as u64).wrapping_neg()
@@ -154,33 +159,26 @@ impl ModuleTimeScale {
             local_ticks as u64
         };
         let design_scale = 10_u64.pow((self.precision_exponent - design_precision) as u32);
-        Ok(Self::delay_product(local_ticks, design_scale))
+        Ok(local_ticks.checked_mul(design_scale))
     }
 
     pub(crate) fn integer_delay_ticks(
         self,
         units: u64,
+        negative: bool,
         design_precision: i8,
-    ) -> Result<i64, &'static str> {
-        Ok(Self::delay_product(
-            units,
-            self.ticks_per_unit(design_precision)?,
-        ))
-    }
-
-    fn delay_product(ticks: u64, scale: u64) -> i64 {
-        ticks
-            .checked_mul(scale)
-            .and_then(|value| i64::try_from(value).ok())
-            .unwrap_or(DELAY_BEYOND_HORIZON)
+    ) -> Result<Option<u64>, &'static str> {
+        let scale = self.ticks_per_unit(design_precision)?;
+        if negative {
+            // As for a real delay, take two's complement at the module's
+            // precision, then rescale to the design clock without wrapping.
+            // A positive unsigned operand with the same bits must not wrap.
+            let local = 10_u64.pow((self.unit_exponent - self.precision_exponent) as u32);
+            return Ok(units.wrapping_mul(local).checked_mul(scale / local));
+        }
+        Ok(units.checked_mul(scale))
     }
 }
-
-/// The design-tick count of every delay too long for one: a `#delay` whose
-/// end no run reaches. The host leaves the process it suspends waiting for the
-/// rest of the run rather than refusing the run, as a simulator with 64-bit
-/// time leaves it waiting past the end of any run it is given.
-pub(crate) const DELAY_BEYOND_HORIZON: i64 = i64::MAX;
 
 /// A compiled HDL design's root declaration and finest elaborated precision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1876,6 +1876,41 @@ fn femtosecond_ticks_that_share_their_seconds_are_still_separate_time_steps() {
     assert_eq!(report.end_tick, FAR + 3);
 }
 
+#[test]
+fn waits_drivers_and_nonblocking_writes_share_the_full_unsigned_clock() {
+    let report = bench(
+        r#"`timescale 1fs/1fs
+module buf_p(input a, output y);
+  assign y = a;
+  specify (a => y) = 64'h8000000000000003; endspecify
+endmodule
+module tb;
+  reg q, a;
+  reg [63:0] delay = 64'h8000000000000001;
+  wire d, path;
+  assign #(delay) d = 1'b1;
+  buf_p u(a, path);
+  initial begin
+    a = 1;
+    q <= #(64'h8000000000000002) 1;
+    #(64'h8000000000000000) $display("wait %0d", $time);
+  end
+  always @(posedge d) $display("driver %0d", $time);
+  always @(posedge q) $display("nba %0d", $time);
+  always @(posedge path) $display("path %0d", $time);
+  initial #(-1) begin $display("last %0d", $time); $finish; end
+endmodule
+"#,
+        &[],
+    );
+    assert_eq!(
+        stdout(&report),
+        "wait 9223372036854775808\ndriver 9223372036854775809\n\
+         nba 9223372036854775810\npath 9223372036854775811\nlast 18446744073709551615\n"
+    );
+    assert_eq!(report.end_tick, u64::MAX);
+}
+
 /// A delay that ends past the last tick of 64-bit time has no time to fire
 /// at. Icarus Verilog wraps it and fires it in the past; this is refused,
 /// naming the process, the tick and the delay.

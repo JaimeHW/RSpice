@@ -194,7 +194,7 @@ enum WaitBase {
     AnalogSample(DigitalAnalogProbeId),
     Event(Vec<DigitalSensitivityTerm>),
     Expressions(DigitalExpressionCheckpoint),
-    Delay(i64),
+    Delay(u64),
 }
 
 /// Repetition is flattened on the wire so decoded nesting cannot exhaust the stack.
@@ -777,12 +777,7 @@ impl<'a> DigitalCheckpointReader<'a> {
             WaitBase::Expressions(wait) => {
                 DigitalWaitRequest::Expressions(self.restore_expression(wait)?)
             }
-            WaitBase::Delay(ticks) => {
-                if *ticks < 0 {
-                    return Err(invalid("negative wait delay"));
-                }
-                DigitalWaitRequest::Delay(*ticks)
-            }
+            WaitBase::Delay(ticks) => DigitalWaitRequest::Delay(*ticks),
         };
         if !image.counts.is_empty()
             && !matches!(

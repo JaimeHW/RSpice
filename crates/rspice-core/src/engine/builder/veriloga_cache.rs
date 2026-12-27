@@ -633,7 +633,8 @@ use super::*;
 // Version 223 rebuilds procedural scopes and declaration prologues.
 // Version 224 records digital source origins and removes absolute paths
 // from SystemVerilog keyword markers in compilation-unit identities.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 224;
+// Version 225 rebuilds digital delays that could have been clipped to i64::MAX.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 225;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

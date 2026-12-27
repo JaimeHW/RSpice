@@ -337,7 +337,8 @@ use smol_str::SmolStr;
 /// Version 223 distinguishes internal slots and retains scaled and guarded partials.
 /// Version 224 preserves static block state and cancellation in shared derivatives.
 /// Version 225 preserves named storage across unrolling and resets function locals per call.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 225;
+/// Version 226 preserves the full unsigned tick range of digital delays.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 226;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

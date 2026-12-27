@@ -2041,7 +2041,7 @@ fn a_bare_delay_does_not_consume_the_width_of_the_assigned_value() {
     let mut standalone =
         Harness::new("initial begin #64'hFFFFFFFFFFFFFFFF $display(\"late\"); end");
     let wait = expect_suspended(standalone.run());
-    assert_eq!(*wait.wait(), DigitalWaitRequest::Delay(i64::MAX));
+    assert_eq!(*wait.wait(), DigitalWaitRequest::Delay(u64::MAX));
 
     let mut nba = Harness::new("reg [7:0] q; initial q <= #5'hfa;");
     expect_finished(nba.run());
@@ -4947,17 +4947,20 @@ fn digital_index_and_delay_boundary_values_execute_exactly() {
 
 /// IEEE 1364-2005 section 9.7.1 makes a negative delay the unsigned 64-bit
 /// time of the same bits, so `#-1` waits 2^64 - 1 units. A delay too long for
-/// a tick count suspends the process for the longest one (`i64::MAX` ticks),
-/// whose end no run reaches, rather than failing the process; Icarus Verilog
-/// 13 likewise keeps simulating past such a delay.
+/// a tick count suspends the process for the longest one (`u64::MAX` ticks).
 #[test]
-fn parameter_delays_past_the_tick_range_suspend_for_the_longest_one() {
-    for delay in ["9223372036854775808.0", "1e30", "-2147483649", "-1"] {
+fn parameter_delays_use_unsigned_time_before_saturating_at_the_longest_tick_count() {
+    for (delay, expected) in [
+        ("9223372036854775808.0", 1 << 63),
+        ("1e30", u64::MAX),
+        ("-2147483649", u64::MAX - 2147483648),
+        ("-1", u64::MAX),
+    ] {
         let section = format!("parameter real DELAY = {delay}; reg q; initial #DELAY q = 1'b1;");
         let mut harness = Harness::new(&section);
         assert_eq!(
             *expect_suspended(harness.run()).wait(),
-            DigitalWaitRequest::Delay(i64::MAX),
+            DigitalWaitRequest::Delay(expected),
             "{delay}"
         );
         assert_eq!(
@@ -5070,19 +5073,21 @@ fn runtime_delays_convert_unknown_signed_and_wide_values_without_clamping() {
             "{expression}"
         );
     }
-    // Negative values become 64-bit time, and positive ones past it are the
-    // longest delay: either way too long for a tick count.
-    for expression in [
-        "8'shff",
-        "-1",
-        "-1.0",
-        "129'd18446744073709551617",
-        "64'h8000000000000000",
+    // Negative values become unsigned 64-bit time. Only a positive
+    // magnitude beyond the full range saturates.
+    for (expression, expected) in [
+        ("8'shff", u64::MAX),
+        ("-1", u64::MAX),
+        ("-1.0", u64::MAX),
+        ("-2.0", u64::MAX - 1),
+        ("129'd18446744073709551617", u64::MAX),
+        ("64'h8000000000000000", 1 << 63),
+        ("64'h8000000000000001", (1 << 63) + 1),
     ] {
         let mut h = Harness::new(&format!("reg q; initial #({expression}) q=1;"));
         assert_eq!(
             *expect_suspended(h.run()).wait(),
-            DigitalWaitRequest::Delay(i64::MAX),
+            DigitalWaitRequest::Delay(expected),
             "{expression}"
         );
         assert_eq!(

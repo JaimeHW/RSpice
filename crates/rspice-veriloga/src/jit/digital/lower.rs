@@ -1665,6 +1665,7 @@ impl<'p> Lowering<'p> {
                     signed,
                     cx.time_scale,
                     cx.plan.timing.precision_exponent,
+                    cx.process.kind,
                 )
             }),
             CfgValueKind::DigitalDriverQuery {

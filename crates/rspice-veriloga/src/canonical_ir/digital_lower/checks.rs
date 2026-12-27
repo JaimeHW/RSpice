@@ -505,7 +505,7 @@ fn limit_ticks(
     let (negative, converted, text) = match constants::scalar(value, resolved, time_scale) {
         Some(Integer(units)) => (
             units < 0,
-            time_scale.integer_delay_ticks(units.unsigned_abs(), precision),
+            time_scale.integer_delay_ticks(units.unsigned_abs(), false, precision),
             units.to_string(),
         ),
         Some(Real(units)) => (
@@ -523,8 +523,10 @@ fn limit_ticks(
                            limit",
         ));
     }
+    // Timing checks, unlike procedural waits, use signed limits.
     match converted {
-        Ok(ticks) if ticks != crate::time_scale::DELAY_BEYOND_HORIZON => {
+        Ok(Some(ticks)) if ticks < i64::MAX as u64 => {
+            let ticks = ticks as i64;
             Ok((if negative { -ticks } else { ticks }, text))
         }
         _ => Err(refuse(
