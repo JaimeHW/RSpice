@@ -3472,6 +3472,7 @@ pub mod autodiff {
             | Node::Param(_)
             | Node::Voltage(..)
             | Node::BranchCurrent(_)
+            | Node::Call { argc: 1 | 2, .. }
             | Node::Unary(..) => Selection::Value(expr),
             _ => {
                 reads.selections.remove(target);
@@ -5075,12 +5076,17 @@ pub mod autodiff {
             Node::Var(name) => guard_snapshot(arena.name(name)),
             Node::Binary(_, l, r)
             | Node::Call {
-                func: IrFunction::Min | IrFunction::Max,
+                argc: 2,
                 a: Some(l),
                 b: Some(r),
                 ..
             } => stable(l) && stable(r),
-            Node::Unary(_, inner) => stable(inner),
+            Node::Unary(_, inner)
+            | Node::Call {
+                argc: 1,
+                a: Some(inner),
+                ..
+            } => stable(inner),
             Node::Conditional(c, l, r) => stable(c) && stable(l) && stable(r),
             _ => false,
         }
@@ -5198,14 +5204,29 @@ pub mod autodiff {
                 a,
                 b,
             ) => Flat::Unequal(a, b),
-            Node::Binary(BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div, a, b) => {
+            Node::Binary(
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div | BinaryOp::Pow | BinaryOp::Mod,
+                a,
+                b,
+            )
+            | Node::Call {
+                argc: 2,
+                a: Some(a),
+                b: Some(b),
+                ..
+            } => {
                 let l = visit(a);
                 if matches!(l, Flat::Never) {
                     return Flat::Never;
                 }
                 l.both(visit(b))
             }
-            Node::Unary(
+            Node::Call {
+                argc: 1,
+                a: Some(arg),
+                ..
+            }
+            | Node::Unary(
                 IrUnaryOp::Not | IrUnaryOp::Neg | IrUnaryOp::Pos | IrUnaryOp::ToReal,
                 arg,
             ) => visit(arg),

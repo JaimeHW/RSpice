@@ -1010,6 +1010,31 @@ mod derivative_domains {
     }
 
     #[test]
+    fn flat_clamps_survive_pure_math_before_a_singular_root() {
+        for (input, value, slope) in [
+            ("abs(max(0,V(a)))", 2., 0.25),
+            ("max(0,V(a))**2", 4., 1.),
+            ("pow(max(0,V(a)),2)", 4., 1.),
+            ("hypot(max(0,V(a)),0)", 2., 0.25),
+        ] {
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                let source = format!(
+                    "module dut(a,y); inout a,y; electrical a,y; real v;
+                     analog begin v={input}; I(y)<+sqrt(v); {extra} end endmodule"
+                );
+                let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                check(&mut dev, -1., 0., 0., &source);
+                check(&mut dev, 4., value, slope, &source);
+                dev.set_analysis_type(0);
+                assert!(
+                    dev.try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {}).is_err(),
+                    "masked tie: {source}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn flat_scalar_assignment_and_axis_specific_reads() {
         for expr in ["sqrt(t)", "ddx(sqrt(t),V(a))"] {
             let source = format!(

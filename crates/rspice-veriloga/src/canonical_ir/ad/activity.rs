@@ -281,7 +281,14 @@ impl Proof<'_> {
                 return Flat::product(left, right, live, |id, dir| self.visit(id, dir, budget, at));
             }
             CfgValueKind::Binary {
-                op: CfgBinaryOp::Add | CfgBinaryOp::Sub | CfgBinaryOp::Div,
+                op:
+                    CfgBinaryOp::Add
+                    | CfgBinaryOp::Sub
+                    | CfgBinaryOp::Div
+                    | CfgBinaryOp::Pow
+                    | CfgBinaryOp::Mod
+                    | CfgBinaryOp::Hypot
+                    | CfgBinaryOp::Atan2,
                 left,
                 right,
             } => {
@@ -291,10 +298,13 @@ impl Proof<'_> {
                 }
                 return a.both(self.visit(right, live, budget, at));
             }
-            CfgValueKind::Unary {
-                op: CfgUnaryOp::Neg,
-                input,
-            } => return self.visit(input, live, budget, at),
+            // A pure scalar function of locally constant arguments is
+            // locally constant too. Leave its primal and domain checks intact.
+            CfgValueKind::Unary { op, input }
+                if !matches!(op, CfgUnaryOp::LimExp | CfgUnaryOp::FreezeDerivative) =>
+            {
+                return self.visit(input, live, budget, at);
+            }
             _ => return Flat::Never,
         };
         let CfgValueKind::Binary { op, left, right } = source.value(condition).kind else {

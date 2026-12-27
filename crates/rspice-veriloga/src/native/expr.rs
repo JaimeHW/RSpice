@@ -5012,9 +5012,13 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             HirExprKind::Binary { left, right, .. } => stable(*left)? && stable(*right)?,
             HirExprKind::Unary { operand, .. } => stable(*operand)?,
             HirExprKind::Call { name, args }
-                if matches!(name.as_str(), "min" | "max") && args.len() == 2 =>
+                if crate::ir::IrFunction::from_call_name(name).is_some() =>
             {
-                stable(args[0])? && stable(args[1])?
+                match args.as_slice() {
+                    [a] => stable(*a)?,
+                    [a, b] => stable(*a)? && stable(*b)?,
+                    _ => false,
+                }
             }
             HirExprKind::Conditional {
                 condition,
@@ -5053,6 +5057,15 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     visit(r)?,
                 ))
             }
+            HirExprKind::Call { name, args }
+                if crate::ir::IrFunction::from_call_name(name).is_some() =>
+            {
+                match args.as_slice() {
+                    [a] => visit(*a),
+                    [a, b] => Ok(visit(*a)?.both(visit(*b)?)),
+                    _ => Ok(Flat::Never),
+                }
+            }
             HirExprKind::Conditional {
                 condition,
                 then_expr,
@@ -5083,7 +5096,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 Ok(Flat::Unequal(*left, *right))
             }
             HirExprKind::Binary { op, left, right }
-                if matches!(op.as_str(), "Add" | "Sub" | "Div") =>
+                if matches!(op.as_str(), "Add" | "Sub" | "Div" | "Pow" | "Mod") =>
             {
                 let l = visit(*left)?;
                 if matches!(l, Flat::Never) {
