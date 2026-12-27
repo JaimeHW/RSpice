@@ -5484,7 +5484,53 @@ pub mod autodiff {
                     BinaryOp::Mul => {
                         // Rescue a finite product when the adjacent derivative
                         // sum would overflow. Keep normal sum/product rounding.
-                        for (scalar, tangent) in [(left, dr), (right, dl)] {
+                        for (scalar, primal, tangent) in [(left, right, dr), (right, left, dl)] {
+                            let literal = |id| match *arena.node(id) {
+                                Node::Const(k) => Some(k),
+                                _ => None,
+                            };
+                            let k = match *arena.node(scalar) {
+                                Node::Unary(IrUnaryOp::Neg, v) => literal(v).map(|k| -k),
+                                _ => literal(scalar),
+                            };
+                            if let Some(k) = k
+                                && let Some(exponent) = match *arena.node(primal) {
+                                    Node::Call {
+                                        func:
+                                            IrFunction::Exp
+                                            | IrFunction::ExpM1
+                                            | IrFunction::Sinh
+                                            | IrFunction::Cosh,
+                                        ..
+                                    } => Some(None),
+                                    Node::Binary(BinaryOp::Pow, _, e)
+                                    | Node::Call {
+                                        func: IrFunction::Pow,
+                                        b: Some(e),
+                                        ..
+                                    } => Some(literal(e)),
+                                    _ => None,
+                                }
+                                && let Some(scale) =
+                                    crate::derivative_rules::ScaledProduct::match_tangent(
+                                        k,
+                                        tangent,
+                                        |id| match *arena.node(id) {
+                                            Node::Binary(BinaryOp::Mul, l, r) => Some((l, r)),
+                                            _ => None,
+                                        },
+                                        exponent,
+                                    )
+                            {
+                                let (a, b, divisor, tail) =
+                                    scale.factors(|op| factor_op(arena, op));
+                                let product =
+                                    arena.push_call(IrFunction::SumProductsDiv, &[a, b, divisor]);
+                                return match tail {
+                                    Some(tail) => binary!(BinaryOp::Mul, product, tail),
+                                    None => product,
+                                };
+                            }
                             if let Node::Const(k) = *arena.node(scalar)
                                 && let Some(scale) = crate::derivative_rules::split_sum_scale(k)
                                 && let Node::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), a, b) =
@@ -5633,6 +5679,9 @@ pub mod autodiff {
                                     |op| factor_op(arena, op),
                                 );
                                 let from_exponent = binary!(BinaryOp::Mul, gain, power);
+                                if matches!(arena.node(left), Node::Const(_)) {
+                                    return from_exponent;
+                                }
                                 binary!(BinaryOp::Add, from_base, from_exponent)
                             }
                         }

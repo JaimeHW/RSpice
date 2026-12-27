@@ -280,6 +280,29 @@ fn atan2_retains_tiny_coordinates_and_proves_flat_zero_inputs() {
 }
 
 #[test]
+fn tiny_coefficients_rescue_large_finite_function_slopes() {
+    let e = 1e-307 * 708f64.exp();
+    let tiny = f64::from_bits(1) * 708f64.exp();
+    let p = 1e-307 * 2f64.powi(1023);
+    for (expression, value, slope) in [
+        ("1e-307*exp(708.0*V(p))", e, e * 708.),
+        ("-1e-307*exp(708.0*V(p))", -e, -e * 708.),
+        ("5e-324*exp(708.0*V(p))", tiny, tiny * 708.),
+        ("sinh(708.0*V(p))*1e-307", e * 0.5, e * 354.),
+        ("1e-307*cosh(708.0*V(p))", e * 0.5, e * 354.),
+        ("1e-307*pow(2.0*V(p),1023.0)", p, p * 1023.),
+        (
+            "1e-307*pow(2.0,1023.0*V(p))",
+            p,
+            p * 1023. * std::f64::consts::LN_2,
+        ),
+        ("1e-307*pow(10.0*V(p),308.0)", 10., 3080.),
+    ] {
+        check(expression, &[(1., value, slope)]);
+    }
+}
+
+#[test]
 fn atan2_preserves_slopes_before_dividing_by_a_tiny_radius() {
     check(
         "1e100*ddx(atan2(1e-300,1e-250+1e-300*V(p)),V(p))",

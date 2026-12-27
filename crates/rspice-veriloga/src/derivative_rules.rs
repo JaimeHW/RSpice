@@ -402,6 +402,88 @@ pub(crate) fn split_sum_scale(scale: f64) -> Option<f64> {
     (scale != 0.0 && scale.abs() < f64::EPSILON / 4.0).then_some(2.0 * scale)
 }
 
+/// Fold a small literal into an adjacent tangent product's checked
+/// division. A subnormal literal may need a residual factor: division
+/// by MAX is safe for the product of any two finite operands.
+pub(crate) struct ScaledProduct<T> {
+    a: T,
+    b: T,
+    extra: Option<T>,
+    divisor: f64,
+    tail: f64,
+}
+
+impl<T: Copy> ScaledProduct<T> {
+    pub(crate) fn applies(scale: f64) -> bool {
+        scale != 0. && scale.abs() < 1.
+    }
+
+    pub(crate) fn match_tangent(
+        scale: f64,
+        tangent: T,
+        product: impl Fn(T) -> Option<(T, T)>,
+        exponent: Option<f64>,
+    ) -> Option<Self> {
+        if !Self::applies(scale) {
+            return None;
+        }
+        let (mut a, mut b) = product(tangent)?;
+        let mut extra = None;
+        // A split power ends with a unit or one remaining base factor.
+        // In both cases the preceding product needs the exterior scale.
+        if let Some(e) = exponent
+            && e >= 2.
+            && let Some(pair) = product(a)
+        {
+            if e >= 4. && e % 2. == 0. {
+                extra = Some(b);
+            }
+            (a, b) = pair;
+        }
+        let inverse = scale.recip();
+        let (divisor, tail) = if inverse.is_finite() {
+            (inverse, 1.)
+        } else {
+            (f64::MAX, scale * f64::MAX)
+        };
+        Some(Self {
+            a,
+            b,
+            extra,
+            divisor,
+            tail,
+        })
+    }
+
+    pub(crate) fn factors(self, mut emit: impl FnMut(Factor<T>) -> T) -> (T, T, T, Option<T>) {
+        use Factor::*;
+        let divisor = emit(Constant(self.divisor));
+        let Some(extra) = self.extra else {
+            return (
+                self.a,
+                self.b,
+                divisor,
+                (self.tail != 1.).then(|| emit(Constant(self.tail))),
+            );
+        };
+        // Apply a remaining base larger than one before division. Smaller
+        // bases stay outside to avoid underflow before a large tangent.
+        let one = emit(Constant(1.));
+        let abs = emit(Abs(extra));
+        let small = emit(Lt(abs, one));
+        let pre = emit(Select(small, one, extra));
+        let factor = emit(Mul(self.b, pre));
+        let post = emit(Select(small, extra, one));
+        let post = if self.tail == 1. {
+            post
+        } else {
+            let tail = emit(Constant(self.tail));
+            emit(Mul(post, tail))
+        };
+        (self.a, factor, divisor, Some(post))
+    }
+}
+
 /// Scalar operations shared by the expression IR and the two CFG AD builders.
 /// Split factors are returned in multiplication order: apply the first to
 /// the incoming tangent before forming a potentially unrepresentable product.

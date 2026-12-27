@@ -4315,13 +4315,36 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             "Pow" => self.constant_number(right).is_none_or(|b| {
                 b > 2.0 || (b != 0.0 && b != 0.5 && crate::derivative_rules::power_uses_ratio(b))
             }),
-            "Mul" => [(left, right), (right, left)].into_iter().any(|(id, operand)| {
-                self.constant_number(id)
-                    .and_then(crate::derivative_rules::split_sum_scale)
-                    .is_some()
-                    && self.expression(operand).is_ok_and(|expression|
-                        matches!(&expression.kind, HirExprKind::Binary { op, .. } if matches!(op.as_str(), "Add" | "Sub")))
-            }),
+            "Mul" => [(left, right), (right, left)]
+                .into_iter()
+                .any(|(id, operand)| {
+                    let scale = match self.expression(id).map(|expr| &expr.kind) {
+                        Ok(HirExprKind::Unary { op, operand }) if op == "Neg" => {
+                            self.constant_number(*operand).map(|k| -k)
+                        }
+                        _ => self.constant_number(id),
+                    };
+                    let Some(k) = scale else {
+                        return false;
+                    };
+                    self.expression(operand).is_ok_and(|expr| match &expr.kind {
+                        HirExprKind::Binary { op, .. } if matches!(op.as_str(), "Add" | "Sub") => {
+                            crate::derivative_rules::split_sum_scale(k).is_some()
+                        }
+                        HirExprKind::Binary { op, .. } if op == "Pow" => {
+                            crate::derivative_rules::ScaledProduct::<ExprId>::applies(k)
+                        }
+                        HirExprKind::Call { name, .. }
+                            if matches!(
+                                name.as_str(),
+                                "exp" | "expm1" | "sinh" | "cosh" | "pow"
+                            ) =>
+                        {
+                            crate::derivative_rules::ScaledProduct::<ExprId>::applies(k)
+                        }
+                        _ => false,
+                    })
+                }),
             _ => false,
         }
     }

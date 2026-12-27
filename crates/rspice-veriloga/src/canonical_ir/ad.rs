@@ -961,6 +961,55 @@ fn scaled_pair(
     Some((left, right, sign, doubled))
 }
 
+fn scaled_product(
+    values: &[CfgValue],
+    primal: ValueId,
+    input: ValueId,
+    scalar: ValueId,
+) -> Option<crate::derivative_rules::ScaledProduct<ValueId>> {
+    let literal = |id: ValueId| match values[usize::from(id)].kind {
+        CfgValueKind::RealConstant(k) => Some(k),
+        _ => None,
+    };
+    let scale = match values[usize::from(scalar)].kind {
+        CfgValueKind::Unary {
+            op: CfgUnaryOp::Neg,
+            input,
+        } => -literal(input)?,
+        _ => literal(scalar)?,
+    };
+    let exponent = match values[usize::from(primal)].kind {
+        CfgValueKind::Unary {
+            op: CfgUnaryOp::Exp | CfgUnaryOp::ExpM1 | CfgUnaryOp::Sinh | CfgUnaryOp::Cosh,
+            ..
+        } => None,
+        CfgValueKind::Binary {
+            op: CfgBinaryOp::Pow,
+            right,
+            ..
+        } => literal(right),
+        _ => return None,
+    };
+    crate::derivative_rules::ScaledProduct::match_tangent(
+        scale,
+        input,
+        |id| match values[usize::from(id)].kind {
+            CfgValueKind::Binary {
+                op: CfgBinaryOp::Mul,
+                left,
+                right,
+            }
+            | CfgValueKind::LaneScalar {
+                op: CfgBinaryOp::Mul,
+                input: left,
+                scalar: right,
+            } => Some((left, right)),
+            _ => None,
+        },
+        exponent,
+    )
+}
+
 fn factor_op(op: crate::derivative_rules::Factor<ValueId>) -> (CfgValueType, CfgValueKind) {
     use crate::derivative_rules::Factor::*;
     let binary = |op, left, right| CfgValueKind::Binary { op, left, right };
@@ -1973,7 +2022,24 @@ impl<'a> ScalarDdxBuilder<'a> {
         }
     }
 
-    fn scale_tangent(&mut self, input: ValueId, scalar: ValueId) -> ValueId {
+    fn scale_tangent(&mut self, primal: ValueId, input: ValueId, scalar: ValueId) -> ValueId {
+        if let Some(scale) = scaled_product(&self.values, primal, input, scalar) {
+            let (a, b, divisor, tail) = scale.factors(|op| {
+                let (ty, kind) = factor_op(op);
+                self.push(ty, kind)
+            });
+            let product = self.push(
+                CfgValueType::Real,
+                CfgValueKind::SumProductsDiv {
+                    terms: vec![(a, b)],
+                    divisor,
+                },
+            );
+            let Some(tail) = tail else {
+                return product;
+            };
+            return self.push_binary(CfgBinaryOp::Mul, product, tail);
+        }
         let Some((a, b, sign, doubled)) = scaled_pair(&self.values, input, scalar) else {
             return self.push_binary(CfgBinaryOp::Mul, input, scalar);
         };
@@ -2025,8 +2091,8 @@ impl<'a> ScalarDdxBuilder<'a> {
                         },
                     ))
                 }
-                (Some(a), None) => Some(self.scale_tangent(a, right)),
-                (None, Some(b)) => Some(self.scale_tangent(b, left)),
+                (Some(a), None) => Some(self.scale_tangent(left, a, right)),
+                (None, Some(b)) => Some(self.scale_tangent(right, b, left)),
                 (None, None) => None,
             },
             CfgBinaryOp::Div => {
@@ -3528,10 +3594,22 @@ impl<'a> AdBuilder<'a> {
 
     fn scale_tangent(
         &mut self,
+        primal: ValueId,
         input: ValueId,
         scalar: ValueId,
         target: ShapeId,
     ) -> Option<ValueId> {
+        if let Some(scale) = scaled_product(&self.values, primal, input, scalar) {
+            let (a, b, divisor, tail) = scale.factors(|op| {
+                let (ty, kind) = factor_op(op);
+                self.push(ty, kind)
+            });
+            let product = self.sum_products_div(vec![(a, b)], divisor, target)?;
+            let Some(tail) = tail else {
+                return Some(product);
+            };
+            return Some(self.scale(product, tail));
+        }
         let Some((a, b, sign, doubled)) = scaled_pair(&self.values, input, scalar) else {
             return Some(self.scale(input, scalar));
         };
@@ -3591,8 +3669,8 @@ impl<'a> AdBuilder<'a> {
                     let second = self.scale(d_right, left);
                     Some(self.lane_binary(CfgBinaryOp::Add, first, second, target))
                 }
-                (Some(d_left), None) => self.scale_tangent(d_left, right, target),
-                (None, Some(d_right)) => self.scale_tangent(d_right, left, target),
+                (Some(d_left), None) => self.scale_tangent(left, d_left, right, target),
+                (None, Some(d_right)) => self.scale_tangent(right, d_right, left, target),
                 (None, None) => None,
             },
             CfgBinaryOp::Div => {
