@@ -635,3 +635,31 @@ fn a_library_file_that_names_its_authors_file_is_read_as_its_text() {
     assert_eq!(read.root().logical_path(), "vres.va");
     assert_eq!(read.root().content(), RESISTOR);
 }
+
+/// A new Verilog-A device made in a library kept in a folder of its own is
+/// text in the library, and leaves no file beside the project it was made in.
+#[test]
+fn a_new_device_of_a_shared_library_leaves_no_file_beside_its_project() {
+    let scratch = Scratch::new("new-device");
+    let (model, _folder) = moved_out(&scratch);
+    let mut libraries = model.library_manager.clone();
+    libraries
+        .edit_library(LIBRARY)
+        .unwrap()
+        .add_cell(Cell::new("vres"));
+    let mut sources = model.workspace.content.project_sources.clone();
+    crate::workbench::app_state::model::seed_veriloga_view(
+        &model,
+        &mut libraries,
+        &mut sources,
+        &source_view(),
+        &[],
+    )
+    .unwrap();
+    let source = sources
+        .bundle_for_owner(&crate::state::ProjectSourceOwner::cell_view(source_view()))
+        .unwrap();
+    assert_eq!(source.file(), None);
+    assert_eq!(source.root().logical_path(), "vres.va");
+    assert!(!scratch.0.join("first").join("vres.va").exists());
+}
