@@ -310,7 +310,7 @@ fn hfet2_level6_temperature_coefficients_match_ngspice46() {
         assert_op_vds(
             deck,
             "HFET2 nominal temperature OP",
-            -7.817_734_710_040_269e-5,
+            -7.817_734_710_040_27e-5,
         );
     }
 }
