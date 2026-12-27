@@ -658,6 +658,10 @@ pub struct DigitalSignal {
     /// A connection supplies its value through a directional copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub input_variable: bool,
+    /// Traces of a SystemVerilog packed declaration carry its signedness.
+    /// Older plans and other languages leave waveform coding unspecified.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sv_word: bool,
     /// A named event's storage (IEEE 1364-2005 section 9.7.3): a one-bit
     /// variable each trigger toggles, which a value change dump declares as an
     /// `event` (section 18.2.3.8) and writes as `1` at each step it fires.

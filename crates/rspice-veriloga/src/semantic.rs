@@ -6399,6 +6399,7 @@ impl SemanticAnalyzer {
         };
         module.digital.signals.push(AnalyzedDigitalSignal {
             input_variable: false,
+            sv_word: false,
             synthetic: true,
             event_expression: Some((Box::new(operand.clone()), event)),
             name: name.clone(),

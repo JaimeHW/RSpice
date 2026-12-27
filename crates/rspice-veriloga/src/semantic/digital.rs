@@ -583,6 +583,8 @@ pub struct DigitalElementAlias {
 pub struct AnalyzedDigitalSignal {
     /// A directional incoming copy, never an alias of its connection.
     pub input_variable: bool,
+    /// An authored SystemVerilog word whose traces carry signedness.
+    pub sv_word: bool,
     /// Private latch address of an analog control on a computed digital value.
     pub event_expression: Option<(
         Box<Expression>,
@@ -1659,6 +1661,9 @@ impl SemanticAnalyzer {
         self.reject_variable_input_ports(module, &signals);
         self.push_implicit_port_nets(module, implicit_only, &mut signals, &mut seen);
         for signal in &mut signals {
+            signal.sv_word = module.language == SourceLanguage::SystemVerilog
+                && signal.range.is_some()
+                && !signal.synthetic;
             signal.element_alias = self.physical_nodes.real_aliases.get(&signal.name).cloned();
         }
         signals
@@ -1861,6 +1866,7 @@ impl SemanticAnalyzer {
                 seen.insert(item.name.clone(), item.span);
                 signals.push(AnalyzedDigitalSignal {
                     input_variable: false,
+                    sv_word: false,
                     event_expression: None,
                     synthetic: false,
                     element_alias: None,
@@ -2361,6 +2367,7 @@ impl SemanticAnalyzer {
                 seen.insert(name.clone(), declaration.span);
                 signals.push(AnalyzedDigitalSignal {
                     input_variable: false,
+                    sv_word: false,
                     event_expression: None,
                     synthetic: false,
                     element_alias: None,
@@ -2494,6 +2501,7 @@ impl SemanticAnalyzer {
         seen.insert(item.name.clone(), item.span);
         signals.push(AnalyzedDigitalSignal {
             input_variable: class.is_variable() && self.input_variables.contains(&item.name),
+            sv_word: false,
             event_expression: None,
             synthetic: false,
             element_alias: None,

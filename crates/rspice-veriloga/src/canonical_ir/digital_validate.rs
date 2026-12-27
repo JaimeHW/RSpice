@@ -410,6 +410,9 @@ impl CanonicalDigitalPlan {
                     && signal.width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
                     && declared == Some(u64::from(signal.width))
             };
+            if signal.sv_word && (signal.kind.is_real() || signal.bounds.is_none()) {
+                return Err(error("a SystemVerilog word requires a packed range"));
+            }
             if signal.input_variable
                 && (!signal.procedurally_assignable
                     || signal.event

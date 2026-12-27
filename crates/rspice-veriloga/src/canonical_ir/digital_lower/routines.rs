@@ -527,6 +527,7 @@ fn static_signal(
         integer: shape.integer,
         procedurally_assignable: true,
         input_variable: false,
+        sv_word: false,
         event: false,
         span: span.into(),
         origin: None,
