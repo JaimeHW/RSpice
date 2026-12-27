@@ -1268,11 +1268,13 @@ impl AppState {
         // runs, which keep themselves, are written all the same.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // The decks' files are the whole save when they are all that
-            // changed in a project open read-only, or all there is to a
-            // project that has no file yet.
+            // The decks' files are the whole save when no project is open,
+            // when they are all that changed in a project open read-only, or
+            // when they are all there is to a project that has no file yet.
             let files_only = (!external.is_empty() || !all_written)
-                && if self.model.safe_mode.project_read_only() {
+                && if !self.platform.project_lifecycle.is_open() {
+                    true
+                } else if self.model.safe_mode.project_read_only() {
                     !has_unsaved_changes_fresh(self)
                 } else {
                     project_lifecycle::holds_only_deck_files(self)

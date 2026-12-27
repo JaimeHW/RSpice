@@ -146,17 +146,6 @@ fn configure_platform_input_contract(ctx: &Context) {
 }
 
 impl RSpiceApp {
-    /// Save the model being edited in the Models workspace into the
-    /// project's own models, as the file actions do before they go on.
-    pub(crate) fn save_open_model_candidate(&mut self) -> Result<String, String> {
-        let state = &mut self.state;
-        rspice_app_models::workbench::surfaces::workspace::save_edit(
-            &mut state.models.workspace,
-            &mut state.model,
-            &state.platform,
-        )
-    }
-
     /// The parts of the application the source editing operations read
     /// and change, lent for the one call.
     #[cfg(test)]

@@ -9,7 +9,7 @@
 mod file_menu;
 use rspice_app_results::workbench::menu_bar::waveform_export;
 
-pub(crate) use file_menu::{FileMenuAction, dispatch_file_menu_action};
+pub(crate) use file_menu::{FileMenuAction, dispatch_file_menu_action, save_everything};
 
 use crate::workbench::app_state::AppState;
 

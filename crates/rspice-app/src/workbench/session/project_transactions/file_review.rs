@@ -174,20 +174,6 @@ impl AppState {
         false
     }
 
-    /// Save every unsaved file of the open decks while no project is open.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn save_deck_files(&mut self) {
-        let messages = self.workbench.messages();
-        let saved = self
-            .code
-            .start_file_save(deck_files::SaveScope::Unsaved, None, messages)
-            .and_then(|()| self.code.poll_file_save().transpose());
-        match saved {
-            Ok(saved) => self.log_saved_files(&saved.unwrap_or_default()),
-            Err(why) => self.files_failed(&why),
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn files_failed(&mut self, why: &str) {
         if deck_files::show_conflict(

@@ -897,7 +897,6 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
     let completion = BROWSER_PROJECT_SAVE_RESULTS.with(|queue| queue.borrow_mut().pop_front())?;
     let project_copy = completion.prepared.save.is_project_copy();
     let transaction = completion.prepared.save.transaction();
-
     let named_from = completion.prepared.named_from.clone();
     if !crate::workbench::lifecycle::project_lifecycle::browser_operation_context_is_current(
         parts.lifecycle.model,

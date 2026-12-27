@@ -67,53 +67,8 @@ impl RSpiceApp {
             }
             ConfirmationResponse::Yes => {
                 // Save first, then proceed
-                let project_action = matches!(
-                    pending,
-                    Some(
-                        ConfirmationAction::ProjectNew
-                            | ConfirmationAction::ProjectOpen
-                            | ConfirmationAction::CloseProject(_)
-                            | ConfirmationAction::Exit
-                            | ConfirmationAction::PackWithResults
-                    )
-                ) || matches!(
-                    (pending, pending_recent_kind),
-                    (
-                        Some(ConfirmationAction::OpenRecent),
-                        Some(rspice_app_services::services::recent_files::RecentKind::Project)
-                    )
-                );
-                if project_action
-                    && ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
-                    && let Err(error) = self.save_open_model_candidate()
-                {
-                    self.state.report_failure(
-                        "Model not saved",
-                        format!(
-                            "The action did not continue because the model you are editing was not saved. {error}"
-                        ),
-                    );
-                    self.state.workbench.confirmation_dialog.visible = pending.is_some();
-                    self.state.workbench.confirmation_dialog.pending_action = pending;
-                    self.state.workbench.confirmation_dialog.pending_path = pending_path;
-                    self.state.workbench.confirmation_dialog.pending_recent_kind =
-                        pending_recent_kind;
-                    self.state.workbench.confirmation_dialog.pending_example = pending_example;
-                    return;
-                }
-                let outcome = if self.state.platform.project_lifecycle.is_open() {
-                    self.state.save_project_scope(
-                        rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
-                    )
-                } else if self.action_file_save() {
-                    if self.state.model.schematic.session.is_dirty {
-                        rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CopyOnly
-                    } else {
-                        rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalComplete
-                    }
-                } else {
-                    rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::Cancelled
-                };
+                let (state, io) = (&mut self.state, self.file_workflow_io.as_ref());
+                let outcome = crate::workbench::menu_bar::save_everything(state, io);
                 if outcome.authorizes_immediate_destructive_action() {
                     if let Some(action) = pending {
                         self.execute_pending_action(
@@ -176,8 +131,18 @@ impl RSpiceApp {
             return;
         };
         if event.authorizes_destructive_action()
+            && ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
+        {
+            // The save could not write the model, or it was edited since.
+            self.state
+                .workbench
+                .confirmation_dialog
+                .restore_continuation_for_review_because(
+                    pending,
+                    "The model you are editing has changes that are not saved. Save or discard them before continuing.",
+                );
+        } else if event.authorizes_destructive_action()
             && (self.state.external_work()
-                || ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
                 || self
                     .state
                     .project
@@ -226,18 +191,8 @@ impl RSpiceApp {
         &mut self,
         destination: rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination,
     ) {
-        if ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
-            && let Err(error) = self.save_open_model_candidate()
-        {
-            self.state.report_failure(
-                "Project not closed",
-                format!(
-                    "The project stays open because the model you are editing was not saved. {error}"
-                ),
-            );
-            return;
-        }
-        match self.state.save_project_scope(rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments) {
+        let (state, io) = (&mut self.state, self.file_workflow_io.as_ref());
+        match crate::workbench::menu_bar::save_everything(state, io) {
             rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalComplete => {
                 self.state.workbench.project_review_dialog.close();
                 self.state.close_project_discard(destination);
@@ -517,19 +472,6 @@ impl RSpiceApp {
         }
     }
 
-    pub(in crate::workbench) fn action_file_save(&mut self) -> bool {
-        if self.state.platform.project_lifecycle.is_open() {
-            return self
-                .state
-                .save_project_scope(
-                    rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
-                )
-                .request_started();
-        }
-        let (state, io) = (&mut self.state, self.file_workflow_io.as_ref());
-        crate::workbench::workflows::file_actions::action_file_save_with_io(state, io)
-    }
-
     pub(crate) fn restore_workspace_after_project_load(&mut self) {
         self.state.restore_active_schematic_from_workspace();
         self.state
@@ -756,8 +698,10 @@ mod tests {
                 },
             );
 
-            assert!(
-                app.action_file_save(),
+            let (state, io) = (&mut app.state, app.file_workflow_io.as_ref());
+            assert_eq!(
+                crate::workbench::menu_bar::save_everything(state, io),
+                rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalComplete,
                 "lifecycle save failed in {workspace:?}"
             );
             assert!(
@@ -819,7 +763,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn recent_kind_is_preserved_and_selects_project_or_schematic_save_scope() {
+    fn a_recent_project_and_a_recent_schematic_open_once_everything_here_is_saved() {
         use rspice_app_services::workbench::lifecycle::project_lifecycle::{
             DestinationAuthority, SaveScope,
         };
@@ -972,10 +916,10 @@ mod tests {
         );
         schematic_app.handle_confirmation_response(ConfirmationResponse::Yes);
 
-        let active_only =
-            rspice_app_services::io::load_project_file(&source).expect("reload active save");
+        let saved =
+            rspice_app_services::io::load_project_file(&source).expect("reload the saved project");
         assert_eq!(
-            active_only
+            saved
                 .file
                 .workspace
                 .schematic_buffers
@@ -987,14 +931,14 @@ mod tests {
             1
         );
         assert!(
-            !has_ac_analysis(
-                &active_only
+            has_ac_analysis(
+                &saved
                     .file
                     .execution_context
-                    .expect("active-save execution context")
+                    .expect("saved execution context")
                     .simulation_plan
             ),
-            "opening a recent schematic saves only the active design document"
+            "opening a recent schematic saves the whole project first"
         );
         assert_eq!(
             schematic_app

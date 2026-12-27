@@ -80,7 +80,6 @@ impl PreparedBrowserSave {
     pub fn candidate(&self) -> &ProjectFile {
         &self.staged.candidate
     }
-
     pub fn is_project_copy(&self) -> bool {
         self.staged.project_copy
     }

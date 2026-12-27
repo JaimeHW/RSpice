@@ -2,6 +2,7 @@
 //! exports and application exit. Rendering lives in the workbench title bar.
 
 use crate::workbench::app_state::AppState;
+use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
 use rspice_app_services::io::FileWorkflowIo;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 use rspice_app_workbench::workbench::framework::feature::ModelsPort;
@@ -61,7 +62,9 @@ pub(crate) fn dispatch_file_menu_action(
                 "Pack with results needs RSpice for desktop: the browser keeps no results folder.",
             );
         }
-        FileMenuAction::Save | FileMenuAction::SaveAll => save_everything(state, file_workflow_io),
+        FileMenuAction::Save | FileMenuAction::SaveAll => {
+            let _ = save_everything(state, file_workflow_io);
+        }
         FileMenuAction::RevertActiveDocument => {
             state.request_revert_active_document();
         }
@@ -139,25 +142,20 @@ fn request_exit(state: &mut AppState) {
 }
 
 /// Save everything unsaved: the files of the open decks, the model being
-/// edited, and the project with every document of it. What cannot be saved
-/// is named and keeps nothing else from being saved. With no project open,
-/// the deck files and the standalone schematic.
-fn save_everything(state: &mut AppState, file_workflow_io: &(impl FileWorkflowIo + ?Sized)) {
+/// edited, and the project with every document of it. Every Save the reader
+/// chooses is this one, in the menu and in a question asked before the
+/// project is left. What cannot be saved is named and keeps nothing else
+/// from being saved, but the save is then not complete, and what waits on it
+/// does not go on. With no project open, the deck files and the standalone
+/// schematic.
+pub(crate) fn save_everything(
+    state: &mut AppState,
+    file_workflow_io: &(impl FileWorkflowIo + ?Sized),
+) -> SaveRequestOutcome {
     if !state.platform.project_lifecycle.is_open() {
-        #[cfg(not(target_arch = "wasm32"))]
-        if rspice_app_code::workbench::documents::deck_files::unsaved_files(&state.code.netlist) > 0
-        {
-            state.save_deck_files();
-            if !state.standalone_dirty() {
-                return;
-            }
-        }
-        let _ = crate::workbench::workflows::file_actions::action_file_save_with_io(
-            state,
-            file_workflow_io,
-        );
-        return;
+        return save_without_project(state, file_workflow_io);
     }
+    let mut model_left = None;
     if ModelsPort::model_editor_has_unsaved_changes(&*state.models)
         && let Err(error) = rspice_app_models::workbench::surfaces::workspace::save_edit(
             &mut state.models.workspace,
@@ -165,7 +163,8 @@ fn save_everything(state: &mut AppState, file_workflow_io: &(impl FileWorkflowIo
             &state.platform,
         )
     {
-        state.report_failure("Model not saved", error);
+        state.report_failure("Model not saved", error.clone());
+        model_left = Some(error);
     }
     let configurations = &state.model.workspace.content.configuration_sets;
     if let Some(name) = state.project.configuration.unapplied_edits(configurations) {
@@ -176,9 +175,44 @@ fn save_everything(state: &mut AppState, file_workflow_io: &(impl FileWorkflowIo
             ),
         );
     }
-    let _ = state.save_project_scope(
+    let saved = state.save_project_scope(
         rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
     );
+    match (saved, model_left) {
+        (SaveRequestOutcome::CanonicalComplete, Some(error)) => SaveRequestOutcome::Failed(error),
+        (saved, _) => saved,
+    }
+}
+
+/// Save the files of the open decks and the standalone schematic, with no
+/// project open.
+fn save_without_project(
+    state: &mut AppState,
+    file_workflow_io: &(impl FileWorkflowIo + ?Sized),
+) -> SaveRequestOutcome {
+    let mut files = SaveRequestOutcome::CanonicalComplete;
+    #[cfg(not(target_arch = "wasm32"))]
+    if rspice_app_code::workbench::documents::deck_files::unsaved_files(&state.code.netlist) > 0 {
+        files = state.save_project_scope(
+            rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
+        );
+        if !state.standalone_dirty() {
+            return files;
+        }
+    }
+    let written = crate::workbench::workflows::file_actions::action_file_save_with_io(
+        state,
+        file_workflow_io,
+    );
+    if files != SaveRequestOutcome::CanonicalComplete {
+        files
+    } else if !written {
+        SaveRequestOutcome::Cancelled
+    } else if state.model.schematic.session.is_dirty {
+        SaveRequestOutcome::CopyOnly
+    } else {
+        SaveRequestOutcome::CanonicalComplete
+    }
 }
 
 fn require_project_save_confirmation_if_dirty(

@@ -9,9 +9,18 @@
 
 use super::saving::Folder;
 use super::*;
+use crate::workbench::commands::vocabulary::ShellCommand;
+use rspice_app_project::workbench::project::commands::ProjectCommand;
+use rspice_app_services::services::recent_files::RecentKind;
+use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+    ProjectCloseDestination, canonical_native_path,
+};
 use rspice_app_state::state::TextSnapshot;
 use rspice_app_state::state::model_library::ModelSourceAuthority;
 use rspice_app_state::workbench::app_state::model::UnsavedModelEdit;
+use rspice_app_workbench::workbench::app::dialogs::{
+    confirmation::ConfirmationHost, confirmation_state::ConfirmationResponse,
+};
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
 /// A project linking the model file `name` in `folder`, written as `bytes`,
@@ -37,6 +46,31 @@ fn linked_project(folder: &std::path::Path, name: &str, bytes: &[u8]) -> (RSpice
         .push(component);
     app.state.open_project_session();
     (app, library)
+}
+
+/// A saved project linking `alpha.lib` in its own folder, with that file's
+/// card `nch` changed in the editor and not saved.
+fn editing_a_linked_model() -> (Folder, RSpiceApp) {
+    let folder = Folder::new();
+    let (mut app, _) = linked_project(
+        &folder.0,
+        "alpha.lib",
+        b"* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.7)\n",
+    );
+    assert!(
+        app.state
+            .save_project_to_path(&folder.0.join("alpha.rspiceproj"))
+    );
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.55)");
+    (folder, studio.app)
+}
+
+/// The file the open project is saved in.
+fn project_file(app: &RSpiceApp) -> Option<PathBuf> {
+    canonical_native_path(&app.state.platform)
 }
 
 /// Type `text` over the model being edited.
@@ -259,6 +293,98 @@ fn a_linked_file_changed_on_disk_is_not_written_over() {
         ),
         "the edit keeps its changes"
     );
+}
+
+/// Save chosen in the question asked before the project is left saves the
+/// model being edited with everything else, as Save in the menu does: before
+/// exiting, before the project closes, and before a new or another project
+/// opens.
+#[test]
+fn a_save_chosen_before_leaving_the_project_saves_the_model_being_edited() {
+    for leaving in ["exit", "close", "new", "recent"] {
+        let (folder, mut app) = editing_a_linked_model();
+        let project = folder.0.join("alpha.rspiceproj");
+        match leaving {
+            "exit" => app.execute_command_key(ShellCommand::Exit.key()),
+            "close" => app.execute_command_key(ProjectCommand::CloseProject.key()),
+            "new" => app.execute_command_key(ProjectCommand::NewProject.key()),
+            _ => {
+                let other = folder.0.join("other.rspiceproj");
+                let mut another = RSpiceApp::test_instance();
+                another.state.open_project_session();
+                assert!(another.state.save_project_to_path(&other));
+                app.state.remember_recent_file(RecentKind::Project, &other);
+                let recent = app.state.platform.recent_files[0].clone();
+                assert_eq!(recent.path, other);
+                app.open_recent_file(recent);
+            }
+        }
+        if leaving == "close" {
+            assert!(app.state.workbench.project_review_dialog.request.is_some());
+            app.close_project_after_save(ProjectCloseDestination::EmptyWorkbench);
+        } else {
+            assert!(
+                app.state.workbench.confirmation_dialog.visible,
+                "{leaving} asks first"
+            );
+            app.answer_confirmation(ConfirmationResponse::Yes);
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
+            "* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.55)\n",
+            "{leaving} left the edited model behind"
+        );
+        let left = match leaving {
+            "exit" => app.state.shell.exit_requested,
+            "close" => !app.state.platform.project_lifecycle.is_open(),
+            "new" => app.state.project.new_project.open,
+            _ => project_file(&app).is_some_and(|open| open != project),
+        };
+        assert!(left, "{leaving} goes on once everything is saved");
+    }
+}
+
+/// A model that cannot be saved keeps the reader in the project: Save saves
+/// the rest, says why the model was not saved, and nothing that waited on
+/// the save goes on.
+#[test]
+fn a_model_that_cannot_be_saved_keeps_its_project_open() {
+    for leaving in ["exit", "close"] {
+        let (folder, mut app) = editing_a_linked_model();
+        let elsewhere = "* revised by the vendor\n.model nch NMOS (LEVEL=1 VTO=0.65)\n";
+        std::fs::write(folder.0.join("alpha.lib"), elsewhere).expect("the file is written");
+        if leaving == "exit" {
+            app.execute_command_key(ShellCommand::Exit.key());
+            app.answer_confirmation(ConfirmationResponse::Yes);
+        } else {
+            app.execute_command_key(ProjectCommand::CloseProject.key());
+            app.close_project_after_save(ProjectCloseDestination::EmptyWorkbench);
+        }
+
+        assert!(!app.state.shell.exit_requested, "{leaving}");
+        assert!(app.state.platform.project_lifecycle.is_open(), "{leaving}");
+        assert!(
+            app.state
+                .raised_notices()
+                .iter()
+                .any(|(title, _)| title == "Model not saved"),
+            "{leaving} says the model was not saved"
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.0.join("alpha.lib")).expect("the file reads"),
+            elsewhere
+        );
+        assert!(
+            app.state
+                .models
+                .workspace
+                .editing
+                .as_ref()
+                .is_some_and(|edit| edit.unsaved()),
+            "{leaving} keeps the edit"
+        );
+    }
 }
 
 /// A part of a model file copied into the project is saved into the

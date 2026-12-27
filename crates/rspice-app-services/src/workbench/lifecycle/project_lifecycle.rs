@@ -1020,6 +1020,9 @@ pub fn read_native_binding(
         .map_err(ProjectLifecycleError::from)
 }
 
+/// Write the project to `path` now, on this thread. The library files that
+/// could not be written are returned, each with the reason; the project file
+/// holds the edits to them.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_native(
     state: &mut dyn LifecycleHost,

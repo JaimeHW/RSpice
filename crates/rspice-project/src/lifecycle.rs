@@ -90,8 +90,9 @@ pub enum ProjectLifecycleError {
     RevertReviewStale,
     #[error("project state is invalid: {0}")]
     InvalidState(String),
-    /// A library kept in a folder of its own could not be written, so the
-    /// project file was not either. The text names each file.
+    /// The paths of the libraries kept in folders of their own could not be
+    /// written for where the project is saved, so the project file was not
+    /// written. The text names each library.
     #[error("{0}")]
     LibraryFiles(String),
     /// A Verilog-A file kept on disk could not be written, or changed on
