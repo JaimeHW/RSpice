@@ -6297,7 +6297,12 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
 
     /// For a norm, use the median of the coordinate magnitudes and one.
     /// Neither normalized coordinate can vanish, even for disparate inputs.
-    fn lower_norm_scale(&mut self, left: ExprId, right: ExprId) -> JitResult<()> {
+    fn lower_norm_scale(&mut self, left: ExprId, right: ExprId, unit: bool) -> JitResult<()> {
+        if !unit {
+            self.lower_planar_scale(left, right)?;
+            self.push(NativeOp::Const(1.0 / crate::derivative_rules::ANGLE_BOOST))?;
+            self.append_compare("Lt")?;
+        }
         self.lower_planar_scale(left, right)?;
         self.lower_factor_input(left)?;
         self.append_unary(NativeOp::Abs)?;
@@ -6306,7 +6311,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_extremum(ExtremumOp::Min)?;
         self.push(NativeOp::Const(1.0))?;
         self.append_extremum(ExtremumOp::Max)?;
-        self.append_extremum(ExtremumOp::Min)
+        if unit {
+            self.append_extremum(ExtremumOp::Min)
+        } else {
+            self.append_ifelse()
+        }
     }
 
     // Mirror derivative_rules::angle_factors for postfix projections.
@@ -6316,6 +6325,39 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         self.append_compare("Lt")?;
         self.push(NativeOp::Const(crate::derivative_rules::ANGLE_BOOST))?;
         self.push(NativeOp::Const(1.0))?;
+        self.append_ifelse()
+    }
+
+    // The dot exceeds MAX/2 only when the larger coordinate is at
+    // least MAX/2 and the smaller is below two. Test those bounds
+    // directly to avoid reconstructing the dot twice per projection.
+    fn lower_angle_split(&mut self, left: ExprId, right: ExprId, outer: bool) -> JitResult<()> {
+        self.lower_planar_scale(left, right)?;
+        self.push(NativeOp::Const(2.0))?;
+        self.append_compare("Lt")?;
+        if outer {
+            self.push(NativeOp::Const(1.0))?;
+        }
+        self.lower_planar_scale(left, right)?;
+        let adjust = if outer { 0.5 } else { 2.0 };
+        self.lower_planar_scale(left, right)?;
+        self.push(NativeOp::Const(f64::MAX / 2.0))?;
+        self.append_compare("Lt")?;
+        self.push(NativeOp::Const(adjust))?;
+        self.lower_factor_input(left)?;
+        self.append_unary(NativeOp::Abs)?;
+        self.lower_factor_input(right)?;
+        self.append_unary(NativeOp::Abs)?;
+        self.append_extremum(ExtremumOp::Min)?;
+        self.push(NativeOp::Const(2.0))?;
+        self.append_compare("Lt")?;
+        self.push(NativeOp::Const(1.0))?;
+        self.push(NativeOp::Const(adjust))?;
+        self.append_ifelse()?;
+        self.append_ifelse()?;
+        if outer {
+            self.append_arithmetic("Mul")?;
+        }
         self.append_ifelse()
     }
 
@@ -6332,7 +6374,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     ) -> JitResult<()> {
         let coordinate = |this: &mut Self, id| {
             this.lower_factor_input(id)?;
-            this.lower_norm_scale(left, right)?;
+            this.lower_norm_scale(left, right, unit)?;
             this.append_arithmetic("Div")
         };
         for (arg, weight, negative) in [
@@ -6369,9 +6411,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 self.append_arithmetic("Mul")?;
             }
             self.append_arithmetic("Add")?;
-            self.lower_planar_scale(left, right)?;
-            self.push(NativeOp::Const(1.0))?;
-            self.append_extremum(ExtremumOp::Min)?;
+            self.lower_angle_split(left, right, false)?;
             self.lower_angle_boost(left, right)?;
             self.append_arithmetic("Mul")?;
             self.append_arithmetic("Mul")?;
@@ -6388,9 +6428,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         perpendicular: bool,
     ) -> JitResult<()> {
         self.lower_planar_projection(left, right, first, second, perpendicular, false)?;
-        self.lower_planar_scale(left, right)?;
-        self.push(NativeOp::Const(1.0))?;
-        self.append_extremum(ExtremumOp::Max)?;
+        self.lower_angle_split(left, right, true)?;
         self.append_arithmetic("Div")
     }
 

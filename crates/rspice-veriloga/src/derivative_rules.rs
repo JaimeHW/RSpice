@@ -421,14 +421,15 @@ pub(crate) enum Factor<T> {
 pub(crate) const ANGLE_BOOST: f64 = (1u64 << 54) as f64;
 
 /// For atan2, divide the cross product by (y*yn + x*xn) and the
-/// maximum coordinate magnitude. Below one, put that magnitude inside
+/// maximum coordinate magnitude. Below two, put that magnitude inside
 /// SumProductsDiv so its numerator cannot underflow before division.
-/// The dot product is then in [1, 2]. Lift both weights and the divisor
-/// by the same power of two to keep even a subnormal scale accurate.
+/// At a large radius reserve one bit for the sum of two projections.
+/// If doubling the dot would overflow, the shorter coordinate is already
+/// negligible relative to the longer one and needs no such headroom.
 pub(crate) fn angle_factors<T: Copy>(
     scale: T,
-    y: T,
-    x: T,
+    raw: [T; 2],
+    weights: [T; 2],
     yn: T,
     xn: T,
     mut emit: impl FnMut(Factor<T>) -> T,
@@ -439,13 +440,31 @@ pub(crate) fn angle_factors<T: Copy>(
     let lift = emit(Constant(ANGLE_BOOST));
     let subnormal = emit(Lt(scale, min));
     let boost = emit(Select(subnormal, lift, one));
-    let small = emit(Lt(scale, one));
-    let inner = emit(Select(small, scale, one));
-    let outer = emit(Select(small, one, scale));
-    let inner = emit(Mul(inner, boost));
+    // Dividing a subnormal coordinate by (say) 0.75 rounds it before
+    // its large tangent arrives. Below 2^-54 the quotient is normal.
+    let threshold = emit(Constant(1.0 / ANGLE_BOOST));
+    let tiny = emit(Lt(scale, threshold));
+    let below_one = emit(Lt(scale, one));
+    let mut weight = |raw, normalized| {
+        let unscaled = emit(Select(below_one, raw, normalized));
+        emit(Select(tiny, normalized, unscaled))
+    };
+    let y = weight(raw[0], weights[0]);
+    let x = weight(raw[1], weights[1]);
     let yy = emit(Mul(y, yn));
     let xx = emit(Mul(x, xn));
     let dot = emit(Add(yy, xx));
+    let two = emit(Constant(2.0));
+    let half = emit(Constant(0.5));
+    let limit = emit(Constant(f64::MAX / 2.));
+    let room = emit(Lt(dot, limit));
+    let small = emit(Lt(scale, two));
+    let cap = emit(Select(room, two, one));
+    let reciprocal = emit(Select(room, half, one));
+    let inner = emit(Select(small, scale, cap));
+    let outer = emit(Mul(scale, reciprocal));
+    let outer = emit(Select(small, one, outer));
+    let inner = emit(Mul(inner, boost));
     (
         emit(Mul(y, boost)),
         emit(Mul(x, boost)),

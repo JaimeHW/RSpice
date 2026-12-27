@@ -288,11 +288,20 @@ fn atan2_preserves_slopes_before_dividing_by_a_tiny_radius() {
     let angle = "atan2(5e-324,2e-323+5e-324*V(p))";
     check(angle, &[(0., 1f64.atan2(4.), -1. / 17.)]);
     check(&format!("ddx({angle},V(p))"), &[(0., -1. / 17., 8. / 289.)]);
+    let slope = -1e23 * (f64::from_bits(1) * 1e300) / (0.75 * 0.75);
+    check(
+        "1e23*ddx(atan2(5e-324,0.75+1e300*V(p)),V(p))",
+        &[(0., slope, -2. * slope * 1e300 / 0.75)],
+    );
 }
 
 #[test]
 fn atan2_avoids_overflow_in_normalized_cross_products() {
     use std::f64::consts::{FRAC_PI_4, PI};
+    check(
+        "atan2(5e307+1.7e308*V(p),1e308-1.7e308*V(p))",
+        &[(0., 0.5f64.atan(), 2.04)],
+    );
     for args in [
         "1e308*V(p),1e308*(2.0-V(p))",
         "1e308*(V(p)-1.0)+1e308,1e308*(1.0-V(p))+1e308",

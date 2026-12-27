@@ -2194,6 +2194,7 @@ impl<'a> ScalarDdxBuilder<'a> {
                 // one maximum-scaled factor per square in the denominator.
                 // This preserves even a tiny nonzero weight. One median-
                 // scaled coordinate is <= 1, so the denominator stays finite.
+                let raw = [left, right];
                 let (scale, y, x) = normalized_coordinates(left, right, None, |kind| {
                     self.push(CfgValueType::Real, kind)
                 });
@@ -2202,7 +2203,7 @@ impl<'a> ScalarDdxBuilder<'a> {
                         self.push(CfgValueType::Real, kind)
                     });
                 let (left, right, denominator, scale) =
-                    crate::derivative_rules::angle_factors(scale, left, right, y, x, |op| {
+                    crate::derivative_rules::angle_factors(scale, raw, [left, right], y, x, |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)
                     });
@@ -3731,6 +3732,7 @@ impl<'a> AdBuilder<'a> {
                 // one maximum-scaled factor per square in the denominator.
                 // This preserves even a tiny nonzero weight. One median-
                 // scaled coordinate is <= 1, so the denominator stays finite.
+                let raw = [left, right];
                 let (scale, y, x) = normalized_coordinates(left, right, None, |kind| {
                     self.push(CfgValueType::Real, kind)
                 });
@@ -3739,7 +3741,7 @@ impl<'a> AdBuilder<'a> {
                         self.push(CfgValueType::Real, kind)
                     });
                 let (left, right, denominator, scale) =
-                    crate::derivative_rules::angle_factors(scale, left, right, y, x, |op| {
+                    crate::derivative_rules::angle_factors(scale, raw, [left, right], y, x, |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)
                     });
