@@ -8314,7 +8314,7 @@ impl Engine {
                     let scalar_primary = authored_value_expr.is_some()
                         && !value.is_finite()
                         && model.is_none()
-                        && instance_params.is_empty()
+                        && crate::netlist::PassiveScaleDirections::supports(instance_params)
                         && deferred_params.is_empty()
                         && !netlist.params.has_retained_parameter_expressions();
                     let prepared_value_expr = match value_expr.as_deref() {
@@ -8441,13 +8441,22 @@ impl Engine {
                         && let (Some(capture), Some(direction)) =
                             (&mut circuit.parameter_direction, direction)
                     {
-                        capture.elements.insert(
-                            element.name.clone(),
-                            crate::netlist::ElementParameterDirection::Passive {
+                        use crate::netlist::ElementParameterDirection;
+                        let field = if instance_params.is_empty() {
+                            Some(ElementParameterDirection::Passive {
                                 value: resolved.resistance,
                                 direction,
-                            },
-                        );
+                            })
+                        } else if let Some(ElementParameterDirection::PendingResistance(scales)) =
+                            capture.elements.get(&element.name)
+                        {
+                            scales.apply(instance_params, false, primary_value, direction)
+                        } else {
+                            None
+                        };
+                        if let Some(field) = field {
+                            capture.elements.insert(element.name.clone(), field);
+                        }
                     }
                     let resistance = resolved.resistance;
                     let thermal_state = evaluation.thermal_state()?;

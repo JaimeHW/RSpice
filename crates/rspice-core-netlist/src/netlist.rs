@@ -249,6 +249,7 @@ use thiserror::Error;
 
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
+use crate::expr::Derivative;
 
 /// The subcircuit the embedded RSpice functional library defines under
 /// `name` (upper case).
@@ -1258,6 +1259,8 @@ pub struct ParameterDirectionCapture {
 #[doc(hidden)]
 pub enum ElementParameterDirection {
     Gain(crate::expr::Derivative),
+    /// The builder has yet to evaluate this resistor's scalar expression.
+    PendingResistance(PassiveScaleDirections),
     Passive {
         value: Value,
         direction: crate::expr::Derivative,
@@ -1267,6 +1270,72 @@ pub enum ElementParameterDirection {
         magnitude: crate::expr::Derivative,
         phase: crate::expr::Derivative,
     },
+}
+
+/// Directions for an ordinary passive's two independent scaling fields.
+/// An unassigned or literal field is constant. A missing direction on
+/// an expression must disqualify the analytic path, even at unity scale.
+#[derive(Debug, Clone, Copy)]
+#[doc(hidden)]
+pub struct PassiveScaleDirections {
+    scale: Option<Derivative>,
+    multiplier: Option<Derivative>,
+}
+
+impl PassiveScaleDirections {
+    fn constant() -> Self {
+        Self {
+            scale: Some(0.0.into()),
+            multiplier: Some(0.0.into()),
+        }
+    }
+
+    fn field(&mut self, key: &str) -> Option<&mut Option<Derivative>> {
+        if key.eq_ignore_ascii_case("SCALE") {
+            Some(&mut self.scale)
+        } else if key.eq_ignore_ascii_case("M") || key.eq_ignore_ascii_case("MULT") {
+            Some(&mut self.multiplier)
+        } else {
+            None
+        }
+    }
+
+    pub fn supports(params: &[(String, Value)]) -> bool {
+        params
+            .iter()
+            .all(|(name, _)| Self::constant().field(name).is_some())
+    }
+
+    /// Use the same order as device construction, including the opposite
+    /// effect of parallel copies on capacitance and impedance.
+    pub fn apply(
+        self,
+        params: &[(String, Value)],
+        capacitive: bool,
+        mut value: Value,
+        mut direction: Derivative,
+    ) -> Option<ElementParameterDirection> {
+        let (mut scale, mut m) = (1.0, 1.0);
+        for (name, v) in params {
+            if name.eq_ignore_ascii_case("SCALE") {
+                scale = *v;
+            } else if name.eq_ignore_ascii_case("M") || name.eq_ignore_ascii_case("MULT") {
+                m = *v;
+            } else if !name.eq_ignore_ascii_case("IC") {
+                return None;
+            }
+        }
+        direction = direction * scale + self.scale? * value;
+        value *= scale;
+        if capacitive {
+            direction = direction * m + self.multiplier? * value;
+            value *= m;
+        } else {
+            direction = (direction * m - self.multiplier? * value) / m / m;
+            value /= m;
+        }
+        Some(ElementParameterDirection::Passive { value, direction })
+    }
 }
 
 /// Canonical AST overrides that are not represented by the authored source.

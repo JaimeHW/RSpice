@@ -6,7 +6,7 @@ use crate::netlist::expr::ExprError;
 use crate::netlist::lexer::Token;
 use crate::netlist::{
     ElectronicLoadMode, ElementProvenance, FreqTableUnits, GeneratedPassiveHelperRole,
-    PspiceHdlDevice, XspicePort,
+    PassiveScaleDirections, PspiceHdlDevice, XspicePort,
 };
 
 /// Reads `Rname node node value` straight from its fields when the value is
@@ -152,6 +152,7 @@ pub(super) fn parse_resistor(
 
     let capture_direction = parameter_direction.is_some();
     let mut direction = capture_direction.then(|| Ok(Derivative::from(0.0)));
+    let mut scales = PassiveScaleDirections::constant();
     let mut value: Option<Value> = None;
     let mut value_expr: Option<String> = assigned
         .then(|| take_unbraced_value_expression(stream))
@@ -349,12 +350,14 @@ pub(super) fn parse_resistor(
                     }
 
                     let primary = matches!(name_upper.as_str(), "R" | "VALUE");
+                    let scale = scales.field(&name_upper);
                     let mut assigned_direction = Ok(Derivative::from(0.0));
                     let parsed = take_deferrable_value_with_direction(
                         stream,
                         params,
                         defer_simple_param_refs,
-                        (capture_direction && primary).then_some(&mut assigned_direction),
+                        (capture_direction && (primary || scale.is_some()))
+                            .then_some(&mut assigned_direction),
                     )
                     .ok_or_else(|| ParseError::Syntax {
                         line: line_num,
@@ -362,6 +365,8 @@ pub(super) fn parse_resistor(
                     })?;
                     if primary {
                         direction = capture_direction.then_some(assigned_direction);
+                    } else if let Some(field) = scale {
+                        *field = assigned_direction.ok();
                     }
                     match parsed {
                         DeferrableValue::Resolved(param_value) => {
@@ -519,21 +524,29 @@ pub(super) fn parse_resistor(
     }
 
     if !defer_simple_param_refs
-        && value_expr.is_none()
         && model.is_none()
-        && instance_params.is_empty()
         && deferred_params.is_empty()
-        && let (Some(capture), Some(direction), Some(value)) =
-            (parameter_direction, direction, value)
+        && let Some(capture) = parameter_direction
     {
-        capture.elements.insert(
-            name.clone(),
-            ElementParameterDirection::Passive {
+        if value_expr.is_some()
+            && !instance_params.is_empty()
+            && PassiveScaleDirections::supports(&instance_params)
+        {
+            capture.elements.insert(
+                name.clone(),
+                ElementParameterDirection::PendingResistance(scales),
+            );
+        } else if value_expr.is_none()
+            && let (Some(direction), Some(value)) = (direction, value)
+            && let Some(field) = scales.apply(
+                &instance_params,
+                false,
                 value,
-                direction: direction
-                    .map_err(|error| ParseError::InvalidValue(error.to_string()))?,
-            },
-        );
+                direction.map_err(|error| ParseError::InvalidValue(error.to_string()))?,
+            )
+        {
+            capture.elements.insert(name.clone(), field);
+        }
     }
     let mut nodes = vec![node_pos, node_neg];
     expand_passive_parasitics(
@@ -614,6 +627,7 @@ struct PspiceUGateModels<'a> {
 }
 
 struct PassiveTail {
+    scales: PassiveScaleDirections,
     direction: Option<Result<Derivative, crate::netlist::expr::ExprError>>,
     value: Option<Value>,
     value_expr: Option<String>,
@@ -1048,6 +1062,7 @@ fn parse_passive_tail(
         unit_words,
     } = family;
     let mut tail = PassiveTail {
+        scales: PassiveScaleDirections::constant(),
         direction: capture_direction.then(|| Ok(0.0.into())),
         value: None,
         value_expr: None,
@@ -1195,12 +1210,14 @@ fn parse_passive_tail(
                     }
 
                     let primary = value_keys.iter().any(|key| name_upper == *key);
+                    let scale = tail.scales.field(&name_upper);
                     let mut assigned_direction = Ok(Derivative::from(0.0));
                     let parsed = take_deferrable_value_with_direction(
                         stream,
                         params,
                         defer_simple_param_refs,
-                        (capture_direction && primary).then_some(&mut assigned_direction),
+                        (capture_direction && (primary || scale.is_some()))
+                            .then_some(&mut assigned_direction),
                     )
                     .ok_or_else(|| ParseError::Syntax {
                         line: line_num,
@@ -1210,6 +1227,8 @@ fn parse_passive_tail(
                     })?;
                     if primary {
                         tail.direction = capture_direction.then_some(assigned_direction);
+                    } else if let Some(field) = scale {
+                        *field = assigned_direction.ok();
                     }
                     match parsed {
                         DeferrableValue::Resolved(param_value) => {
@@ -1441,19 +1460,17 @@ pub(super) fn parse_capacitor(
     if !defer_simple_param_refs
         && tail.value_expr.is_none()
         && tail.model.is_none()
-        && tail.instance_params.is_empty()
         && tail.deferred_params.is_empty()
         && let (Some(capture), Some(direction), Some(value)) =
             (parameter_direction, tail.direction, tail.value)
+        && let Some(field) = tail.scales.apply(
+            &tail.instance_params,
+            true,
+            value,
+            direction.map_err(|error| ParseError::InvalidValue(error.to_string()))?,
+        )
     {
-        capture.elements.insert(
-            name.clone(),
-            ElementParameterDirection::Passive {
-                value,
-                direction: direction
-                    .map_err(|error| ParseError::InvalidValue(error.to_string()))?,
-            },
-        );
+        capture.elements.insert(name.clone(), field);
     }
     let mut instance_params = tail.instance_params;
     let mut deferred_params = tail.deferred_params;
@@ -1533,19 +1550,17 @@ pub(super) fn parse_inductor(
     if !defer_simple_param_refs
         && tail.value_expr.is_none()
         && tail.model.is_none()
-        && tail.instance_params.is_empty()
         && tail.deferred_params.is_empty()
         && let (Some(capture), Some(direction), Some(value)) =
             (parameter_direction, tail.direction, tail.value)
+        && let Some(field) = tail.scales.apply(
+            &tail.instance_params,
+            false,
+            value,
+            direction.map_err(|error| ParseError::InvalidValue(error.to_string()))?,
+        )
     {
-        capture.elements.insert(
-            name.clone(),
-            ElementParameterDirection::Passive {
-                value,
-                direction: direction
-                    .map_err(|error| ParseError::InvalidValue(error.to_string()))?,
-            },
-        );
+        capture.elements.insert(name.clone(), field);
     }
     let mut instance_params = tail.instance_params;
     let mut deferred_params = tail.deferred_params;

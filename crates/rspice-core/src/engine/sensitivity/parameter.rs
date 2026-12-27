@@ -29,7 +29,12 @@ fn weighted(forcing: ComplexDirection, weight: Complex64) -> ComplexDirection {
     }
 }
 
-fn linear_element(kind: &ElementKind, ac: bool) -> bool {
+fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
+    // A primitive-value target has unit direction at the stamp only on
+    // an unscaled card. Parameter replay captures the scale fields too.
+    let supported = |params: &[(String, Value)]| {
+        params.is_empty() || (parameter && crate::netlist::PassiveScaleDirections::supports(params))
+    };
     match kind {
         ElementKind::Resistor {
             value,
@@ -40,7 +45,7 @@ fn linear_element(kind: &ElementKind, ac: bool) -> bool {
         } => {
             (value_expr.is_some() || (value.is_finite() && *value > 0.0))
                 && model.is_none()
-                && instance_params.is_empty()
+                && supported(instance_params)
                 && deferred_params.is_empty()
         }
         ElementKind::Capacitor {
@@ -63,7 +68,7 @@ fn linear_element(kind: &ElementKind, ac: bool) -> bool {
                 && *value > 0.0
                 && value_expr.is_none()
                 && model.is_none()
-                && instance_params.is_empty()
+                && supported(instance_params)
                 && deferred_params.is_empty()
         }
         ElementKind::Vcvs { gain_expr, .. } | ElementKind::Cccs { gain_expr, .. } => {
@@ -449,7 +454,7 @@ impl Engine {
         {
             Some("the deck carries overrides or variations the replay captures no direction for")
         } else if !netlist.elements.iter().all(|element| {
-            linear_element(&element.kind, ac)
+            linear_element(&element.kind, ac, true)
                 || matches!(element.kind, ElementKind::Subcircuit { .. })
         }) {
             Some("the deck has elements other than qualified linear ones")
@@ -467,13 +472,12 @@ impl Engine {
         !capture.has_uncaptured_dependencies
             && capture.owners.iter().all(|element| {
                 match capture.elements.get(&element.name) {
-                    // A passive capture is made only on an unmodified primary.
-                    // The flattener then folds any X-line M into both numbers.
+                    // Both the local fields and X-line M have been applied.
                     Some(ElementParameterDirection::Passive { value, .. }) => {
                         value.is_finite() && *value > 0.0
                     }
-                    Some(_) => linear_element(&element.kind, ac),
-                    None => false,
+                    Some(ElementParameterDirection::PendingResistance(_)) | None => false,
+                    Some(_) => linear_element(&element.kind, ac, true),
                 }
             })
     }
@@ -615,7 +619,7 @@ impl Engine {
             && !netlist.options.topology_supernode.unwrap_or(false)
             && netlist.ast_overlay().terminal_current_probes.is_empty()
             && netlist.elements.iter().all(|element| {
-                linear_element(&element.kind, ac)
+                linear_element(&element.kind, ac, false)
                     && !matches!(
                         &element.kind,
                         ElementKind::Resistor {
@@ -1641,6 +1645,59 @@ B1 out 0 V={p*V(in)}
     }
 
     #[test]
+    fn passive_scale_and_multiplier_include_the_final_assignment_once() {
+        let engine = Engine::default();
+        // At p = 1 and omega = 1 the source sees -Y. Wrapping the
+        // primitive in 2p parallel copies contributes another -2Y.
+        for (body, re, im, dr, di) in [
+            ("R1 a 0 {p} SCALE={1/p}", -1., 0., 0., 0.),
+            ("R1 a 0 {p*p} SCALE={p} M=2 MULT={p}", -1., 0., 2., 0.),
+            ("C1 a 0 {1/p} M={p}", 0., -1., 0., 0.),
+            ("C1 a 0 1 M={p} MULT=2 SCALE={p}", 0., -2., 0., -2.),
+            ("L1 a 0 {p} M={10*p}", 0., 10., 0., 0.),
+            ("L1 a 0 1 M={p} SCALE={p*p}", 0., 1., 0., -1.),
+        ] {
+            for nested in [false, true] {
+                let device = if nested {
+                    format!(".subckt cell a\n{body}\n.ends\nX1 a cell M={{2*p}}")
+                } else {
+                    body.to_owned()
+                };
+                let deck = Netlist::parse(&format!(
+                    "Passive scales\n.param p=1\nV1 a 0 AC 1\n{device}\n.end"
+                ))
+                .unwrap();
+                let mut runs = 0;
+                let (values, derivatives) = engine
+                    .linear_parameter_sensitivity(
+                        &deck,
+                        &AcSensitivityOutput::BranchCurrent("V1".into()),
+                        "p",
+                        1.,
+                        Some(&[1. / std::f64::consts::TAU]),
+                        &mut runs,
+                        &NoAbort,
+                    )
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("{device}"));
+                let i = Complex64::new(re, im);
+                let d = Complex64::new(dr, di);
+                let (i, d) = if nested {
+                    (2. * i, 2. * (i + d))
+                } else {
+                    (i, d)
+                };
+                assert_eq!(runs, 1);
+                assert!((values[0] - i).norm() < 1e-12, "{device}: {values:?}");
+                assert!(
+                    (derivatives[0] - d).norm() < 1e-12,
+                    "{device}: {derivatives:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn nested_copy_counts_differentiate_the_aggregate_branch_once() {
         // At p=1 there are 2p² copies. The inner X-line has unity gain
         // at this point, so its derivative is easy to lose.
@@ -2197,34 +2254,45 @@ R1 in out {aunif(2,0.25)*(1+1e-8*q)}
         );
         // The voltage is pinned, but the supply current must still move
         // through the parallel 1-ohm resistors, even at one nominal copy.
-        let netlist = parse(
-            "Qualification\n.param p=0\n.subckt cell a\nR1 a 0 1\n.ends\nV1 out 0 1\nX1 out cell M={1+p}\n.end",
-            ExpressionDialect::Ngspice,
-        );
-        for (output, expected) in [
+        for (body, copies) in [
+            ("V1 out 0 1\nR1 out 0 1 M={1+p}", 1.0),
             (
-                AcSensitivityOutput::Voltage {
-                    positive: 1,
-                    negative: None,
-                },
-                0.0,
+                ".subckt cell a\nR1 a 0 1\n.ends\nV1 out 0 1\nX1 out cell M={1+p}",
+                1.0,
             ),
-            (AcSensitivityOutput::BranchCurrent("V1".into()), -1.0),
+            (
+                ".subckt cell a\nR1 a 0 1 M={1+p}\n.ends\nV1 out 0 1\nX1 out cell M={1+p}",
+                2.0,
+            ),
         ] {
-            let mut runs = 0;
-            let actual = engine
-                .run_output_sensitivity_with_abort(
-                    &netlist, output, "p", 0.0, None, &mut runs, &NoAbort,
-                )
-                .unwrap();
-            assert_eq!((actual, runs), (expected, 1));
+            let netlist = parse(
+                &format!("Qualification\n.param p=0\n{body}\n.end"),
+                ExpressionDialect::Ngspice,
+            );
+            for (output, expected) in [
+                (
+                    AcSensitivityOutput::Voltage {
+                        positive: 1,
+                        negative: None,
+                    },
+                    0.0,
+                ),
+                (AcSensitivityOutput::BranchCurrent("V1".into()), -copies),
+            ] {
+                let mut runs = 0;
+                let actual = engine
+                    .run_output_sensitivity_with_abort(
+                        &netlist, output, "p", 0.0, None, &mut runs, &NoAbort,
+                    )
+                    .unwrap();
+                assert_eq!((actual, runs), (expected, 1));
+            }
         }
-
         // Missing field coverage and structural selectors cannot produce an analytic zero.
         for body in [
-            "V1 out 0 1\nR1 out 0 1 M={1+p}",
+            "V1 out 0 1\nR1 out 0 1 TC1={1+p}",
             "V1 out 0 1\n.if (p == 0)\nR1 out 0 1\n.endif",
-            ".subckt cell a\nR1 a 0 1 M={1+p}\n.ends\nV1 out 0 1\nX1 out cell M={1+p}",
+            ".subckt cell a\nR1 a 0 1 TC1={1+p}\n.ends\nV1 out 0 1\nX1 out cell M={1+p}",
         ] {
             let netlist = parse(
                 &format!("Qualification\n.param p=0\n{body}\n.end"),

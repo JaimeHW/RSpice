@@ -3040,6 +3040,7 @@ impl<'a> Flattener<'a> {
             self.parameter_direction.is_some() && !scope.has_retained_parameter_expressions();
         let mut scalar_direction = capture_fields.then(|| Derivative::from(0.0));
         let mut multiplicity_direction = scalar_direction;
+        let mut scales = capture_fields.then(super::PassiveScaleDirections::constant);
         let source_directions =
             capture_fields.then(|| std::cell::RefCell::new([Derivative::from(0.0); 3]));
         let mut provenance = element.provenance.clone();
@@ -3070,10 +3071,11 @@ impl<'a> Flattener<'a> {
                         model_scope_path,
                         abort,
                     )?,
-                    instance_params: self.merge_deferred_params(
+                    instance_params: self.merge_deferred_params_with_scales(
                         instance_params,
                         deferred_params,
                         scope,
+                        scales.as_mut(),
                         abort,
                     )?,
                     deferred_params: Vec::new(),
@@ -3106,10 +3108,11 @@ impl<'a> Flattener<'a> {
                         model_scope_path,
                         abort,
                     )?,
-                    instance_params: self.merge_deferred_params(
+                    instance_params: self.merge_deferred_params_with_scales(
                         instance_params,
                         deferred_params,
                         scope,
+                        scales.as_mut(),
                         abort,
                     )?,
                     deferred_params: Vec::new(),
@@ -3141,10 +3144,11 @@ impl<'a> Flattener<'a> {
                         model_scope_path,
                         abort,
                     )?,
-                    instance_params: self.merge_deferred_params(
+                    instance_params: self.merge_deferred_params_with_scales(
                         instance_params,
                         deferred_params,
                         scope,
+                        scales.as_mut(),
                         abort,
                     )?,
                     deferred_params: Vec::new(),
@@ -3803,16 +3807,14 @@ impl<'a> Flattener<'a> {
                     model: None,
                     instance_params,
                     ..
-                // Scoped C/L initial conditions are materialized after this
-                // pass. The engine checks whether they add a DC constraint.
-                } if instance_params
-                    .iter()
-                    .all(|(key, _)| key.eq_ignore_ascii_case("IC")) => {
-                    scalar_direction.map(|direction| ElementParameterDirection::Passive {
-                        value: *value,
+                } => scalar_direction.and_then(|direction| {
+                    scales?.apply(
+                        instance_params,
+                        matches!(new_kind, ElementKind::Capacitor { .. }),
+                        *value,
                         direction,
-                    })
-                }
+                    )
+                }),
                 ElementKind::Vcvs { .. } | ElementKind::Cccs { .. } | ElementKind::Ccvs { .. } => {
                     scalar_direction.map(ElementParameterDirection::Gain)
                 }
@@ -4676,6 +4678,17 @@ impl<'a> Flattener<'a> {
         scope: &ParamContext,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<(String, Value)>, ParseWithAbortError> {
+        self.merge_deferred_params_with_scales(instance_params, deferred_params, scope, None, abort)
+    }
+
+    fn merge_deferred_params_with_scales(
+        &self,
+        instance_params: &[(String, Value)],
+        deferred_params: &[(String, String)],
+        scope: &ParamContext,
+        mut scales: Option<&mut super::PassiveScaleDirections>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<(String, Value)>, ParseWithAbortError> {
         if deferred_params.is_empty() {
             return Ok(instance_params.to_vec());
         }
@@ -4696,8 +4709,9 @@ impl<'a> Flattener<'a> {
                     name
                 )).into());
             }
+            let direction = scales.as_deref_mut().and_then(|fields| fields.field(name));
             let value = self
-                .resolve_prepared_scalar_value(expr, prepared, scope, None, abort)
+                .resolve_prepared_scalar_value(expr, prepared, scope, direction, abort)
                 .map_err(|error| {
                     map_resolution_error(error, |error| {
                         ParseError::InvalidValue(format!("instance parameter '{name}': {error}"))
