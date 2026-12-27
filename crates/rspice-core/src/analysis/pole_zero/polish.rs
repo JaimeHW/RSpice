@@ -17,11 +17,13 @@
 //!
 //! A refinement is kept only when its steps contracted and it stayed nearer
 //! its starting root than any other root; otherwise the computed root
-//! stands. Comparisons use squared magnitudes, which are exact arithmetic,
-//! so every target computes the same roots from the same pencil.
+//! stands. Check zeros component by component and scale before division.
+//! Squaring the magnitude of an LU multiplier can underflow even when
+//! its contribution to a later pivot is significant.
 
 use super::{Matrix, PoleZeroAnalyzer};
 use crate::Complex64;
+use crate::numerics::DenseScalar;
 
 /// Newton steps a refinement may take. From a root the eigensolve placed to
 /// within its backward error, Newton converges quadratically and reaches
@@ -61,7 +63,10 @@ impl PoleZeroAnalyzer {
         let mut pencil = PencilLu::new(n);
         for index in 0..starts.len() {
             let start = starts[index];
-            if !start.re.is_finite() || !start.im.is_finite() {
+            // Newton cannot improve a root already at the origin by a
+            // relative correction. Roundoff in a singular DC factorization
+            // can otherwise move an exact zero far from the origin.
+            if start == Complex64::ZERO || !start.re.is_finite() || !start.im.is_finite() {
                 continue;
             }
             let partner = if start.im == 0.0 {
@@ -76,13 +81,13 @@ impl PoleZeroAnalyzer {
             if start.im < 0.0 && partner.is_some() {
                 continue;
             }
-            let separation_sqr = starts
+            let separation = starts
                 .iter()
                 .enumerate()
                 .filter(|(other, _)| *other != index)
-                .map(|(_, root)| (root - start).norm_sqr())
+                .map(|(_, root)| (root - start).norm())
                 .fold(f64::INFINITY, f64::min);
-            let Some(refined) = pencil.newton(g, c, &c_rows, start, separation_sqr) else {
+            let Some(refined) = pencil.newton(g, c, &c_rows, start, separation) else {
                 continue;
             };
             roots[index] = refined;
@@ -154,7 +159,9 @@ impl PoleZeroAnalyzer {
                 || result.poles.iter().chain(&result.zeros).any(|root| {
                     (arg - root).norm() <= f64::EPSILON.sqrt() * arg.norm().max(root.norm())
                 })
-                || !pencil.factor(&model.g_matrix, &model.c_matrix, arg)
+                || pencil
+                    .factor(&model.g_matrix, &model.c_matrix, arg)
+                    .is_err()
             {
                 continue;
             }
@@ -212,6 +219,12 @@ struct PencilLu {
     column: Vec<Complex64>,
 }
 
+#[derive(Debug)]
+enum FactorError {
+    ZeroPivot,
+    Unrepresentable,
+}
+
 impl PencilLu {
     fn new(n: usize) -> Self {
         Self {
@@ -231,50 +244,52 @@ impl PencilLu {
         c: &Matrix,
         c_rows: &[(usize, Vec<(usize, f64)>)],
         start: Complex64,
-        separation_sqr: f64,
+        separation: f64,
     ) -> Option<Complex64> {
         let real = start.im == 0.0;
         let mut root = start;
-        let mut previous_step_sqr = f64::INFINITY;
+        let mut previous_step_size = f64::INFINITY;
         let mut contracted = false;
         for _ in 0..MAX_NEWTON_STEPS {
-            if !self.factor(g, c, root) {
-                // An exactly singular pencil: the iterate is a root to the
-                // last bit.
-                return Some(root);
+            match self.factor(g, c, root) {
+                Ok(()) => {}
+                Err(FactorError::ZeroPivot) => return Some(root),
+                // An unrepresentable factor is no evidence for a root.
+                // Keep the qualified eigenvalue from before refinement.
+                Err(FactorError::Unrepresentable) => return None,
             }
             let trace = self.trace_inverse_times(c_rows);
-            if trace.norm_sqr() == 0.0 || !trace.re.is_finite() || !trace.im.is_finite() {
+            if trace == Complex64::ZERO || !trace.re.is_finite() || !trace.im.is_finite() {
                 return None;
             }
-            let mut step = -trace.inv();
+            let mut step = -Complex64::ONE.quotient(trace);
             if real {
                 step.im = 0.0;
             }
-            let step_sqr = step.norm_sqr();
-            if !step_sqr.is_finite() {
+            let step_size = step.norm();
+            if !step_size.is_finite() {
                 return None;
             }
-            if step_sqr >= 0.25 * previous_step_sqr {
+            if step_size >= 0.5 * previous_step_size {
                 // The steps stopped contracting: the iterate sits at the
                 // rounding floor of the determinant.
                 return contracted.then_some(root);
             }
-            contracted |= previous_step_sqr.is_finite();
+            contracted |= previous_step_size.is_finite();
             root += step;
-            if 16.0 * (root - start).norm_sqr() > separation_sqr {
+            if 4.0 * (root - start).norm() > separation {
                 return None;
             }
-            if step_sqr <= (4.0 * f64::EPSILON).powi(2) * root.norm_sqr() {
+            if step_size <= 4.0 * f64::EPSILON * root.norm() {
                 return Some(root);
             }
-            previous_step_sqr = step_sqr;
+            previous_step_size = step_size;
         }
         None
     }
 
-    /// Factor `G + sC`; false when a pivot column is exactly zero.
-    fn factor(&mut self, g: &Matrix, c: &Matrix, s: Complex64) -> bool {
+    /// Factor the shifted pencil with partial pivoting.
+    fn factor(&mut self, g: &Matrix, c: &Matrix, s: Complex64) -> Result<(), FactorError> {
         let n = self.n;
         for row in 0..n {
             for col in 0..n {
@@ -286,16 +301,19 @@ impl PencilLu {
         }
         for k in 0..n {
             let mut best = k;
-            let mut best_sqr = self.lu[k * n + k].norm_sqr();
+            let mut best_norm = self.lu[k * n + k].norm();
             for row in k + 1..n {
-                let candidate = self.lu[row * n + k].norm_sqr();
-                if candidate > best_sqr {
+                let candidate = self.lu[row * n + k].norm();
+                if candidate > best_norm {
                     best = row;
-                    best_sqr = candidate;
+                    best_norm = candidate;
                 }
             }
-            if best_sqr == 0.0 {
-                return false;
+            if best_norm == 0.0 {
+                return Err(FactorError::ZeroPivot);
+            }
+            if !best_norm.is_finite() {
+                return Err(FactorError::Unrepresentable);
             }
             if best != k {
                 for col in 0..n {
@@ -303,23 +321,27 @@ impl PencilLu {
                 }
                 self.pivots.swap(k, best);
             }
-            let inverse_pivot = self.lu[k * n + k].inv();
+            let pivot = self.lu[k * n + k];
             for row in k + 1..n {
-                let factor = self.lu[row * n + k] * inverse_pivot;
-                if factor.norm_sqr() == 0.0 {
+                let entry = self.lu[row * n + k];
+                if entry == Complex64::ZERO {
                     continue;
                 }
+                let factor = entry.quotient(pivot);
+                self.lu[row * n + k] = factor;
+                if !factor.is_finite() || factor == Complex64::ZERO {
+                    return Err(FactorError::Unrepresentable);
+                }
                 let (upper_rows, lower_rows) = self.lu.split_at_mut(row * n);
-                lower_rows[k] = factor;
                 let pivot_row = &upper_rows[k * n + k + 1..(k + 1) * n];
                 for (target, upper) in lower_rows[k + 1..n].iter_mut().zip(pivot_row) {
-                    if upper.norm_sqr() != 0.0 {
+                    if *upper != Complex64::ZERO {
                         *target -= factor * upper;
                     }
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// Solve with the factored pencil and a row-permuted right side.
@@ -328,7 +350,7 @@ impl PencilLu {
         for i in 0..n {
             let mut sum = self.column[i];
             for (lower, solved) in self.lu[i * n..i * n + i].iter().zip(&self.column[..i]) {
-                if lower.norm_sqr() != 0.0 {
+                if *lower != Complex64::ZERO {
                     sum -= lower * solved;
                 }
             }
@@ -338,11 +360,11 @@ impl PencilLu {
             let mut sum = self.column[i];
             let upper_row = &self.lu[i * n + i + 1..(i + 1) * n];
             for (upper, solved) in upper_row.iter().zip(&self.column[i + 1..]) {
-                if upper.norm_sqr() != 0.0 {
+                if *upper != Complex64::ZERO {
                     sum -= upper * solved;
                 }
             }
-            self.column[i] = sum / self.lu[i * n + i];
+            self.column[i] = sum.quotient(self.lu[i * n + i]);
         }
     }
 
@@ -384,6 +406,21 @@ mod tests {
         let q = -0.5 * (b + (b * b - 4.0 * a * k).sqrt());
         let poles = [Complex64::new(k / q, 0.0), Complex64::new(q / a, 0.0)];
         (g, c, poles)
+    }
+
+    #[test]
+    fn a_small_multiplier_can_make_an_order_one_change_to_a_pivot() {
+        // L21 = 2^-601 is nonzero even though its square rounds to zero.
+        // The off-diagonal product is one and the determinant is three.
+        let large = 2_f64.powi(600);
+        let g = Matrix::from_dense(vec![vec![2.0, large], vec![large.recip(), 2.0]]);
+        let mut lu = PencilLu::new(2);
+        lu.factor(&g, &Matrix::identity(2), Complex64::ZERO)
+            .unwrap();
+        lu.column[1] = Complex64::ONE;
+        lu.solve_permuted();
+        assert_eq!(lu.column[1].re, 2.0 / 3.0);
+        assert_eq!(lu.column[0].re, -large / 3.0);
     }
 
     #[test]
