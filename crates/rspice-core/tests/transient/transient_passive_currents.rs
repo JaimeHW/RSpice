@@ -650,6 +650,40 @@ rload xout 0 100
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn expression_capacitor_control_copy_preserves_ac_admittance() {
+    // ngspice 46 gives -j12.5663706144 mA at 1 kHz for both controls.
+    // A prescribed Q, unlike C, also differentiates the controlling voltage.
+    let omega = 2.0 * std::f64::consts::PI * 1e3;
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+        let engine = Engine::new(SimulationConfig::default().with_spice_dialect(dialect));
+        for (law, drive, expected) in [
+            ("C={1u*(1+V(out))}", 1, 2e-6),
+            ("C={1u*(1+V(copy))}", 1, 2e-6),
+            ("C={1u*(1+V(ctrl))}", 0, 0.0),
+            ("Q={1u*x*(1+V(ctrl))}", 0, 1e-6),
+        ] {
+            let net = Netlist::parse(&format!(
+                "Capacitance at rest\nVD out 0 1 AC {drive}\nEcopy copy 0 out 0 1\n\
+                 Vctrl ctrl 0 1 AC 1\nC1 out 0 {law}\n.end\n"
+            ))
+            .unwrap();
+            let ac = &engine.run_ac(&net, &[1e3]).unwrap()[0];
+            let i = ac
+                .branch_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("VD"))
+                .unwrap();
+            let actual = -ac.currents[i].im / omega;
+            assert!(
+                (actual - expected).abs() < 1e-16,
+                "{dialect:?} {law}: {actual}"
+            );
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn expression_capacitor_control_copy_preserves_the_manufactured_waveform() {
     use rspice_core::engine::{
         TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,

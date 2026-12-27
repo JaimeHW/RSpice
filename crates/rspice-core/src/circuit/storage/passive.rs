@@ -959,6 +959,9 @@ pub struct Capacitors {
     /// point, aligned with the capacitor storage. Static capacitors use an
     /// empty row and retain the compact ordinary `C*dV` stamp.
     pub small_signal_charge_partials: Vec<Vec<(usize, Value)>>,
+    /// Xyce AC and pole-zero analysis couple nonterminal capacitance controls
+    /// to biased plates through the derivative of C(x) times the plate voltage.
+    pub(crate) xyce_external_ac_charge: bool,
     /// Previous timestep voltage (t - dt)
     pub v_prev: Vec<Value>,
     /// Voltage from 2 steps ago (t - 2*dt) for Gear2/BDF2
@@ -1335,12 +1338,13 @@ impl Capacitors {
     }
 
     /// Evaluate and cache every solution-dependent capacitance at a
-    /// small-signal operating state. The incremental charge law follows the
-    /// transient DAE exactly: terminal derivatives are `+/-C(op)`, while a
-    /// non-terminal dependency contributes `Vcap(op) * dC/dx`.
+    /// small-signal operating state. In the transient law i = C(x) dv/dt,
+    /// the control derivative multiplies the bias rate, zero at a DC point.
+    /// An explicit Q= expression instead goes through a behavioral ddt.
     pub(crate) fn prepare_solution_dependent_small_signal(
         &mut self,
         solution: &[Value],
+        time: Value,
         frequency: Value,
     ) -> Result<(), String> {
         for index in 0..self.len() {
@@ -1351,7 +1355,7 @@ impl Capacitors {
                 .expect("checked above")
                 .set_frequency(frequency);
             let linearization = self
-                .linearize_effective_capacitance(index, solution, 0.0)
+                .linearize_effective_capacitance(index, solution, time)
                 .ok_or_else(|| {
                     format!(
                         "solution-dependent capacitor '{}' has no evaluator",
@@ -1367,15 +1371,6 @@ impl Capacitors {
             }
             self.effective_capacitances[index] = capacitance;
             let stamp = self.stamps[index];
-            let v_op = if stamp.pp.row > 0 {
-                solution.get(stamp.pp.row - 1).copied().unwrap_or(0.0)
-            } else {
-                0.0
-            } - if stamp.nn.row > 0 {
-                solution.get(stamp.nn.row - 1).copied().unwrap_or(0.0)
-            } else {
-                0.0
-            };
             let pos_col = stamp.pp.row.checked_sub(1);
             let neg_col = stamp.nn.row.checked_sub(1);
             let partials = &mut self.small_signal_charge_partials[index];
@@ -1386,6 +1381,13 @@ impl Capacitors {
             if let Some(column) = neg_col {
                 partials.push((column, -capacitance));
             }
+            if !self.xyce_external_ac_charge {
+                continue;
+            }
+            let voltage = |column: Option<usize>| {
+                column.and_then(|i| solution.get(i)).copied().unwrap_or(0.0)
+            };
+            let v_op = voltage(pos_col) - voltage(neg_col);
             for (column, dcdx) in linearization.partials {
                 if Some(column) == pos_col || Some(column) == neg_col {
                     continue;

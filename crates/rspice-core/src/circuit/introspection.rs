@@ -521,8 +521,11 @@ impl CircuitData {
         dc_solution: &[Value],
     ) -> Result<(), String> {
         self.linearize_behavioral_sources_at(dc_solution, self.small_signal_time, 0.)?;
-        self.capacitors
-            .prepare_solution_dependent_small_signal(dc_solution, 0.0)
+        self.capacitors.prepare_solution_dependent_small_signal(
+            dc_solution,
+            self.small_signal_time,
+            0.0,
+        )
     }
 
     /// Refresh behavioral-source Jacobians for one AC frequency point.
@@ -579,8 +582,11 @@ impl CircuitData {
                  so the circuit has no small-signal response there"
             ));
         }
-        self.capacitors
-            .prepare_solution_dependent_small_signal(dc_solution, frequency)
+        self.capacitors.prepare_solution_dependent_small_signal(
+            dc_solution,
+            self.small_signal_time,
+            frequency,
+        )
     }
 
     /// Let each source's integrals answer the small signal at the state it
@@ -632,10 +638,13 @@ impl CircuitData {
         state: &[Value],
         frequency: Value,
     ) -> Result<(), String> {
-        self.linearize_behavioral_sources_at(state, 0.0, frequency)?;
-        self.prepare_integral_small_signals(0.0)?;
-        self.capacitors
-            .prepare_solution_dependent_small_signal(state, frequency)
+        self.linearize_behavioral_sources_at(state, self.small_signal_time, frequency)?;
+        self.prepare_integral_small_signals(self.small_signal_time)?;
+        self.capacitors.prepare_solution_dependent_small_signal(
+            state,
+            self.small_signal_time,
+            frequency,
+        )
     }
 
     /// Linearize every behavioral source and expression capacitor at an

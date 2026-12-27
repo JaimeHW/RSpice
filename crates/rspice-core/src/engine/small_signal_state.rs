@@ -690,6 +690,26 @@ mod tests {
     use super::*;
     use crate::abort_signal::NoAbort;
 
+    #[test]
+    fn expression_capacitors_read_the_selected_state_time() {
+        let netlist = Netlist::parse(
+            "Timed capacitance\nV1 out 0 0 AC 1\nC1 out 0 C={1u*(1+time*1Meg)}\n\
+             .tran 100n 4u\n.ac lin 1 1k 1k ACTIMES=1u,3u\n.end\n",
+        )
+        .unwrap();
+        let results = Engine::default()
+            .run_small_signal_at_transient_times(&netlist, 1, &[1e-6, 3e-6], &NoAbort)
+            .unwrap();
+        assert_eq!(results.len(), 2);
+        for result in results {
+            let SmallSignalCardResult::Ac(points) = result.result else {
+                panic!("expected AC points")
+            };
+            let capacitance = -points[0].currents[0].im / (std::f64::consts::TAU * 1e3);
+            assert!((capacitance - (1e-6 + result.state_time)).abs() < 1e-16);
+        }
+    }
+
     /// An RC low-pass driven by a step: the state at `T` holds the capacitor
     /// mid-charge, and the AC response around it is the RC pole's whatever the
     /// state, which pins the plumbing without a nonlinear device.
