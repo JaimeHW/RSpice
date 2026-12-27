@@ -13,6 +13,7 @@ fn runtime_reference(name: &str, source: &str) -> String {
             | "delayed_step"
             | "znd"
             | "zchain"
+            | "selected_taps"
             | "sampled_delay"
             | "selected_delay"
             | "ramp_delay"
@@ -83,6 +84,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         "parameter real tt=0.02;"
     } else if name == "selected_delay" {
         "parameter integer enabled=1, positive=1;"
+    } else if name == "selected_taps" {
+        "parameter integer row=1; parameter real taps[2:1][0:1]='{'{2,0.5},'{3,0.25}}; parameter real den[1:0]='{1,-0.5};"
     } else {
         ""
     };
@@ -119,6 +122,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "aux=zi_nd(V(x),'{1},'{1},0.25,0); I(y)<+aux+idtmod(V(x),0,10); if(V(x)>0) $finish(2);",
         ),
         ("fixed", "I(y)<+absdelay(V(x,y),0.25);"),
+        (
+            "selected_taps",
+            "aux=zi_nd(V(x),'{taps[row][0],taps[row][1]},den,1,0); I(y)<+aux;",
+        ),
         (
             "sampled_delay",
             "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(2*aux+1,0.125);",

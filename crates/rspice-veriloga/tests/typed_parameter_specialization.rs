@@ -12,6 +12,54 @@ fn compiler() -> VerilogACompiler {
 }
 
 #[test]
+fn sampled_filter_reads_parameter_vectors_and_coordinates_at_analysis_start() {
+    let compiler = compiler();
+    let source = r#"
+module sampled(p);
+    inout p; electrical p;
+    parameter integer row = 1;
+    parameter real taps[2:1][0:1] = '{'{2,0.5},'{3,0.25}};
+    parameter real den[1:0] = '{1,-0.5};
+    analog I(p) <+ zi_nd(V(p), '{taps[row][0],taps[row][1]}, den, 1, 0.1);
+endmodule"#;
+    let original = compiler.compile_runtime(source, None).unwrap();
+    let changed = compiler
+        .specialize_mixed_runtime_typed(
+            &original.canonical_ir,
+            &[("den", ScalarParameterValue::RealArray(vec![2., -1.]))],
+            &NoPipelineControl,
+        )
+        .unwrap();
+    for (report, row, expected) in [
+        (&original, 1., 6.5),
+        (&original, 2., 5.),
+        (&changed, 2., 2.5),
+    ] {
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "sampled",
+            report.model.clone(),
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        assert!(device.try_set_parameter("row", row).unwrap());
+        device.try_resolve_parameter_defaults().unwrap();
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap(), [expected]);
+    }
+    for (invalid, expected) in [
+        ("taps[1][2]", "outside"),
+        ("taps[$random][0]", "nondeterministic"),
+    ] {
+        let error = compiler
+            .compile_runtime(&source.replace("taps[row][0]", invalid), None)
+            .err()
+            .expect("invalid sampled filter coefficient");
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn packed_parameter_given_preserves_explicit_defaults_and_aliases() {
     assert_packed_parameter_given("[128:0] CODE", "129'h1_00000000_00000000_00000000_000000xz");
     assert_packed_parameter_given("CODE", "64'h20000000000001");

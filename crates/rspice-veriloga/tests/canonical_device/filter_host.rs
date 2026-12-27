@@ -579,6 +579,7 @@ fn compare_runtime() {
     compare!(delayed_step);
     compare!(znd);
     compare!(zchain);
+    compare!(selected_taps);
 }
 
 fn main() {

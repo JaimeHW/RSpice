@@ -8578,6 +8578,12 @@ impl SemanticAnalyzer {
                 })?
             }
             Expression::Call(call) => {
+                // A system function such as $random can become an ordinary
+                // temporary below. Inspect the authored definition before
+                // that replacement hides a nondeterministic coefficient.
+                if is_zi_operator_name(&call.name) && self.user_function_for_call(call).is_none() {
+                    self.validate_zi_definition_purity(call)?;
+                }
                 if self.materializes_ac_stimulus(call) {
                     return self.materialize_ac_stimulus(call, module, sink);
                 }
@@ -10540,7 +10546,7 @@ impl SemanticAnalyzer {
     fn validate_zi_definition_purity(&self, call: &CallExpr) -> CompileResult<()> {
         for (index, argument) in call.args.iter().enumerate() {
             if matches!(index, 1 | 2 | 3 | 5) {
-                Self::validate_zi_freeze_expression(argument, &call.name, index)?;
+                self.validate_zi_freeze_expression(argument, &call.name, index)?;
             }
         }
         Ok(())
@@ -10559,6 +10565,7 @@ impl SemanticAnalyzer {
         let scalar_count = |expression: &Expression| match expression {
             Expression::NullArgument(_) => 0,
             Expression::ArrayLiteral(array) => array.elements.len(),
+            Expression::Identifier(id) => self.arrays.get(&id.name).map_or(1, |array| array.len),
             _ => 1,
         };
         self.validate_zi_scalar_budget(
@@ -10587,6 +10594,7 @@ impl SemanticAnalyzer {
     }
 
     fn validate_zi_freeze_expression(
+        &self,
         expression: &Expression,
         operator: &str,
         argument_index: usize,
@@ -10606,28 +10614,40 @@ impl SemanticAnalyzer {
             | Expression::NullArgument(_)
             | Expression::Identifier(_)
             | Expression::BranchAccess(_) => Ok(()),
+            // The parser keeps a second subscript as a possible packed
+            // selection until the array's unpacked rank is known.
+            Expression::Digital(DigitalExpr::ArraySelect(read))
+                if self.parameter_arrays.contains(&read.name)
+                    && self.arrays.get(&read.name).is_some_and(|array| {
+                        matches!(read.split(array.declared_dimensions.len()), Some((_, None)))
+                    }) =>
+            {
+                read.children().into_iter().try_for_each(|index| {
+                    self.validate_zi_freeze_expression(index, operator, argument_index)
+                })
+            }
             Expression::Digital(digital) => reject(
                 format!("{} is not a continuous-domain value", digital.described()),
                 digital.span(),
             ),
             Expression::Binary(binary) => {
-                Self::validate_zi_freeze_expression(&binary.left, operator, argument_index)?;
-                Self::validate_zi_freeze_expression(&binary.right, operator, argument_index)
+                self.validate_zi_freeze_expression(&binary.left, operator, argument_index)?;
+                self.validate_zi_freeze_expression(&binary.right, operator, argument_index)
             }
             Expression::Unary(unary) => {
-                Self::validate_zi_freeze_expression(&unary.operand, operator, argument_index)
+                self.validate_zi_freeze_expression(&unary.operand, operator, argument_index)
             }
             Expression::Conditional(conditional) => {
                 conditional.operands().try_for_each(|operand| {
-                    Self::validate_zi_freeze_expression(operand, operator, argument_index)
+                    self.validate_zi_freeze_expression(operand, operator, argument_index)
                 })
             }
             Expression::ArrayAccess(access) => access.children().try_for_each(|child| {
-                Self::validate_zi_freeze_expression(child, operator, argument_index)
+                self.validate_zi_freeze_expression(child, operator, argument_index)
             }),
             Expression::ArrayLiteral(array) => {
                 for element in &array.elements {
-                    Self::validate_zi_freeze_array_element(element, operator, argument_index)?;
+                    self.validate_zi_freeze_array_element(element, operator, argument_index)?;
                 }
                 Ok(())
             }
@@ -10647,7 +10667,7 @@ impl SemanticAnalyzer {
                     );
                 }
                 for argument in &function.args {
-                    Self::validate_zi_freeze_expression(argument, operator, argument_index)?;
+                    self.validate_zi_freeze_expression(argument, operator, argument_index)?;
                 }
                 Ok(())
             }
@@ -10686,7 +10706,7 @@ impl SemanticAnalyzer {
                     );
                 }
                 for argument in &nested.args {
-                    Self::validate_zi_freeze_expression(argument, operator, argument_index)?;
+                    self.validate_zi_freeze_expression(argument, operator, argument_index)?;
                 }
                 Ok(())
             }
@@ -10702,18 +10722,19 @@ impl SemanticAnalyzer {
     }
 
     fn validate_zi_freeze_array_element(
+        &self,
         element: &ArrayLiteralElement,
         operator: &str,
         argument_index: usize,
     ) -> CompileResult<()> {
         match element {
             ArrayLiteralElement::Value(expression) => {
-                Self::validate_zi_freeze_expression(expression, operator, argument_index)
+                self.validate_zi_freeze_expression(expression, operator, argument_index)
             }
             ArrayLiteralElement::Replication(replication) => {
-                Self::validate_zi_freeze_expression(&replication.count, operator, argument_index)?;
+                self.validate_zi_freeze_expression(&replication.count, operator, argument_index)?;
                 for element in &replication.elements {
-                    Self::validate_zi_freeze_array_element(element, operator, argument_index)?;
+                    self.validate_zi_freeze_array_element(element, operator, argument_index)?;
                 }
                 Ok(())
             }
@@ -11144,10 +11165,15 @@ impl SemanticAnalyzer {
             match argument {
                 Expression::NullArgument(_) if allow_null => {}
                 Expression::ArrayLiteral(_) => {}
-                // `freeze_laplace_coefficients` reads its declared elements.
+                // A Laplace vector folds to constants. A sampled filter
+                // reads its parameter vector when the analysis starts.
                 Expression::Identifier(identifier)
-                    if normalized.starts_with("laplace_")
-                        && self.parameter_arrays.contains(&identifier.name) => {}
+                    if self.parameter_arrays.contains(&identifier.name)
+                        && (normalized.starts_with("laplace_")
+                            || (is_zi_operator_name(&normalized)
+                                && self.arrays.get(&identifier.name).is_some_and(|array| {
+                                    array.declared_dimensions.len() == 1
+                                }))) => {}
                 Expression::Identifier(identifier)
                     if self.parameter_arrays.contains(&identifier.name)
                         || self.arrays.contains_key(&identifier.name) =>
@@ -11186,6 +11212,33 @@ impl SemanticAnalyzer {
             let Some(argument) = materialized.args.get_mut(index) else {
                 continue;
             };
+            if let Expression::Identifier(id) = &*argument
+                && is_zi_operator_name(&call.name)
+                && let Some(array) = self.arrays.get(&id.name)
+            {
+                // Check the combined bound before allocating any element
+                // reads. Replications are checked again after expansion.
+                self.validate_zi_operand_budget(call)?;
+                let shape = crate::array_index::UnpackedArrayLayout::new(
+                    &array.declared_dimensions,
+                    max_array_elements(),
+                )
+                .map_err(|_| {
+                    self.array_coordinate_error(&id.name, "has an invalid shape", id.span)
+                })?;
+                *argument = Expression::ArrayLiteral(ArrayLiteralExpr {
+                    assignment_pattern: true,
+                    elements: (0..shape.len())
+                        .map(|ordinal| {
+                            ArrayLiteralElement::Value(crate::array_values::element_read(
+                                &id.name, &shape, ordinal, id.span,
+                            ))
+                        })
+                        .collect(),
+                    span: id.span,
+                });
+                continue;
+            }
             let Expression::ArrayLiteral(vector) = argument else {
                 continue;
             };
