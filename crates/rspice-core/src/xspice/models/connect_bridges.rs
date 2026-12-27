@@ -995,7 +995,8 @@ impl CodeModel for ConnectAdc {
     }
 
     fn starts_from_initial_sample(&self) -> bool {
-        self.tracking
+        // Even a fixed threshold needs the sampled input for its first chord.
+        true
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -1992,7 +1993,7 @@ impl CodeModel for ConnectBidi {
     }
 
     fn starts_from_initial_sample(&self) -> bool {
-        self.tracking
+        true
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {

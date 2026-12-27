@@ -1336,6 +1336,50 @@ fn uncoupled_adc_publishes_threshold_departures_before_the_next_edge() {
     }
 }
 
+/// Start inside a fixed band, close enough that the first ramp sample
+/// would skip the exit. The edge out of X keeps the A/D and gate delays.
+#[test]
+fn uncoupled_fixed_adc_starts_from_the_sampled_input() {
+    let directory = TempDirectory::new("converter-start");
+    let rules = directory.write(
+        "start.va",
+        "connectrules start_rules;\n    \
+         connect a2d #(.vsup(3.3), .vtlo(1.0), .vthi(1.2), .tdrise(3p), .tdfall(5p));\n    \
+         connect d2a #(.vsup(3.3));\nendconnectrules\n",
+    );
+    for (start, end, startup) in [
+        (1.0001, 0.0, ""),
+        (1.1999, 2.3, ".ic v(din)=1.1999\n.tran 70n 1u uic\n"),
+        (0.0, 2.4, ".tran 70n 1u uic\n"),
+    ] {
+        let deck = format!(
+            "* First A/D crossing\n.veriloga \"{rules}\"\n\
+             vin din 0 pwl(0 {start} 100n {end})\nrin din 0 1meg\n\
+             ainv din dout inverter\n.model inverter d_inverter(rise_delay=20p fall_delay=20p)\n\
+             rout dout 0 1meg\n{startup}.end\n"
+        );
+        let result = run(&deck, 1e-6, 70e-9);
+        let (edge, delay) = if end > start {
+            (1.2, 3e-12)
+        } else {
+            (1.0, 5e-12)
+        };
+        let expected = 100e-9 * (edge - start) / (end - start) + delay + 20e-12;
+        let trace = result.digital_trace_named("dout").unwrap();
+        let changed = trace.iter().find(|p| p.time > 0.0).expect("gate toggles");
+        let state = changed.value.state;
+        assert!(if end < start {
+            state.is_high()
+        } else {
+            state.is_low()
+        });
+        assert!(
+            (changed.time - expected).abs() < 1e-15,
+            "{start} to {end}: {changed:?} vs {expected:e}"
+        );
+    }
+}
+
 /// Two independent converters share 80 landing times. The solver's limit
 /// applies to retries at a single edge, even without a coupled HDL host.
 #[test]
