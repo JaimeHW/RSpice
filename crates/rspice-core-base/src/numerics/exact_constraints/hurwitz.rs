@@ -10,7 +10,11 @@
 //! Jeltsch, ETH SAM Report 1995-12, section 3 (fraction-free Routh).
 use super::*;
 
+mod multiplicity;
+pub(super) use multiplicity::spectral_factors;
+
 type Row = ExactRow<usize>;
+type ClearedBlock = (Vec<Vec<BigInt>>, BigInt, usize);
 
 struct Workspace<'a> {
     retained: usize,
@@ -55,6 +59,19 @@ pub(crate) fn rational_rows_are_hurwitz(
     rows: &[Row],
     limits: crate::resource::ResourceLimits,
     abort: &dyn AbortSignal,
+) -> Result<bool, ConstraintError> {
+    visit_components(rows, limits, abort, |component, work| {
+        component_is_hurwitz(rows, component, work)
+    })
+}
+
+/// Visit diagonal blocks in a block triangular ordering. The visitor
+/// can stop early when a single block disproves strict stability.
+fn visit_components(
+    rows: &[Row],
+    limits: crate::resource::ResourceLimits,
+    abort: &dyn AbortSignal,
+    mut visit: impl FnMut(&[usize], &Workspace<'_>) -> Result<bool, ConstraintError>,
 ) -> Result<bool, ConstraintError> {
     let n = rows.len();
     if abort.is_aborted() {
@@ -138,7 +155,7 @@ pub(crate) fn rational_rows_are_hurwitz(
                 }
             }
         }
-        if !component_is_hurwitz(rows, &component, &work)? {
+        if !visit(&component, &work)? {
             return Ok(false);
         }
     }
@@ -151,6 +168,15 @@ pub fn matrix_is_hurwitz(
     limits: crate::resource::ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<bool, ConstraintError> {
+    let rows = matrix_rows(matrix, limits, abort)?;
+    rational_rows_are_hurwitz(&rows, limits, abort)
+}
+
+pub(super) fn matrix_rows(
+    matrix: &[Vec<Value>],
+    limits: crate::resource::ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<Row>, ConstraintError> {
     let n = matrix.len();
     if abort.is_aborted() {
         return Err(ConstraintError::Aborted);
@@ -194,7 +220,7 @@ pub fn matrix_is_hurwitz(
         work.retained = work.retained.saturating_add(row.words());
         rows.push(row);
     }
-    rational_rows_are_hurwitz(&rows, limits, abort)
+    Ok(rows)
 }
 
 fn component_is_hurwitz(
@@ -209,6 +235,17 @@ fn component_is_hurwitz(
             diagonal.sign() != Sign::NoSign && diagonal.sign() == row.query.sign()
         }));
     }
+    // Clearing a positive common denominator preserves stability.
+    let (matrix, _, slots) = integer_block(rows, component, work)?;
+    integer_matrix_is_hurwitz(&matrix, slots, work)
+}
+
+fn integer_block(
+    rows: &[Row],
+    component: &[usize],
+    work: &Workspace<'_>,
+) -> Result<ClearedBlock, ConstraintError> {
+    let n = component.len();
     let slots = n
         .saturating_mul(n)
         .saturating_mul(4)
@@ -243,10 +280,7 @@ fn component_is_hurwitz(
             }
         }
     }
-    // The common denominator is positive: matrix and the exact rational block
-    // have identical half-plane membership. No denominator remains live below.
-    drop(denominator);
-    integer_matrix_is_hurwitz(&matrix, slots, work)
+    Ok((matrix, denominator, slots))
 }
 
 fn integer_matrix_is_hurwitz(
@@ -285,6 +319,24 @@ fn integer_matrix_is_hurwitz(
         return Ok(true);
     }
 
+    let Some(coefficients) = characteristic(matrix, slots, work, true)? else {
+        return Ok(false);
+    };
+    polynomial_is_hurwitz(&coefficients, matrix_bits, slots, work)
+}
+
+// Faddeev–LeVerrier, in descending degree. A stability-only caller
+// can stop at the first nonpositive coefficient. For repeated roots
+// we need the entire polynomial regardless of its signs.
+fn characteristic(
+    matrix: &[Vec<BigInt>],
+    slots: usize,
+    work: &Workspace<'_>,
+    require_positive: bool,
+) -> Result<Option<Vec<BigInt>>, ConstraintError> {
+    let n = matrix.len();
+    let matrix_bits = matrix.iter().flatten().map(BigInt::bits).max().unwrap_or(0);
+    let sum_bits = u64::from(usize::BITS - n.leading_zeros());
     let mut coefficients = vec![BigInt::from(1)];
     let mut iterate = vec![vec![BigInt::default(); n]; n];
     for (index, row) in iterate.iter_mut().enumerate() {
@@ -325,8 +377,8 @@ fn integer_matrix_is_hurwitz(
         }
         let coefficient = -trace / divisor;
         // Every coefficient of a real monic Hurwitz polynomial is positive.
-        if coefficient.sign() != Sign::Plus {
-            return Ok(false);
+        if require_positive && coefficient.sign() != Sign::Plus {
+            return Ok(None);
         }
         for (index, row) in product.iter_mut().enumerate() {
             row[index] += &coefficient;
@@ -335,9 +387,8 @@ fn integer_matrix_is_hurwitz(
         iterate = product;
     }
     drop(iterate);
-    polynomial_is_hurwitz(&coefficients, matrix_bits, slots, work)
+    Ok(Some(coefficients))
 }
-
 fn polynomial_is_hurwitz(
     coefficients: &[BigInt],
     matrix_bits: u64,

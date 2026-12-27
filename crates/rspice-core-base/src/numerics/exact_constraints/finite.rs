@@ -15,11 +15,23 @@ pub enum FiniteDescriptorError {
     Irregular,
 }
 
+/// Multiplicity and exact coefficients of a square-free factor, in descending degree.
+#[doc(hidden)]
+pub type Factors = Vec<(usize, Vec<BigInt>)>;
+
+#[derive(Default)]
+pub(super) struct FactoredBlocks {
+    pub(super) removed: Vec<bool>,
+    pub(super) factors: Factors,
+}
+
 /// The finite dynamics of a descriptor pencil and the evidence that qualifies
-/// them. Only [`finite_dynamics`] builds one, so the fields stay private to
-/// this crate and readers see them through the getters below.
+/// them. The fields stay private so only the descriptor
+/// projection can construct a result.
 #[doc(hidden)]
 pub struct FiniteDynamics {
+    origin: usize,
+    blocks: FactoredBlocks,
     pub(crate) matrix: Vec<Vec<Value>>,
     /// Residual of G*T + C*T*A, where x=T*q spans the finite subspace.
     pub(crate) projection_error: Value,
@@ -28,11 +40,10 @@ pub struct FiniteDynamics {
 }
 
 impl FiniteDynamics {
-    /// The order of the finite dynamics: the number of rows of the square
-    /// state matrix.
+    /// Number of states, including blocks represented by exact factors.
     #[doc(hidden)]
     pub fn order(&self) -> usize {
-        self.matrix.len()
+        self.matrix.len().max(self.blocks.removed.len())
     }
 
     #[doc(hidden)]
@@ -43,6 +54,28 @@ impl FiniteDynamics {
     #[doc(hidden)]
     pub fn asymptotically_stable(&self) -> Option<bool> {
         self.asymptotically_stable
+    }
+
+    /// Algebraic multiplicity of the exact origin deflated by reversal.
+    #[doc(hidden)]
+    pub fn deflated_origin(&self) -> usize {
+        self.origin
+    }
+
+    /// Remove whole diagonal blocks whose roots will be extracted from
+    /// exact factors instead. No off-block coupling affects their spectrum.
+    #[doc(hidden)]
+    pub fn into_spectrum(mut self) -> (Vec<Vec<Value>>, Factors) {
+        let FactoredBlocks { removed, factors } = self.blocks;
+        if !removed.is_empty() {
+            let mut keep = removed.iter();
+            self.matrix.retain(|_| !*keep.next().unwrap());
+            for row in &mut self.matrix {
+                let mut keep = removed.iter();
+                row.retain(|_| !*keep.next().unwrap());
+            }
+        }
+        (self.matrix, factors)
     }
 
     #[doc(hidden)]
@@ -78,13 +111,12 @@ fn project_equation(
     Ok(row)
 }
 
-fn rounded_projection(row: &Row, count: usize) -> Result<Vec<Value>, FiniteDescriptorError> {
+fn rounded_projection(row: &Row, count: usize) -> Option<Vec<Value>> {
     let mut values = vec![0.0; count];
     for (&index, value) in &row.values {
-        values[index] = -coefficient_ratio(value, &row.query)
-            .ok_or_else(|| invalid("finite descriptor coefficient is not representable"))?;
+        values[index] = -coefficient_ratio(value, &row.query)?;
     }
-    Ok(values)
+    Some(values)
 }
 
 /// Input matrices and all exact/floating workspace share the owner's limit.
@@ -96,7 +128,37 @@ pub fn finite_dynamics(
     abort: &dyn AbortSignal,
     certify_stability: bool,
 ) -> Result<FiniteDynamics, FiniteDescriptorError> {
-    extract_finite_dynamics(g, c, limits, abort, certify_stability).map_err(|mut error| {
+    project(g, c, limits, abort, Pencil::Natural { certify_stability })
+}
+
+/// Use the differentiated coordinates of the original descriptor when
+/// independent. For a zero-output constraint, solving for the added
+/// input via a tiny feedthrough can be ill-conditioned. Let pivoting
+/// retain the input among the free coordinates in that case.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum Pencil {
+    Natural {
+        certify_stability: bool,
+    },
+    /// Keep repeated factors in the original dynamical coordinates.
+    /// Stability certification is optional for numerator pencils.
+    Poles {
+        certify_stability: bool,
+    },
+    /// Deflate the origin and choose coordinates by pivot magnitude.
+    TransmissionZeros,
+}
+
+#[doc(hidden)]
+pub fn project(
+    g: &[Vec<Value>],
+    c: &[Vec<Value>],
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+    pencil: Pencil,
+) -> Result<FiniteDynamics, FiniteDescriptorError> {
+    extract_finite_dynamics(g, c, limits, abort, pencil).map_err(|mut error| {
         // Reducers reserve the other live matrices and integer coefficients
         // by shrinking their local budgets. Report the same excess against
         // the owner's total, including those reservations, at this boundary.
@@ -118,9 +180,17 @@ fn extract_finite_dynamics(
     c: &[Vec<Value>],
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
-    certify_stability: bool,
+    pencil: Pencil,
 ) -> Result<FiniteDynamics, FiniteDescriptorError> {
     check_abort(abort)?;
+    let certify_stability = matches!(
+        pencil,
+        Pencil::Natural {
+            certify_stability: true
+        } | Pencil::Poles {
+            certify_stability: true
+        }
+    );
     let n = g.len();
     if n == 0 || c.len() != n || g.iter().chain(c).any(|row| row.len() != n) {
         return Err(invalid("invalid finite descriptor dimensions"));
@@ -134,36 +204,81 @@ fn extract_finite_dynamics(
         .saturating_add(n.saturating_mul(64))
         .saturating_add(16);
     Reducer::ensure_words(overhead, limits.max_result_values)?;
-    let mut rows = Vec::with_capacity(n);
-    let mut words = overhead;
-    for (g_row, c_row) in g.iter().zip(c) {
-        let mut row = Row::default();
-        for (column, &value) in g_row.iter().chain(c_row).enumerate() {
-            check_abort(abort)?;
-            if value == 0.0 {
-                continue;
-            }
-            Reducer::ensure_words(words.saturating_add(160), limits.max_result_values)?;
-            let value = integer_coefficient(value)
-                .ok_or_else(|| invalid("nonfinite descriptor coefficient"))?;
-            words = words.saturating_add(16 + value.bits().div_ceil(64) as usize);
-            row.nodes.insert(column + 1, value);
-        }
-        words = words.saturating_add(16); // zero query coordinate
-        rows.push(row);
+    let mut proof_limits = limits;
+    proof_limits.max_result_values = limits.max_result_values.saturating_sub(overhead);
+    let want_factors = matches!(pencil, Pencil::Poles { .. } | Pencil::TransmissionZeros);
+    let certify = |matrix: Vec<Vec<Value>>, origin, projection_error, rows: Vec<Row>| {
+        let asymptotically_stable = if certify_stability {
+            Some(super::hurwitz::rational_rows_are_hurwitz(
+                &rows,
+                proof_limits,
+                abort,
+            )?)
+        } else {
+            None
+        };
+        // A subnormal feedthrough can require an entry of magnitude
+        // 1/d when the individual roots grow only as (1/d)^(1/n).
+        // In that case bypass the floating projection entirely and solve
+        // each exact characteristic factor in its own coordinates.
+        let exact_only = matrix.is_empty() && !rows.is_empty();
+        let blocks = if want_factors && (exact_only || rows.len() >= 2) {
+            super::hurwitz::spectral_factors(&rows, proof_limits, abort, exact_only)?
+        } else {
+            FactoredBlocks::default()
+        };
+        Ok::<_, FiniteDescriptorError>(FiniteDynamics {
+            origin,
+            blocks,
+            matrix,
+            projection_error,
+            asymptotically_stable,
+        })
+    };
+    if matches!(pencil, Pencil::Poles { .. })
+        && c.iter().enumerate().all(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .all(|(j, &v)| v == if i == j { 1. } else { 0. })
+        })
+    {
+        // A state-space model is already in these coordinates. Preserve
+        // its exact binary entries without reducing two identity systems.
+        let matrix: Vec<Vec<Value>> = g
+            .iter()
+            .map(|row| row.iter().map(|x| -x).collect())
+            .collect();
+        let rows = super::hurwitz::matrix_rows(&matrix, proof_limits, abort)?;
+        return certify(matrix, 0, 0., rows);
     }
-    let mut algebraic =
-        close_descriptor::<_, ConstraintError>(n, rows, limits, overhead, abort, Ok, |_| {
-            Ok(ConstraintDisposition::RetainAtOwner)
-        })?
-        .expect("homogeneous closure never defers");
-    let free: Vec<_> = (1..=n)
+    let (mut algebraic, dynamic) = constraints(g, c, limits, overhead, abort)?;
+    let mut origin = 0;
+    if matches!(pencil, Pencil::TransmissionZeros) {
+        // Reversing G+sC exchanges zero and infinity including *all*
+        // generalized vectors of a multiple zero. The two sets of
+        // constraints are independent for a regular pencil. Restricting
+        // to both leaves exactly the finite nonzero modes.
+        let reserved = overhead.saturating_add(algebraic.retained_words);
+        let (reversed, _) = constraints(c, g, limits, reserved, abort)?;
+        origin = reversed.rows.len();
+        algebraic.limits.max_result_values = limits
+            .max_result_values
+            .saturating_sub(overhead.saturating_add(reversed.retained_words));
+        for (_, row) in reversed.rows {
+            if algebraic.admit(row, 1, abort)?.is_some() {
+                return Err(FiniteDescriptorError::Irregular);
+            }
+        }
+    }
+    let mut free: Vec<_> = (1..=n)
         .filter(|&node| algebraic.pivots[node].is_none())
         .collect();
     if free.is_empty() {
         // Full-rank homogeneous algebraic closure proves a regular pencil
         // with no finite coordinates, including higher-index infinite chains.
         return Ok(FiniteDynamics {
+            origin,
+            blocks: FactoredBlocks::default(),
             matrix: Vec::new(),
             projection_error: 0.0,
             asymptotically_stable: certify_stability.then_some(true),
@@ -211,6 +326,17 @@ fn extract_finite_dynamics(
     if rates.rows.len() != n {
         return Err(FiniteDescriptorError::Irregular);
     }
+    // If every differentiated coordinate is independent, use those
+    // coordinates themselves. An algebraic pivot chosen by magnitude can
+    // leave the voltage at a series resistor in place of the inductor
+    // current. Subtracting the two nearly equal voltages to recover that
+    // current then loses the damping in the rounded state matrix.
+    if !matches!(pencil, Pencil::TransmissionZeros)
+        && dynamic.iter().filter(|&&active| active).count() == free.len()
+    {
+        free.clear();
+        free.extend((1..=n).filter(|&node| dynamic[node - 1]));
+    }
     algebraic.limits.max_result_values = limits
         .max_result_values
         .saturating_sub(overhead.saturating_add(rates.retained_words));
@@ -220,12 +346,13 @@ fn extract_finite_dynamics(
             values: BTreeMap::from([(state, BigInt::from(-1))]),
             query: BigInt::default(),
         };
-        algebraic.admit(row, 1, abort)?;
+        if algebraic.admit(row, 1, abort)?.is_some() {
+            return Err(FiniteDescriptorError::Irregular);
+        }
     }
-    rates.limits.max_result_values = limits
-        .max_result_values
-        .saturating_sub(overhead.saturating_add(algebraic.retained_words));
     let mut matrix = Vec::with_capacity(free.len());
+    let mut representable = true;
+    let range_error = || invalid("finite descriptor coefficient is not representable");
     let mut certificate_rows = Vec::new();
     let mut certificate_words = 0usize;
     for &node in &free {
@@ -252,8 +379,14 @@ fn extract_finite_dynamics(
         // Substitute its exact finite-state expansion before rounding once.
         query.nodes = std::mem::take(&mut query.values);
         let projected = project_equation(query, &algebraic, abort)?;
-        matrix.push(rounded_projection(&projected, free.len())?);
-        if certify_stability {
+        if representable {
+            match rounded_projection(&projected, free.len()) {
+                Some(row) => matrix.push(row),
+                None if want_factors => representable = false,
+                None => return Err(range_error()),
+            }
+        }
+        if certify_stability || want_factors {
             certificate_words = certificate_words.saturating_add(projected.words());
             Reducer::ensure_words(
                 overhead
@@ -265,25 +398,16 @@ fn extract_finite_dynamics(
             certificate_rows.push(projected);
         }
     }
-    let asymptotically_stable = if certify_stability {
-        let mut certificate_limits = limits;
-        certificate_limits.max_result_values = limits.max_result_values.saturating_sub(
-            overhead
-                .saturating_add(algebraic.retained_words)
-                .saturating_add(rates.retained_words),
-        );
-        Some(super::hurwitz::rational_rows_are_hurwitz(
-            &certificate_rows,
-            certificate_limits,
-            abort,
-        )?)
-    } else {
-        None
-    };
-    drop(certificate_rows);
+    // The rate reducer is no longer needed. Reserve the retained
+    // rational rows while materializing the projection basis.
+    drop(rates);
     algebraic.limits.max_result_values = limits
         .max_result_values
-        .saturating_sub(overhead.saturating_add(rates.retained_words));
+        .saturating_sub(overhead.saturating_add(certificate_words));
+    if !representable {
+        drop(algebraic);
+        return certify(Vec::new(), origin, 0., certificate_rows);
+    }
     let mut basis = Vec::with_capacity(n);
     for node in 1..=n {
         let query = Row {
@@ -291,11 +415,17 @@ fn extract_finite_dynamics(
             query: BigInt::from(1),
             ..Row::default()
         };
-        basis.push(rounded_projection(
-            &project_equation(query, &algebraic, abort)?,
-            free.len(),
-        )?);
+        let row = project_equation(query, &algebraic, abort)?;
+        match rounded_projection(&row, free.len()) {
+            Some(values) => basis.push(values),
+            None if want_factors => {
+                drop(algebraic);
+                return certify(Vec::new(), origin, 0., certificate_rows);
+            }
+            None => return Err(range_error()),
+        }
     }
+    drop(algebraic);
     // Verify the projected finite invariant subspace against the original
     // binary64 pencil. Scale before products to avoid gratuitous overflow.
     let pencil_scale = g
@@ -354,9 +484,46 @@ fn extract_finite_dynamics(
         residual_norm / denominator
     };
     check_abort(abort)?;
-    Ok(FiniteDynamics {
-        matrix,
-        projection_error,
-        asymptotically_stable,
-    })
+    drop(basis);
+    certify(matrix, origin, projection_error, certificate_rows)
+}
+
+/// Close all algebraic constraints of the homogeneous pencil. Mark the
+/// differentiated coordinates on the same scan as exact conversion.
+fn constraints(
+    g: &[Vec<Value>],
+    c: &[Vec<Value>],
+    limits: ResourceLimits,
+    overhead: usize,
+    abort: &dyn AbortSignal,
+) -> Result<(Reducer, Vec<bool>), FiniteDescriptorError> {
+    let n = g.len();
+    let mut rows = Vec::with_capacity(n);
+    let mut dynamic = vec![false; n];
+    let mut words = overhead;
+    for (g_row, c_row) in g.iter().zip(c) {
+        let mut row = Row::default();
+        for (column, &value) in g_row.iter().chain(c_row).enumerate() {
+            check_abort(abort)?;
+            if value == 0.0 {
+                continue;
+            }
+            if column >= n {
+                dynamic[column - n] = true;
+            }
+            Reducer::ensure_words(words.saturating_add(160), limits.max_result_values)?;
+            let value = integer_coefficient(value)
+                .ok_or_else(|| invalid("nonfinite descriptor coefficient"))?;
+            words = words.saturating_add(16 + value.bits().div_ceil(64) as usize);
+            row.nodes.insert(column + 1, value);
+        }
+        words = words.saturating_add(16); // zero query coordinate
+        rows.push(row);
+    }
+    let algebraic =
+        close_descriptor::<_, ConstraintError>(n, rows, limits, overhead, abort, Ok, |_| {
+            Ok(ConstraintDisposition::RetainAtOwner)
+        })?
+        .expect("homogeneous closure never defers");
+    Ok((algebraic, dynamic))
 }
