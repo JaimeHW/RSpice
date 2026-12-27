@@ -1020,15 +1020,18 @@ impl SmallSignalDynamics {
         base: &Run,
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
     ) -> Result<Vec<(usize, f64)>, VmError> {
-        Ok(Self::probe_class(&mut run, base, Cut::Derivative(0))?.0)
+        Ok(Self::probe_class(&mut run, base, Cut::Derivative(0), false)?.0)
     }
 
-    /// Measure the direct terms of one transfer class and whether it feeds
-    /// another operator. The common case takes a single compiled replay.
+    /// The common case takes one compiled replay. In a sweep, keep the
+    /// individual calls if they feed later operators or only their product
+    /// with the frequency transfer is representable. The reactive API instead
+    /// needs the direct coefficient itself, even for a nested transfer.
     fn probe_class(
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
         base: &Run,
         class: Cut,
+        sweep: bool,
     ) -> Result<(EntryTerms, bool), VmError> {
         let cuts = &base.tape.cuts;
         let driven = |&(cut, input): &(Cut, f64)| cut.same_transfer(class) && input != 0.0;
@@ -1061,7 +1064,10 @@ impl SmallSignalDynamics {
                             .all(|(&value, total)| value.abs() == total.abs())
                     })
                 {
-                    return Ok((Self::differences(&base.entries, &first.entries, 1.), false));
+                    return Ok((
+                        Self::deltas(&base.entries, &first.entries, 1.).collect(),
+                        false,
+                    ));
                 }
             }
         }
@@ -1079,10 +1085,15 @@ impl SmallSignalDynamics {
             if inputs.iter().all(|input| input.is_finite())
                 && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
             {
-                let terms = Self::differences(&base.entries, &probe.entries, Self::WIDE);
-                let nested = probe.moves_input(base);
-                if !terms.is_empty() || nested {
-                    return Ok((terms, nested));
+                let mut keep_calls = probe.moves_input(base);
+                let terms: EntryTerms = Self::deltas(&base.entries, &probe.entries, Self::WIDE)
+                    .filter(|&(_, value)| {
+                        keep_calls |= sweep && value.abs() < f64::MIN_POSITIVE;
+                        value != 0.
+                    })
+                    .collect();
+                if !terms.is_empty() || keep_calls {
+                    return Ok((terms, keep_calls));
                 }
             }
         }
@@ -1098,23 +1109,27 @@ impl SmallSignalDynamics {
             }
             let (probe, scale) = Self::probe_call(run, base, index)?;
             nested |= probe.moves_input(base);
-            for (entry, gain) in Self::differences(&base.entries, &probe.entries, scale) {
+            for (entry, gain) in Self::deltas(&base.entries, &probe.entries, scale) {
                 weights.push((entry, gain, cut.1));
             }
         }
         weights.sort_unstable_by_key(|weight| weight.0);
         let mut terms = Vec::new();
         for group in weights.chunk_by(|a, b| a.0 == b.0) {
-            let value = rspice_veriloga_runtime::arithmetic::sum_products(
-                group.iter().map(|&(_, gain, input)| (gain, input)),
-            )
-            .map_err(|error| {
-                VmError::InvalidNumericResult(format!(
-                    "small-signal operator coefficient is not representable: {error:?}"
-                ))
-            })?;
-            if value != 0.0 {
-                terms.push((group[0].0, value));
+            use rspice_veriloga_runtime::arithmetic::{sum_products, sum_products_is_zero};
+            let pairs = group.iter().map(|&(_, gain, input)| (gain, input));
+            match sum_products(pairs.clone()) {
+                Ok(value)
+                    if sweep
+                        && value.abs() < f64::MIN_POSITIVE
+                        && !sum_products_is_zero(pairs).map_err(transfer_error)? =>
+                {
+                    return Ok((Vec::new(), true));
+                }
+                Err(ArithmeticError::Overflow { .. }) if sweep => return Ok((Vec::new(), true)),
+                Err(error) => return Err(transfer_error(error)),
+                Ok(value) if value != 0. => terms.push((group[0].0, value)),
+                Ok(_) => {}
             }
         }
         Ok((terms, nested))
@@ -1143,8 +1158,8 @@ impl SmallSignalDynamics {
         let mut entries = Vec::new();
         let mut nested = false;
         for &class in &classes {
-            let (terms, moves_input) = Self::probe_class(&mut run, base, class)?;
-            if moves_input {
+            let (terms, keep_calls) = Self::probe_class(&mut run, base, class, true)?;
+            if keep_calls {
                 nested = true;
                 break;
             }
@@ -1284,14 +1299,16 @@ impl SmallSignalDynamics {
         }
     }
 
-    fn differences(base: &[f64], seeded: &[f64], scale: f64) -> Vec<(usize, f64)> {
+    fn deltas<'a>(
+        base: &'a [f64],
+        seeded: &'a [f64],
+        scale: f64,
+    ) -> impl Iterator<Item = (usize, f64)> + 'a {
         base.iter()
             .zip(seeded)
             .enumerate()
             .filter(|(_, (before, after))| before != after)
-            .map(|(entry, (&before, &after))| (entry, Self::difference(before, after, scale)))
-            .filter(|(_, value)| *value != 0.0)
-            .collect()
+            .map(move |(entry, (&before, &after))| (entry, Self::difference(before, after, scale)))
     }
 }
 
@@ -1996,8 +2013,8 @@ impl Calls {
                 }
                 feeds[later].push((index, SmallSignalDynamics::difference(before, after, scale)));
             }
-            for (entry, value) in
-                SmallSignalDynamics::differences(&base.entries, &seeded.entries, scale)
+            for (entry, value) in SmallSignalDynamics::deltas(&base.entries, &seeded.entries, scale)
+                .filter(|(_, v)| *v != 0.)
             {
                 entries.push((entry, index, value));
             }
