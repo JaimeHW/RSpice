@@ -2408,7 +2408,7 @@ impl BehavioralCurrentSource {
         let coefficient = |index| {
             let context = BehavioralDerivativeContext {
                 program: &self.program,
-                node_values: &[0.; 2],
+                node_values: &[0.; 2][..self.program.node_map.len()],
                 branch_values: &[],
                 time: 0.,
                 frequency: 0.,

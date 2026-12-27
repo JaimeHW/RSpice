@@ -12437,6 +12437,14 @@ impl Engine {
             }
         }
 
+        // Conditioning reads the partials of static current sources before
+        // branch binding. The final installation skips these programs and
+        // picks up any additional owners created during elaboration.
+        #[cfg(behavioral_kernels)]
+        if !circuit.behavioral_sources.current_sources.is_empty() {
+            self.install_expression_kernels(&mut circuit.behavioral_sources, [], [])?;
+        }
+
         // Determine the resistor representation before resolving branch
         // references or freezing any topology, matrix layout or stamp tokens.
         let switch_row_base = circuit.num_nodes();
