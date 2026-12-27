@@ -1805,6 +1805,27 @@ fn a_comparator_that_charges_its_own_input_oscillates_from_the_start() {
 }
 
 #[test]
+fn logic_that_drives_its_own_input_runs_with_edges_of_no_time() {
+    let timer = |edge: &str| {
+        let deck = format!(
+            "* 555 astable\nV1 v 0 5\nRA v d 1k\nRB d t 10k\nC1 t 0 10n\n\
+             X1 t t v o d c v 0 RSPICE_FN_555 TEDGE={edge}\nC2 c 0 10n\nRL o 0 1k\n.end\n"
+        );
+        mean_period(&deck, 1e-3, 1e-6, "o", 1.5)
+    };
+    // An edge of 100 ns turns the discharge on and off that much later, at
+    // most.
+    assert_close("555", timer("0"), timer("100n"), 2e-7);
+
+    // The capacitor swings between 2.25 V and 2.75 V about half the supply.
+    let deck = "* Schmitt oscillator\nX1 a o RSPICE_FN_SCHMITT_INV TD=0 TRISE=0 TFALL=0\n\
+                R1 o a 10k\nC1 a 0 1n\n.end\n";
+    let expected = 2.0 * 1e-5 * (2.75_f64 / 2.25).ln();
+    let period = mean_period(deck, 5e-5, 1e-8, "a", 2.5);
+    assert_close("Schmitt", period, expected, 0.01 * expected);
+}
+
+#[test]
 fn timer_555_monostable_pulse_is_one_point_one_rc_in_both_processes() {
     // R=10k, C=10n: a 1 us trigger at 20 us starts a 110 us pulse.
     for (tech, params) in [("Bipolar", ""), ("CMOS", CMOS_555)] {

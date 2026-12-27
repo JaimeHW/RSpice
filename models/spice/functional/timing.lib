@@ -8,7 +8,8 @@
 * it, the trigger winning when both act; RESET below 0.7 V sets it and holds
 * it set. The set latch drives OUT low and turns the DIS switch on: RDIS to
 * GND, passing at most IDIS. OUT swings from GND to DROP below VCC behind
-* ROUT, sourcing at most ISRC and sinking at most ISNK, its edges TEDGE long.
+* ROUT, sourcing at most ISRC and sinking at most ISNK, its edges TEDGE long,
+* 1 ps at least.
 * IQ is the quiescent current besides the divider's. The defaults are a
 * bipolar 555; the part's Process preset fills in a CMOS one. GND need not be
 * ground: it is the port VSS, which the latch and its comparators take as
@@ -25,7 +26,7 @@ A2 NREF TRIG VSS VSS VSS VSS NTR VSS SCHMITT VT=0 VH=0.1m VHIGH=1 VLOW=0 TRISE=1
 A3 RESET VSS VSS VSS VSS NRA VSS VSS SCHMITT VT=0.7 VH=0.05 VHIGH=1 VLOW=0 TRISE=1n
 A4 NTH NRA VSS VSS VSS VSS NSET VSS OR VHIGH=1 VLOW=0 TRISE=1n
 A5 NSET NTR VSS VSS VSS VSS NL VSS SRFLOP VHIGH=1 VLOW=0 TRISE=1n
-A6 NL NRA VSS VSS VSS NQB NQ VSS OR VHIGH=1 VLOW=0 TRISE={TEDGE}
+A6 NL NRA VSS VSS VSS NQB NQ VSS OR VHIGH=1 VLOW=0 TRISE={max(TEDGE,1p)}
 EG NG 0 VSS 0 1
 EHI NXH 0 VCC 0 1
 VHI NXH NHI {DROP}
@@ -53,7 +54,7 @@ A1 A B 0 0 0 0 OUT 0 PHASEDET IOUT={IOUT} REF={VTH} VHIGH={VHIGH} VLOW={VLOW} RO
 .subckt RSPICE_FN_COUNTER CLK RST OUT N=2 DUTY=0.5 VHIGH=5 VLOW=0 VTH={(VHIGH+VLOW)/2} TRISE=5n
 + TFALL=5n ROUT=50
 A1 CLK RST 0 0 0 0 OUT 0 COUNTER CYCLES={N} DUTY={DUTY} VHIGH={VHIGH} VLOW={VLOW}
-+ REF={VTH} TRISE={TRISE} TFALL={TFALL} ROUT={ROUT}
++ REF={VTH} TRISE={max(TRISE,1p)} TFALL={max(TFALL,1p)} ROUT={ROUT}
 .ends RSPICE_FN_COUNTER
 
 * Voltage-controlled oscillator. Pins: CTRL SIN SQR TRI.
@@ -79,8 +80,8 @@ ECB NC NCA NS0 0 {-sin(PHASE*pi/180)}
 ES NS1 0 NS 0 {(VHIGH-VLOW)/2}
 VS NS2 NS1 {(VHIGH+VLOW)/2}
 RS NS2 SIN {ROUT}
-A2 NS 0 0 0 0 0 SQR 0 BUF VHIGH={VHIGH} VLOW={VLOW} REF={cos(pi*DUTY)} TRISE={TRISE}
-+ TFALL={TFALL} ROUT={ROUT}
+A2 NS 0 0 0 0 0 SQR 0 BUF VHIGH={VHIGH} VLOW={VLOW} REF={cos(pi*DUTY)} TRISE={max(TRISE,1p)}
++ TFALL={max(TFALL,1p)} ROUT={ROUT}
 BT NT 0 V=(VHIGH+VLOW)/2+(VHIGH-VLOW)/2*ramp(wrap(atan2(V(NS),V(NC))/(2*pi)+RISE/2), RISE)
 RT NT TRI {ROUT}
 .ends RSPICE_FN_VCO
