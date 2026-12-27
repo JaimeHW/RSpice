@@ -82,8 +82,8 @@ impl Integral<'_> {
         abort: &dyn AbortSignal,
     ) -> Result<Option<Value>, ImpulseObservationError> {
         let LiveMeasureState::IntegralStatistic {
-            integral,
-            width,
+            window,
+            direction,
             mode,
             previous,
             ..
@@ -96,7 +96,7 @@ impl Integral<'_> {
         if finite_result.is_none() || previous.is_none() {
             return Ok(finite_result);
         }
-        self.boundary = if *width > 0.0 {
+        self.boundary = if window.has_width() {
             self.boundary_at(axis, abort)?
         } else {
             // An empty integral is the zero operator, even if its coincident
@@ -138,15 +138,12 @@ impl Integral<'_> {
                 }
             }
         }
-        let mut total = *integral;
-        let mut correction = 0.0;
-        crate::numerics::compensated_add(&mut total, &mut correction, self.charge);
-        crate::numerics::compensated_add(&mut total, &mut correction, self.correction);
-        let total = total + correction;
         let value = match mode {
-            LiveIntegralMode::Average if *width > 0.0 => total / *width,
-            LiveIntegralMode::Integral { direction } => total * *direction,
-            _ => {
+            Accumulation::Average | Accumulation::Integral => window
+                .with_charge(self.charge, self.correction)
+                .value(*mode, *direction)
+                .ok_or_else(|| invalid("impulse average requires positive width"))?,
+            Accumulation::RootMeanSquare => {
                 return Err(invalid(
                     "impulses require an integral or average measurement",
                 ));
@@ -247,7 +244,7 @@ pub(super) fn compile<'a>(
             upper,
             mode,
             ..
-        } if !matches!(mode, LiveIntegralMode::Rms) => {
+        } if !matches!(mode, Accumulation::RootMeanSquare) => {
             // Preserve the established accepted-row finite quadrature window.
             // Impulses use exact endpoints, never the row-selection tolerance.
             if matches!(&statement.measure_type, MeasureType::Integ { from: Some(from), to: Some(to), .. } if from > to)

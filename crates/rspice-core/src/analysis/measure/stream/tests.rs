@@ -169,6 +169,35 @@ fn streamed(netlist: &Netlist, run: &TransientResult, chunk: usize) -> Option<Ve
     stream.finish(netlist, &span(run), &NoAbort).unwrap()
 }
 
+#[test]
+fn extreme_levels_survive_streaming_and_real_event_averages() {
+    use crate::analysis::transient::{RealTrace, RealTracePoint};
+    let analog = deck(".meas tran a AVG V(out)\n.meas tran r RMS V(out)");
+    let event = deck(".meas tran a AVG E(sample)\n.meas tran r RMS E(sample)");
+    let mut run = run(5);
+    run.time = vec![0., 4., 8., 12., 16.];
+    for value in [-1.5e307_f64, 1.0e-300] {
+        run.voltages[0].fill(value);
+        let batch = evaluate_tran_measurements_with_abort(&analog, &run, &NoAbort).unwrap();
+        assert_same(&streamed(&analog, &run, 2).unwrap(), &batch);
+        run.real_traces = vec![RealTrace {
+            node_name: "sample".into(),
+            points: vec![RealTracePoint { time: 0., value }],
+        }];
+        let held = evaluate_tran_measurements_with_abort(&event, &run, &NoAbort).unwrap();
+        for results in [batch, held] {
+            assert_eq!(results.len(), 2);
+            for (result, expected) in results.iter().zip([value, value.abs()]) {
+                assert!(
+                    (result.value.unwrap() / expected - 1.).abs() < 1e-14,
+                    "{result:?}"
+                );
+            }
+        }
+        run.real_traces.clear();
+    }
+}
+
 fn bits(value: Option<Value>) -> Option<u64> {
     value.map(Value::to_bits)
 }

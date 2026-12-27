@@ -21,6 +21,7 @@ use crate::Value;
 use crate::netlist::canonical_symbol;
 use crate::netlist::measure::OnOffStatistic;
 use crate::netlist::measure::XYCE_DEFAULT_MEASURE_MINVAL;
+use rspice_veriloga_runtime::arithmetic::ScaledValue;
 use std::collections::HashMap;
 
 pub(crate) mod continuous;
@@ -1535,7 +1536,8 @@ impl MeasureEngine {
                 from,
                 to,
                 td,
-            } => self.eval_avg(
+            } => self.eval_mean(
+                Accumulation::Average,
                 &measurement.name,
                 signal,
                 delayed_window_start(*from, *td, data.axis),
@@ -1547,7 +1549,8 @@ impl MeasureEngine {
                 from,
                 to,
                 td,
-            } => self.eval_rms(
+            } => self.eval_mean(
+                Accumulation::RootMeanSquare,
                 &measurement.name,
                 signal,
                 delayed_window_start(*from, *td, data.axis),
@@ -2131,8 +2134,9 @@ impl MeasureEngine {
         accumulator.result(name)
     }
 
-    fn eval_avg(
+    fn eval_mean(
         &self,
+        mode: Accumulation,
         name: &str,
         signal_name: &str,
         from: Option<Value>,
@@ -2166,58 +2170,11 @@ impl MeasureEngine {
             lower,
             upper,
             data.segment_starts,
-            |v| v,
+            mode,
         );
-        match window {
-            Some(WindowedIntegral { integral, width }) if width > 0.0 => {
-                MeasureResult::success(name, integral / width)
-            }
-            _ => MeasureResult::failed(name, "Empty range"),
-        }
-    }
-
-    fn eval_rms(
-        &self,
-        name: &str,
-        signal_name: &str,
-        from: Option<Value>,
-        to: Option<Value>,
-        data: MeasureData<'_, '_>,
-    ) -> MeasureResult {
-        let MeasureData {
-            axis: time,
-            signals,
-            ..
-        } = data;
-        let signal = match lookup_signal(signals, signal_name) {
-            Some(s) => s,
-            None => {
-                return MeasureResult::failed(name, &format!("Signal '{}' not found", signal_name));
-            }
-        };
-
-        let ascending = time
-            .first()
-            .zip(time.last())
-            .is_none_or(|(first, last)| last >= first);
-        let (lower, upper) = Self::window_bounds(ascending, from, to);
-        if lower > upper {
-            return MeasureResult::failed(name, "Empty range");
-        }
-        let window = windowed_trapezoid(
-            time,
-            signal,
-            lookup_signal(signals, &outgoing_name(signal_name)),
-            lower,
-            upper,
-            data.segment_starts,
-            |v| v * v,
-        );
-        match window {
-            Some(WindowedIntegral { integral, width }) if width > 0.0 => {
-                MeasureResult::success(name, (integral / width).sqrt())
-            }
-            _ => MeasureResult::failed(name, "Empty range"),
+        match window.and_then(|window| window.value(mode, 1.0)) {
+            Some(value) => MeasureResult::success(name, value),
+            None => MeasureResult::failed(name, "Empty range"),
         }
     }
 
@@ -2540,22 +2497,139 @@ impl MeasureEngine {
             lower,
             upper,
             data.segment_starts,
-            |v| v,
+            Accumulation::Integral,
         ) {
-            Some(WindowedIntegral { integral, .. }) => {
-                MeasureResult::success(name, integral * direction)
+            Some(window) => {
+                MeasureResult::success(name, window.total().multiply_binary64(direction))
             }
             None => MeasureResult::failed(name, "Empty range"),
         }
     }
 }
 
-pub(crate) struct WindowedIntegral {
-    pub(crate) integral: Value,
-    pub(crate) width: Value,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Accumulation {
+    Average,
+    RootMeanSquare,
+    Integral,
 }
 
-/// Trapezoid integral of `integrand(signal)` over the axis window
+/// A finite RMS or average can have an unrepresentable numerator. Keep
+/// the exponent through squaring, interval weighting and normalization in
+/// every consumer, including live results and held event signals.
+#[derive(Clone, Copy)]
+pub(crate) struct WindowedIntegral {
+    integral: ScaledValue,
+    tail: ScaledValue,
+    width: ScaledValue,
+}
+
+impl Default for WindowedIntegral {
+    fn default() -> Self {
+        Self {
+            integral: ScaledValue::new(0.0),
+            tail: ScaledValue::new(0.0),
+            width: ScaledValue::new(0.0),
+        }
+    }
+}
+
+impl WindowedIntegral {
+    pub(crate) fn has_width(&self) -> bool {
+        !self.width.is_zero()
+    }
+
+    fn total(&self) -> ScaledValue {
+        self.integral.plus(self.tail)
+    }
+
+    pub(crate) fn value(&self, mode: Accumulation, direction: Value) -> Option<Value> {
+        match mode {
+            Accumulation::Integral => Some(self.total().multiply_binary64(direction)),
+            _ if !self.has_width() => None,
+            Accumulation::Average => Some(self.total().divide(self.width).binary64()),
+            Accumulation::RootMeanSquare => Some(self.total().divide(self.width).sqrt().binary64()),
+        }
+    }
+
+    /// Keep the low part when signed areas or impulse charges cancel.
+    fn accumulate(&mut self, term: ScaledValue) {
+        let sum = self.integral.plus(term);
+        if sum.is_finite() {
+            let b = sum.plus(self.integral.negated());
+            let a = sum.plus(b.negated());
+            self.tail = self
+                .tail
+                .plus(self.integral.plus(a.negated()).plus(term.plus(b.negated())));
+        }
+        self.integral = sum;
+    }
+
+    pub(crate) fn with_charge(mut self, charge: Value, correction: Value) -> Self {
+        self.accumulate(ScaledValue::new(charge));
+        self.accumulate(ScaledValue::new(correction));
+        self
+    }
+
+    fn add(&mut self, mode: Accumulation, left: Value, right: Value, width: ScaledValue) {
+        let sample = |v| {
+            let v = ScaledValue::new(v);
+            if mode == Accumulation::RootMeanSquare {
+                v.multiply(v)
+            } else {
+                v
+            }
+        };
+        let mean = if left == right {
+            sample(left)
+        } else {
+            sample(left)
+                .plus(sample(right))
+                .multiply(ScaledValue::new(0.5))
+        };
+        self.accumulate(mean.multiply(width));
+        self.width = self.width.plus(width);
+    }
+
+    /// Integrate only the part of the interval inside the window. At a
+    /// breakpoint leave on the outgoing value and arrive on the incoming one.
+    pub(crate) fn add_clipped(
+        &mut self,
+        mode: Accumulation,
+        (x0, y0): (Value, Value),
+        (x1, y1): (Value, Value),
+        lower: Value,
+        upper: Value,
+    ) -> bool {
+        let start = x0.min(x1).max(lower);
+        let end = x0.max(x1).min(upper);
+        if start >= end || start.is_nan() || end.is_nan() {
+            return false;
+        }
+        let at = |x: Value| {
+            if x == x0 {
+                return y0;
+            }
+            if x == x1 {
+                return y1;
+            }
+            let fraction = ScaledValue::new(x)
+                .plus(ScaledValue::new(-x0))
+                .divide(ScaledValue::new(x1).plus(ScaledValue::new(-x0)))
+                .binary64();
+            interpolate_extended_real(y0, y1, fraction)
+        };
+        self.add(
+            mode,
+            at(start),
+            at(end),
+            ScaledValue::new(end).plus(ScaledValue::new(-start)),
+        );
+        true
+    }
+}
+
+/// Trapezoid integral of the signal or its square over the axis window
 /// `[lower, upper]`, with the piecewise-linear signal interpolated where the
 /// window edges cut an interval, so a window need not land on samples.
 /// Pairs that straddle a sweep-segment start are skipped: the jump back to
@@ -2568,7 +2642,7 @@ fn windowed_trapezoid(
     lower: Value,
     upper: Value,
     segment_starts: &[usize],
-    integrand: impl Fn(Value) -> Value,
+    mode: Accumulation,
 ) -> Option<WindowedIntegral> {
     let lower_tolerance = if lower.is_finite() {
         lower.abs() * 1.0e-12
@@ -2583,63 +2657,21 @@ fn windowed_trapezoid(
     let mut reached = axis
         .iter()
         .any(|&x| x >= lower - lower_tolerance && x <= upper + upper_tolerance);
-    let mut integral = 0.0;
-    let mut width = 0.0;
+    let mut window = WindowedIntegral::default();
     let outgoing = outgoing.unwrap_or(signal);
     let count = axis.len().min(signal.len()).min(outgoing.len());
     for index in 1..count {
-        if segment_starts.binary_search(&index).is_ok() {
-            continue;
+        if segment_starts.binary_search(&index).is_err() {
+            reached |= window.add_clipped(
+                mode,
+                (axis[index - 1], outgoing[index - 1]),
+                (axis[index], signal[index]),
+                lower,
+                upper,
+            );
         }
-        let Some(piece) = clipped_trapezoid(
-            (axis[index - 1], outgoing[index - 1]),
-            (axis[index], signal[index]),
-            lower,
-            upper,
-            &integrand,
-        ) else {
-            continue;
-        };
-        integral += piece.integral;
-        width += piece.width;
-        reached = true;
     }
-    reached.then_some(WindowedIntegral { integral, width })
-}
-
-/// One interval's share of [`windowed_trapezoid`]: the trapezoid of
-/// `integrand(signal)` over the part of `[x0, x1]` inside `[lower, upper]`,
-/// with the signal interpolated where an edge cuts the interval. `None` when
-/// the interval and the window do not overlap. The live `.MEAS` aggregates
-/// share it, so a trace's last value is the measured one.
-/// At a physical breakpoint the first endpoint is the outgoing value and
-/// the second is incoming. Interpolate only between those two limits.
-pub(crate) fn clipped_trapezoid(
-    (x0, y0): (Value, Value),
-    (x1, y1): (Value, Value),
-    lower: Value,
-    upper: Value,
-    integrand: impl Fn(Value) -> Value,
-) -> Option<WindowedIntegral> {
-    let start = x0.min(x1).max(lower);
-    let end = x0.max(x1).min(upper);
-    let span = end - start;
-    if span.is_nan() || span <= 0.0 {
-        return None;
-    }
-    let at = |x: Value| {
-        if x == x0 {
-            y0
-        } else if x == x1 {
-            y1
-        } else {
-            y0 + (y1 - y0) * ((x - x0) / (x1 - x0))
-        }
-    };
-    Some(WindowedIntegral {
-        integral: 0.5 * (integrand(at(start)) + integrand(at(end))) * span,
-        width: span,
-    })
+    reached.then_some(window)
 }
 
 #[derive(Clone, Copy)]
@@ -4109,7 +4141,12 @@ pub(crate) fn interpolate_extended_real(left: Value, right: Value, fraction: Val
         return left + fraction * (right - left);
     }
     if left.is_finite() && right.is_finite() {
-        return left + fraction * (right - left);
+        let delta = right - left;
+        return if delta.is_finite() {
+            left + fraction * delta
+        } else {
+            (1.0 - fraction) * left + fraction * right
+        };
     }
     match (left.is_infinite(), right.is_infinite()) {
         (true, false) => left,

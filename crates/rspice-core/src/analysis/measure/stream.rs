@@ -132,13 +132,6 @@ pub(crate) struct Spec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Accumulation {
-    Average,
-    RootMeanSquare,
-    Integral,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 enum Extremum {
     Minimum,
     Maximum,
@@ -1303,8 +1296,7 @@ struct WindowState {
     direction: Value,
     previous: Option<(Value, Value)>,
     reached: bool,
-    sum: Value,
-    width: Value,
+    window: WindowedIntegral,
 }
 
 struct ExtremaState {
@@ -1458,7 +1450,7 @@ impl Measure {
             } => {
                 let from = axis.delayed_window_start(from, td);
                 let (lower, upper, direction) = match integral {
-                    // [`MeasureEngine::eval_avg`] and [`MeasureEngine::eval_rms`].
+                    // [`MeasureEngine::eval_mean`].
                     Accumulation::Average | Accumulation::RootMeanSquare => {
                         let (lower, upper) =
                             MeasureEngine::window_bounds(axis.last >= axis.first, from, to);
@@ -1503,8 +1495,7 @@ impl Measure {
                     direction,
                     previous: None,
                     reached: false,
-                    sum: 0.0,
-                    width: 0.0,
+                    window: WindowedIntegral::default(),
                 })
             }
             Kind::Extrema {
@@ -1895,39 +1886,20 @@ impl WindowState {
             self.reached = true;
         }
         if let Some(previous) = self.previous {
-            let piece = if self.integral == Accumulation::RootMeanSquare {
-                clipped_trapezoid(previous, (x, y), self.lower, self.upper, |v| v * v)
-            } else {
-                clipped_trapezoid(previous, (x, y), self.lower, self.upper, |v| v)
-            };
-            if let Some(piece) = piece {
-                self.sum += piece.integral;
-                self.width += piece.width;
-                self.reached = true;
-            }
+            self.reached |=
+                self.window
+                    .add_clipped(self.integral, previous, (x, y), self.lower, self.upper);
         }
         self.previous = Some((x, self.outgoing.map_or(y, |signal| signal.value(x, row))));
     }
 
     fn finish(self, name: &str) -> MeasureResult {
-        let window = self.reached.then_some((self.sum, self.width));
-        match self.integral {
-            Accumulation::Average => match window {
-                Some((integral, width)) if width > 0.0 => {
-                    MeasureResult::success(name, integral / width)
-                }
-                _ => MeasureResult::failed(name, "Empty range"),
-            },
-            Accumulation::RootMeanSquare => match window {
-                Some((integral, width)) if width > 0.0 => {
-                    MeasureResult::success(name, (integral / width).sqrt())
-                }
-                _ => MeasureResult::failed(name, "Empty range"),
-            },
-            Accumulation::Integral => match window {
-                Some((integral, _)) => MeasureResult::success(name, integral * self.direction),
-                None => MeasureResult::failed(name, "Empty range"),
-            },
+        if self.reached
+            && let Some(value) = self.window.value(self.integral, self.direction)
+        {
+            MeasureResult::success(name, value)
+        } else {
+            MeasureResult::failed(name, "Empty range")
         }
     }
 }

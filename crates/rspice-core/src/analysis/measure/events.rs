@@ -20,11 +20,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::{
-    EdgeType, MeasureData, MeasureEngine, MeasureOperand, MeasureResult, MeasureStatement,
-    MeasureType, MeasureWindow, TrigSpec, TriggerEvent, WhenCondition, delay_at_is_reached,
-    delay_clause_event, delay_td_accepts_modern_event, find_at_accepted_points,
-    first_measure_condition_event, lookup_signal, measure_condition_crossing,
-    point_event_axis_in_window, select_measure_condition_occurrence,
+    Accumulation, EdgeType, MeasureData, MeasureEngine, MeasureOperand, MeasureResult,
+    MeasureStatement, MeasureType, MeasureWindow, ScaledValue, TrigSpec, TriggerEvent,
+    WhenCondition, WindowedIntegral, delay_at_is_reached, delay_clause_event,
+    delay_td_accepts_modern_event, find_at_accepted_points, first_measure_condition_event,
+    lookup_signal, measure_condition_crossing, point_event_axis_in_window,
+    select_measure_condition_occurrence,
 };
 use crate::Value;
 use crate::analysis::transient::TransientResult;
@@ -839,19 +840,19 @@ impl Evaluation<'_, '_, '_> {
                 from,
                 to,
                 td,
-            } => self.aggregate(signal, delayed(*from, *td), *to, Aggregate::Avg),
+            } => self.aggregate(signal, delayed(*from, *td), *to, Accumulation::Average),
             MeasureType::Rms {
                 signal,
                 from,
                 to,
                 td,
-            } => self.aggregate(signal, delayed(*from, *td), *to, Aggregate::Rms),
+            } => self.aggregate(signal, delayed(*from, *td), *to, Accumulation::RootMeanSquare),
             MeasureType::Integ {
                 signal,
                 from,
                 to,
                 td,
-            } => self.aggregate(signal, delayed(*from, *td), *to, Aggregate::Integ),
+            } => self.aggregate(signal, delayed(*from, *td), *to, Accumulation::Integral),
             MeasureType::Min {
                 crossing: Some(_), ..
             }
@@ -1212,7 +1213,7 @@ impl Evaluation<'_, '_, '_> {
         signal: &str,
         from: Option<Value>,
         to: Option<Value>,
-        aggregate: Aggregate,
+        aggregate: Accumulation,
     ) -> MeasureResult {
         if matches!((from, to), (Some(from), Some(to)) if from > to) {
             return self.failed("Empty range");
@@ -1228,21 +1229,18 @@ impl Evaluation<'_, '_, '_> {
             Ok(pieces) => pieces,
             Err(error) => return self.failed(&error),
         };
-        let integral = |integrand: fn(Value) -> Value| {
-            pieces
-                .iter()
-                .map(|(from, to, value)| integrand(*value) * (to - from))
-                .sum::<Value>()
-        };
-        let width = upper - lower;
-        match aggregate {
-            Aggregate::Integ => MeasureResult::success(self.name(), integral(|value| value)),
-            _ if width <= 0.0 => self.failed("Empty range"),
-            Aggregate::Avg => MeasureResult::success(self.name(), integral(|value| value) / width),
-            Aggregate::Rms => MeasureResult::success(
-                self.name(),
-                (integral(|value| value * value) / width).sqrt(),
-            ),
+        let mut window = WindowedIntegral::default();
+        for (from, to, value) in pieces {
+            window.add(
+                aggregate,
+                value,
+                value,
+                ScaledValue::new(to).plus(ScaledValue::new(-from)),
+            );
+        }
+        match window.value(aggregate, 1.0) {
+            Some(value) => MeasureResult::success(self.name(), value),
+            None => self.failed("Empty range"),
         }
     }
 
@@ -1321,14 +1319,6 @@ impl Evaluation<'_, '_, '_> {
             .fold(Value::NEG_INFINITY, Value::max);
         MeasureResult::success(self.name(), maximum - minimum)
     }
-}
-
-/// Which exact integral of a step function a statement reports.
-#[derive(Clone, Copy)]
-enum Aggregate {
-    Avg,
-    Rms,
-    Integ,
 }
 
 #[cfg(test)]

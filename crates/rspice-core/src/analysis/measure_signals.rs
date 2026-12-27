@@ -57,11 +57,11 @@ fn first_ordered_pair(pair: &[Value]) -> Option<bool> {
 use super::error::SimulationError;
 use super::measure::stream::StreamedStatements;
 use super::measure::{
-    AcceptedRowAtMatch, ContinuousMeasureResult, DelayConditionTracker, EdgeType,
+    AcceptedRowAtMatch, Accumulation, ContinuousMeasureResult, DelayConditionTracker, EdgeType,
     ErrorFunctionNorm, ExtremaOutput, LegacyFracDelayTracker, MeasureConditionDirection,
     MeasureData, MeasureEngine, MeasureOperand, MeasureResult, MeasureStatement, MeasureType,
-    MeasureWindow, OUTGOING_PREFIX, TrigSpec, TriggerEvent, WhenCondition, accepted_row_at_match,
-    accepted_row_secant_slope, canonical_measure_signal_name, clipped_trapezoid, outgoing_name,
+    MeasureWindow, OUTGOING_PREFIX, TrigSpec, TriggerEvent, WhenCondition, WindowedIntegral,
+    accepted_row_at_match, accepted_row_secant_slope, canonical_measure_signal_name, outgoing_name,
 };
 use super::transient::{TransientDeviceOpTrace, TransientResult};
 use crate::Value;
@@ -1333,9 +1333,9 @@ enum LiveMeasureState {
         signal: LiveMeasureOperand,
         lower: Value,
         upper: Value,
-        mode: LiveIntegralMode,
-        integral: Value,
-        width: Value,
+        mode: Accumulation,
+        direction: Value,
+        window: WindowedIntegral,
         previous: Option<(Value, Value)>,
     },
     ErrorFunction {
@@ -1637,13 +1637,6 @@ impl LiveRawOutputOperator {
             )),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum LiveIntegralMode {
-    Average,
-    Rms,
-    Integral { direction: Value },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4417,12 +4410,12 @@ fn compile_live_measure_state(
                 lower,
                 upper,
                 mode: if matches!(statement.measure_type, MeasureType::Avg { .. }) {
-                    LiveIntegralMode::Average
+                    Accumulation::Average
                 } else {
-                    LiveIntegralMode::Rms
+                    Accumulation::RootMeanSquare
                 },
-                integral: 0.0,
-                width: 0.0,
+                direction: 1.0,
+                window: WindowedIntegral::default(),
                 previous: None,
             }
         }
@@ -4452,9 +4445,9 @@ fn compile_live_measure_state(
                 signal: LiveMeasureOperand::compile(signal, params)?,
                 lower,
                 upper,
-                mode: LiveIntegralMode::Integral { direction },
-                integral: 0.0,
-                width: 0.0,
+                mode: Accumulation::Integral,
+                direction,
+                window: WindowedIntegral::default(),
                 previous: None,
             }
         }
@@ -5209,8 +5202,8 @@ impl LiveMeasureState {
                 lower,
                 upper,
                 mode,
-                integral,
-                width,
+                direction,
+                window,
                 previous,
             } => {
                 // The same intervals the final measurement integrates: a pair
@@ -5229,29 +5222,14 @@ impl LiveMeasureState {
                     }
                     Err(error) => return Err(error),
                 };
-                let mut contributed = false;
-                if let Some(last) = *previous
-                    && let Some(piece) =
-                        clipped_trapezoid(last, (axis_value, value), *lower, *upper, |y| match mode
-                        {
-                            LiveIntegralMode::Rms => y * y,
-                            LiveIntegralMode::Average | LiveIntegralMode::Integral { .. } => y,
-                        })
-                {
-                    *width += piece.width;
-                    *integral += piece.integral;
-                    contributed = true;
-                }
+                let contributed = previous.is_some_and(|last| {
+                    window.add_clipped(*mode, last, (axis_value, value), *lower, *upper)
+                });
                 *previous = Some((axis_value, value));
                 if !in_window && !contributed {
                     return Ok(None);
                 }
-                Ok(match mode {
-                    LiveIntegralMode::Average if *width > 0.0 => Some(*integral / *width),
-                    LiveIntegralMode::Rms if *width > 0.0 => Some((*integral / *width).sqrt()),
-                    LiveIntegralMode::Integral { direction } => Some(*integral * *direction),
-                    LiveIntegralMode::Average | LiveIntegralMode::Rms => None,
-                })
+                Ok(window.value(*mode, *direction))
             }
             Self::ErrorFunction {
                 measured,
@@ -13611,6 +13589,34 @@ mod tests {
             .values;
         let last = *live.last().expect("live trace has rows");
         assert!((last - 2.75).abs() < 1.0e-12, "live {live:?}");
+    }
+
+    #[test]
+    fn live_and_final_rms_interpolate_before_squaring_extreme_voltages() {
+        let netlist = Netlist::parse(
+            "clipped RMS\nV1 out 0 0\n.dc V1 0 1 1\n\
+             .measure dc rms_out RMS V(out) FROM=0.25 TO=0.75\n\
+             .measure dc trace EQN rms_out\n.end\n",
+        )
+        .unwrap();
+        for peak in [1.0e308, 1.0e-300] {
+            let sweep = [0., 1.].map(|x| {
+                let mut point = SimulationResult::new(1, 0);
+                point.node_voltages = vec![0., if x == 0. { -peak } else { peak }];
+                point.node_names = vec!["0".into(), "out".into()];
+                (x, point)
+            });
+            let results = evaluate_dc_measurements(&netlist, &sweep);
+            assert_eq!(results.len(), 2);
+            // The window endpoints are -peak/2 and peak/2. The RMS of
+            // their trapezoidal weights is exactly peak/2.
+            for result in results {
+                assert!(
+                    (result.value.unwrap() / peak - 0.5).abs() < 1e-14,
+                    "{result:?}"
+                );
+            }
+        }
     }
 
     #[test]
