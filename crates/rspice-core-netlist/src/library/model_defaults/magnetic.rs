@@ -101,7 +101,12 @@ pub(super) const JILES_ATHERTON: &[ModelParameterDefault] = &[
     p("C", 0.1, "", "reversibility of the domain walls"),
     p("K", 150.0, "A/m", "pinning of the domain walls"),
     p("LENGTH", 0.1, "m", "magnetic path length").aka(&["LEN", "PATHLEN"]),
-    p("MS", 0.4, "T", "saturation magnetization"),
+    p(
+        "MS",
+        0.4 / (4.0 * std::f64::consts::PI * 1e-7),
+        "A/m",
+        "saturation magnetization",
+    ),
     given(
         "N",
         "",

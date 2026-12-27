@@ -2166,20 +2166,47 @@ mod tests {
     fn saturable_inductor_emits_core_model_card() {
         let mut sat = Component::new(1, ComponentType::SaturableInductor, Point::origin())
             .with_name_value("L1", "2m");
-        sat.params = "ms=1.6 n=50".to_owned();
+        for (params, tesla) in [
+            ("ms=1.6 n=50", 1.6),
+            ("ms={bsat + 100m} n=50", 0.7),
+            ("n=50", 0.4),
+        ] {
+            sat.params = params.to_owned();
+            let netlist = netlist_for(vec![sat.clone()]);
+            assert!(
+                netlist
+                    .lines()
+                    .any(|l| l.starts_with("L1 ") && l.ends_with(" 2m core_L1")),
+                "{netlist}"
+            );
+            let card = netlist
+                .lines()
+                .find(|l| l.starts_with(".MODEL core_L1 CORE"))
+                .expect("core card");
+            assert!(card.contains("MS=") && card.contains("N=50"), "{netlist}");
+            let deck = rspice_core::Netlist::parse(&format!(
+                "Core\n.param bsat=0.6\nL1 p 0 2m core_L1\n{card}\n.end\n"
+            ))
+            .unwrap();
+            let (_, ms) = deck.models[0]
+                .params
+                .iter()
+                .find(|(key, _)| key == "MS")
+                .unwrap();
+            assert!(
+                (ms * (4e-7 * std::f64::consts::PI) - tesla).abs() < 1e-12,
+                "{card}"
+            );
+        }
+        sat.params = "model=ferrite ms=1.6".to_owned();
         let netlist = netlist_for(vec![sat]);
+        assert!(!netlist.contains(".MODEL core_L1 CORE"));
         assert!(
             netlist
                 .lines()
-                .any(|l| l.starts_with("L1 ") && l.ends_with(" 2m core_L1")),
+                .any(|l| l.starts_with("L1 ") && l.ends_with(" 2m ferrite")),
             "{netlist}"
         );
-        let card = netlist
-            .lines()
-            .find(|l| l.starts_with(".MODEL core_L1 CORE"))
-            .expect("core card");
-        assert!(card.contains("MS=1.6"), "{netlist}");
-        assert!(card.contains("N=50"), "{netlist}");
     }
 
     /// MESFETs emit the Z element naming the generic NMF/PMF card.

@@ -316,7 +316,21 @@ impl<'a> NetlistGenerator<'a> {
         let model_name = format!("core_{}", component.name);
 
         if !self.models.contains_key(&model_name) {
-            let ms = Self::get_param_owned(&params, "ms", "", "0.4");
+            // The schematic stores μ₀Ms in tesla. Standalone CORE cards
+            // use Ms in A/m, including values evaluated at each .step.
+            let tesla = Self::get_param_owned(&params, "ms", "", "0.4");
+            let mu_0 = 4.0 * std::f64::consts::PI * 1e-7;
+            let ms = match rspice_vocabulary::quantity::parse_engineering_value(&tesla) {
+                Ok(value) => format!("{:e}", value / mu_0),
+                Err(_) => {
+                    let expression = tesla.trim();
+                    let expression = expression
+                        .strip_prefix('{')
+                        .and_then(|s| s.strip_suffix('}'))
+                        .unwrap_or(expression);
+                    format!("{{({expression})/{mu_0:e}}}")
+                }
+            };
             let a = Self::get_param_owned(&params, "a", "", "200");
             let k = Self::get_param_owned(&params, "k", "", "150");
             let c = Self::get_param_owned(&params, "c", "", "0.1");

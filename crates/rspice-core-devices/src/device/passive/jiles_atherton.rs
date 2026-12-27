@@ -31,7 +31,7 @@
 //!
 //! | Parameter | Description | Typical Range |
 //! |-----------|-------------|---------------|
-//! | Ms | Saturation magnetization | 1.0-2.0 T for iron |
+//! | Ms | Saturation magnetization | 0.8-1.6 MA/m for iron |
 //! | a | Domain wall density | 100-1000 A/m |
 //! | k | Pinning site density | 100-500 A/m |
 //! | c | Reversibility coefficient | 0.01-0.2 |
@@ -59,7 +59,7 @@ mod ac;
 /// Parameters for the Jiles-Atherton hysteresis model
 #[derive(Debug, Clone)]
 pub struct JilesAthertonParams {
-    /// Saturation magnetization Ms (T or A/m depending on convention)
+    /// Saturation magnetization Ms (A/m), so B = μ₀(H + M).
     pub ms: Value,
     /// Domain wall density parameter 'a' (A/m)
     /// Controls the slope of the anhysteretic curve
@@ -190,8 +190,8 @@ pub struct XyceCoreDaeEndpoint {
 impl Default for JilesAthertonParams {
     fn default() -> Self {
         Self {
-            // Default values for typical power ferrite
-            ms: 0.4,        // Saturation magnetization (T)
+            // Typical power ferrite with μ₀Ms = 0.4 T.
+            ms: 0.4 / JilesAthertonInductor::mu_0(),
             a: 200.0,       // Domain wall density (A/m)
             k: 150.0,       // Pinning site density (A/m)
             c: 0.1,         // Reversibility coefficient
