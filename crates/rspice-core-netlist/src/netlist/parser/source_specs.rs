@@ -264,7 +264,7 @@ fn parse_source_spec_impl(
                 // Allow optional = after DC (e.g., "dc = 5" or "dc 5")
                 skip_commas(stream);
                 let had_equals = stream.consume(&TokenKind::Equals);
-                if !had_equals && dc_term_is_omitted(stream) {
+                if !had_equals && source_term_is_omitted(stream) {
                     dc_value = Some(0.0);
                 } else {
                     dc_value = Some(expect_dc_level(stream, line_num, params)?);
@@ -644,7 +644,7 @@ fn deferred_source_file_dependency(raw: &str) -> Result<Option<SourceFileDepende
                 stream.advance();
                 skip_commas(&mut stream);
                 let had_equals = stream.consume(&TokenKind::Equals);
-                if had_equals || !dc_term_is_omitted(&stream) {
+                if had_equals || !source_term_is_omitted(&stream) {
                     skip_source_value_syntax(&mut stream)?;
                 }
             }
@@ -656,7 +656,7 @@ fn deferred_source_file_dependency(raw: &str) -> Result<Option<SourceFileDepende
                 }
                 for _ in 0..2 {
                     skip_commas(&mut stream);
-                    if source_distortion_annotation_end(&stream) {
+                    if source_term_is_omitted(&stream) {
                         break;
                     }
                     skip_source_value_syntax(&mut stream)?;
@@ -737,7 +737,7 @@ fn optional_distortion_value(
     arg_name: &str,
 ) -> Result<Option<Value>, ParseError> {
     skip_commas(stream);
-    if source_distortion_annotation_end(stream) {
+    if source_term_is_omitted(stream) {
         return Ok(None);
     }
 
@@ -755,14 +755,6 @@ fn optional_distortion_value(
         ));
     }
     Ok(Some(value))
-}
-
-fn source_distortion_annotation_end(stream: &TokenStream) -> bool {
-    match &stream.peek().kind {
-        TokenKind::Newline | TokenKind::Eof => true,
-        TokenKind::Ident(keyword) => is_source_level_keyword(keyword),
-        _ => false,
-    }
 }
 
 fn is_source_level_keyword(keyword: &str) -> bool {
@@ -867,7 +859,7 @@ fn optional_ac_value_or_default(
     default: Value,
 ) -> Result<Value, ParseError> {
     skip_commas(stream);
-    if ac_term_is_omitted(stream) {
+    if source_term_is_omitted(stream) {
         return Ok(default);
     }
 
@@ -887,7 +879,9 @@ fn optional_ac_value_or_default(
     Ok(value)
 }
 
-fn ac_term_is_omitted(stream: &TokenStream) -> bool {
+/// The lexical dependency scan and numeric parse must agree on where
+/// optional DC, AC and distortion terms stop, including in a subcircuit.
+fn source_term_is_omitted(stream: &TokenStream) -> bool {
     match &stream.peek().kind {
         TokenKind::Newline | TokenKind::Eof => true,
         TokenKind::Ident(keyword) => {
@@ -902,16 +896,6 @@ fn ac_term_is_omitted(stream: &TokenStream) -> bool {
 fn source_multiplier_assignment(stream: &TokenStream) -> bool {
     matches!(&stream.peek().kind, TokenKind::Ident(keyword) if is_source_multiplier_parameter(keyword))
         && matches!(stream.peek_n(1).kind, TokenKind::Equals)
-}
-
-fn dc_term_is_omitted(stream: &TokenStream) -> bool {
-    match &stream.peek().kind {
-        TokenKind::Newline | TokenKind::Eof => true,
-        TokenKind::Ident(keyword) => {
-            is_source_level_keyword(keyword) || source_multiplier_assignment(stream)
-        }
-        _ => false,
-    }
 }
 
 type TransientSourceParser =
@@ -2566,6 +2550,10 @@ mod tests {
             "PWL FILE \"wave.csv\"",
             "PWL FILE \"wave.csv\" AC 1",
             "AC 1 PWL FILE \"wave.csv\" DISTOF1 1 PORTNUM 1",
+            "AC 1 M=2 PWL FILE \"wave.csv\"",
+            "AC M={2} PWL FILE \"wave.csv\"",
+            "DISTOF1 1 M=2 PWL FILE \"wave.csv\"",
+            "DISTOF2 M=2 PWL FILE \"wave.csv\"",
             "DC=pwl PWL(FILE=\"wave.csv\")",
             "DC 1 AC 1 PWL FILE \"wave.csv\" DISTOF1 1 PORTNUM 1",
             "PWL 0 0 pwl file",
