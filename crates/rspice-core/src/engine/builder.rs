@@ -9514,6 +9514,15 @@ impl Engine {
                     // path, including its thermal noise. The remaining
                     // intrinsic states share the BJT MNA allocation below.
                     if bjt.uses_legacy_gummel_poon() {
+                        let absolute = bjt.noise_absolute_temperature();
+                        let offset = bjt.noise_temperature_offset;
+                        let set_series_noise_temperature = |circuit: &mut CircuitData| {
+                            if let Some(temp) = absolute {
+                                circuit.set_last_resistor_absolute_noise_temperature(temp);
+                            } else if offset != 0.0 {
+                                circuit.set_last_resistor_noise_temperature_offset(offset);
+                            }
+                        };
                         if bjt.rcx.is_finite() && bjt.rcx > 0.0 {
                             let cint_name = format!("{}.__cint", element.name);
                             let cint = circuit.get_or_create_node(&cint_name);
@@ -9527,11 +9536,7 @@ impl Engine {
                             );
                             bjt.externalize_legacy_collector_lead(cint, bjt.rcx);
                             bjt.clear_collector_series_resistance();
-                            if bjt.noise_temperature_offset != 0.0 {
-                                circuit.resistors.set_last_noise_temperature_offset(
-                                    bjt.noise_temperature_offset,
-                                );
-                            }
+                            set_series_noise_temperature(&mut circuit);
                         }
                         if bjt.re.is_finite() && bjt.re > 0.0 {
                             let eint_name = format!("{}.__eint", element.name);
@@ -9546,11 +9551,7 @@ impl Engine {
                             );
                             bjt.externalize_legacy_emitter_lead(eint, bjt.re);
                             bjt.clear_emitter_series_resistance();
-                            if bjt.noise_temperature_offset != 0.0 {
-                                circuit.resistors.set_last_noise_temperature_offset(
-                                    bjt.noise_temperature_offset,
-                                );
-                            }
+                            set_series_noise_temperature(&mut circuit);
                         }
                         // Constant RB stays on the fast circuit-resistor path.
                         // A varying RB/RBM pair shares one private physical
@@ -9574,11 +9575,7 @@ impl Engine {
                             );
                             bjt.externalize_legacy_base_lead(bint, bjt.rbx);
                             bjt.clear_base_constant_resistance();
-                            if bjt.noise_temperature_offset != 0.0 {
-                                circuit.resistors.set_last_noise_temperature_offset(
-                                    bjt.noise_temperature_offset,
-                                );
-                            }
+                            set_series_noise_temperature(&mut circuit);
                         }
                     }
 

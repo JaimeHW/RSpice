@@ -2461,6 +2461,13 @@ impl Bjt {
         };
     }
 
+    /// The caller can choose a noise ambient independently of the DC bias.
+    /// Only an authored TEMP fixes the ambient of this instance.
+    #[doc(hidden)]
+    pub fn noise_absolute_temperature(&self) -> Option<Value> {
+        self.instance_temp
+    }
+
     /// Cached operating-point values from the last accepted Newton solution:
     /// `(vbe, vbc, ic, ib, gm)`, with `gm` the transconductance of SPICE's
     /// hybrid-pi split.

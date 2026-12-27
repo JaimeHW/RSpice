@@ -3134,6 +3134,7 @@ impl Engine {
                 bjt_snapshots.get(bjt_index).and_then(Option::as_ref),
                 offset,
                 &mut noise_sources,
+                &mut absolute_temperatures,
             )? {
                 private_bjts.push(bjt_index);
             }
@@ -8713,27 +8714,35 @@ Q1 C B E 0 N1 M=3
             ),
         ];
         for (deck, probe, reference) in cases {
-            let netlist = Netlist::parse(deck).expect("deck parses");
-            let engine = Engine::default().resolved_for_netlist(&netlist);
-            let circuit = engine.build_circuit(&netlist).expect("circuit builds");
-            let output = circuit.get_node_by_name("c").expect("output node");
-            let result = engine
-                .run_noise_with_input_source(&netlist, output, None, "Vb", &[1.0e3], 300.15)
-                .expect("noise analysis runs")
-                .into_iter()
-                .next()
-                .expect("one noise point");
             let parsed =
                 crate::analysis::NoiseContributionProbe::parse(probe).expect("probe parses");
-            let density = result
-                .contribution(&parsed)
-                .expect("mechanism is valid")
-                .sqrt();
+            let density_at = |deck: &str, ambient| {
+                let netlist = Netlist::parse(deck).expect("deck parses");
+                let engine = Engine::default().resolved_for_netlist(&netlist);
+                let circuit = engine.build_circuit(&netlist).expect("circuit builds");
+                let output = circuit.get_node_by_name("c").expect("output node");
+                engine
+                    .run_noise_with_input_source(&netlist, output, None, "Vb", &[1.0e3], ambient)
+                    .expect("noise analysis runs")[0]
+                    .contribution(&parsed)
+                    .expect("mechanism is valid")
+                    .sqrt()
+            };
+            let density = density_at(deck, 300.15);
             let relative = (density - reference).abs() / reference;
             assert!(
                 relative < 1e-4,
                 "{probe}: ours {density:.6e} vs oracle {reference:.6e} (rel {relative:.3e})"
             );
+            // The bias ambient stays at 27 C. Only DTEMP follows the
+            // independently selected thermal-noise ambient.
+            assert_eq!(density_at(deck, 380.15), density);
+            let relative = density_at(&deck.replace("TEMP=77", "DTEMP=50"), 380.15);
+            assert!((relative / density - (430.15_f64 / 350.15).sqrt()).abs() < 1e-9);
+            if probe == "DNO(q1,rb)" {
+                let varying = deck.replace("RB=100", "RB=100 RBM=10 IRB=.1m");
+                assert_eq!(density_at(&varying, 380.15), density_at(&varying, 300.15));
+            }
         }
     }
 

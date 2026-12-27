@@ -205,6 +205,7 @@ impl<'a> NativeNoiseWaveforms<'a> {
                 None,
                 solution.len(),
                 &mut self.elementary,
+                &mut self.temperatures,
             )? {
                 return Err(SimulationError::Circuit(format!(
                     "BJT '{}' periodic noise requires unbound private coordinates",
@@ -350,7 +351,8 @@ impl<'a> NativeNoiseWaveforms<'a> {
                 .temperatures
                 .get(&source.identity)
                 .copied()
-                .unwrap_or(self.ambient + source.temperature_offset);
+                .unwrap_or(self.ambient)
+                + source.temperature_offset;
             let density = scaled_native_density(source, temperature, &name)?;
             let key = (source.identity.clone(), source.node_pos, source.node_neg);
             let index = if let Some(&index) = self.indices.get(&key) {

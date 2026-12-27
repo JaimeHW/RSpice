@@ -61,10 +61,19 @@ impl Engine {
         snapshot: Option<&BjtChargeSnapshot>,
         offset: usize,
         noise_sources: &mut Vec<NoiseSource>,
+        absolute_temperatures: &mut HashMap<NoiseSourceIdentity, Value>,
     ) -> Result<bool, SimulationError> {
         if !bjt.noise_enabled() {
             return Ok(false);
         }
+        let mut thermal = |source: &mut NoiseSource, rise: Value| {
+            if let Some(temp) = bjt.noise_absolute_temperature() {
+                absolute_temperatures.insert(source.identity.clone(), temp);
+                source.temperature_offset = rise;
+            } else {
+                source.temperature_offset = bjt.noise_temperature_offset + rise;
+            }
+        };
         if let Some(model) = bjt.vbic_noise_operating_model() {
             // Each mechanism retains Q1 as its owner for DNO(Q1) and
             // DNO(Q1,mechanism), regardless of the model's source count.
@@ -78,9 +87,7 @@ impl Engine {
                             .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
                                 &bjt.name, mechanism,
                             ));
-                    // The instance offset, plus the self-heating rise.
-                    source.temperature_offset =
-                        bjt.noise_temperature_offset + model.thermal_temperature_rise;
+                    thermal(&mut source, model.thermal_temperature_rise);
                     noise_sources.push(source);
                 }
             }
@@ -212,7 +219,7 @@ impl Engine {
                     &bjt.name,
                     branch.mechanism,
                 ));
-                source.temperature_offset = bjt.noise_temperature_offset;
+                thermal(&mut source, 0.0);
                 noise_sources.push(source);
             }
         }
