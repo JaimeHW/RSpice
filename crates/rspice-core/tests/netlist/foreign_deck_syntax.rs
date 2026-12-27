@@ -2840,6 +2840,31 @@ fn an_igbt_small_signal_gain_and_input_follow_ltspice() {
     }
 }
 
+#[test]
+fn an_igbt_preserves_current_when_the_base_charge_rides_on_a_high_voltage() {
+    let run = |common: f64, rise: f64| {
+        let deck = parse(&format!(
+            "Held IGBT\nVc c 0 {}\nVk k 0 {common}\nVg g 0 PWL(0 {} 20n {})\n\
+             Z1 c g k n1\n.model n1 NIGBT(AREA=60u AGD=20u VT=4.1 KP=.7 WB=120u TAU=3u TNOM=40)\n\
+             .tran 1n 20n 0 1n\n.end",
+            common + 200.0,
+            common + 10.0,
+            common + 10.0 + rise
+        ));
+        let result = Engine::default().run_tran(&deck, 20e-9, 1e-9).unwrap();
+        let currents = result.try_branch_current_waveform_named("Vc").unwrap();
+        if rise == 0.0 {
+            assert!(currents.iter().all(|i| (i - currents[0]).abs() < 1e-4));
+        }
+        *currents.last().unwrap()
+    };
+    for rise in [0.0, 0.5] {
+        let reference = run(-200.0, rise);
+        assert!(reference < -20.0);
+        assert_close("collector current", run(0.0, rise), reference, 1e-4);
+    }
+}
+
 // LTspice 26.1.1: a clamped inductive load switched by a 10 ohm gate drive.
 #[test]
 fn an_igbt_switches_an_inductor_as_ltspice_does() {

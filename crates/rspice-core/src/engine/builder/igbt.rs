@@ -37,6 +37,8 @@ const TRANSIENT_WINDOW: Value = 10.0;
 
 const TERMINALS: [&str; 5] = ["a", "g", "k", "d", "e"];
 const TERMINAL_COUNT: usize = TERMINALS.len();
+const DRAIN: usize = 3;
+const EMITTER: usize = 4;
 
 const VEB: usize = 0;
 const VDS: usize = 1;
@@ -825,8 +827,9 @@ impl CodeModel for Igbt {
                     ctx.state_prev(value_slot + 1),
                     ctx.state_prev(value_slot + 2),
                 );
-                let history = coefficients.capacitor_ieq(1.0, dt, previous, older, rate);
-                rates[index] = *value * conductance - history;
+                let derivative =
+                    coefficients.capacitor_current(1.0, dt, value.value, previous, older, rate);
+                rates[index] = value.chain(derivative, conductance);
                 if commits {
                     ctx.set_state(value_slot, value.value);
                     ctx.set_state(value_slot + 1, previous);
@@ -860,31 +863,57 @@ impl CodeModel for Igbt {
             }),
         );
         let reactive = per_slope.terminals();
-        let terminals = branches.terminals();
+        let physical = branches.terminals();
+        let mut terminals = physical;
         let static_terminals = device.currents.terminals();
+        // d and e are private unknowns. On a short step the same dQ/dt
+        // appears in their KCL rows with opposite signs. Sum those rows
+        // algebraically, then express the remaining stiff junction equation
+        // in volts. The diagonal is a fixed Newton row scale for this solve.
+        let emitter = terminals[EMITTER];
+        let diagonal = emitter.slope[VEB] - emitter.slope[VAE];
+        let stiff = dynamic
+            && diagonal.is_finite()
+            && diagonal > 0.0
+            && branches.emitter_drain.slope[VEB] > emitter.slope[VAE].abs();
+        if stiff {
+            terminals[DRAIN] =
+                branches.drain_cathode + branches.drain_gate + branches.emitter_cathode
+                    - branches.anode_emitter;
+            terminals[EMITTER] = emitter / diagonal;
+        }
         let rows = TERMINALS.map(|port| ctx.port_node(port).unwrap_or(0).checked_sub(1));
-        let voltages = [a, g, k, d, e];
         for (terminal, current) in terminals.iter().enumerate() {
+            let scale = if stiff && terminal == EMITTER {
+                1.0
+            } else {
+                law.multiplier
+            };
             let at_trial = current.value + current.slope[VEB] * (raw_veb - veb);
-            let through = sign * law.multiplier * at_trial;
+            let through = sign * scale * at_trial;
             ctx.set_output(TERMINALS[terminal], through);
             if let Some(row) = rows[terminal] {
                 let slopes: [Value; BIAS_COUNT] =
-                    std::array::from_fn(|bias| law.multiplier * current.slope[bias]);
-                let mut equivalent = through;
+                    std::array::from_fn(|bias| scale * current.slope[bias]);
+                // Put the tangent through the limited bias point. Expanding
+                // dQ/dt into separate emitter and drain voltage products first
+                // loses their small junction difference at high collector bias.
+                let mut equivalent = current.value;
+                for (voltage, slope) in bias.iter().zip(current.slope) {
+                    equivalent = (-slope).mul_add(voltage.value, equivalent);
+                }
                 for (column, (_, slope)) in Self::node_slopes(slopes).into_iter().enumerate() {
-                    equivalent -= slope * voltages[column];
                     if let Some(column) = rows[column] {
                         ctx.stamp_conductance(row, column, slope);
                     }
                 }
-                ctx.stamp_rhs(row, -equivalent);
+                ctx.stamp_rhs(row, -sign * scale * equivalent);
             }
             for bias in 0..BIAS_COUNT {
                 let index = terminal * BIAS_COUNT + bias;
                 ctx.set_state(
                     slot::CONDUCTANCE + index,
-                    law.multiplier * current.slope[bias],
+                    law.multiplier * physical[terminal].slope[bias],
                 );
                 ctx.set_state(
                     slot::CAPACITANCE + index,
