@@ -62,6 +62,57 @@ fn typed_parameter_specializations_rebuild_widths_values_and_plan_identity() {
 }
 
 #[test]
+fn line_locations_survive_artifact_replay_but_editor_spans_stay_physical() {
+    let files = Sources::new();
+    let compiler = compiler();
+    let mut first = None;
+    for number in [40, 70, 40] {
+        files.write(
+            "flip.sv",
+            &format!(
+                r#"`line {number} "generated/flip.sv" 1
+module flip #(parameter DELAY=1) (output logic q=0);
+    always #DELAY q=~q;
+    initial $warning("mapped");
+endmodule
+"#
+            ),
+        );
+        let unit = files.unit_with(&compiler, &["flip.sv"]).unwrap();
+        let cold = unit.compile_runtime(Some("flip")).unwrap();
+        let replay = compiler
+            .prepare_artifact_runtime_source(&cold.canonical_ir, &NoPipelineControl)
+            .unwrap()
+            .compile_runtime(None)
+            .unwrap();
+        let identity = cold.canonical_ir.runtime_source_identity();
+        let original = *first.get_or_insert(identity);
+        assert_eq!(identity == original, number == 40);
+        assert_eq!(identity, replay.canonical_ir.runtime_source_identity());
+        for report in [&cold, &replay] {
+            let plan = &report.canonical_ir.digital;
+            for (slot, expected) in [
+                (&plan.signals[0].origin, number),
+                (&plan.processes[0].origin, number + 1),
+                (&plan.system_calls[0].origin, number + 2),
+            ] {
+                let site = slot.as_ref().unwrap();
+                assert_eq!(site.file, "generated/flip.sv");
+                assert_eq!(site.line, expected);
+            }
+        }
+    }
+    let source = "`line 70 \"generated/flip.sv\" 1\nmodule flip;\ninitial #;\nendmodule";
+    let real = files.write("flip.sv", source);
+    let error = files.refusal(&["flip.sv"], "flip");
+    assert_eq!(error.line, Some(3), "{error:?}");
+    assert_eq!(
+        PathBuf::from(error.path.unwrap()).canonicalize().unwrap(),
+        real.canonicalize().unwrap()
+    );
+}
+
+#[test]
 fn loaded_testbench_roots_keep_order_locations_and_keyword_boundaries() {
     let compiler = compiler();
     let roots = [
