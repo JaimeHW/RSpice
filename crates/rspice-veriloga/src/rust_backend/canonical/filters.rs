@@ -241,10 +241,9 @@ impl FilterPlan {
                 // Joining sampled levels preserves their hold only when
                 // the selector itself cannot move between samples.
                 Kind::BlockParameter
-                    if let Some(&(condition, yes, no)) = choices.get(&value.id)
-                        && mode(condition) == Fixed =>
+                    if let Some(&(condition, yes, no)) = choices.get(&value.id) =>
                 {
-                    mode(yes).max(mode(no))
+                    mode(condition).max(mode(yes)).max(mode(no))
                 }
                 Kind::AbsDelay {
                     operator,

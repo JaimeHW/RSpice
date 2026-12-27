@@ -630,18 +630,19 @@ fn transport_of_an_instant_sample_holds_until_its_arrival() {
         "`default_transition 0
          module sampled(p,n); inout p,n; electrical p,n;
          integer level;
-         real h,d,fast,ramp,smooth,hard,late;
+         real h,d,fast,choice,ramp,smooth,hard,late;
          analog begin
             @(timer(0.5)) level=1;
             @(timer(1.5)) level=0;
             h=zi_nd(V(p,n),'{1},'{1},1,0);
             d=absdelay(2*h+1,0.5);
             fast=absdelay(h,0.125);
+            choice=absdelay(h>0.5 ? 3.0 : 1.0,0.125);
             ramp=zi_nd(V(p,n),'{1},'{1},1,0.5);
             smooth=absdelay(ramp,0.125);
             hard=transition(level,0.5,0,0);
             late=absdelay(hard,0.125);
-            I(p,n)<+d+fast+h+smooth+late;
+            I(p,n)<+d+fast+choice+h+smooth+late;
          end endmodule",
     );
     let mut device = model.device("A", &[1, 0]);
@@ -670,6 +671,7 @@ fn transport_of_an_instant_sample_holds_until_its_arrival() {
             ("h", f64::from((1.0..2.0).contains(&time))),
             ("d", 1.0 + 2.0 * held(time - 0.5)),
             ("fast", held(time - 0.125)),
+            ("choice", 1.0 + 2.0 * held(time - 0.125)),
             ("late", held(time - 0.125)),
             (
                 "smooth",

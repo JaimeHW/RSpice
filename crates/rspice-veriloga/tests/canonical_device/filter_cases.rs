@@ -136,6 +136,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(2*aux+1,0.125);",
         ),
         (
+            "sampled_choice",
+            "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(aux>0.5 ? 3.0 : 1.0,0.125);",
+        ),
+        (
             "selected_delay",
             "aux=zi_nd(V(x),'{1},'{1},1,0); if(enabled) aux=positive?2*aux+1:-aux; else aux=4; I(y)<+absdelay(aux,0.125);",
         ),

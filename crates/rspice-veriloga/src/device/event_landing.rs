@@ -178,6 +178,7 @@ struct Path {
     stack: Vec<Value>,
     locals: Vec<Value>,
     condition: Motion,
+    condition_hold: Hold,
 }
 
 impl Path {
@@ -185,6 +186,7 @@ impl Path {
     /// value; any other was selected by the conditions that parted them.
     fn meet(&mut self, other: Self, at: usize) {
         self.condition = self.condition.max(other.condition);
+        self.condition_hold = self.condition_hold.max(other.condition_hold);
         let condition = self.condition;
         if self.locals.len() < other.locals.len() {
             self.locals.resize(other.locals.len(), Value::HELD);
@@ -198,9 +200,11 @@ impl Path {
             if value.source != arm.source {
                 *value = value.join(arm);
                 value.source = at;
+                // An instantaneous sample can switch arms at a landing
+                // while staying perfectly still between samples.
+                value.hold = value.hold.max(self.condition_hold);
                 if condition > Motion::Held {
                     value.motion = Motion::Stepped;
-                    value.hold = Hold::Unknown;
                 }
             }
         }
@@ -360,6 +364,7 @@ impl Scan<'_> {
             stack: Vec::new(),
             locals: Vec::new(),
             condition: Motion::Held,
+            condition_hold: Hold::Fixed,
         });
         for at in 0..code.len() {
             let Some(mut path) = paths[at].take() else {
@@ -379,10 +384,10 @@ impl Scan<'_> {
                     let Some(test) = path.stack.pop() else {
                         return Value::moving(Motion::Stepped);
                     };
-                    path.condition = match test.known {
-                        Some(_) => path.condition,
-                        None => path.condition.max(test.motion),
-                    };
+                    if test.known.is_none() {
+                        path.condition = path.condition.max(test.motion);
+                        path.condition_hold = path.condition_hold.max(test.hold);
+                    }
                     if test.known != Some(0.0) {
                         go(at + 1, path.clone());
                     }
@@ -529,9 +534,9 @@ impl Scan<'_> {
                     Some(_) => other,
                     None => {
                         let mut value = then.join(other);
+                        value.hold = value.hold.max(test.hold);
                         if test.motion > Motion::Held {
                             value.motion = Motion::Stepped;
-                            value.hold = Hold::Unknown;
                         }
                         value
                     }

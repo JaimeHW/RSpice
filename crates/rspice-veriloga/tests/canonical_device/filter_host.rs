@@ -245,6 +245,7 @@ fn delayed_samples() {
             previous = time;
         }
     }
+    let mut choice = sampled_choice::Instance::new(&[1, 2]);
     let mut d = sampled_delay::Instance::new(&[1, 2]);
     let mut previous = 0.;
     for (time, x, expected) in [
@@ -259,6 +260,10 @@ fn delayed_samples() {
         (2.25, 0., 1.),
     ] {
         let dt = time - previous;
+        let (y, g, ..) = sample!(choice, x, time, dt, be(dt), false);
+        assert_eq!((y, g), (expected, 0.), "sampled choice at {time}");
+        choice.validate_advance_state().unwrap();
+        choice.apply_validated_advance_state();
         if time == 1. || time == 2. {
             // A rejected sample must neither enter the incoming interval
             // nor supply the outgoing value after a checkpoint.
