@@ -7,6 +7,8 @@
 //! run is refused before it solves; a volume that fills while it runs stops it at that accepted
 //! point, keeping every row written. So does the run's storage budget, when its plan set one: every
 //! segment the run writes counts against it, and the write that would pass it stops the run.
+//! A run that is stopped or fails returns its error, and leaves the rows it wrote to a host that
+//! asked for them.
 //!
 //! A deck whose `.FFT` cards or lead-power outputs read whole waveforms after the run is read
 //! back whole, completed by the engine and converted in memory, as before. `.MEAS TRAN` and
@@ -36,7 +38,7 @@ use crate::error::SimulationError;
 use crate::results::{
     SampledWaveform, StorageBudgetReached, TransientStoreReceipt, TransientStoreStop,
 };
-use crate::results_store::{StoredColumn, StoredEventSignal, StoredRun};
+use crate::results_store::{StoredColumn, StoredEventSignal, StoredRun, TemporaryIo};
 use rspice_results::events::points::{EventPoint, EventPoints};
 use std::collections::HashMap;
 
@@ -73,7 +75,7 @@ pub(super) struct StoreSpan {
 impl EngineBridge {
     /// Run the transient into a new segment of this process's store folder. `capture_times`
     /// are the times whose states the deck's small-signal cards take, captured as the run
-    /// passes them.
+    /// passes them. `rows` holds what the segment has once the run ends, however it does.
     pub(super) fn run_transient_into_store(
         &self,
         engine: &rspice_core::Engine,
@@ -81,6 +83,7 @@ impl EngineBridge {
         span: StoreSpan,
         startup_mode: rspice_core::engine::TransientStartupMode,
         capture_times: &[f64],
+        rows: &UnfinishedRows<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<(StoredOutcome, Vec<TransientState>), SimulationError> {
         let (path, io) = crate::results_store::create_segment().map_err(|cause| {
@@ -125,7 +128,7 @@ impl EngineBridge {
         let live = crate::results_store::publish_live_segment(&path);
         let mut engine_sink = UnclosedOnStop {
             sink: &mut sink,
-            abort,
+            abort: &rows.stopped_unread(abort),
         };
         let ran = if capture_times.is_empty() {
             engine
@@ -179,8 +182,17 @@ impl EngineBridge {
                 // A run stopped as its segment closed ends as stopped too, whatever the close
                 // answered.
                 if matches!(source, rspice_core::SimulationError::Aborted) || abort.is_aborted() {
-                    discard_segment(inner, path);
+                    if rows.wanted() {
+                        rows.hold_segment(inner, path, RunStatus::Stopped(StopReason::Cancelled));
+                    } else {
+                        discard_segment(inner, path);
+                    }
                     return Err(SimulationError::Aborted);
+                }
+                if rows.wanted() && refused.is_none() {
+                    let ended = RunStatus::Stopped(StopReason::Failed(source.to_string()));
+                    rows.hold_segment(inner, path, ended);
+                    return Err(self.translate_error(source));
                 }
                 // The segment closes before it is deleted: a host may refuse to delete an open
                 // file.
@@ -202,17 +214,15 @@ impl EngineBridge {
         // Stop answers after the solve too: reading a run of a million devices back is minutes
         // of work in itself, and none of it is worth finishing once the reader asked to stop.
         if abort.is_aborted() {
-            discard_segment(inner, path);
+            if rows.wanted() {
+                rows.hold_segment(inner, path, RunStatus::Stopped(StopReason::Cancelled));
+            } else {
+                discard_segment(inner, path);
+            }
             return Err(SimulationError::Aborted);
         }
         abort.observe_phase(rspice_core::EnginePhase::Finishing);
-        let reader = match inner.into_io() {
-            Some(io) => SegmentReader::open(Box::new(io.into_inner().into_file()) as SegmentBytes),
-            None => FileIo::open(&path)
-                .map_err(StoreError::from)
-                .and_then(|io| SegmentReader::open(Box::new(io) as SegmentBytes)),
-        };
-        let reader = match reader {
+        let reader = match open_segment(inner, &path) {
             Ok(reader) if shell.is_some() || reader.rows() > 0 => reader,
             // A volume that filled, or a budget reached, before the segment held a whole chunk
             // kept nothing.
@@ -259,30 +269,20 @@ impl EngineBridge {
         });
         let bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
         let run = StoredRun::temporary(StoreReader::new(reader), path.clone()).shared();
-        // Dropping the run deletes its segment.
+        // Dropping the run deletes its segment, unless its rows are held for a run that does not
+        // come to a result from here on.
+        rows.hold(
+            &run,
+            &TransientStoreReceipt {
+                path: path.clone(),
+                rows: run.rows(),
+                bytes,
+                digest,
+                stopped: None,
+            },
+        );
         ensure_not_aborted(abort)?;
-        let (shell, targets, parameters) = run
-            .with_reader(|reader| {
-                // A run that ended with an error returned no result: the segment names it.
-                let mut shell = match shell {
-                    Some(shell) => shell,
-                    None => {
-                        match reader.annotation(rspice_core::engine::TRANSIENT_SHELL_ANNOTATION) {
-                            Some(bytes) => rspice_core::engine::decode_transient_shell(bytes),
-                            None => {
-                                rspice_results::stored_transient::transient_shell(reader.schema())
-                            }
-                        }
-                        .map_err(StoreError::Schema)?
-                    }
-                };
-                let targets = slot_targets(reader, &shell).map_err(StoreError::Schema)?;
-                // The digital and real histories stay in the store: a view reads the window it
-                // shows, and the outputs that read them whole read them back.
-                fill_impulses(reader, &mut shell)?;
-                Ok((shell, targets, instance_parameters(reader)))
-            })
-            .map_err(|error| store_failure(&path, error))?;
+        let (shell, targets, parameters) = read_shell(&run, shell, &path)?;
         let stopped = match stopped {
             Some(SinkStop::DiskFull { .. }) => Some(TransientStoreStop {
                 at: last_time(&run),
@@ -722,7 +722,45 @@ pub(super) struct OutputWindow {
     pub(super) lead: Option<(usize, f64)>,
 }
 
-/// The time of a stored run's last row.
+/// The segment at `path` that `writer` wrote, open for reading.
+fn open_segment(
+    writer: StoreSink<WatchedIo<TemporaryIo>>,
+    path: &std::path::Path,
+) -> Result<SegmentReader<SegmentBytes>, StoreError> {
+    match writer.into_io() {
+        Some(io) => SegmentReader::open(Box::new(io.into_inner().into_file()) as SegmentBytes),
+        None => FileIo::open(path)
+            .map_err(StoreError::from)
+            .and_then(|io| SegmentReader::open(Box::new(io) as SegmentBytes)),
+    }
+}
+
+/// `shell`, or for a run that ended with an error and returned none the one its segment names,
+/// with the run's impulses read, the column each slot of the segment fills, and the instance
+/// parameter each parameter column is.
+fn read_shell(
+    run: &StoredRun,
+    shell: Option<TransientResult>,
+    path: &std::path::Path,
+) -> Result<(TransientResult, Vec<SlotTarget>, Vec<(String, String)>), SimulationError> {
+    run.with_reader(|reader| {
+        let mut shell = match shell {
+            Some(shell) => shell,
+            None => match reader.annotation(rspice_core::engine::TRANSIENT_SHELL_ANNOTATION) {
+                Some(bytes) => rspice_core::engine::decode_transient_shell(bytes),
+                None => rspice_results::stored_transient::transient_shell(reader.schema()),
+            }
+            .map_err(StoreError::Schema)?,
+        };
+        let targets = slot_targets(reader, &shell).map_err(StoreError::Schema)?;
+        // The digital and real histories stay in the store: a view reads the window it shows,
+        // and the outputs that read them whole read them back.
+        fill_impulses(reader, &mut shell)?;
+        Ok((shell, targets, instance_parameters(reader)))
+    })
+    .map_err(|error| store_failure(path, error))
+}
+
 /// Every row of the store into `shell`'s time and saved columns, a chunk at a time, each column
 /// sized for the `rows` once: false, with the rows read so far, once `abort` says to stop.
 fn fill_rows_by_chunk<I: rspice_results_store::SegmentIo>(
@@ -760,6 +798,7 @@ fn fill_rows_by_chunk<I: rspice_results_store::SegmentIo>(
     Ok(true)
 }
 
+/// The time of a stored run's last row.
 fn last_time(run: &StoredRun) -> Option<f64> {
     let last = run.rows().checked_sub(1)?;
     let mut time = [0.0];
@@ -813,7 +852,7 @@ fn discard_segment<W: Send + 'static>(writer: W, path: std::path::PathBuf) {
 /// The run's sink as the engine writes it, except that a run stopped by the reader is not
 /// closed, nor waited for while it closes: its segment is deleted as the run returns, and
 /// closing it writes `END`, a digest of every column, which on a million-device run is seconds
-/// of work thrown away.
+/// of work thrown away. `abort` says so only of a run whose rows nobody takes.
 struct UnclosedOnStop<'a, S: ClosesUnlessStopped> {
     sink: &'a mut S,
     abort: &'a dyn AbortSignal,
@@ -893,6 +932,9 @@ impl<S: ClosesUnlessStopped> rspice_core::result_sink::ResultSink for UnclosedOn
 
 mod assert;
 mod measure;
+mod unfinished;
+
+pub(super) use unfinished::UnfinishedRows;
 
 #[cfg(test)]
 mod tests;

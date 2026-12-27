@@ -201,6 +201,10 @@ impl EngineBridge {
         // A design's `$finish`, `$stop` or `$fatal` ends the run at its
         // accepted point; the result's checks name it.
         let model_scope = super::checks::ModelFinishScope::new(abort);
+        // What the run writes, until it comes to its result: a run stopped or failed at any
+        // point below leaves it to its host.
+        #[cfg(not(target_arch = "wasm32"))]
+        let rows = stored::UnfinishedRows::of(&engine, netlist, config.start_time);
         let tran_result = if let Some(execution) = checkpoint {
             use rspice_core::engine::{
                 TransientCheckpointEncoding, TransientCheckpointStart, TransientCheckpointStream,
@@ -274,6 +278,7 @@ impl EngineBridge {
                     },
                     rspice_core::engine::TransientStartupMode::from_uic(config.uic),
                     &capture_times,
+                    &rows,
                     model_scope.signal(),
                 )?;
                 if !capture_times.is_empty() {
@@ -308,6 +313,7 @@ impl EngineBridge {
                             verdicts.record(&mut converted);
                         }
                         self.publish_wave_files(&wave_files, abort)?;
+                        rows.finished();
                         return Ok(converted);
                     }
                 }
@@ -377,6 +383,8 @@ impl EngineBridge {
             verdicts.record(&mut converted);
         }
         self.publish_wave_files(&wave_files, abort)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        rows.finished();
         Ok(converted)
     }
 

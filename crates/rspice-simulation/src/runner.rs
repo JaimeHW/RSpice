@@ -151,6 +151,11 @@ pub struct SimulationRunner {
     #[cfg(not(target_arch = "wasm32"))]
     live_segment: crate::results_store::LiveSegmentSlot,
 
+    /// Where the running transient leaves the rows it had if it is stopped or fails; none for a
+    /// run that keeps no such rows.
+    #[cfg(not(target_arch = "wasm32"))]
+    partial_transient: Option<crate::partial_transient::PartialTransientSlot>,
+
     /// The files the run's analyses opened for writing, which every engine
     /// its tasks build shares, so a later analysis appends where an earlier
     /// one wrote (LRM 2.4 section 9.5.1.1). A browser task runs on a copy in
@@ -208,6 +213,8 @@ impl SimulationRunner {
             disk_guard: None,
             #[cfg(not(target_arch = "wasm32"))]
             live_segment: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            partial_transient: None,
             hdl_run_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             shared_pool: false,
@@ -298,6 +305,34 @@ impl SimulationRunner {
         let _ = limit;
     }
 
+    /// Whether a transient started from here on that is stopped or fails leaves the rows it had
+    /// for [`Self::take_partial_transient`]. Turned off, one still solving leaves none either. A
+    /// browser run keeps its rows in its worker, and leaves none.
+    pub fn keep_partial_transients(&mut self, keep: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if keep != self.partial_transient.is_some() {
+            self.partial_transient = keep.then(Arc::default);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = keep;
+    }
+
+    /// What the last transient had solved when it was stopped or failed, once: every row it
+    /// accepted, with nothing measured over them. `None` for a task that came to its result, one
+    /// that is no transient, and one that ended before its first row.
+    pub fn take_partial_transient(&self) -> Option<SimulationResult> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.partial_transient
+                .as_ref()?
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+        }
+        #[cfg(target_arch = "wasm32")]
+        None
+    }
+
     /// Pause the tasks started from here on, a run's, at `guard`'s reserve on the drive their
     /// results go to, one guard across all of them; `None` writes them on until the drive fills.
     /// A browser run keeps its results in memory, and writes to no drive.
@@ -328,6 +363,7 @@ impl SimulationRunner {
             self.transient_states = Arc::clone(&run.transient_states);
             self.storage_budget.clone_from(&run.storage_budget);
             self.disk_guard.clone_from(&run.disk_guard);
+            self.keep_partial_transients(run.partial_transient.is_some());
         }
         #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
         self.test_pool.clone_from(&run.test_pool);
@@ -480,6 +516,8 @@ impl SimulationRunner {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.live_segment = Arc::default();
+            // The task let go of finds nobody waiting for its rows.
+            self.partial_transient = None;
         }
         self.engine_log = Arc::new(Mutex::new(EngineLogQueue::default()));
         self.transient_checkpoint = Arc::new(Mutex::new(None));
@@ -665,6 +703,11 @@ impl SimulationRunner {
         let transient_samples = input
             .stream_transient_samples
             .then(|| Arc::clone(&self.transient_samples));
+        // A task before this one that ended late leaves its rows to nobody.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(partial) = &mut self.partial_transient {
+            *partial = Arc::default();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let live_segment = {
             *self.live_segment.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -695,6 +738,11 @@ impl SimulationRunner {
                 storage_budget: self.storage_budget.clone(),
                 disk_guard: self.disk_guard.clone(),
                 live_segment,
+                partial_transient: self
+                    .partial_transient
+                    .as_ref()
+                    .filter(|_| request_is_transient(&request))
+                    .map(crate::partial_transient::PartialTransient::of),
                 hdl_run_files: Some(self.hdl_run_files.clone()),
                 ..RunStreams::default()
             };
@@ -754,6 +802,7 @@ impl SimulationRunner {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for SimulationRunner {
     fn drop(&mut self) {
+        self.partial_transient = None;
         self.abort();
     }
 }
@@ -939,6 +988,19 @@ pub(in crate::runner) fn request_asked_for_verbose(request: &SimulationRequest) 
     }
 }
 
+/// Whether `request` is one transient, whose rows are the whole of its result.
+#[cfg(not(target_arch = "wasm32"))]
+fn request_is_transient(request: &SimulationRequest) -> bool {
+    match request {
+        SimulationRequest::Config(config) => {
+            matches!(config.as_ref(), AnalysisConfig::Transient(_))
+        }
+        SimulationRequest::Spec { spec, .. } => {
+            matches!(spec.as_ref(), AnalysisSpec::Transient { .. })
+        }
+    }
+}
+
 /// Everything a run publishes while it is still running, other than progress.
 ///
 /// One parameter rather than four: the two observers exist for the browser
@@ -971,6 +1033,9 @@ pub(in crate::runner) struct RunStreams {
     /// Where the run's transients name the segment they write while they write it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::runner) live_segment: Option<crate::results_store::LiveSegmentSlot>,
+    /// Where the run's transient leaves the rows it had if it is stopped or fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::runner) partial_transient: Option<crate::partial_transient::PartialTransient>,
     /// The record of the files the run's analyses wrote, shared by every
     /// engine the task builds; `None` gives the task one of its own.
     pub(in crate::runner) hdl_run_files: Option<rspice_core::config::HdlRunFiles>,
@@ -1443,6 +1508,8 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         disk_guard,
         #[cfg(not(target_arch = "wasm32"))]
         live_segment,
+        #[cfg(not(target_arch = "wasm32"))]
+        partial_transient,
         hdl_run_files,
     } = streams;
 
@@ -1478,6 +1545,9 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
     // The run's transients name the segment they write, for the host to draw from while they run.
     #[cfg(not(target_arch = "wasm32"))]
     let _live_segment = live_segment.map(crate::results_store::install_live_segment);
+    // And leave it their rows if they end without a result.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _partial_transient = partial_transient.map(crate::partial_transient::install);
 
     #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
     if let Some(task) = &trace {

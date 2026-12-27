@@ -636,6 +636,212 @@ fn stop_pressed_as_the_solve_ends_stops_the_run_before_it_is_read_back() {
     assert!(!segment.exists(), "{} is left behind", segment.display());
 }
 
+/// Stops its run at the first accepted point at `at` seconds or later, and keeps how many
+/// points it saw and the time of the last.
+struct StopAt {
+    at: f64,
+    seen: std::sync::Mutex<(usize, f64)>,
+}
+
+impl StopAt {
+    fn time(at: f64) -> Self {
+        Self {
+            at,
+            seen: std::sync::Mutex::new((0, 0.0)),
+        }
+    }
+
+    fn seen(&self) -> (usize, f64) {
+        *self.seen.lock().unwrap()
+    }
+}
+
+impl AbortSignal for StopAt {
+    fn is_aborted(&self) -> bool {
+        self.seen().1 >= self.at
+    }
+
+    fn observe_transient_sample(&self, sample: rspice_core::abort_signal::TransientSample<'_>) {
+        let mut seen = self.seen.lock().unwrap();
+        *seen = (seen.0 + 1, sample.time);
+    }
+}
+
+/// Run `deck` for a host that takes the rows of a run that ends early: what the run returned,
+/// and what it left the host.
+fn run_for_host(
+    deck: &str,
+    config: &TransientAnalysisConfig,
+    abort: &dyn AbortSignal,
+) -> (
+    Result<SimulationResult, SimulationError>,
+    Option<SimulationResult>,
+) {
+    let slot = crate::partial_transient::PartialTransientSlot::default();
+    let installed =
+        crate::partial_transient::install(crate::partial_transient::PartialTransient::of(&slot));
+    let result =
+        EngineBridge::new().run_with_abort(&AnalysisConfig::Transient(config.clone()), deck, abort);
+    drop(installed);
+    let left = slot.lock().unwrap().take();
+    (result, left)
+}
+
+/// The host of a run that is stopped gets every row the run accepted, sample for sample, over
+/// the output window, in a segment closed where the run stopped: the last, unfinished chunk
+/// included, and nothing measured over the part it solved.
+#[test]
+fn a_stopped_run_leaves_its_host_every_row_it_accepted() {
+    for start_time in [0.0, 33.3e-6] {
+        let config = config(300e-6, start_time, None);
+        let stop = StopAt::time(150e-6);
+        let (result, left) = run_for_host(DECK, &config, &stop);
+        assert!(
+            matches!(result, Err(SimulationError::Aborted)),
+            "the run says it was stopped, got {:?}",
+            result.map(|_| "a result")
+        );
+        let Some(SimulationResult::Transient {
+            time,
+            waveforms,
+            measurements,
+            store: Some(receipt),
+            ..
+        }) = left
+        else {
+            panic!("start {start_time:e}: no rows of {:?}", stop.seen());
+        };
+        let (seen, last) = stop.seen();
+        assert_eq!(receipt.rows, seen as u64);
+        assert!(receipt.digest.is_some(), "the segment is closed");
+        assert!(measurements.is_empty());
+        let (
+            SimulationResult::Transient {
+                time: whole,
+                waveforms: expected,
+                ..
+            },
+            ..,
+        ) = in_memory(&EngineBridge::new(), DECK, &config)
+        else {
+            panic!("a transient");
+        };
+        let times = time.read_whole().unwrap();
+        assert_eq!(times.last().copied(), Some(last));
+        assert!(
+            times.len() > 10 && times.len() < whole.len(),
+            "{}",
+            times.len()
+        );
+        assert_eq!(
+            bits(&times),
+            bits(&whole.read_whole().unwrap()[..times.len()])
+        );
+        assert_eq!(waveforms.len(), expected.len());
+        for (name, waveform) in &waveforms {
+            assert_eq!(
+                bits(&waveform.y_values.read_whole().unwrap()),
+                bits(&expected[name].y_values.read_whole().unwrap()[..times.len()]),
+                "{name}"
+            );
+        }
+        let path = receipt.path;
+        assert!(path.exists());
+        drop((time, waveforms));
+        assert!(!path.exists(), "the last waveform took its segment with it");
+    }
+}
+
+/// A run that fails leaves its host the rows up to the failure, the last point before it
+/// included: here a load with no operating point once its supply passes 1 V.
+#[test]
+fn a_run_that_fails_leaves_its_host_the_rows_up_to_the_failure() {
+    const FAILS: &str = "a load without a solution above 1 V
+V1 in 0 PULSE(0 3.3 50u 100u 100u 100u 400u)
+R1 in out 20
+Bload out 0 I = V(out) > 1 ? 1 : 0
+.tran 0.1u 300u
+.end
+";
+    let watch = StopAt::time(f64::INFINITY);
+    let (result, left) = run_for_host(FAILS, &config(300e-6, 0.0, None), &watch);
+    assert!(
+        !matches!(result, Ok(_) | Err(SimulationError::Aborted)),
+        "the run fails, got {:?}",
+        result.map(|_| "a result")
+    );
+    let Some(SimulationResult::Transient {
+        time,
+        waveforms,
+        store: Some(receipt),
+        ..
+    }) = left
+    else {
+        panic!("the host gets the rows");
+    };
+    let (seen, last) = watch.seen();
+    assert_eq!(receipt.rows, seen as u64);
+    assert!(receipt.digest.is_some(), "the segment is closed");
+    assert_eq!(time.read_whole().unwrap().last().copied(), Some(last));
+    // The supply passes 1 V 1/3.3 of the way up its 100 us edge.
+    let edge = 50e-6 + 100e-6 / 3.3;
+    assert!((last - edge).abs() < 1e-6, "the last row is at {last:e} s");
+    let supply = waveforms["IN"].y_values.read_whole().unwrap();
+    assert!((supply.last().unwrap() - 1.0).abs() < 0.05, "{supply:?}");
+}
+
+/// Stop pressed as the solve ends, before the run is read back: the host gets the whole run,
+/// and Stop still waits for no read-back.
+#[test]
+fn a_run_stopped_as_its_solve_ends_leaves_its_host_the_whole_run() {
+    let stop = std::sync::Arc::new(rspice_core::abort_signal::AtomicAbort::new());
+    let pressed = std::sync::Arc::clone(&stop);
+    AFTER_SOLVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_: &std::path::Path| pressed.set()));
+    });
+    READ_BACKS.with(|count| count.set(0));
+    let config = config(300e-6, 0.0, None);
+    let (result, left) = run_for_host(DECK, &config, &*stop);
+    AFTER_SOLVE.with(|hook| *hook.borrow_mut() = None);
+    assert!(matches!(result, Err(SimulationError::Aborted)));
+    assert_eq!(READ_BACKS.with(std::cell::Cell::get), 0);
+    let Some(SimulationResult::Transient { time, .. }) = left else {
+        panic!("the host gets the rows");
+    };
+    let (_, _, whole) = in_memory(&EngineBridge::new(), DECK, &config);
+    assert_eq!(bits(&time.read_whole().unwrap()), bits(&whole));
+}
+
+/// A host that let go of its run gets nothing, and the run leaves no segment.
+#[test]
+fn a_stopped_run_whose_host_let_go_of_it_leaves_no_segment() {
+    let segment = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let written = std::sync::Arc::clone(&segment);
+    AFTER_SOLVE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |path: &std::path::Path| {
+            *written.lock().unwrap() = Some(path.to_path_buf());
+        }));
+    });
+    let slot = crate::partial_transient::PartialTransientSlot::default();
+    let installed =
+        crate::partial_transient::install(crate::partial_transient::PartialTransient::of(&slot));
+    drop(slot);
+    let result = EngineBridge::new().run_with_abort(
+        &AnalysisConfig::Transient(config(300e-6, 0.0, None)),
+        DECK,
+        &StopAt::time(150e-6),
+    );
+    drop(installed);
+    AFTER_SOLVE.with(|hook| *hook.borrow_mut() = None);
+    assert!(matches!(result, Err(SimulationError::Aborted)));
+    let segment = segment
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the run had a segment");
+    assert!(!segment.exists(), "{} is left behind", segment.display());
+}
+
 /// A sink that keeps how each run it was given ended, and whether its close was told the run
 /// had been stopped.
 #[derive(Default)]
