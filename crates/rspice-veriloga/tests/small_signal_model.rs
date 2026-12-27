@@ -569,6 +569,26 @@ fn opposing_charge_gains_retain_a_smaller_capacitance_in_both_apis() {
 }
 
 #[test]
+fn opposing_terms_cannot_hide_a_capacitance_on_an_otherwise_active_row() {
+    for (suffix, expected) in [("+ddt(V(b))", 1e-20), ("+1e-20*ddt(V(a))", 2e-20)] {
+        let body = format!("I(a)<+ddt(V(a))+1e-20*ddt(V(a))-ddt(V(a)){suffix};");
+        let fixture = Fixture::two_terminal(&body);
+        let mut c = 0.;
+        fixture
+            .device()
+            .try_stamp_reactive(fixture.bias, |r, col, v| {
+                if (r, col) == (0, 0) {
+                    c += v;
+                }
+            })
+            .unwrap();
+        assert_eq!(c, expected);
+        let ac = fixture.measured(&[1. / TAU]);
+        assert_eq!(ac[0][&(0, 0)], Complex64::new(0., expected));
+    }
+}
+
+#[test]
 fn overflowing_probe_retries_a_representable_transfer() {
     let body = "I(a,b)<+1e280*ddt(V(a,b));";
     let y = Fixture::two_terminal(body).measured(&[1.0]);

@@ -9280,6 +9280,9 @@ impl VerilogADevice {
             #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
             wasm,
         )?;
+        if let Some(tape) = vm.context.small_signal_tape.as_deref_mut() {
+            tape.finish_entry(true);
+        }
         let multiplicity = vm.context.multiplicity;
         let mut entries = structural.to_vec();
         let mut values: Vec<Option<f64>> = Vec::new();
@@ -9324,6 +9327,9 @@ impl VerilogADevice {
                                 entry: mapped.jacobian_idx,
                             },
                         )?;
+                        if let Some(tape) = vm.context.small_signal_tape.as_deref_mut() {
+                            tape.finish_entry(false);
+                        }
                         values[mapped.jacobian_idx] = Some(value);
                         value
                     }
@@ -13069,7 +13075,7 @@ impl VerilogADevice {
             device.context.small_signal_tape =
                 Some(Box::new(SmallSignalTape::new(seed, cut_capacity)));
             let entries = Self::run_noise_gains(device, gains);
-            let tape = *device
+            let mut tape = *device
                 .context
                 .small_signal_tape
                 .take()
@@ -13078,6 +13084,7 @@ impl VerilogADevice {
             if let Some(error) = tape.error {
                 return Err(error);
             }
+            tape.finish_entry(true);
             cut_capacity = tape.cuts.len();
             if let Some(record) = device.periodic_operator_record() {
                 let first = into_operators.get_or_insert_with(|| record.noise_partials.clone());

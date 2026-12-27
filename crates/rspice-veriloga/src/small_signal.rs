@@ -191,6 +191,11 @@ pub struct SmallSignalTape {
     seed: Seed,
     /// Each cut the run evaluated, in order, with the tangent it was given.
     pub(crate) cuts: Vec<(Cut, f64)>,
+    /// Calls made by the assignment pass can reach any matrix entry.
+    /// Calls local to two different Jacobian programs cannot cancel.
+    shared_drives: usize,
+    entry_start: usize,
+    summed_drives: bool,
     /// The first failure a cut met. A helper cannot return an error, so it
     /// records one here and returns zero; the run reports it.
     pub(crate) error: Option<VmError>,
@@ -224,6 +229,9 @@ impl SmallSignalTape {
         Self {
             seed,
             cuts: Vec::with_capacity(capacity),
+            shared_drives: 0,
+            entry_start: 0,
+            summed_drives: false,
             error: None,
             origins: Vec::new(),
             circular_blocker: None,
@@ -320,6 +328,25 @@ impl SmallSignalTape {
             ));
         }
         self.cut(Cut::Integral(Some(slot)), derivative)
+    }
+
+    /// A nonzero group result can still hide a term between two larger,
+    /// opposing ones. Count only simultaneously driven calls. Thousands of
+    /// independent single-charge entries can still use one class probe.
+    pub(crate) fn finish_entry(&mut self, shared: bool) {
+        if self.summed_drives || !matches!(self.seed, Seed::Zero) {
+            return;
+        }
+        let count = self.cuts[self.entry_start..]
+            .iter()
+            .filter(|(_, input)| *input != 0.0)
+            .take(3)
+            .count();
+        self.summed_drives = self.shared_drives + count >= 3;
+        if shared {
+            self.shared_drives = count;
+        }
+        self.entry_start = self.cuts.len();
     }
 
     /// Record a cut and return its seeded output.
@@ -455,6 +482,8 @@ enum Dynamics {
     },
 }
 
+type EntryTerms = Vec<(usize, f64)>;
+
 /// One transfer class of a [`Dynamics::Flat`] linearization.
 #[derive(Clone, Debug)]
 struct FlatClass {
@@ -464,7 +493,7 @@ struct FlatClass {
     /// itself would be, even where its output is then multiplied by zero.
     reached: bool,
     /// `K_k`: (entry, value).
-    terms: Vec<(usize, f64)>,
+    terms: EntryTerms,
 }
 
 /// Per-thread room for one frequency point: each class's transfer, a nested
@@ -905,29 +934,31 @@ impl SmallSignalDynamics {
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
         base: &Run,
         class: Cut,
-    ) -> Result<(Vec<(usize, f64)>, bool), VmError> {
+    ) -> Result<(EntryTerms, bool), VmError> {
         let cuts = &base.tape.cuts;
         let driven = |&(cut, input): &(Cut, f64)| cut.same_transfer(class) && input != 0.0;
         if !cuts.iter().any(driven) {
             return Ok((Vec::new(), false));
         }
-        let inputs: Box<[_]> = cuts
-            .iter()
-            .map(|&(cut, input)| {
-                if cut.same_transfer(class) {
-                    input * Self::WIDE
-                } else {
-                    0.0
+        if !base.tape.summed_drives || cuts.iter().filter(|cut| driven(cut)).nth(2).is_none() {
+            let inputs: Box<[_]> = cuts
+                .iter()
+                .map(|&(cut, input)| {
+                    if cut.same_transfer(class) {
+                        input * Self::WIDE
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            if inputs.iter().all(|input| input.is_finite())
+                && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
+            {
+                let terms = Self::differences(&base.entries, &probe.entries, Self::WIDE);
+                let nested = probe.moves_input(base);
+                if !terms.is_empty() || nested {
+                    return Ok((terms, nested));
                 }
-            })
-            .collect();
-        if inputs.iter().all(|input| input.is_finite())
-            && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
-        {
-            let terms = Self::differences(&base.entries, &probe.entries, Self::WIDE);
-            let nested = probe.moves_input(base);
-            if !terms.is_empty() || nested {
-                return Ok((terms, nested));
             }
         }
 
