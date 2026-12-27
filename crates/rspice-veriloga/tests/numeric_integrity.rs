@@ -1111,6 +1111,8 @@ mod derivative_domains {
             "s=V(a); t=s>0 && s<5 ? s : 0; s=1;",
             "s=V(a); t=s<=0 || s>=5 ? 0 : s; s=1;",
             "s=max(0,V(a)); t=(s+0)*(1+V(y)); s=1;",
+            "t=max(0,V(a))+V(a)-V(a);",
+            "t=V(y)+max(0,V(a))-V(y);",
         ] {
             // The second equation also exercises a plan without a CFG prelude.
             for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
@@ -1134,6 +1136,22 @@ mod derivative_domains {
                     check(&mut dev, -1.0, 0.0, 0.0, &source);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cancellation_proof_preserves_a_rounded_sum() {
+        for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y;
+                 analog begin I(y)<+sqrt(max(0,V(a))+V(y)-V(y)); {extra} end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 4., 2., 0.25, &source);
+            // The rounded sum loses 4 here. Retain the singular partial
+            // instead of rewriting the radicand to max(0,V(a)).
+            dev.set_analysis_type(0);
+            assert!(dev.try_stamp(&[4., 1e30], |_, _, _| {}, |_, _| {}).is_err());
         }
     }
 

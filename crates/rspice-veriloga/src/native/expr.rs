@@ -5240,8 +5240,26 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             {
                 Ok(Flat::Unequal(*left, *right))
             }
+            HirExprKind::Binary { op, left, right } if op == "Sub" => {
+                let sum = match &self.expression(*left)?.kind {
+                    HirExprKind::Binary { op, left, right } if op == "Add" => Some((*left, *right)),
+                    _ => None,
+                };
+                let same = |a, b| {
+                    let (Ok(a), Ok(b)) = (self.expression(a), self.expression(b)) else {
+                        return false;
+                    };
+                    matches!(
+                        a.kind,
+                        HirExprKind::Identifier { .. }
+                            | HirExprKind::BranchAccess { .. }
+                            | HirExprKind::NamedBranchAccess { .. }
+                    ) && a.kind == b.kind
+                };
+                Flat::difference(*left, *right, sum, same, visit)
+            }
             HirExprKind::Binary { op, left, right }
-                if matches!(op.as_str(), "Add" | "Sub" | "Div" | "Pow" | "Mod") =>
+                if matches!(op.as_str(), "Add" | "Div" | "Pow" | "Mod") =>
             {
                 let l = visit(*left)?;
                 if matches!(l, Flat::Never) {

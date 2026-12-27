@@ -324,6 +324,38 @@ impl<T> Flat<T> {
         }
     }
 
+    /// Prove a repeated read cancels without rewriting the arithmetic.
+    /// In (x + y) - y the rounded sum can lose x. A moving y is safe
+    /// only where x is locally zero, even when the result itself is zero.
+    pub(crate) fn difference<E>(
+        left: T,
+        right: T,
+        sum: Option<(T, T)>,
+        same: impl Fn(T, T) -> bool,
+        mut visit: impl FnMut(T) -> Result<Self, E>,
+    ) -> Result<Self, E>
+    where
+        T: Copy,
+    {
+        if same(left, right) {
+            return Ok(Self::Always);
+        }
+        let residual = match sum {
+            Some((a, b)) if same(b, right) => Some(a),
+            Some((a, b)) if same(a, right) => Some(b),
+            _ => None,
+        };
+        let a = visit(residual.unwrap_or(left))?;
+        if matches!(a, Self::Never) {
+            return Ok(a);
+        }
+        let b = visit(right)?;
+        Ok(a.both(match residual {
+            Some(x) => b.either(Self::Zero(x)),
+            None => b,
+        }))
+    }
+
     /// If both factors are constant on this axis, so is their product.
     /// To suppress a *moving* factor, the zero factor must instead be
     /// locally constant on all axes, including in scalar differentiation.

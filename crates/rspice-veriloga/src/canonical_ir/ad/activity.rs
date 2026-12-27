@@ -289,9 +289,30 @@ impl Proof<'_> {
                 return Flat::product(left, right, live, |id, dir| self.visit(id, dir, budget, at));
             }
             CfgValueKind::Binary {
+                op: CfgBinaryOp::Sub,
+                left,
+                right,
+            } => {
+                let sum = match source.value(left).kind {
+                    CfgValueKind::Binary {
+                        op: CfgBinaryOp::Add,
+                        left,
+                        right,
+                    } => Some((left, right)),
+                    _ => None,
+                };
+                let Ok(proof) = Flat::difference(
+                    left,
+                    right,
+                    sum,
+                    |a, b| a == b,
+                    |v| Ok::<_, std::convert::Infallible>(self.visit(v, live, budget, at)),
+                );
+                return proof;
+            }
+            CfgValueKind::Binary {
                 op:
                     CfgBinaryOp::Add
-                    | CfgBinaryOp::Sub
                     | CfgBinaryOp::Div
                     | CfgBinaryOp::Pow
                     | CfgBinaryOp::Mod

@@ -5250,11 +5250,23 @@ pub mod autodiff {
                 a,
                 b,
             ) => Flat::Unequal(a, b),
-            Node::Binary(
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div | BinaryOp::Pow | BinaryOp::Mod,
-                a,
-                b,
-            )
+            Node::Binary(BinaryOp::Sub, left, right) => {
+                let sum = match *arena.node(left) {
+                    Node::Binary(BinaryOp::Add, a, b) => Some((a, b)),
+                    _ => None,
+                };
+                let same = |a, b| {
+                    matches!(
+                        arena.node(a),
+                        Node::Voltage(..) | Node::BranchCurrent(_) | Node::Var(_)
+                    ) && arena.node(a) == arena.node(b)
+                };
+                let Ok(proof) = Flat::difference(left, right, sum, same, |v| {
+                    Ok::<_, std::convert::Infallible>(visit(v))
+                });
+                proof
+            }
+            Node::Binary(BinaryOp::Add | BinaryOp::Div | BinaryOp::Pow | BinaryOp::Mod, a, b)
             | Node::Call {
                 argc: 2,
                 a: Some(a),
