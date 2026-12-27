@@ -531,6 +531,7 @@ impl FilterPlan {
         if self.laplace.is_empty() {
             return;
         }
+        ext.has_laplace = true;
         let n = self.laplace.len();
         let orders = self.laplace.iter().map(|s| s.order).sum::<usize>();
         let width = 2

@@ -63,6 +63,7 @@ pub(super) struct StateFileExtensions {
     pub uses_point_analog_tasks: bool,
     pub uses_histories: bool,
     pub reusable_rollback: bool,
+    pub has_laplace: bool,
     pub uses_initialization: bool,
     pub params_visibility: &'static str,
     pub support_types: String,
@@ -113,6 +114,7 @@ impl Default for StateFileExtensions {
             uses_point_analog_tasks: false,
             uses_histories: false,
             reusable_rollback:false,
+            has_laplace: false,
             uses_initialization: false,
             params_visibility: "pub",
             support_types: String::new(),
@@ -733,6 +735,14 @@ impl Default for ParameterContext {
         .iter()
         .fold(0usize, |n, (_, (_, width))| n.saturating_add(*width))
         .saturating_add(extensions.rollback_flag_count);
+    // A zero-order Laplace filter still takes the value cursor by mutable
+    // reference. Otherwise an empty column is neither filled nor consumed.
+    let values_mut = if rollback_value_count != 0 || extensions.has_laplace {
+        "mut "
+    } else {
+        ""
+    };
+    let flags_mut = if rollback_flag_count != 0 { "mut " } else { "" };
     out.push_str(
         "    #[doc(hidden)]\n    pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {\n",
     );
@@ -752,7 +762,7 @@ impl Default for ParameterContext {
         writeln!(out, "        values.reserve({rollback_value_count});").unwrap();
     } else {
         out.push_str(&format!(
-            "        let mut values = Vec::with_capacity({rollback_value_count});\n"
+            "        let {values_mut}values = Vec::with_capacity({rollback_value_count});\n"
         ));
     }
     for (field, (_, width)) in value_fields {
@@ -773,7 +783,7 @@ impl Default for ParameterContext {
         writeln!(out,"        let mut flags=std::mem::take(&mut state.flags);\n        flags.clear();\n        flags.reserve({rollback_flag_count});").unwrap();
     } else {
         out.push_str(&format!(
-            "        let mut flags = Vec::with_capacity({rollback_flag_count});\n"
+            "        let {flags_mut}flags = Vec::with_capacity({rollback_flag_count});\n"
         ));
     }
     for (field, (_, width)) in flag_fields {
@@ -834,7 +844,11 @@ impl Default for ParameterContext {
     if idtmod_state_count > 0 {
         out.push_str("        self.idtmod_state.clone_from_slice(&state.idtmod);\n");
     }
-    out.push_str("        let mut rollback_values = state.values.as_slice();\n");
+    writeln!(
+        out,
+        "        let {values_mut}rollback_values = state.values.as_slice();"
+    )
+    .unwrap();
     for (field, (kind, width)) in value_fields {
         if width != 0 {
             writeln!(out, "        let (field, remaining) = rollback_values.split_at(Self::{kind}_STATE_COUNT);\n        self.stamp_state.{field}.copy_from_slice(field);\n        rollback_values = remaining;").unwrap();
@@ -847,7 +861,11 @@ impl Default for ParameterContext {
             ));
         }
     }
-    out.push_str("        let mut rollback_flags = state.flags.as_slice();\n");
+    writeln!(
+        out,
+        "        let {flags_mut}rollback_flags = state.flags.as_slice();"
+    )
+    .unwrap();
     for (field, (kind, width)) in flag_fields {
         if width != 0 {
             writeln!(out, "        let (field, remaining) = rollback_flags.split_at(Self::{kind}_STATE_COUNT);\n        self.stamp_state.{field}.copy_from_slice(field);\n        rollback_flags = remaining;").unwrap();
