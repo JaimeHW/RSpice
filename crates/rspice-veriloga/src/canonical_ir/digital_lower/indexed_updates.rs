@@ -30,7 +30,7 @@ impl ProcessLowerer<'_> {
         self.scopes.pop();
     }
 
-    fn capture_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
+    pub(super) fn capture_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
         match target {
             DigitalLValue::Identifier { .. } | DigitalLValue::PartSelect { .. } => {}
             DigitalLValue::BitSelect { index, .. } => self.capture_coordinate(block, index),

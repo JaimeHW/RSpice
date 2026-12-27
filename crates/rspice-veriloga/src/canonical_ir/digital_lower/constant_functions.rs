@@ -217,6 +217,19 @@ pub(super) fn lower(
     if reached.is_empty() {
         return Ok(ConstantRoutines::default());
     }
+    if let Some(function) = reached.iter().find(|f| {
+        f.arguments
+            .iter()
+            .any(|a| a.direction != crate::ast::PortDirection::Input)
+    }) {
+        return Err(vec![DigitalLoweringDiagnostic::refusal(
+            format!(
+                "constant calls require input arguments only, but `{}` has an output or inout",
+                function.name
+            ),
+            function.span.into(),
+        )]);
+    }
     let analyzed: Vec<_> = reached
         .into_iter()
         .map(|routine| AnalyzedDigitalRoutine {

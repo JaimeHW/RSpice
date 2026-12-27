@@ -2048,9 +2048,9 @@ pub struct DigitalEvalScratch {
     /// Outputs of the system calls this activation made, by call node, read
     /// back by `DigitalCallOutput` in the same block.
     call_outputs: Vec<(ValueId, Vec<DigitalScalar>)>,
-    /// The outputs of the task whose call last resumed, read back by
-    /// `DigitalRoutineOutput`, and whether it completed.
+    /// The last returning routine's copy-outs, read by `DigitalRoutineOutput`.
     routine_outputs: Vec<DigitalScalar>,
+    /// Only task enables may be disabled instead of completing.
     routine_completed: bool,
     /// Value tables of the callers of the running function, innermost last,
     /// and spares for the next function call to take.
@@ -2870,6 +2870,14 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                             detail: "a task was called as a function",
                         })?;
                 let value = self.load(id, result)?;
+                if routine.outputs().next().is_some() {
+                    let mut outputs = std::mem::take(&mut self.scratch.routine_outputs);
+                    outputs.clear();
+                    for param in routine.outputs() {
+                        outputs.push(self.load(id, param)?);
+                    }
+                    self.scratch.routine_outputs = outputs;
+                }
                 let callee = std::mem::replace(&mut self.scratch.table, table);
                 self.scratch.spare_tables.push(callee);
                 self.scratch.call_outputs.truncate(call_outputs);

@@ -1417,8 +1417,8 @@ pub enum CfgValueKind {
         routine: super::digital::DigitalRoutineId,
         args: Vec<ValueId>,
     },
-    /// Output `index` of the task whose call resumed this block, in the
-    /// task's output order. Read before the block suspends or calls again.
+    /// Output `index` of the returning task or function, in formal order.
+    /// Read every output before the caller suspends or calls again.
     DigitalRoutineOutput {
         index: u32,
     },

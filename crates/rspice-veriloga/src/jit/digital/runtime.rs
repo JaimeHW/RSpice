@@ -259,6 +259,7 @@ pub(crate) enum Pending {
     CallFunction {
         routine: DigitalRoutineId,
         inputs: Vec<DigitalScalar>,
+        copy_out: bool,
         call: ValueId,
         continuation: u32,
     },
@@ -867,6 +868,7 @@ enum Saved<'r> {
     Function {
         frame: Frame<'r>,
         call: ValueId,
+        copy_out: bool,
         continuation: u32,
         call_outputs: usize,
     },
@@ -1432,6 +1434,7 @@ fn drive<'r>(
                 Pending::CallFunction {
                     routine,
                     inputs,
+                    copy_out,
                     call,
                     continuation,
                 },
@@ -1441,6 +1444,7 @@ fn drive<'r>(
                 frames.push(Saved::Function {
                     frame,
                     call,
+                    copy_out,
                     continuation,
                     call_outputs,
                 });
@@ -1502,6 +1506,7 @@ fn return_from_routine<'r>(
         Saved::Function {
             mut frame,
             call,
+            copy_out,
             continuation,
             call_outputs,
         } => {
@@ -1513,6 +1518,14 @@ fn return_from_routine<'r>(
                     detail: "a task was called as a function",
                 })?;
             let value = context.load(id, result)?;
+            if copy_out {
+                let mut outputs = std::mem::take(&mut context.scratch.routine_outputs);
+                outputs.clear();
+                for param in routine.outputs() {
+                    outputs.push(context.load(id, param)?);
+                }
+                context.scratch.routine_outputs = outputs;
+            }
             context.swap_frame(&mut frame);
             context.release(frame);
             context.scratch.call_outputs.truncate(call_outputs);

@@ -5643,6 +5643,7 @@ impl ProcessLowerer<'_> {
         }) {
             return DigitalWait::Event(self.sensitivity_terms(&event.sensitivity, guarded));
         }
+        self.calls.observing = true;
         let expressions = terms.iter().map(|term| {
             let mut reads = BTreeSet::new();
             collect_expression_reads(&term.signal, &mut reads);
@@ -5697,6 +5698,7 @@ impl ProcessLowerer<'_> {
                 }),
             }
         }).collect();
+        self.calls.observing = false;
         DigitalWait::Expressions(expressions)
     }
 

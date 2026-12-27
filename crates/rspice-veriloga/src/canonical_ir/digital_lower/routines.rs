@@ -1056,18 +1056,55 @@ impl ProcessLowerer<'_> {
             );
             return self.unknown(result.width().max(1));
         }
+        // IEEE 1800-2017 section 13.4 permits copy-out on a procedural
+        // function call. Capture the coordinates of each target at entry.
+        // An inout reads and writes the very same selected storage, even
+        // if the callee or a different output changes its index.
         let mut args = Vec::with_capacity(call.args.len());
-        for ((_, shape), argument) in signature.params.iter().zip(&call.args) {
-            args.push(self.routine_argument(block, *shape, argument));
+        let mut outputs = Vec::new();
+        for ((direction, shape), argument) in signature.params.iter().zip(&call.args) {
+            if *direction == PortDirection::Input {
+                args.push(self.routine_argument(block, *shape, argument));
+                continue;
+            }
+            if self.constant_expression || self.calls.observing || self.calls.stack.is_empty() {
+                self.error(format!("function `{}` with output or inout arguments requires a procedural context",call.name),call.span);
+                return self.unknown(result.width().max(1));
+            }
+            let Some(mut target) =
+                crate::semantic::digital_routines::expression_as_lvalue(argument)
+            else {
+                self.error(
+                    "an output or inout argument must name variable storage",
+                    argument.span(),
+                );
+                if !outputs.is_empty() {
+                    self.scopes.pop();
+                }
+                return self.unknown(result.width().max(1));
+            };
+            if outputs.is_empty() {
+                self.scopes.push(Vec::new());
+            }
+            self.capture_selectors(block, &mut target);
+            if *direction == PortDirection::Inout {
+                args.push(self.routine_argument(block, *shape, &target.read_expression()));
+            }
+            outputs.push((*shape, target));
         }
-        self.builder.push(
+        let returned = self.builder.push(
             block,
             result.value_type(),
             CfgValueKind::DigitalCall {
                 routine: signature.id,
                 args,
             },
-        )
+        );
+        if !outputs.is_empty() {
+            self.copy_back(block, &outputs);
+            self.scopes.pop();
+        }
+        returned
     }
 
     /// A task enable (section 10.2.2): copy the inputs in, suspend the frame
@@ -1148,14 +1185,36 @@ impl ProcessLowerer<'_> {
             },
         );
         self.builder.seal_block(copy);
-        for (index, (shape, target)) in outputs.iter().enumerate() {
-            let value = self.builder.push(
-                copy,
-                shape.value_type(),
-                CfgValueKind::DigitalRoutineOutput {
-                    index: index as u32,
-                },
-            );
+        self.copy_back(copy, &outputs);
+        self.builder.set_terminator(
+            copy,
+            CfgTerminator::Jump {
+                target: join,
+                args: Vec::new(),
+            },
+        );
+        self.builder.seal_block(join);
+        join
+    }
+
+    /// The return buffer belongs to the most recent completed routine.
+    /// Snapshot it into SSA before writing any target. Evaluating a task
+    /// target can itself call another function with output arguments.
+    fn copy_back(&mut self, copy: BlockId, outputs: &[(RoutineShape, DigitalLValue)]) {
+        let values: Vec<_> = outputs
+            .iter()
+            .enumerate()
+            .map(|(index, (shape, _))| {
+                self.builder.push(
+                    copy,
+                    shape.value_type(),
+                    CfgValueKind::DigitalRoutineOutput {
+                        index: index as u32,
+                    },
+                )
+            })
+            .collect();
+        for ((shape, target), value) in outputs.iter().zip(values) {
             let value = if shape.real == self.lvalue_is_real(target) {
                 value
             } else if shape.real {
@@ -1186,14 +1245,5 @@ impl ProcessLowerer<'_> {
             };
             self.write(copy, target, value, false);
         }
-        self.builder.set_terminator(
-            copy,
-            CfgTerminator::Jump {
-                target: join,
-                args: Vec::new(),
-            },
-        );
-        self.builder.seal_block(join);
-        join
     }
 }

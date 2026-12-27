@@ -41,6 +41,9 @@ pub(super) struct ScopeFrame {
 /// so a lowered process's tables append to the plan unchanged.
 #[derive(Default)]
 pub(super) struct CallTables {
+    /// Event expressions and observer arguments are re-evaluated outside
+    /// the activation that registered them. They cannot perform copy-out.
+    pub observing: bool,
     pub icarus_extensions: bool,
     pub scope_base: u32,
     pub site_base: u32,
@@ -1015,10 +1018,12 @@ impl ProcessLowerer<'_> {
         let mut operands = Vec::new();
         let enclosing_nets = std::mem::take(&mut self.calls.pending_nets);
         let mut arguments = Vec::with_capacity(task.args.len());
+        self.calls.observing = true;
         for argument in &task.args {
             let argument = self.input_argument(entry, argument, &mut operands, kind.formats());
             arguments.push(argument);
         }
+        self.calls.observing = false;
         self.builder.push(
             entry,
             CfgValueType::Effect,

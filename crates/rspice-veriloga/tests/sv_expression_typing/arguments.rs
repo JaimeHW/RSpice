@@ -243,3 +243,167 @@ fn refused(source: &str, expected: &str, language: rspice_veriloga::ast::SourceL
         "{source}\n{err}"
     );
 }
+
+#[test]
+fn package_function_returns_and_copies_out_in_formal_order() {
+    let src = r#"package p;
+        function automatic int change(input int delta=4, output logic [7:0] old, inout logic [7:0] value);
+            old=value;
+            value=value+delta;
+            return value*2;
+        endfunction
+    endpackage
+    module m;
+        import p::*;
+        logic [7:0] data,previous,total,overlap,second;
+        initial begin
+            data=3;
+            total=change(.value(data),.old(previous));
+            overlap=4;
+            second=p::change(5,.value(overlap),.old(overlap));
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["data", "previous", "total", "overlap", "second"]),
+        ["00000111", "00000011", "00001110", "00001001", "00010010"]
+    );
+}
+
+#[test]
+fn function_targets_capture_each_index_once_before_the_call() {
+    let src = r#"module m;
+        int i,probes;
+        logic [7:0] q,count,returned;
+        function automatic int pick();
+            probes=probes+1;
+            return i;
+        endfunction
+        function automatic int change(output logic a, inout logic b);
+            i=6;
+            a=1;
+            b=~b;
+            return 6;
+        endfunction
+        initial begin
+            i=1; probes=0; q=0;
+            returned=change(.b(q[pick()+1]),.a(q[pick()]));
+            count=probes;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["q", "count", "returned"]),
+        ["00000110", "00000010", "00000110"]
+    );
+}
+
+#[test]
+fn output_copies_convert_signed_real_and_two_state_targets() {
+    let src = r#"module m;
+        logic [15:0] wide;
+        logic [7:0] rounded,returned;
+        bit [3:0] bits;
+        function automatic int fill(output byte n, output real r, output logic [3:0] q);
+            n=-2; r=2.5; q=4'b1xz1;
+            return 7;
+        endfunction
+        initial returned=fill(.q(bits),.r(rounded),.n(wide));
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["wide", "rounded", "bits", "returned"]),
+        ["1111111111111110", "00000011", "1001", "00000111"]
+    );
+}
+
+#[test]
+fn nested_function_calls_cannot_clobber_enclosing_outputs() {
+    let src = r#"module m;
+        logic [7:0] a,b,c;
+        function automatic int inner(output logic [7:0] x);
+            x=11;
+            return 2;
+        endfunction
+        function automatic int outer(output logic [7:0] p,output logic [7:0] q);
+            p=inner(q);
+            return p+q;
+        endfunction
+        initial c=outer(a,b)+1;
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["a", "b", "c"]),
+        ["00000010", "00001011", "00001110"]
+    );
+}
+
+#[test]
+fn task_target_function_cannot_overwrite_the_second_task_output() {
+    let src = r#"module m;
+        logic [7:0] a,b,marker;
+        function automatic int idx(output logic [7:0] effect);
+            effect=11;
+            return 2;
+        endfunction
+        task automatic pair(output logic first, output logic [7:0] second);
+            first=1;
+            second=9;
+        endtask
+        initial begin
+            a=0;
+            pair(.second(b),.first(a[idx(marker)]));
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["a", "b", "marker"]),
+        ["00000100", "00001001", "00001011"]
+    );
+}
+
+#[test]
+fn wide_automatic_function_outputs_survive_nested_calls_and_a_later_iteration() {
+    let src = r#"module m;
+        logic [128:0] a,b;
+        logic [7:0] result;
+        function automatic int set_bits(input int i, output logic [128:0] out, inout logic [128:0] acc);
+            out='0;
+            out[i]=1;
+            acc=acc|out;
+            return i;
+        endfunction
+        initial begin
+            b='0;
+            result=set_bits(64,a,b);
+            result=set_bits(128,a,b);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["a", "b", "result"]),
+        [
+            format!("1{}", "0".repeat(128)),
+            format!("1{}1{}", "0".repeat(63), "0".repeat(64)),
+            "10000000".into()
+        ]
+    );
+}
+
+#[test]
+fn function_output_calls_reject_invalid_targets_and_read_only_contexts() {
+    let decl = "function automatic int f(output int x); x=4; return 3; endfunction";
+    for body in [
+        "initial q=f(1);",
+        "initial q=f(q+1);",
+        "localparam int K=f(q); initial q=K;",
+        "initial $monitor(f(q));",
+        "initial @(f(q)) q=1;",
+        "wire [31:0] y=f(q);",
+    ] {
+        refused(
+            &format!("module m; int q; {decl} {body} endmodule"),
+            "",
+            SystemVerilog,
+        );
+    }
+    refused(
+        "module m; function integer f(output integer a); a=1; f=0; endfunction integer q; initial q=f(q); endmodule",
+        "",
+        rspice_veriloga::ast::SourceLanguage::Verilog2005,
+    );
+}

@@ -116,7 +116,7 @@ impl SemanticAnalyzer {
             let scope = self.routine_scope(routine);
             self.digital_scopes.push(scope);
             if routine.is_function() {
-                self.check_function_restrictions(routine);
+                self.check_function_restrictions(routine, module.language);
             }
             self.check_digital_statement(&routine.body, signals, index);
             self.digital_scopes.clear();
@@ -252,11 +252,12 @@ impl SemanticAnalyzer {
     /// IEEE 1364-2005 section 10.4.4: a function runs in zero time, so it
     /// may contain no timing control, task enable or `fork`, and section
     /// 10.4.1 gives it inputs only.
-    fn check_function_restrictions(&mut self, routine: &DigitalRoutine) {
-        if let Some(argument) = routine
-            .arguments
-            .iter()
-            .find(|argument| argument.direction != PortDirection::Input)
+    fn check_function_restrictions(&mut self, routine: &DigitalRoutine, language: SourceLanguage) {
+        if language != SourceLanguage::SystemVerilog
+            && let Some(argument) = routine
+                .arguments
+                .iter()
+                .find(|argument| argument.direction != PortDirection::Input)
         {
             self.record_error_at(
                 SemanticErrorKind::InvalidExpression(format!(
@@ -319,16 +320,30 @@ impl SemanticAnalyzer {
             return;
         }
         self.check_routine_arity(&enable.name, &signature, enable.args.len(), enable.span);
-        for (argument, direction) in enable.args.iter().zip(&signature.directions) {
+        self.check_routine_targets(&enable.name, &enable.args, &signature, signals, index);
+    }
+
+    fn check_routine_targets(
+        &mut self,
+        name: &SmolStr,
+        args: &[Expression],
+        signature: &RoutineSignature,
+        signals: &[AnalyzedDigitalSignal],
+        index: &HashMap<SmolStr, usize>,
+    ) {
+        for (argument, direction) in args.iter().zip(&signature.directions) {
             if *direction != PortDirection::Input {
                 match expression_as_lvalue(argument) {
                     Some(target) => self.check_digital_lvalue(&target, signals, index, true),
                     None => self.record_error_at(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "an output or inout argument of task `{}` must be a variable, a \
-                             select of one, or a concatenation of these (IEEE 1364-2005 \
-                             section 10.2.2)",
-                            enable.name
+                            "an output or inout argument of {} `{name}` must be a variable, a \
+                             select of one, or a concatenation of these",
+                            if signature.is_function {
+                                "function"
+                            } else {
+                                "task"
+                            }
                         )),
                         argument.span(),
                     ),
@@ -367,6 +382,7 @@ impl SemanticAnalyzer {
             );
         } else {
             self.check_routine_arity(&call.name, &signature, call.args.len(), call.span);
+            self.check_routine_targets(&call.name, &call.args, &signature, signals, index);
         }
         for argument in &call.args {
             self.check_digital_expression(argument, signals, index);

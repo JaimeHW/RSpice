@@ -2782,7 +2782,7 @@ impl DigitalRoutineParam {
         )
     }
 
-    /// Copied back when the task completes (section 10.2.2).
+    /// Copied back when the task or SystemVerilog function returns.
     pub(crate) const fn is_output(&self) -> bool {
         matches!(
             self.direction,
@@ -2828,7 +2828,7 @@ impl DigitalRoutine {
             .unwrap_or(false)
     }
 
-    /// The arguments copied back when a task completes, in declaration order.
+    /// The arguments copied back at return, in declaration order.
     pub fn outputs(&self) -> impl Iterator<Item = &DigitalRoutineParam> {
         self.params.iter().filter(|param| param.is_output())
     }

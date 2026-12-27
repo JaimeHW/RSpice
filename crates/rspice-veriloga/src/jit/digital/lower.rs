@@ -543,6 +543,12 @@ impl<'p> Lowering<'p> {
         match &function.value(id).kind {
             CfgValueKind::DigitalCall { routine, args } => {
                 let (routine, args) = (*routine, args.clone());
+                // Answer once while compiling the instruction, keeping the
+                // ordinary input-only return path free of parameter scans.
+                let copy_out = self
+                    .plan
+                    .routine(routine)
+                    .is_some_and(|r| r.outputs().next().is_some());
                 let after = self.label();
                 let continuation = self.entry(after);
                 self.action(move |cx| {
@@ -553,6 +559,7 @@ impl<'p> Lowering<'p> {
                     cx.pending = Pending::CallFunction {
                         routine,
                         inputs,
+                        copy_out,
                         call: id,
                         continuation,
                     };
