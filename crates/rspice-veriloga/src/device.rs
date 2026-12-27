@@ -9555,9 +9555,9 @@ impl VerilogADevice {
             }
         }
         #[cfg(feature = "native")]
-        Self::run_post_assignment_pass(&mut vm, &self.model, native)?;
+        Self::run_post_assignment_pass(vm.context, &self.model, native)?;
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
-        Self::run_post_assignment_pass(&mut vm, &self.model, wasm)?;
+        Self::run_post_assignment_pass(vm.context, &self.model, wasm)?;
 
         Ok(currents)
     }
@@ -9610,10 +9610,7 @@ impl VerilogADevice {
                 )?;
             }
         }
-        {
-            let mut vm = Vm::new(&mut self.context);
-            Self::run_post_assignment_pass(&mut vm, &self.model, wasm.as_ref())?;
-        }
+        Self::run_post_assignment_pass(&mut self.context, &self.model, wasm.as_ref())?;
 
         Ok(self.context.currents.clone())
     }
@@ -9678,10 +9675,7 @@ impl VerilogADevice {
                 )?;
             }
         }
-        {
-            let mut vm = Vm::new(&mut self.context);
-            Self::run_post_assignment_pass(&mut vm, model, native)?;
-        }
+        Self::run_post_assignment_pass(&mut self.context, model, native)?;
 
         Ok(self.context.currents.clone())
     }
@@ -10392,36 +10386,34 @@ impl VerilogADevice {
     /// vector. These entries are never run while contribution slots are still
     /// being populated.
     #[cfg(feature = "native")]
+    #[inline]
     fn run_post_assignment_pass(
-        vm: &mut Vm<'_>,
+        context: &mut VmContext,
         model: &CompiledModel,
         native: &NativeModel,
     ) -> Result<(), VmError> {
         // The interpreter's assignment pass has no separate post-current half.
         #[cfg(feature = "frame-oracle")]
-        if Self::interprets_periodic_frame(vm.context) {
+        if Self::interprets_periodic_frame(context) {
             return Ok(());
         }
         if !native.has_post_assignment_pass() {
             return Ok(());
         }
-        if vm.context.variables.len() < model.num_variables {
-            vm.context.variables.resize(model.num_variables, 0.0);
+        if context.variables.len() < model.num_variables {
+            context.variables.resize(model.num_variables, 0.0);
         }
-        Self::ensure_native_prelude_slots(vm.context, native)?;
-        Self::validate_native_storage(vm.context, native)?;
+        Self::ensure_native_prelude_slots(context, native)?;
+        Self::validate_native_storage(context, native)?;
         Self::validate_native_current_pairs(
-            vm.context,
+            context,
             native.num_terminals,
             native.post_assignment_current_pairs(),
         )?;
-        Self::validate_native_prior_currents(vm.context, native.post_assignment_prior_currents())?;
-        Self::validate_native_branch_unknowns(
-            vm.context,
-            native.post_assignment_branch_unknowns(),
-        )?;
-        let ctx = crate::native::EvalContext::from_vm_context(vm.context);
-        let vars_ptr = vm.context.variables.evaluation_ptr();
+        Self::validate_native_prior_currents(context, native.post_assignment_prior_currents())?;
+        Self::validate_native_branch_unknowns(context, native.post_assignment_branch_unknowns())?;
+        let ctx = crate::native::EvalContext::from_vm_context(context);
+        let vars_ptr = context.variables.evaluation_ptr();
         ctx.clear_runtime_error();
         if !native.run_post_assignments(&ctx, vars_ptr) {
             return Err(VmError::NativeJit(
@@ -10459,15 +10451,14 @@ impl VerilogADevice {
 
     #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
     fn run_post_assignment_pass(
-        vm: &mut Vm<'_>,
+        context: &mut VmContext,
         model: &CompiledModel,
         wasm: &WasmJitExecutable,
     ) -> Result<(), VmError> {
-        if vm.context.variables.len() < model.num_variables {
-            vm.context.variables.resize(model.num_variables, 0.0);
+        if context.variables.len() < model.num_variables {
+            context.variables.resize(model.num_variables, 0.0);
         }
-        wasm.run_post_assignments(vm.context)
-            .map_err(VmError::WasmJit)
+        wasm.run_post_assignments(context).map_err(VmError::WasmJit)
     }
 
     /// Execute the assignment pass through the bytecode interpreter.
@@ -10796,9 +10787,9 @@ impl VerilogADevice {
             }
         }
         #[cfg(feature = "native")]
-        Self::run_post_assignment_pass(&mut vm, model, native)?;
+        Self::run_post_assignment_pass(vm.context, model, native)?;
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
-        Self::run_post_assignment_pass(&mut vm, model, wasm)?;
+        Self::run_post_assignment_pass(vm.context, model, wasm)?;
 
         Ok(entries)
     }
@@ -11490,13 +11481,10 @@ impl VerilogADevice {
                     .set_branch_current(pos, neg, self.context.currents[program_idx]);
             }
         }
-        {
-            let mut vm = Vm::new(&mut self.context);
-            #[cfg(feature = "native")]
-            Self::run_post_assignment_pass(&mut vm, model, self.native_model.as_ref())?;
-            #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
-            Self::run_post_assignment_pass(&mut vm, model, self.wasm_jit_model.as_ref())?;
-        }
+        #[cfg(feature = "native")]
+        Self::run_post_assignment_pass(&mut self.context, model, self.native_model.as_ref())?;
+        #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+        Self::run_post_assignment_pass(&mut self.context, model, self.wasm_jit_model.as_ref())?;
 
         let m = self.context.multiplicity;
         Self::buffer_structural_branches(
@@ -11844,9 +11832,9 @@ impl VerilogADevice {
             }
         }
         #[cfg(feature = "native")]
-        Self::run_post_assignment_pass(&mut vm, model, native)?;
+        Self::run_post_assignment_pass(vm.context, model, native)?;
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
-        Self::run_post_assignment_pass(&mut vm, model, wasm)?;
+        Self::run_post_assignment_pass(vm.context, model, wasm)?;
         #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
         {
             // A failed pass drops its buffers without exposing any entries.
@@ -12092,7 +12080,7 @@ impl VerilogADevice {
             wasm,
         )?;
         Self::run_post_assignment_pass(
-            &mut vm,
+            vm.context,
             model,
             #[cfg(feature = "native")]
             native,
@@ -12260,7 +12248,7 @@ impl VerilogADevice {
             wasm,
         )?;
         Self::run_post_assignment_pass(
-            &mut vm,
+            vm.context,
             model,
             #[cfg(feature = "native")]
             native,
