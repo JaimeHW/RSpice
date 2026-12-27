@@ -1879,20 +1879,68 @@ impl Parser<'_> {
         let start = self.current_span();
         self.advance(); // consume `for`
         self.expect(TokenKind::LParen)?;
-        let init = Box::new(self.parse_digital_assignment_expression()?);
+        let sv = self.language == SourceLanguage::SystemVerilog;
+        let init = if sv && self.check(TokenKind::Semicolon) {
+            None
+        } else {
+            Some(Box::new(self.parse_digital_assignment_expression()?))
+        };
         self.expect(TokenKind::Semicolon)?;
-        let condition = self.parse_expression()?;
+        let condition = if sv && self.check(TokenKind::Semicolon) {
+            Expression::Number(NumberLit {
+                value: 1.0,
+                raw: "1".into(),
+                span: self.current_span(),
+            })
+        } else {
+            self.parse_expression()?
+        };
         self.expect(TokenKind::Semicolon)?;
-        let update = Box::new(self.parse_digital_assignment_expression()?);
+        let update = if sv && self.check(TokenKind::RParen) {
+            None
+        } else {
+            Some(Box::new(self.parse_digital_assignment_expression()?))
+        };
         self.expect(TokenKind::RParen)?;
         let body = Box::new(self.parse_digital_statement()?);
-        Ok(DigitalStatement::For(DigitalFor {
-            init,
+        let span = start.extend(self.previous_span());
+        // Keep the ordinary loop (including its optimizer) unchanged. The
+        // optional forms share the existing while-loop execution and
+        // constant-function evaluation. Missing clauses perform no writes.
+        let (init, update) = match (init, update) {
+            (Some(init), Some(update)) => {
+                return Ok(DigitalStatement::For(DigitalFor {
+                    init,
+                    condition,
+                    update,
+                    body,
+                    span,
+                }));
+            }
+            pair => pair,
+        };
+        let sequence = |first, second| {
+            DigitalStatement::Block(DigitalBlock {
+                name: None,
+                variables: Vec::new(),
+                digital_variables: Vec::new(),
+                statements: vec![first, second],
+                span,
+            })
+        };
+        let body = match update {
+            Some(update) => Box::new(sequence(*body, DigitalStatement::BlockingAssign(*update))),
+            None => body,
+        };
+        let loop_stmt = DigitalStatement::While(DigitalWhile {
             condition,
-            update,
             body,
-            span: start.extend(self.previous_span()),
-        }))
+            span,
+        });
+        Ok(match init {
+            Some(init) => sequence(DigitalStatement::BlockingAssign(*init), loop_stmt),
+            None => loop_stmt,
+        })
     }
 
     /// `foreach (array[i]) statement` (IEEE 1800-2017 section 12.7.3), over

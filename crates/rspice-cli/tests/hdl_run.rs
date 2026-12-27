@@ -172,6 +172,58 @@ endmodule"#;
 }
 
 #[test]
+fn sv_optional_for_clauses_work_in_constant_functions_and_after_suspension() {
+    let dir = common::test_dir("SV for clauses");
+    let source = r#"module tb;
+  function integer count(input integer n);
+    integer i;
+    begin
+      i = 0;
+      for (; i < n; i = i + 1) ;
+      count = i;
+    end
+  endfunction
+  localparam integer N = count(4);
+  integer i, sum;
+  initial begin
+    sum = 0;
+    for (i = 0; i < N; ) begin
+      #1 i = i + 1;
+      sum = sum + i;
+    end
+    for (; i > 0; i = i - 1) #1 sum = sum + i;
+    if (sum == 20 && count(5) == 5) $display("pass");
+  end
+endmodule"#;
+    fs::write(dir.join("tb.sv"), source).unwrap();
+    fs::write(dir.join("tb.v"), source).unwrap();
+    let out = invoke(&dir, &["--isolated", "--top", "tb", "tb.sv"], 0);
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "pass");
+    invoke(&dir, &["--isolated", "--top", "tb", "tb.v"], 65);
+
+    let unbounded = r#"module tb;
+  integer ticks;
+  initial begin
+    ticks = 0;
+    for (;;) begin
+      #1 ticks = ticks + 1;
+      if (ticks == 3) begin
+        $display("ticks=%0d", ticks);
+        $finish;
+      end
+    end
+  end
+endmodule"#;
+    fs::write(dir.join("loop.sv"), unbounded).unwrap();
+    let out = invoke(
+        &dir,
+        &["--isolated", "--top", "tb", "--timeout", "5", "loop.sv"],
+        0,
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "ticks=3");
+}
+
+#[test]
 fn a_delta_pulse_runs_its_handler_before_the_inactive_write() {
     let dir = common::test_dir("hdl delta pulse");
     // Both controls settle to the same value at every reported VCD time.

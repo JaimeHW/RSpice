@@ -768,6 +768,9 @@ mode used for each group.
   work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
   Two-state `bit`, variable input ports and integral user-defined nettypes
   remain outside this subset.
+* In SystemVerilog procedural `for` loops, any of the initialization,
+  condition and update may be empty. A missing condition is always true.
+  A loop such as `for (;;)` still needs to yield or terminate.
 * [Structural digital ports](../rspice-core/src/xspice/verilog/tests.rs)
   accept non-ANSI header aliases, repeated names, constant selections and
   same-direction concatenations. Leave empty slots unconnected. Use ordinary
