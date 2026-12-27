@@ -523,15 +523,16 @@ fn limit_ticks(
                            limit",
         ));
     }
-    // Timing checks, unlike procedural waits, use signed limits.
-    match converted {
-        Ok(Some(ticks)) if ticks < i64::MAX as u64 => {
-            let ticks = ticks as i64;
-            Ok((if negative { -ticks } else { ticks }, text))
-        }
-        _ => Err(refuse(
+    // Apply the sign before narrowing. The magnitude of i64::MIN needs
+    // one more tick than a positive signed limit can hold.
+    let ticks = converted.ok().flatten().and_then(|ticks| {
+        let ticks = i128::from(ticks);
+        i64::try_from(if negative { -ticks } else { ticks }).ok()
+    });
+    ticks.map(|ticks| (ticks, text)).ok_or_else(|| {
+        refuse(
             "This timing check limit is longer than the simulator's time can count at the \
              module's time precision; write a shorter limit or a coarser `timescale precision",
-        )),
-    }
+        )
+    })
 }

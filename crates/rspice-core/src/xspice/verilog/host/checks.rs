@@ -106,11 +106,11 @@ impl Check {
             (None, Some(stamp)) => (stamp, after_data),
             (None, None) => return None,
         };
-        Some(
-            stamp
-                .saturating_add(u64::try_from(limit).unwrap_or(0))
-                .saturating_add(1),
-        )
+        // A violation beyond the clock has no wakeup. Saturating here
+        // would report one on the final tick even inside the valid window.
+        stamp
+            .checked_add(u64::try_from(limit).ok()?)?
+            .checked_add(1)
     }
 }
 
@@ -159,9 +159,9 @@ impl Window {
         })
     }
 
-    fn holds(self, rel: i64) -> bool {
-        (self.before.saturating_neg() < rel && rel < self.after)
-            || (self.closed && rel == self.junction)
+    fn holds(self, rel: i128) -> bool {
+        (-i128::from(self.before) < rel && rel < i128::from(self.after))
+            || (self.closed && rel == i128::from(self.junction))
     }
 }
 
@@ -692,8 +692,7 @@ fn skew_step(
     let full = check.kind == Kind::FullSkew;
     let [after_reference, after_data] = check.limits;
     let timecheck = |state: &mut CheckState, stamp: u64, limit: i64| {
-        let elapsed = i64::try_from(tick.saturating_sub(stamp)).unwrap_or(i64::MAX);
-        if elapsed > limit {
+        if i128::from(tick.saturating_sub(stamp)) > i128::from(limit) {
             state.active = check.event_based && check.remain_active;
             true
         } else {
@@ -771,10 +770,10 @@ fn changed(event: &DigitalCheckEvent, transition: &SignalTransition) -> bool {
 /// One check's response to its events at `tick` in one pass; whether it is
 /// violated.
 fn step(check: &Check, state: &mut CheckState, events: Events, tick: u64, pass: Pass) -> bool {
-    let since = |earlier: Option<u64>| {
-        earlier.map(|at| i64::try_from(tick.saturating_sub(at)).unwrap_or(i64::MAX))
-    };
-    let [limit, second] = check.limits;
+    // A difference of two u64 ticks, in either direction, must stay
+    // distinguishable from both endpoints of a signed timing limit.
+    let since = |earlier: Option<u64>| earlier.map(|at| i128::from(tick.saturating_sub(at)));
+    let [limit, second] = check.limits.map(i128::from);
     // A pulse can end and the next one start in a single activation. Check
     // and stamp each edge together before looking at the next transition.
     match check.kind {
@@ -827,7 +826,7 @@ fn step(check: &Check, state: &mut CheckState, events: Events, tick: u64, pass: 
                     return false;
                 };
                 if state.trailing.is_none_or(|trail| trail < lead) {
-                    since(Some(lead)).is_some_and(|gap| gap > limit.saturating_neg())
+                    since(Some(lead)).is_some_and(|gap| gap > -limit)
                 } else {
                     since(state.trailing).is_some_and(|gap| gap < second)
                 }

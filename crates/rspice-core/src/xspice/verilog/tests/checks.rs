@@ -788,6 +788,39 @@ endmodule
     assert_eq!(warnings(&report), expected);
 }
 
+/// A gap of 2^63 ticks exceeds the largest skew limit but is exactly the
+/// open edge of a no-change window starting 2^63 ticks after the reference.
+#[test]
+fn signed_timing_limits_compare_full_clock_intervals() {
+    let report = bench(
+        r#"`timescale 1ns/1ns
+module m(input c, input d);
+  specify
+    $skew(posedge c, posedge d, 64'sh7fffffffffffffff);
+    $timeskew(posedge c, posedge d, 64'sh7fffffffffffffff, , 1);
+    $nochange(posedge c, d, 64'sh8000000000000000, 0);
+  endspecify
+endmodule
+module t;
+  reg c,d;
+  m u(c,d);
+  initial begin
+    c=0; d=1; #1 c=1;
+    #(64'h7fffffffffffffff) d=0; #1 d=1; #1 d=0;
+  end
+endmodule"#,
+        &[],
+    );
+    assert_eq!(
+        warnings(&report),
+        [
+            "u: $skew(posedge c, posedge d, 9223372036854775807) violated at 9223372036854775809 ns",
+            "u: $timeskew(posedge c, posedge d, 9223372036854775807) violated at 9223372036854775809 ns",
+            "u: $nochange(posedge c, d, -9223372036854775808, 0) violated at 9223372036854775810 ns",
+        ]
+    );
+}
+
 /// A.7.5.3: an event on a bit-select is a change of that bit only. With
 /// `$setup` violated for -3 < rel < 0, `d[0]` changing at 10 is no event of
 /// `d[1]`, so the edge at 12 violates only the whole-signal check; `d[1]` at

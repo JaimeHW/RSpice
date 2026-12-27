@@ -626,6 +626,8 @@ pub enum DigitalWaitRequest {
     Expressions(DigitalExpressionWait),
     /// Resume after this many ticks of the plan's resolved design precision,
     /// counted from suspension. Module-local delay rounding is already applied.
+    /// Even `u64::MAX` is a valid delay, so hosts must use checked addition
+    /// when computing the absolute wakeup tick.
     Delay(u64),
 }
 

@@ -1858,6 +1858,37 @@ endmodule"#;
         }
     }
 
+    #[test]
+    fn a_skew_check_only_arms_a_representable_deadline_across_restore() {
+        const SKEW: &str = "`timescale 1ns/1ns\nmodule s(input d, input k);\n  \
+             specify $timeskew(posedge k, d, 4); endspecify\nendmodule\n";
+        for remaining in [1, 4, 5] {
+            let mut original = host(SKEW);
+            original.start().unwrap();
+            force(&mut original, "k", 1, 0, 1);
+            force(&mut original, "k", 1, 1, u64::MAX - remaining);
+            let expected = (remaining == 5).then_some(u64::MAX);
+            assert_eq!(original.next_tick(), expected);
+            let saved = transport(&image(&original));
+            let mut restored = host(SKEW);
+            restored
+                .restore_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            for host in [&mut original, &mut restored] {
+                assert_eq!(host.next_tick(), expected);
+                host.advance_to(u64::MAX).unwrap();
+                let warnings = host.drain_hdl_output();
+                assert_eq!(warnings.len(), usize::from(expected.is_some()));
+                if let Some(tick) = expected {
+                    assert_eq!(
+                        warnings[0].text,
+                        format!("$timeskew(posedge k, d, 4) violated at {tick} ns")
+                    );
+                }
+            }
+        }
+    }
+
     /// IEEE 1364-2005 sections 15.5.1 and 15.5.2: an image taken inside the
     /// windows of two `$setuphold` checks that share the delayed clock `dk`
     /// resumes both. The second check's setup of -4 delays `dk` by 4, so the
