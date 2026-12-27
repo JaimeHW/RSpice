@@ -43,6 +43,8 @@ const RETAINED_QUALIFICATION_RECORDS: usize = 1_000;
 
 const PROJECT_SOURCE_DOCUMENT_ID_NAMESPACE: Uuid =
     Uuid::from_u128(0x9f22_95dc_feb3_55a0_99c4_276e_7015_a08f);
+const LIBRARY_SOURCE_ID_NAMESPACE: Uuid =
+    Uuid::from_u128(0x4c1d_7f30_52e8_5b1f_8e0a_91b6_c3d7_2a64);
 const CLOSURE_DIGEST_DOMAIN: &[u8] = b"rspice.project-source-closure/v3";
 
 /// Stable identity of one project-owned source bundle.
@@ -777,6 +779,10 @@ pub struct ProjectSourceBundle {
     /// not participate in source revision or closure identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     qualifications: Vec<ProjectSourceQualificationRecord>,
+    /// The identity this source has in the file of its library, where the
+    /// project knows it by another because a source of its own has that one.
+    #[serde(skip)]
+    library_id: Option<ProjectSourceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1321,6 +1327,25 @@ impl ProjectSourceRegistry {
         candidate.validate()?;
         *self = candidate;
         Ok(())
+    }
+
+    /// Put `source`, read from the file of a library, in the place of what is
+    /// held of it. A source of another cell that has its identity, as one of
+    /// an embedded copy of the library has, is left alone: the one read takes
+    /// an identity of its own, the same each time it is read.
+    pub fn insert_library_source(
+        &mut self,
+        mut source: ProjectSourceBundle,
+    ) -> Result<(), ProjectSourceError> {
+        let taken = |id| {
+            self.get_bundle(id)
+                .is_some_and(|held| held.owner.canonical_key() != source.owner.canonical_key())
+        };
+        if taken(source.id) {
+            source.take_library_identity();
+        }
+        self.remove_bundle(source.id);
+        self.insert_bundle(source)
     }
 
     /// Release every cell view in the exact library/cell scope from the

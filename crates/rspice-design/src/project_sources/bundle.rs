@@ -90,6 +90,7 @@ impl ProjectSourceBundle {
             revision: ObjectRevision::INITIAL,
             validated_identity: None,
             qualifications: Vec::new(),
+            library_id: None,
         };
         bundle.canonicalize();
         bundle.validate()?;
@@ -272,6 +273,27 @@ impl ProjectSourceBundle {
             self.qualifications.drain(..oldest);
         }
         Ok(sequence)
+    }
+
+    /// Take an identity of this source's own, kept from its library's file:
+    /// one that follows from its cell and the identity the file gives it.
+    pub(super) fn take_library_identity(&mut self) {
+        let from_file = self.library_id.unwrap_or(self.id);
+        self.id = ProjectSourceId(Uuid::new_v5(
+            &LIBRARY_SOURCE_ID_NAMESPACE,
+            format!("{}\0{}", self.owner.canonical_key(), from_file.as_uuid()).as_bytes(),
+        ));
+        self.library_id = Some(from_file);
+    }
+
+    /// This source as the file of its library holds it: under the identity
+    /// the file gives it.
+    #[must_use]
+    pub fn library_record(&self) -> Self {
+        let mut record = self.clone();
+        record.id = self.library_id.unwrap_or(self.id);
+        record.library_id = None;
+        record
     }
 
     /// This bundle as its author wrote it, without what a compile proved of

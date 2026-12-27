@@ -312,8 +312,24 @@ pub struct CellViewFile {
     pub view: ViewRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Schematic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Written under the identity the file gives it, whatever the project
+    /// knows it by.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "library_record"
+    )]
     pub source: Option<ProjectSourceBundle>,
+}
+
+fn library_record<S: serde::Serializer>(
+    source: &Option<ProjectSourceBundle>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    source
+        .as_ref()
+        .map(ProjectSourceBundle::library_record)
+        .serialize(serializer)
 }
 
 impl CellViewFile {

@@ -195,9 +195,8 @@ impl ProjectWorkspace {
                 .insert(reference.key(), drawing.clone());
         }
         if let Some(source) = &record.source {
-            self.project_sources.remove_bundle(source.id());
             self.project_sources
-                .insert_bundle(source.clone())
+                .insert_library_source(source.clone())
                 .map_err(|error| {
                     format!("The source of {} cannot be read: {error}", reference.key())
                 })?;

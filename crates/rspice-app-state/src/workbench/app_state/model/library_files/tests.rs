@@ -711,3 +711,50 @@ fn a_waiver_is_refused_where_its_drawing_takes_no_edit() {
         ))
     );
 }
+
+/// Reading a library never touches a source of another: beside an embedded
+/// copy of it, renamed and edited, the library's own source is read under an
+/// identity of its own, and its folder has nothing to be written.
+#[test]
+fn attaching_a_library_leaves_the_source_of_its_renamed_copy() {
+    let scratch = Scratch::new("copy");
+    let beside = scratch.0.join("first");
+    let folder = scratch.0.join("libraries").join(LIBRARY);
+    let mut author = project(&beside.join("design.rspiceproj"));
+    with_source_in_a_file(&mut author, &beside);
+    author.move_library_to_folder(LIBRARY, &folder).unwrap();
+
+    let mut model = project(&scratch.0.join("second").join("design.rspiceproj"));
+    model.embed_library_from_folder(&folder).unwrap();
+    type_line(&mut model, "// mine");
+    let _ = model.rename_library(LIBRARY, "mine").unwrap();
+    let mine = |model: &Model| {
+        let owner = CellViewRef::new("mine", "vres", "veriloga");
+        model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&crate::state::ProjectSourceOwner::cell_view(owner))
+            .expect("the copy's source")
+            .clone()
+    };
+    let copy = mine(&model);
+    let before = project_bytes(&model);
+    let path = model.library_path_choice(&folder).unwrap().stored;
+    model.attach_library(&folder, path).unwrap();
+    assert_eq!(mine(&model), copy);
+    assert_eq!(source(&model).root().content(), RESISTOR);
+    let id = source(&model).id();
+    assert_ne!(id, copy.id());
+    model.check_library_files();
+    assert_eq!(model.unsaved_library_files(), []);
+    let mut again = working_file(&model).without_referenced_libraries();
+    let _ = model.read_referenced_libraries(&mut again);
+    assert!(
+        again.workspace.project_sources.get_bundle(id).is_some(),
+        "the identity is the same each time the library is read"
+    );
+
+    step(&mut model, false);
+    assert_eq!(project_bytes(&model), before);
+}
