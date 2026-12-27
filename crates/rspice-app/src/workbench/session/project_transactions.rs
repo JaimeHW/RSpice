@@ -993,11 +993,10 @@ impl AppState {
         match project_lifecycle::begin_project_replacement(self) {
             Ok(transaction) => {
                 if self.open_read_project(project, binding, transaction) {
-                    self.record(
-                        LogSeverity::Info,
-                        LogSource::Studio,
+                    self.model.report_warning(
+                        "Project file changed",
                         format!(
-                            "{} changed since RSpice last closed and was opened as it is now.",
+                            "{} changed since RSpice last closed, so it was opened as it is now.",
                             path.display()
                         ),
                     );
