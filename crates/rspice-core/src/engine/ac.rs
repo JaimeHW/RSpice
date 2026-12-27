@@ -2871,8 +2871,7 @@ impl Engine {
                 ac_matrix.add_real(br - 1, nn - 1, -1.0);
                 ac_matrix.add_real(nn - 1, br - 1, -1.0);
             }
-            if !circuit.xyce_level2_owns_inductor(i)
-                && !circuit.inductors.transient_only.contains(&i)
+            if !circuit.xyce_core_owns_inductor(i) && !circuit.inductors.transient_only.contains(&i)
             {
                 ac_matrix.add_imag(br - 1, br - 1, -omega * l);
             }
@@ -2881,8 +2880,7 @@ impl Engine {
         // Mutual coupling (K elements) for AC: the standalone inductors above
         // carry the self terms; each pair adds the -jwM cross terms.
         for binding in &circuit.coupled_inductor_pairs {
-            if circuit
-                .xyce_level2_owns_mutual_pair(binding.branch1_ordinal, binding.branch2_ordinal)
+            if circuit.xyce_core_owns_mutual_pair(binding.branch1_ordinal, binding.branch2_ordinal)
             {
                 continue;
             }
@@ -2892,7 +2890,7 @@ impl Engine {
             ac_matrix.add_imag(br1 - 1, br2 - 1, -omega * m);
             ac_matrix.add_imag(br2 - 1, br1 - 1, -omega * m);
         }
-        circuit.stamp_xyce_level2_small_signal(ac_matrix, op_voltages, omega)?;
+        circuit.stamp_xyce_core_small_signal(ac_matrix, op_voltages, omega)?;
 
         // Controlled sources: VCVS
         for i in 0..circuit.vcvs.len() {

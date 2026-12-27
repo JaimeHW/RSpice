@@ -1,9 +1,23 @@
-//! Operating-point linearization of the Xyce LEVEL=2 constitutive law.
+//! Operating-point linearization of the Xyce magnetic constitutive laws.
 
 use super::JilesAthertonInductor;
 use crate::Value;
 
 impl JilesAthertonInductor {
+    /// LEVEL=1 holds the accepted magnetization during DC. The hidden
+    /// magnetization and rate cannot enter the winding's first variation
+    /// because they only affect a coefficient multiplying zero DC voltage.
+    #[doc(hidden)]
+    pub fn xyce_core_dc_mid(&self, happ: Value) -> Option<Value> {
+        if self.is_xyce_core_level2() {
+            self.xyce_core_level2_dc_mid(happ)
+        } else if self.is_xyce_core() && happ.is_finite() {
+            self.xyce_core_checked_mid(self.xyce_core_dc_susceptibility(happ, self.state.m)?)
+        } else {
+            None
+        }
+    }
+
     /// At DC the winding voltage and its smoothed direction are zero. The
     /// branch law `V / mid = d(LO I)/dt` therefore linearizes to
     /// `v = mid * LO * di/dt`: voltage times a derivative of `mid` vanishes.
@@ -21,8 +35,7 @@ impl JilesAthertonInductor {
         let previous_happ = self.xyce_old_branch_current_sum / self.params.length;
         let delta = happ - previous_happ;
         let evaluate = |update: Value| {
-            let susceptibility =
-                self.xyce_core_level2_dc_susceptibility(happ, self.state.m + update)?;
+            let susceptibility = self.xyce_core_dc_susceptibility(happ, self.state.m + update)?;
             let target = susceptibility * delta;
             let residual = update - target;
             let scale = update.abs().max(target.abs()).max(Value::MIN_POSITIVE);
@@ -34,7 +47,7 @@ impl JilesAthertonInductor {
         };
         let (p, initial_residual, tolerance) = evaluate(0.0)?;
         if initial_residual.abs() <= tolerance {
-            return self.xyce_core_level2_checked_mid(p);
+            return self.xyce_core_checked_mid(p);
         }
 
         // Bracket the initialization branch reached from the previous M.
@@ -47,7 +60,7 @@ impl JilesAthertonInductor {
         for _ in 0..64 {
             let (p, residual, tolerance) = evaluate(right)?;
             if residual.abs() <= tolerance {
-                return self.xyce_core_level2_checked_mid(p);
+                return self.xyce_core_checked_mid(p);
             }
             if residual.is_sign_positive() != left_residual.is_sign_positive() {
                 bracketed = true;
@@ -62,7 +75,7 @@ impl JilesAthertonInductor {
             let middle = left * 0.5 + right * 0.5;
             let (p, residual, tolerance) = evaluate(middle)?;
             if residual.abs() <= tolerance {
-                return self.xyce_core_level2_checked_mid(p);
+                return self.xyce_core_checked_mid(p);
             }
             if middle == left || middle == right {
                 return None;
@@ -77,12 +90,12 @@ impl JilesAthertonInductor {
         None
     }
 
-    fn xyce_core_level2_checked_mid(&self, susceptibility: Value) -> Option<Value> {
+    fn xyce_core_checked_mid(&self, susceptibility: Value) -> Option<Value> {
         let mid = 1.0 + (1.0 - self.params.gap / self.params.length) * susceptibility;
         (mid.is_finite() && mid != 0.0).then_some(mid)
     }
 
-    fn xyce_core_level2_dc_susceptibility(&self, happ: Value, m: Value) -> Option<Value> {
+    fn xyce_core_dc_susceptibility(&self, happ: Value, m: Value) -> Option<Value> {
         let p = &self.params;
         let gap = p.gap / p.length;
         let he = happ + (p.alpha - gap) * m;

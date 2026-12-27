@@ -1,4 +1,4 @@
-//! Independent AC and noise oracles for Xyce LEVEL=2 magnetic cores.
+//! Independent AC and noise oracles for Xyce magnetic cores.
 use rspice_core::NoAbort;
 use rspice_core::config::SpiceDialect;
 use rspice_core::{Complex64, Engine, Netlist, SimulationConfig};
@@ -11,7 +11,11 @@ fn engine() -> Engine {
 }
 
 fn biased_inductance(happ: f64, gap_ratio: f64) -> f64 {
-    // Independently converge the authored provisional DC update M=P*Happ.
+    core_inductance(2, happ, gap_ratio)
+}
+
+fn core_inductance(level: u8, happ: f64, gap_ratio: f64) -> f64 {
+    // LEVEL=1 starts with M held at zero. LEVEL=2 has a provisional M=P*Happ.
     // Fixed-point iteration is contractive for these selected biases; the
     // production implementation instead uses a bracketed residual solve.
     let susceptibility = |m: f64| {
@@ -25,11 +29,13 @@ fn biased_inductance(happ: f64, gap_ratio: f64) -> f64 {
             / (1.0 + (gap_ratio - 5e-5) * 0.001 * man_prime + gap_ratio * 0.999 * irreversible)
     };
     let mut m = 0.0;
-    for _ in 0..128 {
-        m = susceptibility(m) * happ;
+    if level == 2 {
+        for _ in 0..128 {
+            m = susceptibility(m) * happ;
+        }
+        assert!((m - susceptibility(m) * happ).abs() <= 8.0 * f64::EPSILON * m.abs().max(1.0));
     }
     let p = susceptibility(m);
-    assert!((m - p * happ).abs() <= 8.0 * f64::EPSILON * m.abs().max(1.0));
     4e-7 * std::f64::consts::PI * 1e-5 / 0.01 * 100.0 * (1.0 + (1.0 - gap_ratio) * p)
 }
 
@@ -94,7 +100,21 @@ fn level2_core_ac_resolves_the_material_tangent_at_dc_bias() {
 }
 
 #[test]
+fn level1_cores_linearize_at_the_held_dc_magnetization() {
+    check_shared_core_coupling(1);
+    check_core_noise(1);
+    check_core_pole_zero(1);
+}
+
+#[test]
 fn shared_level2_ac_uses_all_ampere_turns_and_the_authored_core_coupling() {
+    check_shared_core_coupling(2);
+}
+
+fn check_shared_core_coupling(level: u8) {
+    // Retain both hidden LEVEL=1 states. The single-winding c=.001
+    // noise and pole checks use the default CLIM and omit the M state.
+    let extra = if level == 1 { "clim=0 factorms=1" } else { "" };
     for (dc, secondary_dc) in [
         (0.0, 0.0),
         (0.1, 0.0),
@@ -103,13 +123,13 @@ fn shared_level2_ac_uses_all_ampere_turns_and_the_authored_core_coupling() {
         (0.1, 0.02),
     ] {
         for coupling in [0.0, 0.25, 1.0] {
-            let netlist = Netlist::parse(&format!("Loaded core AC\nV1 in 0 DC {dc} AC 1\nR1 in p 1\nL1 p 0 10\nL2 s 0 20\nR2 s 0 4\nI2 0 s DC {secondary_dc}\nK1 L1 L2 {coupling} core\n.model core CORE level=2 c=.001\n.end\n")).unwrap();
+            let netlist = Netlist::parse(&format!("Loaded core AC\nV1 in 0 DC {dc} AC 1\nR1 in p 1\nL1 p 0 10\nL2 s 0 20\nR2 s 0 4\nI2 0 s DC {secondary_dc}\nK1 L1 L2 {coupling} core\n.model core CORE level={level} c=.001 {extra}\n.end\n")).unwrap();
             for point in engine().run_ac(&netlist, &[0.0, 1.0, 1e5, 1e9]).unwrap() {
                 let z = Complex64::new(
                     0.0,
                     std::f64::consts::TAU
                         * point.frequency
-                        * biased_inductance(1000.0 * dc + 2000.0 * secondary_dc, 0.0),
+                        * core_inductance(level, 1000.0 * dc + 2000.0 * secondary_dc, 0.0),
                 );
                 // Actual Xyce nonlinear CORE ignores the K-card scalar.
                 // R2 reflected through its 2:1 turns ratio is one ohm.
@@ -139,7 +159,11 @@ fn shared_level2_ac_uses_all_ampere_turns_and_the_authored_core_coupling() {
 
 #[test]
 fn level2_core_noise_uses_the_material_transfer_function() {
-    let netlist = Netlist::parse("Core resistor noise\nV1 in 0 DC 0 AC 1\nR1 in p 1\nL1 p 0 10\nK1 L1 1 core\n.model core CORE level=2 c=.001\n.end\n").unwrap();
+    check_core_noise(2);
+}
+
+fn check_core_noise(level: u8) {
+    let netlist = Netlist::parse(&format!("Core resistor noise\nV1 in 0 DC 0 AC 1\nR1 in p 1\nL1 p 0 10\nK1 L1 1 core\n.model core CORE level={level} c=.001\n.end\n")).unwrap();
     let points = engine()
         .run_noise_named_with_input_source_and_abort(
             &netlist,
@@ -154,7 +178,7 @@ fn level2_core_noise_uses_the_material_transfer_function() {
     for point in points {
         let z = Complex64::new(
             0.0,
-            std::f64::consts::TAU * point.frequency * biased_inductance(0.0, 0.0),
+            std::f64::consts::TAU * point.frequency * core_inductance(level, 0.0, 0.0),
         );
         let gain = (z / (1.0 + z)).norm_sqr();
         // The resistor uses SI k_B even when a Xyce CORE sets the gain.
@@ -173,11 +197,15 @@ fn level2_core_noise_uses_the_material_transfer_function() {
 
 #[test]
 fn level2_core_pole_zero_uses_the_material_inductance() {
-    let netlist = Netlist::parse("Core RL pole\nV1 in 0 DC 0 AC 1\nR1 in p 1\nL1 p 0 10\nK1 L1 1 core\n.model core CORE level=2 c=.001\n.end\n").unwrap();
+    check_core_pole_zero(2);
+}
+
+fn check_core_pole_zero(level: u8) {
+    let netlist = Netlist::parse(&format!("Core RL pole\nV1 in 0 DC 0 AC 1\nR1 in p 1\nL1 p 0 10\nK1 L1 1 core\n.model core CORE level={level} c=.001\n.end\n")).unwrap();
     let result = engine()
         .run_pz_ports(&netlist, 1, None, 2, None, false, true, true)
         .unwrap();
-    let expected = -1.0 / biased_inductance(0.0, 0.0);
+    let expected = -1.0 / core_inductance(level, 0.0, 0.0);
     assert_eq!(result.poles.len(), 1, "{result:?}");
     assert!((result.poles[0].re / expected - 1.0).abs() < 1e-10);
     assert!(result.poles[0].im.abs() < 1e-10 * expected.abs());
