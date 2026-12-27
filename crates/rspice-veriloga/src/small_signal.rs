@@ -898,10 +898,32 @@ impl SmallSignalDynamics {
                 nested = true;
                 break;
             }
-            let terms = Self::differences(&base.entries, &seeded.entries, scale);
+            let mut terms = Self::differences(&base.entries, &seeded.entries, scale);
             let reached = cuts
                 .iter()
                 .any(|&(cut, input)| cut.same_transfer(class) && input != 0.0);
+            // A common seed can disappear inside a large feedthrough before
+            // two contributions cancel. Probe each driven cut independently
+            // in that case, so an outer gain cannot limit an inner probe.
+            if reached && terms.is_empty() {
+                for (index, &(cut, input)) in cuts.iter().enumerate() {
+                    if input == 0.0 || !cut.same_transfer(class) {
+                        continue;
+                    }
+                    let (probe, scale) =
+                        Self::probe_call(&mut run, base, index, scales.clone(), true)?;
+                    if probe.tape.cuts.iter().zip(cuts).any(|(a, b)| a.1 != b.1) {
+                        nested = true;
+                        break;
+                    }
+                    for (entry, gain) in Self::differences(&base.entries, &probe.entries, scale) {
+                        terms.push((entry, gain * input));
+                    }
+                }
+                if nested {
+                    break;
+                }
+            }
             flat.push(FlatClass {
                 transfer: transfer(class)?,
                 reached,
@@ -970,6 +992,37 @@ impl SmallSignalDynamics {
             }
         }
         Some(finish(entries, Vec::new()))
+    }
+
+    /// A call probe drives exactly one cut, so the scale cannot compound
+    /// across nested operators. When the ordinary probe disappears, start
+    /// at the top of binary64 and back off on overflow. Keep the usual
+    /// one-pass path for a visible response.
+    fn probe_call(
+        run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
+        base: &Run,
+        index: usize,
+        scales: impl Iterator<Item = f64> + Clone,
+        unresolved: bool,
+    ) -> Result<(Run, f64), VmError> {
+        let seed = |value| Seed::Call { index, value };
+        if !unresolved {
+            let (probe, scale) = Self::seeded_run(run, base, scales.clone(), seed)?;
+            if probe.entries != base.entries
+                || probe
+                    .tape
+                    .cuts
+                    .iter()
+                    .zip(&base.tape.cuts)
+                    .any(|(a, b)| a.1 != b.1)
+            {
+                return Ok((probe, scale));
+            }
+        }
+        let wide = (5_u64..=16)
+            .rev()
+            .map(|i| f64::from_bits((1023 + (64 * i).min(1023)) << 52));
+        Self::seeded_run(run, base, wide.chain(scales), seed)
     }
 
     /// One seeded run, checked against the zero-seed run's structure; an
@@ -1713,9 +1766,7 @@ impl Calls {
         let scales = base.seed_scales();
         for index in 0..cuts.len() {
             let (seeded, scale) =
-                SmallSignalDynamics::seeded_run(&mut run, base, scales.clone(), |value| {
-                    Seed::Call { index, value }
-                })?;
+                SmallSignalDynamics::probe_call(&mut run, base, index, scales.clone(), false)?;
             for (later, (&(_, after), &(_, before))) in
                 seeded.tape.cuts.iter().zip(cuts).enumerate()
             {

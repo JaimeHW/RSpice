@@ -397,7 +397,13 @@ fn jw(frequency: f64) -> Complex64 {
 #[test]
 fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
     let frequencies = [1e9 / TAU, 2e9 / TAU];
-    for (gain, coupling) in [("1e18", "1e-36"), ("1e17", "1e-35"), ("1e42", "1e-60")] {
+    for (gain, coupling) in [
+        ("1e18", "1e-36"),
+        ("1e17", "1e-35"),
+        ("1e42", "1e-60"),
+        ("1e100", "1e-118"),
+        ("1e200", "1e-218"),
+    ] {
         let body = format!("I(a,b)<+{gain}*(ddt(V(a,b)+{coupling}*ddt(V(a,b)))-ddt(V(a,b)));");
         let fixture = Fixture::two_terminal(&body);
         for (f, y) in frequencies.into_iter().zip(fixture.measured(&frequencies)) {
@@ -409,6 +415,22 @@ fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
                 1e-12,
             );
         }
+    }
+}
+
+#[test]
+fn a_reactive_term_survives_cancellation_inside_the_transfer() {
+    for scale in [100, 200, 290] {
+        let body = format!("I(a,b)<+1e{scale}*(V(a,b)+1e-{scale}*ddt(V(a,b)))-1e{scale}*V(a,b);");
+        let frequency = 1.0 / TAU;
+        let y = Fixture::two_terminal(&body).measured(&[frequency]);
+        assert_close(
+            &body,
+            frequency,
+            &y[0],
+            &branch_admittance(jw(frequency)),
+            1e-12,
+        );
     }
 }
 
