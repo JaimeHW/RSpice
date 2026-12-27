@@ -1350,6 +1350,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
             // operating-point report and nothing else.
             if variable.is_state
                 || variable.retains_input
+                || crate::semantic::is_integral_rebase_input(&variable.name)
                 || model
                     .evaluation_input_variables
                     .binary_search(&slot)

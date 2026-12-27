@@ -60,6 +60,16 @@ pub struct IdtModState {
     pub(crate) candidate: Option<IdtModOrigin>,
 }
 
+/// A reset or rate change at the landing belongs to the next interval.
+/// Keep it separate from the incoming samples used for error estimation.
+#[derive(Debug, Clone, Copy)]
+struct EventIntegral {
+    slot: usize,
+    value: f64,
+    older: f64,
+    rate: f64,
+}
+
 /// A changed modulus or offset can move the output immediately. Rewrap
 /// the solved integral without advancing or mutating its circular origin.
 pub(crate) fn sample_idtmod(
@@ -598,6 +608,8 @@ pub struct VmContext {
     /// [`crate::device::VerilogADevice::run_deferred_event_pass`]. Empty
     /// unless the latest evaluation ran an event pass.
     pub(crate) event_lane_after: Vec<f64>,
+    /// Changed companions from the same deferred evaluation.
+    event_integrals: Vec<EventIntegral>,
     /// Whether [`Self::event_lane_after`] moves a value the equations read:
     /// the point is a discontinuity, and integration restarts from it.
     pub(crate) event_lane_stepped: bool,
@@ -683,6 +695,7 @@ impl Clone for VmContext {
             event_deferral,
             event_pass,
             event_lane_after,
+            event_integrals,
             event_lane_stepped,
             event_newton_retry,
             accepted_event_step,
@@ -748,6 +761,7 @@ impl Clone for VmContext {
             event_deferral: event_deferral.clone(),
             event_pass: event_pass.clone(),
             event_lane_after: event_lane_after.clone(),
+            event_integrals: event_integrals.clone(),
             event_lane_stepped: event_lane_stepped.clone(),
             event_newton_retry: *event_newton_retry,
             accepted_event_step: accepted_event_step.clone(),
@@ -816,6 +830,7 @@ impl Clone for VmContext {
             event_deferral,
             event_pass,
             event_lane_after,
+            event_integrals,
             event_lane_stepped,
             event_newton_retry,
             accepted_event_step,
@@ -889,6 +904,7 @@ impl Clone for VmContext {
         self.event_deferral.clone_from(event_deferral);
         self.event_pass.clone_from(event_pass);
         self.event_lane_after.clone_from(event_lane_after);
+        self.event_integrals.clone_from(event_integrals);
         self.event_lane_stepped.clone_from(event_lane_stepped);
         self.event_newton_retry = *event_newton_retry;
         self.accepted_event_step.clone_from(accepted_event_step);
@@ -1023,6 +1039,7 @@ impl Default for VmContext {
             event_deferral: 0,
             event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
+            event_integrals: Vec::new(),
             event_lane_stepped: false,
             event_newton_retry: None,
             accepted_event_step: None,
@@ -1141,6 +1158,7 @@ impl VmContext {
         self.numerical_evaluation_valid = false;
         self.event_deferral = 0;
         self.event_lane_after.clear();
+        self.event_integrals.clear();
         self.event_lane_stepped = false;
         self.event_newton_retry = None;
         if let Some(journal) = &mut self.analog_occurrences {
@@ -1338,6 +1356,7 @@ impl VmContext {
             event_deferral: 0,
             event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
+            event_integrals: Vec::new(),
             event_lane_stepped: false,
             event_newton_retry: None,
             accepted_event_step: None,
@@ -1716,6 +1735,18 @@ impl VmContext {
                 )));
             }
         }
+        for change in &self.event_integrals {
+            if self.state_candidate_valid.get(change.slot) != Some(&INTEGRATION_CANDIDATE_VALID)
+                || !change.value.is_finite()
+                || !change.older.is_finite()
+                || !change.rate.is_finite()
+            {
+                return Err(invalid(format!(
+                    "invalid outgoing integral state {}",
+                    change.slot
+                )));
+            }
+        }
         for index in 0..state_count {
             if self.state_candidate_valid[index] >= LIMITER_HISTORY_UNINITIALIZED
                 && !self.state_values[index].is_finite()
@@ -1827,6 +1858,11 @@ impl VmContext {
         self.event_newton_retry = None;
         let arrival = self.delay_step_arrives();
         self.accepted_event_step = (lane_stepped || arrival).then_some(time);
+        for change in self.event_integrals.drain(..) {
+            self.state_values[change.slot] = change.value;
+            self.state_older_candidate[change.slot] = change.older;
+            self.state_derivatives[change.slot] = change.rate;
+        }
         for index in 0..self.state_candidate_valid.len() {
             match self.state_candidate_valid[index] {
                 INTEGRATION_CANDIDATE_NONE => continue,
@@ -2342,6 +2378,7 @@ impl VmContext {
         self.accepted_event_step = checkpoint.accepted_event_step;
         self.event_newton_retry = None;
         self.event_lane_after.clear();
+        self.event_integrals.clear();
         self.event_lane_stepped = false;
         self.event_deferral = 0;
     }
@@ -2422,6 +2459,7 @@ impl VmContext {
         self.accepted_event_step = None;
         self.event_newton_retry = None;
         self.event_lane_after.clear();
+        self.event_integrals.clear();
         self.event_lane_stepped = false;
         self.event_deferral = 0;
     }
@@ -2561,6 +2599,7 @@ impl VmContext {
             }
         }
         self.event_lane_after.clear();
+        self.event_integrals.clear();
         self.event_lane_stepped = false;
         let continuing = matches!(
             self.event_pass,
@@ -2951,7 +2990,7 @@ impl VmContext {
         };
         let operators = |context: &Self| {
             format!(
-                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
                 context.state_candidate_valid,
                 context.idtmod_origins,
                 context.delay_buffers,
@@ -2962,6 +3001,7 @@ impl VmContext {
                 context.zi_filters,
                 context.timer_event_bound,
                 context.event_lane_after,
+                context.event_integrals,
             )
         };
         values(self) == values(other) && operators(self) == operators(other)
@@ -3068,13 +3108,43 @@ impl VmContext {
     /// at this evaluation's point: its event-state lane, committed in place of
     /// this evaluation's own, and its task and assignment journals, which hold
     /// the event bodies' effects and this point's other tasks once.
-    pub(crate) fn take_event_pass(&mut self, pass: &mut VmContext, bound_slot: Option<usize>) {
+    pub(crate) fn take_event_pass(
+        &mut self,
+        pass: &mut VmContext,
+        bound_slot: Option<usize>,
+        integrals: &[usize],
+    ) {
         // Keep the left-limit equations. Both passes constrain the *next*
         // interval. The lowering encodes an invalid request as a negative
         // value so it also survives the minimum across the two passes.
         if let Some(index) = bound_slot {
             let bound = self.variables[index].min(pass.variables[index]);
             self.variables.write_evaluated(index, bound);
+        }
+        // A reset can have been released in a later region at the same
+        // instant. Keep any rebase and the final outgoing trapezoid rate
+        // without changing the solved interval's truncation estimate.
+        self.event_integrals.clear();
+        if pass.samples_landing() {
+            for &slot in integrals {
+                if self.state_candidate_valid.get(slot) != Some(&INTEGRATION_CANDIDATE_VALID) {
+                    continue;
+                }
+                let value = pass.state_values[slot];
+                let older = pass.state_older_candidate[slot];
+                let rate = pass.state_derivatives[slot];
+                if value.to_bits() != self.state_values[slot].to_bits()
+                    || older.to_bits() != self.state_older_candidate[slot].to_bits()
+                    || rate.to_bits() != self.state_derivatives[slot].to_bits()
+                {
+                    self.event_integrals.push(EventIntegral {
+                        slot,
+                        value,
+                        older,
+                        rate,
+                    });
+                }
+            }
         }
         self.event_lane_after.clear();
         let mut stepped = false;
@@ -3269,6 +3339,7 @@ impl VmContext {
     /// A candidate evaluated with different companion coefficients cannot be
     /// accepted under the new integration rule.
     fn give_up_integration_candidates(&mut self) {
+        self.event_integrals.clear();
         for origin in self.idtmod_origins.values_mut() {
             origin.candidate = None;
         }

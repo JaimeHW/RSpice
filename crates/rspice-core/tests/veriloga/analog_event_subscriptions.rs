@@ -748,6 +748,43 @@ endmodule
 }
 
 #[test]
+fn idt_reset_survives_release_in_a_later_region_of_the_same_instant() {
+    for release in ["#0 clk=0;", "clk<=0;"] {
+        let source = Source::new(&format!(
+            r#"`timescale 1ns/1ps
+module resetting(p,q);
+    inout p,q; electrical p,q;
+    reg clk=0;
+    initial begin #400 clk=1; {release} end
+    integer stage=0;
+    real y,held;
+    analog begin
+        @(posedge clk) stage=1;
+        @(negedge clk) if ($abstime>0) stage=2;
+        y=idt(stage==0 ? 1e24 : 1e6,0.375,stage==1);
+        @(negedge clk) held=y;
+        V(p)<+y; V(q)<+held;
+    end
+endmodule"#
+        ));
+        let deck = Netlist::parse(&format!(
+            "* reset in Active\nX1 p q resetting\n.va \"{}\" resetting module=resetting\n.end\n",
+            source.path()
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 2e-6, 100e-9).unwrap();
+        assert!(
+            (voltage(&result, "q", 2e-6) - 0.375).abs() < 1e-9,
+            "{release}"
+        );
+        assert!(
+            (voltage(&result, "p", 2e-6) - 1.975).abs() < 1e-9,
+            "{release}"
+        );
+    }
+}
+
+#[test]
 fn an_analog_digital_edge_samples_its_active_region_before_nonblocking_updates() {
     for (updates, expected) in [
         ("clk=1; d<=1;", 0.5),

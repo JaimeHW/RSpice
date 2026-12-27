@@ -8,38 +8,63 @@
 //! ```text
 //! initial = ic;
 //! reset = assert;
-//! total = idt(x, initial);
+//! total = idt(x * (reset ? 0 : 1), initial);
 //! if (reset) start = total - initial;
 //! value = reset ? initial : total - start;
 //! ```
 //!
-//! `total` integrates `x` for the whole run with the ordinary companion, and
-//! `start` is read before it is written, so it keeps its value from the last
-//! accepted time point: at the first point after a release it holds the
-//! integral up to the last point the assert held, and the output is `ic` plus
-//! the integral of `x` from there. At an operating point `idt` gives its
+//! The ordinary companion stops accumulating while held. Its runtime
+//! candidate is also rebased to the IC, with a zero `start`, before an
+//! event can release the reset. Otherwise an old integral many orders
+//! larger than the IC would erase both it and later small increments
+//! through cancellation in `total - start`. At an operating point `idt` gives its
 //! initial condition, so `total` is `ic` and the output is `ic` whatever the
 //! assert. The release is resolved to the time points the solver takes, as
 //! an assert a `cross` or `timer` event sets is resolved to the event's.
 
 use super::*;
 
-/// Internal variable holding the integral through the last asserted point.
-/// At an event that releases the reset, that point is the event's left limit.
+/// Compiler-owned variables of a resettable integral.
+const IDT_INITIAL: &str = "$rspice$idt_initial$";
+const IDT_RESET: &str = "$rspice$idt_reset$";
+const IDT_TOTAL: &str = "$rspice$idt_total$";
 const IDT_ORIGIN: &str = "$rspice$idt_start$";
 
-pub(crate) fn is_integral_origin(name: &str) -> bool {
-    let Some((prefix, slot)) = name.rsplit_once(IDT_ORIGIN) else {
-        return false;
-    };
+fn temporary_id(name: &str, role: &str) -> Option<usize> {
+    let (prefix, slot) = name.rsplit_once(role)?;
     // Elaboration gives a child variable a unique prefix. An ordinary
     // user variable can contain the same dollars in the middle of its name.
-    slot.parse::<usize>().is_ok()
-        && (prefix.is_empty()
-            || prefix
-                .strip_prefix("__rspice_h")
-                .and_then(|id| id.strip_suffix('_'))
-                .is_some_and(|id| id.parse::<usize>().is_ok()))
+    if !prefix.is_empty() {
+        prefix
+            .strip_prefix("__rspice_h")?
+            .strip_suffix('_')?
+            .parse::<usize>()
+            .ok()?;
+    }
+    slot.parse().ok()
+}
+
+pub(crate) fn is_integral_origin(name: &str) -> bool {
+    temporary_id(name, IDT_ORIGIN).is_some()
+}
+
+#[cfg(any(feature = "native", feature = "wasm-jit"))]
+pub(crate) fn is_integral_rebase_input(name: &str) -> bool {
+    temporary_id(name, IDT_INITIAL).is_some() || temporary_id(name, IDT_RESET).is_some()
+}
+
+/// These four declarations are consecutive before any operand is
+/// lowered. Elaboration gives each its own hierarchy prefix. Verify
+/// every role and suffix so two children can never share an integral.
+pub(crate) fn integral_temporaries(names: &[SmolStr], origin: usize) -> Option<[usize; 3]> {
+    let initial = origin.checked_sub(3)?;
+    let first = temporary_id(names.get(origin)?, IDT_ORIGIN)?.checked_sub(3)?;
+    for (i, role) in [IDT_INITIAL, IDT_RESET, IDT_TOTAL].into_iter().enumerate() {
+        if temporary_id(&names[initial + i], role)? != first + i {
+            return None;
+        }
+    }
+    Some([initial, initial + 1, initial + 2])
 }
 
 impl SemanticAnalyzer {
@@ -73,9 +98,9 @@ impl SemanticAnalyzer {
             self.register_function_temp(module, name.clone(), VarType::Real, span)?;
             Ok(name)
         };
-        let initial = hidden("$rspice$idt_initial$")?;
-        let reset = hidden("$rspice$idt_reset$")?;
-        let total = hidden("$rspice$idt_total$")?;
+        let initial = hidden(IDT_INITIAL)?;
+        let reset = hidden(IDT_RESET)?;
+        let total = hidden(IDT_TOTAL)?;
         let start = hidden(IDT_ORIGIN)?;
         let read = |name: &SmolStr| {
             Expression::Identifier(Identifier {
@@ -101,9 +126,20 @@ impl SemanticAnalyzer {
                 span,
             })
         };
-        // The integral of the whole run; a tolerance rides along on it, behind
-        // a zero assert, which leaves the plain integrator.
-        let mut args = vec![call.args[0].clone(), read(&initial)];
+        // Keep evaluating any nested operators in x while the integral
+        // is held. Only the multiplier is conditional.
+        let rate = Expression::Binary(BinaryExpr {
+            op: BinaryOp::Mul,
+            left: Box::new(call.args[0].clone()),
+            right: Box::new(Expression::Conditional(ConditionalExpr {
+                condition: Box::new(read(&reset)),
+                then_expr: Box::new(Self::number_expr(0.0, span)),
+                else_expr: Box::new(Self::number_expr(1.0, span)),
+                span,
+            })),
+            span,
+        });
+        let mut args = vec![rate, read(&initial)];
         if let Some(tolerance) = call.args.get(3) {
             args.push(Self::number_expr(0.0, span));
             args.push(tolerance.clone());

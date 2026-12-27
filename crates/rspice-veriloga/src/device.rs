@@ -68,6 +68,50 @@ use crate::vm::{CURRENT_PAIR_GROUND, Shared, Vm, VmAcceptedCheckpoint, VmContext
 use crate::vm::{terminal_pair_current_endpoints, terminal_pair_current_len};
 use smol_str::SmolStr;
 
+/// One resettable integral's compiler-owned variables and companion.
+/// Resolve the assignment once, independently of the order in which
+/// nested operators and their derivative programs acquired state slots.
+#[derive(Debug)]
+struct IntegralReset {
+    initial: usize,
+    reset: usize,
+    origin: usize,
+    state: usize,
+}
+
+impl IntegralReset {
+    fn bind(model: &CompiledModel, origin: usize) -> Option<Self> {
+        fn state(steps: &[AssignmentStep], total: usize, initial: usize) -> Option<usize> {
+            steps.iter().find_map(|step| match step {
+                AssignmentStep::Assign(a) if a.var_index == total => a
+                    .program
+                    .instructions
+                    .windows(2)
+                    .find_map(|pair| match pair {
+                        [Instruction::PushVariable(ic), Instruction::IdtState(slot)]
+                            if *ic == initial =>
+                        {
+                            Some(*slot)
+                        }
+                        _ => None,
+                    }),
+                AssignmentStep::Loop { body, .. } | AssignmentStep::Initialization { body, .. } => {
+                    state(body, total, initial)
+                }
+                _ => None,
+            })
+        }
+        let [initial, reset, total] =
+            crate::semantic::integral_temporaries(&model.variable_names, origin)?;
+        Some(Self {
+            initial,
+            reset,
+            origin,
+            state: state(&model.assignment_steps, total, initial)?,
+        })
+    }
+}
+
 /// Bytecode slot indices only. Accepted values, origins, and histories belong
 /// to the individual instance, including when it reuses a checked artifact.
 #[derive(Debug)]
@@ -78,6 +122,7 @@ struct RuntimeStateLayout {
     max_slew_filter: Option<usize>,
     max_cross_detector: Option<usize>,
     integral_slots: Box<[usize]>,
+    integral_resets: Box<[IntegralReset]>,
     idtmod_slots: Box<[usize]>,
 }
 
@@ -212,6 +257,11 @@ impl RuntimeStateLayout {
             max_slew_filter,
             max_cross_detector,
             integral_slots: integral_slots.into_iter().collect(),
+            integral_resets: model
+                .evaluation_input_variables
+                .iter()
+                .filter_map(|&origin| IntegralReset::bind(model, origin))
+                .collect(),
             idtmod_slots: idtmod_slots.into_iter().collect(),
         }
     }
@@ -4666,6 +4716,35 @@ impl VerilogADevice {
         result
     }
 
+    /// While asserted, use the IC as the companion's origin directly. A
+    /// reset discards the rate and both multistep samples before any
+    /// later digital region can release it, including at the same time.
+    /// Only candidate lanes change, so a rejected trial needs no repair.
+    fn rebase_held_integrals(&mut self) {
+        if self.context.analysis_type != 2
+            || !self.context.state_integration_coefficients_ref().active
+            || !self.context.evaluation_mode.dynamic_operators_enabled()
+            || self.context.periodic_frame.is_some()
+        {
+            return;
+        }
+        for binding in &self.facts.runtime_layout(&self.model).integral_resets {
+            let state = binding.state;
+            if self.context.state_candidate_valid.get(state)
+                != Some(&crate::vm::INTEGRATION_CANDIDATE_VALID)
+            {
+                continue;
+            }
+            if self.context.variables[binding.reset] != 0.0 {
+                let ic = self.context.variables[binding.initial];
+                self.context.variables.write_evaluated(binding.origin, 0.0);
+                self.context.state_values[state] = ic;
+                self.context.state_older_candidate[state] = ic;
+                self.context.state_derivatives[state] = 0.0;
+            }
+        }
+    }
+
     /// Run the analog events the evaluation just made deferred, at its own
     /// point, and keep what they leave as the evaluation's candidate. Nothing
     /// runs, and nothing is cloned, when it deferred none.
@@ -4690,15 +4769,21 @@ impl VerilogADevice {
         &mut self,
         mut evaluate: impl FnMut(&mut Self) -> Result<(), VmError>,
     ) -> Result<(), VmError> {
+        self.rebase_held_integrals();
         if !self.context.deferred_an_event() {
             self.context.event_newton_retry = None;
             return Ok(());
         }
         let mut pass = self.event_image(false, |pass| {
-            let Some(rounds) = pass.digital_event_rounds.take() else {
-                return evaluate(pass);
+            let mut round = |pass: &mut Self| {
+                evaluate(pass)?;
+                pass.rebase_held_integrals();
+                Ok(())
             };
-            pass.evaluate_rounds(&rounds, evaluate)
+            let Some(rounds) = pass.digital_event_rounds.take() else {
+                return round(pass);
+            };
+            pass.evaluate_rounds(&rounds, round)
         })?;
         // Operand samples are inputs local to the event pass. Keep the
         // settled input lanes in accepted state and in checkpoint images.
@@ -4710,8 +4795,11 @@ impl VerilogADevice {
             }
         }
         self.merge_event_discontinuity(&pass)?;
-        self.context
-            .take_event_pass(&mut pass.context, self.facts.bound_step_slot);
+        self.context.take_event_pass(
+            &mut pass.context,
+            self.facts.bound_step_slot,
+            &self.facts.runtime_layout(&self.model).integral_slots,
+        );
         Ok(())
     }
 
@@ -5555,6 +5643,7 @@ impl VerilogADevice {
                 self.sample_discrete_state(slot, value)?;
             }
             self.try_stamp_dispatch(scratch, solution, mode)?;
+            self.rebase_held_integrals();
             self.validate_discontinuity_state()?;
             Ok(true)
         });

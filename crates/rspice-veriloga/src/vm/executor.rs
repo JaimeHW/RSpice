@@ -879,6 +879,9 @@ impl<'a> Vm<'a> {
                         == Some(&INTEGRATION_CANDIDATE_VALID)
                 {
                     let integral = self.context.state_values[*idx];
+                    // The outgoing rate lives in the isolated image until
+                    // acceptance. Both kinds of integral use it for trap.
+                    self.context.state_derivatives[*idx] = input;
                     let held = if wrapped {
                         super::context::sample_idtmod(
                             self.context.idtmod_origins.get(idx),

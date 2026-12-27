@@ -2824,6 +2824,8 @@ unsafe fn rspice_integral_state_native(
             == crate::vm::INTEGRATION_CANDIDATE_VALID
     {
         let value = unsafe { *ctx.state_values.add(state_id) };
+        // As in the VM, keep the outgoing rate on the isolated image.
+        unsafe { *ctx.state_derivatives.add(state_id) = operands[0] };
         if !wrapped {
             return value;
         }

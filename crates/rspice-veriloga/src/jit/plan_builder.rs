@@ -2888,7 +2888,12 @@ pub(crate) fn requires_source_evaluation(model: &CompiledModel) -> bool {
     // Branch kinds are accepted discontinuity state, but their writes are
     // ordinary source evaluation. They cannot replay a procedural event when
     // named values are observed. The canonical prelude publishes their candidates.
+    // Resettable integrals also consume the current reset and IC after
+    // evaluation. The ordinary prelude publishes only the retained origin.
     has_tasks(&model.assignment_steps)
+        || model.evaluation_input_variables.iter().any(|&origin| {
+            crate::semantic::integral_temporaries(&model.variable_names, origin).is_some()
+        })
         || model.event_state_variables.iter().any(|slot| {
             model
                 .evaluation_input_variables
