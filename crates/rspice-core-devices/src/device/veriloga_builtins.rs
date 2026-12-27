@@ -36,20 +36,21 @@ pub use rspice_veriloga_runtime::{
     AnalogEffectJournal, AnalogTaskArgument, AnalogTaskEvent, AnalogTaskInvocation, AnalogTaskKind,
     GENERATED_PERSISTENT_STATE_VERSION, GENERATED_VERILOGA_DESCRIPTOR_ABI_VERSION,
     GeneratedAnalysisKind, GeneratedDdtCoefficients, GeneratedDerivative, GeneratedEvalContext,
-    GeneratedEvaluationError, GeneratedEvaluationMode, GeneratedMappedNoiseDescriptor,
-    GeneratedMappedNoiseInjectionDescriptor, GeneratedNoiseComplex, GeneratedNoiseDescriptor,
-    GeneratedNoiseEndpoint, GeneratedNoiseEvaluation, GeneratedNoiseEvaluationError,
-    GeneratedNoiseEvaluationRef, GeneratedNoiseInjection, GeneratedNoiseInjectionDescriptor,
-    GeneratedNoiseInjectionEvaluation, GeneratedNoiseKind, GeneratedNoiseProcessDescriptor,
-    GeneratedNoiseProcessEvaluationRef, GeneratedNoiseProcessVisitor, GeneratedNoiseTopologyError,
-    GeneratedReactiveStamper, GeneratedSimulationParameters, GeneratedStamper,
-    GeneratedStaticStampCache, GeneratedVerilogAAcceptedStateShapeIdentity,
-    GeneratedVerilogAEvaluationError, GeneratedVerilogAInstanceCheckpoint,
-    GeneratedVerilogAModelDescriptor, GeneratedVerilogAParameterBound,
-    GeneratedVerilogAParameterDescriptor, GeneratedVerilogAParameterScope,
-    GeneratedVerilogAPersistentState, GeneratedVerilogARollbackState,
-    GeneratedVerilogAStampPattern, GeneratedVerilogATerminalDescriptor,
-    GeneratedVerilogATerminalDirection, Value, arithmetic, integer,
+    GeneratedEvaluationError, GeneratedEvaluationMode, GeneratedFrequency,
+    GeneratedMappedNoiseDescriptor, GeneratedMappedNoiseInjectionDescriptor, GeneratedNoiseComplex,
+    GeneratedNoiseDescriptor, GeneratedNoiseEndpoint, GeneratedNoiseEvaluation,
+    GeneratedNoiseEvaluationError, GeneratedNoiseEvaluationRef, GeneratedNoiseInjection,
+    GeneratedNoiseInjectionDescriptor, GeneratedNoiseInjectionEvaluation, GeneratedNoiseKind,
+    GeneratedNoiseProcessDescriptor, GeneratedNoiseProcessEvaluationRef,
+    GeneratedNoiseProcessVisitor, GeneratedNoiseTopologyError, GeneratedReactiveStamper,
+    GeneratedSimulationParameters, GeneratedStamper, GeneratedStaticStampCache,
+    GeneratedVerilogAAcceptedStateShapeIdentity, GeneratedVerilogAEvaluationError,
+    GeneratedVerilogAInstanceCheckpoint, GeneratedVerilogAModelDescriptor,
+    GeneratedVerilogAParameterBound, GeneratedVerilogAParameterDescriptor,
+    GeneratedVerilogAParameterScope, GeneratedVerilogAPersistentState,
+    GeneratedVerilogARollbackState, GeneratedVerilogAStampPattern,
+    GeneratedVerilogATerminalDescriptor, GeneratedVerilogATerminalDirection, Value, arithmetic,
+    integer,
 };
 #[cfg(feature = "veriloga-builtins-base")]
 use rspice_veriloga_runtime::{
@@ -1184,7 +1185,7 @@ impl BuiltinVerilogADevices {
         }
     }
 
-    /// Stamp every instance's small-signal admittance at `omega` around
+    /// Stamp every instance's small-signal admittance at `frequency` around
     /// `voltages`, at the circuit's point time `time`.
     ///
     /// Stamped from a copy of the instances prepared on the first point of an
@@ -1197,11 +1198,12 @@ impl BuiltinVerilogADevices {
         matrix: &mut ComplexMatrix,
         voltages: &[Value],
         num_nodes: usize,
-        omega: Value,
+        frequency: impl Into<GeneratedFrequency>,
         time: Value,
         analysis: GeneratedAnalysisKind,
         simparams: GeneratedSimulationParameters,
     ) -> Result<(), GeneratedVerilogAEvaluationError> {
+        let frequency = frequency.into();
         let mut copy = self
             .devices
             .small_signal()
@@ -1248,7 +1250,7 @@ impl BuiltinVerilogADevices {
         for device in devices.iter_mut() {
             device
                 .stamp_small_signal_reactive(
-                    matrix, voltages, num_nodes, omega, analysis, simparams,
+                    matrix, voltages, num_nodes, frequency, analysis, simparams,
                 )
                 .map_err(|source| failure(device, source))?;
         }
@@ -3104,7 +3106,7 @@ impl BuiltinVerilogAInstance {
             matrix,
             voltages,
             num_nodes,
-            omega,
+            omega.into(),
             GeneratedAnalysisKind::Ac,
             simparams,
         )
@@ -3116,7 +3118,7 @@ impl BuiltinVerilogAInstance {
         matrix: &mut ComplexMatrix,
         voltages: &[Value],
         num_nodes: usize,
-        omega: Value,
+        frequency: GeneratedFrequency,
         analysis: GeneratedAnalysisKind,
         simparams: GeneratedSimulationParameters,
     ) -> Result<(), GeneratedEvaluationError> {
@@ -3146,7 +3148,7 @@ impl BuiltinVerilogAInstance {
             &self.nodes,
             &self.branches,
             num_nodes,
-            omega,
+            frequency,
             self.static_stamp_cache.as_ref(),
         );
         self.kind.stamp_reactive(&ctx, &mut stamper);

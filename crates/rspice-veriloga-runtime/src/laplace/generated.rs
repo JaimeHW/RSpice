@@ -269,6 +269,12 @@ impl crate::GeneratedFrequencyResponse for GeneratedLaplace {
         self.response(omega)
             .map_err(|_| "singular or unrepresentable laplace response")
     }
+
+    fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
+        self.filter
+            .frequency_response_rectangular(frequency)
+            .map_err(|_| "singular or unrepresentable laplace response")
+    }
 }
 
 #[cfg(test)]

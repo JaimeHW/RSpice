@@ -2249,7 +2249,7 @@ impl Engine {
                     matrix,
                     op_voltages,
                     circuit.num_nodes(),
-                    2.0 * std::f64::consts::PI * frequency_hz,
+                    crate::device::veriloga_builtins::GeneratedFrequency::from_hz(frequency_hz),
                     circuit.veriloga_point_time,
                     physical_analysis.generated_kind(),
                     circuit.generated_simulation_parameters,

@@ -31,7 +31,6 @@ use crate::laplace::StateSpaceFilter;
 use crate::vm::VmError;
 use crate::zfilter::ZiFilter;
 use num_complex::Complex64;
-use rspice_veriloga_runtime::PortableMath as _;
 use rspice_veriloga_runtime::arithmetic::IdtModOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -425,14 +424,13 @@ impl Transfer {
                 .map(|(re, im)| Complex64::new(re, im))
                 .map_err(|error| VmError::InvalidNumericResult(format!("zi filter {id}: {error}"))),
             Self::Delay(delay) => {
-                let phase = -omega * delay;
-                if !phase.is_finite() {
-                    return Err(VmError::InvalidNumericResult(format!(
-                        "absdelay phase overflows at {frequency_hz} Hz and delay {delay}"
-                    )));
-                }
-                let (sin, cos) = phase.va_sin_cos();
-                Ok(Complex64::new(cos, sin))
+                rspice_veriloga_runtime::polynomial::delay_response(frequency_hz, *delay)
+                    .map(|(re, im)| Complex64::new(re, im))
+                    .map_err(|error| {
+                        VmError::InvalidNumericResult(format!(
+                            "absdelay phase at {frequency_hz} Hz and delay {delay}: {error:?}"
+                        ))
+                    })
             }
         }
     }

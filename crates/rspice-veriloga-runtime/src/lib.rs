@@ -2700,9 +2700,38 @@ impl<'a> GeneratedStamper<'a> {
     }
 }
 
+/// Retain an authored frequency through the generated stamp. A round trip
+/// through radians per second can move a sampled filter off an exact pole
+/// or change a long delay's phase by a substantial fraction of a cycle.
+#[derive(Clone, Copy)]
+pub struct GeneratedFrequency {
+    omega: f64,
+    hertz: Option<f64>,
+}
+
+impl GeneratedFrequency {
+    pub fn from_hz(hertz: f64) -> Self {
+        Self {
+            omega: std::f64::consts::TAU * hertz,
+            hertz: Some(hertz),
+        }
+    }
+}
+
+/// Hosts supplying angular frequency directly retain the original contract.
+impl From<f64> for GeneratedFrequency {
+    fn from(omega: f64) -> Self {
+        Self { omega, hertz: None }
+    }
+}
+
 /// A read-only transfer measured at a frozen operating point.
 pub trait GeneratedFrequencyResponse {
     fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str>;
+
+    fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
+        self.response_at(std::f64::consts::TAU * frequency)
+    }
 }
 
 pub struct GeneratedReactiveStamper<'a> {
@@ -2712,6 +2741,7 @@ pub struct GeneratedReactiveStamper<'a> {
     branches: &'a [usize],
     num_nodes: usize,
     omega: Value,
+    hertz: Option<Value>,
     saw_non_finite_matrix: bool,
 }
 
@@ -2740,7 +2770,11 @@ impl<'a> GeneratedReactiveStamper<'a> {
         }
         let mut product = Complex64::new(coefficient, 0.0);
         for filter in filters {
-            let (re, im) = match filter.response_at(self.omega) {
+            let response = match self.hertz {
+                Some(frequency) => filter.response_at_hz(frequency),
+                None => filter.response_at(self.omega),
+            };
+            let (re, im) = match response {
                 Ok(pair) => pair,
                 Err(reason) => {
                     ctx.report_small_signal_error(reason);
@@ -2935,9 +2969,10 @@ impl<'a> GeneratedReactiveStamper<'a> {
         nodes: &'a [usize],
         branches: &'a [usize],
         num_nodes: usize,
-        omega: Value,
+        frequency: impl Into<GeneratedFrequency>,
         cache: &'a GeneratedStaticStampCache,
     ) -> Self {
+        let GeneratedFrequency { omega, hertz } = frequency.into();
         Self {
             matrix,
             cache,
@@ -2945,6 +2980,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
             branches,
             num_nodes,
             omega,
+            hertz,
             saw_non_finite_matrix: false,
         }
     }

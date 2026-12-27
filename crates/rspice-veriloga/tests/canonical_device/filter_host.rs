@@ -11,6 +11,7 @@ fn check(actual: f64, expected: f64) {
 fn point(
     x: f64,
     ac: bool,
+    frequency: impl Into<GeneratedFrequency>,
     stamp: impl FnOnce(
         &GeneratedEvalContext<'_>,
         &mut GeneratedStamper<'_>,
@@ -44,7 +45,7 @@ fn point(
             &nodes,
             &[],
             2,
-            1.0,
+            frequency,
             &cache,
         );
         stamp(&ctx, &mut s, ac.then_some(&mut reactive));
@@ -64,7 +65,7 @@ macro_rules! sample {
     ($i:ident,$x:expr,$t:expr,$h:expr,$rule:expr,$ac:expr) => {{
         $i.set_timepoint($t, $h, $rule);
         $i.begin_stateful_evaluation();
-        point($x, $ac, |ctx, s, r| {
+        point($x, $ac, 1.0, |ctx, s, r| {
             $i.stamp(ctx, s);
             if let Some(r) = r {
                 $i.stamp_reactive(ctx, r);
@@ -207,7 +208,7 @@ fn sampled_filters() {
     j.apply_validated_advance_state();
     j.set_timepoint(1.01, 1.01, be(1.01));
     j.begin_stateful_evaluation();
-    point(3., false, |ctx, s, _| {
+    point(3., false, 1.0, |ctx, s, _| {
         j.stamp(ctx, s);
         assert!(matches!(
             ctx.take_evaluation_error(),
@@ -223,6 +224,17 @@ fn sampled_filters() {
 
 fn transport() {
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    // At this frequency even a round trip through angular frequency
+    // moves the 1/4 s delay by a quarter cycle.
+    let hz = 6_755_399_441_055_746.0;
+    let mut probe = fixed::Instance::new(&[1, 2]);
+    probe.set_timepoint(0., 0., be(0.));
+    probe.begin_stateful_evaluation();
+    let (_, _, re, im) = point(1., true, GeneratedFrequency::from_hz(hz), |ctx, s, r| {
+        probe.stamp(ctx, s);
+        probe.stamp_reactive(ctx, r.unwrap());
+    });
+    assert_eq!((re, im), (-1., 0.));
     let mut d = fixed::Instance::new(&[1, 2]);
     check(sample!(d, 1., 0., 0., be(0.), false).0, 1.);
     d.validate_advance_state().unwrap();
@@ -405,7 +417,7 @@ fn transition_queue() {
     let mut bad = live_step::Instance::new(&[1, 2]);
     bad.set_timepoint(0., 0., be(0.));
     bad.begin_stateful_evaluation();
-    point(-1., false, |ctx, stamper, _| {
+    point(-1., false, 1.0, |ctx, stamper, _| {
         bad.stamp(ctx, stamper);
         assert!(matches!(
             ctx.take_evaluation_error(),
@@ -456,7 +468,7 @@ fn slew_limit() {
     // 1 + .25*x is negative at -8. Reject a live invalid rate, even if the
     // finite current of the last successful trial is still available.
     dynamic.begin_stateful_evaluation();
-    point(-8., false, |ctx, stamper, _| {
+    point(-8., false, 1.0, |ctx, stamper, _| {
         dynamic.stamp(ctx, stamper);
         assert!(matches!(
             ctx.take_evaluation_error(),

@@ -12,6 +12,39 @@ mod bounded;
 mod recovery;
 use bounded::{dd_circle, ordinary_ratio};
 
+/// The rectangular response of a pure delay, exp(-2*pi*i*frequency*delay).
+/// Reduce the product before converting to radians. Even a finite product
+/// can lose every bit of a fractional cycle if rounded to binary64 first.
+pub fn delay_response(frequency: f64, delay: f64) -> Result<(f64, f64), ArithmeticError> {
+    use crate::PortableMath as _;
+    if !frequency.is_finite() || !delay.is_finite() {
+        return Err(ArithmeticError::NonFiniteTerm);
+    }
+    let cycles = frequency * delay;
+    let (quarter, angle) = if cycles.abs() <= 0.125 && cycles.is_normal() {
+        (0, -std::f64::consts::TAU * cycles)
+    } else {
+        let (quarter, offset, _) = reduced_product_phase(frequency, delay);
+        (quarter, offset_angle(offset)?)
+    };
+    let (sin, cos) = angle.va_sin_cos();
+    Ok(match quarter {
+        0 => (cos, sin),
+        1 => (sin, -cos),
+        2 => (-cos, -sin),
+        _ => (-sin, cos),
+    })
+}
+
+fn offset_angle(offset: SmallExact) -> Result<f64, ArithmeticError> {
+    if offset.value == 0 {
+        return Ok(0.0);
+    }
+    let mut exact_angle = SmallExact::product(offset.value as f64, -std::f64::consts::TAU).unwrap();
+    exact_angle.exponent += offset.exponent;
+    small_exact_ratio_to_f64(exact_angle, small_finite(1.0)).unwrap()
+}
+
 /// Evaluate real-coefficient polynomials at exp(-2*pi*i*frequency*period).
 ///
 /// Coefficients are in ascending powers. Inputs must be finite. Exact poles,
@@ -39,9 +72,7 @@ pub fn unit_circle_polynomial_ratio(
     if has_dyadic_root_factor(n, bits)? {
         return Ok([0.0, 0.0]);
     }
-    let mut exact_angle = SmallExact::product(offset.value as f64, -std::f64::consts::TAU).unwrap();
-    exact_angle.exponent += offset.exponent;
-    let theta = small_exact_ratio_to_f64(exact_angle, small_finite(1.0)).unwrap()?;
+    let theta = offset_angle(offset)?;
     if theta == 0.0 {
         return recover_ratio(n, d, f, p);
     }

@@ -255,4 +255,11 @@ impl GeneratedFrequencyResponse for GeneratedDelay {
         let (im, re) = phase.va_sin_cos();
         Ok((re, im))
     }
+
+    fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
+        let delay = self
+            .signal_delay
+            .ok_or("unresolved absdelay frequency point")?;
+        crate::polynomial::delay_response(frequency, delay).map_err(|_| "non-finite absdelay phase")
+    }
 }

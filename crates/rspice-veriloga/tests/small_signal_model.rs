@@ -477,6 +477,24 @@ fn overflowing_probe_retries_a_representable_transfer() {
 }
 
 #[test]
+fn a_delay_retains_the_exact_fraction_of_a_cycle_at_large_frequencies() {
+    let body = "I(a,b)<+absdelay(V(a,b),1.0000000000000002);";
+    let fixture = Fixture::two_terminal(body);
+    // The delay is 1 + 2^-52. Each product rounds to an integer in f64.
+    let cycles = (1_u64 << 52) as f64;
+    for (factor, re, im) in [
+        (1., 1., 0.),
+        (1.25, 0., -1.),
+        (1.5, -1., 0.),
+        (1.75, 0., 1.),
+    ] {
+        let frequency = cycles * factor;
+        let actual = fixture.measured(&[frequency]);
+        assert_eq!(actual[0], branch_admittance(Complex64::new(re, im)));
+    }
+}
+
+#[test]
 fn each_operator_meets_its_closed_form() {
     let rational = |numerator: &[f64], denominator: &[f64], s: Complex64| {
         let polynomial = |coefficients: &[f64]| {

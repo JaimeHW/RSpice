@@ -292,8 +292,12 @@ impl GeneratedZi {
 
 impl GeneratedFrequencyResponse for GeneratedZi {
     fn response_at(&self, omega: f64) -> Result<(f64, f64), &'static str> {
+        self.response_at_hz(omega / std::f64::consts::TAU)
+    }
+
+    fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
         self.filter
-            .frequency_response_rectangular(omega / std::f64::consts::TAU)
+            .frequency_response_rectangular(frequency)
             .map_err(|_| "singular or unrepresentable zi response")
     }
 }
