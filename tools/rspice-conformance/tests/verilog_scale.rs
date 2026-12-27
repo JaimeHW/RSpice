@@ -615,3 +615,92 @@ fn rspice_agrees_with_icarus_on_the_scale_corpus() {
     }
     println!("RSpice and Icarus agree on {} case(s).", corpus.cases.len());
 }
+
+/// Each leaf owns a counter. Its final check runs even if that counter was
+/// never woken, so dropping an instance cannot make a quiet case pass.
+#[cfg(feature = "verilog-digital")]
+fn check_controller_activity(instances: usize) {
+    use rspice_core::config::HdlStream;
+    use rspice_core::xspice::verilog::{
+        HdlTestbenchEnd, HdlTestbenchOptions, run_digital_testbench,
+    };
+    use std::fmt::Write;
+
+    let options = HdlTestbenchOptions {
+        verilog_mode: true,
+        top_module: Some("tb".into()),
+        ..Default::default()
+    };
+    for active in [0, 1, instances] {
+        for (file, process) in [("bank.v", "always"), ("bank.sv", "always_ff")] {
+            let mut source = format!(
+                r#"`timescale 1ns/1ns
+module leaf #(parameter integer EXPECT=0)(input wire d);
+  integer visits = 0;
+  {process} @(posedge d) visits <= visits + 1;
+  initial begin
+    #65;
+    if (visits !== EXPECT) $display("unexpected visits");
+    else $display("%0d", visits);
+  end
+endmodule
+module tb;
+  reg drive;
+  wire live, quiet;
+  assign quiet = 1'b0;
+  assign live = drive;
+"#
+            );
+            for index in 0..instances {
+                let (expected, input) = if index < active {
+                    (32, "live")
+                } else {
+                    (0, "quiet")
+                };
+                writeln!(source, "  leaf #({expected}) u{index}({input});").unwrap();
+            }
+            source.push_str(
+                "  initial begin
+    drive = 0;
+    repeat (32) begin #1 drive = 1; #1 drive = 0; end
+  end
+endmodule\n",
+            );
+            let start = Instant::now();
+            let report = run_digital_testbench(&[(file.into(), source)], &options).unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(report.end, HdlTestbenchEnd::Quiescent);
+            assert_eq!((report.end_tick, report.errors, report.fatals), (65, 0, 0));
+            let mut counts = [0, 0];
+            for record in report.records {
+                assert_eq!(record.tick, 65);
+                assert!(matches!(record.stream, HdlStream::Stdout));
+                match record.text.trim() {
+                    "0" => counts[0] += 1,
+                    "32" => counts[1] += 1,
+                    other => panic!("{file} {instances} instances, {active} active: {other}"),
+                }
+            }
+            assert_eq!(counts, [instances - active, active]);
+            println!(
+                "{file} {instances} instances, {active} active, {} clocked visits in {elapsed:?}",
+                active * 32
+            );
+        }
+    }
+}
+
+#[cfg(feature = "verilog-digital")]
+#[test]
+fn independent_controllers_count_only_their_clock_edges() {
+    check_controller_activity(10);
+}
+
+#[cfg(feature = "verilog-digital")]
+#[test]
+#[ignore = "compile and run idle, sparse and dense banks through 10,000 instances"]
+fn controller_scaling() {
+    for instances in [10, 100, 1_000, 10_000] {
+        check_controller_activity(instances);
+    }
+}
