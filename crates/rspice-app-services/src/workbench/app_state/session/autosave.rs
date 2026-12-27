@@ -160,6 +160,8 @@ pub struct AutosaveWritten {
     /// a crash.
     #[cfg(not(target_arch = "wasm32"))]
     pub writer: Option<std::sync::Arc<project_checkpoint::AutosaveWriter>>,
+    /// The project's file is no longer in its place.
+    pub file_gone: bool,
 }
 
 /// The open project's autosave: the timer, the checkpoint being written off
@@ -198,6 +200,8 @@ pub struct ProjectAutosave {
     /// The last autosave could not be written: said when it starts, not at
     /// every interval it persists.
     failing: bool,
+    /// The project's file was gone at the last autosave: said once.
+    file_gone: bool,
     /// The search for recovered work an open or a start began.
     search: Option<Slot<Result<Option<RecoveredWork>, String>>>,
     /// Recovered work found for the open project, for the dialog to offer.
@@ -393,6 +397,7 @@ fn start_writing(
                     runs_given_up: written.gave_way,
                     #[cfg(not(target_arch = "wasm32"))]
                     writer: None,
+                    file_gone: false,
                 })
         }));
     }
@@ -404,6 +409,7 @@ fn start_writing(
                 summary: created.summary,
                 runs_given_up: false,
                 writer: created.writer,
+                file_gone: created.file_gone,
             })
         }))
     }
@@ -530,6 +536,8 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
             {
                 autosave.writer = written.writer;
             }
+            let newly_gone = written.file_gone && !autosave.file_gone;
+            autosave.file_gone = written.file_gone;
             autosave.written_over = Some(saved);
             autosave.written_stamp = stamp;
             autosave.written_model_edit = model_edit;
@@ -540,12 +548,31 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
                     "Autosave is working again.",
                 );
             }
+            if newly_gone {
+                report_file_gone(parts.model);
+            }
         }
         Err(error) if !was_failing => {
             parts.model.report_failure("Autosave failed", error);
         }
         Err(_) => {}
     }
+}
+
+/// The open project's file was moved, renamed or deleted since it was opened.
+fn report_file_gone(model: &mut Model) {
+    let Some(path) = &model.workspace.content.project.path else {
+        return;
+    };
+    let file = path.display().to_string();
+    model.report_warning(
+        "Project file not found",
+        format!(
+            "{file} is no longer there: it was moved, renamed or deleted. The unsaved changes are \
+             kept in an autosave. Save the project to write its file again, or save it under \
+             another name."
+        ),
+    );
 }
 
 /// The open project is going away, closed or replaced, with its unsaved work
@@ -859,6 +886,143 @@ fn find_recovered_work(
         }
     }
     unread.map_or(Ok(None), Err)
+}
+
+/// Unsaved work that a window which has ended left of a project with no file
+/// in its place: the newest autosave of it, read back and verified.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub struct LeftProject {
+    pub autosave: ProjectCheckpointSummary,
+    pub project: Box<crate::io::ProjectSnapshot>,
+}
+
+/// The projects with no file in their place that ended windows left unsaved
+/// work of: the search a start makes, the one the dialog offers, and the one
+/// the reader chose to open.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Default)]
+pub struct LeftProjects {
+    search: Option<Slot<Option<LeftProject>>>,
+    pub offer: Option<LeftProject>,
+    pub chosen: Option<LeftProject>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LeftProjects {
+    pub fn busy(&self) -> bool {
+        self.search.is_some()
+    }
+}
+
+/// Look in the application's recovery folder, on a background thread, for
+/// unsaved work of a project with no file in its place. An open project that
+/// has its file asks about its own autosave.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn start_left_project_search(state: &mut dyn LifecycleSourceMut, ctx: Option<&Context>) {
+    let parts = &mut state.lifecycle_parts();
+    if durable_records::browser_records().is_some() {
+        return;
+    }
+    let Ok(root) = project_checkpoint::unsaved_root() else {
+        return;
+    };
+    let id = parts.model.workspace.content.project.id().to_string();
+    let has_file = parts.platform.project_lifecycle.binding().is_some();
+    // The session brings a project never saved back as it was left.
+    let open = (!has_file && parts.platform.project_lifecycle.is_open() && root.join(&id).is_dir())
+        .then(|| project_checkpoint::checkpoint_snapshot(&*parts).ok())
+        .flatten();
+    let search = move || {
+        project_checkpoint::left_without_a_file(&root)
+            .into_iter()
+            .filter(|autosave| !has_file || autosave.project_id() != id)
+            .find_map(|autosave| {
+                let project = project_checkpoint::load(&autosave)
+                    .inspect_err(|error| log::warn!("an autosave was not read: {error}"))
+                    .ok()?;
+                let brought_back = autosave.project_id() == id
+                    && open.as_ref().is_some_and(|open| {
+                        project_checkpoint::differences_between(open, &project)
+                            .is_ok_and(|differences| differences.is_empty())
+                    });
+                if brought_back {
+                    remove_autosaves(vec![autosave]);
+                    return None;
+                }
+                Some(LeftProject {
+                    autosave,
+                    project: Box::new(project),
+                })
+            })
+    };
+    parts.platform.left_projects.search = Some(spawn_into(ctx, search));
+}
+
+/// Take what the search for left projects found.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn take_left_project(platform: &mut PlatformState) {
+    if let Some(found) = take_slot(&mut platform.left_projects.search) {
+        platform.left_projects.offer = found;
+    }
+}
+
+/// What the reader chose for a left project.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum LeftProjectAnswer {
+    Open(LeftProject),
+    /// Delete its autosave.
+    Discard(LeftProject),
+    /// Ask again at the next start.
+    Later,
+}
+
+/// Ask what to do with unsaved work of a project with no file in its place.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn left_project_dialog(
+    platform: &mut PlatformState,
+    ctx: &Context,
+) -> Option<LeftProjectAnswer> {
+    let found = platform.left_projects.offer.as_ref()?;
+    let written = found.autosave.created_unix_ms();
+    let sentence = format!(
+        "RSpice closed with work in \u{201c}{}\u{201d} that no project file holds. It was \
+         autosaved on {} ({}).",
+        found.autosave.project_name(),
+        checkpoint_time(written),
+        autosave_age(written),
+    );
+    let choice = Dialog::new("Recover unsaved work?", "Open the recovered project")
+        .description(&sentence)
+        .size(DialogSize::Transaction)
+        .secondary("Discard the recovered work")
+        .secondary_leading()
+        .ghost("Not now")
+        .hint(
+            "The recovered work is kept, and offered at each start, until you save or discard it.",
+        )
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new(&sentence)
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(Tokens::get(ui.ctx()).color.text),
+            );
+        });
+    if choice == DialogChoice::None {
+        return None;
+    }
+    let found = platform.left_projects.offer.take()?;
+    Some(match choice {
+        DialogChoice::Primary => LeftProjectAnswer::Open(found),
+        DialogChoice::Secondary => LeftProjectAnswer::Discard(found),
+        _ => LeftProjectAnswer::Later,
+    })
+}
+
+/// Delete the autosave of a left project the reader gave up.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn discard_left_project(left: LeftProject) {
+    remove_autosaves(vec![left.autosave]);
 }
 
 /// An open of the project file at `path` failed: look beside it, on a

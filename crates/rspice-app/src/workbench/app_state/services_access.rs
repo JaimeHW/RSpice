@@ -788,6 +788,33 @@ pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Co
     }
 }
 
+/// The question a start raised about unsaved work of a project with no file:
+/// open it, once what is open now is saved or given up; delete it, and ask
+/// about the next; or leave it for the next start.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn process_left_project_dialog(state: &mut AppState, ctx: &egui::Context) {
+    use autosave::LeftProjectAnswer;
+    match autosave::left_project_dialog(&mut state.platform, ctx) {
+        Some(LeftProjectAnswer::Open(left)) => {
+            let open = state.model.workspace.content.project.id().to_string();
+            // What is open now may be an older version of the same project.
+            let ask = left.autosave.project_id() != open && state.file_changes();
+            state.platform.left_projects.chosen = Some(left);
+            let action = rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction::OpenRecovered;
+            if ask {
+                state.workbench.confirmation_dialog.show(action);
+            } else {
+                state.open_chosen_left_project();
+            }
+        }
+        Some(LeftProjectAnswer::Discard(left)) => {
+            autosave::discard_left_project(left);
+            autosave::start_left_project_search(state, Some(ctx));
+        }
+        Some(LeftProjectAnswer::Later) | None => {}
+    }
+}
+
 /// Ask what to do with a save that met its file changed since this window
 /// opened it, and do it: keep the work as a new project, replace the saved
 /// file, open the saved file in its place, or write nothing.

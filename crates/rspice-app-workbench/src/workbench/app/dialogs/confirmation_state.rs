@@ -23,6 +23,9 @@ pub enum ConfirmationAction {
     /// Open a file from the recent-files list (path stored alongside the
     /// pending action in [`ConfirmationDialogState::pending_path`])
     OpenRecent,
+    /// Open the recovered project the reader chose, which has no file
+    #[cfg(not(target_arch = "wasm32"))]
+    OpenRecovered,
     /// Close the application
     Exit,
     /// Close the application, with nothing to save, while a simulation runs:
@@ -50,6 +53,8 @@ impl ConfirmationAction {
             ConfirmationAction::FileOpen | ConfirmationAction::OpenRecent => {
                 "Save changes to the current design?".to_owned()
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            ConfirmationAction::OpenRecovered => "Save changes to the current design?".to_owned(),
             ConfirmationAction::Exit => "Save changes before exiting?".to_owned(),
             ConfirmationAction::StopAndExit => "Stop the simulation and exit?".to_owned(),
             ConfirmationAction::PackWithResults => {
@@ -73,6 +78,8 @@ impl ConfirmationAction {
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent
             | ConfirmationAction::Exit => "Save",
+            #[cfg(not(target_arch = "wasm32"))]
+            ConfirmationAction::OpenRecovered => "Save",
         }
     }
 
@@ -94,6 +101,10 @@ impl ConfirmationAction {
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent => "Your changes will be lost if you don't save them.",
+            #[cfg(not(target_arch = "wasm32"))]
+            ConfirmationAction::OpenRecovered => {
+                "Your changes will be lost if you don't save them."
+            }
             ConfirmationAction::PackWithResults => {
                 "A pack holds the project as saved, so its changes are saved first."
             }

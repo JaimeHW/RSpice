@@ -325,6 +325,10 @@ impl ProjectCheckpointSummary {
         &self.project_name
     }
 
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
     pub const fn project_revision(&self) -> u64 {
         self.project_revision
     }
@@ -399,7 +403,7 @@ impl ProjectCheckpointSummary {
 /// The open project as a checkpoint holds it: each library kept in a folder
 /// of its own by its reference, with every edit to its files not yet saved
 /// there, and the model being edited with changes not saved.
-fn checkpoint_snapshot(
+pub fn checkpoint_snapshot(
     state: &dyn LifecycleSource,
 ) -> Result<ProjectSnapshot, crate::workbench::lifecycle::project_lifecycle::ProjectLifecycleError>
 {
@@ -624,13 +628,15 @@ pub struct AutosaveOrigin {
 }
 
 /// What writing a checkpoint left: the checkpoint, the window that wrote it
-/// when it is an autosave, the project's checkpoints as read back after it,
-/// and a retention failure that did not undo it.
+/// when it is an autosave, whether the project's file is gone from its place,
+/// the project's checkpoints as read back after it, and a retention failure
+/// that did not undo it.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct CheckpointCreated {
     pub summary: ProjectCheckpointSummary,
     pub writer: Option<std::sync::Arc<AutosaveWriter>>,
+    pub file_gone: bool,
     pub catalog: Result<ProjectCheckpointCatalog, String>,
     pub retention_warning: Option<String>,
 }
@@ -718,6 +724,11 @@ impl CheckpointCapture {
         Ok(CheckpointCreated {
             summary,
             writer,
+            file_gone: self
+                .places
+                .file
+                .as_deref()
+                .is_some_and(|file| !file.exists()),
             catalog,
             retention_warning,
         })
@@ -1290,6 +1301,7 @@ fn checkpoint_places(model: &Model) -> CheckpointPlaces {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 struct CheckpointPlaces {
+    file: Option<PathBuf>,
     beside: Option<PathBuf>,
     ours: Result<PathBuf, String>,
 }
@@ -1298,6 +1310,7 @@ struct CheckpointPlaces {
 impl CheckpointPlaces {
     fn of(project_path: Option<&Path>, project_id: &str) -> Self {
         Self {
+            file: project_path.map(Path::to_path_buf),
             beside: project_path.and_then(beside_file),
             ours: unsaved_root().map(|root| root.join(project_id)),
         }
@@ -1470,6 +1483,28 @@ fn publish_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(not(target_arch = "wasm32"))]
 fn list_directory(directory: &Path, project_id: &str) -> Result<ProjectCheckpointCatalog, String> {
     list_directory_for(directory, Some(project_id))
+}
+
+/// The newest autosave of each project in the application's recovery folder
+/// at `root` that a window which has ended left there, newest first.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn left_without_a_file(root: &Path) -> Vec<ProjectCheckpointSummary> {
+    let mut left = Vec::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|name| Uuid::parse_str(name).is_ok()) else {
+            continue;
+        };
+        match list_directory(&entry.path(), id) {
+            Ok(catalog) => left.extend(catalog.checkpoints.into_iter().find(|checkpoint| {
+                checkpoint.reason == ProjectCheckpointReason::Autosave
+                    && !checkpoint.writer_is_running()
+            })),
+            Err(error) => log::warn!("{error}"),
+        }
+    }
+    sort_newest_first(&mut left);
+    left
 }
 
 /// The checkpoints kept beside the project file at `path`, whatever project

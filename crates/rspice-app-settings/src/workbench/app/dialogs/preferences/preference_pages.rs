@@ -37,11 +37,9 @@ use super::{PreferencePageActions, PreferencesDialogs};
 /// below it.
 const NUMERIC_FIELD_WIDTH: f32 = 124.0;
 
-/// What the autosave timer writes. The desktop also keeps a recovery copy of
-/// a changed schematic that has a file; the browser keeps only the session.
+/// What the autosave timer writes.
 #[cfg(not(target_arch = "wasm32"))]
-const AUTOSAVE_HELP: &str =
-    "Saves the session, and a recovery copy of a changed schematic saved once.";
+const AUTOSAVE_HELP: &str = "Keeps a recovery copy of the open project's unsaved changes.";
 #[cfg(target_arch = "wasm32")]
 const AUTOSAVE_HELP: &str = "Saves the working session in this browser.";
 

@@ -15,6 +15,10 @@ pub struct PlatformState {
     /// The open project's autosave: its timer, the checkpoint being written
     /// and the recovered work an open found. Transient.
     pub project_autosave: Box<crate::workbench::app_state::session::autosave::ProjectAutosave>,
+    /// Unsaved work left of projects with no file in their place, which a
+    /// start offers. Transient.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub left_projects: crate::workbench::app_state::session::autosave::LeftProjects,
     /// Autosave checkpoint interval in minutes; 0 = off. Checkpoints write
     /// next to the project file and never touch it.
     pub autosave_minutes: u8,
@@ -77,6 +81,8 @@ impl Default for PlatformState {
             #[cfg(not(target_arch = "wasm32"))]
             pending_autosave_restore: None,
             project_autosave: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            left_projects: Default::default(),
             // Crash recovery is not opt-in; Off stays available.
             autosave_minutes: 5,
             autosave_failing: false,

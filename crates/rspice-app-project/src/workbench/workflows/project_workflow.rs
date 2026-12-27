@@ -33,6 +33,9 @@ use rspice_project::ProjectIoError;
 pub enum ProjectLoadOrigin<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     PersistentPath(&'a Path),
+    /// Unsaved work of a project with no file in its place, by its name.
+    #[cfg(not(target_arch = "wasm32"))]
+    Recovered(&'a str),
     /// A live-session host's project snapshot; carries the host's display
     /// name. Never touches recent files or persistence bindings.
     LiveSession(&'a str),
@@ -47,6 +50,8 @@ impl<'a> ProjectLoadOrigin<'a> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::PersistentPath(path) => path.display().to_string(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Recovered(name) => name.to_string(),
             Self::LiveSession(host) => host.to_string(),
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(name) | Self::BrowserCanonical(name) => name.to_string(),
@@ -57,6 +62,8 @@ impl<'a> ProjectLoadOrigin<'a> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::PersistentPath(path) => Some(path),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Recovered(_) => None,
             Self::LiveSession(_) => None,
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(_) | Self::BrowserCanonical(_) => None,
@@ -67,6 +74,8 @@ impl<'a> ProjectLoadOrigin<'a> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::PersistentPath(_) => "Opened project",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Recovered(_) => "Recovered project",
             Self::LiveSession(_) => "Synchronized live session project",
             #[cfg(any(test, feature = "test-support", target_arch = "wasm32"))]
             Self::BrowserImport(_) => "Imported project",
@@ -1407,6 +1416,11 @@ pub fn prepare_loaded_project(
     match origin {
         #[cfg(not(target_arch = "wasm32"))]
         ProjectLoadOrigin::PersistentPath(_) => {
+            platform.browser_project_save_name = None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ProjectLoadOrigin::Recovered(_) => {
+            project.file.workspace.project.path = None;
             platform.browser_project_save_name = None;
         }
         ProjectLoadOrigin::LiveSession(_) => {

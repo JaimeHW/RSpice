@@ -604,7 +604,42 @@ impl AppState {
     pub(crate) fn open_session_project(&mut self) {
         services_access::initialize_from_session(self);
         #[cfg(not(target_arch = "wasm32"))]
-        self.apply_startup_project_choice();
+        {
+            self.apply_startup_project_choice();
+            rspice_app_services::workbench::app_state::session::autosave::start_left_project_search(
+                self, None,
+            );
+        }
+    }
+
+    /// Open the recovered project the reader chose, which has no file, in
+    /// place of the open one: all it holds is unsaved work. Returns whether
+    /// it opened.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_chosen_left_project(&mut self) -> bool {
+        use rspice_app_services::workbench::app_state::session::autosave;
+        use rspice_app_services::workbench::lifecycle::project_lifecycle;
+        let Some(left) = self.platform.left_projects.chosen.take() else {
+            return false;
+        };
+        let transaction = match project_lifecycle::begin_project_replacement(self) {
+            Ok(transaction) => transaction,
+            Err(error) => {
+                lifecycle_error(self, error, "Project open blocked");
+                return false;
+            }
+        };
+        let opened = self.apply_loaded_project_authorized(
+            *left.project,
+            ProjectLoadOrigin::Recovered(left.autosave.project_name()),
+            None,
+            transaction,
+        );
+        if opened {
+            project_lifecycle::hold_as_never_saved(self);
+            autosave::recovered_work_kept(&mut self.platform, left.autosave);
+        }
+        opened
     }
 
     /// "Start with no project" closes the reopened project when that loses

@@ -855,6 +855,13 @@ pub fn accept_loaded_project(
 /// Reset the lifecycle for a new, unsaved project. The features' own state
 /// for the project being replaced is reset first, by whoever holds them.
 pub fn reset_for_new_project(state: &mut dyn LifecycleSourceMut) {
+    hold_as_never_saved(state);
+    mark_pristine(state);
+}
+
+/// The open project has no saved version: all it holds is unsaved work,
+/// until its first save.
+pub fn hold_as_never_saved(state: &mut dyn LifecycleSourceMut) {
     let state = &mut state.lifecycle_parts();
     state.platform.native_project_binding_receipt = None;
     state.platform.browser_project_binding_receipt = None;
@@ -874,7 +881,6 @@ pub fn reset_for_new_project(state: &mut dyn LifecycleSourceMut) {
         .project_lifecycle
         .publish_open(&mut state.model.project_open);
     let _ = refresh_registry(state);
-    mark_pristine(state);
 }
 
 /// Remember the open, never-saved project's content as what it started

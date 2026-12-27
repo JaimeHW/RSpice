@@ -813,6 +813,75 @@ fn a_project_without_its_file_is_autosaved_and_its_work_found_again() {
     assert!(!own.exists(), "the save removed the recovered autosave");
 }
 
+/// The next start offers the work of a project that was never saved: opened,
+/// it is unsaved work again; discarded, it is not offered any more. Work the
+/// session brought back itself is not asked about.
+#[test]
+fn a_start_offers_the_work_of_a_project_never_saved() {
+    let folder = unique_temp_dir("autosave-left-project");
+    let _root =
+        rspice_app_services::workbench::lifecycle::project_checkpoint::keep_unsaved_checkpoints_in(
+            folder.clone(),
+        );
+    let ctx = offscreen();
+    let started = |state: Option<AppState>| {
+        let mut app = RSpiceApp::test_instance();
+        if let Some(state) = state {
+            app.state = state;
+        }
+        app.state.open_session_project();
+        frames_until(&ctx, &mut app, |app| {
+            !app.state.platform.left_projects.busy()
+        });
+        app
+    };
+    let autosaved = || {
+        let mut app = RSpiceApp::test_instance();
+        edit(&mut app, 3);
+        autosave_now(&ctx, &mut app);
+        app
+    };
+    let left = || std::fs::read_dir(&folder).expect("listed").count();
+    let question = |text: &str| text.contains("Recover unsaved work?");
+
+    let running = autosaved();
+    let edited = parts(&running);
+    assert!(
+        started(None).state.platform.left_projects.offer.is_none(),
+        "the window that wrote it still runs"
+    );
+    drop(running);
+    let mut app = started(None);
+    let asked = paint_until(&ctx, &mut app, question);
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&asked, "Open the recovered project"),
+    );
+    assert_eq!(parts(&app), edited);
+    assert!(has_unsaved_changes_fresh(&app.state));
+    drop(app);
+
+    let mut app = started(None);
+    let asked = paint_until(&ctx, &mut app, question);
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&asked, "Discard the recovered work"),
+    );
+    assert_eq!(left(), 0);
+
+    let mut session = MemoryStorage::default();
+    let mut closed = autosaved();
+    closed.state.sync_active_schematic_to_workspace();
+    closed.state.store_session(&mut session);
+    drop(closed);
+    assert_eq!(left(), 1);
+    let app = started(Some(AppState::restore_with_store(Some(&session), None)));
+    assert!(app.state.platform.left_projects.offer.is_none());
+    assert_eq!(left(), 0);
+}
+
 /// Two windows with unsaved changes to one project keep an autosave each: the
 /// second is not asked about the first one's while the first runs, neither
 /// replaces the other's, and a save in one removes only its own.

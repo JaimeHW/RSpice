@@ -274,6 +274,12 @@ impl RSpiceApp {
                     self.do_open_recent(path, kind);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            ConfirmationAction::OpenRecovered => {
+                if self.state.open_chosen_left_project() {
+                    self.restore_workspace_after_project_load();
+                }
+            }
             // The frame update closes the window. What was given up goes only
             // once RSpice really closes, since the close can still be called off.
             // A simulation is stopped first, so that what it has is kept.

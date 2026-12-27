@@ -1171,7 +1171,13 @@ impl RSpiceApp {
         browser_session::settle_finished(&mut self.state.model, &mut self.state.platform);
         browser_session::keep_runs(&self.state.model, &mut self.state.platform, Some(ctx));
         #[cfg(not(target_arch = "wasm32"))]
-        autosave::take_unopened_project(&mut self.state.platform);
+        {
+            autosave::take_unopened_project(&mut self.state.platform);
+            autosave::take_left_project(&mut self.state.platform);
+            if self.state.platform.left_projects.busy() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(checkpoint) = self
             .state
