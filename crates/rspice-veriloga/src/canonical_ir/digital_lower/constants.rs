@@ -1120,17 +1120,14 @@ fn collect_parameters(
             }
         }
         DigitalStatement::For(loop_) => {
-            collect_parameters(
-                &DigitalStatement::BlockingAssign((*loop_.init).clone()),
-                locals,
-                reads,
-            );
+            for assignment in loop_.init.iter().chain(&*loop_.update) {
+                collect_parameters(
+                    &DigitalStatement::BlockingAssign(assignment.clone()),
+                    locals,
+                    reads,
+                );
+            }
             expression(&loop_.condition, reads);
-            collect_parameters(
-                &DigitalStatement::BlockingAssign((*loop_.update).clone()),
-                locals,
-                reads,
-            );
             collect_parameters(&loop_.body, locals, reads);
         }
         DigitalStatement::While(loop_) => {

@@ -4682,7 +4682,7 @@ fn a_for_header_accepts_the_step_forms() {
             panic!("expected a for loop for `{header}`");
         };
         assert!(
-            matches!(statement.update.value, Expression::Binary(_)),
+            matches!(statement.update[0].value, Expression::Binary(_)),
             "{header}"
         );
     }

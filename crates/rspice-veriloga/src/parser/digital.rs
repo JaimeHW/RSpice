@@ -1895,15 +1895,21 @@ impl Parser<'_> {
         }))
     }
 
+    // Keep all init and step assignments in order. A continue transfers to
+    // the entire step list, even when the initializer was omitted.
     fn parse_digital_for(&mut self) -> Result<DigitalStatement, ParseError> {
         let start = self.current_span();
-        self.advance(); // consume `for`
+        self.advance();
         self.expect(TokenKind::LParen)?;
         let sv = self.language == SourceLanguage::SystemVerilog;
-        let init = if sv && self.check(TokenKind::Semicolon) {
-            None
+        let typed = sv && self.for_declaration_follows();
+        let mut declarations = Vec::new();
+        let init = if typed {
+            self.parameter_scopes
+                .enter(&format!("$for@{}", start.start).into());
+            self.parse_for_declarations(&mut declarations)?
         } else {
-            Some(Box::new(self.parse_digital_assignment_expression()?))
+            self.for_assignments(TokenKind::Semicolon, sv)?
         };
         self.expect(TokenKind::Semicolon)?;
         let condition = if sv && self.check(TokenKind::Semicolon) {
@@ -1916,51 +1922,124 @@ impl Parser<'_> {
             self.parse_expression()?
         };
         self.expect(TokenKind::Semicolon)?;
-        let update = if sv && self.check(TokenKind::RParen) {
-            None
-        } else {
-            Some(Box::new(self.parse_digital_assignment_expression()?))
-        };
+        let update = self.for_assignments(TokenKind::RParen, sv)?;
         self.expect(TokenKind::RParen)?;
         let body = Box::new(self.parse_digital_statement()?);
         let span = start.extend(self.previous_span());
-        // Keep the ordinary loop (including its optimizer) unchanged. The
-        // optional forms share the existing while-loop execution and
-        // constant-function evaluation. Missing clauses perform no writes.
-        let (init, update) = match (init, update) {
-            (Some(init), Some(update)) => {
-                return Ok(DigitalStatement::For(DigitalFor {
-                    init,
-                    condition,
-                    update,
-                    body,
-                    span,
-                }));
-            }
-            pair => pair,
-        };
-        let sequence = |first, second| {
-            DigitalStatement::Block(DigitalBlock {
-                name: None,
-                variables: Vec::new(),
-                digital_variables: Vec::new(),
-                statements: vec![first, second],
-                span,
-            })
-        };
-        let body = match update {
-            Some(update) => Box::new(sequence(*body, DigitalStatement::BlockingAssign(*update))),
-            None => body,
-        };
-        let loop_stmt = DigitalStatement::While(DigitalWhile {
+        let statement = DigitalStatement::For(DigitalFor {
+            init,
             condition,
+            update,
             body,
             span,
         });
-        Ok(match init {
-            Some(init) => sequence(DigitalStatement::BlockingAssign(*init), loop_stmt),
-            None => loop_stmt,
-        })
+        if !typed {
+            return Ok(statement);
+        }
+        self.parameter_scopes.leave();
+        Ok(DigitalStatement::Block(DigitalBlock {
+            name: None,
+            variables: Vec::new(),
+            digital_variables: declarations,
+            statements: vec![statement],
+            span,
+        }))
+    }
+
+    fn for_assignments(
+        &mut self,
+        end: TokenKind,
+        sv: bool,
+    ) -> Result<Box<[DigitalAssign]>, ParseError> {
+        if sv && self.check(end) {
+            return Ok(Box::default());
+        }
+        let mut assignments = vec![self.parse_digital_assignment_expression()?];
+        while sv && self.match_token(TokenKind::Comma) {
+            assignments.push(self.parse_digital_assignment_expression()?);
+        }
+        Ok(assignments.into_boxed_slice())
+    }
+
+    fn for_declaration_follows(&self) -> bool {
+        self.packed_variable_declaration()
+            || self.check(TokenKind::Integer)
+            || self.digital_keyword_is("time")
+    }
+
+    // A loop declaration has automatic lifetime. Its assignment belongs at
+    // the loop's entry on every execution, never in the static initializer.
+    fn parse_for_declarations(
+        &mut self,
+        declarations: &mut Vec<DigitalVariableDecl>,
+    ) -> Result<Box<[DigitalAssign]>, ParseError> {
+        let mut init = Vec::new();
+        let mut names = std::collections::HashSet::new();
+        loop {
+            if self.for_declaration_follows() {
+                let start = self.current_span();
+                let (kind, signedness, range) = if let Some(ty) = self.take_sv_variable_type() {
+                    let (sign, range) = self.sv_integral_shape(ty, start)?;
+                    (DigitalVariableKind::Integral(ty), sign, range)
+                } else if self.match_token(TokenKind::Reg) {
+                    (
+                        DigitalVariableKind::Reg,
+                        self.parse_signedness(),
+                        self.parse_optional_vector_range()?,
+                    )
+                } else {
+                    let integer = self.check(TokenKind::Integer);
+                    self.advance();
+                    let sign = if integer
+                        && !matches!(self.current().kind, TokenKind::Unsigned | TokenKind::Signed)
+                    {
+                        Signedness::Signed
+                    } else {
+                        self.parse_signedness()
+                    };
+                    let range =
+                        super::digital_routines::fixed_range(if integer { 31 } else { 63 }, start);
+                    (DigitalVariableKind::Reg, sign, Some(range))
+                };
+                declarations.push(DigitalVariableDecl {
+                    kind,
+                    signedness,
+                    range,
+                    items: Vec::new(),
+                    span: start,
+                });
+            }
+            let span = self.current_span();
+            let name: SmolStr = self.expect_identifier("loop variable")?.into();
+            if !names.insert(name.clone()) {
+                return Err(ParseError::new(
+                    ParseErrorKind::UnexpectedToken(format!("Duplicate loop variable `{name}`")),
+                    span,
+                ));
+            }
+            let declaration = declarations.last_mut().expect("typed for initializer");
+            declaration.items.push(DigitalDeclItem {
+                name: name.clone(),
+                dimensions: Vec::new(),
+                init: None,
+                span,
+            });
+            self.parameter_scopes.hide_loop_variable(&name, span)?;
+            self.expect(TokenKind::Assign_)?;
+            let value = self.parse_expression()?;
+            let assignment = span.extend(self.previous_span());
+            declaration.span = declaration.span.extend(assignment);
+            init.push(DigitalAssign {
+                target: DigitalLValue::Identifier { name, span },
+                timing: None,
+                value,
+                span: assignment,
+            });
+            if !self.match_token(TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(init.into_boxed_slice())
     }
 
     /// `foreach (array[i]) statement` (IEEE 1800-2017 section 12.7.3), over
@@ -2049,7 +2128,7 @@ impl Parser<'_> {
             span: index_span,
         };
         let loop_statement = DigitalStatement::For(DigitalFor {
-            init: Box::new(assign(number(0.0, "0"))),
+            init: Box::new([assign(number(0.0, "0"))]),
             condition: Expression::Binary(BinaryExpr {
                 op: BinaryOp::Lt,
                 left: Box::new(counter()),
@@ -2063,12 +2142,12 @@ impl Parser<'_> {
                 })),
                 span: index_span,
             }),
-            update: Box::new(assign(Expression::Binary(BinaryExpr {
+            update: Box::new([assign(Expression::Binary(BinaryExpr {
                 op: BinaryOp::Add,
                 left: Box::new(counter()),
                 right: Box::new(number(1.0, "1")),
                 span: index_span,
-            }))),
+            }))]),
             body: Box::new(body),
             span,
         });

@@ -109,8 +109,13 @@ fn walk_roots(
                 }
                 DigitalStatement::For(loop_) => {
                     visit(&loop_.condition, &locals);
-                    pending.push(Work::Assignment(&loop_.init));
-                    pending.push(Work::Assignment(&loop_.update));
+                    pending.extend(
+                        loop_
+                            .init
+                            .iter()
+                            .chain(&*loop_.update)
+                            .map(Work::Assignment),
+                    );
                     pending.push(Work::Statement(&loop_.body));
                 }
                 DigitalStatement::While(loop_) => {
@@ -256,8 +261,13 @@ pub(super) fn rewrite_roots(body: &mut DigitalStatement, visit: &mut impl FnMut(
                 }
                 DigitalStatement::For(loop_) => {
                     visit(&mut loop_.condition);
-                    pending.push(Work::Assignment(&mut loop_.init));
-                    pending.push(Work::Assignment(&mut loop_.update));
+                    pending.extend(
+                        loop_
+                            .init
+                            .iter_mut()
+                            .chain(&mut *loop_.update)
+                            .map(Work::Assignment),
+                    );
                     pending.push(Work::Statement(&mut loop_.body));
                 }
                 DigitalStatement::While(loop_) => {
@@ -498,8 +508,13 @@ pub(super) fn collect_module_writes(
                     let mut names = Vec::new();
                     expression_call_output_names(&loop_.condition, &mut names);
                     record(names, &locals, written);
-                    pending.push(Work::Assignment(&loop_.init));
-                    pending.push(Work::Assignment(&loop_.update));
+                    pending.extend(
+                        loop_
+                            .init
+                            .iter()
+                            .chain(&*loop_.update)
+                            .map(Work::Assignment),
+                    );
                     pending.push(Work::Statement(&loop_.body));
                 }
                 DigitalStatement::While(loop_) => {

@@ -3795,9 +3795,9 @@ pub struct DigitalCaseItem {
 /// `for (init; condition; update) body`
 #[derive(Debug, Clone)]
 pub struct DigitalFor {
-    pub init: Box<DigitalAssign>,
+    pub init: Box<[DigitalAssign]>,
     pub condition: Expression,
-    pub update: Box<DigitalAssign>,
+    pub update: Box<[DigitalAssign]>,
     pub body: Box<DigitalStatement>,
     pub span: Span,
 }

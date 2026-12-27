@@ -245,8 +245,9 @@ impl ProcessLowerer<'_> {
                 }
             }
             DigitalStatement::For(statement) => {
-                self.assignment_storage_dependencies(&statement.init, false, required);
-                self.assignment_storage_dependencies(&statement.update, false, required);
+                for assign in statement.init.iter().chain(&*statement.update) {
+                    self.assignment_storage_dependencies(assign, false, required);
+                }
                 self.storage_dependencies(&statement.body, required);
             }
             DigitalStatement::While(statement) => {
@@ -420,8 +421,9 @@ impl ProcessLowerer<'_> {
         module: &mut BTreeSet<String>,
     ) {
         let mut names = BTreeSet::new();
-        self.assignment_event_reads(&statement.init, &mut names);
-        self.assignment_event_reads(&statement.update, &mut names);
+        for assign in statement.init.iter().chain(&*statement.update) {
+            self.assignment_event_reads(assign, &mut names);
+        }
         self.event_expression_reads(&statement.condition, &mut names);
         let mut loop_locals = BTreeSet::new();
         let mut loop_module = BTreeSet::new();
@@ -433,7 +435,10 @@ impl ProcessLowerer<'_> {
             }
         }
         self.scoped_reads(&statement.body, &mut loop_locals, &mut loop_module);
-        if let DigitalLValue::Identifier { name, .. } = &statement.init.target {
+        for assign in &statement.init {
+            let DigitalLValue::Identifier { name, .. } = &assign.target else {
+                continue;
+            };
             match self.lookup_local(name) {
                 Some(local) => {
                     loop_locals.remove(&local);

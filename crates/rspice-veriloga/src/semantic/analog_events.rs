@@ -608,10 +608,10 @@ impl Lower {
                 self.implicit_reads(statement, locals)
             }
             DigitalStatement::For(loop_) => {
-                for assign in [&loop_.init, &loop_.update] {
+                for assign in loop_.init.iter().chain(&*loop_.update) {
                     if assign.timing.as_ref().is_some_and(implicit) {
                         self.implicit_reads(
-                            &DigitalStatement::BlockingAssign((**assign).clone()),
+                            &DigitalStatement::BlockingAssign(assign.clone()),
                             locals,
                         );
                     }
@@ -707,11 +707,10 @@ impl Lower {
                 }
             }
             DigitalStatement::For(statement) => {
-                if let Some(timing) = &mut statement.init.timing {
-                    self.timing(timing, locals)?;
-                }
-                if let Some(timing) = &mut statement.update.timing {
-                    self.timing(timing, locals)?;
+                for assignment in statement.init.iter_mut().chain(&mut *statement.update) {
+                    if let Some(timing) = &mut assignment.timing {
+                        self.timing(timing, locals)?;
+                    }
                 }
                 self.statement(&mut statement.body, locals)?;
             }

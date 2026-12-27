@@ -3115,7 +3115,7 @@ const REAL_BIT_PATTERN_WIDTH: u32 = 64;
 /// What a loop runs at the end of each pass.
 enum LoopUpdate<'a> {
     /// A `for` loop's third clause, written by the author.
-    Assign(&'a DigitalAssign),
+    Assign(&'a [DigitalAssign]),
     /// A `repeat` loop's decrement of the counter the lowering invented.
     Decrement(DigitalLocalId),
 }
@@ -4179,7 +4179,10 @@ impl ProcessLowerer<'_> {
             // process-local, so nothing about the loop needs a mechanism of its
             // own once one exists.
             DigitalStatement::For(statement) => {
-                let block = self.assign(block, &statement.init, false);
+                let mut block = block;
+                for assignment in &statement.init {
+                    block = self.assign(block, assignment, false);
+                }
                 self.loop_statement(
                     block,
                     &statement.body,
@@ -4268,8 +4271,10 @@ impl ProcessLowerer<'_> {
 
         let mut body_exit = self.statement(body, body_statement);
         match update {
-            Some(LoopUpdate::Assign(assign)) => {
-                body_exit = self.assign(body_exit, assign, false);
+            Some(LoopUpdate::Assign(assignments)) => {
+                for assignment in assignments {
+                    body_exit = self.assign(body_exit, assignment, false);
+                }
             }
             Some(LoopUpdate::Decrement(counter)) => self.decrement(body_exit, counter),
             None => {}

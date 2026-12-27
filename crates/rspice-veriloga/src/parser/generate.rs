@@ -1380,9 +1380,10 @@ impl Unroller<'_> {
                 }
             }
             DigitalStatement::For(statement) => {
-                self.substitute_assign(&mut statement.init);
+                for assignment in statement.init.iter_mut().chain(&mut *statement.update) {
+                    self.substitute_assign(assignment);
+                }
                 self.substitute(&mut statement.condition);
-                self.substitute_assign(&mut statement.update);
                 self.substitute_statement(&mut statement.body);
             }
             DigitalStatement::While(statement) => {

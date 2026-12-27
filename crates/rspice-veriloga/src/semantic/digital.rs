@@ -2994,9 +2994,10 @@ impl SemanticAnalyzer {
                 }
             }
             DigitalStatement::For(statement) => {
-                self.check_digital_assignment(&statement.init, signals, index);
+                for assignment in statement.init.iter().chain(&*statement.update) {
+                    self.check_digital_assignment(assignment, signals, index);
+                }
                 self.check_digital_expression(&statement.condition, signals, index);
-                self.check_digital_assignment(&statement.update, signals, index);
                 self.check_digital_statement(&statement.body, signals, index);
             }
             DigitalStatement::While(statement) => {

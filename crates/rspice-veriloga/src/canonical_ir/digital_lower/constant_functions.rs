@@ -153,7 +153,7 @@ fn statement_expressions<'a>(statement: &'a DigitalStatement, out: &mut Vec<&'a 
             }
         }
         DigitalStatement::For(statement) => {
-            for assign in [&statement.init, &statement.update] {
+            for assign in statement.init.iter().chain(&*statement.update) {
                 out.push(&assign.value);
                 lvalue_expressions(&assign.target, out);
             }

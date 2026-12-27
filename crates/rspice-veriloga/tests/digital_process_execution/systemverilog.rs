@@ -640,3 +640,74 @@ fn typed_static_locals_keep_values_and_constant_initializers_across_calls() {
     assert_eq!(h.get("a"), "1001");
     assert_eq!(h.get("b"), "1010");
 }
+
+#[test]
+fn typed_for_scopes_and_ordered_steps_survive_multiple_suspensions() {
+    let mut h = fixture(
+        "int i, j, total;
+         initial begin
+             i=97; j=21;
+             repeat(2)
+                 for(int i=0, j=5; i<3; ++i, j-=2) begin
+                     #1 total+=j;
+                 end
+             total+=i+j;
+         end",
+    );
+    let mut outcome = h.run();
+    for before in [0, 5, 8, 9, 14, 17] {
+        let paused = expect_suspended(outcome);
+        assert_eq!(h.get("total"), format!("{before:032b}"));
+        let image = DigitalResumeCheckpoint::capture(paused.resume_state());
+        let restored = DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default())
+            .unwrap()
+            .restore_thread_resume(&image, false)
+            .unwrap();
+        outcome = h.resume(0, &restored);
+    }
+    expect_finished(outcome);
+    assert_eq!(h.get("i"), format!("{:032b}", 97));
+    assert_eq!(h.get("j"), format!("{:032b}", 21));
+    assert_eq!(h.get("total"), format!("{:032b}", 136));
+}
+
+#[test]
+fn typed_for_variables_keep_declared_sign_width_and_constant_function_scope() {
+    let mut h = fixture(
+        "function automatic int score(input int n);
+             begin
+                 score=0;
+                 for(byte i=-2, int k=0; i<n; i++, k+=2)
+                     score+=i+k;
+             end
+         endfunction
+         localparam int RESULT=score(2);
+         logic [31:0] c, d;
+         logic [7:0] trace;
+         initial begin
+             c=RESULT;
+             d=score(3);
+             trace=0;
+             for(bit [1:0] x=3; x!=2; x++) trace=(trace<<2)|x;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("c"), format!("{:032b}", 10));
+    assert_eq!(h.get("d"), format!("{:032b}", 20));
+    assert_eq!(h.get("trace"), "00110001");
+}
+
+#[test]
+fn untyped_for_lists_evaluate_left_to_right_and_omitted_steps_do_not_assign() {
+    let mut h = fixture(
+        "int i, j, sum;
+         initial begin
+             for(i=0, j=i+2; i<3; i++, j=i+2) sum+=j;
+             for(;i<5;) i++;
+             for(;i<7;i++) sum+=i;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("sum"), format!("{:032b}", 20));
+    assert_eq!(h.get("i"), format!("{:032b}", 7));
+}

@@ -76,6 +76,14 @@ impl ParameterScopes {
         Ok(())
     }
 
+    pub(super) fn hide_loop_variable(
+        &mut self,
+        name: &SmolStr,
+        span: Span,
+    ) -> Result<(), ParseError> {
+        self.bind(name.clone(), None, span)
+    }
+
     pub(super) fn hide_variables(
         &mut self,
         variables: &[VariableDecl],
