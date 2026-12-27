@@ -1097,6 +1097,27 @@ mod derivative_domains {
     }
 
     #[test]
+    fn conditional_temporaries_use_the_declared_function_result_type() {
+        for (name, args, expected, gain) in [
+            ("f", "V(a),d", 2.4, 2.),
+            ("max", "1,d", 1.25, 0.),
+            ("analysis", "1,d", 1.25, 0.),
+        ] {
+            let result = if name == "f" { "2*r" } else { "1.25*r" };
+            let source = format!(
+                "module dut(a,y); inout a,y; electrical a,y; real t; integer d;
+                 analog function real {name}; input r; output o; real r; integer o;
+                   begin o=0; {name}={result}; end endfunction
+                 analog begin t=V(a)>0 ? {name}({args}) : 0;
+                 I(y)<+t; end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 1.2, expected, gain, &source);
+            check(&mut dev, -1., 0., 0., &source);
+        }
+    }
+
+    #[test]
     fn compiler_temporaries_leave_authored_state_independent() {
         for body in [
             "real __repeat_i1,__repeat_n1,t; integer n;

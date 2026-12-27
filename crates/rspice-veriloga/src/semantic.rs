@@ -11660,21 +11660,22 @@ impl SemanticAnalyzer {
     }
 
     fn infer_type(&self, expr: &Expression) -> CompileResult<ValueType> {
-        Self::infer_type_with(expr, |leaf| self.infer_non_operator_type(leaf))
+        Self::infer_type_with(expr, Some(self), |leaf| self.infer_non_operator_type(leaf))
     }
 
     fn infer_type_with(
         expr: &Expression,
+        analyzer: Option<&Self>,
         leaf_type: impl Fn(&Expression) -> CompileResult<ValueType>,
     ) -> CompileResult<ValueType> {
         // VAMS 2.4 §4.3.1. These three functions keep integral arguments
         // integral. Handle them on the same stack as arithmetic so a chain
         // of nested extrema also works in a conditional's unselected arm.
-        fn overloaded(expr: &Expression) -> bool {
+        let overloaded = |expr: &Expression| {
             matches!(expr, Expression::Call(call) if matches!(
                 (call.name.as_str(), call.args.len()), ("abs", 1) | ("min" | "max", 2)
-            ))
-        }
+            ) && !analyzer.is_some_and(|a| a.user_function_for_call(call).is_some()))
+        };
         if !matches!(
             expr,
             Expression::Binary(_) | Expression::Unary(_) | Expression::Conditional(_)
@@ -11865,12 +11866,15 @@ impl SemanticAnalyzer {
                 Ok(ValueType::Integer)
             }
             Expression::SystemFunction(_) => Ok(ValueType::Real),
-            // `analysis` has variadic string arguments and is validated outside
-            // the fixed-arity function registry. Its result is still numeric
-            // when used directly as a task argument or an integer operand.
-            Expression::Call(call) if call.name == "analysis" => Ok(ValueType::Integer),
             Expression::Call(call) => {
-                if let Some(sig) = self.functions.get(&call.name) {
+                // A conditional containing an output argument chooses its
+                // temporary's type before the function body is expanded.
+                if let Some(function) = self.user_function_for_call(call) {
+                    Ok(Self::value_type_for_var_type(function.return_type))
+                } else if call.name == "analysis" {
+                    // This variadic intrinsic has no fixed-arity registration.
+                    Ok(ValueType::Integer)
+                } else if let Some(sig) = self.functions.get(&call.name) {
                     Ok(sig.return_type)
                 } else if crate::expr_converter::LOWERED_CALL_NAMES.contains(&call.name.as_str()) {
                     // Every built-in the converter lowers is real-valued
@@ -12352,7 +12356,7 @@ impl SemanticAnalyzer {
                 if matches!(value, ConstantValue::Real(_)) {
                     return Some(value);
                 }
-                let ty = Self::infer_type_with(expr, |leaf| {
+                let ty = Self::infer_type_with(expr, analyzer, |leaf| {
                     // An override can change a parameter's value but never
                     // its declared type, even in a skipped arm.
                     if let Some(analyzer) = analyzer {
