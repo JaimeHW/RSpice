@@ -411,6 +411,8 @@ impl CircuitData {
         let e = &self.vcvs;
         let mut peak = 0.0_f64;
         let mut levels = Vec::new();
+        let mut floating = Vec::new();
+        let mut offset = 0.0;
         let mut held = rustc_hash::FxHashMap::default();
         if self.has_generated_drive() {
             levels.resize(self.num_nodes() + 1, 0.0_f64);
@@ -428,10 +430,14 @@ impl CircuitData {
             } else if let Some(spec) = &v.source_specs[i] {
                 bound = waveform_levels(spec, abort, |v| level = level.max(v.abs()))?;
             }
-            peak = peak.max(level);
             let (p, n) = (v.node_pos[i], v.node_neg[i]);
-            if !bound || (p != 0 && n != 0 && level != 0.) {
-                // Unknown waveform or an offset added by a series stack.
+            if bound && p != 0 && n != 0 && level != 0. {
+                offset += level;
+                floating.push((p, n));
+                continue;
+            }
+            peak = peak.max(level);
+            if !bound {
                 level = Value::INFINITY;
             }
             if !e.is_empty() && (p == 0 || n == 0) {
@@ -441,6 +447,20 @@ impl CircuitData {
                 levels.resize(self.num_nodes() + 1, 0.);
                 levels[p] = levels[p].max(level);
                 levels[n] = levels[n].max(level);
+            }
+        }
+        // With bounded independent drives, any passive path sees at
+        // most the largest grounded level plus the sum of floating drops.
+        // Keep a meter transparent and avoid adding rows just because a
+        // source uses a local reference instead of ground.
+        if !floating.is_empty() {
+            peak += offset;
+            if !levels.is_empty() || at_risk(max, load_scale(0., current_abstol) / peak) {
+                levels.resize(self.num_nodes() + 1, 0.);
+                for (p, n) in floating {
+                    levels[p] = Value::INFINITY;
+                    levels[n] = Value::INFINITY;
+                }
             }
         }
         if self.has_generated_drive() {
