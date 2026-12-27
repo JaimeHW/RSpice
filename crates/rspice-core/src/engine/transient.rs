@@ -11406,11 +11406,10 @@ impl Engine {
                         uses_xyce_damped_solver,
                     );
                 let mut solved_weighted_correction_norm = None;
+                let mut restamp_linear = false;
                 // The extended solves are the sparse path's.
                 let prefer_dense_solver = prefer_dense_solver && !matrix.extends_unsettled_solves();
-                let solve_result: Result<(), rspice_matrix::SolverError> = if let Some(direct_rhs) =
-                    direct_correction_rhs
-                {
+                let solve_result = if let Some(direct_rhs) = direct_correction_rhs {
                     if prefer_dense_solver {
                         matrix.solve_dense(direct_rhs).map(|solution| {
                             linear_solution = solution;
@@ -11437,9 +11436,14 @@ impl Engine {
                                 &linear_solution,
                                 transient_newton_update_weights.as_deref(),
                             );
-                        for (correction, &iterate) in linear_solution.iter_mut().zip(&new_solution)
-                        {
-                            *correction += iterate;
+                        if is_strictly_linear_transient && !uses_inductor_correction {
+                            restamp_linear = self.add_linear_iterate(
+                                &mut linear_solution,
+                                &new_solution,
+                                num_nodes,
+                            );
+                        } else {
+                            Self::add_iterate(&mut linear_solution, &new_solution);
                         }
                     })
                 } else if solve_produces_correction {
@@ -11786,7 +11790,9 @@ impl Engine {
                             // can remove forward error from an ill-conditioned
                             // companion row.
                             new_solution.copy_from_slice(sol);
-                            if self.newton_solve_settled(&circuit, &mut matrix, &new_solution) {
+                            if self.newton_solve_settled(&circuit, &mut matrix, &new_solution)
+                                && !restamp_linear
+                            {
                                 converged = true;
                                 break;
                             }

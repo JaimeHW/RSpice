@@ -501,7 +501,12 @@ impl QuietSteps {
             {
                 return Ok(Attempt::NotQuiet);
             }
-            Engine::add_iterate(solved, candidate);
+            let restamp_linear = if solved_at_once {
+                engine.add_linear_iterate(solved, candidate, circuit.num_nodes())
+            } else {
+                Engine::add_iterate(solved, candidate);
+                false
+            };
             if !load.solution_is_finite(circuit, solved) {
                 return Ok(Attempt::NotQuiet);
             }
@@ -511,6 +516,10 @@ impl QuietSteps {
             let kept_factors = load.solved_over_kept_factors();
             if !kept_factors && !engine.newton_solve_settled(circuit, state.matrix, solved) {
                 return Ok(Attempt::NotQuiet);
+            }
+            if restamp_linear {
+                std::mem::swap(candidate, solved);
+                continue;
             }
             let balances = linear
                 && !solved_at_once

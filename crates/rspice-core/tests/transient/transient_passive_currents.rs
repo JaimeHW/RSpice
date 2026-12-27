@@ -1510,3 +1510,58 @@ fn a_capacitor_of_zero_farads_leaves_the_others_as_they_are() {
         }
     }
 }
+
+#[test]
+fn a_large_uic_guess_does_not_erase_the_first_linear_solution() {
+    use rspice_core::NoAbort;
+    use rspice_core::engine::TransientStartupMode;
+
+    // The series case can leave a large intermediate error after a first
+    // restamp. The control with zero on both nodes must finish in one solve.
+    for (links, x0, z0, held) in [
+        ("R1 x z 1k", 1e16, 0.0, 0.75),
+        ("R1 x y 17\nR2 y z 31", 1e40, 1e40, 0.75),
+        ("R1 x z 1k", 0.0, 0.0, 0.0),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "open load\n{links}\nRz z 0 1k\nVh z 0 {held}\n.ic V(x)={x0:e} V(z)={z0:e}\n.end",
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let result = engine
+            .run_tran_with_startup_mode_and_abort(
+                &deck,
+                1e-9,
+                1e-10,
+                TransientStartupMode::Uic,
+                &NoAbort,
+            )
+            .unwrap();
+        let x = result.try_voltage_waveform_named("x").unwrap();
+        assert_eq!(x[0], x0);
+        // With no storage or load on x, it must immediately follow z.
+        assert!(x[1..].iter().all(|v| (v - held).abs() < 1e-10), "{x:?}");
+        if x0 == 0.0 {
+            assert_eq!(
+                engine.convergence_quality().total_iterations,
+                result.time.len() - 1
+            );
+        }
+    }
+}
+
+#[test]
+fn a_large_falling_edge_preserves_the_small_norton_bias() {
+    let deck = Netlist::parse(
+        "falling step\nR1 x z 1k\nRz z 0 1k\nI1 0 x .75m\n\
+         Vh z 0 PWL(0 1e16 1u 1e16 1u 0 2u 0)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 1.1e-6, 1e-8).unwrap();
+    let x = result.try_voltage_waveform_named("x").unwrap();
+    for (&t, &v) in result.time.iter().zip(x) {
+        if t > 1e-6 {
+            assert!((v - 0.75).abs() < 1e-10, "V(x)={v} at {t}");
+        }
+    }
+}

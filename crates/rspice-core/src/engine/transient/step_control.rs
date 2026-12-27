@@ -369,6 +369,34 @@ impl Engine {
         }
     }
 
+    /// A rounded correction may contain no trace of a small answer after a large
+    /// voltage or current collapses. If its rounding scale exceeds the answer's
+    /// tolerance, restamp at the new iterate before accepting a one-solve step.
+    #[inline]
+    pub(super) fn add_linear_iterate(
+        &self,
+        correction: &mut [Value],
+        iterate: &[Value],
+        nodes: usize,
+    ) -> bool {
+        // Even for sub-epsilon tolerances, require a drop by at least half.
+        // A settled value (including exact zero) cannot keep this test firing.
+        let relative = self.voltage_reltol().max(2.0 * Value::EPSILON);
+        let add = |steps: &mut [Value], old: &[Value], absolute: Value| {
+            let mut lost = false;
+            for (step, &previous) in steps.iter_mut().zip(old) {
+                *step += previous;
+                lost |= Value::EPSILON * previous.abs() > absolute + relative * step.abs();
+            }
+            lost
+        };
+        let (dv, di) = correction.split_at_mut(nodes);
+        let (v, i) = iterate.split_at(nodes);
+        let lost_voltage = add(dv, v, self.voltage_abstol());
+        let lost_current = add(di, i, self.current_abstol());
+        lost_voltage || lost_current
+    }
+
     #[inline]
     pub(super) fn node_voltage(solution: &[Value], node: usize) -> Value {
         if node == 0 {
