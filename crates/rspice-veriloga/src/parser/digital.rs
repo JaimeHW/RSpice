@@ -1502,7 +1502,7 @@ impl Parser<'_> {
             TokenKind::Identifier | TokenKind::EscapedIdentifier
                 if self.labeled_assertion_follows() =>
             {
-                Err(self.unsupported_assertion("labeled assertion"))
+                self.parse_assertion()
             }
             TokenKind::For => self.parse_digital_for(),
             TokenKind::SvReserved if self.current().text.as_deref() == Some("foreach") => {

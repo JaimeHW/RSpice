@@ -18,14 +18,83 @@ pub(super) fn reject_block_name_collisions(module: &Module) -> Result<(), ParseE
     for construct in &module.generates {
         generate_block_names(construct, &mut generated);
     }
-    if generated.is_empty() {
+    let sv = module.language == SourceLanguage::SystemVerilog;
+    if generated.is_empty() && !sv {
         return Ok(());
     }
-    let mut pending: Vec<&DigitalStatement> = module
-        .digital_processes
+    let mut pending = Vec::new();
+    let mut nested = Vec::new();
+    check_blocks(
+        module.digital_processes.iter().map(|p| &p.body),
+        &mut pending,
+        &mut nested,
+        sv,
+        &generated,
+        || {
+            let mut declared = module.declared_names();
+            declared.extend(module.digital_routines.iter().map(|r| r.name.clone()));
+            declared.extend(module.typedefs.iter().map(|t| t.name.clone()));
+            declared
+        },
+    )?;
+    if sv {
+        let generated = HashSet::new();
+        for routine in &module.digital_routines {
+            check_blocks(
+                std::iter::once(&routine.body),
+                &mut pending,
+                &mut nested,
+                true,
+                &generated,
+                || {
+                    let mut names = local_names(&routine.variables, &routine.digital_variables);
+                    names.extend(routine.arguments.iter().map(|a| a.name.clone()));
+                    names
+                },
+            )?;
+        }
+        while let Some(block) = nested.pop() {
+            check_blocks(
+                &block.statements,
+                &mut pending,
+                &mut nested,
+                true,
+                &generated,
+                || local_names(&block.variables, &block.digital_variables),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn local_names(variables: &[VariableDecl], digital: &[DigitalVariableDecl]) -> HashSet<SmolStr> {
+    variables
         .iter()
-        .map(|process| &process.body)
-        .collect();
+        .flat_map(|d| &d.items)
+        .map(|i| i.name.clone())
+        .chain(
+            digital
+                .iter()
+                .flat_map(|d| &d.items)
+                .map(|i| i.name.clone()),
+        )
+        .collect()
+}
+
+// A label on an immediate assertion declares a statement block in the
+// enclosing scope. Unnamed groups without declarations are transparent.
+// Reuse both worklists and collect declarations only if a label occurs.
+fn check_blocks<'a>(
+    roots: impl IntoIterator<Item = &'a DigitalStatement>,
+    pending: &mut Vec<&'a DigitalStatement>,
+    nested: &mut Vec<&'a DigitalBlock>,
+    sv: bool,
+    generated: &HashSet<SmolStr>,
+    declarations: impl Fn() -> HashSet<SmolStr>,
+) -> Result<(), ParseError> {
+    let mut names = None;
+    pending.extend(roots);
+    pending.reverse();
     while let Some(statement) = pending.pop() {
         match statement {
             DigitalStatement::Block(block) | DigitalStatement::Fork(block) => match &block.name {
@@ -40,17 +109,31 @@ pub(super) fn reject_block_name_collisions(module: &Module) -> Result<(), ParseE
                         block.span,
                     ));
                 }
-                // A named block is a scope of its own.
+                Some(name) if sv => {
+                    if !names.get_or_insert_with(&declarations).insert(name.clone()) {
+                        return Err(ParseError::expected(
+                            "a unique statement label or block name in this scope",
+                            format!("duplicate declaration of `{name}`"),
+                            block.span,
+                        ));
+                    }
+                    nested.push(block);
+                }
                 Some(_) => {}
-                None => pending.extend(&block.statements),
+                None if sv
+                    && (!block.variables.is_empty() || !block.digital_variables.is_empty()) =>
+                {
+                    nested.push(block)
+                }
+                None => pending.extend(block.statements.iter().rev()),
             },
             DigitalStatement::Conditional(conditional) => {
-                pending.push(&conditional.then_branch);
                 pending.extend(conditional.else_branch.as_deref());
+                pending.push(&conditional.then_branch);
             }
             DigitalStatement::Case(case) => {
-                pending.extend(case.items.iter().map(|item| &*item.statement));
                 pending.extend(case.default.as_deref());
+                pending.extend(case.items.iter().rev().map(|item| &*item.statement));
             }
             DigitalStatement::For(loop_) => pending.push(&loop_.body),
             DigitalStatement::While(loop_) => pending.push(&loop_.body),

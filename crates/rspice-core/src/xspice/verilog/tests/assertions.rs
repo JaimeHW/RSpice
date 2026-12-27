@@ -74,12 +74,38 @@ fn assertions_execute_once_and_preserve_else_binding() {
 }
 
 #[test]
+fn labeled_immediate_actions_run_in_the_label_scope() {
+    let report = run(r#"module tb;
+        initial begin : checks
+            captures: cover (1) $display("%m");
+            invariant: assume (0) else $display("%m");
+            delayed: assert (1) #2 $display("%m");
+            inactive: assert (0) $display("unreachable"); else ;
+            $display("%m");
+        end
+        initial begin : other
+            captures: assert (1) begin disable captures; $display("unreachable"); end
+        end
+    endmodule"#);
+    assert_eq!(
+        stdout(&report),
+        "tb.checks.captures\ntb.checks.invariant\ntb.checks.delayed\ntb.checks\n"
+    );
+    assert_eq!((report.errors, report.warnings), (0, 0));
+}
+
+#[test]
 fn unsupported_assertions_are_refused_and_legacy_names_are_preserved() {
     for body in [
         "initial assert #0 (1);",
         "initial assume final (1);",
         "initial assert property (1);",
-        "initial label: assert (1);",
+        "initial label: assert property (1);",
+        "initial label: cover #0 (1);",
+        "logic mark; initial mark: assert (1);",
+        "initial label: assert (1); initial label: cover (1);",
+        "initial begin : grp label: assume (1); label: assert (1); end",
+        "label: assert (1);",
         "assert property (1);",
         "initial assert(1); else ;",
         "initial cover (1) else ;",

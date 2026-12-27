@@ -34,6 +34,14 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_assertion(&mut self) -> Result<DigitalStatement, ParseError> {
+        let statement = self.current_span();
+        let label = if self.labeled_assertion_follows() {
+            let name = self.expect_identifier("assertion label")?;
+            self.expect(TokenKind::Colon)?;
+            Some(name.into())
+        } else {
+            None
+        };
         let start = self.current_span();
         let keyword = self.advance().text.clone().expect("assertion keyword");
         if self.check(TokenKind::Hash) || self.current().text.as_deref() == Some("final") {
@@ -95,11 +103,11 @@ impl Parser<'_> {
         // Preserve the assertion boundary. In `unique if (a) ... else assert(b)`
         // the assertion must never become a second arm of the unique chain.
         Ok(DigitalStatement::Block(DigitalBlock {
-            name: None,
+            name: label,
             variables: Vec::new(),
             digital_variables: Vec::new(),
             statements: vec![decision],
-            span,
+            span: statement.extend(span),
         }))
     }
 }
