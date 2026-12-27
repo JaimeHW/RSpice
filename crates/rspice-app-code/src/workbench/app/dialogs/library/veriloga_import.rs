@@ -214,6 +214,16 @@ pub(in crate::workbench) fn copy_plan(
     })
 }
 
+/// The copy the form offers into the project of `model`. A library kept in
+/// a folder of its own takes the source's text into its own files, so
+/// nothing is copied beside the project for it.
+fn offered_copy(model: &Model, form: &VerilogAImportFormState) -> Option<CopyPlan> {
+    if model.library_manager.is_referenced(&form.library) {
+        return None;
+    }
+    copy_plan(form, model.workspace.content.project.data_root())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct WrittenCopy {
@@ -467,7 +477,7 @@ pub struct ImportDestinations {
 impl ImportDestinations {
     fn read(model: &Model, form: &VerilogAImportFormState, messages: &MessageCatalog) -> Self {
         let project = model.workspace.content.project.data_root();
-        let copy = copy_plan(form, project);
+        let copy = offered_copy(model, form);
         let changes = planned_cells(model, form)
             .into_iter()
             .filter(|(module, view, new)| !new || view.cell != module.name)
@@ -896,6 +906,7 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
             edited |= preprocessing.render(rows, messages, form.missing_folder.as_deref());
         }
         let linked = form.folder.is_some()
+            && !model.library_manager.is_referenced(&form.library)
             && (project_folder.is_none() || (preview.copy_hint.is_some() && !copy_on));
         rows.group_enabled(!form.survey_pending && !edited, |rows| {
             dependencies(rows, form, linked, &mut dependencies_open, messages);
@@ -987,8 +998,7 @@ pub fn publish_veriloga_import(
     if let Err(reason) = &form.closure.modules {
         return Err(format!("{} cannot be read: {reason}", form.file_name));
     }
-    let project_folder = model.workspace.content.project.data_root();
-    let copy = copy_plan(&form, project_folder).filter(|_| form.copy);
+    let copy = offered_copy(model, &form).filter(|_| form.copy);
     // A project header can appear or disappear while the dialog is open.
     // Imports without a preview use the live plan directly.
     if form.copy
@@ -1468,6 +1478,60 @@ mod tests {
         std::fs::remove_dir(project).unwrap();
         std::fs::remove_file(source).unwrap();
         std::fs::remove_dir(tree).unwrap();
+    }
+
+    /// A library kept in a folder of its own takes the source's text into
+    /// its own files: no copy is offered beside the project, none is made,
+    /// and the source is bound to no file of this computer.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_import_into_a_shared_library_copies_nothing_beside_the_project() {
+        let mut h = harness();
+        let tree = std::env::temp_dir().join(format!(
+            "rspice-hdl-{}",
+            h.model.workspace.content.project.id()
+        ));
+        let project = tree.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        h.model
+            .workspace
+            .content
+            .project
+            .set_path(project.join("test.rspiceproj"));
+        h.model.create_library("shared").unwrap();
+        h.model
+            .move_library_to_folder("shared", &tree.join("shared"))
+            .unwrap();
+        let source = tree.join("amp.va");
+        std::fs::write(&source, "module amp; endmodule\n").unwrap();
+        let editor = &mut h.state.source_editing.veriloga;
+        import_dropped_veriloga_sources(&h.model, editor, vec![read_source(&source).unwrap()])
+            .unwrap();
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        let form = editor.import_form.as_mut().unwrap();
+        assert!(
+            ImportDestinations::read(&h.model, form, &messages)
+                .copy_hint
+                .is_some(),
+            "a library of the project is offered the copy"
+        );
+        form.library = "shared".to_owned();
+        assert_eq!(
+            ImportDestinations::read(&h.model, form, &messages).copy_hint,
+            None
+        );
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(bundle.file(), None);
+        assert_eq!(bundle.root().logical_path(), "amp.va");
+        assert!(!project.join("amp.va").exists());
+        std::fs::remove_dir_all(tree).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
