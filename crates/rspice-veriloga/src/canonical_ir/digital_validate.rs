@@ -1840,6 +1840,19 @@ impl CanonicalDigitalPlan {
                 args,
             } => {
                 let valid = match pure {
+                    DigitalPureFunction::BitQuery(query) => {
+                        query.accepts(args.len())
+                            && value.value_type
+                                == (CfgValueType::FourState {
+                                    width: query.width(),
+                                })
+                            && args.iter().all(|arg| {
+                                matches!(
+                                    function.value(*arg).value_type,
+                                    CfgValueType::FourState { .. }
+                                )
+                            })
+                    }
                     DigitalPureFunction::Math(math) => {
                         args.len() == math.arity()
                             && value.value_type == CfgValueType::Real

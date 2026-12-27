@@ -889,6 +889,8 @@ impl SystemFunction {
     pub(crate) fn digital_pure_arity(&self) -> Option<usize> {
         match self.name.as_str() {
             crate::ast::BITS_TYPE => Some(self.args.len()),
+            "$countbits" => Some(self.args.len().max(2)),
+            "$onehot" | "$onehot0" | "$isunknown" | "$countones" => Some(1),
             crate::ast::PACKED_ROW_INDEX
             | "$bits"
             | "$signed"

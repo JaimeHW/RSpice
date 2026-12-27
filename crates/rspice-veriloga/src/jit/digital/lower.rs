@@ -13,6 +13,8 @@
 //! continuation after a function returns, a resumed analog read — begins with
 //! [`Op::Poll`], and nothing else does.
 
+mod queries;
+
 use std::any::Any;
 use std::collections::HashMap;
 
@@ -965,6 +967,10 @@ impl<'p> Lowering<'p> {
             }
             CfgValueKind::DigitalBitwiseNot { input } => self.bitwise_not(id, *input),
             CfgValueKind::DigitalToTwoState { input } => self.two_state(id, *input),
+            CfgValueKind::DigitalPure {
+                function: digital_value::DigitalPureFunction::BitQuery(query),
+                args,
+            } => self.bit_query(id, *query, args),
             CfgValueKind::DigitalLogicalNot { input } => self.logical_not(id, *input),
             CfgValueKind::DigitalLogical { op, left, right } => {
                 self.logical(id, kind, *op, *left, *right)

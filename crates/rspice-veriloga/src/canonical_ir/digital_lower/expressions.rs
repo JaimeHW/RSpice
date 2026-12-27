@@ -6,7 +6,7 @@
 
 mod membership;
 
-use super::super::digital_value::DigitalMathFunction;
+use super::super::digital_value::{BitQuery, DigitalMathFunction, DigitalPureFunction};
 use super::*;
 use crate::ast::{DigitalExpr, IntegralCastTarget, PackedSelect};
 
@@ -506,6 +506,12 @@ fn system_function_shape(
         }
         // The static `$bits` query and driver array `$size` return integers.
         "$rtoi" | "$clog2" | "$size" | "$bits" | crate::ast::BITS_TYPE => integer(true),
+        "$countones" | "$countbits" => integer(true),
+        "$isunknown" | "$onehot" | "$onehot0" => Shape {
+            width: 1,
+            signed: false,
+            real: false,
+        },
         "$itor" => real,
         crate::analog_tasks::CDS_GET_ANALOG_VALUE => real,
         name if DigitalMathFunction::from_name(name).is_some() => real,
@@ -559,6 +565,7 @@ enum Operation {
 enum Work<'a> {
     Expression(BlockId, &'a Expression, Mode),
     Apply(BlockId, Operation),
+    BitQuery(BlockId, BitQuery, usize),
     Elements(BlockId, &'a [ArrayLiteralElement], u32),
     Element(BlockId, &'a ArrayLiteralElement),
     Concat(BlockId, usize, u32),
@@ -624,6 +631,33 @@ pub(super) fn lower_prepared(
             Work::Apply(block, operation) => {
                 let value = apply(lowerer, block, operation, &mut values);
                 values.push(value);
+                continue;
+            }
+            Work::BitQuery(block, query, start) => {
+                let mut args = values.split_off(start);
+                // The common `$countbits(v, '1)` form shares the countones
+                // inline kernel. Only discard a literal, never an expression
+                // that could have effects.
+                let query = if query == BitQuery::CountBits
+                    && args.len() == 2
+                    && matches!(lowerer.builder.kind_of(args[1]),
+                        Some(CfgValueKind::FourStateConstant(value)) if value.bit(0) == FourStateBit::One)
+                {
+                    args.truncate(1);
+                    BitQuery::CountOnes
+                } else {
+                    query
+                };
+                values.push(lowerer.builder.push(
+                    block,
+                    CfgValueType::FourState {
+                        width: query.width(),
+                    },
+                    CfgValueKind::DigitalPure {
+                        function: DigitalPureFunction::BitQuery(query),
+                        args,
+                    },
+                ));
                 continue;
             }
             Work::Elements(block, elements, count) => {
@@ -1328,6 +1362,29 @@ pub(super) fn lower_prepared(
                         Mode::Real,
                     ),
                     _ => values.push(lowerer.unknown(32)),
+                }
+            }
+            Expression::SystemFunction(call) if BitQuery::from_name(&call.name).is_some() => {
+                let query = BitQuery::from_name(&call.name).expect("matched bit query");
+                if !query.accepts(call.args.len())
+                    || call.args.iter().any(|arg| shapes.get(arg).real)
+                {
+                    let detail = if query == BitQuery::CountBits {
+                        "requires an integral bit vector and at least one integral control"
+                    } else {
+                        "requires one integral bit vector"
+                    };
+                    lowerer.error(format!("`{}` {detail}", call.name), call.span);
+                    values.push(lowerer.unknown(query.width()));
+                    continue;
+                }
+                pending.push(Work::BitQuery(block, query, values.len()));
+                for argument in call.args.iter().rev() {
+                    pending.push(Work::Expression(
+                        block,
+                        argument,
+                        Mode::Bits(Context::SELF_DETERMINED),
+                    ));
                 }
             }
             Expression::SystemFunction(function) if function.name == "$clog2" && !real => {

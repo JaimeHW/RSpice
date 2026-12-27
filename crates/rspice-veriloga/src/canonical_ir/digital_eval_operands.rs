@@ -931,6 +931,17 @@ pub(crate) fn pure<O: DigitalOperands + ?Sized>(
     args: &[ValueId],
 ) -> Result<DigitalScalar, DigitalEvalError> {
     match function {
+        digital_value::DigitalPureFunction::BitQuery(query) => {
+            if !query.accepts(args.len()) {
+                return Err(DigitalEvalError::InvalidSystemCall(id));
+            }
+            let input = ops.four_state(args[0])?;
+            let mut mask = 0;
+            for &control in &args[1..] {
+                mask |= digital_value::BitQuery::control(ops.four_state(control)?.bit(0));
+            }
+            Ok(DigitalScalar::FourState(query.evaluate(&input, mask)))
+        }
         digital_value::DigitalPureFunction::Math(math) => {
             if args.len() != math.arity() {
                 return Err(DigitalEvalError::InvalidSystemCall(id));

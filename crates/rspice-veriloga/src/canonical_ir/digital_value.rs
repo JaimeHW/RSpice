@@ -399,7 +399,6 @@ impl FourStateValue {
 
     /// A value of at most [`INLINE_VALUE_BITS`] bits from its two planes as
     /// machine words, LSB first. Bits above `width` are cleared.
-    #[cfg(any(feature = "native", feature = "wasm-jit"))]
     pub(crate) fn from_narrow_planes(width: u32, aval: u64, bval: u64) -> Self {
         debug_assert!(width <= INLINE_VALUE_BITS);
         let mask = if width >= 64 {
@@ -1569,6 +1568,9 @@ pub fn real_compare(op: RealCompareOp, left: f64, right: f64) -> FourStateValue 
 // Pure system functions
 // ============================================================================
 
+mod bit_queries;
+pub use bit_queries::BitQuery;
+
 /// A pure system function, evaluated the same way in a process and in a
 /// constant expression (design P2 section 5.1). The impure ones — `$random`,
 /// `$test$plusargs`, file I/O — are host calls instead.
@@ -1578,6 +1580,8 @@ pub enum DigitalPureFunction {
     Math(DigitalMathFunction),
     /// `$clog2`, section 17.11.1.
     Clog2,
+    /// SystemVerilog bit-vector functions, IEEE 1800-2017 section 20.9.
+    BitQuery(BitQuery),
 }
 
 /// The real math functions of IEEE 1364-2005 section 17.11.2, plus the

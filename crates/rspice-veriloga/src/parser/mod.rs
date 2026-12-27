@@ -4517,6 +4517,17 @@ impl<'a> Parser<'a> {
                 if name == "$bits" {
                     return self.parse_bits(start);
                 }
+                if self.language != SourceLanguage::SystemVerilog
+                    && crate::canonical_ir::digital_value::BitQuery::from_name(&name).is_some()
+                {
+                    return Err(ParseError::new(
+                        ParseErrorKind::UnsupportedConstruct {
+                            context: "SystemVerilog bit vector query".into(),
+                            found: name.to_string(),
+                        },
+                        start,
+                    ));
+                }
 
                 let args = if self.check(TokenKind::LParen) {
                     self.parse_arg_list()?

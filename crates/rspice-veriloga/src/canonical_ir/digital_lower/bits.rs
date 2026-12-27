@@ -138,6 +138,10 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 let argc = call.args.len();
                 if call.name == BITS_TYPE {
                     type_width(shapes, call).is_some()
+                } else if let Some(query) =
+                    super::super::digital_value::BitQuery::from_name(&call.name)
+                {
+                    query.accepts(argc) && call.args.iter().all(|arg| !shapes.get(arg).real)
                 } else if let Some(arity) = call.digital_pure_arity() {
                     argc == arity
                         && (!matches!(call.name.as_str(), "$signed" | "$unsigned")
