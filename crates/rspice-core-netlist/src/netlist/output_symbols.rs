@@ -1714,6 +1714,7 @@ pub fn validate_output_symbols_with_abort(
     }
     let bodies = InstanceBodies::expanded(netlist, flattener.take_instance_choices());
     let node_aliases = collect_interface_node_aliases_with_abort(&bodies, abort)?;
+    let magnetic_outputs = magnetic_outputs_with_abort(netlist, Some(&elements), abort)?;
     ensure_parse_not_aborted(abort)?;
 
     let mut unresolved = Vec::new();
@@ -1767,7 +1768,9 @@ pub fn validate_output_symbols_with_abort(
                     if node_match {
                         true
                     } else if is_internal_node_accessor(&dependency.operator.to_ascii_uppercase()) {
-                        n_operator_device_vector_exists(&devices, &canonical)
+                        (request.analysis == Some(OutputAnalysisKind::Tran)
+                            && magnetic_outputs.contains_key(&canonical))
+                            || n_operator_device_vector_exists(&devices, &canonical)
                     } else {
                         false
                     }
@@ -2084,6 +2087,123 @@ pub fn collect_output_node_namespace_with_limits_and_abort(
         external,
         authored_top_level,
     })
+}
+
+/// The accepted quantity behind one of Xyce's magnetic N() names.
+/// A grouped winding is the existing inductor branch, never a second current.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MagneticOutput {
+    Winding(String),
+    Core(String, &'static str),
+}
+
+/// Resolve only requested transient vectors against actual flattened K cards.
+/// The aliases have two different placements for the hierarchy and both the
+/// K and L names may contain underscores, so splitting an operand is ambiguous.
+pub fn magnetic_outputs_with_abort(
+    netlist: &Netlist,
+    flattened: Option<&[Element]>,
+    abort: &dyn AbortSignal,
+) -> Result<HashMap<String, MagneticOutput>, ParseWithAbortError> {
+    let mut requested = HashSet::new();
+    for (index, request) in netlist.output_requests.iter().enumerate() {
+        poll_parse_abort(abort, index)?;
+        if request.analysis != Some(OutputAnalysisKind::Tran) {
+            continue;
+        }
+        for (ordinal, dependency) in request.dependencies.iter().enumerate() {
+            poll_parse_abort(abort, ordinal)?;
+            if dependency.kind == OutputSymbolKind::Node
+                && dependency.operator.eq_ignore_ascii_case("N")
+            {
+                let name = canonical_symbol(&dependency.symbol);
+                if name.contains("MIN!") || name.ends_with("_BRANCH") {
+                    requested.insert(name);
+                }
+            }
+        }
+    }
+    if requested.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let owned;
+    let elements = if let Some(elements) = flattened {
+        elements
+    } else {
+        owned = Flattener::with_models_config(
+            &netlist.subcircuits,
+            &netlist.models,
+            FlattenerConfig::debug(),
+        )
+        .flatten_with_abort(netlist, abort)?;
+        &owned
+    };
+    let mut aliases = HashMap::<String, Option<MagneticOutput>>::new();
+    let mut add = |name: String, target: MagneticOutput| {
+        if requested.contains(&name) {
+            aliases
+                .entry(name)
+                .and_modify(|entry| {
+                    if entry.as_ref() != Some(&target) {
+                        *entry = None;
+                    }
+                })
+                .or_insert(Some(target));
+        }
+    };
+    for (index, element) in elements.iter().enumerate() {
+        poll_parse_abort(abort, index)?;
+        let ElementKind::Coupling {
+            inductors, model, ..
+        } = &element.kind
+        else {
+            continue;
+        };
+        let name = canonical_symbol(&element.name);
+        let (scope, local) = name.rsplit_once('.').unwrap_or(("", &name));
+        let family = if model.is_some() { "MIN" } else { "MIL" };
+        let (encoded, internal) = if scope.is_empty() {
+            let id = format!("Y{family}!{local}");
+            (id.clone(), id)
+        } else {
+            (
+                format!("{scope}.Y{family}!{local}"),
+                format!("Y.{scope}.{family}!{local}"),
+            )
+        };
+        if model.is_some() {
+            for parameter in ["m", "r", "b", "h"] {
+                let label = parameter.to_ascii_uppercase();
+                let target = MagneticOutput::Core(format!("YMIN!{name}"), parameter);
+                // Also accept the LEVEL=1 solution spelling for the same
+                // named LEVEL=2 store. H and B are always store-only.
+                if encoded != internal && matches!(parameter, "m" | "r") {
+                    add(format!("{internal}_{label}"), target.clone());
+                }
+                add(format!("{encoded}_{label}"), target);
+            }
+        }
+        for (ordinal, winding) in inductors.iter().enumerate() {
+            poll_parse_abort(abort, ordinal)?;
+            let branch = canonical_symbol(winding);
+            let (path, winding) = branch.rsplit_once('.').unwrap_or(("", &branch));
+            let Some(base) = winding.strip_prefix('L') else {
+                continue;
+            };
+            let target = MagneticOutput::Winding(branch.clone());
+            let direct = if path.is_empty() {
+                format!("{winding}_BRANCH")
+            } else {
+                format!("L.{path}.{base}_BRANCH")
+            };
+            add(direct, target.clone());
+            add(format!("{internal}_{winding}_BRANCH"), target);
+        }
+    }
+    Ok(aliases
+        .into_iter()
+        .filter_map(|(name, entry)| Some((name, entry?)))
+        .collect())
 }
 
 fn n_operator_device_vector_exists(devices: &HashSet<String>, canonical: &str) -> bool {

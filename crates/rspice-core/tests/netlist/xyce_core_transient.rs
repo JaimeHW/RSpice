@@ -108,6 +108,53 @@ fn shared_level2_core_preserves_ideal_winding_voltages_and_load_currents() {
 }
 
 #[test]
+fn hierarchical_core_n_probes_use_the_stamped_winding_and_scaled_states() {
+    let source = "core vectors\nV1 in 0 PWL(0 0 1u 4)\nRs in a 2\nX_1 a b mag\n\
+        .subckt mag a b\nL_pri a 0 10\nL_sec b 0 30\nK_1 L_pri L_sec .99 km\n\
+        .model km CORE(LEVEL=1 MVARSCALING=5000 RVARSCALING=3000)\n.ends\nR2 b 0 100\n\
+        .tran 2n 1u 0 2n\n.print tran N(y:x_1:min!k_1_M) N(X_1:YMIN!K_1_m) \
+        N(Y:X_1:MIN!K_1_R) N(x_1:YMIN!K_1_R) N(Y:X_1:MIN!K_1_L_pri_BRANCH) N(L:X_1:_pri_BRANCH)\n.end";
+    let parse = |source| {
+        Netlist::parse_with_options(
+            source,
+            NetlistParseOptions {
+                expression_dialect: rspice_core::config::ExpressionDialect::Xyce,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let netlist = parse(source);
+    let result = fixture().0.run_tran(&netlist, 1e-6, 2e-9).unwrap();
+    let columns = rspice_core::analysis::measure_signals::evaluate_tran_output_requests_with_abort(
+        &netlist,
+        &result,
+        Default::default(),
+        &rspice_core::NoAbort,
+    )
+    .unwrap();
+    // Xyce 7.10, same ramp and 2 ns maximum step. Neither alias requires
+    // retaining all solver outputs or decoding a name by its last underscore.
+    assert_eq!(columns.len(), 6);
+    for (pair, (unit, expected)) in columns.chunks_exact(2).zip([
+        ("parameter", 2.6311929),
+        ("parameter", 349.59502),
+        ("current", 0.35436679),
+    ]) {
+        assert_eq!(pair[0].1, unit);
+        assert_eq!(pair[1].1, unit);
+        assert_eq!(pair[0].2, pair[1].2);
+        let actual = *pair[0].2.last().unwrap();
+        assert!(
+            (actual - expected).abs() < 0.01 * expected,
+            "{actual} vs {expected}"
+        );
+    }
+    let wrong = parse(&source.replace("K_1_L_pri_BRANCH", "K_1_L_other_BRANCH"));
+    assert!(rspice_core::netlist::validate_output_symbols(&wrong).is_err());
+}
+
+#[test]
 fn shared_level2_core_resolves_magnetization_current_through_the_knee() {
     let source = AUTHORED_DECK.replace("sin(0 14 120 0 0)", "sin(0 0.7 120 0 0)");
     let (engine, netlist) = fixture_from_source(&source);

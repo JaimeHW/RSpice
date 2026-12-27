@@ -1047,98 +1047,54 @@ impl CircuitData {
             ));
         }
 
-        // Xyce nonlinear-core internal probes are exposed through the
-        // canonical `YMIN!<K-name>` namespace.  Xyce LEVEL=1 reports M in
-        // kA/m while LEVEL=2 reports M in A/m; both use Oersted/Gauss for H/B
-        // unless BHSIUNITS=1 switches those fields back to SI units.  Keep
-        // the native model constants (and their evaluation order) here:
-        // MutIndNonLin2 initializes HCgsFactor to this decimal literal and
-        // forms B as BCgsFactor * ((4e-7*pi) * (H + M)).
+        // Xyce reports H/B in Oersted/Gauss unless BHSIUNITS selects SI.
+        // Keep the model's order of operations. It converts H *before*
+        // forming Gauss-valued B, a material distinction at high fields.
         const XYCE_H_CGS_FACTOR: Value = 0.012566370614359;
         const XYCE_B_CGS_FACTOR: Value = 10000.0;
         const XYCE_MU_0: Value = 4.0e-7 * std::f64::consts::PI;
+        let mut record_core =
+            |name: &str, device: &crate::device::passive::JilesAthertonInductor, si: bool| {
+                let h_si = device.magnetic_field();
+                let h = if si { h_si } else { XYCE_H_CGS_FACTOR * h_si };
+                let m = device.xyce_core_reported_magnetization();
+                let b = if si {
+                    device.flux_density()
+                } else {
+                    XYCE_B_CGS_FACTOR * (XYCE_MU_0 * (h + m))
+                };
+                // LEVEL=1 exposes the hidden solver coordinates, with no M
+                // vector if INCLUDEMEQU/CLIM removed its equation. LEVEL=2
+                // exposes its accepted store instead, with M in A/m.
+                let mut values = Vec::with_capacity(4);
+                if device.is_xyce_core_level2() {
+                    values.push((OpLabel::M, m));
+                } else if device.has_xyce_core_m_equation() {
+                    values.push((OpLabel::M, m / device.xyce_core_m_var_scaling()));
+                }
+                values.extend([
+                    (OpLabel::H, h),
+                    (OpLabel::B, b),
+                    (OpLabel::R, device.xyce_core_reported_rate()),
+                ]);
+                entries.push(DeviceOpEntry::new(
+                    name.to_string(),
+                    OpLabel::NONLINEAR_CORE,
+                    None,
+                    values,
+                ));
+            };
         for binding in &self.jiles_atherton_inductors {
-            let Some(name) = binding.core_output_name.as_deref() else {
-                continue;
-            };
-            let h_si = binding.device.magnetic_field();
-            let b_output = if binding.core_bh_si_units {
-                binding.device.flux_density()
-            } else {
-                // MutIndNonLin stores H in Oersted before forming its
-                // default Gauss-valued B output.  Preserve that canonical
-                // Xyce conversion instead of converting the physical SI B
-                // directly; the distinction matters for high-field cores.
-                XYCE_B_CGS_FACTOR
-                    * (XYCE_MU_0
-                        * (XYCE_H_CGS_FACTOR * h_si
-                            + binding.device.xyce_core_reported_magnetization()))
-            };
-            entries.push(DeviceOpEntry::new(
-                name.to_string(),
-                OpLabel::NONLINEAR_CORE,
-                None,
-                vec![
-                    (
-                        OpLabel::M,
-                        if binding.device.is_xyce_core_level2() {
-                            binding.device.xyce_core_reported_magnetization()
-                        } else {
-                            binding.device.xyce_core_reported_magnetization() / 1.0e3
-                        },
-                    ),
-                    (
-                        OpLabel::H,
-                        if binding.core_bh_si_units {
-                            h_si
-                        } else {
-                            XYCE_H_CGS_FACTOR * h_si
-                        },
-                    ),
-                    (OpLabel::B, b_output),
-                ],
-            ));
+            if let Some(name) = binding.core_output_name.as_deref() {
+                record_core(name, &binding.device, binding.core_bh_si_units);
+            }
         }
-
-        // Shared multi-winding Xyce Core devices publish the same canonical
-        // YMIN!KNAME namespace as single-winding bindings.  The constitutive
-        // state lives on the group device, so report it once per K-card
-        // rather than once per winding.
-        for binding in &self.xyce_core_groups {
-            let name = binding.core_output_name.as_str();
-            let h_si = binding.device.magnetic_field();
-            let b_output = if binding.core_bh_si_units {
-                binding.device.flux_density()
-            } else {
-                XYCE_B_CGS_FACTOR
-                    * (XYCE_MU_0
-                        * (XYCE_H_CGS_FACTOR * h_si
-                            + binding.device.xyce_core_reported_magnetization()))
-            };
-            entries.push(DeviceOpEntry::new(
-                name.to_string(),
-                OpLabel::NONLINEAR_CORE,
-                None,
-                vec![
-                    (
-                        OpLabel::M,
-                        if binding.device.is_xyce_core_level2() {
-                            binding.device.xyce_core_reported_magnetization()
-                        } else {
-                            binding.device.xyce_core_reported_magnetization() / 1.0e3
-                        },
-                    ),
-                    (
-                        OpLabel::H,
-                        if binding.core_bh_si_units {
-                            h_si
-                        } else {
-                            XYCE_H_CGS_FACTOR * h_si
-                        },
-                    ),
-                    (OpLabel::B, b_output),
-                ],
-            ));
+        for group in &self.xyce_core_groups {
+            record_core(
+                &group.core_output_name,
+                &group.device,
+                group.core_bh_si_units,
+            );
         }
 
         // Generated compact models expose every external lead current from

@@ -2022,6 +2022,17 @@ impl JilesAthertonInductor {
         }
     }
 
+    /// Xyce R is the LEVEL=1 scaled solution variable or the LEVEL=2
+    /// accepted time derivative of applied field, in A/(m s).
+    #[doc(hidden)]
+    pub fn xyce_core_reported_rate(&self) -> Value {
+        if self.params.xyce_core_level2 {
+            self.xyce_core_dhapp_dt_prev
+        } else {
+            self.xyce_level1_rate / self.xyce_core_r_var_scaling()
+        }
+    }
+
     #[doc(hidden)]
     pub fn xyce_core_mag_update(&self) -> Value {
         self.xyce_mag_update

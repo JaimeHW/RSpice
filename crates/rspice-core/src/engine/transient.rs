@@ -1999,34 +1999,6 @@ impl TransientCapturePlan {
         })
     }
 
-    fn request_selects_core_winding_branch(
-        request: &crate::netlist::OutputRequest,
-        candidate: &str,
-    ) -> bool {
-        let candidate = Self::canonical_symbol(candidate);
-        request.dependencies.iter().any(|dependency| {
-            if dependency.kind != OutputSymbolKind::Node
-                || !dependency.operator.eq_ignore_ascii_case("N")
-                || !request
-                    .analysis
-                    .is_none_or(|analysis| analysis == OutputAnalysisKind::Tran)
-            {
-                return false;
-            }
-            let symbol = Self::canonical_symbol(&dependency.symbol);
-            let Some(core_parameter) = symbol.strip_prefix("YMIN!") else {
-                return false;
-            };
-            let Some(winding) = core_parameter.strip_suffix("_BRANCH") else {
-                return false;
-            };
-            winding
-                .rsplit_once('_')
-                .map(|(_, winding)| winding == candidate)
-                .unwrap_or(false)
-        })
-    }
-
     fn compile(
         netlist: &Netlist,
         nodes: TransientNodeNamespace<'_>,
@@ -2163,10 +2135,7 @@ impl TransientCapturePlan {
                     || netlist.saves.selects(&format!("I({name})"))
                     // A device's power reads its lead current.
                     || netlist.saves.selects_power(name)
-                    || netlist.output_requests.iter().any(|request| {
-                        request.selects_transient_device_current(name)
-                            || Self::request_selects_core_winding_branch(request, name)
-                    })
+                    || netlist.output_requests.iter().any(|request| request.selects_transient_device_current(name))
             })
             .collect();
         // XSPICE event vectors occupy a distinct result namespace, and `.save`
@@ -5568,22 +5537,44 @@ impl Engine {
         // spelling (`@x1[iout]`, `x1:iout`, `IA(x1)`) put the meter there.
         // A transistor's lead power is summed from the lead currents it
         // reports.
-        let power_values = lead_power::LeadPowerReads::of(netlist)?
+        let mut requested_values = lead_power::LeadPowerReads::of(netlist)?
             .map(|reads| reads.device_values().to_vec())
             .unwrap_or_default();
+        // A magnetic N() probe retains the underlying accepted vector. Its
+        // alternate spellings share that trace in output projection.
+        let mut magnetic_branches = HashSet::new();
+        let magnetic =
+            crate::netlist::magnetic_outputs_with_abort(netlist, None, abort).map_err(|error| {
+                match error {
+                    crate::netlist::ParseWithAbortError::Aborted => SimulationError::Aborted,
+                    crate::netlist::ParseWithAbortError::Parse(error) => {
+                        SimulationError::Netlist(error.to_string())
+                    }
+                }
+            })?;
+        for vector in magnetic.into_values() {
+            match vector {
+                crate::netlist::MagneticOutput::Winding(branch) => {
+                    magnetic_branches.insert(branch);
+                }
+                crate::netlist::MagneticOutput::Core(device, parameter) => {
+                    requested_values.push((device, parameter));
+                }
+            }
+        }
         // A module variable a deck reads is a device trace too.
         let reads_module_values = !circuit.veriloga_terminal_meters().is_empty()
             || !circuit.veriloga_variable_reads().is_empty();
         let record_device_op_traces = Self::should_record_transient_device_op_traces(netlist)
-            || !power_values.is_empty()
+            || !requested_values.is_empty()
             || reads_module_values;
-        // A run that records device values for its save list and its lead
-        // powers alone keeps the ones they name.
+        // Runs recording only specific saves, lead powers and core state
+        // keep just the values they name.
         let saved_device_ops = (record_device_op_traces
             && !Self::needs_every_transient_device_op_trace(netlist)
             && !Self::reads_transient_device_values(netlist)
             && !reads_module_values)
-            .then(|| SavedDeviceOps::new(&netlist.saves).keeping(power_values));
+            .then(|| SavedDeviceOps::new(&netlist.saves).keeping(requested_values));
         let saved_device_ops = saved_device_ops.as_ref();
         // Pre-simulation effects also belong to models with no matrix unknowns.
         // Run them before the empty-circuit shortcut can manufacture a trace.
@@ -7019,6 +7010,11 @@ impl Engine {
             &digital_buses,
             esave_nets.as_ref(),
         );
+        if !magnetic_branches.is_empty() {
+            for (name, keep) in branch_names.iter().zip(&mut capture_plan.branch_currents) {
+                *keep |= magnetic_branches.contains(&crate::netlist::canonical_symbol(name));
+            }
+        }
         // A meter's label is its branch under another name: its samples are
         // kept only where the deck reads the current by that name, so a
         // blanket selection lists each terminal's current once, under the

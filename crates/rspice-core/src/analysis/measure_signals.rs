@@ -182,6 +182,7 @@ impl MeasurementSignalDomain {
 /// avoids multiplying every result table by every unused interface port.
 struct InterfaceNodeAliasProjection {
     aliases: InterfaceNodeAliases,
+    magnetic: HashMap<String, crate::netlist::MagneticOutput>,
     requested_accessors: HashMap<String, HashMap<String, HashSet<String>>>,
     domain: MeasurementSignalDomain,
     ground_zero: Option<Vec<Value>>,
@@ -263,18 +264,25 @@ impl InterfaceNodeAliasProjection {
             .filter(|alias| alias.as_str() != "0")
             .cloned()
             .collect::<HashSet<_>>();
+        let alias_error = |error| match error {
+            crate::netlist::ParseWithAbortError::Aborted => {
+                InterfaceNodeAliasProjectionError::Aborted
+            }
+            crate::netlist::ParseWithAbortError::Parse(error) => {
+                InterfaceNodeAliasProjectionError::Detail(format!(
+                    "failed to collect interface-node aliases: {error}"
+                ))
+            }
+        };
         let aliases =
             collect_requested_interface_node_aliases_with_abort(netlist, &requested_aliases, abort)
-                .map_err(|error| match error {
-                    crate::netlist::ParseWithAbortError::Aborted => {
-                        InterfaceNodeAliasProjectionError::Aborted
-                    }
-                    crate::netlist::ParseWithAbortError::Parse(error) => {
-                        InterfaceNodeAliasProjectionError::Detail(format!(
-                            "failed to collect interface-node aliases: {error}"
-                        ))
-                    }
-                })?;
+                .map_err(alias_error)?;
+        let magnetic = if analysis == OutputAnalysisKind::Tran {
+            crate::netlist::magnetic_outputs_with_abort(netlist, None, abort)
+                .map_err(alias_error)?
+        } else {
+            HashMap::new()
+        };
         let direct_ground_accessors = requested_accessors.get("0");
         let mut needs_ground_zero = direct_ground_accessors
             .is_some_and(|accessors| accessors.keys().any(|accessor| accessor != "VDB"));
@@ -299,6 +307,7 @@ impl InterfaceNodeAliasProjection {
         };
         Ok(Self {
             aliases,
+            magnetic,
             requested_accessors,
             domain,
             ground_zero: needs_ground_zero
@@ -345,6 +354,30 @@ impl InterfaceNodeAliasProjection {
             return Err(InterfaceNodeAliasProjectionError::Aborted);
         }
         let physical_signals = CanonicalMeasureSignalIndex::new(signals);
+
+        for (index, (alias, vector)) in self.magnetic.iter().enumerate() {
+            if index.is_multiple_of(64) && abort.is_aborted() {
+                return Err(InterfaceNodeAliasProjectionError::Aborted);
+            }
+            let probe = format!("N({alias})");
+            let lookup = |key: &str| {
+                physical_signals
+                    .get(key)
+                    .map_err(InterfaceNodeAliasProjectionError::Detail)
+            };
+            if lookup(&format!("V({alias})"))?.is_some() || lookup(&probe)?.is_some() {
+                continue;
+            }
+            let underlying = match vector {
+                crate::netlist::MagneticOutput::Winding(branch) => format!("I({branch})"),
+                crate::netlist::MagneticOutput::Core(device, parameter) => {
+                    format!("@{device}[{parameter}]")
+                }
+            };
+            if let Some(waveform) = lookup(&underlying)? {
+                insert_case_variants(signals, &probe, waveform);
+            }
+        }
 
         if let Some(accessors) = self.requested_accessors.get("0") {
             for (index, (accessor, authored_nodes)) in accessors.iter().enumerate() {
@@ -2961,10 +2994,18 @@ fn resolved_output_column_kind(
 ) -> OutputColumnKind {
     // N(...) is node-first: a literal node such as marker:IC must not
     // acquire amperes from the suffix of its name.
-    if let Some(voltage) = n_probe_voltage_name(authored)
-        && signals.get(&voltage).is_ok_and(|value| value.is_some())
-    {
-        return OutputColumnKind::Voltage;
+    if let Some(voltage) = n_probe_voltage_name(authored) {
+        if signals.get(&voltage).is_ok_and(|value| value.is_some()) {
+            return OutputColumnKind::Voltage;
+        }
+        if signals.get(authored).is_ok_and(|value| value.is_some()) {
+            if voltage.ends_with("_BRANCH)") {
+                return OutputColumnKind::Current;
+            }
+            if voltage.contains("MIN!") {
+                return OutputColumnKind::Scalar;
+            }
+        }
     }
     if names_solved_branch(signal, signals) {
         return OutputColumnKind::Current;
