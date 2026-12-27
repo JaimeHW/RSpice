@@ -23,6 +23,7 @@ use crate::workbench::app::{PlanRemovalConsequence, PlanRemovalTarget, PlanRemov
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
+use rspice_simulation_contract::plan_payload::AnalysisNamers;
 
 pub(super) fn resolve_active_analysis_instance(
     model: &Model,
@@ -446,9 +447,11 @@ fn analysis_display_name(model: &Model, id: AnalysisInstanceId) -> String {
 /// could have only one ending, a removal that does not happen. A refusal is not
 /// a question, so it is not asked as one.
 ///
-/// An analysis with retained results and nothing bound to it is *reviewed*.
-/// That decision is genuinely the reader's: the removal will succeed, and what
-/// it costs is the attribution of results that stay in the project either way.
+/// An analysis with retained results, or one an output, a specification or a
+/// tolerance names, and nothing bound to it is *reviewed*. That decision is
+/// genuinely the reader's: the removal will succeed, and what it costs is the
+/// attribution of results that stay in the project either way, and whatever
+/// was set up to read this analysis alone.
 ///
 /// Anything else is removed at once, because a confirmation with nothing behind
 /// it only teaches the reader to click through the ones that matter.
@@ -461,7 +464,8 @@ pub fn remove_analysis_instance(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisIn
     }
 
     let retained_runs = retained_runs_for_analysis(cx.model, id);
-    if retained_runs == 0 {
+    let named = named_by(cx.model, id);
+    if retained_runs == 0 && named.is_empty() {
         commit_analysis_removal(cx, id);
         return;
     }
@@ -469,11 +473,11 @@ pub fn remove_analysis_instance(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisIn
     let label = analysis_display_name(cx.model, id);
     // Rows in the order the review states them; each paragraph is carried by
     // the row it explains, and the dialog puts the warnings before the asides.
-    let retained = PlanRemovalConsequence::stated(
-        "Retained runs holding its results",
-        retained_runs.to_string(),
-    )
-    .explained(PlanRemovalTone::Aside, "Results of earlier runs are kept.");
+    let mut retained =
+        PlanRemovalConsequence::stated("Retained runs holding its results", counted(retained_runs));
+    if retained_runs > 0 {
+        retained = retained.explained(PlanRemovalTone::Aside, "Results of earlier runs are kept.");
+    }
     // Always "none" — a dependent sends the request to the refusal above and
     // never reaches this review. It is still stated, because a reader deciding
     // what retained results cost needs to know that nothing else is at stake.
@@ -481,8 +485,64 @@ pub fn remove_analysis_instance(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisIn
     cx.state.plan_removal_review.open(
         PlanRemovalTarget::Analysis(id),
         label,
-        vec![retained, dependents],
+        vec![
+            retained,
+            dependents,
+            naming(
+                "Outputs chosen for it",
+                &named.outputs,
+                PlanRemovalTone::Warn,
+                "An output chosen for no other analysis stays in the test, and is not saved \
+                 until you choose an analysis for it.",
+            ),
+            naming(
+                "Specifications that read it",
+                &named.specifications,
+                PlanRemovalTone::Aside,
+                "Each specification is kept, and reads its value from whichever analysis \
+                 measures it.",
+            ),
+            naming(
+                "Reference tolerances in it",
+                &named.tolerances,
+                PlanRemovalTone::Warn,
+                "The tolerances are removed with the analysis.",
+            ),
+        ],
     );
+}
+
+/// What of the active test names the analysis `id`.
+fn named_by(model: &Model, id: AnalysisInstanceId) -> AnalysisNamers {
+    model
+        .active_plan_revision()
+        .and_then(|(test, _)| model.workspace.content.plan_data(test))
+        .map(|data| data.naming_analyses(|named| named == id))
+        .unwrap_or_default()
+}
+
+/// A review's count: "none" is an answer.
+fn counted(count: usize) -> String {
+    if count == 0 {
+        "none".to_owned()
+    } else {
+        count.to_string()
+    }
+}
+
+/// A review's row for the parts of the test that name the analysis: how many
+/// there are, which, and what becomes of them.
+fn naming(
+    fact: &str,
+    names: &[String],
+    tone: PlanRemovalTone,
+    outcome: &str,
+) -> PlanRemovalConsequence {
+    let row = PlanRemovalConsequence::stated(fact, counted(names.len()));
+    if names.is_empty() {
+        return row;
+    }
+    row.explained(tone, format!("{fact}: {}. {outcome}", names.join(", ")))
 }
 
 /// Apply a removal the reader confirmed in the destructive review.
@@ -537,9 +597,7 @@ fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanc
     // that make a refusal readable are only resolvable out here, against the
     // plan a refused transaction left standing.
     let test = cx.model.active_plan_revision().map(|(test, _)| test);
-    let named = test
-        .and_then(|test| cx.model.workspace.content.plan_data(test))
-        .is_some_and(|data| !data.naming_analyses(|named| named == id).is_empty());
+    let named = !named_by(cx.model, id).is_empty();
     let step = cx.model.setup_snapshot(if named {
         SetupParts::ANALYSES.and(SetupParts::PLAN_DATA)
     } else {

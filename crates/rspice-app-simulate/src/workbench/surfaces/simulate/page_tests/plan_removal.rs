@@ -83,6 +83,9 @@ fn a_removal_costing_only_retained_runs_still_stages_and_commits() {
                 "1".to_owned()
             ),
             ("Analyses bound to it".to_owned(), "none".to_owned()),
+            ("Outputs chosen for it".to_owned(), "none".to_owned()),
+            ("Specifications that read it".to_owned(), "none".to_owned()),
+            ("Reference tolerances in it".to_owned(), "none".to_owned()),
         ],
         "the review states what removal costs and what it does not"
     );
@@ -129,9 +132,10 @@ fn a_removal_costing_only_retained_runs_still_stages_and_commits() {
 /// The outputs, specifications and tolerances that name an analysis let go
 /// of it in the step that removes it, and one Undo brings all of it back. An
 /// output chosen for it alone stays, unsaved: it never widens to the others.
+/// The removal is reviewed first, naming the output.
 #[test]
 fn a_removed_analysis_is_named_by_nothing_and_one_undo_brings_it_all_back() {
-    use super::super::lifecycle::remove_analysis_instance;
+    use super::super::lifecycle::{apply_confirmed_analysis_removal, remove_analysis_instance};
     use crate::simulation::plan::AnalysisKind;
     use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
 
@@ -154,6 +158,20 @@ fn a_removed_analysis_is_named_by_nothing_and_one_undo_brings_it_all_back() {
         .push(output.clone());
 
     remove_analysis_instance(&mut harness.cx(), ac);
+    let review = &mut harness.state.plan_removal_review;
+    let outputs = &review.consequences[2];
+    assert_eq!(
+        (outputs.fact.as_str(), outputs.value.as_str()),
+        ("Outputs chosen for it", "1")
+    );
+    assert!(
+        outputs
+            .note
+            .as_ref()
+            .is_some_and(|(_, note)| note.starts_with("Outputs chosen for it: gain. "))
+    );
+    review.confirmed = true;
+    apply_confirmed_analysis_removal(&mut harness.cx());
     let outputs = |model: &rspice_app_state::workbench::app_state::model::Model| {
         model
             .workspace

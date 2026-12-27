@@ -353,10 +353,12 @@ fn status_words(wrong: &Wrong, unit: &str, digits: usize) -> String {
     }
 }
 
-/// The analyses cell's words: "All", or the chosen analyses by name.
+/// The analyses cell's words: "All", the chosen analyses by name, or "None"
+/// once every one chosen is gone from the test.
 fn analyses_text(scope: &SavedOutputCompatibility, facts: &Facts<'_>) -> String {
     match scope {
         SavedOutputCompatibility::AllCompatibleAnalyses => "All".to_owned(),
+        SavedOutputCompatibility::Chosen { analyses } if analyses.is_empty() => "None".to_owned(),
         SavedOutputCompatibility::Chosen { analyses } => analyses
             .iter()
             .map(|id| {

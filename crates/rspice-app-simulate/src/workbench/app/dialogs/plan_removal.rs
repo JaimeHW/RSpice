@@ -78,7 +78,8 @@ impl PlanRemovalConsequence {
 /// Destructive review for removing one record from the analysis plan.
 ///
 /// Only raised where removal actually costs something: an analysis with
-/// retained results or dependents. Removing a freshly-added analysis that
+/// retained results, or one the test's outputs, specifications or tolerances
+/// name. Removing a freshly-added analysis that
 /// nothing depends on is not a decision worth a modal, and asking anyway
 /// teaches the reader to dismiss the dialog without reading it.
 #[derive(Debug, Clone, Default)]
