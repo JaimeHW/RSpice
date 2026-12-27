@@ -4,7 +4,7 @@
 //! rspice-mixed-corpus run [--design C1,C5] [--variant v] [--analysis a] [--record] [--extended]
 //!                         [--producer "<cmd>"] [--worker <web-dir>]
 //!                         [--expect-route interp|native|worker] [--jobs N] [--cases <dir>]
-//!                         [--shard K/N]
+//!                         [--shard K/N] [--strict] [--expect-quantity id:oracle,...]
 //! rspice-mixed-corpus case <design-dir> <variant> <analysis> <out.json> [--budget-s N] [--o5]
 //!                          [--worker <web-dir>]
 //! rspice-mixed-corpus capture --oracle O1|O4|O2|O5-O1|O5-O4|O8 [--design C1] [--update] [--jobs N]
@@ -77,6 +77,12 @@ enum Commands {
         worker: Option<PathBuf>,
         #[arg(long)]
         expect_route: Option<String>,
+        /// Require a live run with all selected cells and comparisons passing.
+        #[arg(long, conflicts_with_all = ["record", "producer"])]
+        strict: bool,
+        /// Exact quantity IDs and oracles for one selected cell, e.g. ovs:O6,codes:O6.
+        #[arg(long, value_delimiter = ',', requires = "strict")]
+        expect_quantity: Vec<String>,
         #[arg(long, value_parser = job_count)]
         jobs: Option<usize>,
         #[arg(long)]
@@ -181,6 +187,8 @@ fn run() -> Result<ExitCode, String> {
             producer,
             worker,
             expect_route,
+            strict,
+            expect_quantity,
             jobs,
             cases,
             shard,
@@ -200,6 +208,9 @@ fn run() -> Result<ExitCode, String> {
                     analysis,
                     record,
                     extended,
+                    strict,
+                    expected_quantities: expect_quantity,
+                    verify_external: producer.is_some() && expect_route.is_some(),
                     producer,
                     worker,
                     jobs: jobs.unwrap_or_default(),
@@ -284,20 +295,18 @@ fn check_route(expected: Option<&str>, route: Route) -> Result<(), String> {
 
 fn options(route: Route) -> Result<runner::RunOptions, String> {
     let bin = std::env::current_exe().map_err(|error| error.to_string())?;
-    let work = std::env::temp_dir().join(format!("rspice-mixed-corpus-{}", std::process::id()));
     // Per route: the two builds' cells take different times.
     let timings =
         std::env::temp_dir().join(format!("rspice-mixed-corpus-timings-{}.tsv", route.token()));
     Ok(runner::RunOptions {
         bin,
-        work,
         timings: Some(timings),
         ..Default::default()
     })
 }
 
 /// Run `options`, then remove the case files unless the caller `keep`s them.
-fn run_corpus(options: runner::RunOptions, keep: bool) -> Result<ExitCode, String> {
+fn run_corpus(mut options: runner::RunOptions, keep: bool) -> Result<ExitCode, String> {
     let stretch = perturb::active_time();
     let perturbation = match (perturb::active(), stretch) {
         (Some(_), Some(_)) => {
@@ -318,11 +327,21 @@ fn run_corpus(options: runner::RunOptions, keep: bool) -> Result<ExitCode, Strin
             "{variable} is set: refusing --record, which would write perturbed outcomes as the baseline"
         ));
     }
+    // Use a fresh directory even when a previous invocation crashed and the
+    // operating system reused its process ID.
+    let scratch;
+    if !keep {
+        scratch = tempfile::Builder::new()
+            .prefix("rspice-mixed-corpus-")
+            .tempdir()
+            .map_err(|error| error.to_string())?;
+        options.work = scratch.path().to_owned();
+    }
+    if options.producer.is_some() {
+        eprintln!("mixed-corpus: external comparison only, no live route qualification");
+    }
     let started = std::time::Instant::now();
     let reports = runner::run(&options)?;
-    if !keep {
-        let _ = std::fs::remove_dir_all(&options.work);
-    }
     // On stderr with the per-cell lines; stdout is the same for any --jobs.
     eprintln!(
         "mixed-corpus: {} cells, --jobs {}, {:.1} s",

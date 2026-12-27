@@ -165,10 +165,30 @@ cargo run --release -p rspice-conformance --features veriloga-native --bin rspic
 Release is not optional advice: these suites run thousands of decks, and the
 debug profile costs five to ten times as much on the IR passes.
 
+`rspice-mixed-corpus run` rejects unknown or repeated design selections,
+named designs with no matching cells, and empty shards before starting any
+simulations. Ordinary runs compare against the recorded outcomes. For cells
+that must pass, use `--strict` to require a live simulation, matching route,
+revision and analysis, and a passing comparison for every declared quantity.
+Pin the exact `id:oracle` set for one cell with `--expect-quantity` to catch
+removals or substitutions in its tolerance file.
+
+```text
+rspice-mixed-corpus run --design C8 --variant sv --analysis tran --expect-route interp --strict --expect-quantity ovs:O6,codes:O6,xab:O7,sv_clock:O6,sv_biquad:O6,sv_codes:O6,sv_plateaus:O6
+```
+
+Use ordinary runs for expected refusals, perturbation, recording or external
+comparisons. With `--producer`, adding `--expect-route` also checks the
+returned metadata and observation shape. Replaying a case cannot qualify live
+execution. The Verilog host marker identifies the discrete engine only.
+Set `RSPICE_GIT_REV` to the exact source revision when building a runner
+for qualification. Otherwise the case format uses the checkout revision
+at runtime. An unknown revision cannot qualify. Leave `--expect-route`
+off exploratory replays from a different revision.
+
 `rspice-mixed-corpus run` and `capture` take `--jobs N`, the most cells (or
-oracle captures) running at once; the default is a quarter of the hardware
-threads, between 2 and 8, because a Monte Carlo cell already runs its trials
-in parallel. O2 captures stay serial: the references of one variant build
+oracle captures) running at once. The default is one per hardware thread.
+O2 captures stay serial because the references of one variant build
 the same Verilog image beside their deck. Reports and
 `outcomes.tsv` are assembled in declared order, so they are the same for any
 N. Cells start slowest first, by their last wall time on the machine (kept

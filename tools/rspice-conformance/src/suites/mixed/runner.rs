@@ -32,6 +32,13 @@ pub struct RunOptions {
     pub analysis: Option<String>,
     pub record: bool,
     pub extended: bool,
+    /// Positive qualification: every selected cell and quantity must pass.
+    pub strict: bool,
+    /// Independently pinned `id:oracle` pairs for a single cell.
+    pub expected_quantities: Vec<String>,
+    /// An external producer with an explicitly requested route must also
+    /// match the requested build and observation structure.
+    pub verify_external: bool,
     /// An external producer replacing the `case` child (P4 routes).
     pub producer: Option<String>,
     /// Run the cells in the browser worker this directory serves (the
@@ -206,9 +213,59 @@ fn shard_assignment(weights: &[u64], count: usize) -> Vec<usize> {
     assignment
 }
 
+fn check_quantities(
+    design: &Design,
+    variant: &str,
+    analysis: &str,
+    pinned: &[String],
+) -> Result<(), String> {
+    let mut actual = BTreeSet::new();
+    for q in design.quantities_for(variant, analysis) {
+        if !actual.insert(format!("{}:{}", q.id, q.oracle)) {
+            return Err(format!("duplicate quantity {}:{}", q.id, q.oracle));
+        }
+    }
+    if actual.is_empty() {
+        return Err("no quantities".into());
+    }
+    if !pinned.is_empty() {
+        let expected: BTreeSet<_> = pinned.iter().cloned().collect();
+        if expected.len() != pinned.len() {
+            return Err("duplicate --expect-quantity entry".into());
+        }
+        if actual != expected {
+            return Err(format!(
+                "quantity mismatch, missing {:?}, unexpected {:?}",
+                expected.difference(&actual).collect::<Vec<_>>(),
+                actual.difference(&expected).collect::<Vec<_>>()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Resolve every requested design and filter before sharding or touching
 /// output files. Otherwise one matching design can hide a miss in another.
 fn selection(options: &RunOptions) -> Result<Vec<Design>, String> {
+    if options.strict
+        && (options.record
+            || options.producer.is_some()
+            || perturb::active().is_some()
+            || perturb::active_time().is_some())
+    {
+        return Err(
+            "--strict requires an unperturbed live run without --record or --producer".into(),
+        );
+    }
+    let single_strict_cell = options.strict
+        && options.designs.len() == 1
+        && options.variant.is_some()
+        && options.analysis.is_some();
+    if !options.expected_quantities.is_empty() && !single_strict_cell {
+        return Err(
+            "--expect-quantity requires --strict and one named design, variant and analysis".into(),
+        );
+    }
     let mut designs = Vec::new();
     let mut weights = Vec::new();
     for design in selected_designs(&options.designs)? {
@@ -227,6 +284,10 @@ fn selection(options: &RunOptions) -> Result<Vec<Design>, String> {
         }
         let mut seen = BTreeSet::new();
         for (variant, analysis, _) in &cells {
+            if options.strict {
+                check_quantities(&design, variant, analysis, &options.expected_quantities)
+                    .map_err(|error| format!("{} {variant} {analysis}: {error}", design.id()))?;
+            }
             if !seen.insert((variant, analysis)) {
                 return Err(format!(
                     "duplicate cell {} {variant} {analysis}",
@@ -390,11 +451,44 @@ fn finish(
     } else {
         outcomes::ratchet(&outcomes::read_locked(&path)?, &observed)
     };
+    let mut findings = Vec::new();
+    if options.strict {
+        for cell in &cells {
+            let row = &cell.row;
+            if row.outcome != Outcome::Pass {
+                findings.push(format!(
+                    "{} {} {}: expected pass, observed {}",
+                    row.variant, row.analysis, row.route, row.outcome
+                ));
+            }
+            // The classifier can still pass if one of several comparisons
+            // disappears. Match each report to its declared quantity in order.
+            let expected: Vec<_> = design
+                .quantities_for(&row.variant, &row.analysis)
+                .map(|q| format!("{} ({})", q.id, q.oracle))
+                .collect();
+            let compared: Vec<_> = cell.quantities.iter().map(|q| q.name.as_str()).collect();
+            if expected != compared {
+                findings.push(format!(
+                    "{} {} {}: expected reports {expected:?}, got {compared:?}",
+                    row.variant, row.analysis, row.route
+                ));
+            }
+            for quantity in &cell.quantities {
+                if quantity.passed.is_none() {
+                    findings.push(format!(
+                        "{} {} {}: {} not compared: {}",
+                        row.variant, row.analysis, row.route, quantity.name, quantity.detail
+                    ));
+                }
+            }
+        }
+    }
     Ok(DesignReport {
         design: design.id().to_owned(),
         cells,
         drift,
-        findings: Vec::new(),
+        findings,
     })
 }
 
@@ -593,7 +687,11 @@ fn run_child(
     budget: Duration,
 ) -> CaseEnd {
     let out = work_file(&options.work, design, variant, analysis, o5);
-    let _ = fs::remove_file(&out);
+    if let Err(error) = fs::remove_file(&out)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return CaseEnd::Crash(format!("cannot remove stale {}: {error}", out.display()));
+    }
     let mut command = match (&options.producer, o5) {
         (Some(producer), false) => {
             let mut words = producer.split_whitespace();
@@ -659,8 +757,28 @@ fn run_child(
     let Some(status) = status else {
         return CaseEnd::Timeout(hard.as_secs_f64());
     };
+    if !status.success() && (options.strict || options.verify_external) {
+        let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().join(" | ");
+        return CaseEnd::Crash(format!("{status}, stderr: {tail}"));
+    }
     match CaseResult::read(&out) {
         Ok(result) => {
+            if options.strict || options.verify_external {
+                // Match the runner that launched this job. The O5 reference
+                // always uses the local executable, even on a worker route.
+                static REVISION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                let revision = REVISION.get_or_init(super::case::rspice_rev);
+                let route = if o5 {
+                    Route::compiled()
+                } else {
+                    options.route()
+                };
+                if let Err(error) =
+                    validate_result(&result, route, revision, design, variant, analysis, o5)
+                {
+                    return CaseEnd::Crash(format!("invalid producer result: {error}"));
+                }
+            }
             if result
                 .error
                 .as_ref()
@@ -677,23 +795,166 @@ fn run_child(
     }
 }
 
-/// The observation a cell's quantities read: the result of its own card.
-pub fn primary_observation<'a>(result: &'a CaseResult, analysis: &str) -> Option<&'a Observation> {
-    let kind = analysis_kind(analysis).unwrap_or(analysis);
-    let wanted = match kind {
+fn observation_kind(kind: &str) -> &str {
+    match kind {
         "tran" | "trnoise" | "pss" => "tran",
         "mc-tran" => "mc",
         "step-tran" => "step",
         "pnoise" => "noise",
         "pac" => "ac",
         other => other,
-    };
+    }
+}
+
+/// The observation a cell's quantities read: the result of its own card.
+pub fn primary_observation<'a>(result: &'a CaseResult, analysis: &str) -> Option<&'a Observation> {
+    let wanted = observation_kind(analysis_kind(analysis).unwrap_or(analysis));
     result
         .results
         .iter()
         .rev()
         .find(|observation| observation.kind == wanted)
         .or_else(|| result.results.last())
+}
+
+/// Strict checks run before any quantity can pick a plausible-looking
+/// observation from the wrong analysis or a partially written trace.
+fn validate_result(
+    result: &CaseResult,
+    route: Route,
+    revision: &str,
+    design: &Design,
+    variant: &str,
+    analysis: &str,
+    o5: bool,
+) -> Result<(), String> {
+    let actual = Route::from_token(&result.route)
+        .ok_or_else(|| format!("unknown result route {:?}", result.route))?;
+    if actual != route {
+        return Err(format!("expected route {route}, got {actual}"));
+    }
+    if revision == "unknown" || result.rspice_rev != revision {
+        return Err(format!(
+            "expected revision {revision}, got {}",
+            result.rspice_rev
+        ));
+    }
+    if result.outcome != "completed" {
+        return Ok(()); // Existing classifier diagnoses failures and refusals.
+    }
+    if result.error.is_some() || result.dispatch != "simulation" {
+        return Err("completed case without successful simulation dispatch".into());
+    }
+    if let Some(failure) = super::classify::route_failure(route, result) {
+        return Err(failure.detail);
+    }
+    let kind = analysis_kind(analysis).unwrap_or(analysis);
+    let wanted = observation_kind(kind);
+    let mut expected = vec![wanted];
+    if (!o5 && super::design::at_transient_state(analysis)) || matches!(kind, "pac" | "pnoise") {
+        expected.push("tran");
+    }
+    let mut got: Vec<_> = result.results.iter().map(|obs| obs.kind.as_str()).collect();
+    expected.sort_unstable();
+    got.sort_unstable();
+    if expected != got {
+        return Err(format!("expected observations {expected:?}, got {got:?}"));
+    }
+    // A run with digital HDL may legitimately use no analog runtime. Test the
+    // digital host separately, without treating it as proof of JIT dispatch.
+    if !o5
+        && matches!(wanted, "tran" | "mc" | "step" | "ckpt")
+        && design.file.variants.iter().any(|v| {
+            v.name == variant
+                && v.families
+                    .iter()
+                    .any(|f| matches!(f.as_str(), "vams-digital" | "sv-rnm"))
+        })
+        && !result.backends.as_ref().is_some_and(|b| {
+            b.digital
+                .contains(&rspice_core::backends::DigitalBackend::VerilogHost)
+        })
+    {
+        return Err("missing digital Verilog host".into());
+    }
+    for obs in &result.results {
+        validate_series(obs)?;
+        if kind == "tran" {
+            validate_transient_window(&design.deck_path(variant, analysis), &obs.axis)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_series(obs: &Observation) -> Result<(), String> {
+    let time_axis = matches!(obs.kind.as_str(), "tran" | "ckpt");
+    if obs.axis.iter().any(|t| !t.is_finite())
+        || (time_axis && (obs.axis.is_empty() || obs.axis.windows(2).any(|w| w[0] > w[1])))
+    {
+        return Err(format!("invalid {} axis", obs.kind));
+    }
+    if time_axis || matches!(obs.kind.as_str(), "dc" | "ac" | "noise") {
+        for (name, len) in obs
+            .real
+            .iter()
+            .map(|(n, v)| (n, v.len()))
+            .chain(obs.complex.iter().map(|(n, v)| (n, v.len())))
+        {
+            if len != obs.axis.len() {
+                return Err(format!(
+                    "{name}: {len} samples for {} coordinates",
+                    obs.axis.len()
+                ));
+            }
+        }
+    }
+    for (name, trace) in &obs.events {
+        // Distinct changes within a single time slot are legal.
+        if trace.windows(2).any(|w| w[0].0 > w[1].0)
+            || trace.iter().any(|(t, v)| {
+                !t.is_finite()
+                    || !(matches!(v.as_str(), "0" | "1" | "x" | "z")
+                        || v.parse::<f64>().is_ok_and(f64::is_finite))
+            })
+        {
+            return Err(format!("{name}: invalid event trace"));
+        }
+    }
+    for trial in &obs.trials {
+        validate_series(trial)?;
+    }
+    Ok(())
+}
+
+/// The corpus uses literal .tran boundaries. Adaptive stepping between them
+/// is unconstrained. A shifted trace cannot define its own comparison window.
+fn validate_transient_window(deck: &Path, axis: &[f64]) -> Result<(), String> {
+    use rspice_core::netlist::lexer::parse_spice_value_complete;
+    let source = fs::read_to_string(deck).map_err(|e| e.to_string())?;
+    let (_, card) = super::design::deck_cards(&source)
+        .into_iter()
+        .find(|(word, _)| word == ".tran")
+        .ok_or("missing .tran card")?;
+    let mut args = card.split_whitespace().skip(2);
+    let end = parse_spice_value_complete(args.next().ok_or("missing .tran stop")?)
+        .map_err(|_| "invalid .tran stop")?;
+    let start = match args.next() {
+        Some(value) if !value.eq_ignore_ascii_case("uic") => {
+            parse_spice_value_complete(value).map_err(|_| "invalid .tran start")?
+        }
+        _ => 0.0,
+    };
+    let tolerance = end.abs() * 32.0 * f64::EPSILON;
+    if axis.first().is_none_or(|t| (t - start).abs() > tolerance)
+        || axis.last().is_none_or(|t| (t - end).abs() > tolerance)
+    {
+        return Err(format!(
+            "expected transient window {start}..{end}, got {:?}..{:?}",
+            axis.first(),
+            axis.last()
+        ));
+    }
+    Ok(())
 }
 
 fn evaluate_cell(
@@ -1663,6 +1924,112 @@ mod tests {
         let mut empty_shard = options;
         empty_shard.shard = Some((2, 2));
         assert!(selection(&empty_shard).unwrap_err().contains("empty shard"));
+    }
+
+    #[test]
+    fn strict_quantity_inventory_is_exact_and_an_absent_reference_blocks_a_pass() {
+        let mut design = selected_designs(&["C8".into()]).unwrap().remove(0);
+        let mut pinned: Vec<_> = design
+            .quantities_for("sv", "tran")
+            .map(|q| format!("{}:{}", q.id, q.oracle))
+            .collect();
+        let check = |d: &Design, p: &[String]| check_quantities(d, "sv", "tran", p);
+        check(&design, &pinned).unwrap();
+        assert!(
+            check(&design, &pinned[1..])
+                .unwrap_err()
+                .contains("unexpected")
+        );
+        design.tolerance.quantities.retain(|q| q.id != "codes");
+        assert!(check(&design, &pinned).unwrap_err().contains("codes:O6"));
+        pinned.push(pinned[0].clone());
+        assert!(check(&design, &pinned).unwrap_err().contains("duplicate"));
+
+        let cell = CellReport {
+            design: "C8".into(),
+            row: Row {
+                variant: "sv".into(),
+                analysis: "tran".into(),
+                route: Route::Interp,
+                outcome: Outcome::Pass,
+                detail: "pending 1".into(),
+            },
+            dispatch: "simulation".into(),
+            elapsed_s: 0.,
+            quantities: vec![QuantityReport {
+                name: "example (O3)".into(),
+                passed: None,
+                detail: "missing Icarus".into(),
+                insensitive: None,
+            }],
+        };
+        let normal = finish(&RunOptions::default(), &design, vec![cell.clone()]).unwrap();
+        assert!(normal.findings.is_empty());
+        let strict = RunOptions {
+            strict: true,
+            ..Default::default()
+        };
+        let report = finish(&strict, &design, vec![cell]).unwrap();
+        assert!(report.findings.iter().any(|s| s.contains("missing Icarus")));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|s| s.contains("expected reports"))
+        );
+    }
+
+    #[test]
+    fn strict_handoff_rejects_each_corrupted_c8_record_before_measurement() {
+        use rspice_core::backends::{DigitalBackend, ExecutionBackends};
+        let design = selected_designs(&["C8".into()]).unwrap().remove(0);
+        let mut control = CaseResult::new("interp", "simulation");
+        control.rspice_rev = "candidate".into();
+        control.backends = Some(ExecutionBackends {
+            digital: vec![DigitalBackend::VerilogHost],
+            ..Default::default()
+        });
+        control.results.push(Observation {
+            kind: "tran".into(),
+            axis: vec![0., 1e-6, 2e-6, 700e-6],
+            real: BTreeMap::from([("v(out)".into(), vec![0.; 4])]),
+            // A same-tick pulse is legal, even if the settled value is zero.
+            events: BTreeMap::from([("clk".into(), vec![(1e-6, "1".into()), (1e-6, "0".into())])]),
+            ..Default::default()
+        });
+        let check = |r: &CaseResult| {
+            validate_result(r, Route::Interp, "candidate", &design, "sv", "tran", false)
+        };
+        check(&control).unwrap();
+        let reject = |edit: fn(&mut CaseResult), reason: &str| {
+            let mut changed = control.clone();
+            edit(&mut changed);
+            let error = check(&changed).unwrap_err();
+            assert!(error.contains(reason), "{error} should mention {reason}");
+        };
+        reject(|r| r.route = "unknown".into(), "unknown result route");
+        reject(|r| r.route = "native".into(), "expected route");
+        reject(|r| r.backends = None, "no backend");
+        reject(
+            |r| r.backends.as_mut().unwrap().digital.clear(),
+            "digital Verilog host",
+        );
+        reject(|r| r.rspice_rev = "old".into(), "expected revision");
+        reject(|r| r.results[0].kind = "ac".into(), "expected observations");
+        reject(
+            |r| r.results.push(r.results[0].clone()),
+            "expected observations",
+        );
+        reject(|r| r.results[0].axis.swap(1, 2), "invalid tran axis");
+        reject(
+            |r| r.results[0].axis.iter_mut().for_each(|t| *t += 5e-6),
+            "transient window",
+        );
+        reject(|r| r.results[0].axis[3] = f64::NAN, "invalid tran axis");
+        reject(
+            |r| r.results[0].real.get_mut("v(out)").unwrap().truncate(3),
+            "3 samples",
+        );
     }
 
     #[test]
