@@ -452,3 +452,65 @@ fn malformed_memberships_and_nonintegral_wildcard_operands_are_rejected() {
         );
     }
 }
+
+#[test]
+fn membership_searches_all_unpacked_dimensions_and_local_frame_arrays() {
+    let source = r#"module m;
+        logic [3:0] data[-2:0];
+        logic [3:0] matrix[2][2];
+        logic signed [3:0] numbers[1:-1];
+        logic [8:0] result;
+        logic [1:0] arm;
+        function automatic f(input [3:0] key);
+            logic [3:0] words[3];
+            begin
+                words[0]=2; words[1]=3; words[2]=4'b10??;
+                f=key inside {words};
+            end
+        endfunction
+        initial begin
+            data[-2]=8; data[-1]=2; data[0]=4'b1?01;
+            numbers[1]=1; numbers[0]=0; numbers[-1]=-1;
+            matrix[0][0]=1; matrix[0][1]=2; matrix[1][0]=4; matrix[1][1]=7;
+            result={4'h9 inside {data}, 4'h6 inside {data},
+                    4'bx000 inside {data}, 4'bx000 inside {data,'x},
+                    4'd7 inside {3, matrix}, f(11), f(1),
+                    8'shff inside {numbers}, 8'hff inside {numbers}};
+            case (4'b1101) inside
+                data: arm=2;
+                default: arm=3;
+            endcase
+        end endmodule"#;
+    assert_eq!(execute(source, ["result", "arm"]), ["10x111010", "10"]);
+}
+
+#[test]
+fn array_membership_emits_one_loop_independent_of_array_length() {
+    let size = |len| {
+        let source = format!(
+            "module m; logic [7:0] key, data[{len}]; logic match;
+             initial match=key inside {{data}}; endmodule"
+        );
+        let compiled = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .unwrap();
+        let function = &compiled.digital.processes[0].function;
+        (function.blocks.len(), function.values.len())
+    };
+    assert_eq!(size(2), size(1024));
+}
+
+#[test]
+fn unpacked_membership_is_only_legal_for_individual_set_items() {
+    for expr in ["data inside {1}", "2 inside {[data:5]}", "2 ==? data"] {
+        let source = format!("module m; logic [7:0] data[3]; logic q; initial q={expr}; endmodule");
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{expr}"
+        );
+    }
+}

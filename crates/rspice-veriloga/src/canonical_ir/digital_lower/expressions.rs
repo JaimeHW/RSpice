@@ -805,7 +805,7 @@ pub(super) fn lower_prepared(
                 let previous = values
                     .pop()
                     .expect("membership selector or previous comparison");
-                membership::schedule(
+                if let Some(value) = membership::schedule(
                     lowerer,
                     &mut pending,
                     block,
@@ -813,7 +813,9 @@ pub(super) fn lower_prepared(
                     items,
                     selector,
                     previous,
-                );
+                ) {
+                    values.push(value);
+                }
                 continue;
             }
             Work::Member(block, shape, label, selector) => {

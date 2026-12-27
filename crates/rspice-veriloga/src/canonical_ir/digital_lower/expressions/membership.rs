@@ -2,6 +2,8 @@
 //! comparison, real comparison and short-circuit lowering on every backend.
 use super::*;
 
+mod arrays;
+
 const BIT: CfgValueType = CfgValueType::FourState { width: 1 };
 
 pub(super) fn common(a: Shape, b: Shape) -> Shape {
@@ -113,7 +115,7 @@ pub(super) fn schedule<'a>(
     items: &'a [Expression],
     selector: Option<ValueId>,
     previous: ValueId,
-) {
+) -> Option<ValueId> {
     let (label, rest) = items.split_first().expect("nonempty membership set");
     let needle = selector.unwrap_or(previous);
     if !rest.is_empty() {
@@ -127,6 +129,9 @@ pub(super) fn schedule<'a>(
     } else {
         block
     };
+    if let Some(value) = lowerer.array_membership(block, shape, needle, label) {
+        return Some(value);
+    }
     pending.push(Work::Member(block, shape, label, needle));
     let mode = mode(shape);
     if let Expression::Digital(DigitalExpr::ValueRange(range)) = label {
@@ -136,6 +141,7 @@ pub(super) fn schedule<'a>(
     } else {
         pending.push(Work::Expression(block, label, mode));
     }
+    None
 }
 
 pub(super) fn finish(
@@ -169,9 +175,13 @@ impl ProcessLowerer<'_> {
         selector: ValueId,
         label: &Expression,
     ) -> ValueId {
-        let hit = member(self, block, shape, selector, label, |this, expr| {
-            lower(this, block, expr, mode(shape))
-        });
+        let hit = self
+            .array_membership(block, shape, selector, label)
+            .unwrap_or_else(|| {
+                member(self, block, shape, selector, label, |this, expr| {
+                    lower(this, block, expr, mode(shape))
+                })
+            });
         // The case form accepts only a known 1. An X comparison is a miss
         // even in a uniqueness check spanning several items.
         self.convert_two_state(block, hit)
