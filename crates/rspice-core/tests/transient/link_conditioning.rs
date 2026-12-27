@@ -98,6 +98,25 @@ fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
 }
 
 #[test]
+fn metered_capacitive_divider_preserves_charge_through_a_slope_change() {
+    let deck = Netlist::parse(
+        "metered ramp\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC1 in x 1e-18\n\
+         VA x a 0\nC2 a b 10m\nVB b y 0\nC3 y 0 2e-18\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+    let input = result.try_voltage_waveform_named("in").unwrap();
+    let out = result.try_voltage_waveform_named("y").unwrap();
+    let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+    let (source, left, right) = (current("V1"), current("VA"), current("VB"));
+    for (i, &t) in result.time.iter().enumerate() {
+        assert!((out[i] - input[i] / 3.).abs() < 1e-9, "t={t}: {}", out[i]);
+        assert!((source[i] + left[i]).abs() < 1e-15, "t={t}");
+        assert!((left[i] - right[i]).abs() < 1e-15, "t={t}");
+    }
+}
+
+#[test]
 fn exactly_cancelled_transient_conductances_still_fail() {
     // The bias exists. At every positive time the conductances at p
     // cancel exactly and the source has no path for its one ampere.

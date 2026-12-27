@@ -468,6 +468,9 @@ pub struct KluSolver {
     /// cancellation: measured by each numeric factorization as it scatters
     /// its columns, and on demand for factors restored from a checkpoint.
     lost_digits: Option<bool>,
+    /// Cleared until the next pivot search when the L/U pattern has no
+    /// elimination updates below off-diagonal pivots.
+    check_lower_updates: bool,
     /// Successful full numeric factorizations performed by this solver.
     #[cfg(test)]
     full_factorization_count: u64,
@@ -566,6 +569,7 @@ impl KluSolver {
         self.diagnostics = checkpoint.diagnostics;
         self.set_repairs(checkpoint.repairs);
         self.lost_digits = None;
+        self.check_lower_updates = true;
         self.factored = true;
         self.pivots_reused = false;
         self.searched_pattern = false;
@@ -787,9 +791,54 @@ impl KluSolver {
             u_end > u_begin
                 && self.u_vals[u_end - 1].abs()
                     < CANCELLED_PIVOT_RATIO * self.scaled_input_column_max(values, a_col as usize)
-        });
+        }) || self.lost_below_pivot();
         self.lost_digits = Some(lost);
         lost
+    }
+
+    /// A meter can supply a unit pivot while elimination nearly cancels
+    /// a much larger conductance in a different row of the same column.
+    /// The remainder enters L and can set a later pivot. Check these
+    /// off-diagonal pivots only on ill-scaled factors.
+    fn lost_below_pivot(&mut self) -> bool {
+        self.check_lower_updates
+            && self.diagnostics.diagonal_rcond < CANCELLED_PIVOT_RATIO
+            && self.has_cancelled_multiplier()
+    }
+
+    #[cold]
+    fn has_cancelled_multiplier(&mut self) -> bool {
+        self.check_lower_updates = false;
+        for (j, &column) in self.col_perm.iter().enumerate() {
+            let lower = self.l_col_ptr[j]..self.l_col_ptr[j + 1];
+            let upper = self.u_col_ptr[j]..self.u_col_ptr[j + 1] - 1;
+            if self.row_perm[j] == column || lower.is_empty() || upper.is_empty() {
+                continue;
+            }
+
+            // Each update L[i,k] U[k,j] below the pivot has a slot in
+            // L[:,j], even when that slot is fill. Compare its magnitude
+            // with what survived elimination there, L[i,j] U[j,j].
+            let pivot = self.u_vals[upper.end].abs();
+            for i in lower {
+                self.work[self.l_rows[i] as usize] = self.l_vals[i].abs() * pivot;
+            }
+            for slot in upper {
+                let k = self.u_rows[slot] as usize;
+                let u = self.u_vals[slot].abs();
+                for i in self.l_col_ptr[k]..self.l_col_ptr[k + 1] {
+                    let row = self.l_rows[i] as usize;
+                    if row > j {
+                        self.check_lower_updates = true;
+                        let update = self.l_vals[i].abs() * u;
+                        if update > pivot && self.work[row] < CANCELLED_PIVOT_RATIO * update {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// [`Self::pivots_lost_digits`] of the factorization just performed, which
@@ -1455,7 +1504,6 @@ impl KluSolver {
         std::mem::swap(&mut self.u_vals, u_vals);
         std::mem::swap(&mut self.u_diag_recip, u_diag_recip);
         self.use_diag_recip = use_diag_recip;
-        self.lost_digits = Some(lost_digits);
         self.diagnostics = KluDiagnostics {
             reciprocal_pivot_growth: if reciprocal_pivot_growth.is_finite() {
                 reciprocal_pivot_growth
@@ -1470,6 +1518,8 @@ impl KluSolver {
             min_abs_pivot,
             max_abs_pivot,
         };
+        self.check_lower_updates = true;
+        self.lost_digits = Some(lost_digits || self.lost_below_pivot());
         self.factored = true;
         self.pivots_reused = false;
         self.pivots_confirmed = !pivots_moved;
@@ -1655,7 +1705,6 @@ impl KluSolver {
             }
         }
         self.use_diag_recip = use_diag_recip;
-        self.lost_digits = Some(lost_digits);
         self.diagnostics = KluDiagnostics {
             reciprocal_pivot_growth: if reciprocal_pivot_growth.is_finite() {
                 reciprocal_pivot_growth
@@ -1670,6 +1719,7 @@ impl KluSolver {
             min_abs_pivot,
             max_abs_pivot,
         };
+        self.lost_digits = Some(lost_digits || self.lost_below_pivot());
         self.factored = true;
         self.pivots_reused = false;
         true
@@ -1905,7 +1955,6 @@ impl KluSolver {
             self.u_diag_recip[j] = pivot_recip;
         }
         self.use_diag_recip = use_diag_recip;
-        self.lost_digits = Some(lost_digits);
         self.diagnostics = KluDiagnostics {
             reciprocal_pivot_growth,
             diagonal_rcond: if max_abs_pivot > 0.0 {
@@ -1916,6 +1965,7 @@ impl KluSolver {
             min_abs_pivot,
             max_abs_pivot,
         };
+        self.lost_digits = Some(lost_digits || self.lost_below_pivot());
         self.pivots_reused = true;
         Ok(())
     }
@@ -2005,6 +2055,10 @@ impl KluSolver {
             min_abs_pivot,
             max_abs_pivot,
         };
+        if self.lost_below_pivot() {
+            self.lost_digits = Some(true);
+            return false;
+        }
         self.pivots_reused = true;
         true
     }
@@ -2084,7 +2138,6 @@ impl KluSolver {
             }
         };
         self.use_diag_recip = pivots.finite_reciprocals;
-        self.lost_digits = Some(pivots.lost_digits);
         self.diagnostics = KluDiagnostics {
             reciprocal_pivot_growth: self.diagnostics.reciprocal_pivot_growth,
             diagonal_rcond: if pivots.max_abs > 0.0 {
@@ -2095,6 +2148,7 @@ impl KluSolver {
             min_abs_pivot: pivots.min_abs,
             max_abs_pivot: pivots.max_abs,
         };
+        self.lost_digits = Some(pivots.lost_digits || self.lost_below_pivot());
         self.pivots_reused = true;
         Ok(())
     }

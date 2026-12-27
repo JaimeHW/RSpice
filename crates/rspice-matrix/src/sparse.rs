@@ -11852,6 +11852,55 @@ mod tests {
         assert!(wrong > 0, "no link left the solve wrong");
     }
 
+    // A unit meter supplies the pivot where the large link has swallowed
+    // the weak load. Depending on the order, the small remainder is in
+    // an original entry below this pivot or in a fill entry.
+    #[test]
+    fn metered_link_keeps_its_load_below_the_pivot() {
+        for (order, link, load) in [
+            ([0, 1, 2, 3, 4, 5, 6, 7], 1e11, 1e-5),
+            ([4, 3, 2, 1, 0, 5, 7, 6], 1e7, 1e-11),
+        ] {
+            let [source, a, b, c, d, drive, left, right] = order;
+            let mut entries = vec![(d, d, 0.0)];
+            for (x, y, g) in [(source, a, load), (b, c, link)] {
+                entries.extend([(x, x, g), (x, y, -g), (y, x, -g), (y, y, g)]);
+            }
+            for (branch, node) in [(drive, source), (left, a), (right, c)] {
+                entries.extend([
+                    (branch, branch, 0.0),
+                    (branch, node, 1.0),
+                    (node, branch, 1.0),
+                ]);
+            }
+            for (branch, node) in [(left, b), (right, d)] {
+                entries.extend([(branch, node, -1.0), (node, branch, -1.0)]);
+            }
+            let mut m = StaticMatrix::from_triplets(8, 8, &entries).unwrap();
+            m.extend_unsettled_solves();
+            let mut rhs = [0.0; 8];
+            rhs[drive] = 1.0;
+            for (step, scale) in [2.0, 3.0, 3.0].into_iter().enumerate() {
+                m.clear_values();
+                for &(row, col, value) in &entries {
+                    m.add(row, col, value);
+                }
+                m.add(d, d, scale * load);
+                let mut x = Vec::new();
+                m.solve_newton_into(&rhs, &mut x).unwrap();
+                let expected = 1.0 / (1.0 + scale * (1.0 + load / link));
+                assert!((x[d] - expected).abs() < 1e-10, "{order:?}: {x:?}");
+                for current in [-x[drive], x[left], x[right]] {
+                    assert!((current / load - (1.0 - expected)).abs() < 1e-10, "{x:?}");
+                }
+                if step == 1 {
+                    let checkpoint = m.capture_solver_checkpoint().unwrap();
+                    m.restore_solver_checkpoint(&checkpoint).unwrap();
+                }
+            }
+        }
+    }
+
     /// The smallest numbers lie a fixed step apart, so the corrections of an
     /// answer among them do not shrink. It has settled all the same, and it
     /// must not end the refinement of an answer beside it that needs one.
