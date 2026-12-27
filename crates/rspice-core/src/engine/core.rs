@@ -2357,7 +2357,7 @@ impl Engine {
 
     /// The solve [`Self::solve_dc_operating_point_with_startup_and_abort`]
     /// takes from `startup`.
-    fn solve_dc_startup(
+    pub(in crate::engine) fn solve_dc_startup(
         &self,
         netlist: &Netlist,
         circuit: &mut crate::CircuitData,

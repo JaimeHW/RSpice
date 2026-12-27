@@ -1,5 +1,5 @@
 use super::super::convergence::AcceptedTransientOperatingPointContract;
-use super::super::core::StartupVoltageConstraint;
+use super::super::core::{DcOpStartup, StartupVoltageConstraint};
 use super::super::logic_levels::LogicLevels;
 use super::{
     AbortSignal, AnalysisCommand, Engine, Netlist, SOURCE_ACTIVE_DELTA, STARTUP_RECOVERY_DELTA_V,
@@ -680,10 +680,25 @@ impl Engine {
                     matrix,
                     crate::xspice::AnalysisType::Transient,
                     abort,
-                    |circuit, matrix| {
-                        let solution = solve(circuit, matrix)?;
-                        contract = solution.accepted_contract;
-                        Ok(solution.values)
+                    |circuit, matrix| match solve(circuit, matrix) {
+                        Ok(solution) => {
+                            contract = solution.accepted_contract;
+                            Ok(solution.values)
+                        }
+                        // The rest of the circuit may need an operating
+                        // point's aids with its logic held, too.
+                        Err(error) if Self::is_recoverable_startup_error(&error) => {
+                            contract = None;
+                            let startup = if transient_ic_constraints.is_empty() {
+                                DcOpStartup::Automatic { use_hints: true }
+                            } else {
+                                DcOpStartup::HoldInitialConditions {
+                                    tie_conductance: None,
+                                }
+                            };
+                            self.solve_dc_startup(netlist, circuit, matrix, startup, abort)
+                        }
+                        Err(error) => Err(error),
                     },
                 )?;
                 let solution = match levels {

@@ -1783,6 +1783,27 @@ RLB outb 0 10k
     }
 }
 
+/// The mean time between the rises of `node` through `level`, the first one
+/// left out.
+fn mean_period(deck: &str, stop: f64, step: f64, node: &str, level: f64) -> f64 {
+    let tran = transient(deck, stop, step);
+    let rises = rising_crossings(&tran.time, waveform(&tran, node), level);
+    assert!(rises.len() >= 4, "{node} rose at {rises:?} only\n{deck}");
+    (rises[rises.len() - 1] - rises[1]) / (rises.len() - 2) as f64
+}
+
+#[test]
+fn a_comparator_that_charges_its_own_input_oscillates_from_the_start() {
+    // The output divides the supply to a third and two thirds of itself, so
+    // the capacitor takes R4*C1*ln(2) each way. The output's 50 Ohm, and the
+    // delay and half an edge at each end, add less than a hundredth.
+    let deck = "* comparator oscillator\nVP p 0 5\nX1 a b p 0 o RSPICE_FN_COMPARATOR\n\
+                R1 p a 10k\nR2 a 0 10k\nR3 o a 10k\nR4 o b 10k\nC1 b 0 10n\n.end\n";
+    let expected = 2.0 * 1e-4 * 2.0_f64.ln();
+    let period = mean_period(deck, 1e-3, 1e-6, "b", 2.5);
+    assert_close("period", period, expected, 0.01 * expected);
+}
+
 #[test]
 fn timer_555_monostable_pulse_is_one_point_one_rc_in_both_processes() {
     // R=10k, C=10n: a 1 us trigger at 20 us starts a 110 us pulse.
