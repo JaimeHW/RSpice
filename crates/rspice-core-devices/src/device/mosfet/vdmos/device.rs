@@ -198,6 +198,10 @@ pub struct Vdmos {
     nominal_vth: Value,
     /// Nominal-temperature transconductance retained for repeatable temperature updates.
     nominal_kp: Value,
+    nominal_phi: Value,
+    nominal_xyce_mobility: Value,
+    xyce_thermal_gamma: Value,
+    xyce_kvt: Option<Value>,
     /// Nominal-temperature drain resistance retained for repeatable temperature updates.
     nominal_rd: Value,
     /// Nominal-temperature source resistance retained for repeatable temperature updates.
@@ -526,6 +530,10 @@ impl Vdmos {
             body_diode_shot_noise: false,
             nominal_vth: 2.0,
             nominal_kp: 2.0,
+            nominal_phi: 0.6,
+            nominal_xyce_mobility: 280.0e-4,
+            xyce_thermal_gamma: 0.0,
+            xyce_kvt: None,
             nominal_rd: 0.1,
             nominal_rs: 0.01,
             nominal_rg: 1.0,
@@ -767,6 +775,7 @@ impl Vdmos {
         if is_xyce_level18 {
             // Xyce LEVEL=18 defaults differ from RSpice's generic VDMOS
             // defaults; honor the UCCM model-card baseline before overrides.
+            self.vth = 0.0;
             self.lambda = 0.048;
             self.cgs0 = 0.0;
             self.cgd0 = 0.0;
@@ -1249,6 +1258,9 @@ impl Vdmos {
         }
 
         self.ngspice_qs_given = params.contains_key("RQ") && params.contains_key("VQ");
+        if is_xyce_level18 {
+            self.xyce_nominal_channel(params);
+        }
         self.xyce_uccm_rs = self.rs;
         self.xyce_uccm_rd = self.rd;
         self.capture_nominal_temperature_values();
@@ -1479,19 +1491,30 @@ impl Vdmos {
             self.d1_tnom_kelvin = nominal_temperature_kelvin;
         }
 
-        if self.xyce_level18 {
-            return;
-        }
-
         let temperature = self.d1_temperature_kelvin;
         let nominal_temperature = self.d1_tnom_kelvin;
         let delta_temperature = temperature - nominal_temperature;
         let temperature_ratio = temperature / nominal_temperature;
 
+        if self.xyce_level18 {
+            let (threshold, surface) = self.silicon_temperature_shifts();
+            self.phi = (self.nominal_phi + surface).max(1.0e-12);
+            self.vth = self.nominal_vth
+                + if let Some(kvt) = self.xyce_kvt {
+                    -self.polarity() * kvt * delta_temperature
+                } else {
+                    threshold
+                        + self.xyce_thermal_gamma * (self.phi.sqrt() - self.nominal_phi.sqrt())
+                };
+            self.xyce_surface_mobility =
+                self.nominal_xyce_mobility / (temperature_ratio * temperature_ratio.sqrt());
+            return;
+        }
+
         self.kp = self.nominal_kp * temperature_ratio.powf(self.ngspice_mu);
         self.vth = self.nominal_vth + self.polarity() * self.ngspice_tcvth * delta_temperature;
         if self.silicon_threshold_drift {
-            self.vth += self.silicon_threshold_shift();
+            self.vth += self.silicon_temperature_shifts().0;
         }
         self.ngspice_ksubthres = self.nominal_ngspice_ksubthres
             * (1.0
@@ -1523,25 +1546,80 @@ impl Vdmos {
         };
     }
 
+    /// Xyce derives PHI, GAMMAS0 and VTO from substrate doping only where
+    /// omitted. Temperature drift still uses the physical substrate gamma.
+    fn xyce_nominal_channel(&mut self, params: &std::collections::HashMap<String, Value>) {
+        self.xyce_kvt = params
+            .get("MDTEMP")
+            .filter(|&&mode| mode != 0.0)
+            .map(|_| params.get("KVT").copied().unwrap_or(0.0));
+        let Some(&nsub) = params.get("NSUB") else {
+            return;
+        };
+        let Some(gamma) = Self::xyce_derived_gammas0_from_nsub(nsub, self.xyce_oxide_thickness)
+        else {
+            return;
+        };
+        self.xyce_thermal_gamma = gamma;
+        let tnom = params
+            .get("TNOM")
+            .copied()
+            .map(crate::constants::celsius_to_kelvin)
+            .unwrap_or(self.d1_tnom_kelvin);
+        if !params.contains_key("PHI") {
+            let vt = self.physical_constants.thermal_voltage(tnom);
+            self.phi = (2.0 * vt * (nsub / 1.45e10).ln()).max(0.1);
+        }
+        if !params.contains_key("VTO") && !params.contains_key("VTH") {
+            let p = self.polarity();
+            let vfb = params.get("VFB").copied().unwrap_or_else(|| {
+                let half_gap = 0.5 * Self::silicon_bandgap(tnom);
+                let gate = params.get("TPG").copied().unwrap_or(1.0);
+                let work_function = if gate == 0.0 {
+                    -0.05 - half_gap
+                } else {
+                    -p * gate * half_gap
+                };
+                let charge = params.get("NSS").copied().unwrap_or(0.0)
+                    * 1.0e4
+                    * self.physical_constants.electron_charge;
+                let cox = 3.9 * 8.854214871e-12 / self.xyce_oxide_thickness;
+                work_function - p * 0.5 * self.phi - charge / cox
+            });
+            self.vth = p * vfb + gamma * self.phi.sqrt() + self.phi;
+        }
+    }
+
+    fn silicon_bandgap(kelvin: Value) -> Value {
+        1.16 - 7.02e-4 * kelvin * kelvin / (kelvin + 1108.0)
+    }
+
     /// How far the threshold, positive where the gate must turn the channel
     /// on, moves from TNOM to the device's temperature: the drift of a
     /// Berkeley MOS1 with no body effect. The gate's work function moves with
     /// half the bandgap, and the surface potential scales with temperature
     /// around the intrinsic density.
-    fn silicon_threshold_shift(&self) -> Value {
-        let bandgap = |kelvin: Value| 1.16 - 7.02e-4 * kelvin * kelvin / (kelvin + 1108.0);
+    fn silicon_temperature_shifts(&self) -> (Value, Value) {
         let (temperature, nominal) = (self.d1_temperature_kelvin, self.d1_tnom_kelvin);
         let ratio = temperature / nominal;
         let vt = self.physical_constants.thermal_voltage(temperature);
-        let (gap, nominal_gap) = (bandgap(temperature), bandgap(nominal));
+        let (gap, nominal_gap) = (
+            Self::silicon_bandgap(temperature),
+            Self::silicon_bandgap(nominal),
+        );
         let surface_potential_shift =
-            (ratio - 1.0) * self.phi - 3.0 * vt * ratio.ln() + gap - ratio * nominal_gap;
-        0.5 * (self.polarity() * (nominal_gap - gap) + surface_potential_shift)
+            (ratio - 1.0) * self.nominal_phi - 3.0 * vt * ratio.ln() + gap - ratio * nominal_gap;
+        (
+            0.5 * (self.polarity() * (nominal_gap - gap) + surface_potential_shift),
+            surface_potential_shift,
+        )
     }
 
     fn capture_nominal_temperature_values(&mut self) {
         self.nominal_vth = self.vth;
         self.nominal_kp = self.kp;
+        self.nominal_phi = self.phi;
+        self.nominal_xyce_mobility = self.xyce_surface_mobility;
         self.nominal_rd = self.rd;
         self.nominal_rs = self.rs;
         self.nominal_rg = self.rg;
@@ -1648,13 +1726,14 @@ impl Vdmos {
     /// `IS*exp(-Eg(T)/Vt + Eg(TNOM)/Vt(TNOM))` with the silicon gap
     /// `1.16 - 7.02e-4*T^2/(T+1108)` (N_DEV_VDMOS.C, `tSatCur`).
     fn xyce_level18_bulk_saturation_current(&self, area: Value) -> Value {
-        let gap = |t: Value| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
         let temperature = self.d1_temperature_kelvin.max(1.0e-12);
         let nominal = self.d1_tnom_kelvin.max(1.0e-12);
         let vt = self.physical_constants.thermal_voltage(temperature);
         let vt_nominal = self.physical_constants.thermal_voltage(nominal);
         self.xyce_bulk_reference_current(area)
-            * (gap(nominal) / vt_nominal - gap(temperature) / vt).exp()
+            * (Self::silicon_bandgap(nominal) / vt_nominal
+                - Self::silicon_bandgap(temperature) / vt)
+                .exp()
     }
 
     /// Xyce LEVEL=18's bulk-source and bulk-drain junctions (N_DEV_VDMOS.C,
@@ -2126,8 +2205,6 @@ impl Vdmos {
         xvbs: Value,
     ) -> VdmosLinearization {
         const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
-        const CONST_BOLTZ: Value = PhysicalConstants::XYCE_7_10.boltzmann;
-        const CONST_REF_TEMP: Value = 300.15;
         const CONST_EPS_OX: Value = 3.453_133e-11;
         const EXP_LIMIT: Value = 150.0;
 
@@ -2139,7 +2216,7 @@ impl Vdmos {
             gmb: 0.0,
         };
 
-        let vt = (CONST_BOLTZ / CONST_Q) * CONST_REF_TEMP;
+        let vt = self.body_junction_thermal_voltage();
         let eta = self.xyce_eta.max(1.0e-12);
         let etavt = eta * vt;
         let tox = self.xyce_oxide_thickness.max(1.0e-12);
@@ -2306,6 +2383,13 @@ impl Vdmos {
             (0.0, 0.0)
         };
         let vtoo = self.vth + self.xyce_gammal * phi - self.xyce_gammas * phi.sqrt();
+        // UCCMcvon holds the threshold beyond the body-effect limit.
+        if self.xyce_gammal != 0.0 {
+            let limit = (self.xyce_gammas / (2.0 * self.xyce_gammal)).powi(2);
+            if vtoo - vbs_eff > limit {
+                return (vtoo + self.xyce_gammal * limit, 0.0);
+            }
+        }
         (
             vtoo + self.xyce_gammas * sarg - self.xyce_gammal * phi_min_vbs,
             self.xyce_gammas * dsarg_dvbs + self.xyce_gammal,
@@ -2387,12 +2471,10 @@ impl Vdmos {
         xvbs: Value,
     ) -> (Value, VdmosRegion) {
         const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
-        const CONST_BOLTZ: Value = PhysicalConstants::XYCE_7_10.boltzmann;
-        const CONST_REF_TEMP: Value = 300.15;
         const CONST_EPS_OX: Value = 3.453_133e-11;
         const EXP_LIMIT: Value = 150.0;
 
-        let vt = (CONST_BOLTZ / CONST_Q) * CONST_REF_TEMP;
+        let vt = self.body_junction_thermal_voltage();
         let eta = self.xyce_eta.max(1.0e-12);
         let etavt = eta * vt;
         let tox = self.xyce_oxide_thickness.max(1.0e-12);
@@ -2825,12 +2907,10 @@ impl Vdmos {
     /// Level=18 current and Meyer-capacitance equations.
     fn xyce_level18_vsate(&self, xvgs: Value, xvdds: Value, xvbs: Value) -> Value {
         const CONST_Q: Value = PhysicalConstants::XYCE_7_10.electron_charge;
-        const CONST_BOLTZ: Value = PhysicalConstants::XYCE_7_10.boltzmann;
-        const CONST_REF_TEMP: Value = 300.15;
         const CONST_EPS_OX: Value = 3.453_133e-11;
         const EXP_LIMIT: Value = 150.0;
 
-        let vt = (CONST_BOLTZ / CONST_Q) * CONST_REF_TEMP;
+        let vt = self.body_junction_thermal_voltage();
         let eta = self.xyce_eta.max(1.0e-12);
         let etavt = eta * vt;
         let tox = self.xyce_oxide_thickness.max(1.0e-12);
@@ -4483,6 +4563,22 @@ mod tests {
             (actual - expected).abs() <= tolerance,
             "{label}: actual={actual:.16e} expected={expected:.16e} tolerance={tolerance:.3e}"
         );
+    }
+
+    #[test]
+    fn xyce_vdmos_temperature_updates_start_from_the_nominal_channel() {
+        let params = HashMap::from([("LEVEL".to_string(), 18.0), ("VTO".to_string(), 4.0)]);
+        let mut mos =
+            Vdmos::new_nvdmos("m1".to_string(), 1, 2, 3).with_params(&params, SpiceDialect::Xyce);
+        let values = |mos: &Vdmos| [mos.phi, mos.vth, mos.xyce_surface_mobility];
+        let nominal = values(&mos);
+        mos.set_temperature(400.0, 300.0);
+        let hot = values(&mos);
+        assert_ne!(hot, nominal);
+        mos.set_temperature(300.0, 300.0);
+        assert_eq!(values(&mos), nominal);
+        mos.set_temperature(400.0, 300.0);
+        assert_eq!(values(&mos), hot);
     }
 
     #[test]

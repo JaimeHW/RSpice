@@ -898,9 +898,11 @@ impl Engine {
             crate::netlist::MosType::Pmos => {
                 crate::device::Vdmos::new_pvdmos(element.name.clone(), drain, gate, source)
             }
-        }
-        .with_params(params_map, spice_dialect)
-        .with_instance_params(params_map, instance_params);
+        };
+        vdmos.d1_tnom_kelvin = default_tnom_kelvin;
+        vdmos = vdmos
+            .with_params(params_map, spice_dialect)
+            .with_instance_params(params_map, instance_params);
         for (name, value) in instance_params {
             let positive = match name.as_str() {
                 "M" | "MULT" | "PARALLEL" | "W" | "WIDTH" | "L" | "LENGTH" => true,

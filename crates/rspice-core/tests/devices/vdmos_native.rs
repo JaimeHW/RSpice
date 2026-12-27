@@ -1558,6 +1558,30 @@ fn vdmos_validates_parallel_count_and_level18_dimensions() {
 }
 
 #[test]
+fn xyce_level18_channel_follows_substrate_and_temperature() {
+    // XyceNF 7.10.0, DC VG 4.5 4.5 1. Only the channel and its thermal
+    // inputs change, with the default series drift branch in every case.
+    for (temp, bulk, card, expected) in [
+        (-25, 0.0, "VTO=4", -1.016025013215),
+        (127, 0.0, "VTO=4", -0.724366225097),
+        (127, 0.0, "VTO=4 MDTEMP=1 KVT=.01", -1.986894688524),
+        (127, 0.0, "VTO=4 MDTEMP=1 KVT=-.01", -0.001681963318),
+        (27, 0.0, "VTO=4 GAMMAS0=.4 GAMMAL0=.2", -0.866396974180),
+        (27, -0.5, "VTO=4 NSUB=4.6e16", -0.0141843177174),
+        (27, -0.5, "NSUB=4.6e16 PHI=.6", -1.843572369495),
+        (27, -0.5, "", -10.27059066299),
+    ] {
+        let deck = xyce_level18_bare_deck(10.0, 4.5, Some(bulk), &format!("TEMP={temp}"), "")
+            .replace("VTO=4.0", card);
+        let [actual] = xyce_level18_currents(&deck, ["vd"]);
+        assert!(
+            (actual / expected - 1.0).abs() < 1e-5,
+            "{deck}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
 fn xyce_level18_uses_drawn_length_and_parallel_width_for_body_effect() {
     let drain = |size: &str, model: &str| {
         let deck =
