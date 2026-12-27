@@ -4091,6 +4091,59 @@ fn pss_judges_a_slowly_settling_orbit_by_its_state_error() {
     );
 }
 
+#[test]
+fn shooting_retains_sub_ulp_charge_and_flux_changes_over_a_period() {
+    // Both time constants are 100 million seconds. Each step of the
+    // pulse can change a storage coordinate by less than an ulp.
+    for load in ["R1 in a 1meg\nC1 a 0 100", "L1 in a 1e8\nR1 a 0 1"] {
+        let deck = Netlist::parse(&format!(
+            "slow mode\nV1 in 0 PULSE(.4 .6 100n 1n 1n 499n 1u)\n{load}\n.end\n"
+        ))
+        .unwrap();
+        let config = PssConfig::new(F0)
+            .with_tstab_periods(0)
+            .with_points_per_period(48);
+        let analysis = Engine::default().run_pss(&deck, config).unwrap();
+        let result = &analysis.result;
+        let a = result
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("a"))
+            .unwrap();
+        for &v in &result.waveforms[a].values {
+            assert!((v - 0.5).abs() < 1e-6, "{load}: {v}");
+        }
+    }
+}
+
+#[test]
+fn shooting_checks_the_small_signal_plate_of_a_biased_capacitor() {
+    // The charge coordinates are near -10 V. Moving a plate from 0.4 to
+    // 0.5 µV passes a check made on the stored voltage alone. Use enough
+    // states to exercise the variational path near unit multipliers.
+    let mut input =
+        String::from("small plate\nV1 in 0 PULSE(.4u .6u 100n 1n 1n 499n 1u)\nV2 ref 0 10\n");
+    for i in 1..=8 {
+        input.push_str(&format!("R{i} in a{i} 1meg\nC{i} a{i} ref {i}00\n"));
+    }
+    let deck = Netlist::parse(&format!("{input}.end\n")).unwrap();
+    let config = PssConfig::new(F0)
+        .with_tstab_periods(0)
+        .with_points_per_period(48);
+    let analysis = Engine::default().run_pss(&deck, config).unwrap();
+    let result = &analysis.result;
+    for i in 1..=8 {
+        let a = result
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(&format!("a{i}")))
+            .unwrap();
+        for &v in &result.waveforms[a].values {
+            assert!((v - 0.5e-6).abs() < 1e-12, "a{i}: {v}");
+        }
+    }
+}
+
 /// The switch event shooting takes a smooth circuit beside: it never
 /// changes state, and nothing of the circuit beside it reaches it.
 const IDLE_SWITCH: &str =

@@ -3051,7 +3051,7 @@ impl Engine {
         )?;
         let waveform = waveform.expect("recorded period traversal returns its waveform");
         shooting_state.x_t = verified_final;
-        shooting_state.compute_residual();
+        circuit.compute_period_residual(&mut shooting_state);
         if !solver.check_convergence(&shooting_state) {
             return Err(SimulationError::Circuit(format!(
                 "PSS orbit verification failed on a fresh traversal: residual {:.6e}",
@@ -3232,7 +3232,7 @@ impl Engine {
             circuit.finish_integral_scale_observation(detected_period);
 
             shooting_state.x_t = x_t;
-            shooting_state.compute_residual();
+            circuit.compute_period_residual(&mut shooting_state);
             if let Some(previous) = newton_residual.take()
                 && !affine
                 && !circuit.steps_to_rounding
@@ -3301,7 +3301,9 @@ impl Engine {
                         delta
                     }
                 };
-                if !solver.check_state_correction(&shooting_state, &predicted) {
+                if !solver.check_state_correction(&shooting_state, &predicted)
+                    || !circuit.plate_correction_resolved(&waveform, &predicted, config)
+                {
                     if config.verbose {
                         log::debug!(
                             "PSS iteration {iteration}: residual converged, predicted state correction {:.6e} exceeds tolerance",
@@ -4068,6 +4070,7 @@ impl Engine {
 
         // The period map must vary smoothly with the shooting state: run on
         // the fixed grid (see pss_run_tran_internal).
+        circuit.begin_period_rounding(Self::pss_period_map_is_affine(circuit, config));
         let waveform = self.pss_run_tran_internal(
             circuit,
             matrix,
@@ -4202,6 +4205,7 @@ impl Engine {
             return Ok(Vec::new());
         }
 
+        let base_roundoff = circuit.period_roundoff();
         let column = |worker_circuit: &mut PssCircuit,
                       worker_matrix: &mut StaticMatrix,
                       j: usize|
@@ -4228,14 +4232,18 @@ impl Engine {
                     config,
                     abort,
                 )?;
+                let roundoff = worker_circuit.period_roundoff();
                 return Ok((0..n)
                     .map(|i| {
-                        let difference = (x_t_plus[i] - endpoint[i]) / step;
-                        if subtract_identity && i == j {
-                            difference - 1.0
+                        // Difference the changes themselves on the diagonal.
+                        // Subtracting one from a rounded Floquet multiplier
+                        // erases the entire Jacobian of a very slow mode.
+                        let difference = if subtract_identity && i == j {
+                            (x_t_plus[i] - x_plus[i]) - (endpoint[i] - x0[i])
                         } else {
-                            difference
-                        }
+                            x_t_plus[i] - endpoint[i]
+                        };
+                        (difference + (roundoff(i, x_plus[i]) - base_roundoff(i, x0[i]))) / step
                     })
                     .collect());
             }
@@ -4563,7 +4571,16 @@ impl Engine {
         } = probe;
         let n = state.dimension();
         let exact = self.pss_variational_monodromy(circuit, &state.x0, probe, abort)?;
-        if let Some(mut jacobian) = exact {
+        // The variational recurrence carries the absolute multiplier.
+        // Near unity, difference the per-period increments directly, as
+        // in the small affine case, to retain the restoring term.
+        if let Some(mut jacobian) = exact
+            && !(matches!(stencil, PssColumnStencil::Affine { .. })
+                && jacobian
+                    .iter()
+                    .enumerate()
+                    .any(|(i, row)| (row[i] - 1.0).abs() < Value::EPSILON.sqrt()))
+        {
             for (index, row) in jacobian.iter_mut().enumerate() {
                 row[index] -= 1.0;
             }
@@ -6060,6 +6077,7 @@ impl Engine {
             };
             if fixed_grid {
                 fixed_index += 1;
+                circuit.accept_period_rounding(&coeff);
             }
 
             t = t_next;

@@ -782,6 +782,17 @@ impl PssStateBasis {
 /// ([`PssCircuit::charge_coordinate_maps`]).
 pub(super) type ChargeCoordinateMaps = (Vec<Vec<Value>>, Vec<(usize, usize)>);
 
+/// Part of each accepted voltage or current increment lost when the
+/// correction was added to the absolute Newton iterate. The period's
+/// change can be smaller than one ulp of that iterate.
+#[derive(Clone, Debug, Default)]
+struct PeriodRounding {
+    start: Value,
+    trial: Value,
+    previous: Value,
+    total: Value,
+}
+
 /// A worker owns its circuit, accepted charge and coordinate basis together.
 /// Cloning for a derivative probe captures every accepted semiconductor history
 /// lane; each period resets those histories from the supplied shooting state.
@@ -805,6 +816,7 @@ pub(in crate::engine) struct PssCircuit {
     /// captured before the Newton correction is rounded into absolute current.
     /// Ephemeral: overwritten before every physical trial residual check.
     inductor_trial_offsets: Vec<[Value; 2]>,
+    period_rounding: Vec<PeriodRounding>,
     /// Numerical mesh only. Authored source defaults remain in CircuitData's
     /// SourceTimeBasis and must not change when this grid is refined.
     pub(in crate::engine) integration_steps: usize,
@@ -993,6 +1005,7 @@ impl PssCircuit {
             bjt_snapshot_cache,
             capacitor_trial_currents,
             inductor_trial_offsets,
+            period_rounding: Vec::new(),
             integration_steps: 0,
             integration_mesh: None,
             probe_precision_floor: false,
@@ -2105,12 +2118,131 @@ impl PssCircuit {
         self.current_source_times = [time, self.current_source_times[0]];
     }
 
+    pub(super) fn begin_period_rounding(&mut self, affine: bool) {
+        self.period_rounding.clear();
+        if affine {
+            // Freezing a floating plate adds its voltage to another bias.
+            // Read back the start that actually went into the companion.
+            let voltages = self.basis.charge_branches.iter().map(|branch| {
+                let ChargeBranch::Capacitor(index) = *branch else {
+                    return None;
+                };
+                Some(self.circuit.capacitors.v_prev[index])
+            });
+            let currents = self
+                .basis
+                .currents
+                .representatives
+                .iter()
+                .map(|&index| Some(self.circuit.inductors.i_prev[index]));
+            for value in voltages.chain(currents) {
+                let Some(start) = value else {
+                    self.period_rounding.clear();
+                    return;
+                };
+                self.period_rounding.push(PeriodRounding {
+                    start,
+                    ..PeriodRounding::default()
+                });
+            }
+        }
+    }
+
+    pub(super) fn period_roundoff(&self) -> impl Fn(usize, Value) -> Value + Sync + '_ {
+        let errors = &self.period_rounding;
+        move |index, requested| {
+            errors
+                .get(index)
+                .map_or(0., |r| (requested - r.start) + r.total)
+        }
+    }
+
+    pub(super) fn compute_period_residual(&self, state: &mut ShootingState) {
+        state.compute_residual();
+        for ((residual, &end), rounding) in state
+            .residual
+            .iter_mut()
+            .zip(&state.x_t)
+            .zip(&self.period_rounding)
+        {
+            *residual = (end - rounding.start) + rounding.total;
+        }
+    }
+
+    /// A capacitor can hold nearly the full supply while its other plate
+    /// carries a small signal. A correction small relative to the stored
+    /// voltage can still exceed the signal. Stop at the spacing of the two
+    /// potentials if their difference cannot represent a smaller update.
+    pub(super) fn plate_correction_resolved(
+        &self,
+        waveform: &TransientResult,
+        correction: &[Value],
+        config: &PssConfig,
+    ) -> bool {
+        if self.period_rounding.is_empty() {
+            return true;
+        }
+        self.basis.charge_branches.iter().enumerate().all(|(i, _)| {
+            let (p, n) = self.basis.voltage_nodes(&self.circuit, i);
+            if p == 0 || n == 0 {
+                return true;
+            }
+            let p = waveform.voltages[p - 1][0].abs();
+            let n = waveform.voltages[n - 1][0].abs();
+            let tolerance = config.abstol + config.tolerance * p.min(n);
+            correction[i].abs() <= tolerance.max(4. * Value::EPSILON * p.max(n))
+        })
+    }
+
+    pub(super) fn accept_period_rounding(&mut self, coeff: &CompanionCoefficients) {
+        for rounding in &mut self.period_rounding {
+            // Gear's divided difference also reads the previous increment.
+            let ratio = coeff.coeff_v_n_minus_1 / coeff.coeff_g;
+            rounding.previous = rounding.trial - ratio * rounding.previous;
+            rounding.total += rounding.previous;
+        }
+    }
+
+    fn capture_period_rounding(&mut self, iterate: &[Value], correction: &[Value]) {
+        if self.period_rounding.is_empty() {
+            return;
+        }
+        let at = |node| {
+            if node == 0 {
+                (0., 0.)
+            } else {
+                (iterate[node - 1], correction[node - 1])
+            }
+        };
+        let (voltages, currents) = self
+            .period_rounding
+            .split_at_mut(self.basis.charge_branches.len());
+        for (r, branch) in voltages.iter_mut().zip(&self.basis.charge_branches) {
+            if let ChargeBranch::Capacitor(index) = *branch {
+                let stamp = &self.circuit.capacitors.stamps[index];
+                let (p, dp) = at(stamp.pp.row);
+                let (n, dn) = at(stamp.nn.row);
+                let accepted = (p + dp) - (n + dn);
+                r.trial = ((p - n) - accepted) + (dp - dn);
+            }
+        }
+        for (r, &index) in currents
+            .iter_mut()
+            .zip(&self.basis.currents.representatives)
+        {
+            let (i, di) =
+                at(self.circuit.num_nodes() + self.circuit.inductors.branch_indices[index]);
+            r.trial = (i - (i + di)) + di;
+        }
+    }
+
     pub(super) fn capture_capacitor_trial_currents(
         &mut self,
         iterate: &[Value],
         correction: &[Value],
         step: PssCompanionStep<'_>,
     ) {
+        self.capture_period_rounding(iterate, correction);
         let caps = &self.circuit.capacitors;
         let voltage = |values: &[Value], node| if node == 0 { 0.0 } else { values[node - 1] };
         for (index, stamp) in caps.stamps.iter().enumerate() {
