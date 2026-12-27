@@ -1433,15 +1433,11 @@ fn an_integral_is_refused_at_dc_only_where_a_signal_reaches_it() {
     let error = model.stamp(0.0, |_, _, _, _| {}).unwrap_err();
     assert!(error.to_string().contains("zero frequency"), "{error}");
 
-    let fixture = Fixture::two_terminal("I(a,b) <+ V(a,b) + idt(1.0, 0.5);");
-    let admittance = &fixture.measured(&[0.0])[0];
-    assert_close(
-        "idt of a constant",
-        0.0,
-        admittance,
-        &branch_admittance(1.0.into()),
-        0.0,
-    );
+    for input in ["1.0", "(V(a,b)-0.75)*(V(a,b)-0.75)", "V(a)-V(a)"] {
+        let fixture = Fixture::two_terminal(&format!("I(a,b) <+ V(a,b) + idt({input}, 0.5);"));
+        let admittance = &fixture.measured(&[0.0])[0];
+        assert_close(input, 0.0, admittance, &branch_admittance(1.0.into()), 0.0);
+    }
 }
 
 #[test]

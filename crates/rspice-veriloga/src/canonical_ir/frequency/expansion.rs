@@ -393,7 +393,9 @@ pub(crate) fn expand(
 /// Carry structural presence through the polynomial graph. These flags are
 /// scalar even for packed tangents: a widen inserts absent lanes, and ordinary
 /// scalar CFG simplification can share identical activation across all lanes.
-/// Numerical coefficient zero never supplies an activation flag.
+/// A zero output gain alone never deactivates a singular transfer. A
+/// frequency-independent input derivative can, however, leave an integral
+/// undriven in a particular lane.
 fn append_activity(
     function: &mut CfgFunction,
     source: &CfgFunction,
@@ -419,10 +421,8 @@ fn append_activity(
     let mut tracked = vec![false; source.values.len()];
     for (index, support) in powers.iter().enumerate() {
         let value = &source.values[index];
-        // Frequency-independent tangents are coefficients, even when their
-        // numerical value happens to be zero. Only routing of dynamic powers
-        // can make an integral absent. In particular, do not replay all the
-        // model's bias-dependent derivative arithmetic as activation logic.
+        // Track dynamic powers alone. For an integral with a static input
+        // tangent, read that tangent at the call, before downstream routing.
         tracked[index] = index >= primal_count
             && dynamic(support)
             && matches!(
@@ -571,7 +571,12 @@ fn append_activity(
                         ..
                     } => {
                         let input = power.idt.checked_sub(1).map_or(zero, |idt| {
-                            get(*input_derivative, DynamicPower { idt, ..power }, lane)
+                            let drive = get(*input_derivative, DynamicPower { idt, ..power }, lane);
+                            if drive == zero || dynamic(&powers[usize::from(*input_derivative)]) {
+                                drive
+                            } else {
+                                builder.driven(*input_derivative, lane)
+                            }
                         });
                         let modulus = wrap
                             .as_ref()
@@ -688,11 +693,39 @@ struct Activity<'a> {
 }
 
 impl Activity<'_> {
+    fn driven(&mut self, input: ValueId, lane: Option<u32>) -> ValueId {
+        let value = self.function.value(input);
+        if let CfgValueKind::RealConstant(x) | CfgValueKind::LaneSplat(x) = value.kind {
+            return if x == 0. { self.zero } else { self.one };
+        }
+        let left = match (lane, value.value_type.shape()) {
+            (Some(lane), Some(_)) => self.push(CfgValueKind::LaneExtract { input, lane }),
+            _ => input,
+        };
+        let condition = self.typed(
+            CfgValueType::Boolean,
+            CfgValueKind::Binary {
+                op: CfgBinaryOp::Ne,
+                left,
+                right: self.zero,
+            },
+        );
+        self.push(CfgValueKind::Select {
+            condition,
+            then_value: self.one,
+            else_value: self.zero,
+        })
+    }
+
     fn push(&mut self, kind: CfgValueKind) -> ValueId {
+        self.typed(CfgValueType::Real, kind)
+    }
+
+    fn typed(&mut self, value_type: CfgValueType, kind: CfgValueKind) -> ValueId {
         let id = ValueId::from(self.function.values.len());
         self.function.values.push(CfgValue {
             id,
-            value_type: CfgValueType::Real,
+            value_type,
             kind,
         });
         self.instructions.push(CfgInstruction { result: id });

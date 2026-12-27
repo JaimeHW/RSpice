@@ -619,6 +619,14 @@ fn held_derivative_scales() {
             let (_, _, re, im) = response!(atan_dynamic);
             check(re, 0.);
             check(im, -0.5 * w.powi(3));
+            // At x=0 the integral sees a zero slope even though its input
+            // is bias-dependent. The same generated instance type must
+            // retain the full 2x/s transfer at nonzero bias.
+            if w > 0. || x == 0. {
+                let (_, _, re, im) = response!(undriven_integral);
+                check(re, 0.);
+                check(im, if w > 0. { -2. * x / w } else { 0. });
+            }
             if w > 0. {
                 let (_, _, re, im) = response!(sqrt_subnormal);
                 check(re / 2.5e199, w * w);
