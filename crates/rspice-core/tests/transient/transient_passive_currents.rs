@@ -519,6 +519,28 @@ c1 n 0 40u ic=1
 }
 
 #[test]
+fn high_gain_behavioral_sources_predict_from_the_stamped_controls() {
+    // At one volt the intercept rounds to -1e17, but the source is one
+    // volt. Exercise both transient loads and a current-controlled slope.
+    for line in ["", "T1 in 0 far 0 Z0=50 TD=1n\nRL far 0 50"] {
+        let deck = Netlist::parse(&format!(
+            "held source\nV1 in 0 1\nI1 0 ctl 1\nVS ctl 0 0\n\
+             B1 out 0 V={{1e17*(V(in)-1)+1}}\nR1 out 0 1G\n\
+             B2 0 copy I={{1e17*(I(VS)-1)+1}}\nR2 copy 0 1\n{line}\n.end"
+        ))
+        .unwrap();
+        let tran = Engine::default().run_tran(&deck, 1e-8, 1e-9).unwrap();
+        for node in ["out", "copy"] {
+            let values = tran.try_voltage_waveform_named(node).unwrap();
+            assert!(
+                values.iter().all(|v| (v - 1.).abs() < 1e-10),
+                "{line} {node}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_behavioral_ramp_keeps_its_offset_with_a_delay_line() {
     // Attaching the matched line changes the transient assembly. Its drive
     // is still exactly one volt and the load still sees the nA ramp.

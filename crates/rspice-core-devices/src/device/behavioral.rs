@@ -1158,24 +1158,30 @@ impl BehavioralVoltageSource {
             .filter_map(|(binding, df)| binding.map(|idx| (idx, *df)))
     }
 
-    fn linearized_expression_value(&self, solution: &[Value]) -> Value {
-        let node_value = self
-            .node_bindings
-            .iter()
-            .zip(&self.node_partials)
-            .filter_map(|(binding, df)| {
-                binding.and_then(|idx| solution.get(idx).map(|value| *df * *value))
+    fn linearized_expression_value(&self, solution: &[Value], stamped: bool) -> Value {
+        let record = &self.stamps[0];
+        let (nodes, branches) = if stamped && record.affine.is_some() {
+            (&record.node_values, &record.branch_values)
+        } else {
+            (&self.node_values, &self.branch_values)
+        };
+        let change = tangent_change(solution, &self.node_bindings, &self.node_partials, nodes)
+            + tangent_change(
+                solution,
+                &self.branch_bindings,
+                &self.branch_partials,
+                branches,
+            );
+        let predicted = self.linearized_value + change;
+        if predicted.is_finite() {
+            return predicted;
+        }
+        // A difference of opposite-sign finite inputs can overflow even
+        // when the products in the affine form are representable.
+        self.linearized_partials()
+            .fold(self.linearized_affine, |sum, (i, df)| {
+                sum + df * solution.get(i).copied().unwrap_or_default()
             })
-            .sum::<Value>();
-        let branch_value = self
-            .branch_bindings
-            .iter()
-            .zip(&self.branch_partials)
-            .filter_map(|(binding, df)| {
-                binding.and_then(|idx| solution.get(idx).map(|value| *df * *value))
-            })
-            .sum::<Value>();
-        self.linearized_affine + node_value + branch_value
     }
 
     fn linearization_converged(
@@ -1185,8 +1191,8 @@ impl BehavioralVoltageSource {
         reltol: Value,
         abstol: Value,
     ) -> Result<bool, BehavioralEvaluationError> {
+        let linearized = self.linearized_expression_value(solution, true);
         let actual = self.evaluate(solution, time)?;
-        let linearized = self.linearized_expression_value(solution);
         if !linearized.is_finite() {
             return Err(self.nonfinite_error("cached linearized value", time, linearized));
         }
@@ -1207,7 +1213,7 @@ impl BehavioralVoltageSource {
         value: &mut Value,
         slopes: &mut std::slice::IterMut<'_, Value>,
     ) -> Result<bool, BehavioralEvaluationError> {
-        let foretold = judged.map(|_| self.linearized_expression_value(solution));
+        let foretold = judged.map(|_| self.linearized_expression_value(solution, false));
         if let Some(foretold) = foretold.filter(|foretold| !foretold.is_finite()) {
             return Err(self.nonfinite_error("cached linearized value", time, foretold));
         }
@@ -1820,6 +1826,25 @@ pub fn evaluate_parameter_directional_derivative(
         derivative.binary64(),
         parameters.expression_dialect(),
     ))
+}
+
+/// Predict at x + dx as f(x) + J*dx. Reconstructing f(x) from the
+/// intercept and J*x can drop a finite offset even when dx is zero.
+#[inline]
+fn tangent_change(
+    solution: &[Value],
+    bindings: &[Option<usize>],
+    partials: &[Value],
+    inputs: &[Value],
+) -> Value {
+    bindings
+        .iter()
+        .zip(partials)
+        .zip(inputs)
+        .filter_map(|((binding, df), previous)| {
+            binding.and_then(|i| solution.get(i).map(|value| df * (value - previous)))
+        })
+        .sum()
 }
 
 fn linearization_values_converged(
@@ -2768,24 +2793,30 @@ impl BehavioralCurrentSource {
             .filter_map(|(binding, df)| binding.map(|idx| (idx, *df)))
     }
 
-    fn linearized_expression_value(&self, solution: &[Value]) -> Value {
-        let node_value = self
-            .node_bindings
-            .iter()
-            .zip(&self.node_partials)
-            .filter_map(|(binding, df)| {
-                binding.and_then(|idx| solution.get(idx).map(|value| *df * *value))
+    fn linearized_expression_value(&self, solution: &[Value], stamped: bool) -> Value {
+        let record = &self.stamps[0];
+        let (nodes, branches) = if stamped && record.affine.is_some() {
+            (&record.node_values, &record.branch_values)
+        } else {
+            (&self.node_values, &self.branch_values)
+        };
+        let change = tangent_change(solution, &self.node_bindings, &self.node_partials, nodes)
+            + tangent_change(
+                solution,
+                &self.branch_bindings,
+                &self.branch_partials,
+                branches,
+            );
+        let predicted = self.linearized_value + change;
+        if predicted.is_finite() {
+            return predicted;
+        }
+        // A difference of opposite-sign finite inputs can overflow even
+        // when the products in the affine form are representable.
+        self.linearized_partials()
+            .fold(self.linearized_affine, |sum, (i, df)| {
+                sum + df * solution.get(i).copied().unwrap_or_default()
             })
-            .sum::<Value>();
-        let branch_value = self
-            .branch_bindings
-            .iter()
-            .zip(&self.branch_partials)
-            .filter_map(|(binding, df)| {
-                binding.and_then(|idx| solution.get(idx).map(|value| *df * *value))
-            })
-            .sum::<Value>();
-        self.linearized_affine + node_value + branch_value
     }
 
     fn linearization_converged(
@@ -2795,8 +2826,8 @@ impl BehavioralCurrentSource {
         reltol: Value,
         abstol: Value,
     ) -> Result<bool, BehavioralEvaluationError> {
+        let linearized = self.linearized_expression_value(solution, true);
         let actual = self.evaluate(solution, time)?;
-        let linearized = self.linearized_expression_value(solution);
         if !linearized.is_finite() {
             return Err(self.nonfinite_error("cached linearized value", time, linearized));
         }
@@ -2817,7 +2848,7 @@ impl BehavioralCurrentSource {
         value: &mut Value,
         slopes: &mut std::slice::IterMut<'_, Value>,
     ) -> Result<bool, BehavioralEvaluationError> {
-        let foretold = judged.map(|_| self.linearized_expression_value(solution));
+        let foretold = judged.map(|_| self.linearized_expression_value(solution, false));
         if let Some(foretold) = foretold.filter(|foretold| !foretold.is_finite()) {
             return Err(self.nonfinite_error("cached linearized value", time, foretold));
         }
