@@ -12024,6 +12024,20 @@ impl Engine {
                     }
                     Err(e) => {
                         had_solver_candidate = false;
+                        // In a capacitive divider, cutting dt scales every
+                        // companion alike. If a weak plate rounded away,
+                        // no number of cuts can restore the missing pivot.
+                        // Reassemble once with the same bounded exact-sum
+                        // fallback used at bias. A true singularity stays
+                        // singular and follows the usual rejection path.
+                        if matches!(e, rspice_matrix::SolverError::SingularMatrix)
+                            && size <= Self::largest_certified_transient_solve()
+                            && !circuit.capacitors.is_empty()
+                            && !matrix.extends_unsettled_solves()
+                        {
+                            matrix.extend_unsettled_solves();
+                            continue;
+                        }
                         log::debug!(
                             "Transient solve failed at t={:.6e}, dt={:.3e}: {}",
                             step_time,

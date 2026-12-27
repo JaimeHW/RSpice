@@ -1,6 +1,42 @@
 use rspice_core::{Engine, Netlist};
 
 #[test]
+fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
+    let engine = Engine::default();
+    for value in ["1", "PWL(0 0 1n 1)"] {
+        let net = Netlist::parse(&format!(
+            "capacitive divider\nV1 in 0 {value}\nC1 in x 1f\nC2 x y 10\nC3 y 0 1f\n.end"
+        ))
+        .unwrap();
+        let result = engine.run_tran(&net, 1e-9, 1e-11).unwrap();
+        let input = result.try_voltage_waveform_named("in").unwrap();
+        let out = result.try_voltage_waveform_named("y").unwrap();
+        for (&v, &y) in input.iter().zip(out) {
+            assert!(
+                (y - 0.5 * v).abs() < 1e-9,
+                "{value}: {v} V input, {y} V output"
+            );
+        }
+    }
+}
+
+#[test]
+fn exactly_cancelled_transient_conductances_still_fail() {
+    // The bias exists. At every positive time the conductances at p
+    // cancel exactly and the source has no path for its one ampere.
+    let net = Netlist::parse(
+        "singular\nV1 in 0 1\nC1 in x 1f\nC2 x y 10\nC3 y 0 1f\n\
+         I1 0 p 1\nR1 p 0 1\nR2 p 0 {if(time>0,-1,1)}\n.end",
+    )
+    .unwrap();
+    let error = Engine::default().run_tran(&net, 1e-9, 1e-11).unwrap_err();
+    assert!(
+        matches!(error, rspice_core::SimulationError::ConvergenceFailed(_)),
+        "{error}"
+    );
+}
+
+#[test]
 fn strong_capacitor_preserves_ac_gain_and_its_small_parameter_derivative() {
     let engine = Engine::default();
     let deck = Netlist::parse(
