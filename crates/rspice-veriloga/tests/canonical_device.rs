@@ -7443,12 +7443,33 @@ module summed_cap(p, n);
     analog I(p, n) <+ ddt(c1 * V(p, n)) + ddt(c2 * V(p, n));
 endmodule
 "#;
-    for (source, module) in [(scaled, "scaled_cap"), (summed, "summed_cap")] {
-        let stamp = stamp_of(source, module);
-        assert!(
-            stamp.contains("stamp_current_reactive_indexed_dense_local"),
-            "{module} stores charge through linear arithmetic:\n{stamp}"
+    for (source, module, capacitance) in
+        [(scaled, "scaled_cap", 1e-12), (summed, "summed_cap", 4e-12)]
+    {
+        let (state, stamp, noise) = generated_parts(source, module);
+        // A scaled gain can use the extended-range frequency path. Check
+        // the resulting terminal pair independently of the emitted helper.
+        let body = format!(
+            r#"
+let mut instance = device::state::Instance::new(&[0, 1]);
+instance.finalize_parameters().unwrap();
+runtime::set_dynamic_operators_enabled(false);
+let ctx = runtime::GeneratedEvalContext {{ voltages: &[0.25, 0.], temperature: 300.15 }};
+instance.stamp(&ctx, &mut runtime::GeneratedStamper::default());
+for omega in [1_f64, 2.5e9] {{
+    runtime::FREQUENCY_OMEGA.store(omega.to_bits(), std::sync::atomic::Ordering::SeqCst);
+    let mut response = [0.; 6];
+    instance.stamp_reactive(&ctx, &mut runtime::GeneratedReactiveStamper {{ sink: Some(&mut response) }});
+    assert!(!ctx.evaluation_failed());
+    let susceptance = omega * {capacitance:?};
+    assert!((response[0] - susceptance).abs() < 1e-14 * susceptance, "{{response:?}}");
+    assert!((response[2] - 2. * susceptance).abs() < 1e-14 * susceptance, "{{response:?}}");
+    assert_eq!(&response[3..], &[0.; 3]);
+}}
+"#
         );
+        run_generated_main(module, &state, &stamp, &noise, &body)
+            .unwrap_or_else(|report| panic!("{module}: {report}"));
     }
 }
 
@@ -9258,6 +9279,8 @@ pub mod runtime {
             _branch_derivatives: &[Value],
             _scale: Value,
         ) {
+            // The production dense stamper converts capacitance to susceptance.
+            let _scale = _scale * f64::from_bits(FREQUENCY_OMEGA.load(std::sync::atomic::Ordering::SeqCst));
             if let Some(sink) = self.sink.as_deref_mut() {
                 if let Some(value) = sink.get_mut(0) {
                     *value += _node_derivatives.first().copied().unwrap_or(0.0) * _scale;
