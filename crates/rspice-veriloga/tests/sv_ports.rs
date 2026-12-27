@@ -326,3 +326,65 @@ fn implicit_ports_reject_duplicates_mixed_order_and_legacy_syntax() {
         assert!(result.is_err(), "legacy parser accepted {bindings}");
     }
 }
+
+#[test]
+fn implicit_instance_arrays_broadcast_or_split_in_declaration_order() {
+    for binding in [".p", ".*"] {
+        let source = |bus: &str, instances: &str| {
+            format!(
+                "module leaf(inout wire [3:0] p); endmodule
+             module top; wire [{bus}] p; leaf u[{instances}]({binding}); endmodule"
+            )
+        };
+        let plan = compile(&source("3:0", "1:0")).unwrap();
+        assert_eq!(plan.signal_aliases.len(), 2);
+        assert!(
+            plan.signal_aliases
+                .iter()
+                .all(|a| a.signal == signal(&plan, "p").id)
+        );
+        for (bus, instances, first) in [("7:0", "0:1", 0), ("2:9", "1:0", 1)] {
+            let plan = compile(&source(bus, instances)).unwrap();
+            assert_eq!(plan.bit_aliases.len(), 8);
+            for index in 0..=1 {
+                let id = signal(&plan, &format!("u[{index}].p")).id;
+                let offset = if index == first { 4 } else { 0 };
+                for bit in 0..4 {
+                    assert!(plan.bit_aliases.iter().any(|a| a.left.signal == id
+                        && a.left.bit == bit
+                        && a.right.signal == signal(&plan, "p").id
+                        && a.right.bit == bit + offset));
+                }
+            }
+        }
+        for invalid in ["1:0", "6:0", "9:0"] {
+            let error = compile(&source(invalid, "1:0")).unwrap_err().to_string();
+            assert!(error.contains("equivalent widths"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn implicit_net_bindings_preserve_resolution_policy() {
+    for binding in [".p", ".*"] {
+        let source = |actual: &str, formal: &str| {
+            format!(
+                "module leaf(inout {formal} p); endmodule
+             module top; {actual} p; leaf u({binding}); endmodule"
+            )
+        };
+        for (actual, formal) in [("wire", "tri"), ("wand", "triand"), ("wor", "trior")] {
+            compile(&source(actual, formal)).unwrap();
+        }
+        for (actual, formal) in [
+            ("wire", "wand"),
+            ("wand", "wor"),
+            ("tri0", "tri1"),
+            ("uwire", "wire"),
+        ] {
+            let error = compile(&source(actual, formal)).unwrap_err().to_string();
+            assert!(error.contains("net types"), "{error}");
+        }
+        assert!(compile(&source("uwire", "uwire")).is_err());
+    }
+}

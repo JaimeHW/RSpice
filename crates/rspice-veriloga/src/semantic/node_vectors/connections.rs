@@ -9,6 +9,7 @@ mod real_buses;
 #[derive(Debug, Clone)]
 struct DigitalShape {
     declared: Span,
+    net: Option<std::mem::Discriminant<crate::ast::DigitalNetKind>>,
     signed: bool,
     two_state: bool,
     event: bool,
@@ -40,6 +41,10 @@ impl ConnectionScope {
                     signal.name.clone(),
                     DigitalShape {
                         declared: signal.span,
+                        net: match signal.class {
+                            DigitalSignalClass::Net(kind) => Some(std::mem::discriminant(&kind)),
+                            DigitalSignalClass::Variable(_) => None,
+                        },
                         signed: signal.signedness.is_signed(),
                         two_state: implicit::two_state(signal),
                         event: matches!(
@@ -525,6 +530,24 @@ pub(in crate::semantic) fn bind(
             ));
         }
     };
+    let implicit = |name: &SmolStr, lanes: &[SmolStr], span| {
+        let [lane] = lanes else {
+            return Err(error(
+                format!("Implicit connection `{path}.{name}` requires a single digital port"),
+                span,
+            ));
+        };
+        let position = positions[lane];
+        let direction = child.ports[position].direction;
+        let formal = discrete.get(lane).ok_or_else(|| {
+            error(
+                format!("Implicit connection `{path}.{name}` requires a digital port"),
+                span,
+            )
+        })?;
+        let actual = implicit::resolve(instance, parent, name, formal, direction, span)?;
+        Ok((position, actual))
+    };
     let mut bound = vec![None; child.ports.len()];
     let mut seen = HashSet::new();
     let mut wildcard = None;
@@ -578,9 +601,8 @@ pub(in crate::semantic) fn bind(
                 ..
             }
         ) {
-            let (lane, actual) =
-                implicit::resolve(instance, parent, &discrete, formal, lanes, span)?;
-            bound[positions[lane]] = Some(actual);
+            let (position, actual) = implicit(formal, lanes, span)?;
+            bound[position] = Some(actual);
             continue;
         }
         let Some(actual) = actual else { continue };
@@ -686,9 +708,8 @@ pub(in crate::semantic) fn bind(
     if let Some(span) = wildcard {
         for (formal, lanes) in groups {
             if !lanes.iter().any(|lane| seen.contains(lane)) {
-                let (lane, actual) =
-                    implicit::resolve(instance, parent, &discrete, formal, lanes, span)?;
-                bound[positions[lane]] = Some(actual);
+                let (position, actual) = implicit(formal, lanes, span)?;
+                bound[position] = Some(actual);
             }
         }
     }

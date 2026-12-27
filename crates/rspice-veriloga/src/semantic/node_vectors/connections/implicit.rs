@@ -1,19 +1,20 @@
 //! SystemVerilog 23.3.2.3–4. Resolve implicit names against the parent's
 //! declared objects only, after the child's port types are specialized.
 use super::*;
+use crate::ast::{DigitalNetKind, InstanceArray};
 
 pub(super) fn two_state(signal: &AnalyzedDigitalSignal) -> bool {
     matches!(signal.class, DigitalSignalClass::Variable(kind) if kind.is_two_state())
 }
 
-pub(super) fn resolve<'a>(
+pub(super) fn resolve(
     instance: &ModuleInstance,
     parent: &ConnectionScope,
-    formals: &HashMap<&SmolStr, &AnalyzedDigitalSignal>,
     name: &SmolStr,
-    lanes: &'a [SmolStr],
+    formal: &AnalyzedDigitalSignal,
+    direction: PortDirection,
     span: Span,
-) -> CompileResult<(&'a SmolStr, Expression)> {
+) -> CompileResult<Expression> {
     let fail = |reason: &str| {
         error(
             format!(
@@ -23,12 +24,11 @@ pub(super) fn resolve<'a>(
             span,
         )
     };
-    let [lane] = lanes else {
-        return Err(fail("requires a single digital port"));
-    };
-    let Some(&formal) = formals.get(lane) else {
-        return Err(fail("requires a digital port"));
-    };
+    if direction == PortDirection::Inout
+        && formal.class == DigitalSignalClass::Net(DigitalNetKind::Uwire)
+    {
+        return Err(fail("cannot bind an unresolved uwire inout"));
+    }
     let declared_before = |declaration: Span| {
         if declaration.source == span.source && declaration.start > span.start {
             Err(fail("uses a name before its declaration"))
@@ -36,18 +36,26 @@ pub(super) fn resolve<'a>(
             Ok(())
         }
     };
-    let equivalent = |width, real, signed, two| {
-        if formal.width == width
-            && formal.class.is_real() == real
-            && formal.unpacked.is_none()
-            && (real || (formal.signedness.is_signed() == signed && two_state(formal) == two))
+    let equivalent = |value: Expression, width: u32, real: bool, signed: bool, two: bool| {
+        if formal.class.is_real() != real
+            || formal.unpacked.is_some()
+            || (!real && (formal.signedness.is_signed() != signed || two_state(formal) != two))
         {
-            Ok(())
-        } else {
-            Err(fail(
-                "requires equivalent data types (width, signedness and state domain)",
-            ))
+            return Err(fail(
+                "requires equivalent data types (signedness and state domain)",
+            ));
         }
+        if formal.width == width {
+            return Ok(value);
+        }
+        // An array takes either one shared value or the elements of a packed
+        // aggregate, in declaration order. Use the explicit binding's bounds.
+        if let Some(InstanceArray::Element { position, count }) = instance.array
+            && formal.width.checked_mul(count) == Some(width)
+        {
+            return parent.array_slice(&value, formal.width, (position, count), name);
+        }
+        Err(fail("requires equivalent widths"))
     };
     // Generate scopes are flattened with dotted names. Search the innermost
     // scope first so a local declaration shadows its same-named outer signal.
@@ -62,11 +70,22 @@ pub(super) fn resolve<'a>(
             if signal.event || !signal.dimensions.is_empty() {
                 return Err(fail("does not name an equivalent scalar or packed signal"));
             }
-            equivalent(signal.width, signal.real, signal.signed, signal.two_state)?;
-            return Ok((
-                lane,
+            // A collapsed net retains a single resolution policy. A user nettype
+            // or charge-storage policy cannot be compared by keyword alone.
+            if let (DigitalSignalClass::Net(kind), Some(actual_kind)) = (formal.class, signal.net)
+                && (std::mem::discriminant(&kind) != actual_kind
+                    || kind.is_real()
+                    || matches!(kind, DigitalNetKind::Trireg { .. }))
+            {
+                return Err(fail("requires equivalent supported net types"));
+            }
+            return equivalent(
                 Expression::Identifier(Identifier { name: actual, span }),
-            ));
+                signal.width,
+                signal.real,
+                signal.signed,
+                signal.two_state,
+            );
         }
         if let Some(parameter) = parent
             .constants
@@ -81,19 +100,17 @@ pub(super) fn resolve<'a>(
                 parent.time_scale,
             )
             .map_err(|detail| fail(&detail))?;
-            match &value {
-                Expression::Digital(DigitalExpr::FourState(bits)) => {
-                    equivalent(
-                        bits.value.width(),
-                        false,
-                        bits.value.signed,
-                        parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
-                    )?;
-                }
-                Expression::Number(_) => equivalent(0, true, false, false)?,
+            let (width, real, signed, two) = match &value {
+                Expression::Digital(DigitalExpr::FourState(bits)) => (
+                    bits.value.width(),
+                    false,
+                    bits.value.signed,
+                    parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
+                ),
+                Expression::Number(_) => (0, true, false, false),
                 _ => return Err(fail("requires an equivalent scalar or packed parameter")),
-            }
-            return Ok((lane, value));
+            };
+            return equivalent(value, width, real, signed, two);
         }
         let Some(prefix) = scope else {
             break;
