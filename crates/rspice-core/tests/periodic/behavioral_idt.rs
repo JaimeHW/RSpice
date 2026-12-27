@@ -16,6 +16,8 @@ use std::f64::consts::{SQRT_2, TAU};
 
 const F0: f64 = 1e3;
 const POINTS: usize = 256;
+/// Where the small-signal and noise analyses are read.
+const OFFSET: f64 = 130.0;
 
 /// How a deck writes the integral of `x` that starts from `start`.
 #[derive(Clone, Copy, Debug)]
@@ -127,6 +129,16 @@ fn hb() -> HbConfig {
     config.tolerance = 1e-10;
     config.abstol = 1e-14;
     config
+}
+
+fn pac(input: &str, output: &str) -> PacConfig {
+    PacConfig::new()
+        .with_fundamental(F0)
+        .with_sweep(OFFSET, OFFSET, 1)
+        .with_sweep_type(PacSweepType::Linear)
+        .with_sidebands(-1, 1)
+        .with_input_source(input)
+        .with_output_node(output)
 }
 
 fn index(names: &[String], name: &str) -> usize {
@@ -292,7 +304,7 @@ fn two_tones_keep_the_constant_of_every_idt() {
         }
         // The small-signal answer around it is that of an integrator.
         let request = QpacRequest {
-            offsets_hz: vec![130.0],
+            offsets_hz: vec![OFFSET],
             input_source: "V1".into(),
             input_lattice: vec![0, 0],
             output: QpacOutput::Named {
@@ -308,7 +320,7 @@ fn two_tones_keep_the_constant_of_every_idt() {
             .run_qpac_from_qpss_with_abort(&netlist, request, &point, &NoAbort)
             .unwrap()
             .output_response[0];
-        let expected = 1e3 / Complex64::new(0.0, TAU * 130.0);
+        let expected = 1e3 / Complex64::new(0.0, TAU * OFFSET);
         assert!((response - expected).norm() < 1e-9 * expected.norm());
     }
 }
@@ -316,7 +328,6 @@ fn two_tones_keep_the_constant_of_every_idt() {
 #[test]
 fn small_signal_analyses_around_a_periodic_state_integrate_an_idt() {
     let engine = Engine::default();
-    let offset = 130.0;
     for call in CALLS {
         // Rn's noise is all there is at n, and only B8 reads it.
         let netlist = parse(&format!(
@@ -324,34 +335,30 @@ fn small_signal_analyses_around_a_periodic_state_integrate_an_idt() {
             shapes(call),
             call.of("V(n)", 0.0)
         ));
-        let request = |name: &str| {
-            PacConfig::new()
-                .with_fundamental(F0)
-                .with_sweep(offset, offset, 1)
-                .with_sweep_type(PacSweepType::Linear)
-                .with_sidebands(-1, 1)
-                .with_input_source("V1")
-                .with_output_node(name)
-        };
         let shooting = engine
             .run_pss_operating_point_with_abort(&netlist, pss(), &NoAbort)
             .unwrap();
         let balance = engine.run_hb(&netlist, hb()).unwrap().operating_point;
-        let s = Complex64::new(0.0, TAU * offset);
+        let s = Complex64::new(0.0, TAU * OFFSET);
         for (name, expected) in [("free", 1e3 / s), ("loop", 1e3 / (1e3 + s))] {
             for (label, analysis) in [
                 (
                     "PSS",
                     engine.run_pac_from_pss_with_abort(
                         &netlist,
-                        request(name),
+                        pac("V1", name),
                         &shooting,
                         &NoAbort,
                     ),
                 ),
                 (
                     "HB",
-                    engine.run_pac_from_hb_with_abort(&netlist, request(name), &balance, &NoAbort),
+                    engine.run_pac_from_hb_with_abort(
+                        &netlist,
+                        pac("V1", name),
+                        &balance,
+                        &NoAbort,
+                    ),
                 ),
             ] {
                 let gain = analysis
@@ -372,7 +379,7 @@ fn small_signal_analyses_around_a_periodic_state_integrate_an_idt() {
                 "PSS",
                 engine.run_pnoise_from_pss_with_abort(
                     &netlist,
-                    &[offset],
+                    &[OFFSET],
                     "noisy",
                     None,
                     None,
@@ -385,7 +392,7 @@ fn small_signal_analyses_around_a_periodic_state_integrate_an_idt() {
                 "HB",
                 engine.run_pnoise_from_hb_with_abort(
                     &netlist,
-                    &[offset],
+                    &[OFFSET],
                     "noisy",
                     None,
                     None,
@@ -476,7 +483,6 @@ fn refusals(law: &str) -> [(&'static str, String); 4] {
 fn an_idt_that_grows_stops_a_periodic_analysis() {
     for call in CALLS {
         for (label, refusal) in refusals(&format!("1000*{}", call.of("V(a)", 0.0))) {
-            println!("{call:?} {label}: {refusal}");
             assert!(
                 refusal.contains("B1") && !refusal.contains("__"),
                 "{call:?} {label}: {refusal}"
@@ -506,6 +512,25 @@ fn event_shooting_keeps_the_constant_of_an_idt_and_its_node_to_itself() {
     );
     let engine = Engine::default();
     let seed = dc_seed(&engine, &netlist);
+    let point = engine
+        .run_pss_operating_point_with_abort(&netlist, pss(), &NoAbort)
+        .unwrap();
+    let request = pac("V1", "free");
+    let reltol = request.reltol;
+    let response = engine
+        .run_pac_from_pss_with_abort(&netlist, request, &point, &NoAbort)
+        .unwrap()
+        .result;
+    no_private_names(response.node_names.iter().chain(&response.branch_names));
+    let gain = response.conversion_matrix.get(0, 0, 0).unwrap();
+    let expected = 1e3 / Complex64::new(0.0, TAU * OFFSET);
+    // The analysis refines its mesh until the answer is settled to RELTOL.
+    assert!((gain - expected).norm() < reltol * expected.norm());
+    let row = index(&response.node_names, "free");
+    assert_eq!(
+        response.get_sideband_data(0, 0).unwrap().node_voltages[row],
+        gain
+    );
     let shape = &steady_shapes()[0];
     for analysis in [
         engine.run_pss(&netlist, pss()).unwrap(),

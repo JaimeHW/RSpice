@@ -1609,6 +1609,16 @@ impl CircuitData {
             .min()
     }
 
+    /// Whether `name` is the private node of an `idt()` or one of the
+    /// elements that integrate on it, and so no signal of the deck.
+    pub(crate) fn holds_integral(&self, name: &str) -> bool {
+        self.integral_nodes.iter().any(|integral| {
+            std::iter::once(&integral.node)
+                .chain(&integral.elements)
+                .any(|own| own.eq_ignore_ascii_case(name))
+        })
+    }
+
     /// Get node names sorted by their node index (1, 2, 3, ...)
     /// Returns a Vec where index i contains the name of node (i+1)
     /// This is useful for waveform output labels like V(N001), V(N002)

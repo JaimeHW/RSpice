@@ -489,14 +489,25 @@ impl Engine {
         if let SmallSignalPeriod::Held(period, held) = &fine {
             period.refuse_moving_crossings(circuit, &frequencies, *held)?;
         }
+        // The unknowns the result shows, each with its name: all but those
+        // that hold the integral of an `idt()`.
+        let shown = |names: &[String], first: usize| -> (Vec<usize>, Vec<String>) {
+            (first..)
+                .zip(names)
+                .filter(|(_, name)| !circuit.holds_integral(name))
+                .map(|(unknown, name)| (unknown, name.clone()))
+                .unzip()
+        };
+        let (nodes, shown_nodes) = shown(&node_names, 0);
+        let (branches, shown_branches) = shown(&branch_names, num_nodes);
         let mut result = if output.is_some() {
             PacResult::new(
                 config.fundamental_freq,
                 frequencies.clone(),
                 config.sideband_min,
                 config.sideband_max,
-                node_names.clone(),
-                branch_names.clone(),
+                shown_nodes,
+                shown_branches,
             )
         } else {
             PacResult::new_without_conversion_matrix(
@@ -504,8 +515,8 @@ impl Engine {
                 frequencies.clone(),
                 config.sideband_min,
                 config.sideband_max,
-                node_names.clone(),
-                branch_names.clone(),
+                shown_nodes,
+                shown_branches,
             )
         }
         .map_err(|error| SimulationError::Circuit(error.to_string()))?;
@@ -552,17 +563,12 @@ impl Engine {
                         "PAC result is missing frequency {index}, sideband {k}"
                     ))
                 })?;
-                for (node, value) in values.iter().take(num_nodes).enumerate() {
-                    data.set_voltage(node, *value)
+                for (node, &unknown) in nodes.iter().enumerate() {
+                    data.set_voltage(node, values[unknown])
                         .map_err(|error| SimulationError::Circuit(error.to_string()))?;
                 }
-                for (branch, value) in values
-                    .iter()
-                    .skip(num_nodes)
-                    .take(branch_names.len())
-                    .enumerate()
-                {
-                    data.set_current(branch, *value)
+                for (branch, &unknown) in branches.iter().enumerate() {
+                    data.set_current(branch, values[unknown])
                         .map_err(|error| SimulationError::Circuit(error.to_string()))?;
                 }
             }

@@ -1714,22 +1714,13 @@ impl Certified {
         // unknowns after an omitted digital port. A bridged output has an
         // analog trace and stays visible.
         let kinds = image.circuit.instance_unknown_kinds();
-        // The private node of an `idt()` and the currents of its elements are
-        // no signals of the deck.
-        let private = |name: &str| {
-            image.circuit.integral_nodes.iter().any(|integral| {
-                std::iter::once(&integral.node)
-                    .chain(&integral.elements)
-                    .any(|own| own.eq_ignore_ascii_case(name))
-            })
-        };
         for (index, (name, trace)) in waveform
             .node_names
             .iter()
             .zip(&waveform.voltages)
             .enumerate()
         {
-            if private(name)
+            if image.circuit.holds_integral(name)
                 || (trace.is_empty() && image.circuit.event_only_net_kind(index + 1).is_some())
             {
                 continue;
@@ -1755,7 +1746,7 @@ impl Certified {
             .branch_names
             .iter()
             .zip(&waveform.branch_currents)
-            .filter(|(name, trace)| !trace.is_empty() && !private(name))
+            .filter(|(name, trace)| !trace.is_empty() && !image.circuit.holds_integral(name))
             .map(|(name, trace)| (name.clone(), sampled(trace)))
             .unzip();
         result.branch_names = branch_names;
