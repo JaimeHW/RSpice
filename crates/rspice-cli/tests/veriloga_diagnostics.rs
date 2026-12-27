@@ -712,6 +712,99 @@ fn documented_bus_example_runs_with_its_header_and_supply() {
 }
 
 #[test]
+fn sv_pwm_tracks_absolute_clock_edges_and_loaded_pin_voltage() {
+    let root = common::test_dir("sv_pwm_load");
+    std::fs::write(
+        root.join("pwm.sv"),
+        r#"`timescale 1ns/1ps
+module pwm(input logic clk, rst, input logic [1:0] duty, output logic gate);
+  logic [1:0] count;
+  always @(posedge clk)
+    if (rst) count <= '0;
+    else count <= count + 1'b1;
+  always @* gate = !rst && (count < duty);
+endmodule"#,
+    )
+    .unwrap();
+    for capacitive in [false, true] {
+        let load = if capacitive { "C1 gate 0 51p" } else { "" };
+        let deck = format!(
+            r#"SV PWM load
+.param vcc=1.8
+.hdl "pwm.sv"
+Vclk clk 0 pulse(0 1.8 4.5n 1n 1n 4n 10n)
+Vrst rst 0 pulse(1.8 0 9.5n 1n 1n 100n 200n)
+Vhi hi 0 1.8
+Vlo lo 0 0
+X1 clk rst hi lo gate pwm
+R1 gate 0 1k
+{load}
+.tran 20p 62n 0 20p
+.end"#
+        );
+        std::fs::write(root.join("pwm.cir"), deck).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(&root)
+            .args([
+                "--isolated",
+                "run",
+                "pwm.cir",
+                "--no-store",
+                "-f",
+                "csv",
+                "-o",
+                "pin.csv",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let csv = std::fs::read_to_string(root.join("pin.csv")).unwrap();
+        let time = common::csv_column(&csv, "time");
+        let gate = common::csv_column(&csv, "D(GATE)");
+        let volts = common::csv_column(&csv, "V(GATE)");
+        // Reset releases at 10 ns. Rising clock edges at 15, 25, 35 and
+        // 45 ns advance the counter through 1, 2, 3 and 0. Duty is 2.
+        let edges = [10.0, 25.0, 45.0];
+        let high = 1.8 * 1000.0 / 1020.0;
+        let mut transitions = Vec::new();
+        for (i, &seconds) in time.iter().enumerate() {
+            let ns = seconds * 1e9;
+            if i > 0 && gate[i] != gate[i - 1] {
+                transitions.push(ns);
+            }
+            // The 20 ohm driver in parallel with 1k gives exactly 1 ns
+            // with 51 pF. Sum the three signed step responses.
+            if capacitive {
+                let step = |start: f64| -(start - ns).min(0.0).exp_m1();
+                let expected = high * (step(10.0) - step(25.0) + step(45.0));
+                assert!(
+                    (volts[i] - expected).abs() < 1e-4,
+                    "RC at {ns} ns: {}",
+                    volts[i]
+                );
+            } else if edges.iter().all(|&edge| (ns - edge).abs() > 0.05) {
+                let on = (10.0..25.0).contains(&ns) || ns >= 45.0;
+                let expected = if on { high } else { 0.0 };
+                assert_eq!(gate[i], u8::from(on) as f64);
+                assert!(
+                    (volts[i] - expected).abs() < 1e-9,
+                    "pin at {ns} ns: {}",
+                    volts[i]
+                );
+            }
+        }
+        assert!(time.last().is_some_and(|&t| t >= 61.99e-9));
+        assert_eq!(transitions.len(), edges.len());
+        for (edge, expected) in transitions.into_iter().zip(edges) {
+            assert!(
+                (edge - expected).abs() < 0.001,
+                "{edge} ns vs {expected} ns"
+            );
+        }
+    }
+}
+
+#[test]
 fn analog_monitor_matches_accepted_string_and_integer_changes() {
     let root = common::test_dir("analog_monitor_strings");
     std::fs::write(
