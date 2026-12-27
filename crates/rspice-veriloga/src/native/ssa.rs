@@ -2578,6 +2578,7 @@ impl ProgramLowerer {
         program.validate_dependency_metadata()?;
 
         let mut stack: Vec<ValueId> = Vec::with_capacity(program.max_stack_depth());
+        let mut saved = Vec::new();
         let mut observed_maximum_depth = 0;
         for op in program.ops().iter().copied() {
             let (pop_count, push_count) = native_op_stack_effect(&op);
@@ -2603,7 +2604,20 @@ impl ProgramLowerer {
                         .into(),
                     })?;
             let operands = stack.split_off(operand_start).into_boxed_slice();
-            let result = if let NativeOp::LoadPackedVariableDyn {
+            let result = if let NativeOp::Recall(distance) = op {
+                saved
+                    .len()
+                    .checked_sub(distance)
+                    .and_then(|i| saved.get(i))
+                    .copied()
+                    .ok_or_else(|| JitError::Verifier {
+                        model: MODEL.into(),
+                        detail: "postfix reference has no preceding definition".into(),
+                    })?
+            } else if op == NativeOp::SaveTop {
+                saved.push(operands[0]);
+                operands[0]
+            } else if let NativeOp::LoadPackedVariableDyn {
                 base,
                 validity_base,
                 len,
@@ -4555,6 +4569,27 @@ mod tests {
             &Terminator::Return(ValueId(4))
         );
         assert_eq!(lowered.maximum_stack_depth(), 2);
+    }
+
+    #[test]
+    fn postfix_references_bind_existing_values_in_the_same_program() {
+        use NativeOp::*;
+        let lifted = Program::lower(&program(
+            vec![Const(2.), SaveTop, Const(3.), SaveTop, Mul, Recall(2), Add],
+            2,
+        ))
+        .unwrap();
+        assert_eq!(lifted.instructions().len(), 4);
+        assert_eq!(
+            lifted.instructions()[3].operands(),
+            &[ValueId(2), ValueId(0)]
+        );
+        for distance in [0, 2, usize::MAX] {
+            assert!(
+                Program::lower(&program(vec![Const(2.), SaveTop, Recall(distance), Add], 2,))
+                    .is_err()
+            );
+        }
     }
 
     #[test]

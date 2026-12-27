@@ -81,10 +81,18 @@ pub(super) fn mark(
 /// The postfix lift has already validated these stack effects.
 pub(super) fn mark_postfix(ops: &mut [NativeOp], variables: &[SmolStr]) {
     let mut stack = Vec::new();
+    let mut saved = Vec::new();
     for op in ops {
         let (pops, pushes) = native_op_stack_effect(op);
         let start = stack.len() - pops;
-        let marked = mark(op, variables, |i| stack[start + i]);
+        let marked = match *op {
+            NativeOp::SaveTop => {
+                saved.push(stack[start]);
+                stack[start]
+            }
+            NativeOp::Recall(distance) => saved[saved.len() - distance],
+            _ => mark(op, variables, |i| stack[start + i]),
+        };
         stack.truncate(start);
         stack.resize(start + pushes, marked);
     }

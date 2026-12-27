@@ -1272,6 +1272,9 @@ impl FunctionCompiler {
                             self.emit_extremum_const_lhs(op, value)?
                         }
                         NativeOp::UnaryMath(op) => self.emit_unary_math(op)?,
+                        NativeOp::SaveTop | NativeOp::Recall(_) => {
+                            unreachable!("resolved by postfix lift")
+                        }
                         NativeOp::BinaryMath(op) => self.emit_binary_math(op)?,
                         NativeOp::SpiceCall(call) => self.emit_spice_call(call)?,
                         NativeOp::SumProductsDiv(_)

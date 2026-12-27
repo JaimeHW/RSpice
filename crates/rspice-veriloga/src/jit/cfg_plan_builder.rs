@@ -2366,6 +2366,38 @@ endmodule
     }
 
     #[test]
+    fn postfix_third_derivatives_share_repeated_arithmetic_before_ssa() {
+        use crate::jit::{expr::NativeOp, plan_program::PlanProgram, ssa::Program};
+        let report = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(
+                "module m(p,q); inout p,q; electrical p,q; real x;
+                 analog begin x=V(p)+0.125*V(q)+ddt(V(p)-V(q));
+                   I(p)<+ddx(ddx(pow(1.25+x,0.125+x),V(p)),V(p));
+                 end endmodule",
+                None,
+            )
+            .unwrap();
+        let plan = build_model_plan_with_canonical_ir(&report.model, &report.canonical_ir).unwrap();
+        assert!(plan.jacobians.iter().any(|row| !row.is_empty()));
+        for p in plan.jacobians.iter().flatten() {
+            let PlanProgram::Postfix(p) = p else {
+                panic!("postfix entry")
+            };
+            let ops = p.ops();
+            // Unfolding the tree cost over a million ops per derivative.
+            assert!(ops.contains(&NativeOp::SaveTop));
+            assert!(ops.len() < 32_768, "{} postfix ops", ops.len());
+            let executable = Program::lower_executable(p).unwrap();
+            assert!(
+                executable
+                    .instructions()
+                    .iter()
+                    .any(|i| matches!(i.op(), NativeOp::TangentProduct(_)))
+            );
+        }
+    }
+
+    #[test]
     fn dynamic_ddx_tangent_products_reach_both_executable_routes() {
         use crate::jit::{expr::NativeOp, plan_program::PlanProgram};
 

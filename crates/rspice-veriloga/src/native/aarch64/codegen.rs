@@ -1742,6 +1742,7 @@ impl FunctionCompiler {
                 self.emit_extremum(prepared, extremum, Some(value), true)?
             }
             NativeOp::UnaryMath(math) => self.emit_unary_math(prepared, math)?,
+            NativeOp::SaveTop | NativeOp::Recall(_) => unreachable!("resolved by postfix lift"),
             NativeOp::BinaryMath(math) => self.emit_binary_math(prepared, math)?,
             NativeOp::SpiceCall(call) => self.emit_spice_call(prepared, call)?,
             NativeOp::SumProductsDiv(_)

@@ -7,7 +7,10 @@
 
 use super::*;
 use crate::ast::BinaryOp;
-use crate::ir::arena::{ExprArena, Heavy, IrUnaryOp, NameId, Node, NodeId as AlgebraId, visit};
+use crate::ir::arena::{
+    ArithmeticSharing, ExprArena, Heavy, IrUnaryOp, NameId, Node, NodeId as AlgebraId,
+    for_each_child,
+};
 use crate::ir::autodiff::differentiate_with_variable_derivatives;
 use crate::ir::{AbsDelaySiteId, IrFunction};
 use std::collections::HashSet;
@@ -278,11 +281,18 @@ impl Algebra {
     ) -> JitResult<AlgebraId> {
         for &axis in axes {
             let mut names = HashSet::new();
-            visit(&self.arena, root, &mut |node| {
+            let mut seen = rustc_hash::FxHashSet::default();
+            let mut pending = vec![root];
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let node = self.arena.node(id);
                 if let Node::Var(name) = node {
                     names.insert(*name);
                 }
-            });
+                for_each_child(&self.arena, node, &mut |child| pending.push(child));
+            }
             let mut names = names.into_iter().collect::<Vec<_>>();
             names.sort_by_key(|name| name.index());
             let mut derivatives = HashMap::new();
@@ -298,6 +308,48 @@ impl Algebra {
     }
 
     fn emit(&self, lowerer: &mut MirEquationLowerer<'_, '_>, id: AlgebraId) -> JitResult<()> {
+        // The algebra names opaque MIR leaves as variables. Only admit
+        // stable scalar reads; an opaque leaf can evaluate a stateful call
+        // or a checked array access, and a guard can lower another graph.
+        let mut aliases = if self.root.is_some()
+            && self.guard.is_none()
+            && self.leaves.values().all(|leaf| {
+                matches!(
+                    lowerer.expression(leaf.expression).map(|expr| &expr.kind),
+                    Ok(HirExprKind::Identifier { .. }
+                        | HirExprKind::BranchAccess { .. }
+                        | HirExprKind::NamedBranchAccess { .. })
+                )
+            }) {
+            ArithmeticSharing::prepare(&self.arena, id).unwrap_or_default()
+        } else {
+            ArithmeticSharing::default()
+        };
+        self.emit_shared(lowerer, id, &mut aliases)
+    }
+
+    fn emit_shared(
+        &self,
+        lowerer: &mut MirEquationLowerer<'_, '_>,
+        id: AlgebraId,
+        aliases: &mut ArithmeticSharing,
+    ) -> JitResult<()> {
+        if let Some(distance) = aliases.distance(id) {
+            return lowerer.push(NativeOp::Recall(distance));
+        }
+        self.emit_node(lowerer, id, aliases)?;
+        if aliases.remember(id).is_some() {
+            lowerer.ops.push(NativeOp::SaveTop);
+        }
+        Ok(())
+    }
+
+    fn emit_node(
+        &self,
+        lowerer: &mut MirEquationLowerer<'_, '_>,
+        id: AlgebraId,
+        aliases: &mut ArithmeticSharing,
+    ) -> JitResult<()> {
         match *self.arena.node(id) {
             Node::Const(value) => lowerer.push(NativeOp::Const(value)),
             Node::Var(name) => {
@@ -314,7 +366,7 @@ impl Algebra {
                 lowerer.lower_opaque_mixed_derivative(leaf.expression, &leaf.axes)
             }
             Node::FreezeDerivative(inner) => {
-                lowerer.lower_frozen_derivative(|this| self.emit(this, inner))
+                lowerer.lower_frozen_derivative(|this| self.emit_shared(this, inner, aliases))
             }
             Node::TableGrid {
                 table,
@@ -323,7 +375,7 @@ impl Algebra {
             } => {
                 let inputs = self.arena.call_args(args);
                 for &input in inputs {
-                    self.emit(lowerer, input)?;
+                    self.emit_shared(lowerer, input, aliases)?;
                 }
                 lowerer.append_grid(
                     self.table_slots[table.index() as usize],
@@ -332,7 +384,7 @@ impl Algebra {
                 )
             }
             Node::TableLookup { input, table } => {
-                self.emit(lowerer, input)?;
+                self.emit_shared(lowerer, input, aliases)?;
                 lowerer.append_unary(NativeOp::TableLookup(
                     self.table_slots[table.index() as usize],
                 ))
@@ -343,8 +395,8 @@ impl Algebra {
                 table,
                 order,
             } => {
-                self.emit(lowerer, input)?;
-                self.emit(lowerer, input_derivative)?;
+                self.emit_shared(lowerer, input, aliases)?;
+                self.emit_shared(lowerer, input_derivative, aliases)?;
                 lowerer.pop_binary("mixed table derivative action")?;
                 lowerer.ops.push(NativeOp::TableDerivativeApply(
                     self.table_slots[table.index() as usize],
@@ -353,7 +405,7 @@ impl Algebra {
                 Ok(())
             }
             Node::ArrayIndex { operand, bounds } => {
-                self.emit(lowerer, operand)?;
+                self.emit_shared(lowerer, operand, aliases)?;
                 let bounds = self.arena.array_index(bounds);
                 lowerer.append_unary(NativeOp::CheckedArrayIndex {
                     lower: bounds.lower,
@@ -361,7 +413,7 @@ impl Algebra {
                 })
             }
             Node::Unary(op, inner) => {
-                self.emit(lowerer, inner)?;
+                self.emit_shared(lowerer, inner, aliases)?;
                 match op {
                     IrUnaryOp::Pos | IrUnaryOp::ToReal => Ok(()),
                     IrUnaryOp::Neg => lowerer.append_unary(NativeOp::Neg),
@@ -374,8 +426,8 @@ impl Algebra {
                 }
             }
             Node::Binary(op, left, right) => {
-                self.emit(lowerer, left)?;
-                self.emit(lowerer, right)?;
+                self.emit_shared(lowerer, left, aliases)?;
+                self.emit_shared(lowerer, right, aliases)?;
                 let name = format!("{op:?}");
                 match op {
                     BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
@@ -402,22 +454,27 @@ impl Algebra {
                 // A right-nested chain emits in a loop, in the order emitting
                 // each arm's else-branch in turn would.
                 let (arms, tail) = self.arena.conditional_chain(id);
+                let enclosing = aliases.checkpoint();
                 for &(_, condition, then_expr) in &arms {
-                    self.emit(lowerer, condition)?;
-                    self.emit(lowerer, then_expr)?;
+                    self.emit_shared(lowerer, condition, aliases)?;
+                    let mark = aliases.checkpoint();
+                    self.emit_shared(lowerer, then_expr, aliases)?;
+                    aliases.restore(mark);
                 }
-                self.emit(lowerer, tail)?;
+                self.emit_shared(lowerer, tail, aliases)?;
+                // The right-nested conditions belong to their else arms.
+                aliases.restore(enclosing);
                 arms.iter().try_for_each(|_| lowerer.append_ifelse())
             }
             Node::Call { func, a, b, .. } => {
                 let args = a.into_iter().chain(b).collect::<Vec<_>>();
-                self.emit_call(lowerer, func, &args)
+                self.emit_call(lowerer, func, &args, aliases)
             }
             Node::CallSpilled { func, args } => {
-                self.emit_call(lowerer, func, self.arena.call_args(args))
+                self.emit_call(lowerer, func, self.arena.call_args(args), aliases)
             }
             Node::Limexp(inner) => {
-                self.emit(lowerer, inner)?;
+                self.emit_shared(lowerer, inner, aliases)?;
                 lowerer.append_unary(NativeOp::UnaryMath(UnaryMathOp::Limexp))
             }
             Node::Heavy(_, payload) => match self.arena.heavy(payload) {
@@ -435,12 +492,12 @@ impl Algebra {
                     let slot = lowerer.limits.canonical_absdelay_slot(id).ok_or_else(|| {
                         lowerer.unsupported(format!("absdelay mixed derivative slot {id}"))
                     })?;
-                    self.emit(lowerer, *input)?;
-                    self.emit(lowerer, *input_derivative)?;
-                    self.emit(lowerer, *delay_time)?;
-                    self.emit(lowerer, *delay_derivative)?;
+                    self.emit_shared(lowerer, *input, aliases)?;
+                    self.emit_shared(lowerer, *input_derivative, aliases)?;
+                    self.emit_shared(lowerer, *delay_time, aliases)?;
+                    self.emit_shared(lowerer, *delay_derivative, aliases)?;
                     if let Some(maximum) = max_delay {
-                        self.emit(lowerer, *maximum)?;
+                        self.emit_shared(lowerer, *maximum, aliases)?;
                     }
                     let count = if max_delay.is_some() { 5 } else { 4 };
                     require_stack(
@@ -488,9 +545,10 @@ impl Algebra {
         lowerer: &mut MirEquationLowerer<'_, '_>,
         function: IrFunction,
         args: &[AlgebraId],
+        aliases: &mut ArithmeticSharing,
     ) -> JitResult<()> {
         for &arg in args {
-            self.emit(lowerer, arg)?;
+            self.emit_shared(lowerer, arg, aliases)?;
         }
         let unary = match function {
             IrFunction::Abs => return lowerer.append_unary(NativeOp::Abs),

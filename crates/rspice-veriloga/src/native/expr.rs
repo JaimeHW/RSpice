@@ -461,6 +461,12 @@ pub(crate) enum NativeOp {
     /// A numeric guard on a derivative must keep its physical truth value
     /// while the AC tape isolates individual tangent contributions.
     TangentCompare(CompareOp),
+    /// Postfix-only aliases for a repeated expression. The SSA lift binds
+    /// the current result once, then reuses its value ID without emitting
+    /// a load or store. Counting back from the latest save lets complete
+    /// postfix programs concatenate without renumbering.
+    SaveTop,
+    Recall(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9532,6 +9538,8 @@ fn is_parameter_default_op(op: &NativeOp) -> bool {
     matches!(
         op,
         NativeOp::Const(_)
+            | NativeOp::SaveTop
+            | NativeOp::Recall(_)
             | NativeOp::LoadParam(_)
             | NativeOp::LoadParamGiven(_)
             | NativeOp::LoadPortConnected(_)
@@ -9644,6 +9652,8 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::SumProductsDiv(_) => "SumProductsDiv",
         NativeOp::TangentProduct(_) => "TangentProduct",
         NativeOp::TangentCompare(_) => "TangentCompare",
+        NativeOp::SaveTop => "SaveTop",
+        NativeOp::Recall(_) => "Recall",
         NativeOp::CheckedValue => "CheckedValue",
         NativeOp::CheckedTangent => "CheckedTangent",
         NativeOp::DiscreteValue => "DiscreteValue",
@@ -10611,6 +10621,8 @@ fn compute_native_max_stack_depth(
 
 pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
     match op {
+        NativeOp::SaveTop => (1, 1),
+        NativeOp::Recall(_) => (0, 1),
         NativeOp::RecordAnalogCounter => (4, 1),
         NativeOp::SystemCall { operands, .. } => (usize::from(*operands), 1),
         NativeOp::TableGrid { dimensions, .. } => (usize::from(*dimensions), 1),

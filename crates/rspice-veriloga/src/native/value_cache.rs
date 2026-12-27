@@ -140,7 +140,8 @@ fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
         TangentProduct(product) => return product.hash(hasher),
         Const(x) | AddConst(x) | SubConst(x) | MulConst(x) | DivConst(x) | SubFromConst(x)
         | DivFromConst(x) => return x.to_bits().hash(hasher),
-        LoadParam(i)
+        Recall(i)
+        | LoadParam(i)
         | LoadParamGiven(i)
         | LoadPortConnected(i)
         | LoadCurrent(i)
@@ -199,7 +200,8 @@ fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
             }
             return;
         }
-        Add
+        SaveTop
+        | Add
         | Sub
         | Mul
         | Div

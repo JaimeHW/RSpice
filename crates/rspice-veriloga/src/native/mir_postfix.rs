@@ -264,7 +264,7 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
         // when its fallback was selected, leaving the assigned slot at
         // zero. Follow the same guarded edges as the executable while
         // still evaluating every selected operation in the walk's scalar.
-        if program.needs_guarded_conditionals() {
+        if program.needs_guarded_conditionals() || program.ops().contains(&NativeOp::SaveTop) {
             let guarded = ssa::Program::lower_executable(program)
                 .map_err(|_| self.refuse(PostfixRefusal::Malformed("guarded-conditional")))?;
             return self.run_blocks(&guarded);
@@ -414,6 +414,7 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
     fn step(&mut self, stack: &mut Vec<S>, op: NativeOp) -> Result<(), PostfixRefusal> {
         let name = native_op_name(&op);
         match op {
+            NativeOp::SaveTop | NativeOp::Recall(_) => return Err(PostfixRefusal::Malformed(name)),
             NativeOp::TangentProduct(product) => {
                 use crate::small_signal::Product;
                 return self.step(

@@ -4507,25 +4507,53 @@ endmodule
 
     #[test]
     fn wasm_tangent_products_reach_the_active_measurement_tape() {
+        let bias = 0.75_f64;
+        let square = bias.tanh().powi(2);
+        check_tangent_products("tanh(x)", bias, 2. * (1. - square) * (3. * square - 1.));
+
+        // A variable exponent makes the third derivative reuse many
+        // intermediates, including products of dynamic tangents.
+        let a = 1.25 + bias;
+        let b = 0.125 + bias;
+        let first = a.ln() + b / a;
+        let second = 2. / a - b / a.powi(2);
+        let third = -3. / a.powi(2) + 2. * b / a.powi(3);
+        check_tangent_products(
+            "pow(1.25+x,0.125+x)",
+            bias,
+            a.powf(b) * (first.powi(3) + 3. * first * second + third),
+        );
+    }
+
+    fn check_tangent_products(expr: &str, bias: f64, third: f64) {
         use super::abi::FRAME_RESULT_OFFSET;
         use crate::small_signal::{
             Replay, Run, Seed, SmallSignalDynamics, SmallSignalModel, Transfer,
         };
 
-        let source = "module product(p); inout p; electrical p; real x;
-            analog begin x=V(p)+ddt(V(p)); I(p)<+ddx(ddx(tanh(x),V(p)),V(p)); end endmodule";
+        let source = &format!(
+            "module product(p); inout p; electrical p; real x;
+            analog begin x=V(p)+ddt(V(p));
+              I(p)<+ (V(p)>-1 ? ddx(ddx({expr},V(p)),V(p)) : 3*V(p));
+            end endmodule"
+        );
         let model = VerilogACompiler::new(CompilerOptions::default())
             .compile(source)
             .unwrap();
         let probe = crate::ir::cut_probe_slot(&model.variable_names).unwrap();
-        let bias = 0.75_f64;
-        let square = bias.tanh().powi(2);
-        let third = 2. * (1. - square) * (3. * square - 1.);
         for postfix in [false, true] {
             let mut h = FusedKernelHarness::for_source_with_plan(source, "product", postfix);
             h.reset();
-            h.write_f64(FusedKernelHarness::VOLTAGES as usize, bias);
             let jacobian = h.jacobian_export(0, 0);
+            // The power's base is negative here. No shared intermediate
+            // may force its checked derivative out of the inactive arm.
+            h.write_f64(FusedKernelHarness::VOLTAGES as usize, -2.);
+            h.call_assignments();
+            h.call_prelude();
+            assert_eq!(h.call(&jacobian), 0);
+            assert_eq!(h.read_f64(FRAME_RESULT_OFFSET as usize), 3.);
+            h.reset();
+            h.write_f64(FusedKernelHarness::VOLTAGES as usize, bias);
             h.store.data_mut().context_mut().analysis_type = 1;
             let mut replay = Replay::default();
             let mut run = |seed| {
@@ -4571,7 +4599,7 @@ endmodule
                 .unwrap();
             assert!(
                 (y.0 + 2. * third).abs() < 1e-12 && (y.1 - 2. * third).abs() < 1e-12,
-                "postfix={postfix}: {y:?}"
+                "{expr}, postfix={postfix}: {y:?}"
             );
         }
     }
