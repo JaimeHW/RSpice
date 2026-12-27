@@ -459,6 +459,16 @@ pub struct JfetParams {
     pub mesa_phib1: Value,
     /// MESA series resistance coefficients `RTC1` and `RTC2` (1/K and 1/K²).
     pub mesa_rtc: [Value; 2],
+    /// MESA reference temperature for mobility `TMU` (K).
+    pub mesa_tmu: Value,
+    /// MESA mobility exponents `XTM0`, `XTM1` and `XTM2`.
+    pub mesa_xtm: [Value; 3],
+    /// MESA additional mobility terms `MU1` and `MU2`.
+    pub mesa_mu_secondary: [Value; 2],
+    /// MESA ideality coefficients `TETA0` and `TETA1` (K).
+    pub mesa_teta: [Value; 2],
+    /// MESA channel-length modulation temperature `TLAMBDA` (K).
+    pub mesa_tlambda: Value,
     /// MESA/HFET G-R temperature coefficient `XCHI`.
     pub mesa_xchi: Value,
     /// MESA thickness parameter `DU`.

@@ -10903,7 +10903,7 @@ impl Engine {
                     jfet.set_analysis_temperature(self.config.temperature);
                     let [(rd, td), (rs, ts)] = jfet.mesfet_series_terms().ok_or_else(|| {
                         SimulationError::Circuit(format!(
-                            "Instance '{}' requires positive finite temperature-adjusted MESFET resistances (RTC1/RTC2)",
+                            "Instance '{}' has invalid temperature-adjusted MESA resistance or channel parameters (RTC1/RTC2, TMU, TETA0, TLAMBDA)",
                             element.name
                         ))
                     })?;

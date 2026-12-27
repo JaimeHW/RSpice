@@ -21,6 +21,7 @@ pub(super) struct MesaChannel {
     pub vt: Value,
     pub eta: Value,
     pub vto: Value,
+    pub mu: Value,
     pub rsi: Value,
     pub rt: Value,
     pub saturation_rsi: Value,
@@ -37,7 +38,7 @@ impl Jfet {
     }
 
     /// External RD and RS with optional absolute noise temperatures (TD, TS).
-    /// Check RDI and RSI as well since they use the same factors internally.
+    /// At setup, validate the internal resistance and transport terms too.
     #[doc(hidden)]
     pub fn mesfet_series_terms(&self) -> Option<[(Value, Option<Value>); 2]> {
         let p = &self.params;
@@ -45,6 +46,17 @@ impl Jfet {
             return Some([(p.rd, None), (p.rs, None)]);
         }
         let (_, ts, td) = self.resolved_temperatures(self.analysis_temperature());
+        let channel = self.mesa_channel(ts, td);
+        if p.mesa_tmu <= 0.0
+            || p.mesa_teta[0] == 0.0
+            || !channel.vto.is_finite()
+            || !channel.eta.is_finite()
+            || !channel.mu.is_finite()
+            || channel.mu <= 0.0
+            || !self.mesa_ac_lambda(ts, None).is_finite()
+        {
+            return None;
+        }
         let scale = |r, ri, temp| {
             let re = self.mesa_resistance(r, temp);
             let internal = self.mesa_resistance(ri, temp);
@@ -57,13 +69,44 @@ impl Jfet {
         ])
     }
 
+    fn mesa_mobility(&self, ts: Value) -> Value {
+        let p = &self.params;
+        let [x0, x1, x2] = p.mesa_xtm;
+        let [mu1, mu2] = p.mesa_mu_secondary;
+        let scale = |mu: Value, ratio: Value, exponent: Value| {
+            if mu == 0.0 || exponent == 0.0 {
+                mu
+            } else {
+                mu * ratio.powf(exponent)
+            }
+        };
+        let impurity = scale(p.hfet_mu, ts / p.mesa_tmu, x0);
+        if mu1 == 0.0 && mu2 == 0.0 {
+            return impurity;
+        }
+        let optical = scale(mu1, p.mesa_tmu / ts, x1) + scale(mu2, p.mesa_tmu / ts, x2);
+        if optical <= 0.0 {
+            return Value::NAN;
+        }
+        // Matthiessen's rule, avoiding the product of two mobilities.
+        let (lo, hi) = if impurity < optical {
+            (impurity, optical)
+        } else {
+            (optical, impurity)
+        };
+        lo / (1.0 + lo / hi)
+    }
+
     pub(super) fn mesa_channel(&self, ts: Value, td: Value) -> MesaChannel {
         let p = &self.params;
         let rsi = self.mesa_resistance(p.hfet_rsi, ts);
         let rdi = self.mesa_resistance(p.hfet_rdi, td);
         MesaChannel {
             vt: self.thermal_voltage(ts).max(1e-12),
-            eta: p.eta.abs().max(1e-12),
+            eta: (p.eta * (1.0 + ts / p.mesa_teta[0]) + p.mesa_teta[1] / ts)
+                .abs()
+                .max(1e-12),
+            mu: self.mesa_mobility(ts),
             vto: self.jfet_type.polarity() * p.vto - p.hfet_kvto * (ts - p.tnom),
             rsi,
             rt: rsi + rdi,
@@ -100,7 +143,7 @@ impl Jfet {
             / (1.0 + Self::exp_limited((vgs - vto - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));
         let vgt = (vgs - vto) + sigma * vds;
 
-        let mu = (p.hfet_mu + p.mesa_theta * vgt).max(1e-12);
+        let mu = (channel.mu + p.mesa_theta * vgt).max(1e-12);
         let vl = (p.hfet_vs.max(1e-12) / mu * l).max(1e-30);
         let beta_inst = 2.0 * EPSILONGAAS * p.hfet_vs.max(1e-12) * p.mesa_zeta.max(1e-12) * w / d;
         let beta = beta_inst / (vpo + 3.0 * vl).max(1e-30);
@@ -174,7 +217,7 @@ impl Jfet {
         let s = Self::exp_limited((vgt0 - p.hfet_vsigmat) / vsigma);
         let sigma = p.sigma0.max(0.0) / (1.0 + s);
         let vgt = vgt0 + sigma * vds;
-        let mu = (p.hfet_mu + p.mesa_theta * vgt).max(1e-12);
+        let mu = (channel.mu + p.mesa_theta * vgt).max(1e-12);
         let vl = (p.hfet_vs.max(1e-12) / mu * l).max(1e-30);
         let beta_num = 2.0 * EPSILONGAAS * p.hfet_vs.max(1e-12) * p.mesa_zeta.max(1e-12) * w / d;
         let beta = beta_num / (vpo + 3.0 * vl).max(1e-30);
@@ -357,7 +400,7 @@ impl Jfet {
             return 0.0;
         }
 
-        let gchi0 = q_electron * w / l * p.hfet_mu.max(1e-12);
+        let gchi0 = q_electron * w / l * channel.mu.max(1e-12);
         let gchi = gchi0 * ns;
         let gch = gchi / (1.0 + gchi * rt);
         if !gch.is_finite() || gch <= 0.0 {
@@ -418,7 +461,7 @@ impl Jfet {
             .powf(p.hfet_gamma.max(1e-9));
         let q = (1.0 + c).powf(1.0 / p.hfet_gamma.max(1e-9));
         let ns = nsm / q;
-        let gchi0 = q_electron * w * p.hfet_mu.max(1e-12) / l;
+        let gchi0 = q_electron * w * channel.mu.max(1e-12) / l;
         let gchi = gchi0 * ns;
         let gch = gchi / (1.0 + gchi * rt);
         if !gch.is_finite() || gch <= 0.0 {
@@ -426,7 +469,7 @@ impl Jfet {
         }
 
         let gchim = gchi0 * nsm;
-        let vl = (p.hfet_vs.max(1e-12) / p.hfet_mu.max(1e-12) * l).max(1e-30);
+        let vl = (p.hfet_vs.max(1e-12) / channel.mu.max(1e-12) * l).max(1e-30);
         let h = (1.0 + 2.0 * gchim * channel.saturation_rsi + vgte * vgte / (vl * vl)).sqrt();
         let p_denom = 1.0 + gchim * rsi + h;
         let isatm = gchim * vgte / p_denom.max(1e-30);
@@ -559,7 +602,7 @@ impl Jfet {
             / (1.0 + Self::exp_limited((vgt0 - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));
         let vgt = vgt0 + sigma * vds_int;
 
-        let mu = (p.hfet_mu + p.mesa_theta * vgt).max(1e-12);
+        let mu = (channel.mu + p.mesa_theta * vgt).max(1e-12);
         let d = p.hfet_di.max(1e-12);
         let nd = p.mesa_nd.max(1e-30);
         let vpo = q_electron * nd * d * d / (2.0 * EPSILONGAAS);

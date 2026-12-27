@@ -576,9 +576,27 @@ impl Jfet {
             p.hfet_knmax = v;
         }
         if matches!(p.hfet_level, 2..=4) {
-            for (slot, key) in p.mesa_rtc.iter_mut().zip(["RTC1", "RTC2"]) {
+            for (slot, key) in p
+                .mesa_rtc
+                .iter_mut()
+                .zip(["RTC1", "RTC2"])
+                .chain(p.mesa_xtm.iter_mut().zip(["XTM0", "XTM1", "XTM2"]))
+                .chain(p.mesa_mu_secondary.iter_mut().zip(["MU1", "MU2"]))
+            {
                 if let Some(v) = params.get(key).copied().filter(|v| v.is_finite()) {
                     *slot = v;
+                }
+            }
+            // MESA's temperature parameters are entered in Celsius, including
+            // TETA1 which is zero kelvin only when omitted (mesamparam.c).
+            for (slot, key) in p
+                .mesa_teta
+                .iter_mut()
+                .zip(["TETA0", "TETA1"])
+                .chain([(&mut p.mesa_tmu, "TMU"), (&mut p.mesa_tlambda, "TLAMBDA")])
+            {
+                if let Some(v) = params.get(key).copied().filter(|v| v.is_finite()) {
+                    *slot = v + 273.15;
                 }
             }
         }

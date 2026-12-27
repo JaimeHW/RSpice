@@ -95,7 +95,7 @@ impl Jfet {
             return (cf.max(1e-18), cf.max(1e-18));
         }
 
-        let gchi0 = q_electron * w * p.hfet_mu.max(1e-12) / l;
+        let gchi0 = q_electron * w * channel.mu.max(1e-12) / l;
         let gchi = gchi0 * ns;
         let gch = gchi / (1.0 + gchi * rt);
         if !gch.is_finite() || gch <= 0.0 {
@@ -195,7 +195,7 @@ impl Jfet {
         let gamma = p.hfet_gamma.max(1e-9);
         let comp = (nsm / p.hfet_nmax.max(1e-30)).max(0.0).powf(gamma);
         let ns = nsm / (1.0 + comp).powf(1.0 / gamma);
-        let mu = p.hfet_mu.max(1e-12);
+        let mu = channel.mu.max(1e-12);
         let gchi0 = q_electron * w * mu / l;
         let gchi = gchi0 * ns;
         let gch = gchi / (1.0 + gchi * rt);

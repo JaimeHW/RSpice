@@ -1207,9 +1207,10 @@ impl Jfet {
 
     #[inline]
     pub(super) fn mesa_ac_lambda(&self, temp_k: Value, frequency_hz: Option<Value>) -> Value {
-        let lambda_lo = self.params.lambda;
+        let factor = 1.0 - temp_k / self.params.mesa_tlambda;
+        let lambda_lo = self.params.lambda * factor;
         let lambda_hi = if self.params.mesa_lambdahf.is_finite() {
-            self.params.mesa_lambdahf
+            self.params.mesa_lambdahf * factor
         } else {
             lambda_lo
         };

@@ -91,6 +91,34 @@ fn mesa_and_hfet_schottky_barriers_and_thermal_coefficients_match_ngspice46() {
 }
 
 #[test]
+fn mesa_mobility_ideality_and_modulation_match_ngspice46() {
+    // ngspice 46, OP and 1 GHz AC, with TS = 400.15 K. Level 2 also
+    // exercises the high-frequency side of the TLAMBDA adjustment.
+    for (level, id, bg) in [
+        (2, 1.95952382e-5, 4.49964860e-5),
+        (3, 4.13443976e-4, 1.29273063e-4),
+        (4, 3.07953097e-5, 4.11827308e-5),
+    ] {
+        let hf = if level == 2 {
+            "lambdahf=.285 flo=1e8 delfo=1e7"
+        } else {
+            ""
+        };
+        let net = Netlist::parse(&format!(
+            "* Mobility\nVd d 0 1\nVg g 0 .3 AC 1\nZ1 d g 0 H L=1u W=10u ts=127 td=47\n\
+             .model H NMF(level={level} vto=.13 mu=.23 eta=1.73 lambda=.115 ggr=0 {hf}\n\
+             + tmu=47 xtm0=-1.2 mu1=.18 mu2=.03 xtm1=.7 xtm2=.35 teta0=2000 teta1=-100 tlambda=1500)\n.end"
+        )).unwrap();
+        let [actual_id, _, gm, actual_bg] = zfet_terminals(&net);
+        assert!((actual_id + id).abs() < id * 1e-5, "{level}: {actual_id}");
+        assert!((actual_bg + bg).abs() < bg * 1e-5, "{level}: {actual_bg}");
+        if level == 2 {
+            assert!((gm + 1.77043252e-4).abs() < 2e-9, "{gm}");
+        }
+    }
+}
+
+#[test]
 fn mesa_resistors_follow_their_local_junction_temperatures() {
     let net = |level, params: &str| {
         Netlist::parse(&format!(
@@ -118,7 +146,14 @@ fn mesa_resistors_follow_their_local_junction_temperatures() {
     });
     let op = ng.run_dc_op(&net(4, thermal)).unwrap();
     assert!((op.branch_current_named("vd").unwrap() + 6.97689389e-5).abs() < 1e-9);
-    assert!(engine().run_dc_op(&net(3, "rsi=10 rtc1=-.1")).is_err());
+    for invalid in [
+        "rsi=10 rtc1=-.1",
+        "tmu=-273.15",
+        "teta0=-273.15",
+        "tlambda=-273.15",
+    ] {
+        assert!(engine().run_dc_op(&net(3, invalid)).is_err(), "{invalid}");
+    }
 }
 
 #[test]
