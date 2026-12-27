@@ -110,6 +110,33 @@ endmodule
 }
 
 #[test]
+fn a_conditional_inout_call_updates_static_storage_at_each_timer() {
+    let model = DeviceFixture::compile(
+        r#"
+module counter(p,n);
+    inout p,n;
+    electrical p,n;
+    real sample;
+    analog function real bump;
+        inout x; real x;
+        begin x=x+1; bump=x; end
+    endfunction
+    analog @(timer(1,2)) begin : holder
+        real c=3.5;
+        if (bump(c)>0) sample=c;
+    end
+    analog I(p,n)<+sample;
+endmodule"#,
+    );
+    let mut device = model.device("A1", &[1, 0]);
+    for (step, expected) in [0.0, 0.0, 4.5, 4.5, 5.5].into_iter().enumerate() {
+        let dt = if step == 0 { 0.0 } else { 1.0 };
+        assert_eq!(evaluate(&mut device, step as f64, dt), expected);
+        device.advance_state();
+    }
+}
+
+#[test]
 fn periodic_timer_schedules_each_future_event() {
     let model = DeviceFixture::compile(
         r#"

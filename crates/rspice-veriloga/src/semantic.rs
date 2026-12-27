@@ -4151,6 +4151,7 @@ impl SemanticAnalyzer {
                 // Hoist block-local variables to module scope under unique
                 // names; expressions are rewritten through the subst frame.
                 let mut written_locals = HashSet::new();
+                let mut indirect_writes = false;
                 if block.name.is_some()
                     && self.inline_stack.is_empty()
                     && !self.in_analog_initial
@@ -4160,9 +4161,13 @@ impl SemanticAnalyzer {
                         .flat_map(|decl| &decl.items)
                         .any(|item| item.init.is_some())
                 {
-                    // Read-only constants may be materialized in the block
-                    // without allocating per-instance state.
-                    source_warnings::written_names(&block.statements, &mut written_locals);
+                    // Read-only constants need no per-instance state. A
+                    // function can write through an inout in a condition
+                    // or declaration, outside direct assignment statements.
+                    indirect_writes = !self.ordered_functions.effectful.is_empty();
+                    if !indirect_writes {
+                        source_warnings::written_names(&block.statements, &mut written_locals);
+                    }
                 }
                 for var_decl in &block.variables {
                     let value_type = match var_decl.var_type {
@@ -4171,6 +4176,7 @@ impl SemanticAnalyzer {
                         VarType::String => ValueType::String,
                     };
                     for item in &var_decl.items {
+                        let keep_storage = indirect_writes || written_locals.contains(&item.name);
                         self.local_counter += 1;
                         let hoisted = if !self.inline_stack.is_empty() {
                             format!("__fn{} @local_{}", self.local_counter, item.name).into()
@@ -4232,7 +4238,7 @@ impl SemanticAnalyzer {
                                             expression,
                                             layout.base + offset,
                                             item.span,
-                                            written_locals.contains(&item.name),
+                                            keep_storage,
                                             module,
                                             sink,
                                         )?;
@@ -4272,7 +4278,7 @@ impl SemanticAnalyzer {
                                 init,
                                 var_index,
                                 item.span,
-                                written_locals.contains(&item.name),
+                                keep_storage,
                                 module,
                                 sink,
                             )?;
