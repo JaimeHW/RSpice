@@ -127,16 +127,7 @@ impl Bsim4v8 {
             geom.w,
             geom.nf,
         )?);
-        let inst = Bsim4v8InstTemp::new(&model, &model_temp, &size, &geom);
-        Ok(Self {
-            name,
-            mtype: model.mtype,
-            model,
-            model_temp,
-            size,
-            inst,
-            geom,
-        })
+        Self::from_size(name, model, model_temp, size, geom)
     }
 
     /// Build an instance against a shared model-temperature block, memoizing
@@ -152,7 +143,22 @@ impl Bsim4v8 {
     ) -> Result<Self, String> {
         Self::validate_model(&name, &model, &geom)?;
         let size = cache.get(&model, &model_temp, geom.l, geom.w, geom.nf)?;
+        Self::from_size(name, model, model_temp, size, geom)
+    }
+
+    fn from_size(
+        name: String,
+        model: Arc<Bsim4v8Model>,
+        model_temp: Arc<Bsim4v8ModelTemp>,
+        size: Arc<Bsim4v8SizeDep>,
+        geom: Bsim4v8Geometry,
+    ) -> Result<Self, String> {
         let inst = Bsim4v8InstTemp::new(&model, &model_temp, &size, &geom);
+        if !inst.source_sat_current.is_finite() || !inst.drain_sat_current.is_finite() {
+            return Err(format!(
+                "BSIM4 '{name}': non-finite junction saturation current from geometry or temperature"
+            ));
+        }
         Ok(Self {
             name,
             mtype: model.mtype,

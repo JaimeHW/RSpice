@@ -2324,6 +2324,27 @@ fn bsim_doping_concentrations_are_converted_before_binning() {
 }
 
 #[test]
+fn bsim_rejects_invalid_junctions_before_evaluating_diode_anchors() {
+    for (model, problem) in [
+        ("level=49 NJ=.01", "saturation current"),
+        ("level=49 NJ=0", "NJ"),
+        ("level=54 XTIS=2500", "saturation current"),
+        ("level=54 XTID=2500 DIOMOD=2", "saturation current"),
+    ] {
+        let net = Netlist::parse(&format!(
+            "* junctions\n.options temp=127\nVd d 0 1\nVg g 0 1.1\n\
+             M1 d g 0 0 mx W=10u L=1u AD=1p AS=1p\n.model mx NMOS({model})\n.end\n"
+        ))
+        .unwrap();
+        let error = Engine::default().run_dc_op(&net).unwrap_err().to_string();
+        assert!(
+            error.contains("BSIM") && error.contains(problem),
+            "{model}: {error}"
+        );
+    }
+}
+
+#[test]
 fn xyce_bsim_temperature_is_local_to_each_instance() {
     use rspice_core::{NoAbort, engine::SpiceDialect};
     let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));

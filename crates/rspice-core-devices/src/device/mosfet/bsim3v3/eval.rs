@@ -235,8 +235,9 @@ pub fn eval(
         op.gbs = source_sat_current * evbs / nvtm + gmin;
         op.cbs = source_sat_current * (evbs - 1.0) + gmin * vbs;
     } else {
-        // inst.vjsm is Some whenever SatCurrent > 0 and ijth > 0 (b3temp.c).
-        let (vjsm, is_evjsm) = inst.vjsm.expect("vjsm anchors exist when ijth > 0");
+        // Constructors reject non-finite junction data. A malformed low-level
+        // instance passed directly to eval must propagate it without panicking.
+        let (vjsm, is_evjsm) = inst.vjsm.unwrap_or((Value::NAN, Value::NAN));
         if vbs < vjsm {
             let evbs = (vbs / nvtm).exp();
             op.gbs = source_sat_current * evbs / nvtm + gmin;
@@ -256,7 +257,7 @@ pub fn eval(
         op.gbd = drain_sat_current * evbd / nvtm + gmin;
         op.cbd = drain_sat_current * (evbd - 1.0) + gmin * vbd;
     } else {
-        let (vjdm, is_evjdm) = inst.vjdm.expect("vjdm anchors exist when ijth > 0");
+        let (vjdm, is_evjdm) = inst.vjdm.unwrap_or((Value::NAN, Value::NAN));
         if vbd < vjdm {
             let evbd = (vbd / nvtm).exp();
             op.gbd = drain_sat_current * evbd / nvtm + gmin;

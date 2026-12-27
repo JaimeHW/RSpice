@@ -87,16 +87,7 @@ impl Bsim3v3 {
         Self::validate_model(&name, &model)?;
         let model_temp = Arc::new(Bsim3v3ModelTemp::new(&model, temp_k));
         let size = Arc::new(Bsim3v3SizeDep::new(&model, &model_temp, geom.l, geom.w)?);
-        let inst = Bsim3v3InstTemp::new(&model, &model_temp, &size, &geom);
-        Ok(Self {
-            name,
-            mtype: model.mtype,
-            model,
-            model_temp,
-            size,
-            inst,
-            geom,
-        })
+        Self::from_size(name, model, model_temp, size, geom)
     }
 
     /// Build an instance against a shared model-temperature block, memoizing
@@ -111,7 +102,22 @@ impl Bsim3v3 {
     ) -> Result<Self, String> {
         Self::validate_model(&name, &model)?;
         let size = cache.get(&model, &model_temp, geom.l, geom.w)?;
+        Self::from_size(name, model, model_temp, size, geom)
+    }
+
+    fn from_size(
+        name: String,
+        model: Arc<Bsim3v3Model>,
+        model_temp: Arc<Bsim3v3ModelTemp>,
+        size: Arc<Bsim3v3SizeDep>,
+        geom: Bsim3v3Geometry,
+    ) -> Result<Self, String> {
         let inst = Bsim3v3InstTemp::new(&model, &model_temp, &size, &geom);
+        if !inst.source_sat_current.is_finite() || !inst.drain_sat_current.is_finite() {
+            return Err(format!(
+                "BSIM3 '{name}': non-finite junction saturation current from geometry or temperature"
+            ));
+        }
         Ok(Self {
             name,
             mtype: model.mtype,
@@ -126,6 +132,11 @@ impl Bsim3v3 {
     /// The unsupported-option rejections of `BSIM3setup`/`b3check.c`:
     /// unimplemented model options are typed errors, never silent fallbacks.
     fn validate_model(name: &str, model: &Bsim3v3Model) -> Result<(), String> {
+        if !model.jct_emission_coeff.is_finite() || model.jct_emission_coeff <= 0.0 {
+            return Err(format!(
+                "BSIM3 '{name}': junction emission coefficient NJ must be finite and positive"
+            ));
+        }
         if model.acm_mod_value.trunc() != model.acm_mod_value
             || (model.acm_mod != 0 && model.acm_mod != 1)
         {

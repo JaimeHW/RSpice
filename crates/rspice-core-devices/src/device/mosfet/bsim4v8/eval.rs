@@ -396,6 +396,9 @@ pub(crate) fn eval_with_dc_output_vdsat(
 
     // --- Source/drain junction diode DC model (b4ld.c:700-890) ---
     let nvtms = mt.vtm * mt.njs;
+    // Constructors reject non-finite junction data. If a caller supplies a
+    // malformed low-level instance directly, propagate the missing anchors.
+    let invalid_anchor = (Value::NAN, Value::NAN);
     let source_sat_current = inst.source_sat_current;
     if source_sat_current <= 0.0 {
         op.gbs = gmin;
@@ -414,9 +417,7 @@ pub(crate) fn eval_with_dc_output_vdsat(
                     op.gbs = gmin;
                     op.cbs = source_sat_current * (MIN_EXP - 1.0) + gmin * vbs_jct;
                 } else {
-                    let (vjsm_fwd, i_vjsm_fwd) = inst
-                        .vjsm_fwd
-                        .expect("dioMod=1 anchors exist when SourceSatCurrent > 0");
+                    let (vjsm_fwd, i_vjsm_fwd) = inst.vjsm_fwd.unwrap_or(invalid_anchor);
                     if vbs_jct <= vjsm_fwd {
                         let evbs = t2.exp();
                         op.gbs = source_sat_current * evbs / nvtms + gmin;
@@ -431,9 +432,7 @@ pub(crate) fn eval_with_dc_output_vdsat(
                 }
             }
             2 => {
-                let (vjsm_fwd, i_vjsm_fwd) = inst
-                    .vjsm_fwd
-                    .expect("dioMod=2 anchors exist when SourceSatCurrent > 0");
+                let (vjsm_fwd, i_vjsm_fwd) = inst.vjsm_fwd.unwrap_or(invalid_anchor);
                 if vbs_jct < inst.vjsm_rev {
                     let t0 = vbs_jct / nvtms;
                     let (evbs, devbs_dvb) = if t0 < -EXP_THRESHOLD {
@@ -492,9 +491,7 @@ pub(crate) fn eval_with_dc_output_vdsat(
                     op.gbd = gmin;
                     op.cbd = drain_sat_current * (MIN_EXP - 1.0) + gmin * vbd_jct;
                 } else {
-                    let (vjdm_fwd, i_vjdm_fwd) = inst
-                        .vjdm_fwd
-                        .expect("dioMod=1 anchors exist when DrainSatCurrent > 0");
+                    let (vjdm_fwd, i_vjdm_fwd) = inst.vjdm_fwd.unwrap_or(invalid_anchor);
                     if vbd_jct <= vjdm_fwd {
                         let evbd = t2.exp();
                         op.gbd = drain_sat_current * evbd / nvtmd + gmin;
@@ -509,9 +506,7 @@ pub(crate) fn eval_with_dc_output_vdsat(
                 }
             }
             2 => {
-                let (vjdm_fwd, i_vjdm_fwd) = inst
-                    .vjdm_fwd
-                    .expect("dioMod=2 anchors exist when DrainSatCurrent > 0");
+                let (vjdm_fwd, i_vjdm_fwd) = inst.vjdm_fwd.unwrap_or(invalid_anchor);
                 if vbd_jct < inst.vjdm_rev {
                     let t0 = vbd_jct / nvtmd;
                     let (evbd, devbd_dvb) = if t0 < -EXP_THRESHOLD {
