@@ -388,6 +388,11 @@ pub fn bounded_complex_polynomial_ratio(
     }
     let numerator = trim_coefficients(numerator);
     let denominator = trim_coefficients(denominator);
+    if argument[0] == 0.0
+        && let Some(response) = bounded::first_order_ratio(numerator, denominator, argument[1])
+    {
+        return Ok(response);
+    }
     ordinary_ratio(numerator, denominator, argument, [0.0; 2])
         .or_else(|| bounded::dd_complex_ratio(numerator, denominator, argument))
         .map(Ok)
@@ -758,6 +763,51 @@ fn reduce_polynomial_ratio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_order_axis_response_retains_the_enclosed_rounding() {
+        let limit = 2.0_f64.powi(100);
+        let values = [limit.recip(), -0.001, 1.0, -1.25, limit];
+        for gain in values {
+            for a in values {
+                for b in values {
+                    for omega in values {
+                        for n in [&[gain][..], &[0.0, gain][..]] {
+                            let d = [a, b];
+                            let z = [0.0, omega];
+                            let actual = bounded::first_order_ratio(n, &d, omega).unwrap();
+                            assert_eq!(ordinary_ratio(n, &d, z, [0.0; 2]), Some(actual));
+                            let exact = complex_polynomial_ratio(n, &d, z).unwrap();
+                            for (got, reference) in actual.into_iter().zip(exact) {
+                                assert!((got / reference - 1.0).abs() <= 5.0 * f64::EPSILON);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn first_order_axis_shortcut_defers_cancellation_zeros_and_extreme_exponents() {
+        for (n, d, omega) in [
+            (&[1.0, 1.0][..], [1.0, 1.0], 1.0),
+            (&[1.0][..], [0.0, 1.0], 0.0),
+            (&[1.0][..], [1e-300, 1e-300], 1.0),
+            (&[1.0][..], [1.0, 1.0], 1e200),
+        ] {
+            assert!(bounded::first_order_ratio(n, &d, omega).is_none());
+            let argument = [0.0, omega];
+            assert_eq!(
+                bounded_complex_polynomial_ratio(n, &d, argument),
+                complex_polynomial_ratio(n, &d, argument)
+            );
+        }
+        assert_eq!(
+            bounded_complex_polynomial_ratio(&[1.0], &[1.0, 1.0], [1.0, 2.0]),
+            Ok([0.25, -0.25])
+        );
+    }
 
     #[test]
     fn bounded_complex_response_recovers_small_reactive_components() {

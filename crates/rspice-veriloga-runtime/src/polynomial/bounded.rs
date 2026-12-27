@@ -166,6 +166,40 @@ fn product_error(a: f64, ea: f64, b: f64, eb: f64) -> Option<f64> {
     Some(error_product(a.abs() + ea, eb)? + error_product(b.abs(), ea)?)
 }
 
+/// A real or purely imaginary numerator over a first-order denominator
+/// needs no cancellation estimate. Keep the same products and divisions
+/// as the general enclosure. With inputs in [2^-100, 2^100] in magnitude,
+/// each numerator and the norm use at most four input factors. Even the
+/// quotient stays between 2^-801 and 2^801, with room for rounding.
+///
+/// At most three product roundings affect a numerator, four roundings
+/// affect the positive norm, and one rounds the division. Each component
+/// therefore has relative error below 5 * EPSILON, within the ordinary
+/// polynomial tolerance. Zeros and wider ranges use the full enclosure.
+pub(super) fn first_order_ratio(n: &[f64], d: &[f64], omega: f64) -> Option<[f64; 2]> {
+    let &[a, b] = d else { return None };
+    let (gain, high_pass) = match *n {
+        [gain] => (gain, false),
+        [0.0, gain] => (gain, true),
+        _ => return None,
+    };
+    const LIMIT: f64 = f64::from_bits((1023 + 100) << 52);
+    if ![gain, a, b, omega]
+        .into_iter()
+        .all(|v| (1.0 / LIMIT..=LIMIT).contains(&v.abs()))
+    {
+        return None;
+    }
+    let im = b * omega;
+    let norm = a * a + im * im;
+    Some(if high_pass {
+        let n = gain * omega;
+        [n * im / norm, n * a / norm]
+    } else {
+        [gain * a / norm, -gain * im / norm]
+    })
+}
+
 pub(super) fn ordinary_ratio(
     n: &[f64],
     d: &[f64],
