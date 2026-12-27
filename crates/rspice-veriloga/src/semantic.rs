@@ -774,6 +774,8 @@ pub struct SemanticAnalyzer {
     current_time_scale: crate::time_scale::ModuleTimeScale,
     /// Array variables of the module under analysis (name -> layout)
     arrays: HashMap<SmolStr, AnalyzedArray>,
+    /// Source identifiers that can spell array cells in this module.
+    escaped_cells: std::collections::BTreeSet<SmolStr>,
     discrete_validity: HashMap<SmolStr, SmolStr>,
     /// Ports that declare nothing and only join discrete ports below them,
     /// by module; see [`interconnect`].
@@ -908,6 +910,7 @@ impl SemanticAnalyzer {
             current_default_transition: Self::SIMULATOR_DEFAULT_TRANSITION,
             current_time_scale: crate::time_scale::ModuleTimeScale::default(),
             arrays: HashMap::new(),
+            escaped_cells: Default::default(),
             discrete_validity: HashMap::new(),
             implicit_discrete_ports: HashMap::new(),
             connect_modules: HashSet::new(),
@@ -1807,6 +1810,7 @@ impl SemanticAnalyzer {
         self.node_aliases.clear();
         self.implicit_integrators.clear();
         self.arrays.clear();
+        self.prepare_array_storage_names(module);
         self.discrete_validity.clear();
         self.discrete_reads.clear();
         self.discrete_projection = Default::default();
@@ -2803,10 +2807,11 @@ impl SemanticAnalyzer {
         let mut parameter_arrays = Self::parameter_array_items(&analyzed, module);
         parameter_arrays.extend(local_arrays);
         for (item, var_type) in &parameter_arrays {
+            let storage = self.array_storage_name(&item.name);
             if let Some(layout) =
-                self.register_array_variable(item, *var_type, &item.name, &mut analyzed)
+                self.register_array_variable(item, *var_type, &storage, &mut analyzed)
             {
-                analyzed.arrays.insert(item.name.clone(), layout.clone());
+                analyzed.arrays.insert(storage, layout.clone());
                 self.arrays.insert(item.name.clone(), layout);
             }
         }
@@ -2863,10 +2868,14 @@ impl SemanticAnalyzer {
                 }
                 if !item.dimensions.is_empty() {
                     let name = item.name.clone();
-                    if let Some(layout) =
-                        self.register_array_variable(item, var_decl.var_type, &name, &mut analyzed)
-                    {
-                        analyzed.arrays.insert(name.clone(), layout.clone());
+                    let storage = self.array_storage_name(&name);
+                    if let Some(layout) = self.register_array_variable(
+                        item,
+                        var_decl.var_type,
+                        &storage,
+                        &mut analyzed,
+                    ) {
+                        analyzed.arrays.insert(storage, layout.clone());
                         self.arrays.insert(name.clone(), layout);
                         self.define_symbol(Symbol {
                             name,
@@ -3321,7 +3330,7 @@ impl SemanticAnalyzer {
                 .digital
                 .immutable_analog_variables
                 .push(item.name.clone());
-            if let Some(array) = analyzed.arrays.get(&item.name) {
+            if let Some(array) = self.arrays.get(&item.name) {
                 analyzed.digital.immutable_analog_variables.extend(
                     analyzed.variables[array.base..array.base + array.len]
                         .iter()
@@ -4081,6 +4090,10 @@ impl SemanticAnalyzer {
                         self.local_counter += 1;
                         let hoisted = if !self.inline_stack.is_empty() {
                             format!("__fn{} @local_{}", self.local_counter, item.name).into()
+                        } else if !item.dimensions.is_empty()
+                            && self.array_name_conflicts(&item.name)
+                        {
+                            format!("__array {}", self.local_counter).into()
                         } else if self.block_local_canonical_name_is_taken(module, &item.name) {
                             loop {
                                 let candidate: SmolStr =
@@ -7452,7 +7465,8 @@ impl SemanticAnalyzer {
                 if let Some(k) = self.constant_array_index(&index, &array_name)? {
                     // Compile-time index: target the element slot directly
                     self.check_array_bounds(name, &layout, k, *span)?;
-                    let elem = Self::array_element_name(&array_name, &layout, k);
+                    let elem =
+                        Self::array_element_name(&self.array_storage_name(&array_name), &layout, k);
                     (array_name, elem, *span, None)
                 } else {
                     (array_name.clone(), array_name, *span, Some(index))
@@ -7637,6 +7651,7 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
         let layout = self.arrays.get(&array_name).cloned().expect("checked");
+        let array_name = self.array_storage_name(&array_name);
         let fallback = Expression::ArrayAccess(ArrayAccessExpr {
             normalized: true,
             packed: None,
@@ -9271,9 +9286,7 @@ impl SemanticAnalyzer {
                 && name != "inf"
                 && self.symbols.lookup(name).is_none()
                 && self.lookup_substitution(name).is_none()
-                && !name
-                    .split_once('[')
-                    .is_some_and(|(base, _)| self.arrays.contains_key(base))
+                && self.array_element_owner(name).is_none()
             {
                 result = Err(CompileError::Semantic(SemanticError::new(
                     SemanticErrorKind::UndeclaredSymbol { name: name.clone() },
@@ -9966,7 +9979,11 @@ impl SemanticAnalyzer {
                 if let Some(k) = self.constant_array_index(&index, &array_name)? {
                     self.check_array_bounds(&a.array, &layout, k, a.span)?;
                     self.checked_discrete_read(Expression::Identifier(Identifier {
-                        name: Self::array_element_name(&array_name, &layout, k),
+                        name: Self::array_element_name(
+                            &self.array_storage_name(&array_name),
+                            &layout,
+                            k,
+                        ),
                         span: a.span,
                     }))
                 } else {
@@ -9974,7 +9991,7 @@ impl SemanticAnalyzer {
                         normalized: a.normalized,
                         packed: None,
                         discrete_validity: None,
-                        array: array_name,
+                        array: self.array_storage_name(&array_name),
                         index: Box::new(index),
                         span: a.span,
                     }))
@@ -11622,9 +11639,7 @@ impl SemanticAnalyzer {
             || self.arrays.contains_key(name)
             || self.parameter_arrays.contains(name)
             || name.contains('.')
-            || name
-                .split_once('[')
-                .is_some_and(|(base, _)| self.arrays.contains_key(base))
+            || self.array_element_owner(name).is_some()
     }
 
     fn validate_node(&self, name: &str, span: Span) -> CompileResult<()> {
@@ -11842,8 +11857,7 @@ impl SemanticAnalyzer {
                     // Keep arithmetic on an infinite range endpoint real.
                     // Unknown would adopt the integer type of `2` in `2*inf`.
                     Ok(ValueType::Real)
-                } else if let Some((base, _)) = ident.name.split_once('[')
-                    && self.arrays.contains_key(base)
+                } else if let Some(base) = self.array_element_owner(&ident.name)
                     && let Some(sym) = self.symbols.lookup(base)
                 {
                     // Array element slot (`arr[k]`): typed like the array
@@ -11881,7 +11895,7 @@ impl SemanticAnalyzer {
                 unreachable!("operator types use the iterative inference path")
             }
             Expression::ArrayAccess(a) => {
-                if let Some(sym) = self.symbols.lookup(&a.array) {
+                if let Some(sym) = self.symbols.lookup(a.array.trim_end()) {
                     Ok(sym.value_type)
                 } else {
                     Ok(ValueType::Unknown)

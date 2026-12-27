@@ -927,7 +927,10 @@ impl AssignmentEvents {
         &mut self,
         arrays: &std::collections::HashMap<SmolStr, super::AnalyzedArray>,
     ) {
-        for (name, layout) in arrays {
+        for (storage, layout) in arrays {
+            // The event source keeps the declared name even when a cell
+            // label needed disambiguation from an escaped scalar.
+            let name = storage.trim_end();
             if self.writes.remove(name).is_none() {
                 continue;
             }
@@ -951,14 +954,14 @@ impl AssignmentEvents {
             for offset in 0..layout.len {
                 let index = layout.lower + offset as i64;
                 let element: SmolStr =
-                    crate::array_index::element_name(name, &shape, offset).into();
+                    crate::array_index::element_name(storage, &shape, offset).into();
                 cells.push(element.clone());
                 self.writes.insert(element.clone(), Writes::default());
                 if let Some(counter) = self.counters.get(name) {
                     self.array_targets.insert(element, (counter.clone(), index));
                 }
             }
-            self.arrays.insert(name.clone(), cells);
+            self.arrays.insert(name.into(), cells);
         }
     }
     pub fn has_counter(&self, name: &SmolStr) -> bool {

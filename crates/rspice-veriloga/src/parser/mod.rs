@@ -55,6 +55,7 @@ pub struct Parser<'a> {
     next_reference_id: usize,
     reference_symbols: std::collections::HashMap<Span, SmolStr>,
     authored_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
+    escaped_cell_names: std::collections::BTreeSet<SmolStr>,
     /// The library the source being read goes into, after a library marker.
     library: Option<SmolStr>,
     /// The library map's declaration order, after its marker.
@@ -114,6 +115,7 @@ impl<'a> Parser<'a> {
             hierarchical_names: Default::default(),
             reserved_names: Default::default(),
             authored_identifiers,
+            escaped_cell_names: Default::default(),
             reference_symbols: Default::default(),
             next_reference_id: 0,
             library: None,
@@ -812,6 +814,7 @@ impl<'a> Parser<'a> {
         // Process identity is per module, so the counter restarts here.
         self.next_process_id = 0;
         self.hierarchical_names.clear();
+        self.escaped_cell_names.clear();
         self.reference_symbols.clear();
         let mut module = Module::new(name, start);
         module.time_scale = self.time_scale;
@@ -888,6 +891,7 @@ impl<'a> Parser<'a> {
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
         port_mappings::lower(&mut module, mappings)?;
         module.reserved_identifiers = self.authored_identifiers.clone();
+        module.escaped_cell_names = std::mem::take(&mut self.escaped_cell_names);
         implicit_nets::declare(&mut module, &self.net_defaults)?;
 
         // IEEE 1364-2005 section 12.4 elaborates a generate region into module
@@ -4672,6 +4676,9 @@ impl<'a> Parser<'a> {
             let mut text = self.current().text.clone().unwrap_or_default();
             if self.current().kind == TokenKind::EscapedIdentifier {
                 text = text.strip_prefix('\\').unwrap_or(&text).to_owned();
+                if text.ends_with(']') && text.contains('[') {
+                    self.escaped_cell_names.insert(text.as_str().into());
+                }
                 // These spellings need a structured branch-terminal identity;
                 // accepting them as existing labels would change connectivity.
                 // IEEE 1364 standalone units have no analog branch labels.

@@ -445,6 +445,8 @@ pub struct Module {
     pub generate_template: Option<Box<GenerateTemplate>>,
     /// Authored tokens reserved against internal symbol allocation.
     pub(crate) reserved_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
+    /// Escaped identifiers in this module that could spell array cells.
+    pub(crate) escaped_cell_names: std::collections::BTreeSet<SmolStr>,
     /// Non-ANSI empty header positions accept only omitted connections.
     pub(crate) empty_ports: Vec<SmolStr>,
     /// Inner packed ranges of module-scope two-dimensional digital
@@ -674,6 +676,7 @@ impl Module {
             generate_template: None,
             hierarchical_names: Default::default(),
             reserved_identifiers: Default::default(),
+            escaped_cell_names: Default::default(),
             empty_ports: Vec::new(),
             packed_rows: Default::default(),
             noise_resources: None,

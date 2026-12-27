@@ -24,6 +24,15 @@ fn compile_err(source: &str) -> String {
     }
 }
 
+#[test]
+fn an_undeclared_escaped_name_cannot_read_an_array_cell() {
+    let message = compile_err(
+        r"module dut(p); inout p; electrical p; real t[0:1];
+          analog begin t[0]=V(p); I(p)<+\t[0] ; end endmodule",
+    );
+    assert!(message.contains("t[0]"), "{message}");
+}
+
 /// Reconstruct the device current at the positive terminal (row 0) from
 /// the companion stamps: I = sum(G*x) - rhs[0] (rhs[0] holds -Ieq)
 fn terminal_current(device: &mut VerilogADevice, voltages: &[f64]) -> f64 {

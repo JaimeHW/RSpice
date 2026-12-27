@@ -2,6 +2,56 @@
 use super::*;
 
 impl SemanticAnalyzer {
+    /// An escaped identifier may itself be a cell label, e.g. `\a[0] `.
+    /// Keep the declaration and all parameter bindings unchanged. Give only
+    /// the conflicting array's cells a space before the first subscript.
+    pub(super) fn prepare_array_storage_names(&mut self, module: &Module) {
+        self.escaped_cells.clone_from(&module.escaped_cell_names);
+        // A generated scope may have qualified a declaration since parsing.
+        if !self.escaped_cells.is_empty() {
+            self.escaped_cells.extend(
+                module
+                    .variables
+                    .iter()
+                    .flat_map(|decl| &decl.items)
+                    .filter(|item| item.name.ends_with(']'))
+                    .map(|item| item.name.clone()),
+            );
+        }
+    }
+
+    pub(super) fn array_name_conflicts(&self, name: &str) -> bool {
+        if self.escaped_cells.is_empty() {
+            return false;
+        }
+        // A single prefix lookup keeps storage linear in the authored
+        // names, even for a deeply subscripted escaped identifier.
+        let prefix = SmolStr::from(format!("{name}["));
+        self.escaped_cells
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|candidate| candidate.starts_with(prefix.as_str()))
+    }
+
+    pub(super) fn array_storage_name(&self, name: &SmolStr) -> SmolStr {
+        if self.array_name_conflicts(name) {
+            format!("{name} ").into()
+        } else {
+            name.clone()
+        }
+    }
+
+    pub(super) fn array_element_owner<'a>(&self, element: &'a str) -> Option<&'a str> {
+        if self.escaped_cells.contains(element) {
+            return None;
+        }
+        element.rmatch_indices('[').find_map(|(position, _)| {
+            let storage = &element[..position];
+            let base = storage.trim_end();
+            self.arrays.contains_key(base).then_some(base)
+        })
+    }
+
     pub(super) fn analog_array_value_type(
         &self,
         name: &str,

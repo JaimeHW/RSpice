@@ -2944,7 +2944,8 @@ pub(crate) fn live_canonical_assignment_slots(
     Ok(live)
 }
 
-struct AssignmentShadowIndex {
+struct AssignmentShadowIndex<'hir> {
+    cells: HashMap<&'hir str, (&'hir str, i64)>,
     scalar: HashMap<String, Vec<ScalarDerivativeShadow>>,
     arrays: HashMap<String, Vec<ArrayDerivativeShadow>>,
     other_arrays: HashMap<String, Vec<OtherArrayDerivativeShadow>>,
@@ -3130,11 +3131,38 @@ struct ArrayDerivativeShadowAccumulator {
     slots: Vec<(i64, usize)>,
 }
 
-impl AssignmentShadowIndex {
-    fn for_model(model: &CompiledModel, snapshots: &ReachingSnapshotCopies) -> JitResult<Self> {
+impl<'hir> AssignmentShadowIndex<'hir> {
+    fn for_model(
+        model: &CompiledModel,
+        hir: &'hir HirModel,
+        snapshots: &ReachingSnapshotCopies,
+    ) -> JitResult<Self> {
         // A scalar snapshot of an array element (and its derivatives) belongs
         // to the copy program, never to the array's indexed shadow writes.
         let copies: HashSet<usize> = snapshots.groups.values().flatten().copied().collect();
+        // A single HIR layout owns both dynamic writes and scalar writes
+        // to known elements. A bracketed name alone cannot identify a cell
+        // or give its offset in a multidimensional run.
+        let mut cells = HashMap::new();
+        for array in &hir.arrays {
+            let base = usize::from(array.base);
+            let end = base.saturating_add(array.len as usize);
+            let elements =
+                hir.variables
+                    .get(base..end)
+                    .ok_or_else(|| JitError::InvalidCanonicalIr {
+                        model: model.name.clone(),
+                        detail: format!(
+                            "array '{}' extends past the HIR variable table",
+                            array.name
+                        )
+                        .into(),
+                    })?;
+            for (offset, element) in elements.iter().enumerate() {
+                let index = checked_logical_index(model, &array.name, array.lower, offset)?;
+                cells.insert(element.name.as_str(), (array.name.as_str(), index));
+            }
+        }
         let mut scalar: HashMap<String, Vec<ScalarDerivativeShadow>> = HashMap::new();
         let mut array_accumulators: HashMap<(String, String), ArrayDerivativeShadowAccumulator> =
             HashMap::new();
@@ -3143,35 +3171,37 @@ impl AssignmentShadowIndex {
 
         for (slot, name) in model.variable_names.iter().enumerate() {
             let name_str = name.as_str();
-            if let Some((array_name, logical_index, suffix)) = parse_array_variable_name(name_str) {
-                if copies.contains(&slot) {
-                    continue;
-                }
-                if let Some(raw_suffix) = suffix.strip_prefix(SHADOW_MARKER) {
-                    if let Some(axes) = derivative_shadow_axes_from_suffix(raw_suffix) {
-                        let key = (array_name.to_string(), suffix.to_string());
-                        if !array_accumulators.contains_key(&key) {
-                            array_order.push(key.clone());
-                        }
-                        array_accumulators
-                            .entry(key)
-                            .or_insert_with(|| ArrayDerivativeShadowAccumulator {
-                                axes,
-                                slots: Vec::new(),
-                            })
-                            .slots
-                            .push((logical_index, slot));
-                    } else {
-                        other_arrays
-                            .entry(array_name.to_string())
-                            .or_default()
-                            .push(OtherArrayDerivativeShadow {
-                                slot,
-                                logical_index,
-                                name: name.clone(),
-                                grouped_noise: grouped_noise_shadow_suffix(model, raw_suffix),
-                            });
+            if copies.contains(&slot) {
+                continue;
+            }
+            if !cells.is_empty()
+                && let Some((base, raw_suffix)) = name_str.split_once(SHADOW_MARKER)
+                && let Some(&(array_name, logical_index)) = cells.get(base)
+            {
+                let suffix = &name_str[base.len()..];
+                if let Some(axes) = derivative_shadow_axes_from_suffix(raw_suffix) {
+                    let key = (array_name.to_string(), suffix.to_string());
+                    if !array_accumulators.contains_key(&key) {
+                        array_order.push(key.clone());
                     }
+                    array_accumulators
+                        .entry(key)
+                        .or_insert_with(|| ArrayDerivativeShadowAccumulator {
+                            axes,
+                            slots: Vec::new(),
+                        })
+                        .slots
+                        .push((logical_index, slot));
+                } else {
+                    other_arrays
+                        .entry(array_name.to_string())
+                        .or_default()
+                        .push(OtherArrayDerivativeShadow {
+                            slot,
+                            logical_index,
+                            name: name.clone(),
+                            grouped_noise: grouped_noise_shadow_suffix(model, raw_suffix),
+                        });
                 }
                 continue;
             }
@@ -3179,9 +3209,6 @@ impl AssignmentShadowIndex {
             let Some((base, axes)) = scalar_derivative_shadow(name_str) else {
                 continue;
             };
-            if base.contains('[') {
-                continue;
-            }
             scalar
                 .entry(base.to_string())
                 .or_default()
@@ -3237,6 +3264,7 @@ impl AssignmentShadowIndex {
         }
 
         Ok(Self {
+            cells,
             scalar,
             arrays,
             other_arrays,
@@ -3254,12 +3282,6 @@ impl AssignmentShadowIndex {
     fn other_array_shadows(&self, array_name: &str) -> &[OtherArrayDerivativeShadow] {
         self.other_arrays.get(array_name).map_or(&[], Vec::as_slice)
     }
-}
-
-fn parse_array_variable_name(name: &str) -> Option<(&str, i64, &str)> {
-    let (array_name, remainder) = name.split_once('[')?;
-    let (index, suffix) = remainder.split_once(']')?;
-    Some((array_name, index.parse::<i64>().ok()?, suffix))
 }
 
 fn checked_logical_upper_bound(
@@ -3328,7 +3350,7 @@ fn lower_live_canonical_assignment_statements(
 ) -> JitResult<Vec<NativeAssignment>> {
     let live = live_canonical_assignment_slots(model, mir, limits, policy)?;
     let snapshots = ReachingSnapshotCopies::for_model(model)?;
-    let shadow_index = AssignmentShadowIndex::for_model(model, &snapshots)?;
+    let shadow_index = AssignmentShadowIndex::for_model(model, hir, &snapshots)?;
     let mut program_cursor = AssignmentProgramCursor::for_model(model, hir)?;
     program_cursor.tasks_in_cfg = policy == AssignmentRootPolicy::CfgSourceEvaluation;
     let mut assignments = snapshots.lower_after(model, None, &live, &mut program_cursor, limits)?;
@@ -3796,7 +3818,7 @@ fn canonical_scalar_shadow_assignments(
     }
     // Constant-index writes (including unrolled loops) are scalar HIR
     // assignments. Their shadows still occupy the array's contiguous runs.
-    if let Some((array, index, "")) = parse_array_variable_name(target_name) {
+    if let Some(&(array, index)) = shadow_index.cells.get(target_name) {
         for shadow in shadow_index.array_shadows(array) {
             let upper = checked_logical_upper_bound(model, array, shadow.lower, shadow.len)?;
             if index >= shadow.lower && i128::from(index) < upper {

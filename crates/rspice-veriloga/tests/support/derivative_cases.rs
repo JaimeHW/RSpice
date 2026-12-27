@@ -1,6 +1,6 @@
 //! Shared value and Jacobian oracles for the VM, native and Wasm plans
 //! (including forced postfix), and the generated Rust device ABI.
-pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 18] {
+pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 20] {
     let e = 1e-307 * 708f64.exp();
     [
         // Distributing the scale must preserve both the DC offset and slope.
@@ -67,6 +67,20 @@ pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 18] {
             2.,
             6.,
             1.,
+        ),
+        (
+            "cell_name",
+            r"real a[0:1],\a[0] ; integer k; analog begin k=0;a[k]=V(x); \a[0] =3+V(x)*V(x); I(y)<+a[k]+2*\a[0] ; end",
+            2.,
+            16.,
+            9.,
+        ),
+        (
+            "matrix_cell",
+            "real a[2:1][-1:0]; integer k; analog begin k=2;a[k][-1]=V(x)*V(x); I(y)<+a[2][-1]+a[k][-1]; end",
+            2.,
+            8.,
+            8.,
         ),
         (
             "masked",

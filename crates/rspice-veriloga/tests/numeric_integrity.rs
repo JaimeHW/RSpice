@@ -1097,6 +1097,56 @@ mod derivative_domains {
     }
 
     #[test]
+    fn bracketed_identifiers_and_array_slots_keep_their_own_values_and_axes() {
+        for (declarations, assignments, expression, value, gain) in [
+            (
+                r"real \t[0] ,t[0:1];",
+                r"t[0]=V(a); \t[0] =V(a)*V(a);",
+                r"t[0]+2*\t[0] ",
+                10.,
+                9.,
+            ),
+            (
+                "",
+                r"real \t[0] ,t[0:1]; t[0]=V(a); \t[0] =4;",
+                r"t[0]+2*\t[0] ",
+                10.,
+                1.,
+            ),
+            (
+                r"real t[0:1]; parameter real \t[0] =5;",
+                "t[0]=V(a);",
+                r"t[0]+2*\t[0] ",
+                12.,
+                1.,
+            ),
+            (
+                r"parameter real t[0:1]={5,6}; real \t[0] ;",
+                r"\t[0] =V(a);",
+                r"t[0]+2*\t[0] ",
+                9.,
+                2.,
+            ),
+            (
+                r"real \t[index] ;",
+                r"\t[index] =V(a);",
+                r"\t[index] ",
+                2.,
+                1.,
+            ),
+        ] {
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                let source = format!(
+                    "module dut(a,y); inout a,y; electrical a,y; {declarations}
+                     analog begin {assignments} I(y)<+{expression}; {extra} end endmodule"
+                );
+                let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                check(&mut dev, 2., value, gain, &source);
+            }
+        }
+    }
+
+    #[test]
     fn conditional_temporaries_use_the_declared_function_result_type() {
         for (name, args, expected, gain) in [
             ("f", "V(a),d", 2.4, 2.),
