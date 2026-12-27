@@ -466,7 +466,15 @@ impl Engine {
     ) -> bool {
         !capture.has_uncaptured_dependencies
             && capture.owners.iter().all(|element| {
-                linear_element(&element.kind, ac) && capture.elements.contains_key(&element.name)
+                match capture.elements.get(&element.name) {
+                    // A passive capture is made only on an unmodified primary.
+                    // The flattener then folds any X-line M into both numbers.
+                    Some(ElementParameterDirection::Passive { value, .. }) => {
+                        value.is_finite() && *value > 0.0
+                    }
+                    Some(_) => linear_element(&element.kind, ac),
+                    None => false,
+                }
             })
     }
 
@@ -1633,6 +1641,68 @@ B1 out 0 V={p*V(in)}
     }
 
     #[test]
+    fn nested_copy_counts_differentiate_the_aggregate_branch_once() {
+        // At p=1 there are 2p² copies. The inner X-line has unity gain
+        // at this point, so its derivative is easy to lose.
+        let engine = Engine::default();
+        for (body, dc, re, im) in [
+            ("R1 a n {p}", 2. / 9., 2. / 9., 0.),
+            ("C1 a n {p}", 0., 0.96, -0.72),
+            ("L1 a n {p}", 0., 0.32, 0.24),
+            ("G1 0 n a 0 {p} M={2*p}", 16., 16., 0.),
+            (
+                "I1 0 n DC {p} AC {p} {90*(p-1)} M={p}",
+                8.,
+                8.,
+                std::f64::consts::PI,
+            ),
+            ("Vs a x 0\nR1 x 0 1\nF1 0 n Vs {p}", 6., 6., 0.),
+            ("Vs a x 0\nR1 x 0 1\nH1 n 0 Vs {p}", 1., 1., 0.),
+            ("R1 a n {p*p}", 0., 0., 0.),
+            ("L1 a n {p*p}", 0., 0., 0.),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "Instance derivatives\n.param p=1\nVref a 0 1 AC 1\nRload n 0 1\n\
+                 Xtop a n top M={{2*p}}\n.subckt top a n\nX1 a n cell M={{p}}\n.ends\n\
+                 .subckt cell a n\n{body}\n.ends\n.end"
+            ))
+            .unwrap();
+            let output = AcSensitivityOutput::Voltage {
+                positive: engine
+                    .build_circuit(&deck)
+                    .unwrap()
+                    .get_node_by_name("n")
+                    .unwrap(),
+                negative: None,
+            };
+            let mut runs = 0;
+            let actual = engine
+                .run_output_sensitivity_with_abort(
+                    &deck,
+                    output.clone(),
+                    "p",
+                    1.,
+                    None,
+                    &mut runs,
+                    &NoAbort,
+                )
+                .unwrap();
+            assert_eq!(runs, 1, "{body}");
+            assert!((actual - dc).abs() < 1e-12, "{body}: {actual}");
+            let result = engine
+                .run_sensitivity_ac_complete(
+                    &deck,
+                    output,
+                    &[1. / std::f64::consts::TAU],
+                    &["PARAM:p".to_owned()],
+                )
+                .unwrap();
+            let ac = result.sensitivities[0].absolute[0];
+            assert!((ac - Complex64::new(re, im)).norm() < 1e-12, "{body}: {ac}");
+        }
+    }
+
+    #[test]
     fn hierarchical_root_sensitivity_uses_flattened_physical_owners() {
         let slope = 1e-8;
         let frequency = 1.0 / (2.0 * std::f64::consts::PI);
@@ -2125,11 +2195,36 @@ R1 in out {aunif(2,0.25)*(1+1e-8*q)}
                 .to_string()
                 .contains("derivative")
         );
+        // The voltage is pinned, but the supply current must still move
+        // through the parallel 1-ohm resistors, even at one nominal copy.
+        let netlist = parse(
+            "Qualification\n.param p=0\n.subckt cell a\nR1 a 0 1\n.ends\nV1 out 0 1\nX1 out cell M={1+p}\n.end",
+            ExpressionDialect::Ngspice,
+        );
+        for (output, expected) in [
+            (
+                AcSensitivityOutput::Voltage {
+                    positive: 1,
+                    negative: None,
+                },
+                0.0,
+            ),
+            (AcSensitivityOutput::BranchCurrent("V1".into()), -1.0),
+        ] {
+            let mut runs = 0;
+            let actual = engine
+                .run_output_sensitivity_with_abort(
+                    &netlist, output, "p", 0.0, None, &mut runs, &NoAbort,
+                )
+                .unwrap();
+            assert_eq!((actual, runs), (expected, 1));
+        }
+
         // Missing field coverage and structural selectors cannot produce an analytic zero.
         for body in [
             "V1 out 0 1\nR1 out 0 1 M={1+p}",
             "V1 out 0 1\n.if (p == 0)\nR1 out 0 1\n.endif",
-            ".subckt cell a\nR1 a 0 1\n.ends\nV1 out 0 1\nX1 out cell M={1+p}",
+            ".subckt cell a\nR1 a 0 1 M={1+p}\n.ends\nV1 out 0 1\nX1 out cell M={1+p}",
         ] {
             let netlist = parse(
                 &format!("Qualification\n.param p=0\n{body}\n.end"),

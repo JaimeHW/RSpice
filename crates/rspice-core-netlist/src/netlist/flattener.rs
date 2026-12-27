@@ -361,6 +361,7 @@ struct FlattenScope<'a> {
     /// Parallel copies represented by a single set of branch unknowns.
     /// This is independent of any parameter the author calls `M`.
     copies: Value,
+    copy_direction: Derivative,
     /// For an extra physical copy, the path of the authored instance.
     authored_prefix: Option<&'a str>,
     depth: usize,
@@ -1028,6 +1029,7 @@ impl<'a> Flattener<'a> {
                 node_map: &HashMap::new(),
                 scope,
                 copies: 1.0,
+                copy_direction: Derivative::from(0.0),
                 authored_prefix: None,
                 depth: 0,
                 origins,
@@ -1087,6 +1089,7 @@ impl<'a> Flattener<'a> {
             node_map,
             scope,
             copies,
+            copy_direction,
             authored_prefix,
             depth,
             origins,
@@ -1182,6 +1185,7 @@ impl<'a> Flattener<'a> {
                             node_map,
                             scope,
                             copies,
+                            copy_direction,
                             authored_prefix,
                             depth,
                             origins,
@@ -1800,6 +1804,7 @@ impl<'a> Flattener<'a> {
             node_map: parent_node_map,
             scope: caller_scope,
             copies: inherited,
+            copy_direction: inherited_direction,
             authored_prefix,
             depth,
             origins,
@@ -1908,15 +1913,35 @@ impl<'a> Flattener<'a> {
             refuse_undeclared_subcircuit_instance_params(subckt, &instance.name, instance_params)?;
         }
         let mut multiplicity = 1.0;
+        let mut dm = Derivative::from(0.0);
         if applies_as_physical_multiplier {
             for (param_index, (name, value)) in instance_params.iter().enumerate() {
                 poll_parse_abort(abort, param_index)?;
                 if name.eq_ignore_ascii_case("M") {
+                    let binding = resolve_numeric_parameter_binding(
+                        value,
+                        caller_scope,
+                        &self.random,
+                        abort,
+                    )?;
+                    let resolved = super::expr::require_real(binding.value)
+                        .map_err(|error| ParseError::InvalidValue(error.to_string()))?;
                     if let Some(capture) = &mut self.parameter_direction {
-                        capture.has_uncaptured_dependencies = true;
+                        dm = match binding.direction {
+                            Some(Ok(direction))
+                                if !caller_scope.has_retained_parameter_expressions() =>
+                            {
+                                direction.re
+                            }
+                            None if matches!(value, ParametricValue::Resolved(_)) => {
+                                Derivative::from(0.0)
+                            }
+                            _ => {
+                                capture.has_uncaptured_dependencies = true;
+                                Derivative::from(0.0)
+                            }
+                        };
                     }
-                    let resolved =
-                        resolve_parametric_value(value, caller_scope, &self.random, abort)?;
                     if !resolved.is_finite() || resolved <= 0.0 {
                         return Err(ParseError::Syntax {
                             line: 0,
@@ -2069,12 +2094,19 @@ impl<'a> Flattener<'a> {
         };
 
         let count = selected.expansions(&new_prefix, copies, abort)?;
+        // A change in the number of separately instantiated owners is structural.
+        if count != 1
+            && let Some(capture) = &mut self.parameter_direction
+        {
+            capture.has_uncaptured_dependencies = true;
+        }
         let scope = FlattenScope {
             metadata: instance_metadata,
             prefix: &new_prefix,
             node_map: &node_map,
             scope: param_scope,
             copies: if count == 1 { copies } else { 1.0 },
+            copy_direction: inherited_direction * multiplicity + dm * inherited,
             authored_prefix: authored.as_deref(),
             depth: depth + 1,
             origins,
@@ -2204,6 +2236,18 @@ impl<'a> Flattener<'a> {
                 }
                 if let Some(label) = label {
                     label.commit();
+                }
+                // At M=1 the nominal card is unchanged, but its derivative
+                // still includes the motion of the instance multiplier.
+                if let Some(capture) = &mut self.parameter_direction
+                    && let Some(field) = capture.elements.get_mut(&element_path)
+                {
+                    scale_parameter_direction(
+                        field,
+                        &substituted.kind,
+                        scope.copies,
+                        scope.copy_direction,
+                    );
                 }
                 if scope.copies != 1.0
                     && !matches!(substituted.kind, ElementKind::Subcircuit { .. })
@@ -3739,9 +3783,31 @@ impl<'a> Flattener<'a> {
 
         if capture_fields && let Some(capture) = &mut self.parameter_direction {
             let direction = match &new_kind {
-                ElementKind::Resistor { value, .. }
-                | ElementKind::Capacitor { value, .. }
-                | ElementKind::Inductor { value, .. } => {
+                ElementKind::Resistor {
+                    value,
+                    value_expr: None,
+                    model: None,
+                    instance_params,
+                    ..
+                }
+                | ElementKind::Capacitor {
+                    value,
+                    value_expr: None,
+                    model: None,
+                    instance_params,
+                    ..
+                }
+                | ElementKind::Inductor {
+                    value,
+                    value_expr: None,
+                    model: None,
+                    instance_params,
+                    ..
+                // Scoped C/L initial conditions are materialized after this
+                // pass. The engine checks whether they add a DC constraint.
+                } if instance_params
+                    .iter()
+                    .all(|(key, _)| key.eq_ignore_ascii_case("IC")) => {
                     scalar_direction.map(|direction| ElementParameterDirection::Passive {
                         value: *value,
                         direction,
@@ -6482,6 +6548,72 @@ pub fn card_as_written(card: &str, element: &str) -> String {
         scope = path.rsplit_once('.').map(|(outer, _)| outer);
     }
     own.to_owned()
+}
+
+/// Differentiate the same parallel combination as `apply_element_multiplicity`,
+/// using the unscaled card. F controls already measure the aggregate current,
+/// while E and V impose one voltage across all copies.
+fn scale_parameter_direction(
+    field: &mut ElementParameterDirection,
+    kind: &ElementKind,
+    m: Value,
+    dm: Derivative,
+) {
+    use ElementParameterDirection::{Gain, Passive, Source};
+    let quotient = |d: Derivative, x: Value| (d * m - dm * x) / m / m;
+    match (kind, field) {
+        (
+            ElementKind::Resistor { .. } | ElementKind::Inductor { .. },
+            Passive { value, direction },
+        ) => {
+            *direction = quotient(*direction, *value);
+            *value /= m;
+        }
+        (ElementKind::Capacitor { .. }, Passive { value, direction }) => {
+            *direction = *direction * m + dm * *value;
+            *value *= m;
+        }
+        (
+            ElementKind::Ccvs {
+                transresistance, ..
+            },
+            Gain(d),
+        ) => *d = quotient(*d, *transresistance),
+        (
+            ElementKind::Vccs {
+                transconductance,
+                multiplicity,
+                ..
+            },
+            Gain(d),
+        ) => {
+            *d = *d * m + dm * *transconductance * multiplicity.value;
+        }
+        (ElementKind::CurrentSource(spec), Source { dc, magnitude, .. }) => {
+            use SourceSpec::*;
+            let (bias, ac) = match spec {
+                Dc(v) | DcTransient { dc_value: v, .. } => (*v, 0.0),
+                Ac { magnitude: a, .. }
+                | AcTransient {
+                    ac_magnitude: a, ..
+                } => (0.0, *a),
+                DcAc {
+                    dc_value,
+                    ac_magnitude,
+                    ..
+                }
+                | DcAcTransient {
+                    dc_value,
+                    ac_magnitude,
+                    ..
+                } => (*dc_value, *ac_magnitude),
+                _ => return, // Only supported DC/AC fields have a capture.
+            };
+            *dc = *dc * m + dm * bias;
+            *magnitude = *magnitude * m + dm * ac;
+        }
+        _ => {}
+    }
 }
 
 /// Multiply an element's effective parallel multiplicity by `m`.
