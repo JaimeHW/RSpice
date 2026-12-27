@@ -156,7 +156,7 @@ fn mixed_op_decks_give_the_runners_numbers_on_the_prepared_manual_route() {
             budget: Duration::from_secs(300),
             worker: None,
         };
-        let runner = headless_case(&request, "op", &origin, &source);
+        let runner = headless_case(&request, "op", &origin, &source, None);
         assert_eq!(
             runner.outcome, "completed",
             "{slug} {variant}: {:?}",

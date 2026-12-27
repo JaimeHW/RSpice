@@ -69,10 +69,14 @@ impl CaseResult {
 
     /// Read a result file. `Err` means the producer crashed or wrote garbage.
     pub fn read(path: &Path) -> Result<Self, String> {
-        let text =
-            fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let result: Self =
-            serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Self::decode(path, &bytes)
+    }
+
+    /// Decode exactly the bytes that passed the live handoff check.
+    pub(super) fn decode(path: &Path, bytes: &[u8]) -> Result<Self, String> {
+        let result: Self = serde_json::from_slice(bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         if result.schema != CASE_SCHEMA {
             return Err(format!("{}: schema {:?}", path.display(), result.schema));
         }

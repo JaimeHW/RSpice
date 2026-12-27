@@ -68,6 +68,7 @@ use super::case::{
 };
 use super::design::{Design, analysis_kind, at_transient_state, deck_cards};
 use super::measure::parse_expression;
+use super::runner::live::DispatchEvidence;
 use crate::suites::deadline::DeadlineAbort;
 
 /// One case request.
@@ -98,12 +99,19 @@ impl CaseRequest<'_> {
 /// Run one case to a result. Never panics on simulator failure; a panic is a
 /// crash the parent records from the missing file.
 pub fn run_case(request: &CaseRequest<'_>) -> CaseResult {
+    run_case_observed(request, None)
+}
+
+pub(super) fn run_case_observed(
+    request: &CaseRequest<'_>,
+    evidence: Option<&mut DispatchEvidence>,
+) -> CaseResult {
     let started = Instant::now();
     let route = request.route();
     let kind = analysis_kind(request.analysis).unwrap_or("unknown");
     let mut result = match compose(request) {
         Err(error) => CaseResult::new(route.token(), "none").failed(harness_error(error)),
-        Ok((origin, source)) => headless_case(request, kind, &origin, &source),
+        Ok((origin, source)) => headless_case(request, kind, &origin, &source, evidence),
     };
     let (signals, nets) = retained_outputs(request.design, request.variant, request.analysis);
     for observation in &mut result.results {
@@ -262,7 +270,13 @@ fn hdl_refusal(refusal: &DeckHdlRefusal) -> ErrorRecord {
     }
 }
 
-fn headless_case(request: &CaseRequest<'_>, kind: &str, origin: &Path, source: &str) -> CaseResult {
+fn headless_case(
+    request: &CaseRequest<'_>,
+    kind: &str,
+    origin: &Path,
+    source: &str,
+    mut evidence: Option<&mut DispatchEvidence>,
+) -> CaseResult {
     let route = request.route();
     let mut result = CaseResult::new(route.token(), "simulation");
     let cards: Vec<String> = deck_cards(source)
@@ -314,7 +328,23 @@ fn headless_case(request: &CaseRequest<'_>, kind: &str, origin: &Path, source: &
         Ok(snapshot) => snapshot,
         Err(error) => return result.failed(preparation_error(error)),
     };
-    for advisory in snapshot.metadata().advisories {
+    let metadata = snapshot.metadata();
+    if let Some(proof) = evidence.as_deref_mut() {
+        proof.source = metadata.source_digest.to_string();
+        proof.snapshot = metadata.snapshot_digest.to_string();
+        proof.receipt = metadata.receipt_digest.to_string();
+        proof.analyses = metadata
+            .analysis_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        proof.dependencies(&sealed.dependencies);
+        proof.dependencies(&metadata.sealed_source_dependencies);
+        if let Err(error) = proof.data_files(metadata.sealed_data_files) {
+            return result.failed(harness_error(error));
+        }
+    }
+    for advisory in metadata.advisories {
         result.warnings.push(advisory);
     }
     let dispatch = match PreparedRunAuthorization::default().authorize_campaign_member(snapshot) {
@@ -444,6 +474,9 @@ fn headless_case(request: &CaseRequest<'_>, kind: &str, origin: &Path, source: &
             logs[order[&done.instance]].extend(done.runner.drain_engine_log());
             if let Some(backends) = done.runner.backends() {
                 result.backends.get_or_insert_default().merge(&backends);
+                if let Some(proof) = evidence.as_deref_mut() {
+                    proof.completed.push((order[&done.instance], backends));
+                }
             }
             if let TaskRun::Worker(task) = &mut done.runner {
                 logs[order[&done.instance]].extend(task.take_log());
@@ -1720,7 +1753,7 @@ mod tests {
             )
         };
         for (rule, supply) in [("Low", 1.0), ("High", 5.0)] {
-            let result = headless_case(&request, "tran", &origin, &deck(rule));
+            let result = headless_case(&request, "tran", &origin, &deck(rule), None);
             assert_eq!(result.outcome, "completed", "{rule}: {:?}", result.error);
             let q = result.results[0].real.get("v(q)").unwrap_or_else(|| {
                 panic!("{rule}: no v(q) in {:?}", result.results[0].real.keys())
@@ -1736,6 +1769,7 @@ mod tests {
             "op",
             &origin,
             "t\n.hdl \"../empty.vams\"\n.op\n.end\n",
+            None,
         );
         assert_eq!(empty.outcome, "error", "{:?}", empty.error);
         let error = empty.error.expect("a refusal carries its error");

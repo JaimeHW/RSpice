@@ -23,6 +23,9 @@ use super::outcomes::{self, Drift, Row};
 use super::{Outcome, Route, analytic, events, oracle, probes};
 use crate::suites::perturb::{self, Perturbation};
 
+pub(super) mod live;
+pub use live::run_live_case;
+
 /// What `run` was asked to do.
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions {
@@ -687,11 +690,31 @@ fn run_child(
     budget: Duration,
 ) -> CaseEnd {
     let out = work_file(&options.work, design, variant, analysis, o5);
-    if let Err(error) = fs::remove_file(&out)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return CaseEnd::Crash(format!("cannot remove stale {}: {error}", out.display()));
+    // Reusing --cases for an offline comparison must not leave a previous
+    // live receipt next to the imported JSON.
+    for path in [&out, &out.with_extension("receipt")] {
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return CaseEnd::Crash(format!("cannot remove stale {}: {error}", path.display()));
+        }
     }
+    let ticket = if options.strict {
+        let request = super::dispatch::CaseRequest {
+            design,
+            variant,
+            analysis,
+            o5,
+            budget,
+            worker: options.worker.as_deref().filter(|_| !o5),
+        };
+        match live::Ticket::new(&request, &out, options.shard) {
+            Ok(ticket) => Some(ticket),
+            Err(error) => return CaseEnd::Crash(format!("cannot prepare live request: {error}")),
+        }
+    } else {
+        None
+    };
     let mut command = match (&options.producer, o5) {
         (Some(producer), false) => {
             let mut words = producer.split_whitespace();
@@ -712,11 +735,20 @@ fn run_child(
             command
         }
     };
+    let (output, stdout) = if let Some(ticket) = &ticket {
+        command.arg("--live");
+        match ticket.channel() {
+            Ok(stdout) => (&ticket.output, stdout),
+            Err(error) => return CaseEnd::Crash(format!("cannot prepare live receipt: {error}")),
+        }
+    } else {
+        (&out, Stdio::null())
+    };
     command
         .arg(&design.dir)
         .arg(variant)
         .arg(analysis)
-        .arg(&out)
+        .arg(output)
         .arg("--budget-s")
         .arg(budget.as_secs().to_string());
     if o5 {
@@ -724,13 +756,16 @@ fn run_child(
     }
     let mut child = match command
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(child) => child,
         Err(error) => return CaseEnd::Crash(format!("spawn: {error}")),
     };
+    // Release the parent's copy of the receipt writer before opening the
+    // completed file or publishing it under --cases on Windows.
+    drop(command);
     let stderr = child.stderr.take();
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
@@ -761,7 +796,11 @@ fn run_child(
         let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().join(" | ");
         return CaseEnd::Crash(format!("{status}, stderr: {tail}"));
     }
-    match CaseResult::read(&out) {
+    let result = match &ticket {
+        Some(ticket) => ticket.read(),
+        None => CaseResult::read(&out),
+    };
+    match result {
         Ok(result) => {
             if options.strict || options.verify_external {
                 // Match the runner that launched this job. The O5 reference
@@ -778,6 +817,11 @@ fn run_child(
                 {
                     return CaseEnd::Crash(format!("invalid producer result: {error}"));
                 }
+            }
+            if let Some(ticket) = ticket
+                && let Err(error) = ticket.publish(&out)
+            {
+                return CaseEnd::Crash(format!("cannot publish live case: {error}"));
             }
             if result
                 .error
@@ -815,6 +859,17 @@ pub fn primary_observation<'a>(result: &'a CaseResult, analysis: &str) -> Option
         .rev()
         .find(|observation| observation.kind == wanted)
         .or_else(|| result.results.last())
+}
+
+fn requires_verilog_host(design: &Design, variant: &str, analysis: &str, o5: bool) -> bool {
+    let kind = observation_kind(analysis_kind(analysis).unwrap_or(analysis));
+    !o5 && matches!(kind, "tran" | "mc" | "step" | "ckpt")
+        && design.file.variants.iter().any(|v| {
+            v.name == variant
+                && v.families
+                    .iter()
+                    .any(|f| matches!(f.as_str(), "vams-digital" | "sv-rnm"))
+        })
 }
 
 /// Strict checks run before any quantity can pick a plausible-looking
@@ -862,14 +917,7 @@ fn validate_result(
     }
     // A run with digital HDL may legitimately use no analog runtime. Test the
     // digital host separately, without treating it as proof of JIT dispatch.
-    if !o5
-        && matches!(wanted, "tran" | "mc" | "step" | "ckpt")
-        && design.file.variants.iter().any(|v| {
-            v.name == variant
-                && v.families
-                    .iter()
-                    .any(|f| matches!(f.as_str(), "vams-digital" | "sv-rnm"))
-        })
+    if requires_verilog_host(design, variant, analysis, o5)
         && !result.backends.as_ref().is_some_and(|b| {
             b.digital
                 .contains(&rspice_core::backends::DigitalBackend::VerilogHost)
@@ -1924,6 +1972,64 @@ mod tests {
         let mut empty_shard = options;
         empty_shard.shard = Some((2, 2));
         assert!(selection(&empty_shard).unwrap_err().contains("empty shard"));
+    }
+
+    #[test]
+    fn strict_shards_cover_every_c7_and_c8_transient_reference_once() {
+        // Pin the independent inventory, including the O3 twin of C7's proto.
+        // Deriving it from tolerance.toml would silently bless a removed oracle.
+        for shards in [1, 2] {
+            let mut remaining = BTreeMap::from([
+                (
+                    "C7/flat",
+                    "proto:O6 proto:O3 tr30:O6 tr70:O6 tf70:O6 tf30:O6 vol:O6",
+                ),
+                (
+                    "C7/tasks",
+                    "proto:O6 proto:O3 tr30:O6 tr70:O6 tf70:O6 tf30:O6 vol:O6",
+                ),
+                ("C7/set", "tr30:O6 tr70:O6 tf70:O6 tf30:O6 vol:O6"),
+                (
+                    "C7/xcard",
+                    "tr30:O6 tr70:O6 tf70:O1 tf30:O1 vol:O6 vcont:O1",
+                ),
+                ("C7/cont", "vcont:O6 rx_before:O6 rx_cont:O6 rx_after:O6"),
+                ("C8/tr", "ovs:O6 codes:O6 xab:O7"),
+                ("C8/va", "ovs:O6 codes:O6 xab:O7"),
+                ("C8/wr", "ovs:O6 codes:O6 xab:O7"),
+                (
+                    "C8/sv",
+                    "ovs:O6 codes:O6 xab:O7 sv_clock:O6 sv_biquad:O6 sv_codes:O6 sv_plateaus:O6",
+                ),
+                ("C8/sh", "sh_start:O6 sh_slew:O6 sh_hold:O6"),
+            ]);
+            for index in 1..=shards {
+                let options = RunOptions {
+                    designs: vec!["C7".into(), "C8".into()],
+                    analysis: Some("tran".into()),
+                    strict: true,
+                    shard: Some((index, shards)),
+                    ..Default::default()
+                };
+                let part = selection(&options).unwrap();
+                assert!(!part.is_empty());
+                for design in part {
+                    for (variant, analysis, _) in selected_cells(&options, &design) {
+                        assert_eq!(analysis, "tran");
+                        let cell = format!("{}/{variant}", design.id());
+                        let ids = remaining
+                            .remove(cell.as_str())
+                            .unwrap_or_else(|| panic!("unexpected or repeated {cell:?}"));
+                        let pinned = ids
+                            .split_whitespace()
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        check_quantities(&design, &variant, &analysis, &pinned).unwrap();
+                    }
+                }
+            }
+            assert!(remaining.is_empty(), "missing cells {remaining:?}");
+        }
     }
 
     #[test]

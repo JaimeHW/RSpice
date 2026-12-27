@@ -100,6 +100,9 @@ enum Commands {
         budget_s: u64,
         #[arg(long)]
         o5: bool,
+        /// Private live handoff from the strict runner. stdout is its receipt channel.
+        #[arg(long, hide = true)]
+        live: bool,
         #[arg(long)]
         worker: Option<PathBuf>,
     },
@@ -164,18 +167,23 @@ fn run() -> Result<ExitCode, String> {
             out,
             budget_s,
             o5,
+            live,
             worker,
         } => {
             let design = Design::load(&design_dir)?;
-            let result = dispatch::run_case(&dispatch::CaseRequest {
+            let request = dispatch::CaseRequest {
                 design: &design,
                 variant: &variant,
                 analysis: &analysis,
                 o5,
                 budget: Duration::from_secs(budget_s),
                 worker: worker.as_deref(),
-            });
-            result.write(&out)?;
+            };
+            if live {
+                runner::run_live_case(&request, &out)?;
+            } else {
+                dispatch::run_case(&request).write(&out)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Run {
