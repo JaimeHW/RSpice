@@ -871,6 +871,58 @@ fn an_exit_during_a_simulation_asks_once_and_waits_for_it_to_stop() {
     }
 }
 
+/// A simulation that does not stop can be left behind: RSpice exits at once,
+/// the project file has the runs before it, and it is listed as interrupted.
+#[test]
+fn an_exit_can_leave_behind_a_simulation_that_does_not_stop() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+    use rspice_app_state::state::{SimulationRunLifecycle, SimulationRunProvenance};
+    use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationResponse;
+
+    let folder = unique_temp_dir("exit-without-results");
+    let file = folder.join(PROJECT);
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.save_project_to_path(&file));
+    let ctx = offscreen();
+    let simulation = &mut app.state.model.simulation;
+    simulation.retained.runs = vec![finished_run()].into();
+    simulation.retained.next_run_id = 1;
+    let run = simulation.start_run();
+    run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+        .expect("the run's provenance is sealed");
+    run.mark_running().expect("the run starts");
+    simulation.execution.active_execution = run.execution_identity();
+
+    app.execute_command_key(ShellCommand::Exit.key());
+    app.handle_confirmation_response(ConfirmationResponse::Yes);
+    let waiting = paint_until(&ctx, &mut app, |text| text.contains("Stopping Run 2"));
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&waiting, "Exit without its results"),
+    );
+    app_frame(&ctx, &mut app, Vec::new());
+    let until = Instant::now() + Duration::from_secs(30);
+    while !close_window(&ctx, &mut app) {
+        assert!(Instant::now() < until, "RSpice closes");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    eframe::App::on_exit(&mut app);
+    drop(app);
+
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.load_project_from_path(&file));
+    let runs = &app.state.model.simulation.retained.runs;
+    assert_eq!(
+        runs.iter().map(|run| run.lifecycle).collect::<Vec<_>>(),
+        [
+            SimulationRunLifecycle::Interrupted,
+            SimulationRunLifecycle::Completed
+        ]
+    );
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A save of the project removes the autosave this session wrote; closing
 /// the project after giving up its changes does too.
 #[test]

@@ -79,7 +79,9 @@ impl RSpiceApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
-    /// What RSpice waits for while it stops the simulation it exits over, and the way to stay.
+    /// What RSpice waits for while it stops the simulation it exits over, the way to stay, and the
+    /// way out when the simulation does not stop soon. Left behind, the run stays in the list as
+    /// interrupted, and all else is kept as at any exit.
     pub(in crate::workbench) fn render_exit_once_run_stops_dialog(&mut self, ctx: &Context) {
         if !self.state.shell.exit_once_run_stops {
             return;
@@ -89,10 +91,13 @@ impl RSpiceApp {
         };
         let title = format!("Stopping {}", run.replacen("A sim", "a sim", 1));
         let sentence = "RSpice exits once the simulation has stopped and its results so far are \
-                        kept.";
+                        kept. You can also exit now without them; saved work and earlier runs \
+                        are kept.";
         let choice = Dialog::new(&title, "Keep RSpice open")
             .description(sentence)
             .size(DialogSize::Confirmation)
+            .secondary("Exit without its results")
+            .secondary_leading()
             .show(ctx, |ui| {
                 let t = Tokens::get(ui.ctx());
                 ui.add(
@@ -104,11 +109,9 @@ impl RSpiceApp {
                     .wrap(),
                 );
             });
-        if matches!(
-            choice,
-            DialogChoice::Primary | DialogChoice::Ghost | DialogChoice::Cancelled
-        ) {
+        if choice != DialogChoice::None {
             self.state.shell.exit_once_run_stops = false;
+            self.state.shell.exit_requested = choice == DialogChoice::Secondary;
         }
     }
 
