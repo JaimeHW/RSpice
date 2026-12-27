@@ -4129,6 +4129,13 @@ impl VerilogADevice {
         facts
             .runtime_layout(&model)
             .allocate(&mut context, &model)?;
+        if !context.delay_buffers.is_empty()
+            && (!context.zi_filters.is_empty() || !context.transition_filters.is_empty())
+        {
+            facts
+                .in_place_steps(&model)
+                .configure_sampled_delays(&mut context.delay_buffers);
+        }
 
         #[cfg(feature = "native")]
         let native_model = match canonical_artifact {

@@ -23,7 +23,7 @@ use super::{AssignmentStep, CompiledModel, Instruction, VerilogADevice, VmError}
 use crate::codegen::{BytecodeProgram, TableInterpolation};
 
 /// What a module's code alone says about its landings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct InPlaceSteps {
     /// An equation can step where time or the solution passes a condition.
     equations: bool,
@@ -31,6 +31,8 @@ pub(super) struct InPlaceSteps {
     transitions: bool,
     /// Some `zi_*` sample can have no duration.
     samples: bool,
+    /// For each delay, every definition must establish the same hold.
+    sampled_inputs: std::collections::BTreeMap<usize, bool>,
 }
 
 impl VerilogADevice {
@@ -114,9 +116,19 @@ enum Motion {
     Stepped,
 }
 
+/// Unlike motion at a landing, this proof covers the whole interval.
+/// Only static arithmetic over held levels preserves a sampled waveform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Hold {
+    Fixed,
+    Sampled,
+    Unknown,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Value {
     motion: Motion,
+    hold: Hold,
     known: Option<f64>,
     /// One of the values selected into this one is the literal zero.
     zero_arm: bool,
@@ -125,11 +137,15 @@ struct Value {
 }
 
 impl Value {
-    const HELD: Self = Self::moving(Motion::Held);
+    const HELD: Self = Self {
+        hold: Hold::Fixed,
+        ..Self::moving(Motion::Held)
+    };
 
     const fn moving(motion: Motion) -> Self {
         Self {
             motion,
+            hold: Hold::Unknown,
             known: None,
             zero_arm: false,
             source: usize::MAX,
@@ -147,6 +163,7 @@ impl Value {
     fn join(self, other: Self) -> Self {
         Self {
             motion: self.motion.max(other.motion),
+            hold: self.hold.max(other.hold),
             known: self.known.filter(|_| self.known == other.known),
             zero_arm: self.zero_arm || other.zero_arm,
             source: self.source,
@@ -183,6 +200,7 @@ impl Path {
                 value.source = at;
                 if condition > Motion::Held {
                     value.motion = Motion::Stepped;
+                    value.hold = Hold::Unknown;
                 }
             }
         }
@@ -211,6 +229,14 @@ struct Scan<'m> {
 }
 
 impl InPlaceSteps {
+    pub(super) fn configure_sampled_delays(&self, buffers: &mut [crate::vm::DelayBuffer]) {
+        for (&slot, &sampled) in &self.sampled_inputs {
+            if sampled && let Some(buffer) = buffers.get_mut(slot) {
+                buffer.set_sampled_input();
+            }
+        }
+    }
+
     pub(super) fn of(model: &CompiledModel) -> (Self, Box<[usize]>) {
         let mut variables = vec![None; model.num_variables.max(model.variable_names.len())];
         for &slot in &model.event_state_variables {
@@ -274,6 +300,7 @@ impl Scan<'_> {
     fn assign(&mut self, slot: usize, mut value: Value, condition: Motion) {
         if condition > Motion::Held {
             value.motion = Motion::Stepped;
+            value.hold = Hold::Unknown;
         }
         value.zero_arm = false;
         value.source = usize::MAX;
@@ -441,6 +468,7 @@ impl Scan<'_> {
                 }
                 if index.motion > Motion::Held {
                     value.motion = Motion::Stepped;
+                    value.hold = Hold::Unknown;
                 }
                 return Some(value);
             }
@@ -503,22 +531,28 @@ impl Scan<'_> {
                         let mut value = then.join(other);
                         if test.motion > Motion::Held {
                             value.motion = Motion::Stepped;
+                            value.hold = Hold::Unknown;
                         }
                         value
                     }
                 });
             }
             LaplaceState(_) | LaplaceStateDerivative(_) => (1, Rule::Continuous),
-            AbsDelayState(_) | AbsDelayStateMax(_) => {
+            AbsDelayState(slot) | AbsDelayStateMax(slot) => {
                 self.has_delays = true;
-                (
-                    if matches!(instruction, AbsDelayState(_)) {
-                        2
-                    } else {
-                        3
-                    },
-                    Rule::Continuous,
-                )
+                let operands = if matches!(instruction, AbsDelayState(_)) {
+                    2
+                } else {
+                    3
+                };
+                let input = path.stack.len().checked_sub(operands)?;
+                let sampled = path.stack[input].hold == Hold::Sampled;
+                self.found
+                    .sampled_inputs
+                    .entry(*slot)
+                    .and_modify(|held| *held &= sampled)
+                    .or_insert(sampled);
+                (operands, Rule::Continuous)
             }
             IdtState(_) => (2, Rule::Continuous),
             IdtDerivativeState(_) | SlewState(_) => (3, Rule::Continuous),
@@ -544,11 +578,19 @@ impl Scan<'_> {
                 let input = path.stack.pop()?;
                 let instant = rise.zero_arm || fall.zero_arm;
                 self.found.transitions |= instant;
-                return Some(Value::moving(if instant {
+                let mut value = Value::moving(if instant {
                     input.motion.max(delay.motion).max(Motion::Continuous)
                 } else {
                     Motion::Continuous
-                }));
+                });
+                if rise.known == Some(0.0)
+                    && fall.known == Some(0.0)
+                    && delay.hold == Hold::Fixed
+                    && input.hold != Hold::Unknown
+                {
+                    value.hold = Hold::Sampled;
+                }
+                return Some(value);
             }
             TransitionStateDerivative(_) => (5, Rule::Stepped),
             // The output holds between samples. A filter contributed directly
@@ -559,7 +601,11 @@ impl Scan<'_> {
                     !layout.direct_assignment && !transition.is_some_and(|time| time > 0.0);
                 let kept = path.stack.len().checked_sub(layout.operand_count())?;
                 path.stack.truncate(kept);
-                return Some(Value::moving(Motion::Continuous));
+                let mut value = Value::moving(Motion::Continuous);
+                if !layout.direct_assignment && transition == Some(0.0) {
+                    value.hold = Hold::Sampled;
+                }
+                return Some(value);
             }
             ZiStateDerivative(layout) => (layout.operand_count(), Rule::Stepped),
             TableLookup(slot) => (1, self.table_rule(*slot)),
@@ -580,12 +626,20 @@ impl Scan<'_> {
             .map(|value| value.motion)
             .max()
             .unwrap_or(Motion::Held);
-        Some(Value::moving(match rule {
+        let mut result = Value::moving(match rule {
             Rule::Follows => fastest,
             Rule::Continuous => fastest.max(Motion::Continuous),
             Rule::Steps if fastest == Motion::Held => Motion::Held,
             Rule::Steps | Rule::Stepped => Motion::Stepped,
-        }))
+        });
+        if super::pure_parameter_arity(instruction).is_some() {
+            result.hold = taken
+                .iter()
+                .map(|value| value.hold)
+                .max()
+                .unwrap_or(Hold::Fixed);
+        }
+        Some(result)
     }
 
     /// A closest-point axis steps halfway between its points.

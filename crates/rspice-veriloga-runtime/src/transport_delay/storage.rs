@@ -141,6 +141,7 @@ impl DelayBuffer {
         Ok(Self {
             event_probe: self.event_probe,
             bounded_constant: self.bounded_constant,
+            sampled_input: self.sampled_input,
             trajectory: self.trajectory.clone(),
             samples: copy_records(&self.samples)?.into(),
             left_limits: copy_records(&self.left_limits)?.into(),

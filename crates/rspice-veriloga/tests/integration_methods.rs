@@ -570,6 +570,125 @@ fn resume_one_port(model: &DeviceFixture, device: &VerilogADevice) -> VerilogADe
 }
 
 #[test]
+fn a_timer_assignment_cannot_reopen_or_cancel_the_solved_crossings() {
+    let model = DeviceFixture::compile(
+        "module detectors(p,n); inout p,n; electrical p,n;
+         integer level, raised, positive, crossed, above_in;
+         real last, sampled;
+         analog begin
+            @(timer(1)) level=1;
+            @(cross(level-0.5,+1)) raised=raised+1;
+            @(above(level-0.5)) positive=positive+1;
+            @(cross(V(p,n)-level-0.5,+1)) crossed=crossed+1;
+            @(above(V(p,n)-level-0.5)) above_in=above_in+1;
+            last=last_crossing(V(p,n)+level-0.5,+1);
+            @(timer(1)) sampled=last;
+            I(p,n)<+raised+positive+crossed+above_in+sampled;
+         end endmodule",
+    );
+    for resume in [false, true] {
+        let mut device = model.device("A", &[1, 0]);
+        device.set_analysis_type(2);
+        let mut previous = 0.0;
+        for time in [0.0, 0.5, 1.0, 1.5, 2.0] {
+            if time == 0.5 {
+                // Reject a proposal which already saw the crossing and timer.
+                device.set_time(1.0);
+                device.set_timestep(1.0);
+                device.update_voltages(&[1.0]);
+                device.try_evaluate().unwrap();
+            }
+            device.set_time(time);
+            device.set_timestep(time - previous);
+            device.update_voltages(&[f64::from(time >= 1.0)]);
+            for _ in 0..2 {
+                device.try_evaluate().unwrap();
+            }
+            device.try_advance_state().unwrap();
+            // The rising voltage crosses halfway from 0.5 to 1. The
+            // timer's assignment reaches the detectors on the next solve.
+            for (name, expected) in [
+                ("raised", f64::from(time > 1.0)),
+                ("positive", f64::from(time > 1.0)),
+                ("crossed", f64::from(time >= 1.0)),
+                ("above_in", f64::from(time >= 1.0)),
+                ("sampled", if time >= 1.0 { 0.75 } else { 0.0 }),
+            ] {
+                assert_eq!(device.variable(name), Some(expected), "{name} at {time}");
+            }
+            if resume {
+                device = resume_one_port(&model, &device);
+            }
+            previous = time;
+        }
+    }
+}
+
+#[test]
+fn transport_of_an_instant_sample_holds_until_its_arrival() {
+    let model = DeviceFixture::compile(
+        "`default_transition 0
+         module sampled(p,n); inout p,n; electrical p,n;
+         integer level;
+         real h,d,fast,ramp,smooth,hard,late;
+         analog begin
+            @(timer(0.5)) level=1;
+            @(timer(1.5)) level=0;
+            h=zi_nd(V(p,n),'{1},'{1},1,0);
+            d=absdelay(2*h+1,0.5);
+            fast=absdelay(h,0.125);
+            ramp=zi_nd(V(p,n),'{1},'{1},1,0.5);
+            smooth=absdelay(ramp,0.125);
+            hard=transition(level,0.5,0,0);
+            late=absdelay(hard,0.125);
+            I(p,n)<+d+fast+h+smooth+late;
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    device.set_analysis_type(2);
+    let mut previous = 0.0;
+    for time in [
+        0.0, 0.5, 0.75, 1.0, 1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 2.0, 2.125, 2.25, 2.5, 2.625,
+    ] {
+        device.set_time(time);
+        device.set_timestep(time - previous);
+        let input = 1.0 - (time - 1.0).abs().min(1.0);
+        device.update_voltages(&[9.0]);
+        device.try_evaluate().unwrap();
+        if time == 1.0 || time == 2.0 {
+            // Only the undelayed sample responds to this Newton iterate.
+            let mut gain = 0.0;
+            device
+                .try_stamp(&[input], |_, _, value| gain += value, |_, _| {})
+                .unwrap();
+            assert_close(gain, 1.0, "sampled input gain");
+        }
+        device.update_voltages(&[input]);
+        device.try_evaluate().unwrap();
+        let held = |at: f64| f64::from(at > 1.0 && at <= 2.0);
+        for (name, expected) in [
+            ("h", f64::from((1.0..2.0).contains(&time))),
+            ("d", 1.0 + 2.0 * held(time - 0.5)),
+            ("fast", held(time - 0.125)),
+            ("late", held(time - 0.125)),
+            (
+                "smooth",
+                (1.0 - 2.0 * ((time - 1.875).abs() - 0.25)).clamp(0.0, 1.0),
+            ),
+        ] {
+            assert_close(
+                device.variable(name).unwrap(),
+                expected,
+                &format!("{name} at {time}"),
+            );
+        }
+        device.try_advance_state().unwrap();
+        device = resume_one_port(&model, &device);
+        previous = time;
+    }
+}
+
+#[test]
 fn delayed_jumps_update_outgoing_rates_without_replaying_a_timer() {
     let model = DeviceFixture::compile(
         "module delayed(p,n); inout p,n; electrical p,n;

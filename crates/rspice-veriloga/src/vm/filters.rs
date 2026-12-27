@@ -519,6 +519,10 @@ pub struct CrossDetector {
     committed: CrossState,
     candidate: CrossState,
     candidate_valid: bool,
+    /// Decision of the numerical evaluation, including the site's enable.
+    candidate_fired: bool,
+    /// Set only on the image replaying the events of the solved point.
+    sampling: bool,
     /// Absolute time at which the transient solver should retry the current
     /// interval. This is speculative solver guidance, never accepted history.
     candidate_refinement_time: Option<f64>,
@@ -601,6 +605,14 @@ impl CrossDetector {
         time: f64,
         direction: i32,
     ) -> Result<f64, String> {
+        if self.sampling {
+            Self::validate_value_and_time(value, time)?;
+            return Ok(if self.candidate_valid {
+                self.candidate.last_crossing_time
+            } else {
+                self.committed.last_crossing_time
+            });
+        }
         let candidate = rspice_veriloga_runtime::evaluate_generated_last_crossing(
             self.committed,
             value,
@@ -630,6 +642,10 @@ impl CrossDetector {
         Self::validate_value_and_time(value, time)?;
         Self::validate_tolerance("time_tol", time_tol)?;
         Self::validate_tolerance("expr_tol", expr_tol)?;
+        if self.sampling {
+            return Ok(f64::from(self.candidate_fired));
+        }
+        self.candidate_fired = false;
         self.candidate_refinement_time = None;
 
         if !self.committed.initialized {
@@ -642,6 +658,7 @@ impl CrossDetector {
                 ..CrossState::default()
             };
             let fired = initial_above && enabled && value > 0.0;
+            self.candidate_fired = fired;
             if fired {
                 candidate.last_event_time = time;
                 candidate.last_crossing_time = time;
@@ -681,6 +698,7 @@ impl CrossDetector {
         let crossing_direction = decision.direction;
         let crossing_time = decision.time;
         let fired = decision.fired;
+        self.candidate_fired = fired;
         self.candidate_refinement_time = decision.refinement_time;
 
         let stable_side = Self::side(value, 0.0);
@@ -740,9 +758,8 @@ impl CrossDetector {
     pub fn commit(&mut self) {
         if self.candidate_valid {
             self.committed = self.candidate;
-            self.candidate_valid = false;
         }
-        self.candidate_refinement_time = None;
+        self.begin_evaluation();
     }
 
     /// Absolute interior root estimate produced by the latest evaluation.
@@ -764,7 +781,16 @@ impl CrossDetector {
     /// Discard a candidate produced by an earlier complete device pass.
     pub(crate) fn begin_evaluation(&mut self) {
         self.candidate_valid = false;
+        self.candidate_fired = false;
+        self.sampling = false;
         self.candidate_refinement_time = None;
+    }
+
+    /// A deferred assignment can change the expression of a later detector.
+    /// The crossing and its interpolation belong to the incoming interval.
+    /// The next solve observes any change left by the event bodies.
+    pub(crate) fn sample_landing(&mut self) {
+        self.sampling = true;
     }
 
     /// Validate the candidate that would be committed, without mutation.
@@ -840,7 +866,6 @@ impl CrossDetector {
             initialized: checkpoint.initialized,
         };
         self.candidate = self.committed;
-        self.candidate_valid = false;
-        self.candidate_refinement_time = None;
+        self.begin_evaluation();
     }
 }

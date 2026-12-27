@@ -2018,6 +2018,26 @@ impl VmContext {
                 .validate_checkpoint_ready()
                 .map_err(|error| invalid(format!("Zi filter {index}: {error}")))?;
         }
+        // The overlay below preserves accepted event variables during a
+        // readback. Pairing them with a trial's clock or timer bound would
+        // resume past an event whose writes were never committed.
+        if self.analysis_type == 2
+            && self.periodic_frame.is_none()
+            && self.time != self.timer_accepted_time
+            && (!self.event_lane_after.is_empty()
+                || self.timer_event_bound.is_finite()
+                || self
+                    .event_slots
+                    .state
+                    .iter()
+                    .zip(&self.accepted_event_variables)
+                    .any(|(&slot, &accepted)| self.variables[slot].to_bits() != accepted.to_bits()))
+        {
+            return Err(invalid(format!(
+                "cannot checkpoint unaccepted transient time {} with event state from {}",
+                self.time, self.timer_accepted_time
+            )));
+        }
         let mut variables = self.variables.to_vec();
         for (&index, &accepted) in self
             .event_slots
@@ -2717,7 +2737,11 @@ impl VmContext {
             buffer.begin_evaluation();
         }
         for detector in &mut self.cross_detectors {
-            detector.begin_evaluation();
+            if sample {
+                detector.sample_landing();
+            } else {
+                detector.begin_evaluation();
+            }
         }
         if !sample {
             for filter in &mut self.transition_filters {

@@ -250,8 +250,9 @@ impl ModelFacts {
     }
 
     /// What the module can step in the solve that lands on one of its events.
-    pub(super) fn in_place_steps(&self, model: &CompiledModel) -> InPlaceSteps {
-        self.in_place_steps
+    pub(super) fn in_place_steps(&self, model: &CompiledModel) -> &InPlaceSteps {
+        &self
+            .in_place_steps
             .get_or_init(|| InPlaceSteps::of(model))
             .0
     }

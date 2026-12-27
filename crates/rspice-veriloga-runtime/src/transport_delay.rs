@@ -231,6 +231,8 @@ pub struct DelayBuffer {
     trajectory: Option<DelayTrajectory>,
     /// Per-run proof from the bound instance. Never inferred from samples.
     bounded_constant: Option<f64>,
+    /// The model proves this signal is held between instantaneous samples.
+    sampled_input: bool,
     /// Set only while a disposable event image borrows the sample history.
     event_probe: EventProbe,
     samples: VecDeque<(f64, f64)>,
@@ -261,6 +263,7 @@ impl DelayBuffer {
         Self {
             trajectory: None,
             bounded_constant: None,
+            sampled_input: false,
             event_probe: EventProbe::default(),
             samples: VecDeque::with_capacity(capacity.min(MAX_DELAY_HISTORY_SAMPLES)),
             left_limits: VecDeque::new(),
@@ -366,6 +369,13 @@ impl DelayBuffer {
         )
     }
 
+    /// A sampled signal changes at the knot itself. Interpolation into the
+    /// knot uses the preceding level, including when the delay is shorter
+    /// than the solver step. The new level is the outgoing sample.
+    pub fn set_sampled_input(&mut self) {
+        self.sampled_input = true;
+    }
+
     pub fn begin_event_probe(&mut self, outgoing: bool) -> DelayProposal {
         let saved = DelayProposal(self.candidate.take(), self.event_probe);
         self.event_probe = EventProbe {
@@ -407,6 +417,16 @@ impl DelayBuffer {
 
         let (configuration, effective_delay, delay_scale) =
             self.resolve_configuration(delay, max_delay)?;
+        let sampled_left = if self.sampled_input
+            && (self.trajectory.is_some() || self.clock_delay(configuration).is_some())
+        {
+            self.samples
+                .back()
+                .filter(|&&(at, _)| at < time)
+                .map(|&(_, level)| level)
+        } else {
+            None
+        };
         let arriving = if let Some(path) = &self.trajectory {
             self.moving_limit(path, time).map(|level| (time, level))
         } else if before_arrival && self.clock_delay(configuration).is_some() {
@@ -434,6 +454,7 @@ impl DelayBuffer {
                 let held = self
                     .event_probe
                     .incoming_value
+                    .or(sampled_left)
                     .filter(|_| effective_delay > 0.0);
                 let mut evaluated = self.candidate_evaluation(
                     time,
@@ -455,7 +476,7 @@ impl DelayBuffer {
                 .is_none_or(|path| path.agrees(time, effective_delay)),
             time,
             value,
-            left_limit: None,
+            left_limit: sampled_left.filter(|level| level.to_bits() != value.to_bits()),
             event_order: None,
             configuration,
         });
@@ -476,8 +497,13 @@ impl DelayBuffer {
             .configuration
             .or_else(|| self.candidate.map(|sample| sample.configuration));
         Self::validate_runtime_configuration(configuration, time, value, delay, max_delay)?;
+        let (_, effective_delay, delay_scale) =
+            Self::resolve_frozen_configuration(configuration, delay, max_delay)?;
         let retained_value = match self.candidate {
-            Some(sample) if sample.time.to_bits() == time.to_bits() => sample.value,
+            Some(sample) if sample.time.to_bits() == time.to_bits() => sample
+                .left_limit
+                .filter(|_| effective_delay > 0.0)
+                .unwrap_or(sample.value),
             Some(sample) => {
                 return Err(format!(
                     "absdelay candidate belongs to time {}, not observation time {time}",
@@ -493,8 +519,6 @@ impl DelayBuffer {
                     format!("static observation requires a settled absdelay sample at time {time}")
                 })?,
         };
-        let (_, effective_delay, delay_scale) =
-            Self::resolve_frozen_configuration(configuration, delay, max_delay)?;
         let mut evaluation =
             self.candidate_evaluation(time, retained_value, effective_delay, delay_scale)?;
         // Even when interpolation uses the in-flight endpoint, its value is
@@ -1609,6 +1633,7 @@ impl DelayBuffer {
         Ok(Self {
             trajectory: None,
             bounded_constant: None,
+            sampled_input: false,
             event_probe: EventProbe::default(),
             samples: checkpoint.samples.into(),
             left_limits: checkpoint.left_limits.into(),

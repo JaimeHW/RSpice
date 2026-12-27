@@ -137,6 +137,34 @@ endmodule"#,
 }
 
 #[test]
+fn a_checkpoint_cannot_pair_a_trial_time_with_old_event_state() {
+    for update in ["@(timer(1))", "@(timer(1,1))", ""] {
+        let model = DeviceFixture::compile(&format!(
+            "module counter(p,n); inout p,n; electrical p,n; real ticks;
+             analog begin {update} ticks=ticks+1; I(p,n)<+ticks; end endmodule"
+        ));
+        let mut device = model.device("A", &[1, 0]);
+        assert_eq!(device.checkpoint_state().unwrap().accepted.time, 0.0);
+        evaluate(&mut device, 0.0, 0.0);
+        device.advance_state();
+        let accepted = device.checkpoint_state().unwrap();
+        let before = device.variable("ticks").unwrap();
+        evaluate(&mut device, 1.0, 1.0);
+        let error = device.checkpoint_state().unwrap_err();
+        assert!(
+            error.to_string().contains("unaccepted transient"),
+            "{error}"
+        );
+        device.validate_checkpoint_state(&accepted).unwrap();
+        device.apply_validated_checkpoint_state(&accepted);
+        evaluate(&mut device, 1.0, 1.0);
+        device.advance_state();
+        assert_eq!(device.variable("ticks"), Some(before + 1.0));
+        assert_eq!(device.checkpoint_state().unwrap().accepted.time, 1.0);
+    }
+}
+
+#[test]
 fn periodic_timer_schedules_each_future_event() {
     let model = DeviceFixture::compile(
         r#"
