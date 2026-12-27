@@ -141,6 +141,7 @@ pub struct PackageDecl {
     /// scope importing the package does not see (section 26.3).
     pub imports: Vec<ImportDecl>,
     pub nettypes: Vec<NettypeDecl>,
+    pub typedefs: Vec<SvTypedef>,
     /// Its parameters, every one of them local (section 26.2).
     pub parameters: Vec<ParameterDecl>,
     /// The functions it declares. A package function here serves one
@@ -207,6 +208,34 @@ pub enum NettypeData {
     Alias(TypeRef),
 }
 
+/// A named data type. A typedef creates an alias, independent of whether
+/// an object of that type is a net, port or variable (IEEE 1800-2017 6.18).
+#[derive(Debug, Clone)]
+pub struct SvTypedef {
+    pub name: SmolStr,
+    pub data: SvTypeSpec,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum SvTypeSpec {
+    Integral(Box<SvPackedType>),
+    Alias(TypeRef),
+}
+
+#[derive(Debug, Clone)]
+pub struct SvPackedType {
+    pub integral: SvIntegralType,
+    pub signedness: Signedness,
+    pub range: Option<VectorRange>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SvTypes {
+    pub aliases: std::collections::BTreeMap<SmolStr, SvPackedType>,
+    pub objects: std::collections::BTreeMap<SmolStr, SmolStr>,
+}
+
 /// A type named in a declaration, directly or through a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeRef {
@@ -232,6 +261,7 @@ impl TypeRef {
 pub enum UnitItem {
     Import(ImportDecl),
     Nettype(NettypeDecl),
+    Typedef(SvTypedef),
     /// A parameter there is local, as in a package.
     Parameter(Box<ParameterDecl>),
 }
@@ -507,6 +537,9 @@ pub struct Module {
     pub imports: Vec<ImportDecl>,
     /// The nettypes it declares (section 6.6.7).
     pub nettypes: Vec<NettypeDecl>,
+    pub typedefs: Vec<SvTypedef>,
+    /// Resolved named data types used in this module, shared by its specializations.
+    pub(crate) sv_types: Option<std::sync::Arc<SvTypes>>,
     /// The resolution functions its nettype nets resolve through, bound and
     /// checked by the package pass, in the order the nets first name them.
     /// A [`DigitalNetKind::Nettype`] net indexes this list.
@@ -714,6 +747,8 @@ impl Module {
             language: SourceLanguage::VerilogAms,
             imports: Vec::new(),
             nettypes: Vec::new(),
+            typedefs: Vec::new(),
+            sv_types: None,
             resolution_functions: Vec::new(),
             identifier_uses: Vec::new(),
             attributes: Vec::new(),

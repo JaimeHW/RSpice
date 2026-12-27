@@ -388,3 +388,90 @@ fn implicit_net_bindings_preserve_resolution_policy() {
         assert!(compile(&source("uwire", "uwire")).is_err());
     }
 }
+
+#[test]
+fn named_types_keep_their_declaring_scope_sign_and_object_kind() {
+    let plan = compile(
+        "typedef int unsigned word_t;
+         package widths;
+            localparam int W=9;
+            typedef logic signed [0:W-1] lane_t;
+            typedef bit [2:0] tag_t;
+         endpackage
+         package bus;
+            import widths::lane_t;
+            typedef lane_t payload_t;
+         endpackage
+         module top import bus::*; import widths::tag_t;
+            (input payload_t a, b, input tag_t tag, output widths::lane_t q);
+            localparam int W=3;
+            typedef logic [W-1:0] lane_t;
+            typedef lane_t local_t;
+            local_t short_lane='1;
+            payload_t data='1;
+            tag_t code=3'b1xz;
+            $unit::word_t count='1;
+            always_comb q=a+b;
+         endmodule",
+    )
+    .unwrap();
+    for name in ["a", "b", "q", "data"] {
+        let pin = signal(&plan, name);
+        assert_eq!(pin.width, 9, "{name}");
+        assert!(pin.signed);
+        assert_eq!(pin.procedurally_assignable, matches!(name, "q" | "data"));
+        let range = pin.bounds.unwrap();
+        assert_eq!(range, (0, 8));
+    }
+    assert!(signal(&plan, "tag").input_variable);
+    assert_eq!(initial(&plan, "code"), "100");
+    assert_eq!(initial(&plan, "short_lane"), "111");
+    let count = signal(&plan, "count");
+    assert!(count.kind.is_two_state() && !count.signed && count.width == 32);
+}
+
+#[test]
+fn local_types_shadow_wildcards_but_not_explicit_imports_or_prior_uses() {
+    let source = |body: &str| {
+        format!(
+            "package p; typedef bit [3:0] choice; endpackage
+         package q; typedef logic [7:0] choice; endpackage
+         module top; {body} endmodule"
+        )
+    };
+    let plan = compile(&source(
+        "import p::*; import q::*; typedef longint choice; choice x; p::choice y; q::choice z;",
+    ))
+    .unwrap();
+    for (name, width) in [("x", 64), ("y", 4), ("z", 8)] {
+        assert_eq!(signal(&plan, name).width, width);
+    }
+    for body in [
+        "import p::*; import q::*; choice v;",
+        "import p::choice; typedef int choice;",
+        "import p::*; choice v; typedef int choice;",
+        "typedef int choice; wire choice;",
+        "typedef bit choice; typedef bit choice;",
+        "choice v; typedef bit choice;",
+        "typedef absent choice;",
+        "typedef choice choice;",
+        "typedef q::unknown choice;",
+        "import p::choice; import q::choice;",
+    ] {
+        assert!(compile(&source(body)).is_err(), "{body}");
+    }
+    for package in [
+        "typedef int T; typedef bit T;",
+        "localparam int T=3; typedef bit T;",
+        "typedef bit T; nettype real T;",
+        "typedef unknown T;",
+    ] {
+        assert!(
+            compile(&format!(
+                "package p; {package} endpackage module top; endmodule"
+            ))
+            .is_err(),
+            "{package}"
+        );
+    }
+}

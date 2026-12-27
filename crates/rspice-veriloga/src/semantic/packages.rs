@@ -24,6 +24,8 @@
 //! is referenced, and an explicitly imported name may not also be declared
 //! in the importing scope.
 
+mod typedefs;
+
 use crate::ast::*;
 use crate::error::{SemanticError, SemanticErrorKind};
 use crate::source::Span;
@@ -52,10 +54,10 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
             continue;
         }
         let bound = unit.bind_module(module)?;
-        bound.apply_nets(module);
+        bound.apply_nets(module)?;
         module.resolution_functions = bound.resolvers.clone();
         if let Some(template) = &mut module.generate_template {
-            bound.apply_nets(&mut template.module);
+            bound.apply_nets(&mut template.module)?;
             template.module.resolution_functions = bound.resolvers.clone();
         }
         let mut added = bound.parameters;
@@ -120,6 +122,7 @@ impl Scope<'_> {
 #[derive(Debug, Clone, Copy)]
 enum Declared<'u> {
     Nettype(&'u NettypeDecl),
+    Typedef(&'u SvTypedef),
     Parameter(&'u ParameterDecl),
     /// A package function, which exists here to be a nettype's resolution
     /// function and for nothing else (section 6.6.7).
@@ -131,6 +134,7 @@ impl Declared<'_> {
     fn describe(self) -> &'static str {
         match self {
             Self::Nettype(_) => "a nettype",
+            Self::Typedef(_) => "a data type",
             Self::Parameter(_) => "a parameter",
             Self::Routine(_) => "a function",
         }
@@ -142,6 +146,7 @@ impl Declared<'_> {
 struct Declarations {
     imports: Vec<ImportDecl>,
     nettypes: Vec<NettypeDecl>,
+    typedefs: Vec<SvTypedef>,
     parameters: Vec<ParameterDecl>,
     functions: Vec<DigitalRoutine>,
     span: Option<Span>,
@@ -153,6 +158,12 @@ impl Declarations {
             .iter()
             .find(|nettype| nettype.name == name)
             .map(Declared::Nettype)
+            .or_else(|| {
+                self.typedefs
+                    .iter()
+                    .find(|ty| ty.name == name)
+                    .map(Declared::Typedef)
+            })
             .or_else(|| {
                 self.parameters
                     .iter()
@@ -205,6 +216,7 @@ impl Unit {
                         Declarations {
                             imports: package.imports.clone(),
                             nettypes: package.nettypes.clone(),
+                            typedefs: package.typedefs.clone(),
                             parameters: package.parameters.clone(),
                             functions: package.functions.clone(),
                             span: Some(package.span),
@@ -213,6 +225,7 @@ impl Unit {
                 }
                 Item::UnitItem(UnitItem::Import(import)) => unit.imports.push(import.clone()),
                 Item::UnitItem(UnitItem::Nettype(nettype)) => unit.nettypes.push(nettype.clone()),
+                Item::UnitItem(UnitItem::Typedef(ty)) => unit.typedefs.push(ty.clone()),
                 Item::UnitItem(UnitItem::Parameter(parameter)) => {
                     unit.parameters.push((**parameter).clone());
                 }
@@ -311,6 +324,7 @@ impl Unit {
             .chain(std::iter::once(Scope::Unit));
         for scope in scopes {
             let declarations = self.declarations(scope);
+            self.check_types(scope, declarations)?;
             for import in &declarations.imports {
                 let package = self.package(&import.package, import.span)?;
                 if Scope::Package(&import.package) == scope {
@@ -419,6 +433,7 @@ impl Unit {
 
     /// Bind the imports and nettypes of a SystemVerilog module.
     fn bind_module(&self, module: &Module) -> Result<BoundModule, SemanticError> {
+        typedefs::check_module_types(module)?;
         let declared = local_declarations(module);
         let mut explicit: HashMap<&str, (Scope<'_>, Declared<'_>)> = HashMap::new();
         let mut wildcards = Vec::new();
@@ -551,6 +566,8 @@ impl Unit {
                 }
             }
         }
+        let mut parameters = Parameters::new(self);
+        let types = context.bind_types(&mut parameters, &scoped)?;
         let mut net_resolutions = BTreeMap::new();
         for net in &module.digital_nets {
             if !matches!(net.kind, DigitalNetKind::Nettype { .. }) {
@@ -558,7 +575,11 @@ impl Unit {
             }
             let Some(target) = &net.nettype else { continue };
             let written: SmolStr = target.written().into();
-            if net_resolutions.contains_key(&written) {
+            if types
+                .as_ref()
+                .is_some_and(|types| types.aliases.contains_key(&written))
+                || net_resolutions.contains_key(&written)
+            {
                 continue;
             }
             if let Some(resolver) = resolvers.add(context.nettype(target, 0)?) {
@@ -566,7 +587,6 @@ impl Unit {
             }
         }
 
-        let mut parameters = Parameters::new(self);
         for (&name, &(scope, found)) in &bound {
             if let Declared::Parameter(parameter) = found {
                 parameters.add(name.into(), scope, parameter)?;
@@ -582,6 +602,7 @@ impl Unit {
             }
         }
         Ok(BoundModule {
+            types,
             parameters: parameters.finish(),
             resolvers: resolvers.finish(),
             net_resolutions,
@@ -591,6 +612,7 @@ impl Unit {
 
 /// What binding one module left to apply to it.
 struct BoundModule {
+    types: Option<std::sync::Arc<SvTypes>>,
     /// The local parameters its uses of package and unit parameters stand
     /// for.
     parameters: Vec<ParameterDecl>,
@@ -607,7 +629,11 @@ struct BoundModule {
 impl BoundModule {
     /// Point each of `module`'s nettype nets at the resolution function its
     /// nettype names.
-    fn apply_nets(&self, module: &mut Module) {
+    fn apply_nets(&self, module: &mut Module) -> Result<(), SemanticError> {
+        if let Some(types) = &self.types {
+            types.apply(module)?;
+            module.sv_types = Some(types.clone());
+        }
         for net in &mut module.digital_nets {
             if !matches!(net.kind, DigitalNetKind::Nettype { .. }) {
                 continue;
@@ -619,6 +645,7 @@ impl BoundModule {
                 .copied();
             net.kind = DigitalNetKind::Nettype { resolution };
         }
+        Ok(())
     }
 }
 
@@ -927,8 +954,8 @@ fn rewrite_element(element: &mut ArrayLiteralElement, rename: &mut impl FnMut(&m
 
 /// Each name a module declares, at the earliest byte any declaration of it
 /// starts.
-fn local_declarations(module: &Module) -> HashMap<&str, u32> {
-    let names = module
+fn declaration_names(module: &Module) -> impl Iterator<Item = (&SmolStr, Span)> {
+    module
         .ports
         .iter()
         .map(|port| (&port.name, port.span))
@@ -999,14 +1026,18 @@ fn local_declarations(module: &Module) -> HashMap<&str, u32> {
                 .iter()
                 .map(|instance| (&instance.name, instance.span)),
         )
+        .chain(module.typedefs.iter().map(|ty| (&ty.name, ty.span)))
         .chain(
             module
                 .nettypes
                 .iter()
                 .map(|nettype| (&nettype.name, nettype.span)),
-        );
+        )
+}
+
+fn local_declarations(module: &Module) -> HashMap<&str, u32> {
     let mut declared: HashMap<&str, u32> = HashMap::new();
-    for (name, span) in names {
+    for (name, span) in declaration_names(module) {
         let start = declared.entry(name.as_str()).or_insert(span.start);
         *start = (*start).min(span.start);
     }

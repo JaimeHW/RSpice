@@ -25,6 +25,7 @@ mod port_mappings;
 mod scope_rules;
 mod specify;
 mod time_declarations;
+mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
@@ -409,6 +410,8 @@ impl<'a> Parser<'a> {
                         .into_iter()
                         .map(|import| Item::UnitItem(UnitItem::Import(import))),
                 );
+            } else if self.at_typedef() {
+                items.push(Item::UnitItem(UnitItem::Typedef(self.parse_typedef()?)));
             } else if self.check(TokenKind::Nettype) {
                 items.push(Item::UnitItem(UnitItem::Nettype(
                     self.parse_nettype_declaration()?,
@@ -1069,6 +1072,7 @@ impl<'a> Parser<'a> {
                 // three properties (IEEE 1800-2017 section 23.2.2.3).
                 let typed = self.language == SourceLanguage::SystemVerilog
                     && (self.sv_var()
+                        || self.named_port_type_follows()
                         || self.sv_integral().is_some()
                         || matches!(
                             self.current().kind,
@@ -1311,6 +1315,7 @@ impl<'a> Parser<'a> {
                 let imports = self.parse_import_declaration()?;
                 module.imports.extend(imports);
             }
+            _ if self.at_typedef() => module.typedefs.push(self.parse_typedef()?),
             TokenKind::Nettype => {
                 let nettype = self.parse_nettype_declaration()?;
                 module.nettypes.push(nettype);

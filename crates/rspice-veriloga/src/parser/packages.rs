@@ -23,6 +23,7 @@ impl Parser<'_> {
             name: name.clone(),
             imports: Vec::new(),
             nettypes: Vec::new(),
+            typedefs: Vec::new(),
             parameters: Vec::new(),
             functions: Vec::new(),
             span: start,
@@ -42,6 +43,7 @@ impl Parser<'_> {
                 }
                 TokenKind::Import => package.imports.extend(self.parse_import_declaration()?),
                 TokenKind::Nettype => package.nettypes.push(self.parse_nettype_declaration()?),
+                _ if self.at_typedef() => package.typedefs.push(self.parse_typedef()?),
                 TokenKind::Parameter | TokenKind::Localparam => {
                     package.parameters.extend(self.parse_parameter(&[])?);
                 }
@@ -367,9 +369,14 @@ impl Parser<'_> {
     /// A port's nettype in a SystemVerilog module (section 23.2.2): the
     /// type name, when one stands between the direction and the port name.
     pub(super) fn parse_port_nettype(&mut self) -> Result<Option<TypeRef>, ParseError> {
-        if self.language != SourceLanguage::SystemVerilog {
-            return Ok(None);
+        if self.language == SourceLanguage::SystemVerilog && self.named_port_type_follows() {
+            self.parse_type_ref().map(Some)
+        } else {
+            Ok(None)
         }
+    }
+
+    pub(super) fn named_port_type_follows(&self) -> bool {
         let kind = |offset: usize| self.tokens.get(self.pos + offset).map(|token| token.kind);
         let declared = if self.scoped_name_follows() {
             3
@@ -379,15 +386,12 @@ impl Parser<'_> {
         ) {
             1
         } else {
-            return Ok(None);
+            return false;
         };
-        if !matches!(
+        matches!(
             kind(declared),
             Some(TokenKind::Identifier | TokenKind::EscapedIdentifier)
-        ) {
-            return Ok(None);
-        }
-        self.parse_type_ref().map(Some)
+        )
     }
 
     /// The identifiers a SystemVerilog module's tokens name, from `first` to
