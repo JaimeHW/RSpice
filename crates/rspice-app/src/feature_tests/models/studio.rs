@@ -221,6 +221,8 @@ fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
         library.add_model(model);
     }
     app.state.model.model_library_manager.add_library(library);
+    app.state.models.workspace.scope =
+        rspice_app_state::workbench::app_state::parts_index::SourceKey::File("alpha".to_owned());
     let studio = ModelsStudio::open(app);
     let rect = |wanted: &str| {
         studio
@@ -235,8 +237,8 @@ fn the_catalog_headings_stand_over_their_columns_while_the_rows_scroll() {
                 )
             })
     };
-    // No part is used, so the count of uses is not a column: what each part
-    // is ends the row.
+    // No part is used or says its maker, so neither is a column: what each
+    // part is ends the row.
     let first = rect("Sort by Name");
     let last = rect("Sort by What it is");
     let row = rect("Name: n00,");

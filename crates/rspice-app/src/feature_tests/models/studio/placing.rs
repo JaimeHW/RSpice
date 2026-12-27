@@ -199,6 +199,7 @@ fn place_goes_to_the_schematic_last_in_front() {
 #[test]
 fn a_column_with_nothing_in_any_row_shown_is_not_drawn() {
     use rspice_app_models::workbench::surfaces::workspace::DeviceClass;
+    use rspice_app_state::workbench::app_state::parts_index::SourceKey;
 
     let mut app = RSpiceApp::test_instance();
     app.state.model.model_library_manager.clear();
@@ -209,6 +210,8 @@ fn a_column_with_nothing_in_any_row_shown_is_not_drawn() {
         library.add_model(model);
     }
     app.state.model.model_library_manager.add_library(library);
+    // The RSpice library's own MOSFETs state theirs.
+    app.state.models.workspace.scope = SourceKey::File("foundry".to_owned());
     app.state.models.workspace.class = Some(DeviceClass::Mosfet);
     let studio = ModelsStudio::open(app);
     for heading in [
