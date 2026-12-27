@@ -14,13 +14,14 @@
 //! library is gone and a Verilog-A compile of a source no longer there, it
 //! raises as requests, answered as the command that took the step returns.
 
-use crate::state::{CellViewRef, SheetId, UndoSequence, ViewType};
+use crate::state::{CellViewRef, Component, SheetId, UndoSequence, ViewType};
 use crate::workbench::app::actions::stimulus;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::{HistoryEffects, StagedProjectStep};
 use crate::workbench::framework::requests::{ClearSelectedModel, VoidVerilogAEvidence};
 use crate::workbench::state::{
-    InlineEditAuthority, StimulusEditorState, WorkbenchSession, Workspace,
+    InlineEditAuthority, InlineEditField, SharedEdit, StimulusEditorState, WorkbenchSession,
+    Workspace,
 };
 use rspice_app_runs::simulation::SimulationController;
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -50,19 +51,92 @@ pub fn inline_edit_authority(model: &Model) -> InlineEditAuthority {
 /// Used by document navigation and commands before they read or replace the
 /// design. A failed commit retains the complete draft, and a refused draft
 /// the reader moved on from refuses as the open one does: the field still
-/// shows text the design does not hold.
+/// shows text the design does not hold. What is typed for several parts goes
+/// to those parts, whatever is selected now.
 pub fn commit_inline_component_edit(
     model: &mut Model,
     wb: &mut WorkbenchSession,
 ) -> Result<bool, String> {
+    let shared = commit_shared_edits(model, wb);
     let committed = commit_inline_session(model, wb)?;
     match wb.inline_edit.refused().first() {
         Some(refused) => Err(refused
             .error
             .clone()
             .unwrap_or_else(|| "Correct the inspector field before applying it.".to_owned())),
-        None => Ok(committed),
+        None => shared.map(|shared| shared || committed),
     }
+}
+
+/// Write everything typed for several parts to them. Text the parts refuse
+/// stays in its field with the reason, and the first refusal is returned.
+fn commit_shared_edits(model: &mut Model, wb: &mut WorkbenchSession) -> Result<bool, String> {
+    let mut outcome = Ok(false);
+    for edit in wb.inline_edit.shared().to_vec() {
+        match (commit_shared_edit(model, wb, edit), &mut outcome) {
+            (Ok(changed), Ok(committed)) => *committed |= changed,
+            (Err(reason), Ok(_)) => outcome = Err(reason),
+            (_, Err(_)) => {}
+        }
+    }
+    outcome
+}
+
+/// Write `edit` to the parts it was typed for, as one undo step. Text they
+/// refuse stays in its field with the reason. Returns whether a part changed.
+pub(crate) fn commit_shared_edit(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    edit: SharedEdit,
+) -> Result<bool, String> {
+    let written = match edit.candidate.clone() {
+        Err(reason) => Err(reason),
+        Ok(_) if !is_of_the_drawing_in_front(model, &edit.authority) => {
+            Err("another drawing is in front now".to_owned())
+        }
+        Ok(edits) => write_shared_edits(model, wb, edits),
+    };
+    match written {
+        Ok(changed) => {
+            wb.inline_edit.end_shared(&edit.parts, &edit.field);
+            Ok(changed > 0)
+        }
+        Err(reason) => {
+            wb.inline_edit.set_shared(SharedEdit {
+                refusal: Some(reason.clone()),
+                ..edit
+            });
+            Err(reason)
+        }
+    }
+}
+
+/// Whether what `authority` names is the drawing in front, reached the same
+/// way through the hierarchy. A value typed for several parts holds each part
+/// as it stood, so an edit to the drawing since needs no other check.
+pub(crate) fn is_of_the_drawing_in_front(model: &Model, authority: &InlineEditAuthority) -> bool {
+    let front = inline_edit_authority(model);
+    authority.project == front.project
+        && authority.document == front.document
+        && authority.occurrence == front.occurrence
+}
+
+/// Replace every instance of `edits` by its edited self, as one undo step.
+/// Returns how many changed.
+pub(crate) fn write_shared_edits(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    edits: Vec<(Component, Component)>,
+) -> Result<usize, String> {
+    let changed = crate::state::bulk_edit::replace_components(
+        &mut model.schematic,
+        edits,
+        "edit selected instances",
+    )?;
+    if changed > 0 {
+        sync_active_schematic(model, wb);
+    }
+    Ok(changed)
 }
 
 /// Finish the field the reader is leaving for another one: commit its text,
@@ -70,6 +144,8 @@ pub fn commit_inline_component_edit(
 /// the next field can be typed into. Holds the reader only when the design
 /// changed under the edit; returns whether the next field may open.
 pub fn leave_inline_field(model: &mut Model, wb: &mut WorkbenchSession) -> bool {
+    // Refused text of several parts stays in its field with the reason.
+    let _ = commit_shared_edits(model, wb);
     if commit_inline_session(model, wb).is_ok() {
         return true;
     }
@@ -115,16 +191,38 @@ pub fn commit_inline_session(model: &mut Model, wb: &mut WorkbenchSession) -> Re
     result
 }
 
-/// A command/navigation boundary reports a refusal once and leaves the
-/// inspector's draft available for correction or explicit cancellation.
+/// A command/navigation boundary reports a refusal once, with the field and
+/// the part it is of, and leaves the inspector's draft available for
+/// correction or explicit cancellation.
 pub fn commit_pending_inspector_edit(model: &mut Model, wb: &mut WorkbenchSession) -> bool {
     match commit_inline_component_edit(model, wb) {
         Ok(_) => true,
         Err(error) => {
-            wb.prompt(format!("Inspector edit was not applied: {error}"));
+            let field = refused_inspector_field(wb).unwrap_or_else(|| "the field".to_owned());
+            wb.prompt_refused_field(
+                &format!("The value typed for {field} was not taken: {error}"),
+                "in the inspector of Design",
+            );
             false
         }
     }
+}
+
+/// The inspector's field whose text [`commit_inline_component_edit`] refused,
+/// and the part it is of: "Resistance of R1".
+fn refused_inspector_field(wb: &WorkbenchSession) -> Option<String> {
+    let edit = &wb.inline_edit;
+    if let Some(session) = edit.session().or_else(|| edit.refused().first()) {
+        let field = match &session.field {
+            InlineEditField::Instance => "Name",
+            InlineEditField::Value => "Value",
+            InlineEditField::Parameters => "Parameters",
+            InlineEditField::Parameter(key) => key,
+        };
+        return Some(format!("{field} of {}", session.expected.name));
+    }
+    let shared = edit.shared().iter().find(|edit| edit.refusal.is_some())?;
+    Some(format!("{} of {} parts", shared.label, shared.parts.len()))
 }
 
 /// Which way a history step goes.

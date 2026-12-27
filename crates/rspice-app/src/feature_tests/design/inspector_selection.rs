@@ -97,6 +97,7 @@ impl Panel {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
+                        inspector::prepare(&mut app.design_cx());
                         rspice_ui_kit::panels::panel_body(ui, |ui| {
                             inspector::show(ui, &mut app.design_cx());
                         });
@@ -150,8 +151,8 @@ impl Panel {
         self.pass(Vec::new());
     }
 
-    /// Type `text` over the focused field's text and press Enter.
-    fn enter(&mut self, text: &str) {
+    /// Type `text` over the focused field's text.
+    fn type_over(&mut self, text: &str) {
         self.pass(vec![
             egui::Event::Key {
                 key: egui::Key::A,
@@ -162,6 +163,11 @@ impl Panel {
             },
             egui::Event::Text(text.to_owned()),
         ]);
+    }
+
+    /// Type `text` over the focused field's text and press Enter.
+    fn enter(&mut self, text: &str) {
+        self.type_over(text);
         self.pass(vec![egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: Some(egui::Key::Enter),
@@ -311,42 +317,74 @@ fn a_press_on_an_instance_narrows_the_selection_to_it() {
     assert!(selection.has_component(ids[1]));
 }
 
-/// Text typed into a shared field and never entered stays with the parts it
-/// was typed for: another selection with the same field reads what its own
-/// parts hold.
+/// Text typed into a shared field and never entered goes to the parts it was
+/// typed for: when other parts are selected, and before a command reads them.
 #[test]
-fn a_typed_shared_value_stays_with_its_selection() {
+fn a_typed_shared_value_goes_to_the_parts_it_was_typed_for() {
     let (mut panel, ids) = Panel::selecting(&[
         (ComponentType::Resistor, "1k"),
         (ComponentType::Resistor, "2k"),
         (ComponentType::Resistor, "3k"),
     ]);
+    let narrow = |panel: &mut Panel| {
+        let selection = &mut panel.app.state.model.schematic.session.editor.selection;
+        selection.clear();
+        selection.select_component(ids[0]);
+        selection.select_component(ids[1]);
+        panel.pass(Vec::new());
+        panel.pass(Vec::new());
+    };
     panel.click("Resistance");
-    panel.pass(vec![
-        egui::Event::Key {
-            key: egui::Key::A,
-            physical_key: Some(egui::Key::A),
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::COMMAND,
-        },
-        egui::Event::Text("9k".to_owned()),
+    panel.type_over("9k");
+    assert_eq!(panel.value(ids[0]), "1k", "nothing is written while typing");
+    narrow(&mut panel);
+    for id in &ids {
+        assert_eq!(panel.value(*id), "9k");
+    }
+    assert!(panel.app.state.model.schematic.undo());
+    assert_eq!(panel.value(ids[2]), "3k", "one step took all of them back");
+
+    narrow(&mut panel);
+    panel.click("Resistance");
+    panel.type_over("7k");
+    assert!(panel.app.state.commit_pending_inspector_edit());
+    for (id, value) in ids.iter().zip(["7k", "7k", "3k"]) {
+        assert_eq!(panel.value(*id), value);
+    }
+}
+
+/// A shared value the parts refuse stays in its field with the reason. It
+/// holds a command back, which names the field, and other parts cannot be
+/// selected over it until it is put right or given up.
+#[test]
+fn a_refused_shared_value_stays_with_its_parts() {
+    let (mut panel, ids) = Panel::selecting(&[
+        (ComponentType::Resistor, "1k"),
+        (ComponentType::Resistor, "2k"),
     ]);
-    panel.pass(Vec::new());
-    assert!(panel.texts().contains(&"9k"), "{:?}", panel.texts());
+    panel.click("Resistance");
+    panel.enter("not a value");
+    for _ in 0..2 {
+        panel.app.state.workbench.prompt = None;
+        assert!(!panel.app.state.commit_pending_inspector_edit());
+        let said = &panel.app.state.workbench.prompt.as_ref().unwrap().text;
+        assert!(said.contains("Resistance of 2 parts"), "{said}");
+    }
 
     let selection = &mut panel.app.state.model.schematic.session.editor.selection;
-    selection.clear();
-    selection.select_component(ids[0]);
-    selection.select_component(ids[1]);
+    selection.select_only_component(ids[0]);
     panel.pass(Vec::new());
     panel.pass(Vec::new());
-    let texts = panel.texts();
-    assert!(!texts.contains(&"9k"), "{texts:?}");
-    assert!(texts.contains(&"Mixed"), "{texts:?}");
-    for (id, value) in ids.iter().zip(["1k", "2k", "3k"]) {
-        assert_eq!(panel.value(*id), value, "nothing was written");
-    }
+    let selection = &panel.app.state.model.schematic.session.editor.selection;
+    assert!(selection.has_component(ids[1]), "both parts are selected");
+    assert!(panel.texts().contains(&"not a value"));
+    assert_eq!(
+        (panel.value(ids[0]), panel.value(ids[1])),
+        ("1k".to_owned(), "2k".to_owned())
+    );
+
+    panel.app.state.workbench.inline_edit.discard_all();
+    assert!(panel.app.state.commit_pending_inspector_edit());
 }
 
 /// Twelve zener diodes with no model share a Model row with Choose model…

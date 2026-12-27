@@ -232,19 +232,18 @@ fn retyped(current: &PropertyValue, text: &str) -> PropertyValue {
     }
 }
 
-/// Write every edited field of `fields` to every instance in `ids`, as one
-/// undo step. Returns how many instances changed, or which one refused and
-/// why.
-pub(crate) fn apply_shared_properties(
+/// What the edited fields of `fields` make of every instance in `ids`: each
+/// one as it stands and as they leave it, or which one refuses and why.
+pub(crate) fn shared_edits(
     ids: &[u64],
     fields: &[SharedField],
     registry: &PropertyEditorSchema,
-    model: &mut Model,
-    workbench: &mut WorkbenchSession,
-) -> Result<usize, String> {
+    model: &Model,
+    workbench: &WorkbenchSession,
+) -> Result<Vec<(Component, Component)>, String> {
     let edited: Vec<&SharedField> = fields.iter().filter(|field| field.edited()).collect();
     if edited.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let mut edits = Vec::new();
     for expected in instances(model, ids) {
@@ -293,15 +292,7 @@ pub(crate) fn apply_shared_properties(
     if edits.len() != ids.len() {
         return Err("A selected instance no longer exists.".to_owned());
     }
-    let changed = crate::state::bulk_edit::replace_components(
-        &mut model.schematic,
-        edits,
-        "edit selected instances",
-    )?;
-    if changed > 0 {
-        sync_active_schematic(model, workbench);
-    }
-    Ok(changed)
+    Ok(edits)
 }
 
 /// Choose model…, opened for one part or for several: the one model chosen
@@ -810,6 +801,7 @@ fn with_model(
 mod tests {
     use super::*;
     use crate::state::Point;
+    use crate::workbench::app::actions::workspace::write_shared_edits;
     use crate::workbench::design::test_host::DesignTestHost;
 
     fn resistor(id: u64, name: &str, value: &str) -> Component {
@@ -853,13 +845,14 @@ mod tests {
         ids: &[u64],
         fields: &[SharedField],
     ) -> Result<usize, String> {
-        apply_shared_properties(
+        let edits = shared_edits(
             ids,
             fields,
             &state.design.property_registry,
-            &mut state.model,
-            &mut state.workbench,
-        )
+            &state.model,
+            &state.workbench,
+        )?;
+        write_shared_edits(&mut state.model, &mut state.workbench, edits)
     }
 
     fn property(state: &DesignTestHost, id: u64, key: &str) -> Option<String> {

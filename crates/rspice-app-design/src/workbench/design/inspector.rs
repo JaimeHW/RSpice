@@ -33,8 +33,10 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::Button;
 use crate::workbench::app::actions::workspace::{
     commit_inline_component_edit, commit_inline_session, commit_pending_inspector_edit,
-    inline_edit_authority, leave_inline_field, sync_active_schematic,
+    commit_shared_edit, inline_edit_authority, is_of_the_drawing_in_front, leave_inline_field,
+    sync_active_schematic,
 };
+use crate::workbench::app::dialogs::selection::shared_properties::selected_instances;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{
@@ -348,6 +350,7 @@ pub fn prepare(cx: &mut Cx<'_, DesignFeature>) {
                 .iter()
                 .any(|component| component.id == refused.expected.id)
     });
+    settle_left_shared_values(cx);
     let editing = match cx.wb.inline_edit.session() {
         Some(session) if inline_edit_is_stale(cx.model, session) => {
             if session.candidate.as_ref() == Some(&session.expected) {
@@ -373,6 +376,56 @@ pub fn prepare(cx: &mut Cx<'_, DesignFeature>) {
             .selection
             .select_only_component(editing);
         cx.state.inspector_holds_failed_edit = Some(editing);
+    }
+}
+
+/// Write what was typed for several parts to them once other parts are
+/// selected, and select them again when they refuse it, so it can be put
+/// right in the field that holds it. What was typed goes with the drawing or
+/// a part it was typed for.
+fn settle_left_shared_values(cx: &mut Cx<'_, DesignFeature>) {
+    if cx.wb.inline_edit.shared().is_empty() {
+        return;
+    }
+    let read_only = cx.model.schematic_edit_read_only();
+    let components = &cx.model.schematic.document().components;
+    cx.wb.inline_edit.retain_shared(|edit| {
+        !read_only
+            && is_of_the_drawing_in_front(cx.model, &edit.authority)
+            && edit
+                .parts
+                .iter()
+                .all(|part| components.iter().any(|component| component.id == *part))
+    });
+    let selected = selected_instances(&cx.state.property_registry, cx.model);
+    let left = cx
+        .wb
+        .inline_edit
+        .shared()
+        .iter()
+        .filter(|edit| selected.as_ref() != Some(&edit.parts))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut refused = None;
+    for edit in left {
+        let parts = edit.parts.clone();
+        match commit_shared_edit(cx.model, cx.wb, edit) {
+            Ok(true) => rspice_app_runs::workbench::preflight::invalidate(
+                &mut cx.runs.preflight,
+                &mut *cx.handles.run_controller,
+            ),
+            Ok(false) => {}
+            Err(_) => {
+                refused.get_or_insert(parts);
+            }
+        }
+    }
+    if let Some(parts) = refused {
+        let selection = &mut cx.model.schematic.session.editor.selection;
+        selection.clear();
+        for part in parts {
+            selection.select_component(part);
+        }
     }
 }
 

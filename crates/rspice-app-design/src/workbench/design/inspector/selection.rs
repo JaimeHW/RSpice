@@ -9,8 +9,9 @@
 
 use super::*;
 use crate::workbench::app::dialogs::selection::shared_properties::{
-    MIXED, SharedField, apply_shared_properties, selected_instances, shared_fields, shared_sheet,
+    MIXED, SharedField, selected_instances, shared_edits, shared_fields, shared_sheet,
 };
+use crate::workbench::state::SharedEdit;
 
 /// The selected instances as a table: each one's name, kind and value. A
 /// press on a row narrows the selection to that instance.
@@ -309,28 +310,25 @@ fn shared_row(
     } else {
         definition.display_name.as_str()
     };
-    let mixed = field.common.is_none();
     if !editable || definition.read_only || definition.display_mode == DisplayMode::Readonly {
         let value = field.common.as_deref().unwrap_or(MIXED);
         property_row(ui, label, value);
         return;
     }
-    // A typed draft and its refusal belong to this selection: a field of the
-    // same name on another selection starts from what those parts hold.
     let id = ui.id().with(("design-inspector-shared", &field.key, ids));
-    let refused_id = id.with("refused");
-    let refused = ui.data(|data| data.get_temp::<String>(refused_id));
+    check_again(cx, ids, field, label);
+    let (held, refused) = held_for(cx, ids, field);
     if let Some(parts) = model_card_parts(cx.model, ids, &field.key) {
         shared_model_row(ui, cx, ids, field, label, &parts, caret);
-        let refused = ui.data(|data| data.get_temp::<String>(refused_id));
-        crate::workbench::design_system::field_refusal(ui, refused.as_deref());
+        shared_refusal(ui, cx, ids, field);
         return;
     }
     match inline_editor(definition) {
         InlineEditor::Check => {
-            let on = field
-                .common
-                .as_deref()
+            let shown = held.as_ref().or(field.common.as_ref());
+            let mixed = shown.is_none();
+            let on = shown
+                .map(String::as_str)
                 .and_then(switch_is_on)
                 .or_else(|| switch_is_on(&definition.default_value.display_string()))
                 .unwrap_or(false);
@@ -349,11 +347,13 @@ fn shared_row(
                 // A mixed switch turns every part on, as its first press would
                 // turn one part on that was off.
                 let text = if on && !mixed { "0" } else { "1" };
-                apply_to_all(ui, cx, ids, field, text, refused_id);
+                settle_shared(cx, ids, field, label, text);
             }
         }
         InlineEditor::Choice(options) => {
-            let mut selected = field.common.clone().unwrap_or_default();
+            let shown = held.or_else(|| field.common.clone());
+            let mixed = shown.is_none();
+            let mut selected = shown.unwrap_or_default();
             let mut choices = options
                 .iter()
                 .map(|option| (option.clone(), option.clone()))
@@ -370,15 +370,12 @@ fn shared_row(
                 true,
             ) && !selected.is_empty()
             {
-                apply_to_all(ui, cx, ids, field, &selected, refused_id);
+                settle_shared(cx, ids, field, label, &selected);
             }
         }
         InlineEditor::Text => {
-            let draft = ui.data(|data| data.get_temp::<String>(id));
-            let mut text = draft
-                .clone()
-                .unwrap_or_else(|| field.common.clone().unwrap_or_default());
-            let hint = if mixed {
+            let mut text = held.or_else(|| field.common.clone()).unwrap_or_default();
+            let hint = if field.common.is_none() {
                 MIXED.to_owned()
             } else {
                 definition.empty_reading()
@@ -390,42 +387,60 @@ fn shared_row(
             };
             let response = ui
                 .push_id(id, |ui| {
-                    property_row_input_captioned(
-                        ui,
-                        label,
-                        &mut text,
-                        &hint,
-                        refused.is_some(),
-                        caption,
-                    )
+                    property_row_input_captioned(ui, label, &mut text, &hint, refused, caption)
                 })
                 .inner;
             if std::mem::take(caret) {
                 take_caret(ui, &response, &text);
             }
-            if response.changed() {
-                ui.data_mut(|data| data.insert_temp(id, text.clone()));
-            }
-            if response.lost_focus() {
-                let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-                let edited = SharedField {
-                    text: text.clone(),
-                    ..field.clone()
-                }
-                .edited();
-                if escaped || !edited {
-                    ui.data_mut(|data| {
-                        data.remove::<String>(id);
-                        data.remove::<String>(refused_id);
-                    });
-                } else if apply_to_all(ui, cx, ids, field, &text, refused_id) {
-                    ui.data_mut(|data| data.remove::<String>(id));
-                }
-            }
+            take_shared_text(ui, cx, &response, ids, field, label, &text);
         }
     }
-    let refused = ui.data(|data| data.get_temp::<String>(refused_id));
-    crate::workbench::design_system::field_refusal(ui, refused.as_deref());
+    shared_refusal(ui, cx, ids, field);
+}
+
+/// The text the field holds for the parts, and whether they refused it. Both
+/// belong to this selection: a field of the same name on another selection
+/// starts from what those parts hold.
+fn held_for(
+    cx: &Cx<'_, DesignFeature>,
+    ids: &[u64],
+    field: &SharedField,
+) -> (Option<String>, bool) {
+    match cx.wb.inline_edit.shared_for(ids, &field.key) {
+        Some(edit) => (Some(edit.buffer.clone()), edit.refusal.is_some()),
+        None => (None, false),
+    }
+}
+
+/// Why the parts refused what the field holds for them, under its row.
+fn shared_refusal(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, ids: &[u64], field: &SharedField) {
+    let edit = cx.wb.inline_edit.shared_for(ids, &field.key);
+    let refused = edit.and_then(|edit| edit.refusal.as_deref());
+    crate::workbench::design_system::field_refusal(ui, refused);
+}
+
+/// Hold what is typed in the field `response` for the parts, and write it to
+/// them once the field is left. Escape gives it up.
+fn take_shared_text(
+    ui: &Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    response: &egui::Response,
+    ids: &[u64],
+    field: &SharedField,
+    label: &str,
+    text: &str,
+) {
+    if response.changed() {
+        hold_shared(cx, ids, field, label, text);
+    }
+    if response.lost_focus() {
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cx.wb.inline_edit.end_shared(ids, &field.key);
+        } else {
+            settle_shared(cx, ids, field, label, text);
+        }
+    }
 }
 
 /// Give the field `response` the keyboard with what it holds selected, so
@@ -482,14 +497,8 @@ fn shared_model_row(
 ) {
     use rspice_design::schematic::component::UnchosenModel;
     let id = ui.id().with(("design-inspector-shared", &field.key, ids));
-    let refused_id = id.with("refused");
-    let invalid = ui
-        .data(|data| data.get_temp::<String>(refused_id))
-        .is_some();
-    let draft = ui.data(|data| data.get_temp::<String>(id));
-    let mut text = draft
-        .clone()
-        .unwrap_or_else(|| field.common.clone().unwrap_or_default());
+    let (held, invalid) = held_for(cx, ids, field);
+    let mut text = held.or_else(|| field.common.clone()).unwrap_or_default();
     let unchosen = parts
         .iter()
         .map(Component::unchosen_model)
@@ -563,25 +572,7 @@ fn shared_model_row(
     if std::mem::take(caret) {
         take_caret(ui, &response, &text);
     }
-    if response.changed() {
-        ui.data_mut(|data| data.insert_temp(id, text.clone()));
-    }
-    if response.lost_focus() {
-        let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-        let edited = SharedField {
-            text: text.clone(),
-            ..field.clone()
-        }
-        .edited();
-        if escaped || !edited {
-            ui.data_mut(|data| {
-                data.remove::<String>(id);
-                data.remove::<String>(refused_id);
-            });
-        } else if apply_to_all(ui, cx, ids, field, &text, refused_id) {
-            ui.data_mut(|data| data.remove::<String>(id));
-        }
-    }
+    take_shared_text(ui, cx, &response, ids, field, label, &text);
     if browse.clicked() && commit_pending_inspector_edit(cx.model, cx.wb) {
         let named = requirement.map_or_else(
             || format!("{} selected instances", parts.len()),
@@ -599,38 +590,71 @@ fn shared_model_row(
     }
 }
 
-/// Write `text` to `field` on every part in `ids`, as one undo step, and say
-/// under the row why the parts refused it if they did. Returns whether it
-/// was written.
-fn apply_to_all(
-    ui: &Ui,
+/// Hold `text`, typed in `field`, for the parts in `ids`, with what it makes
+/// of each of them. Text the field held already is nothing typed.
+fn hold_shared(
     cx: &mut Cx<'_, DesignFeature>,
     ids: &[u64],
     field: &SharedField,
+    label: &str,
     text: &str,
-    refused_id: egui::Id,
-) -> bool {
-    if !commit_pending_inspector_edit(cx.model, cx.wb) {
-        return false;
-    }
-    let edited = SharedField {
+) {
+    let typed = SharedField {
         text: text.to_owned(),
         ..field.clone()
     };
-    match apply_shared_properties(ids, &[edited], &cx.state.property_registry, cx.model, cx.wb) {
-        Ok(changed) => {
-            ui.data_mut(|data| data.remove::<String>(refused_id));
-            if changed > 0 {
-                rspice_app_runs::workbench::preflight::invalidate(
-                    &mut cx.runs.preflight,
-                    &mut *cx.handles.run_controller,
-                );
-            }
-            true
-        }
-        Err(error) => {
-            ui.data_mut(|data| data.insert_temp(refused_id, error));
-            false
-        }
+    if !typed.edited() {
+        cx.wb.inline_edit.end_shared(ids, &field.key);
+        return;
+    }
+    let candidate = shared_edits(ids, &[typed], &cx.state.property_registry, cx.model, cx.wb);
+    cx.wb.inline_edit.set_shared(SharedEdit {
+        parts: ids.to_vec(),
+        field: field.key.clone(),
+        label: label.to_owned(),
+        authority: inline_edit_authority(cx.model),
+        buffer: text.to_owned(),
+        candidate,
+        refusal: None,
+    });
+}
+
+/// Work out again what the text held for the parts makes of them, once the
+/// drawing was edited under it. A refusal stands until it reads.
+fn check_again(cx: &mut Cx<'_, DesignFeature>, ids: &[u64], field: &SharedField, label: &str) {
+    let Some(held) = cx.wb.inline_edit.shared_for(ids, &field.key).cloned() else {
+        return;
+    };
+    if held.authority == inline_edit_authority(cx.model) {
+        return;
+    }
+    hold_shared(cx, ids, field, label, &held.buffer);
+    if let Some(edit) = cx.wb.inline_edit.shared_for(ids, &field.key).cloned()
+        && let Err(reason) = &edit.candidate
+        && held.refusal.is_some()
+    {
+        let refusal = Some(reason.clone());
+        cx.wb.inline_edit.set_shared(SharedEdit { refusal, ..edit });
+    }
+}
+
+/// Write `text` to `field` on every part in `ids`, as one undo step. Text the
+/// parts refuse stays in the field with the reason.
+fn settle_shared(
+    cx: &mut Cx<'_, DesignFeature>,
+    ids: &[u64],
+    field: &SharedField,
+    label: &str,
+    text: &str,
+) {
+    hold_shared(cx, ids, field, label, text);
+    let Some(edit) = cx.wb.inline_edit.shared_for(ids, &field.key).cloned() else {
+        return;
+    };
+    if commit_shared_edit(cx.model, cx.wb, edit) == Ok(true) {
+        rspice_app_runs::workbench::preflight::invalidate(
+            &mut cx.runs.preflight,
+            &mut *cx.handles.run_controller,
+        );
     }
 }

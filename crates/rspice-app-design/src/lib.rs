@@ -269,7 +269,9 @@ pub mod workbench {
         pub(in crate::workbench) use rspice_app_workbench::workbench::state::navigator_tree;
         pub(crate) use rspice_app_workbench::workbench::state::workbench_session;
 
-        pub(crate) use console_views::{InlineEditAuthority, InlineEditField, InlineEditSession};
+        pub(crate) use console_views::{
+            InlineEditAuthority, InlineEditField, InlineEditSession, SharedEdit,
+        };
         pub(crate) use navigator_tree::*;
         pub(crate) use rspice_app_state::workbench::workspace::Workspace;
         pub(crate) use stimulus_editor::*;

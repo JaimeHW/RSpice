@@ -961,6 +961,18 @@ impl WorkbenchSession {
         self.say(text.into(), Some(crate::ui::widgets::Problem::Warning));
     }
 
+    /// [`Self::prompt_warning`] that the text of a field was refused, for
+    /// `reason`, and where the field stands: "on the Outputs page of
+    /// Simulate".
+    pub fn prompt_refused_field(&mut self, reason: &str, place: &str) {
+        let stop = if reason.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        self.prompt_warning(format!("{reason}{stop} Correct it {place}."));
+    }
+
     /// [`Self::prompt`] a failure: what the gesture asked for went wrong. It
     /// stays on the bar, marked as a failure, until the reader's next key or
     /// pointer press.

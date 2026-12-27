@@ -195,6 +195,25 @@ pub struct InlineEditSession {
     pub widget: Option<egui::Id>,
 }
 
+/// A value typed in a field several selected parts share, held for the parts
+/// it was typed for until it is written to them or given up.
+#[derive(Debug, Clone)]
+pub struct SharedEdit {
+    /// The parts, in the document's order.
+    pub parts: Vec<u64>,
+    /// The property's key.
+    pub field: String,
+    /// What the field is called.
+    pub label: String,
+    pub authority: InlineEditAuthority,
+    pub buffer: String,
+    /// Each part as it stood and as the text leaves it, or why the parts
+    /// refuse the text.
+    pub candidate: Result<Vec<(crate::state::Component, crate::state::Component)>, String>,
+    /// Why the text was refused once the field was left, said under it.
+    pub refusal: Option<String>,
+}
+
 /// An inspector field remains a draft until Enter or a successful focus change.
 /// Escape discards it without mutating the design or its history.
 ///
@@ -205,6 +224,7 @@ pub struct InlineEditSession {
 pub struct InlineEdit {
     session: Option<InlineEditSession>,
     refused: Vec<InlineEditSession>,
+    shared: Vec<SharedEdit>,
 }
 
 impl InlineEdit {
@@ -256,10 +276,41 @@ impl InlineEdit {
         &self.refused
     }
 
-    /// Whether anything typed is still waiting: the open session or a
-    /// refused draft.
+    /// Whether anything typed is still waiting: the open session, a refused
+    /// draft, or a value typed for several parts.
     pub fn is_open(&self) -> bool {
-        self.session.is_some() || !self.refused.is_empty()
+        self.session.is_some() || !self.refused.is_empty() || !self.shared.is_empty()
+    }
+
+    /// The values typed for several parts and not written to them yet,
+    /// oldest first.
+    pub fn shared(&self) -> &[SharedEdit] {
+        &self.shared
+    }
+
+    /// What is typed for `parts` in the field `field`, if anything.
+    pub fn shared_for(&self, parts: &[u64], field: &str) -> Option<&SharedEdit> {
+        self.shared
+            .iter()
+            .find(|edit| edit.parts == parts && edit.field == field)
+    }
+
+    /// Hold `edit` in place of what its field held for its parts before.
+    pub fn set_shared(&mut self, edit: SharedEdit) {
+        self.end_shared(&edit.parts, &edit.field);
+        self.shared.push(edit);
+    }
+
+    /// Release what is typed for `parts` in the field `field`: written to
+    /// them, or given up.
+    pub fn end_shared(&mut self, parts: &[u64], field: &str) {
+        self.shared
+            .retain(|edit| edit.parts != parts || edit.field != field);
+    }
+
+    /// Keep only the values typed for several parts that `keep` accepts.
+    pub fn retain_shared(&mut self, keep: impl FnMut(&SharedEdit) -> bool) {
+        self.shared.retain(keep);
     }
 
     /// Set the open session's refused draft aside, so another field can be
@@ -334,9 +385,11 @@ impl InlineEdit {
         self.session = None;
     }
 
-    /// Discard the open draft and every refused one.
+    /// Discard the open draft, every refused one and every value typed for
+    /// several parts.
     pub fn discard_all(&mut self) {
         self.session = None;
         self.refused.clear();
+        self.shared.clear();
     }
 }
