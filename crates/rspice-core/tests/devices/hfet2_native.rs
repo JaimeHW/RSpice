@@ -289,6 +289,12 @@ fn hfet2_level6_temperature_coefficients_ac_matches_ngspice46() {
         -2.524_407_141_869_349e-1,
         3.260_119_427_881_715e-3,
     );
+    assert_drain_ac_at_1ghz(
+        &hfet2_temperature_coefficient_ac_deck().replace("tnom=27", "tnom=67"),
+        "HFET2 nominal temperature AC",
+        -0.258_027_107_936_867_6,
+        0.003_359_433_607_149_975_5,
+    );
 }
 
 #[test]
@@ -298,6 +304,15 @@ fn hfet2_level6_temperature_coefficients_match_ngspice46() {
         "HFET2 KLAMBDA/KMU/KNMAX/KVTO OP I(Vds)",
         -7.820_015_253_063_445e-5,
     );
+    let inherited = hfet2_temperature_coefficient_op_deck().replace("tnom=27", "tnom=67");
+    let explicit = hfet2_temperature_coefficient_op_deck().replace("level=6", "level=6 tnom=67");
+    for deck in [&inherited, &explicit] {
+        assert_op_vds(
+            deck,
+            "HFET2 nominal temperature OP",
+            -7.817_734_710_040_269e-5,
+        );
+    }
 }
 
 #[test]

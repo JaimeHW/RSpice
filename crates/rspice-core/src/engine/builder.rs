@@ -10877,7 +10877,11 @@ impl Engine {
                         jfet_base.enable_legacy_mesfet_model()
                     };
 
-                    // Look up model and apply parameters
+                    // MESA and HFET thermal coefficients refer to the deck's
+                    // nominal temperature unless a model TNOM overrides it.
+                    if jfet.params.hfet_level >= 2 {
+                        jfet.params.tnom = crate::constants::celsius_to_kelvin(nominal_temperature);
+                    }
                     if let Some(params_map) = params_map.as_ref() {
                         jfet = jfet.with_model_params(params_map);
                     }
