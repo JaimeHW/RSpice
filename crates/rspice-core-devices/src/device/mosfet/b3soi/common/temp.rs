@@ -321,6 +321,12 @@ pub(crate) fn soi_effective_sizes(
     if p.weff_cv <= 0.0 {
         return Err("effective channel width for C-V <= 0");
     }
+    if [p.leff, p.weff, p.leff_cv, p.weff_cv]
+        .iter()
+        .any(|x| !x.is_finite())
+    {
+        return Err("non-finite effective channel dimensions");
+    }
     Ok(())
 }
 

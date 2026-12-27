@@ -2337,8 +2337,10 @@ fn bsim_diffusion_resistors_validate_the_scaled_path() {
             .unwrap();
             engine.build_circuit(&net)
         };
-        assert!(build("1e308", "1").is_err(), "level {level}");
-        for factor in ["2", "1e308", "1e-309"] {
+        for invalid in ["1.7e308", "1e-320"] {
+            assert!(build(invalid, "1").is_err(), "level {level}, {invalid}");
+        }
+        for factor in ["2", "1.7e308", "1e-309", "1e-320"] {
             let circuit = build(factor, factor).unwrap();
             let r = circuit.resistor_storage();
             let i = r
@@ -2352,6 +2354,28 @@ fn bsim_diffusion_resistors_validate_the_scaled_path() {
             );
         }
     }
+}
+
+#[test]
+fn bsim_checks_effective_channel_diffusion_and_gate_dimensions() {
+    use rspice_core::engine::SpiceDialect;
+    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice));
+    let build = |level, model| {
+        let net = Netlist::parse(&format!(
+            "* dimensions\nVd d 0 1\nVg g 0 1.1\nM1 d g 0 0 mx W=10u L=1u\n\
+             .model mx NMOS(level={level} {model})\n.end\n"
+        ))
+        .unwrap();
+        engine.build_circuit(&net)
+    };
+    for level in [49, 54, 55, 56, 57] {
+        assert!(build(level, "LINT=-1e308").is_err(), "level {level}");
+    }
+    assert!(build(49, "ACM=1 WMLT=0 RDC=2k").is_err());
+    assert!(build(49, "ACM=1 WMLT=0 XW=1u RDC=2k").is_ok());
+    assert!(build(54, "RGATEMOD=1 RSHG=200 XGL=1u").is_err());
+    assert!(build(54, "RGATEMOD=1 RSHG=200 XGL=1u XL=.1u").is_ok());
+    assert!(build(54, "RGATEMOD=1 RSHG=1e308").is_err());
 }
 
 #[test]

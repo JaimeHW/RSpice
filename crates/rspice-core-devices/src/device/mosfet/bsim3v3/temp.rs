@@ -348,6 +348,22 @@ impl Bsim3v3SizeDep {
         if p.weff_cv <= 0.0 {
             return Err("BSIM3: effective channel width for C-V <= 0".to_string());
         }
+        if [p.leff, p.weff, p.leff_cv, p.weff_cv]
+            .iter()
+            .any(|x| !x.is_finite())
+        {
+            return Err("BSIM3: non-finite effective channel dimensions".into());
+        }
+        if m.acm_mod == 1 {
+            let width = wdrn * m.wmlt + m.xw;
+            let area = width * m.wmlt;
+            if !width.is_finite() || width <= 0.0 || !area.is_finite() || area < 0.0 {
+                return Err(
+                    "BSIM3: ACM=1 requires positive finite W*WMLT+XW and finite nonnegative area"
+                        .into(),
+                );
+            }
+        }
 
         // --- Binned parameters (lines 240-588) ---
         let (inv_l, inv_w, inv_lw) = if m.bin_unit == 1 {

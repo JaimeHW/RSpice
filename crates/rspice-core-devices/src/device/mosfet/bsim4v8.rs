@@ -153,7 +153,28 @@ impl Bsim4v8 {
         size: Arc<Bsim4v8SizeDep>,
         geom: Bsim4v8Geometry,
     ) -> Result<Self, String> {
+        if model.rgate_mod != 0 && model.xgl >= size.lnew {
+            return Err(format!(
+                "BSIM4 '{name}': XGL must be smaller than L + XL for gate resistance"
+            ));
+        }
         let inst = Bsim4v8InstTemp::new(&model, &model_temp, &size, &geom);
+        if model.rgate_mod != 0 {
+            let g = inst.gate_conductance * geom.m;
+            if !g.is_finite() || g <= 0.0 || !g.recip().is_finite() {
+                return Err(format!(
+                    "BSIM4 '{name}': gate resistance and conductance must be finite and positive"
+                ));
+            }
+        }
+        if [inst.aseff, inst.adeff, inst.pseff, inst.pdeff]
+            .iter()
+            .any(|x| !x.is_finite())
+        {
+            return Err(format!(
+                "BSIM4 '{name}': non-finite diffusion area or perimeter"
+            ));
+        }
         if !inst.source_sat_current.is_finite() || !inst.drain_sat_current.is_finite() {
             return Err(format!(
                 "BSIM4 '{name}': non-finite junction saturation current from geometry or temperature"
@@ -222,6 +243,16 @@ impl Bsim4v8 {
                 return Err(format!(
                     "BSIM4 '{name}': SBREF={} is not positive for active stress effect",
                     model.sbref
+                ));
+            }
+            let invalid = |distance: Value| !distance.is_finite() || distance <= 0.0;
+            if [geom.sa, geom.sb, model.saref, model.sbref]
+                .iter()
+                .any(|s| invalid(s + 0.5 * geom.l))
+                || (geom.nf > 1.0 && invalid(geom.sd + geom.l))
+            {
+                return Err(format!(
+                    "BSIM4 '{name}': stress distances must be finite and positive"
                 ));
             }
         }
