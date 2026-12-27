@@ -184,6 +184,7 @@ impl Resolver {
                             .map(|b| ArrayDimension {
                                 start: literal(b.msb, span),
                                 end: literal(b.lsb, span),
+                                by_size: false,
                                 span,
                             })
                             .collect(),

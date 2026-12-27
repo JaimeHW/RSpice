@@ -92,6 +92,7 @@ impl Resolver {
                         Ok(ArrayDimension {
                             start: close(&dimension.start)?,
                             end: close(&dimension.end)?,
+                            by_size: dimension.by_size,
                             span,
                         })
                     })

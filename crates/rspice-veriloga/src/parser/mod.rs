@@ -2292,6 +2292,7 @@ impl<'a> Parser<'a> {
                 dimensions.push(ArrayDimension {
                     start: dim_lo,
                     end: dim_hi,
+                    by_size: false,
                     span: dim_start.extend(self.previous_span()),
                 });
             }
@@ -2566,20 +2567,7 @@ impl<'a> Parser<'a> {
             let item_span = self.current_span();
             let name = self.expect_variable_name()?;
 
-            // Optional array dimensions: name[lo:hi] (possibly several)
-            let mut dimensions = Vec::new();
-            while self.match_token(TokenKind::LBracket) {
-                let dim_start = self.previous_span();
-                let dim_lo = self.parse_expression()?;
-                self.expect(TokenKind::Colon)?;
-                let dim_hi = self.parse_expression()?;
-                self.expect(TokenKind::RBracket)?;
-                dimensions.push(ArrayDimension {
-                    start: dim_lo,
-                    end: dim_hi,
-                    span: dim_start.extend(self.previous_span()),
-                });
-            }
+            let dimensions = self.parse_unpacked_dimensions()?;
 
             // Optional initializer
             let init = if self.match_token(TokenKind::Assign_) {
@@ -2630,6 +2618,7 @@ impl<'a> Parser<'a> {
                 axes.push(ArrayDimension {
                     start: left,
                     end: right,
+                    by_size: false,
                     span: start.extend(self.previous_span()),
                 });
             }

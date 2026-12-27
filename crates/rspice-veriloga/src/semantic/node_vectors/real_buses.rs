@@ -174,6 +174,7 @@ pub(super) fn expand(
             item.dimensions.push(ArrayDimension {
                 start: range.msb.clone(),
                 end: range.lsb.clone(),
+                by_size: false,
                 span: range.span,
             });
             nodes.real_buses.insert(

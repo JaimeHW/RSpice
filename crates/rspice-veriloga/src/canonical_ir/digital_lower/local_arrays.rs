@@ -111,13 +111,20 @@ impl ProcessLowerer<'_> {
             collect_expression_reads(&dimension.end, &mut reads);
             let bounds = if reads.iter().any(|name| scope_names.contains(name)) {
                 None
+            } else if dimension.by_size {
+                self.array_pattern_count(&dimension.end)
+                    .and_then(crate::ast::ArrayDimension::size_bounds)
             } else {
                 self.constant(&dimension.start)
                     .zip(self.constant(&dimension.end))
             };
             let Some(bounds) = bounds else {
                 self.error(
-                    "process-local array bounds must be constant signed 64-bit integers",
+                    if dimension.by_size {
+                        "a process-local array size must be a positive integral constant"
+                    } else {
+                        "process-local array bounds must be constant signed 64-bit integers"
+                    },
                     dimension.span,
                 );
                 return;
@@ -126,7 +133,7 @@ impl ProcessLowerer<'_> {
         }
         let Ok(layout) = crate::array_index::UnpackedArrayLayout::new(
             &axes,
-            crate::semantic::max_array_elements(),
+            crate::semantic::max_array_elements().min(u32::MAX as usize),
         ) else {
             self.error(
                 "a process-local array holds more elements than this computer's memory holds",

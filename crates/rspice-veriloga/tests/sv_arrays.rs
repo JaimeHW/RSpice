@@ -1,0 +1,181 @@
+//! Fixed-size unpacked array declarations (IEEE 1800-2017 7.4.2).
+
+use rspice_veriloga::{
+    CompilerOptions, VerilogACompiler,
+    ast::SourceLanguage::{SystemVerilog, Verilog2005, VerilogAms},
+    canonical_ir::CanonicalIrArtifact,
+};
+
+fn compiler() -> VerilogACompiler {
+    VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    })
+}
+
+fn compile(source: &str) -> Result<CanonicalIrArtifact, rspice_veriloga::CompileError> {
+    compiler()
+        .prepare_testbench_roots(&[("m.sv".into(), source.into())], SystemVerilog, None)?
+        .compile(Some("m"))
+}
+
+#[test]
+fn unpacked_sizes_preserve_declared_order_and_packed_width() {
+    let ir = compile(
+        "module m #(parameter WIDTH=8, DEPTH=3) ();
+        logic [WIDTH-1:0] memory[DEPTH], single[1];
+        reg ordered[3:1][DEPTH+1][1];
+        wire w[2];
+        initial begin memory[2]=8'hA5; single[0]=memory[2]; ordered[3][2][0]=1; end
+        endmodule",
+    )
+    .unwrap();
+    let array = |name: &str| ir.digital.arrays.iter().find(|a| a.name == name).unwrap();
+    let memory = array("memory");
+    assert_eq!(memory.bounds, (0, 2));
+    assert_eq!(memory.storage.len, 3);
+    assert_eq!(memory.element_name(2).as_deref(), Some("memory[2]"));
+    assert!(memory.storage.element(3).is_none());
+    assert_eq!(
+        ir.digital
+            .signals
+            .iter()
+            .find(|s| s.name == "memory[0]")
+            .unwrap()
+            .width,
+        8
+    );
+    assert_eq!(array("single").bounds, (0, 0));
+    assert_eq!(array("w").bounds, (0, 1));
+    assert_eq!(array("ordered").dimensions, [(3, 1), (0, 3), (0, 0)]);
+    assert_eq!(array("ordered").storage.len, 12);
+}
+
+#[test]
+fn each_instance_resolves_its_own_unpacked_size() {
+    let ir = compile(
+        "module leaf #(parameter DEPTH=4, localparam LAST=DEPTH-1) ();
+        logic [7:0] mem[DEPTH];
+        initial mem[LAST]=1;
+        endmodule
+        module m; leaf #(.DEPTH(2)) small_mem(); leaf #(.DEPTH(5)) large_mem(); endmodule",
+    )
+    .unwrap();
+    let mut bounds: Vec<_> = ir.digital.arrays.iter().map(|a| a.bounds).collect();
+    bounds.sort_unstable();
+    assert_eq!(bounds, [(0, 1), (0, 4)]);
+    for count in ["0", "-3", "64'd1099511627776"] {
+        let src = format!(
+            "module leaf #(parameter N=4) (); logic bufmem[N]; endmodule
+            module m; leaf #(.N({count})) bad(); endmodule"
+        );
+        let message = compile(&src).expect_err(&src).to_string();
+        assert!(message.contains("bufmem"), "{count}: {message}");
+    }
+}
+
+#[test]
+fn a_generate_index_sizes_each_array_after_substitution() {
+    let ir = compile(
+        "module m; genvar i;
+        generate for (i=1; i<4; i=i+1) begin : g
+          logic row[i];
+        end endgenerate endmodule",
+    )
+    .unwrap();
+    for i in 1..4 {
+        let row = ir
+            .digital
+            .arrays
+            .iter()
+            .find(|a| a.name == format!("g[{i}].row"))
+            .unwrap();
+        assert_eq!(row.bounds, (0, i - 1));
+    }
+}
+
+#[test]
+fn sizes_are_positive_integral_constants_checked_before_allocation() {
+    for count in [
+        "0",
+        "-1",
+        "3.0",
+        "2.5",
+        "2'b1x",
+        "2'bz1",
+        "n",
+        "1/0",
+        "128'h10000000000000001",
+        "64'h8000000000000000",
+        "64'hffffffffffffffff",
+        "64'd1099511627776",
+        "65536][65536",
+    ] {
+        let source = format!("module m; integer n; logic bad[{count}]; endmodule");
+        let message = compile(&source).expect_err(&source).to_string();
+        assert!(
+            message.contains("positive integral constant") || message.contains("entries"),
+            "{count}: {message}"
+        );
+    }
+    // In an explicit range zero is an index. A descending range stays valid.
+    assert_eq!(
+        compile("module m; reg a[0:-1]; endmodule")
+            .unwrap()
+            .digital
+            .arrays[0]
+            .bounds,
+        (0, -1)
+    );
+}
+
+#[test]
+fn named_block_and_integer_arrays_use_the_same_size_checks() {
+    let ir = compile(
+        "module m; integer values[3]; initial begin : run
+            logic localmem[2]; localmem[1]=1; values[2]=localmem[1]; end endmodule",
+    )
+    .unwrap();
+    assert!(
+        ir.digital
+            .arrays
+            .iter()
+            .any(|a| a.name == "values" && a.bounds == (0, 2))
+    );
+    assert!(
+        ir.digital
+            .arrays
+            .iter()
+            .any(|a| a.name.ends_with("localmem") && a.bounds == (0, 1))
+    );
+    for declaration in [
+        "integer values[0];",
+        "integer values[4.0];",
+        "initial begin : run reg localmem[-1]; end",
+        "initial begin : run reg localmem[3.0]; end",
+    ] {
+        let source = format!("module m; {declaration} endmodule");
+        assert!(compile(&source).is_err(), "{declaration}");
+    }
+}
+
+#[test]
+fn shorthand_does_not_change_packed_ranges_or_other_language_modes() {
+    let compiler = compiler();
+    let source = "module m; reg a[3]; endmodule";
+    for (name, language) in [("m.v", Verilog2005), ("m.vams", VerilogAms)] {
+        let unit = compiler
+            .prepare_testbench_roots(&[(name.into(), source.into())], language, None)
+            .unwrap();
+        let message = unit.compile(Some("m")).unwrap_err().to_string();
+        assert!(message.contains(':'), "{name}: {message}");
+    }
+    for source in [
+        "module m; reg [3] a; endmodule",
+        "module m; logic a[]; endmodule",
+        "module m; logic a[2+:2]; endmodule",
+        "`begin_keywords \"1364-2005\"\nmodule m; reg a[3]; endmodule\n`end_keywords",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}

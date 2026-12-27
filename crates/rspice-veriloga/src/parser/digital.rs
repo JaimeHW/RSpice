@@ -385,6 +385,36 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// Only unpacked declarations allow the SystemVerilog `[size]` spelling.
+    pub(super) fn parse_unpacked_dimensions(&mut self) -> Result<Vec<ArrayDimension>, ParseError> {
+        let mut axes = Vec::new();
+        while self.match_token(TokenKind::LBracket) {
+            let opening = self.previous_span();
+            let first = self.parse_expression()?;
+            let by_size =
+                self.language == SourceLanguage::SystemVerilog && self.check(TokenKind::RBracket);
+            let (start, end) = if by_size {
+                let zero = Expression::Number(NumberLit {
+                    value: 0.0,
+                    raw: "0".into(),
+                    span: opening,
+                });
+                (zero, first)
+            } else {
+                self.expect(TokenKind::Colon)?;
+                (first, self.parse_expression()?)
+            };
+            self.expect(TokenKind::RBracket)?;
+            axes.push(ArrayDimension {
+                start,
+                end,
+                by_size,
+                span: opening.extend(self.previous_span()),
+            });
+        }
+        Ok(axes)
+    }
+
     /// Read the comma-separated names of a net or variable declaration,
     /// each with optional unpacked dimensions and an optional initializer.
     pub(super) fn parse_digital_decl_items(&mut self) -> Result<Vec<DigitalDeclItem>, ParseError> {
@@ -407,19 +437,7 @@ impl Parser<'_> {
             let item_start = self.current_span();
             let name: SmolStr = self.expect_identifier("declared name")?.into();
 
-            let mut dimensions = Vec::new();
-            while self.match_token(TokenKind::LBracket) {
-                let dimension_start = self.previous_span();
-                let low = self.parse_expression()?;
-                self.expect(TokenKind::Colon)?;
-                let high = self.parse_expression()?;
-                self.expect(TokenKind::RBracket)?;
-                dimensions.push(ArrayDimension {
-                    start: low,
-                    end: high,
-                    span: dimension_start.extend(self.previous_span()),
-                });
-            }
+            let dimensions = self.parse_unpacked_dimensions()?;
 
             let init = if self.match_token(TokenKind::Assign_) {
                 Some(self.parse_expression()?)

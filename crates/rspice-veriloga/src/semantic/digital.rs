@@ -2498,6 +2498,30 @@ impl SemanticAnalyzer {
         };
         let mut axes = Vec::with_capacity(dimensions.len());
         for dimension in dimensions {
+            if dimension.by_size {
+                let size = crate::canonical_ir::digital_lower::selector_constant(
+                    &dimension.end,
+                    &self.digital_selector_constants,
+                    self.current_time_scale,
+                );
+                let bounds = match size {
+                    Some(crate::numeric_literal::NumericLiteralValue::Integer(n)) => {
+                        ArrayDimension::size_bounds(n)
+                    }
+                    _ => None,
+                };
+                let Some((msb, lsb)) = bounds else {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "The size of unpacked array `{name}` must be a positive integral constant"
+                        )),
+                        dimension.span,
+                    );
+                    return refused(self);
+                };
+                axes.push(VectorBounds { msb, lsb });
+                continue;
+            }
             let Some(axis) = self.resolve_constant_range(
                 &VectorRange {
                     msb: dimension.start.clone(),
@@ -2513,7 +2537,7 @@ impl SemanticAnalyzer {
         let bounds: Vec<_> = axes.iter().map(|axis| (axis.msb, axis.lsb)).collect();
         let Ok(layout) = crate::array_index::UnpackedArrayLayout::new(
             &bounds,
-            crate::semantic::max_array_elements(),
+            crate::semantic::max_array_elements().min(u32::MAX as usize),
         ) else {
             // The limit is on entries, whatever each entry's width.
             let entries = axes.iter().fold(1_u128, |entries, axis| {

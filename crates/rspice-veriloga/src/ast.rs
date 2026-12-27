@@ -1238,8 +1238,19 @@ pub enum VarType {
 #[derive(Debug, Clone)]
 pub struct ArrayDimension {
     pub start: Expression,
+    /// Right bound for `[left:right]`, or the count itself for `[size]`.
+    /// Keep the count intact until instance parameters have been applied.
     pub end: Expression,
+    pub by_size: bool,
     pub span: Span,
+}
+
+impl ArrayDimension {
+    /// IEEE 1800-2017 7.4.2. Test the count before subtracting, so zero
+    /// cannot become a valid descending range or wrap in an unsigned type.
+    pub(crate) fn size_bounds(count: i64) -> Option<(i64, i64)> {
+        (count > 0).then(|| (0, count - 1))
+    }
 }
 
 /// Net declaration (nodes, wires, etc.)

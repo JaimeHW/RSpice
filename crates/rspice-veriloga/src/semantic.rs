@@ -3626,6 +3626,25 @@ impl SemanticAnalyzer {
                 );
                 return None;
             };
+            let end = if dim.by_size {
+                let size = match end {
+                    ConstantValue::Integer(n) => ArrayDimension::size_bounds(n),
+                    ConstantValue::Real(_) => None,
+                };
+                let Some((_, right)) = size else {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(format!(
+                            "The size of array '{}' must be a positive integral constant",
+                            item.name
+                        )),
+                        dim.span,
+                    );
+                    return None;
+                };
+                ConstantValue::Integer(right)
+            } else {
+                end
+            };
             let (Some(start), Some(end)) = (start.as_exact_i64(), end.as_exact_i64()) else {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
