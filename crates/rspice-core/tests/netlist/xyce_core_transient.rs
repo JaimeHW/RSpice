@@ -113,8 +113,8 @@ fn hierarchical_core_n_probes_use_the_stamped_winding_and_scaled_states() {
         .subckt mag a b\nL_pri a 0 10\nL_sec b 0 30\nK_1 L_pri L_sec .99 km\n\
         .model km CORE(LEVEL=1 MVARSCALING=5000 RVARSCALING=3000)\n.ends\nR2 b 0 100\n\
         .tran 2n 1u 0 2n\n.print tran N(y:x_1:min!k_1_M) N(X_1:YMIN!K_1_m) \
-        N(Y:X_1:MIN!K_1_R) N(x_1:YMIN!K_1_R) N(Y:X_1:MIN!K_1_L_pri_BRANCH) N(L:X_1:_pri_BRANCH)\n.end";
-    let parse = |source| {
+        N(Y:X_1:MIN!K_1_R) N(x_1:YMIN!K_1_R)\n.print N(Y:X_1:MIN!K_1_L_pri_BRANCH) N(L:X_1:_pri_BRANCH)\n.end";
+    let parse = |source: &str| {
         Netlist::parse_with_options(
             source,
             NetlistParseOptions {
@@ -152,6 +152,11 @@ fn hierarchical_core_n_probes_use_the_stamped_winding_and_scaled_states() {
     }
     let wrong = parse(&source.replace("K_1_L_pri_BRANCH", "K_1_L_other_BRANCH"));
     assert!(rspice_core::netlist::validate_output_symbols(&wrong).is_err());
+    let ambiguous = parse(
+        "ambiguous\nL_b_L_c a 0 10\nL_c b 0 20\nK_a L_b_L_c 1 km\nK_a_L_b L_c 1 km\n\
+        .model km CORE\n.tran 1n 1u\n.print tran N(YMIN!K_a_L_b_L_c_BRANCH)\n.end",
+    );
+    assert!(rspice_core::netlist::validate_output_symbols(&ambiguous).is_err());
 }
 
 #[test]

@@ -278,8 +278,7 @@ impl InterfaceNodeAliasProjection {
             collect_requested_interface_node_aliases_with_abort(netlist, &requested_aliases, abort)
                 .map_err(alias_error)?;
         let magnetic = if analysis == OutputAnalysisKind::Tran {
-            crate::netlist::magnetic_outputs_with_abort(netlist, None, abort)
-                .map_err(alias_error)?
+            crate::netlist::magnetic_outputs_with_abort(netlist, abort).map_err(alias_error)?
         } else {
             HashMap::new()
         };

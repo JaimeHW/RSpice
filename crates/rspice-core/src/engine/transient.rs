@@ -5543,15 +5543,14 @@ impl Engine {
         // A magnetic N() probe retains the underlying accepted vector. Its
         // alternate spellings share that trace in output projection.
         let mut magnetic_branches = HashSet::new();
-        let magnetic =
-            crate::netlist::magnetic_outputs_with_abort(netlist, None, abort).map_err(|error| {
-                match error {
-                    crate::netlist::ParseWithAbortError::Aborted => SimulationError::Aborted,
-                    crate::netlist::ParseWithAbortError::Parse(error) => {
-                        SimulationError::Netlist(error.to_string())
-                    }
+        let magnetic = crate::netlist::magnetic_outputs_with_abort(netlist, abort).map_err(
+            |error| match error {
+                crate::netlist::ParseWithAbortError::Aborted => SimulationError::Aborted,
+                crate::netlist::ParseWithAbortError::Parse(error) => {
+                    SimulationError::Netlist(error.to_string())
                 }
-            })?;
+            },
+        )?;
         for vector in magnetic.into_values() {
             match vector {
                 crate::netlist::MagneticOutput::Winding(branch) => {

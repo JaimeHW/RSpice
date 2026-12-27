@@ -239,6 +239,15 @@ pub struct OutputRequest {
 }
 
 impl OutputRequest {
+    fn transient_projection(&self) -> bool {
+        matches!(
+            self.directive,
+            OutputDirectiveKind::Print | OutputDirectiveKind::Plot | OutputDirectiveKind::Measure
+        ) && self
+            .analysis
+            .is_none_or(|analysis| analysis == OutputAnalysisKind::Tran)
+    }
+
     /// The typed semantics of `operands`, one per operand.
     #[doc(hidden)]
     pub fn operand_kinds(&self) -> &[OutputOperandKind] {
@@ -1714,7 +1723,7 @@ pub fn validate_output_symbols_with_abort(
     }
     let bodies = InstanceBodies::expanded(netlist, flattener.take_instance_choices());
     let node_aliases = collect_interface_node_aliases_with_abort(&bodies, abort)?;
-    let magnetic_outputs = magnetic_outputs_with_abort(netlist, Some(&elements), abort)?;
+    let magnetic_outputs = magnetic_output_candidates(netlist, Some(&elements), abort)?;
     ensure_parse_not_aborted(abort)?;
 
     let mut unresolved = Vec::new();
@@ -1768,9 +1777,12 @@ pub fn validate_output_symbols_with_abort(
                     if node_match {
                         true
                     } else if is_internal_node_accessor(&dependency.operator.to_ascii_uppercase()) {
-                        (request.analysis == Some(OutputAnalysisKind::Tran)
-                            && magnetic_outputs.contains_key(&canonical))
-                            || n_operator_device_vector_exists(&devices, &canonical)
+                        match magnetic_outputs.get(&canonical) {
+                            // An ambiguous generated name must not fall back
+                            // to a shorter device prefix at an underscore.
+                            Some(target) if request.transient_projection() => target.is_some(),
+                            _ => n_operator_device_vector_exists(&devices, &canonical),
+                        }
                     } else {
                         false
                     }
@@ -2102,13 +2114,23 @@ pub enum MagneticOutput {
 /// K and L names may contain underscores, so splitting an operand is ambiguous.
 pub fn magnetic_outputs_with_abort(
     netlist: &Netlist,
-    flattened: Option<&[Element]>,
     abort: &dyn AbortSignal,
 ) -> Result<HashMap<String, MagneticOutput>, ParseWithAbortError> {
+    Ok(magnetic_output_candidates(netlist, None, abort)?
+        .into_iter()
+        .filter_map(|(name, entry)| Some((name, entry?)))
+        .collect())
+}
+
+fn magnetic_output_candidates(
+    netlist: &Netlist,
+    flattened: Option<&[Element]>,
+    abort: &dyn AbortSignal,
+) -> Result<HashMap<String, Option<MagneticOutput>>, ParseWithAbortError> {
     let mut requested = HashSet::new();
     for (index, request) in netlist.output_requests.iter().enumerate() {
         poll_parse_abort(abort, index)?;
-        if request.analysis != Some(OutputAnalysisKind::Tran) {
+        if !request.transient_projection() {
             continue;
         }
         for (ordinal, dependency) in request.dependencies.iter().enumerate() {
@@ -2200,10 +2222,7 @@ pub fn magnetic_outputs_with_abort(
             add(format!("{internal}_{winding}_BRANCH"), target);
         }
     }
-    Ok(aliases
-        .into_iter()
-        .filter_map(|(name, entry)| Some((name, entry?)))
-        .collect())
+    Ok(aliases)
 }
 
 fn n_operator_device_vector_exists(devices: &HashSet<String>, canonical: &str) -> bool {
