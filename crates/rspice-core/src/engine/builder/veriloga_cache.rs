@@ -635,7 +635,8 @@ use super::*;
 // from SystemVerilog keyword markers in compilation-unit identities.
 // Version 225 rebuilds digital delays that could have been clipped to i64::MAX.
 // Version 226 tracks array selection and replication in sampled and continuous filters.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 226;
+// Version 227 rebuilds typed routine frames, indexed updates and time scopes.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 227;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
