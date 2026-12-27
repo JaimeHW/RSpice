@@ -768,6 +768,51 @@ fn an_autosave_is_offered_after_a_run_was_written_to_the_project_file() {
     assert_eq!(autosaves_beside(&file), 0);
 }
 
+/// A project with no file, or whose folder was moved away while it was open,
+/// is autosaved in RSpice's own recovery folder. The first save brings that
+/// folder's checkpoints beside the file, and a project opened from its new
+/// place is asked about the work the old one left.
+#[test]
+fn a_project_without_its_file_is_autosaved_and_its_work_found_again() {
+    let folder = unique_temp_dir("autosave-no-file");
+    let recovery = folder.join("recovery");
+    let _root =
+        rspice_app_services::workbench::lifecycle::project_checkpoint::keep_unsaved_checkpoints_in(
+            recovery.clone(),
+        );
+    let home = folder.join("home");
+    std::fs::create_dir_all(&home).expect("the project folder");
+    let file = home.join(PROJECT);
+    let ctx = offscreen();
+    let mut app = RSpiceApp::test_instance();
+    let own = recovery.join(app.state.model.workspace.content.project.id().to_string());
+    edit(&mut app, 3);
+    autosave_now(&ctx, &mut app);
+    assert!(own.is_dir(), "a project never saved is autosaved");
+    assert!(app.state.save_project_to_path(&file));
+    app_frame(&ctx, &mut app, Vec::new());
+    assert!(!own.exists(), "nothing of it is left once it is saved");
+    assert_eq!(autosaves_beside(&file), 0);
+
+    let gone = folder.join("gone");
+    app.state.model.workspace.content.project.path = Some(gone.join(PROJECT));
+    edit(&mut app, 5);
+    let edited = parts(&app);
+    autosave_now(&ctx, &mut app);
+    assert!(own.is_dir() && !gone.exists());
+    drop(app);
+    let (mut app, ctx, asked) = open_after_crash(&home);
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&asked, "Keep the recovered changes"),
+    );
+    assert_eq!(parts(&app), edited);
+    assert!(app.state.save_project_to_path(&file));
+    app_frame(&ctx, &mut app, Vec::new());
+    assert!(!own.exists(), "the save removed the recovered autosave");
+}
+
 /// Two windows with unsaved changes to one project keep an autosave each: the
 /// second is not asked about the first one's while the first runs, neither
 /// replaces the other's, and a save in one removes only its own.

@@ -1,8 +1,9 @@
 //! Autosave: interrupted-session recovery that never touches the reader's file.
 //!
-//! A project with a file and unsaved work is written at the autosave interval
-//! as an Autosave checkpoint beside it, off the frame: every cell view it
-//! holds, not only the one in front. An interval in which the work did not
+//! A project with unsaved work is written at the autosave interval as an
+//! Autosave checkpoint, off the frame, beside its file, or in the
+//! application's data folder while it has none in its place: every cell view
+//! it holds, not only the one in front. An interval in which the work did not
 //! change writes nothing, since the newest autosave already holds it, and
 //! deciding so reads only stamps. Opening it, or starting with it, looks for
 //! an autosave a session that ended left, made over the design the file still
@@ -295,8 +296,7 @@ pub struct RecoveredWork {
 /// Write an Autosave checkpoint of the open project when the interval has
 /// passed with unsaved work in it. The project is read off the model on the
 /// frame; writing it runs on a background thread, and its answer is taken on
-/// a later frame. Only a project with a file is autosaved: its checkpoints
-/// are kept beside it. Returns whether an autosave was written since the last
+/// a later frame. Returns whether an autosave was written since the last
 /// call, so the Recovery page lists again.
 pub fn project_autosave_tick(state: &mut dyn LifecycleSourceMut, ctx: &Context) -> bool {
     let parts = &mut state.lifecycle_parts();
@@ -467,17 +467,17 @@ fn model_edit_stamp(model: &Model) -> Option<u64> {
     })
 }
 
-/// Whether an autosave keeps the open project's work: only a project with a
-/// saved home, which its checkpoints are kept with (beside its file on the
-/// desktop; in the browser, its binding to a file or to the browser's own
-/// storage), and one this session may write.
+/// Whether an autosave keeps the open project's work: one this session may
+/// write, and in the browser only one with a saved home, a file or the
+/// browser's own storage. The copy a live session streams here belongs to its
+/// host and is never kept.
 fn autosave_home(model: &Model, platform: &PlatformState) -> bool {
-    let saved = if durable_records::browser_records().is_some() {
-        platform.project_lifecycle.binding().is_some()
-    } else {
-        model.workspace.content.project.path.is_some()
-    };
-    platform.project_lifecycle.is_open() && saved && !model.safe_mode.project_read_only()
+    let kept = durable_records::browser_records().is_none()
+        || platform.project_lifecycle.binding().is_some();
+    platform.project_lifecycle.is_open()
+        && kept
+        && !model.safe_mode.project_read_only()
+        && !model.live_write_locks.mirror
 }
 
 /// Whether an autosave written now ([`write_now`]) keeps the open project's
@@ -639,8 +639,8 @@ pub fn discard_recovered_work(found: RecoveredWork) {
 /// Look for recovered work for the project just opened, reopened at start or
 /// taken for writing, on a background thread: the newest autosave a session
 /// that has ended made over the design the file holds, when it holds
-/// something the file does not. A project without a file has nowhere such an
-/// autosave is kept, and one open read-only cannot take it back.
+/// something the file does not. A project without a file has nothing to
+/// compare it with, and one open read-only cannot take it back.
 pub fn start_recovered_work_search(
     model: &Model,
     platform: &mut PlatformState,
@@ -755,7 +755,7 @@ fn start_native_search(model: &Model, platform: &mut PlatformState, ctx: Option<
     if model.safe_mode.project_read_only() {
         return;
     }
-    let Some(path) = model.workspace.content.project.path.clone() else {
+    let Some(path) = project_lifecycle::canonical_native_path(platform) else {
         return;
     };
     let design = saved_design(platform);

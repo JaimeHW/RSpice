@@ -607,7 +607,7 @@ pub struct CheckpointCapture {
     project: ProjectSnapshot,
     reason: ProjectCheckpointReason,
     created_unix_ms: u64,
-    directory: PathBuf,
+    places: CheckpointPlaces,
     budget_bytes: u64,
     autosave: AutosaveOrigin,
 }
@@ -646,7 +646,7 @@ pub fn capture(
         project,
         reason,
         created_unix_ms,
-        directory: checkpoint_directory(model)?,
+        places: checkpoint_places(model),
         budget_bytes: budget_bytes(model),
         autosave: AutosaveOrigin::default(),
     })
@@ -676,16 +676,15 @@ impl CheckpointCapture {
     pub fn publish(self) -> Result<CheckpointCreated, String> {
         let (mut manifest, serialized) =
             seal_checkpoint(&self.project, self.reason, self.created_unix_ms)?;
+        let directory = self.places.to_write()?;
         let mut writer = None;
         if self.reason == ProjectCheckpointReason::Autosave {
-            prepare_directory(&self.directory)?;
+            prepare_directory(&directory)?;
             let window = self
                 .autosave
                 .writer
-                .filter(|window| window.writes_in(&self.directory))
-                .unwrap_or_else(|| {
-                    AutosaveWriter::begin(&self.directory, self.created_unix_ms).into()
-                });
+                .filter(|window| window.writes_in(&directory))
+                .unwrap_or_else(|| AutosaveWriter::begin(&directory, self.created_unix_ms).into());
             manifest.saved_design = self.autosave.saved_design;
             manifest.writer = Some(window.id());
             writer = Some(window);
@@ -697,9 +696,9 @@ impl CheckpointCapture {
                 &self.project.file.simulation_results,
                 &self.project.file.workspace.visualization_documents,
             ),
-            &self.directory.join(&manifest.snapshot_name),
+            &directory.join(&manifest.snapshot_name),
         )?;
-        let summary = publish_native(&self.directory, &manifest, serialized.as_bytes())?;
+        let summary = publish_native(&directory, &manifest, serialized.as_bytes())?;
         for older in &self.autosave.superseded {
             if let Err(error) = delete(older) {
                 log::warn!("an autosave this one replaces was not removed: {error}");
@@ -708,14 +707,14 @@ impl CheckpointCapture {
         // Retention runs only after the new manifest is committed and
         // verified. A cleanup failure never invalidates the new checkpoint.
         let retention_warning =
-            prune_retention(&self.directory, &manifest.project_id, self.budget_bytes)
+            prune_retention(&directory, &manifest.project_id, self.budget_bytes)
                 .err()
                 .map(|error| {
                     format!(
                         "The project checkpoint was created, but older checkpoints were not all removed: {error}"
                     )
                 });
-        let catalog = list_directory(&self.directory, &manifest.project_id);
+        let catalog = self.places.list(&manifest.project_id);
         Ok(CheckpointCreated {
             summary,
             writer,
@@ -730,14 +729,14 @@ impl CheckpointCapture {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct CheckpointListing {
-    directory: PathBuf,
+    places: CheckpointPlaces,
     project_id: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn listing(model: &Model) -> Result<CheckpointListing, String> {
     Ok(CheckpointListing {
-        directory: checkpoint_directory(model)?,
+        places: checkpoint_places(model),
         project_id: model.workspace.content.project.id().to_string(),
     })
 }
@@ -746,7 +745,7 @@ pub fn listing(model: &Model) -> Result<CheckpointListing, String> {
 impl CheckpointListing {
     /// The project's checkpoints, each from its manifest.
     pub fn list(&self) -> Result<ProjectCheckpointCatalog, String> {
-        list_directory(&self.directory, &self.project_id)
+        self.places.list(&self.project_id)
     }
 }
 
@@ -1061,12 +1060,12 @@ fn remove_listed(checkpoint: &ProjectCheckpointSummary, failures: &mut Vec<Strin
 /// `model` is the project as saved, `previous_path` where it was saved before
 /// (none for a first save) and `replaced` the saved version this save wrote
 /// over, when the save changed it. The checkpoints kept for the old place
-/// follow the project: moved out of the application's data folder on a first
-/// save, copied when the old file is still there. The replaced version is
-/// kept as a "Before save" checkpoint. A save leaves no unsaved work, so the
-/// autosaves that held it go: this window's, which writes as `window`, and
-/// what crashed ones left, but none of a window still running. Returns what
-/// could not be done; the save stands either way.
+/// follow the project: moved out of the application's data folder, copied
+/// from beside the old file. The replaced version is kept as a "Before save"
+/// checkpoint. A save leaves no unsaved work, so the autosaves that held it
+/// go: this window's, which writes as `window`, and what crashed ones left,
+/// but none of a window still running. Returns what could not be done; the
+/// save stands either way.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn after_save(
     model: &Model,
@@ -1108,17 +1107,15 @@ pub(super) fn after_save_at(
     saved: Option<SavedAutosaves>,
     budget: u64,
 ) -> Result<(), String> {
-    let directory = directory_for(project_path, project_id)?;
+    let directory = CheckpointPlaces::of(project_path, project_id).to_write()?;
+    let previous = CheckpointPlaces::of(previous_path, project_id);
     let mut failures = Vec::new();
-    // A folder that cannot be named (no application data folder) never
-    // received a checkpoint, so there is nothing to bring from it.
-    if let Ok(previous) = directory_for(previous_path, project_id)
-        && previous != directory
-        && let Err(error) = carry(&previous, &directory, project_id, previous_path.is_none())
-    {
-        failures.push(format!(
-            "its checkpoints were not all brought beside it: {error}"
-        ));
+    for (from, ours) in previous.each().filter(|(from, _)| **from != directory) {
+        if let Err(error) = carry(from, &directory, project_id, ours) {
+            failures.push(format!(
+                "its checkpoints were not all brought beside it: {error}"
+            ));
+        }
     }
     if let Some(replaced) = replaced {
         let kept = crate::time_compat::checked_unix_time_ms()
@@ -1280,43 +1277,83 @@ fn sort_newest_first(checkpoints: &mut [ProjectCheckpointSummary]) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn checkpoint_directory(model: &Model) -> Result<PathBuf, String> {
+fn checkpoint_places(model: &Model) -> CheckpointPlaces {
     let project = &model.workspace.content.project;
-    directory_for(project.path.as_deref(), &project.id().to_string())
+    CheckpointPlaces::of(project.path.as_deref(), &project.id().to_string())
 }
 
-/// The one folder a project's checkpoints are kept in: beside its file and
+/// The folders a project's checkpoints are kept in: beside its file and
 /// named for it once it is saved, and under the application's data folder,
-/// named for the project, until then. Every manifest in it still names its
-/// project, so a folder shared by mistake never mixes two projects' lists.
+/// named for the project, while it has no file or the folder of its file is
+/// gone. Every manifest names its project, so a folder shared by mistake
+/// never mixes two projects' lists.
 #[cfg(not(target_arch = "wasm32"))]
-fn directory_for(project_path: Option<&Path>, project_id: &str) -> Result<PathBuf, String> {
-    let saved = project_path.and_then(|path| {
-        let stem = path.file_stem().filter(|stem| !stem.is_empty())?;
-        let mut name = stem.to_os_string();
-        name.push(CHECKPOINT_DIRECTORY_SUFFIX);
-        Some(path.parent().unwrap_or_else(|| Path::new("")).join(name))
-    });
-    let directory = match saved {
-        Some(directory) => directory,
-        None => unsaved_root()?.join(project_id),
-    };
-    if directory.is_absolute() {
-        Ok(directory)
-    } else {
-        Ok(std::env::current_dir()
-            .map_err(|error| format!("current directory is unavailable: {error}"))?
-            .join(directory))
+#[derive(Debug, Clone)]
+struct CheckpointPlaces {
+    beside: Option<PathBuf>,
+    ours: Result<PathBuf, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CheckpointPlaces {
+    fn of(project_path: Option<&Path>, project_id: &str) -> Self {
+        Self {
+            beside: project_path.and_then(beside_file),
+            ours: unsaved_root().map(|root| root.join(project_id)),
+        }
+    }
+
+    /// Where a checkpoint written now goes. The folder of a project moved or
+    /// renamed since it was opened is not made again: what was written there
+    /// would be found by nobody.
+    fn to_write(&self) -> Result<PathBuf, String> {
+        match &self.beside {
+            Some(beside) if beside.parent().is_some_and(Path::is_dir) => Ok(beside.clone()),
+            _ => self.ours.clone(),
+        }
+    }
+
+    /// Each folder checkpoints may be in, and whether it is the
+    /// application's own.
+    fn each(&self) -> impl Iterator<Item = (&PathBuf, bool)> {
+        let beside = self.beside.iter().map(|folder| (folder, false));
+        beside.chain(self.ours.iter().map(|folder| (folder, true)))
+    }
+
+    /// The project's checkpoints, wherever they are.
+    fn list(&self, project_id: &str) -> Result<ProjectCheckpointCatalog, String> {
+        let mut catalog = ProjectCheckpointCatalog::default();
+        for (folder, _) in self.each() {
+            let found = list_directory(folder, project_id)?;
+            catalog.checkpoints.extend(found.checkpoints);
+            catalog.quarantined.extend(found.quarantined);
+        }
+        sort_newest_first(&mut catalog.checkpoints);
+        Ok(catalog)
     }
 }
 
-/// Where the checkpoints of projects not yet saved are kept.
+/// The recovery folder beside the project file at `path`, named for it.
+#[cfg(not(target_arch = "wasm32"))]
+fn beside_file(path: &Path) -> Option<PathBuf> {
+    let mut name = path.file_stem().filter(|stem| !stem.is_empty())?.to_owned();
+    name.push(CHECKPOINT_DIRECTORY_SUFFIX);
+    std::path::absolute(path.with_file_name(name)).ok()
+}
+
+/// Where the checkpoints of projects with no file in its place are kept.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn unsaved_root() -> Result<PathBuf, String> {
+    // A test never keeps anything among the reader's own recovery files.
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(root) = UNSAVED_ROOT.with(|root| root.borrow().clone()) {
-        return Ok(root);
-    }
+    return Ok(UNSAVED_ROOT.with(|root| {
+        root.borrow_mut()
+            .get_or_insert_with(|| {
+                std::env::temp_dir().join(format!("rspice-test-recovery-{}", Uuid::new_v4()))
+            })
+            .clone()
+    }));
+    #[cfg(not(any(test, feature = "test-support")))]
     dirs::data_local_dir()
         .map(|path| path.join("RSpice").join("recovery"))
         .ok_or_else(|| "no durable local recovery directory is available".to_owned())
@@ -1440,7 +1477,10 @@ fn list_directory(directory: &Path, project_id: &str) -> Result<ProjectCheckpoin
 /// cannot say who it is.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn list_beside(path: &Path) -> Result<ProjectCheckpointCatalog, String> {
-    list_directory_for(&directory_for(Some(path), "")?, None)
+    beside_file(path).map_or_else(
+        || Ok(ProjectCheckpointCatalog::default()),
+        |directory| list_directory_for(&directory, None),
+    )
 }
 
 /// The checkpoints in `directory`, of the project `project_id` names, or of
@@ -2694,7 +2734,9 @@ mod tests {
     fn retention_keeps_each_windows_newest_autosave_and_drops_the_oldest_automatic_ones() {
         use ProjectCheckpointReason as Reason;
         let (state, directory) = fixture_directory("checkpoint-retention");
-        let recovery = checkpoint_directory(&state.model).expect("directory");
+        let recovery = checkpoint_places(&state.model)
+            .to_write()
+            .expect("directory");
         let project =
             crate::workbench::lifecycle::project_lifecycle::snapshot(&state).expect("snapshot");
         let (this, other) = (Some(Uuid::new_v4()), Some(Uuid::new_v4()));
@@ -2749,26 +2791,30 @@ mod tests {
     }
 
     /// A saved project's checkpoints are kept beside its file in a folder
-    /// named for it, so two projects in one folder never share one; an
-    /// unsaved project's are kept in a folder named for the project.
+    /// named for it, so two projects in one folder never share one; those of
+    /// a project never saved, or whose folder was moved away, are kept in a
+    /// folder named for the project, and the folder is not made again.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn each_project_keeps_its_checkpoints_in_a_folder_of_its_own() {
         let root = std::env::temp_dir().join(format!("rspice-checkpoint-dirs-{}", Uuid::new_v4()));
         let id = Uuid::new_v4().to_string();
-        assert_eq!(
-            directory_for(Some(&root.join("amp.rspiceproj")), &id).expect("saved"),
-            root.join("amp.rspice-recovery")
-        );
-        assert_ne!(
-            directory_for(Some(&root.join("amp.rspiceproj")), &id).expect("saved"),
-            directory_for(Some(&root.join("bias.rspiceproj")), &id).expect("saved")
-        );
         let _root = keep_unsaved_checkpoints_in(root.join("unsaved"));
-        assert_eq!(
-            directory_for(None, &id).expect("unsaved"),
-            root.join("unsaved").join(&id)
-        );
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).expect("the project folder");
+        let written = |path: Option<&Path>| {
+            CheckpointPlaces::of(path, &id)
+                .to_write()
+                .expect("a folder to write in")
+        };
+        let (amp, bias) = (home.join("amp.rspiceproj"), home.join("bias.rspiceproj"));
+        assert_eq!(written(Some(&amp)), home.join("amp.rspice-recovery"));
+        assert_eq!(written(Some(&bias)), home.join("bias.rspice-recovery"));
+        assert_eq!(written(None), root.join("unsaved").join(&id));
+        std::fs::rename(&home, root.join("moved")).expect("the folder moves");
+        assert_eq!(written(Some(&amp)), root.join("unsaved").join(&id));
+        assert!(!home.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The automatic budget is the Preferences' figure, 512 MiB as shipped.

@@ -21,7 +21,14 @@ pub struct AutosaveWriter {
     folder: PathBuf,
     /// Held until the window lets its autosaves go. None where the folder
     /// takes no lock: its autosaves then read as left behind.
-    _lease: Option<OpenLease>,
+    lease: Option<OpenLease>,
+}
+
+impl Drop for AutosaveWriter {
+    fn drop(&mut self) {
+        self.lease = None;
+        remove_if_empty(&self.folder);
+    }
 }
 
 impl AutosaveWriter {
@@ -42,7 +49,7 @@ impl AutosaveWriter {
         Self {
             id,
             folder: folder.to_path_buf(),
-            _lease: lease,
+            lease,
         }
     }
 
@@ -64,6 +71,13 @@ pub(super) fn is_running(folder: &Path, writer: Uuid) -> bool {
 /// lock nobody holds and letting it go removes its file.
 pub(super) fn forget(folder: &Path, writer: Uuid) {
     let _ = acquire_open_lease(&named(folder, writer), &OpenLeaseHolder::this_process(0));
+    remove_if_empty(folder);
+}
+
+/// A recovery folder with nothing left in it goes; one that holds anything
+/// refuses to.
+fn remove_if_empty(folder: &Path) {
+    let _ = std::fs::remove_dir(folder);
 }
 
 fn named(folder: &Path, writer: Uuid) -> PathBuf {
