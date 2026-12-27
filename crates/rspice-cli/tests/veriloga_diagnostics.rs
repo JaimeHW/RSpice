@@ -95,6 +95,53 @@ fn cache_relocation_keeps_the_current_origins_and_the_checkpoint_identity() {
 }
 
 #[test]
+fn cached_line_directives_keep_presumed_sites_separate_from_real_header_paths() {
+    let root = common::test_dir("sv_line_cache");
+    let a = switched_deck(&root, "first", false);
+    let b = switched_deck(&root, "second", false);
+    for (deck, line) in [(&a, 40), (&b, 70)] {
+        std::fs::create_dir(deck.join("rtl")).unwrap();
+        std::fs::write(
+            deck.join("flip.sv"),
+            "`timescale 1ns/1ps\n`include \"rtl/core.svh\"\n",
+        )
+        .unwrap();
+        std::fs::write(deck.join("rtl/core.svh"), format!(
+            "`line {line} \"generated/flip.sv\" 1\nmodule flip(output logic q=1'b0);\n always #1 q=~q;\n initial $warning(\"mapped\");\nendmodule\n"
+        )).unwrap();
+    }
+    for (deck, line, warm) in [
+        (&a, 40, false),
+        (&b, 70, false),
+        (&a, 40, true),
+        (&a, 40, true),
+    ] {
+        let output = run_switched_deck(deck, &root.join("shared"), &[]);
+        common::passed(&output);
+        let logs = String::from_utf8_lossy(&output.stderr);
+        if warm {
+            assert!(
+                logs.matches("Verilog-A cache hit (disk)").count() >= 2,
+                "{logs}"
+            );
+        }
+        assert!(
+            logs.contains(&format!("flip.sv:{}", line + 2)),
+            "{logs}"
+        );
+        let doc = common::read_json(&deck.join("out.json"));
+        let q = &doc["payload"]["hdlSources"][0];
+        for (site, expected) in [
+            (&q["declaration"], line),
+            (&q["drivers"][0]["source"], line + 1),
+        ] {
+            assert_eq!(site["file"], "generated/flip.sv", "{q}");
+            assert_eq!(site["line"], expected, "{q}");
+        }
+    }
+}
+
+#[test]
 fn cache_treats_file_expansions_as_real_values() {
     let root = common::test_dir("sv_file");
     let a = switched_deck(&root, "first", true);
