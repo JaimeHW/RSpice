@@ -3,6 +3,8 @@ use super::{Command, Path, Value, common, fs};
 
 #[path = "buck.rs"]
 mod buck;
+#[path = "i2c.rs"]
+mod i2c;
 
 fn cli(dir: &Path, args: &[&str], out: &str) -> (Value, String) {
     let result = Command::new(env!("CARGO_BIN_EXE_rspice"))
