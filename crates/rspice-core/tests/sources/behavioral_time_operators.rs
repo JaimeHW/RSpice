@@ -268,6 +268,28 @@ R1 w 0 1k
 }
 
 #[test]
+fn a_varying_delay_distinguishes_nearby_accepted_samples() {
+    let deck = Netlist::parse(
+        "* delayed 100 fs ramp\nVin in 0 PWL(0 0 100f 1)\nVtd td 0 25f\n\
+         B1 out 0 V=delay(V(in),V(td))\nR1 out 0 1k\n.tran 5f 100f\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::new(SimulationConfig {
+        min_timestep: 1e-24,
+        ..Default::default()
+    });
+    let run = engine.run_tran(&deck, 1e-13, 5e-15).unwrap();
+    let out = run.try_voltage_waveform_named("out").unwrap();
+    for (&time, &value) in run.time.iter().zip(out) {
+        let expected = (time * 1e13 - 0.25).max(0.);
+        assert!(
+            (value - expected).abs() < 2e-4,
+            "{time:e}: {value} vs {expected}"
+        );
+    }
+}
+
+#[test]
 fn a_varying_delay_linearizes_at_its_operating_point_delay() {
     // QSPICE 2026 AC at 1 kHz: e^(-jω·0.2m) = 0.309017-0.951057j, and four
     // times that for 2·V(in)² delayed by V(td)·V(in). The subcircuit lowers

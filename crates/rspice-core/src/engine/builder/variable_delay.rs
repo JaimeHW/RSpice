@@ -240,7 +240,7 @@ impl CodeModel for VariableDelay {
         let &[later_time, later, earlier_time, earlier] = recorded.unwrap_or(&present);
         // The present sample enters the output, and its partial, only when
         // the delay is shorter than the step.
-        let present = (later_time - time).abs() <= Value::EPSILON * time.abs().max(1.0);
+        let present = later_time == time;
         let (value, partial_input, partial_delay) = if later_time > earlier_time {
             let weight = ((target - earlier_time) / (later_time - earlier_time)).clamp(0.0, 1.0);
             let slope = (later - earlier) / (later_time - earlier_time);
