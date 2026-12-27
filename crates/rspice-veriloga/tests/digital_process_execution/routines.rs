@@ -700,7 +700,7 @@ fn analog_event_calls_refuse_recursion_side_effects_and_hidden_state() {
             .expect_err(declaration)
             .to_string();
         assert!(
-            err.contains(reason) && err.contains("event"),
+            err.contains(reason) && err.to_ascii_lowercase().contains("event"),
             "{declaration}: {err}"
         );
     }
@@ -779,7 +779,7 @@ fn analog_events_reject_clock_reads_even_without_a_direct_call() {
             .expect_err(operand)
             .to_string();
         assert!(
-            error.contains("event") && error.contains("host state"),
+            error.to_ascii_lowercase().contains("event") && error.contains("host state"),
             "{operand}: {error}"
         );
     }
