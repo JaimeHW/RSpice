@@ -325,7 +325,7 @@ impl B3SoiPd {
 
     pub fn thermal_capacitance(&self) -> Value {
         if self.self_heating_active() {
-            self.sized.cth.max(0.0)
+            self.multiplier * self.sized.cth.max(0.0)
         } else {
             0.0
         }
@@ -458,6 +458,7 @@ impl B3SoiPd {
         if self.self_heating_active() {
             self.fill_charge_thermal_derivatives(&mut charge, bias);
         }
+        charge.scale_electrical(self.multiplier);
         charge.qth = self.thermal_capacitance() * bias.del_temp;
         charge
     }
@@ -606,8 +607,9 @@ impl B3SoiPd {
         let op = &self.op;
         let bias = self.bias;
         let region = common::op_report_region(bias, op.mode, op.von, op.vdsat);
+        let [id, gm, gds, gmbs] = [op.ids, op.gm, op.gds, op.gmbs].map(|x| self.multiplier * x);
         (
-            op.ids, bias.vgs, bias.vds, bias.vbs, op.von, op.vdsat, op.gm, op.gds, op.gmbs, region,
+            id, bias.vgs, bias.vds, bias.vbs, op.von, op.vdsat, gm, gds, gmbs, region,
         )
     }
 
@@ -990,7 +992,7 @@ impl B3SoiPd {
     /// Faithful transcription of the DC portion of the B3SOIPD matrix/RHS load
     /// (b3soipdld.c:3886-4150) for `bodyMod` 0/2, no temp node, and
     /// `ChargeComputationNeeded == 0` (so all `gc*`/`ceqq*` charge terms vanish).
-    /// `m` (multiplier) is 1. Xyce's BSIMSOI3 terminal-GMIN branches are
+    /// Xyce's BSIMSOI3 terminal-GMIN branches are
     /// stamped explicitly; they are not equivalent to the solver's nodal
     /// conditioning shunt.
     ///
@@ -999,6 +1001,10 @@ impl B3SoiPd {
     /// coincide with the external terminals. `bNode` is the body node (internal
     /// floating or external tie), and `tempNode` is absent.
     fn stamp_op(&self, op: &B3SoiPdOp, bias: B3SoiPdBias, matrix: &mut impl MatrixStamper) {
+        let matrix = &mut common::ParallelDc {
+            matrix,
+            m: self.multiplier,
+        };
         let (dp, g, sp, e, b) = (
             self.node_drain,
             self.node_gate,

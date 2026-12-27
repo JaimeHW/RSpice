@@ -50,6 +50,7 @@ impl Engine {
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
         // `config.temperature` is already in Kelvin (`TEMP_REFERENCE`).
         let temp_k = temperature_kelvin;
+        let multiplier = native_mos_instance_multiplier(&element.name, "B3SOIDD", instance_params)?;
 
         // ngspice TNOM defaults to 27C; the model card may override it (Celsius).
         let tnom_c = params_map.get("TNOM").copied().unwrap_or(27.0);
@@ -121,7 +122,7 @@ impl Engine {
                         format!("{}.__rg", element.name),
                         node_gate_external,
                         gate_prime,
-                        1.0 / sized.grgeltd,
+                        1.0 / (sized.grgeltd * multiplier),
                     );
                 }
                 gate_prime
@@ -138,7 +139,7 @@ impl Engine {
                 format!("{}.__rd", element.name),
                 node_drain_external,
                 dint,
-                drain_resistance,
+                drain_resistance / multiplier,
             );
             dint
         } else {
@@ -152,7 +153,7 @@ impl Engine {
                 format!("{}.__rs", element.name),
                 node_source_external,
                 sint,
-                source_resistance,
+                source_resistance / multiplier,
             );
             sint
         } else {
@@ -195,6 +196,7 @@ impl Engine {
             temp_k,
         )
         .map_err(SimulationError::Circuit)?;
+        device.multiplier = multiplier;
         device.set_instance_ic(instance_ic);
         device.set_initially_off(
             instance_param(instance_params, &["OFF"]).is_some_and(|off| off != 0.0),
@@ -243,6 +245,7 @@ impl Engine {
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
         let temp_k = temperature_kelvin;
+        let multiplier = native_mos_instance_multiplier(&element.name, "B3SOIFD", instance_params)?;
         let tnom_c = params_map.get("TNOM").copied().unwrap_or(27.0);
         let tnom_k = crate::constants::celsius_to_kelvin(tnom_c);
 
@@ -297,7 +300,7 @@ impl Engine {
                 format!("{}.__rd", element.name),
                 node_drain_external,
                 dint,
-                drain_resistance,
+                drain_resistance / multiplier,
             );
             dint
         } else {
@@ -311,7 +314,7 @@ impl Engine {
                 format!("{}.__rs", element.name),
                 node_source_external,
                 sint,
-                source_resistance,
+                source_resistance / multiplier,
             );
             sint
         } else {
@@ -351,6 +354,7 @@ impl Engine {
             temp_k,
         )
         .map_err(SimulationError::Circuit)?;
+        device.multiplier = multiplier;
         device.set_instance_ic(instance_ic);
         device.set_initially_off(
             instance_param(instance_params, &["OFF"]).is_some_and(|off| off != 0.0),
@@ -402,6 +406,7 @@ impl Engine {
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
         let temp_k = temperature_kelvin;
+        let multiplier = native_mos_instance_multiplier(&element.name, "B3SOIPD", instance_params)?;
         let tnom_c = params_map.get("TNOM").copied().unwrap_or(27.0);
         let tnom_k = crate::constants::celsius_to_kelvin(tnom_c);
 
@@ -475,7 +480,7 @@ impl Engine {
                 format!("{}.__rd", element.name),
                 node_drain_external,
                 dint,
-                drain_resistance,
+                drain_resistance / multiplier,
             );
             dint
         } else {
@@ -489,7 +494,7 @@ impl Engine {
                 format!("{}.__rs", element.name),
                 node_source_external,
                 sint,
-                source_resistance,
+                source_resistance / multiplier,
             );
             sint
         } else {
@@ -531,6 +536,7 @@ impl Engine {
             temp_k,
         )
         .map_err(SimulationError::Circuit)?;
+        device.multiplier = multiplier;
         device.set_instance_ic(instance_ic);
         device.set_initially_off(
             instance_param(instance_params, &["OFF"]).is_some_and(|off| off != 0.0),

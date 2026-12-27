@@ -45,6 +45,59 @@ fn soi_engine(model_selector: &str) -> Engine {
     Engine::new(SimulationConfig::default().with_spice_dialect(soi_dialect(model_selector)))
 }
 
+#[test]
+fn native_soi_m_matches_parallel_devices_with_series_resistance_and_self_heating() {
+    for (card, alias) in [("level=55", "M"), ("level=56", "MULT"), ("level=57", "M")] {
+        let engine = soi_engine(card);
+        // One sweep gives both sides exactly the same transient time grid.
+        let deck = format!(
+            "* Parallel SOI\nVD1 d1 0 1\nVD2 d2 0 1\n\
+             VG1 g1 0 PWL(0 1.2 20p 1.35) AC 1\nVG2 g2 0 PWL(0 1.2 20p 1.35) AC 1\n\
+             M1 d1 g1 0 0 n1 W=10u L=1u NRD=1 NRS=1 {alias}=2\n\
+             M2 d2 g2 0 0 n1 W=10u L=1u NRD=1 NRS=1\n\
+             M3 d2 g2 0 0 n1 W=10u L=1u NRD=1 NRS=1\n\
+             .model n1 NMOS({card} RSH=10 SHMOD=1 RTH0=.01 CTH0=1.46e-5 CAPMOD=2)\n.end\n"
+        );
+        let net = Netlist::parse(&deck).unwrap();
+        let op = engine.run_dc_op(&net).unwrap();
+        let check = |a: Value, b: Value| {
+            assert!((a - b).abs() < 1e-13 + 1e-6 * b.abs(), "{card}: {a} vs {b}");
+        };
+        check(
+            op.branch_current_named("VD1").unwrap(),
+            op.branch_current_named("VD2").unwrap(),
+        );
+        check(
+            op.try_voltage_named("M1.__temp.internal").unwrap(),
+            op.try_voltage_named("M2.__temp.internal").unwrap(),
+        );
+        let ac = &engine.run_ac(&net, &[1e6]).unwrap()[0];
+        let current = |name: &str| {
+            let i = ac
+                .branch_names
+                .iter()
+                .position(|b| b.eq_ignore_ascii_case(name))
+                .unwrap();
+            ac.currents[i]
+        };
+        let tran = engine.run_tran(&net, 40e-12, 1e-12).unwrap();
+        for (a, b) in [("VD1", "VD2"), ("VG1", "VG2")] {
+            check(current(a).re, current(b).re);
+            check(current(a).im, current(b).im);
+            let left = tran.try_branch_current_waveform_named(a).unwrap();
+            let right = tran.try_branch_current_waveform_named(b).unwrap();
+            for (&x, &y) in left.iter().zip(right.iter()) {
+                check(x, y);
+            }
+        }
+        let invalid = deck.replace(&format!("{alias}=2"), &format!("{alias}=0"));
+        let err = engine
+            .run_dc_op(&Netlist::parse(&invalid).unwrap())
+            .unwrap_err();
+        assert!(err.to_string().contains("must be finite and > 0"), "{err}");
+    }
+}
+
 /// Both references give a SOI device noise sources (ngspice `b3soi*noi.c`,
 /// Xyce `N_DEV_MOSFET_B3SOI.C`) that the native ports do not implement, so
 /// a noise analysis declines the device by name rather than reporting it as

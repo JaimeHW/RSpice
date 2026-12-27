@@ -106,6 +106,62 @@ pub struct SoiCharge {
     pub gce_t: Value,
 }
 
+impl SoiCharge {
+    // Keep current history, AC capacitances and the transient Jacobian in
+    // aggregate units. The wrapper fills qth from the total Cth afterwards.
+    pub(super) fn scale_electrical(&mut self, m: Value) {
+        if m == 1.0 {
+            return;
+        }
+        self.qg *= m;
+        self.qb *= m;
+        self.qd *= m;
+        self.qe *= m;
+        self.gcggb *= m;
+        self.gcgdb *= m;
+        self.gcgsb *= m;
+        self.gcgeb *= m;
+        self.gcbgb *= m;
+        self.gcbdb *= m;
+        self.gcbsb *= m;
+        self.gcbeb *= m;
+        self.gcdgb *= m;
+        self.gcddb *= m;
+        self.gcdsb *= m;
+        self.gcdeb *= m;
+        self.gcsgb *= m;
+        self.gcsdb *= m;
+        self.gcssb *= m;
+        self.gcseb *= m;
+        self.gcegb *= m;
+        self.gcedb *= m;
+        self.gcesb *= m;
+        self.gceeb *= m;
+        self.gcg_t *= m;
+        self.gcb_t *= m;
+        self.gcd_t *= m;
+        self.gce_t *= m;
+    }
+}
+
+/// Intrinsic electrical and thermal equations for parallel copies. Both
+/// thermal power and thermal conductance scale, preserving the temperature
+/// rise of a single copy. IC voltage constraints are stamped separately.
+pub(super) struct ParallelDc<'a, S> {
+    pub(super) matrix: &'a mut S,
+    pub(super) m: Value,
+}
+
+impl<S: MatrixStamper> MatrixStamper for ParallelDc<'_, S> {
+    fn stamp(&mut self, row: NodeId, col: NodeId, value: Value) {
+        self.matrix.stamp(row, col, self.m * value);
+    }
+
+    fn stamp_rhs(&mut self, index: NodeId, value: Value) {
+        self.matrix.stamp_rhs(index, self.m * value);
+    }
+}
+
 /// Input branch voltages for the DC eval, already in device polarity
 /// (`mtype` folded in by the caller) and *before* the normal/inverse swap.
 ///
@@ -552,6 +608,8 @@ fn stamp_voltage_constraint(
 /// `self.field` and these methods read the same on DD, FD and PD.
 #[derive(Debug, Clone)]
 pub struct SoiInstanceCore {
+    /// Number of equivalent parallel devices, each with its own geometry.
+    pub multiplier: Value,
     /// Xyce-style BSIMSOI3 terminal GMIN for the variant's GMIN branches.
     pub(crate) eval_gmin: Value,
     /// DC/operating-point mode, set by the engine before each analysis phase.
@@ -603,6 +661,7 @@ impl SoiInstanceCore {
     /// (cleared for DD, set for FD and PD) until the engine sets it.
     pub(crate) fn new(dc_mode: bool) -> Self {
         Self {
+            multiplier: 1.0,
             eval_gmin: 0.0,
             dc_mode: std::cell::Cell::new(dc_mode),
             self_heating_startup_disabled: std::cell::Cell::new(false),

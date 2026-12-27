@@ -280,7 +280,7 @@ impl B3SoiFd {
 
     pub fn thermal_capacitance(&self) -> Value {
         if self.self_heating_active() {
-            self.sized.cth.max(0.0)
+            self.multiplier * self.sized.cth.max(0.0)
         } else {
             0.0
         }
@@ -399,6 +399,7 @@ impl B3SoiFd {
         if self.self_heating_active() {
             self.fill_charge_thermal_derivatives(&mut charge, bias);
         }
+        charge.scale_electrical(self.multiplier);
         charge.qth = self.thermal_capacitance() * bias.del_temp;
         charge
     }
@@ -432,8 +433,9 @@ impl B3SoiFd {
         let op = &self.op;
         let bias = self.bias;
         let region = common::op_report_region(bias, op.mode, op.von, op.vdsat);
+        let [id, gm, gds, gmbs] = [op.ids, op.gm, op.gds, op.gmbs].map(|x| self.multiplier * x);
         (
-            op.ids, bias.vgs, bias.vds, bias.vbs, op.von, op.vdsat, op.gm, op.gds, op.gmbs, region,
+            id, bias.vgs, bias.vds, bias.vbs, op.von, op.vdsat, gm, gds, gmbs, region,
         )
     }
 
@@ -916,6 +918,10 @@ impl B3SoiFd {
     ///
     /// CKTgmin is omitted: the RSpice solver adds its own diagonal gmin.
     fn stamp_op(&self, op: &B3SoiFdOp, bias: B3SoiFdBias, matrix: &mut impl MatrixStamper) {
+        let matrix = &mut common::ParallelDc {
+            matrix,
+            m: self.multiplier,
+        };
         let (dp, g, sp, e) = (
             self.node_drain,
             self.node_gate,

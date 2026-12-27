@@ -407,7 +407,7 @@ impl B3SoiDd {
 
     pub fn thermal_capacitance(&self) -> Value {
         if self.self_heating_active() {
-            self.sized.cth.max(0.0)
+            self.multiplier * self.sized.cth.max(0.0)
         } else {
             0.0
         }
@@ -594,6 +594,7 @@ impl B3SoiDd {
         if self.self_heating_active() {
             self.fill_charge_thermal_derivatives(&mut charge, bias);
         }
+        charge.scale_electrical(self.multiplier);
         charge.qth = self.thermal_capacitance() * bias.del_temp;
         charge
     }
@@ -627,8 +628,9 @@ impl B3SoiDd {
         let op = &self.op;
         let bias = self.bias;
         let region = common::op_report_region(bias, op.mode, op.von, op.vdsat);
+        let [id, gm, gds, gmbs] = [op.ids, op.gm, op.gds, op.gmbs].map(|x| self.multiplier * x);
         (
-            op.ids, bias.vgs, bias.vds, bias.vbs, op.von, op.vdsat, op.gm, op.gds, op.gmbs, region,
+            id, bias.vgs, bias.vds, bias.vbs, op.von, op.vdsat, gm, gds, gmbs, region,
         )
     }
 
@@ -1235,7 +1237,7 @@ impl B3SoiDd {
     /// (b3soiddld.c:3886-4150) for `bodyMod` 0/2 and
     /// `ChargeComputationNeeded == 0` (so all `gc*`/`ceqq*` charge terms vanish;
     /// the self-heating row is stamped when its temperature node exists).
-    /// `m` (multiplier) is 1. Xyce's BSIMSOI3 terminal-GMIN branches are
+    /// Xyce's BSIMSOI3 terminal-GMIN branches are
     /// stamped explicitly; they are not equivalent to the solver's nodal
     /// conditioning shunt.
     ///
@@ -1262,6 +1264,10 @@ impl B3SoiDd {
         matrix: &mut impl MatrixStamper,
         use_seeded_rgate_voltage: bool,
     ) {
+        let matrix = &mut common::ParallelDc {
+            matrix,
+            m: self.multiplier,
+        };
         let (dp, g, sp, e, b) = (
             self.node_drain,
             self.node_gate,
