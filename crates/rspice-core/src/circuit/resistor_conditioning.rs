@@ -57,6 +57,7 @@ fn scan_magnitudes(
 enum Excitation<'a> {
     Dc {
         sweep: Option<(&'a str, &'a [Value])>,
+        initial: &'a [(NodeId, NodeId, Value)],
         current_abstol: Value,
     },
     Ac {
@@ -404,6 +405,7 @@ impl CircuitData {
         &self,
         current_abstol: Value,
         sweep: Option<(&str, &[Value])>,
+        initial: &[(NodeId, NodeId, Value)],
         max: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(Value, Vec<Value>), SimulationError> {
@@ -417,6 +419,13 @@ impl CircuitData {
         if self.has_generated_drive() {
             levels.resize(self.num_nodes() + 1, 0.0_f64);
         }
+        let mut record = |p: NodeId, n: NodeId, level: Value| {
+            if !levels.is_empty() || at_risk(max, load_scale(0., current_abstol) / level) {
+                levels.resize(self.num_nodes() + 1, 0.);
+                levels[p] = levels[p].max(level);
+                levels[n] = levels[n].max(level);
+            }
+        };
         for (i, &voltage) in v.dc_values.iter().enumerate() {
             if i.is_multiple_of(4096) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -443,10 +452,21 @@ impl CircuitData {
             if !e.is_empty() && (p == 0 || n == 0) {
                 held.insert(p.max(n), level);
             }
-            if !levels.is_empty() || at_risk(max, load_scale(0., current_abstol) / level) {
-                levels.resize(self.num_nodes() + 1, 0.);
-                levels[p] = levels[p].max(level);
-                levels[n] = levels[n].max(level);
+            record(p, n, level);
+        }
+        // Stored charge can supply a large common mode with no independent
+        // source at all. Neither a capacitor IC nor a .IC card is a permanent
+        // voltage constraint, so these levels do not join supernodes.
+        for &(p, n, value) in initial {
+            record(p, n, value.abs());
+        }
+        for (i, &ic) in self.capacitors.ic.iter().enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if let Some(value) = ic {
+                let stamp = self.capacitors.stamps[i];
+                record(stamp.pp.row, stamp.nn.row, value.abs());
             }
         }
         // With bounded independent drives, any passive path sees at
@@ -512,7 +532,9 @@ impl CircuitData {
             + self.behavioral_sources.current_sources.len()
             - local.len();
         if !matches!(excitation, Excitation::Dc { .. })
-            || (!tracks_voltage && currents == 0)
+            || (!tracks_voltage
+                && currents == 0
+                && !self.inductors.has_explicit_initial_conditions())
             || (switches.is_empty()
                 && local.is_empty()
                 && !self
@@ -554,6 +576,14 @@ impl CircuitData {
             {
                 contacts[p] |= CURRENT_LOAD;
                 contacts[n] |= CURRENT_LOAD;
+            }
+        }
+        // A winding's initial current also flows before the first step.
+        let coils = &self.inductors;
+        for (i, &ic) in coils.ic.iter().enumerate() {
+            if ic.is_some_and(|v| v != 0.) && coils.node_pos[i] != coils.node_neg[i] {
+                contacts[coils.node_pos[i]] |= CURRENT_LOAD;
+                contacts[coils.node_neg[i]] |= CURRENT_LOAD;
             }
         }
         for source in &self.behavioral_sources.voltage_sources {
@@ -700,8 +730,10 @@ impl CircuitData {
             Excitation::Dc {
                 current_abstol,
                 sweep,
+                initial,
             } => {
-                let (peak, levels) = self.dc_drive_levels(current_abstol, sweep, max, abort)?;
+                let (peak, levels) =
+                    self.dc_drive_levels(current_abstol, sweep, initial, max, abort)?;
                 (peak, levels, &loads.dc_values)
             }
             Excitation::Ac { .. } => {
@@ -719,6 +751,7 @@ impl CircuitData {
         if let Excitation::Dc {
             sweep: Some((name, points)),
             current_abstol,
+            ..
         } = excitation
         {
             if let Some(index) = loads.index_by_name(name) {
@@ -799,9 +832,8 @@ impl CircuitData {
         // At high common mode the net current at a shared terminal
         // can need protection even if each source alone is well resolved.
         let combine = currents.len() > 1
-            && matches!(excitation,
-            Excitation::Dc { current_abstol, .. }
-                if at_risk(max, load_scale(0.,current_abstol)/voltage));
+            && matches!(excitation, Excitation::Dc { current_abstol, .. }
+                if at_risk(max, load_scale(0., current_abstol) / voltage));
         let mut net = rustc_hash::FxHashMap::default();
         for (index, &current) in currents.iter().enumerate() {
             if index.is_multiple_of(4096) && abort.is_aborted() {
@@ -837,6 +869,7 @@ impl CircuitData {
             if let Excitation::Dc {
                 sweep: None,
                 current_abstol,
+                ..
             } = excitation
                 && let Some(spec) = &loads.source_specs[index]
             {
@@ -1158,6 +1191,7 @@ impl CircuitData {
     pub(crate) fn condition_resistors(
         &mut self,
         sweep: Option<(&str, &[Value])>,
+        initial: &[(NodeId, NodeId, Value)],
         current_abstol: Value,
         max_unknowns: usize,
         abort: &dyn AbortSignal,
@@ -1188,6 +1222,9 @@ impl CircuitData {
                 || n == 0
                 || p == n
                 || (self.voltage_sources.is_empty()
+                    && initial.is_empty()
+                    && self.capacitors.is_empty()
+                    && self.inductors.is_empty()
                     && self.resistor_branches.is_empty()
                     && !self.has_global_shunt()
                     && !self.has_controlled_loads()
@@ -1201,6 +1238,7 @@ impl CircuitData {
         self.vulnerable_links(
             Excitation::Dc {
                 sweep,
+                initial,
                 current_abstol,
             },
             &switches,

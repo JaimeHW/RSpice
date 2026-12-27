@@ -1882,11 +1882,14 @@ impl Engine {
         }
     }
 
-    fn initial_condition_constraints(
+    pub(super) fn initial_condition_constraints(
         netlist: &Netlist,
         circuit: &crate::CircuitData,
         scoped: &[crate::netlist::InitialCondition],
     ) -> Vec<StartupVoltageConstraint> {
+        if netlist.initial_conditions.is_empty() && scoped.is_empty() {
+            return Vec::new();
+        }
         Self::raw_startup_constraints(
             netlist,
             circuit,

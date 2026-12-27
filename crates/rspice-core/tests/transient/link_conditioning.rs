@@ -122,10 +122,56 @@ fn a_ramp_can_supply_a_weak_capacitor_through_one_link() {
 }
 
 #[test]
+fn stored_energy_can_supply_a_weak_capacitor_through_one_link() {
+    use rspice_core::{NoAbort, engine::TransientStartupMode};
+
+    // Both discharges start at 100 V and decay in 100 us. The 1 fF
+    // plate draws about 0.6 nA after half a time constant, through a
+    // 100 microohm trace with only a few ulps across it.
+    for storage in [
+        "Cx 0 x 1u IC=-100\nCz z 0 1f IC=100",
+        "Cx x 0 1u\nCz z 0 1f\n.ic V(x)=100 V(z)=100",
+        ".subckt hold p\nCx p 0 1u\n.ic V(p)=100\n.ends\nXh x hold\nCz z 0 1f",
+        "Lx x 0 10m IC=-1\nCz z 0 1f\n.options method=gear",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "stored charge\n{storage}\nR0 x 0 100\nR1 x z 100u\n.end"
+        ))
+        .unwrap();
+        let trace = Engine::default()
+            .run_tran_with_startup_mode_and_abort(
+                &deck,
+                50e-6,
+                1e-6,
+                TransientStartupMode::Uic,
+                &NoAbort,
+            )
+            .unwrap();
+        let end = |name| {
+            *trace
+                .try_branch_current_waveform_named(name)
+                .unwrap()
+                .last()
+                .unwrap()
+        };
+        let (feed, plate) = (end("R1"), end("Cz"));
+        assert!(
+            (plate + 1e-9 * (-0.5_f64).exp()).abs() < 2e-13,
+            "{storage}: {plate:e}"
+        );
+        assert!(
+            (feed - plate).abs() < 1e-14,
+            "{storage}: {feed:e}, {plate:e}"
+        );
+    }
+}
+
+#[test]
 fn passive_voltage_bounds_stop_at_their_own_supply() {
     for supply in [
         "V1 low 0 0",
         "V1 low 0 1",
+        "V1 low 0 1\n.ic V(x)=0 V(y)=.5\nC3 aux 0 1u IC=100Meg\nR3 aux 0 1",
         "V1 in 0 PWL(0 0 1u 1)\nE1 low 0 in 0 .5",
         "V1 in 0 0\nE1 low 0 in 0 100Meg",
     ] {

@@ -12460,11 +12460,20 @@ impl Engine {
         // Determine the resistor representation before resolving branch
         // references or freezing any topology, matrix layout or stamp tokens.
         let switch_row_base = circuit.num_nodes();
+        let initial = Self::initial_condition_constraints(
+            netlist,
+            &circuit,
+            &flattened.scoped_initial_conditions,
+        )
+        .into_iter()
+        .map(|ic| (ic.positive, ic.negative, ic.voltage))
+        .collect::<Vec<_>>();
         let conductive_links = circuit.condition_resistors(
             match request {
                 Some(BranchRequest::DcSweep(name, points)) => Some((name, points)),
                 _ => None,
             },
+            &initial,
             self.current_abstol(),
             self.config.resource_limits.max_matrix_unknowns,
             abort,
