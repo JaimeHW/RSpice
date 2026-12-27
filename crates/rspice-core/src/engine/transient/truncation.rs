@@ -415,6 +415,53 @@ impl NgspiceChargeTruncationContext {
         })
     }
 
+    /// A large floating plate can lose the whole voltage increment in
+    /// the subtraction of its terminal voltages. Comparing that candidate
+    /// with the resolved history looks like a sharp turn at every step.
+    /// When the charge walk actually limits growth, hold the same samples
+    /// that acceptance will use to the original truncation test.
+    pub(super) fn resolved_capacitor_limit(
+        &self,
+        initial: Option<Value>,
+        circuit: &crate::circuit::CircuitData,
+        candidate: &[Value],
+        interpolation: Option<(Value, Value)>,
+        states: &mut [CapacitorAcceptedState],
+        load: Option<&NetworkLoad>,
+    ) -> Option<Value> {
+        let caps = &circuit.capacitors;
+        let Some(load) = load else { return initial };
+        if initial? >= 2.0 * self.dt || states.len() != caps.stamps.len() {
+            return initial;
+        }
+        let corrections = load.capacitor_corrections(circuit, candidate, Some(states));
+        if corrections.is_empty() {
+            return initial;
+        }
+        for (index, state) in corrections {
+            states[index] = state;
+        }
+        let mut least = self.least();
+        for (i, state) in states.iter().enumerate() {
+            let c = caps.capacitances[i];
+            if c != 0.0 {
+                least.note_storage(
+                    interpolation,
+                    c,
+                    ChargeSamples {
+                        q_curr: c * state.voltage,
+                        q_prev: c * caps.v_prev[i],
+                        q_prev_prev: c * caps.v_prev_prev[i],
+                        q_prev_prev_prev: c * caps.v_prev_prev_prev[i],
+                        cq_curr: state.current,
+                        cq_prev: caps.i_prev[i],
+                    },
+                );
+            }
+        }
+        least.step()
+    }
+
     /// The tolerance of a charge of the size `charge` and the rate `rate`, as an
     /// error of its rate.
     #[inline]

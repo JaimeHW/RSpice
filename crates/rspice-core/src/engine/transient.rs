@@ -12495,44 +12495,47 @@ impl Engine {
                 && !first_accepted_transient_step
                 && !circuit.capacitors.is_empty()
             {
+                let interpolation = interpolation_relative.map(|rel| (rel, transient_lte_abstol));
+                let widths = (previous_span, mosfet_history.accepted_dt_prev_prev);
+                let tolerances = NgspiceTruncationTolerances {
+                    reltol: transient_lte_reltol,
+                    current_abstol: self.current_abstol(),
+                    charge_abstol: self.charge_abstol(),
+                    trtol: self.transient_trtol(),
+                };
+                let context =
+                    NgspiceChargeTruncationContext::of(truncation_step, widths, tolerances);
                 let limit = if shares_capacitor_truncation {
                     Self::shared_capacitor_ngspice_truncation_limit(
                         matrix.team(),
                         &circuit,
                         &new_solution,
-                        interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
+                        interpolation,
                         truncation_step,
-                        (
-                            mosfet_history.accepted_dt_prev,
-                            mosfet_history.accepted_dt_prev_prev,
-                        ),
-                        NgspiceTruncationTolerances {
-                            reltol: transient_lte_reltol,
-                            current_abstol: self.current_abstol(),
-                            charge_abstol: self.charge_abstol(),
-                            trtol: self.transient_trtol(),
-                        },
+                        widths,
+                        tolerances,
                         &mut capacitor_accepted_states_scratch,
                     )
                 } else {
-                    Self::capacitor_ngspice_truncation_limit(
+                    Self::capacitor_charge_truncation_limit(
                         &circuit,
                         &new_solution,
-                        interpolation_relative.map(|rel| (rel, transient_lte_abstol)),
-                        truncation_step,
-                        (
-                            mosfet_history.accepted_dt_prev,
-                            mosfet_history.accepted_dt_prev_prev,
-                        ),
-                        NgspiceTruncationTolerances {
-                            reltol: transient_lte_reltol,
-                            current_abstol: self.current_abstol(),
-                            charge_abstol: self.charge_abstol(),
-                            trtol: self.transient_trtol(),
-                        },
+                        interpolation,
+                        &truncation_step.coeff,
+                        context.as_ref(),
                         Some(&mut capacitor_accepted_states_scratch),
                     )
                 };
+                let limit = context.as_ref().and_then(|context| {
+                    context.resolved_capacitor_limit(
+                        limit,
+                        &circuit,
+                        &new_solution,
+                        interpolation,
+                        &mut capacitor_accepted_states_scratch,
+                        network_load.as_ref(),
+                    )
+                });
                 capacitor_accepted_states_valid =
                     capacitor_accepted_states_scratch.len() == circuit.capacitors.stamps.len();
                 limit.filter(|limit| limit.is_finite() && *limit > 0.0)

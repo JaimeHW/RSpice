@@ -927,10 +927,37 @@ impl NetworkLoad {
     /// Recover the missing digits before the next step uses the charge
     /// and current histories.
     pub(super) fn recover_capacitor_currents(&self, circuit: &mut CircuitData, x: &[Value]) {
+        for (index, state) in self.capacitor_corrections(circuit, x, None) {
+            circuit.capacitors.v_prev[index] = state.voltage;
+            circuit.capacitors.i_prev[index] = state.current;
+        }
+    }
+
+    /// Read the trial before the history rotates, or the accepted point
+    /// after it rotates. In either case every estimate uses the original
+    /// currents, independent of the order in which plates are visited.
+    pub(super) fn capacitor_corrections(
+        &self,
+        circuit: &CircuitData,
+        x: &[Value],
+        trial: Option<&[CapacitorAcceptedState]>,
+    ) -> Vec<(usize, CapacitorAcceptedState)> {
         if !self.capacitor_current_at_risk() {
-            return;
+            return Vec::new();
         }
         let caps = &circuit.capacitors;
+        let previous = if trial.is_some() {
+            &caps.v_prev
+        } else {
+            &caps.v_prev_prev
+        };
+        let state = |index: usize| match trial {
+            Some(states) => states[index],
+            None => CapacitorAcceptedState {
+                voltage: caps.v_prev[index],
+                current: caps.i_prev[index],
+            },
+        };
         let mut recovered = Vec::new();
         for (index, stamp) in caps.stamps.iter().enumerate() {
             let (p, n) = ends(stamp);
@@ -938,10 +965,10 @@ impl NetworkLoad {
             if p == n || geq == 0.0 || !geq.is_finite() {
                 continue;
             }
-            let current = caps.i_prev[index];
+            let current = state(index).current;
             let resolution = Value::EPSILON
                 * geq.abs()
-                * (at(x, p).abs() + at(x, n).abs() + caps.v_prev_prev[index].abs());
+                * (at(x, p).abs() + at(x, n).abs() + previous[index].abs());
             if !resolution.is_finite() || resolution <= 1e-6 * current.abs() {
                 continue;
             }
@@ -989,9 +1016,9 @@ impl NetworkLoad {
                         }
                         let (a, b) = ends(&caps.stamps[other]);
                         let g = self.coeff.capacitor_geq(caps.capacitances[other], self.dt);
-                        gross += g.abs()
-                            * (at(x, a).abs() + at(x, b).abs() + caps.v_prev_prev[other].abs());
-                        caps.i_prev[other]
+                        gross +=
+                            g.abs() * (at(x, a).abs() + at(x, b).abs() + previous[other].abs());
+                        state(other).current
                     } else {
                         let (a, b) = ends(&r.stamps[slot]);
                         let g = r.conductances[slot];
@@ -1056,9 +1083,14 @@ impl NetworkLoad {
                 // The companion has slope geq. Adjust the stored drop
                 // without changing either published terminal voltage.
                 let mut save = |k: usize, amps: Value, g: Value| {
-                    let voltage = caps.v_prev[k] + (amps - caps.i_prev[k]) / g;
+                    let original = state(k);
+                    let voltage = original.voltage + (amps - original.current) / g;
                     if voltage.is_finite() {
-                        recovered.push((k, voltage, amps));
+                        let repaired = CapacitorAcceptedState {
+                            voltage,
+                            current: amps,
+                        };
+                        recovered.push((k, repaired));
                     }
                 };
                 if !parallel_plates {
@@ -1078,10 +1110,7 @@ impl NetworkLoad {
                 }
             }
         }
-        for (index, voltage, amps) in recovered {
-            circuit.capacitors.v_prev[index] = voltage;
-            circuit.capacitors.i_prev[index] = amps;
-        }
+        recovered
     }
 
     /// The voltage of every independent voltage source at the attempted time.

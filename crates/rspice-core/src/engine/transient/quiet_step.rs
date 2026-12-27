@@ -587,17 +587,28 @@ impl QuietSteps {
         };
         let widths = (previous_dt, before_dt);
         let has_capacitors = !circuit.capacitors.is_empty();
-        if has_capacitors
-            && !hold_to(Engine::capacitor_charge_truncation_limit(
+        if has_capacitors {
+            let Some(context) = self.truncation.of(truncation, widths, tolerances) else {
+                return Ok(Attempt::NotQuiet);
+            };
+            let limit = Engine::capacitor_charge_truncation_limit(
                 circuit,
                 candidate,
                 interpolation,
                 &coeff,
-                (self.truncation).of(truncation, widths, tolerances),
+                Some(context),
                 Some(state.capacitor_states),
-            ))
-        {
-            return Ok(Attempt::NotQuiet);
+            );
+            if !hold_to(context.resolved_capacitor_limit(
+                limit,
+                circuit,
+                candidate,
+                interpolation,
+                state.capacitor_states,
+                Some(load),
+            )) {
+                return Ok(Attempt::NotQuiet);
+            }
         }
         let has_inductors = !circuit.inductors.is_empty();
         if has_inductors

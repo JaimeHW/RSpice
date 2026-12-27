@@ -1189,6 +1189,38 @@ c1 y 0 1p
 }
 
 #[test]
+fn the_charge_walk_uses_the_same_plate_state_as_acceptance() {
+    // Across C2 the entire ramp is smaller than the spacing of terminal
+    // voltages. Walking raw differences against resolved history cut
+    // backward Euler down to 1e-21 s and could repeat an output time.
+    for c in [10, 100] {
+        let deck = Netlist::parse(&format!(
+            "linear divider\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\n\
+             C3 y 0 2f\nC2 y x {c}\nC1 in x 1f\n.end",
+        ))
+        .unwrap();
+        let engine = Engine::new(SimulationConfig {
+            integration_method: IntegrationMethod::BackwardEuler,
+            ..Default::default()
+        });
+        let result = engine.run_tran(&deck, 10e-9, 1e-10).unwrap();
+        assert!(result.time.windows(2).all(|t| t[1] > t[0]));
+        assert!(
+            result.time.len() < 200,
+            "{c} F: {} steps",
+            result.time.len()
+        );
+        let source = result.try_branch_current_waveform_named("V1").unwrap();
+        let plate = result.try_branch_current_waveform_named("C2").unwrap();
+        for (i, &t) in result.time.iter().enumerate().skip(1) {
+            let expected = if t <= 5e-9 { -4e-7 / 3.0 } else { 1.6e-7 };
+            assert!((source[i] - expected).abs() < 1e-12, "t={t}: {}", source[i]);
+            assert!((plate[i] - expected).abs() < 1e-12, "t={t}: {}", plate[i]);
+        }
+    }
+}
+
+#[test]
 fn mixed_impulse_reports_the_incoming_capacitor_current() {
     let deck = Netlist::parse(
         "event on source plate\nV1 in 0 PWL(0 1 5n 2 5n 0 10n 1)\n\
