@@ -84,6 +84,21 @@ impl PreparedEventCircuit<'_> {
                 }
             }
         }
+        // At zero nodal floor the ordinary transient still retains a
+        // reference on each free component. Its event equations need
+        // that same reference for the common mode.
+        if options.nodal_gmin == 0. && self.circuit.settled_node_gmin != 0. {
+            for &row in &self.circuit.dc_floor_held_nodes {
+                check_abort(abort)?;
+                branch(
+                    &mut sample.f,
+                    state,
+                    row + 1,
+                    0,
+                    self.circuit.settled_node_gmin,
+                );
+            }
+        }
         for (index, stamp) in self.circuit.resistors.stamps.iter().enumerate() {
             if index % 64 == 0 {
                 check_abort(abort)?;

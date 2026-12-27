@@ -339,6 +339,23 @@ r2 mid 0 1k
 }
 
 #[test]
+fn floating_capacitor_event_uses_the_same_reference_as_integration() {
+    for (load, expected) in [
+        ("C1 x y 1e-23", -1e-9),
+        ("C1 x 0 1e-23\nC2 y 0 1e-23", -0.5e-9),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "floating slope\nVref ref 0 1\nVf x y PWL(0 100Meg 1u 200Meg)\n{load}\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 0.5e-6, 20e-9).unwrap();
+        let current = result.try_branch_current_waveform_named("Vf").unwrap();
+        let last = *current.last().unwrap();
+        assert!((last - expected).abs() < 1e-13, "{load} {last}");
+    }
+}
+
+#[test]
 fn a_floating_supply_needs_only_one_transient_reference() {
     // A second 1 fS hold would pass 50 nA through the source, changing
     // even the DC reading on the first accepted transient step.
