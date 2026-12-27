@@ -4,23 +4,32 @@
 //! ends, or half a second after the reader last changed a plot. A write
 //! carries the accepted project with the working result history and nothing
 //! else, keeps no checkpoint of the version it replaces, says nothing when it
-//! works, and never marks the project unsaved. A project never saved has no
-//! file to write to: its first save writes its results with the rest. A run
-//! made on changes to the project its file does not hold yet, a model file
-//! added since the last save say, waits the same way: the file cannot name a
-//! run of a project it is not, so the next save writes it with those changes.
+//! works, and never marks the project unsaved while it can be made. Results
+//! it could not write, because the file changed on disk, the disk is full or
+//! the project is open read-only, are unsaved work: Save writes them and
+//! closing asks. A project never saved has no file to write to: its first
+//! save writes its results with the rest. A run made on changes the file does
+//! not hold yet, a model file added since the last save say, is written like
+//! any other: it keeps the setup and the design it was made from, so it reads
+//! as out of date until those changes are saved.
+//!
+//! A run leaves the file only because the reader deleted it, or the limit on
+//! kept runs did: the history records each such deletion, and a run the
+//! file holds that the history lacks without one is put back
+//! ([`super::kept_runs`]) before anything is written.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use rspice_formats::project_results::RefusedRun;
 use rspice_project::lifecycle::DirtyComparison;
 use rspice_project::persistence::PersistenceError;
 
 use super::{
-    AfterResultsKept, DestinationAuthority, LifecycleHost, LifecycleSource, LifecycleSourceMut,
-    LifecycleView, PlatformState, ProjectLifecycleError, SaveScope, WorkingStamp,
-    accepted_generation, begin_results_save, canonical_native_path, dirty_answer, save_native,
-    take_finished_results_save, working_stamp,
+    AfterResultsKept, DestinationAuthority, LifecycleHost, LifecycleParts, LifecycleSource,
+    LifecycleSourceMut, LifecycleView, LogSeverity, LogSource, PlatformState,
+    ProjectLifecycleError, SaveScope, WorkingStamp, accepted_generation, begin_results_save,
+    canonical_native_path, dirty_answer, save_native, take_finished_results_save, working_stamp,
 };
 
 /// How long the result history stands unchanged before it is written: a
@@ -39,13 +48,15 @@ pub struct ResultsWrites {
     changed: Option<(WorkingStamp, Instant)>,
     /// Whether a run was under way at the last frame.
     running: bool,
-    /// The working state a write failed at: none is tried again until the
-    /// project moves.
-    failed: Option<WorkingStamp>,
+    /// The open project, by epoch, and the working state a write failed at:
+    /// none is tried again until the project moves.
+    failed: Option<(u64, WorkingStamp)>,
     /// The project and accepted version a write found the file changed on
     /// disk over, by epoch and generation: none is tried again until a save
     /// settles which version the file holds.
     stopped: Option<(u64, u64)>,
+    /// The runs the last save could not keep as runs that open again.
+    refused: Vec<RefusedRun>,
 }
 
 /// Whether the result history differs from the one the project file holds,
@@ -55,17 +66,82 @@ pub fn results_unsaved(state: &dyn LifecycleSource) -> bool {
     dirty_answer::read(&state.lifecycle_view(), DirtyComparison::results_unsaved)
 }
 
+/// Whether the results that wait to be written will not be written on their
+/// own: a write failed or met the file changed on disk, or the project is
+/// open read-only and holds a run its file does not. They are unsaved work
+/// until a save writes them or the reader leaves them.
+pub(super) fn results_held_back(view: &LifecycleView<'_>, compared: &DirtyComparison) -> bool {
+    if !compared.results_unsaved() || view.model.live_write_locks.mirror {
+        return false;
+    }
+    let writes = &view.platform.results_writes;
+    writes
+        .failed
+        .as_ref()
+        .is_some_and(|(epoch, _)| *epoch == view.platform.project_lifecycle.authority.epoch())
+        || writes.stopped == Some(version(view.platform))
+        || (view.model.safe_mode.project_read_only() && holds_a_run_its_file_lacks(view))
+}
+
+fn holds_a_run_its_file_lacks(view: &LifecycleView<'_>) -> bool {
+    let Some(accepted) = view.platform.project_lifecycle.accepted() else {
+        return false;
+    };
+    let written = &accepted.baseline().simulation_results.runs;
+    view.model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .any(|run| written.iter().all(|held| held.run_id != Some(run.run_id)))
+}
+
+/// After a save: the results are in the file, so a write of them that failed
+/// before it is made good.
+pub(super) fn settle_after_save(parts: &mut LifecycleParts<'_>) {
+    parts.platform.results_writes.failed = None;
+}
+
+/// Name each run a save could not keep as a run that opens again, once for
+/// each reason: the design and the other runs were saved all the same.
+pub(super) fn report_refused_runs(parts: &mut LifecycleParts<'_>, refused: Vec<RefusedRun>) {
+    let said = std::mem::take(&mut parts.platform.results_writes.refused);
+    for run in &refused {
+        if said.contains(run) {
+            continue;
+        }
+        let RefusedRun {
+            label,
+            reason,
+            kept,
+            ..
+        } = run;
+        let fate = if *kept {
+            "Its record and its results stay in the project file."
+        } else {
+            "It is lost when the project closes; export its results to keep them."
+        };
+        parts.model.record(
+            LogSeverity::Warning,
+            LogSource::Studio,
+            format!(
+                "{label} will not be in the run history when the project opens again: {reason}. \
+                 {fate} The design and the other runs were saved."
+            ),
+        );
+    }
+    parts.platform.results_writes.refused = refused;
+}
+
 /// Where the results' own write goes now: the open project's own file, when
 /// the project has been saved, this window may write it, no save, open or
-/// close is under way, no write met the file changed on disk since the
-/// version it holds was settled, and every run was made on the project as
-/// its file holds it.
+/// close is under way, and no write met the file changed on disk since the
+/// version it holds was settled.
 fn destination(state: &dyn LifecycleSource) -> Option<PathBuf> {
     let view = state.lifecycle_view();
     let lifecycle = &view.platform.project_lifecycle;
     let writable = lifecycle.is_open()
         && lifecycle.accepted().is_some()
-        && !ran_on_unsaved_changes(&view)
         && !lifecycle.operation_in_progress()
         && view.platform.results_save.is_none()
         && view.platform.results_writes.stopped != Some(version(view.platform))
@@ -74,23 +150,6 @@ fn destination(state: &dyn LifecycleSource) -> Option<PathBuf> {
     writable
         .then(|| canonical_native_path(view.platform))
         .flatten()
-}
-
-/// Whether a run the result history holds was made on changes to the
-/// project its file does not hold yet: the file cannot name a run of a
-/// project it is not, so its results wait for the save that writes them.
-fn ran_on_unsaved_changes(view: &LifecycleView<'_>) -> bool {
-    let Some(accepted) = view.platform.project_lifecycle.accepted() else {
-        return false;
-    };
-    let saved = accepted.baseline().workspace.project.revision();
-    view.model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .filter_map(|run| run.prepared_receipt())
-        .any(|receipt| receipt.project_revision() > saved)
 }
 
 /// The open project and its accepted version, by epoch and generation.
@@ -111,9 +170,8 @@ pub fn write_results(
     authority: DestinationAuthority,
 ) -> Result<(), ProjectLifecycleError> {
     let written = save_native(state, SaveScope::Results, path, authority);
-    match &written {
-        Ok(()) => state.lifecycle_parts().platform.results_writes.failed = None,
-        Err(error) => results_write_failed(state, error),
+    if let Err(error) = &written {
+        results_write_failed(state, error);
     }
     written
 }
@@ -136,7 +194,8 @@ pub fn results_write_failed(state: &mut dyn LifecycleSourceMut, error: &ProjectL
              are written again after that.",
         );
     } else {
-        parts.platform.results_writes.failed = Some(stamp);
+        let epoch = parts.platform.project_lifecycle.authority.epoch();
+        parts.platform.results_writes.failed = Some((epoch, stamp));
         parts.model.report_warning(
             "Results not written",
             format!(
@@ -165,11 +224,22 @@ pub fn keep_results_now(state: &mut dyn LifecycleHost) -> Result<bool, ProjectLi
     Ok(true)
 }
 
-/// [`keep_results_now`] before the project goes, closed or replaced, or
-/// RSpice quits: the runs it holds are in its file when it opens again. A
-/// write that fails has said so, and the project goes all the same.
-pub fn keep_results_before_leaving(state: &mut dyn LifecycleHost) {
-    let _ = keep_results_now(state);
+/// [`keep_results_now`] before the project goes, closed or replaced, while
+/// it is still whole: the runs it holds are in its file when it opens again.
+/// A write that fails has said so and keeps the project open, unless its
+/// results were known not to be written before: whoever asked to leave was
+/// asked about them then.
+pub fn keep_results_before_leaving(
+    state: &mut dyn LifecycleHost,
+) -> Result<(), ProjectLifecycleError> {
+    let known = {
+        let view = state.lifecycle_view();
+        dirty_answer::fresh(&view, |compared| results_held_back(&view, compared))
+    };
+    match keep_results_now(state) {
+        Err(error) if !known => Err(error),
+        Ok(_) | Err(_) => Ok(()),
+    }
 }
 
 /// Stop the results' own write placing its results off the frame, waiting
@@ -232,7 +302,11 @@ pub fn write_results_when_settled(
     {
         let parts = state.lifecycle_parts();
         let writes = &mut parts.platform.results_writes;
-        if writes.failed.as_ref() == Some(&stamp) {
+        if writes
+            .failed
+            .as_ref()
+            .is_some_and(|(_, failed)| *failed == stamp)
+        {
             return;
         }
         let since = match &writes.changed {

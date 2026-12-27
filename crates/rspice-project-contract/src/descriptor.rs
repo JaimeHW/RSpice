@@ -271,6 +271,15 @@ impl ProjectDescriptor {
         Ok(revision)
     }
 
+    /// Bring the logical project revision up to `revision` where that is
+    /// later: a revision once given out, which a run may name, is never
+    /// given to other content.
+    pub fn raise_revision(&mut self, revision: ObjectRevision) {
+        if revision > self.revision {
+            self.revision = revision;
+        }
+    }
+
     #[must_use]
     pub fn name(&self) -> &str {
         self.name.as_str()

@@ -13,6 +13,7 @@ pub use canonical_save::{CanonicalSave, PublishedSave};
 #[cfg(target_arch = "wasm32")]
 mod browser_open_lock;
 mod dirty_answer;
+mod kept_runs;
 #[cfg(not(target_arch = "wasm32"))]
 mod open_access;
 mod persistence;
@@ -28,6 +29,8 @@ pub use browser_open_lock::{follow as follow_browser_open_lock, open_anyway};
 pub use open_access::open_anyway;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use persistence::{start_browser_checkpoint_prune, start_browser_checkpoint_publish};
+#[cfg(not(target_arch = "wasm32"))]
+use results_writes::results_held_back;
 #[cfg(not(target_arch = "wasm32"))]
 pub use results_writes::{
     ResultsWrites, keep_results_before_leaving, keep_results_now, results_unsaved,
@@ -307,18 +310,26 @@ pub fn generated_netlist_input_digest(
 /// working state: for what is drawn and enabled. A decision that drops or
 /// keeps work reads [`has_unsaved_changes_fresh`].
 pub fn has_unsaved_changes(state: &dyn LifecycleSource) -> bool {
-    dirty_answer::read(
-        &state.lifecycle_view(),
-        DirtyComparison::has_unsaved_changes,
-    )
+    let view = state.lifecycle_view();
+    dirty_answer::read(&view, |comparison| holds_unsaved_work(&view, comparison))
+}
+
+/// Whether the project `comparison` compared holds anything a save would
+/// keep: an edit, or results their own write could not put in the file.
+fn holds_unsaved_work(view: &LifecycleView<'_>, comparison: &DirtyComparison) -> bool {
+    comparison.has_unsaved_changes() || results_held_back(view, comparison)
+}
+
+/// A browser's results are saved work like the rest of its project.
+#[cfg(target_arch = "wasm32")]
+const fn results_held_back(_: &LifecycleView<'_>, _: &DirtyComparison) -> bool {
+    false
 }
 
 /// [`has_unsaved_changes`] from the working project as captured now.
 pub fn has_unsaved_changes_fresh(state: &dyn LifecycleSource) -> bool {
-    dirty_answer::fresh(
-        &state.lifecycle_view(),
-        DirtyComparison::has_unsaved_changes,
-    )
+    let view = state.lifecycle_view();
+    dirty_answer::fresh(&view, |comparison| holds_unsaved_work(&view, comparison))
 }
 
 pub fn operation_in_progress(platform: &PlatformState) -> bool {
@@ -395,7 +406,8 @@ pub fn documents_saved_with_their_sheets(
 /// Whether a save of `scope` would write nothing the reader changed: the
 /// project has a saved file this window may write, nothing the save writes
 /// differs from it, and the results it names are beside it. The result
-/// history is no part of the answer: it keeps itself.
+/// history is no part of the answer while it keeps itself; results its own
+/// write could not put in the file are.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
     let view = state.lifecycle_view();
@@ -419,9 +431,10 @@ pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
         SaveScope::ActiveDocument => {
             let documents = active_save_documents(state);
             dirty_answer::fresh(&view, |comparison| {
-                !documents
-                    .iter()
-                    .any(|document| comparison.document_is_dirty(document))
+                !results_held_back(&view, comparison)
+                    && !documents
+                        .iter()
+                        .any(|document| comparison.document_is_dirty(document))
             })
         }
         SaveScope::Results => true,
@@ -464,7 +477,7 @@ pub fn unsaved_work(state: &dyn LifecycleSource) -> (bool, Option<bool>) {
     let view = state.lifecycle_view();
     dirty_answer::read(&view, |comparison| {
         (
-            comparison.has_unsaved_changes(),
+            holds_unsaved_work(&view, comparison),
             comparison.document_differs_from_saved(&active_document(&view)),
         )
     })
@@ -643,6 +656,7 @@ pub fn bind_restored_project(state: &mut dyn LifecycleSourceMut) {
                             .platform
                             .project_lifecycle
                             .restore_project(baseline, binding);
+                        kept_runs::take_runs_of_file(state);
                         open_access::claim(state);
                         state.platform.browser_project_binding_receipt = None;
                     }
@@ -777,6 +791,7 @@ pub fn poll_browser_binding_restore(state: &mut dyn LifecycleSourceMut) {
                 .platform
                 .project_lifecycle
                 .accept_project(*baseline, Some(binding));
+            kept_runs::take_runs_of_file(state);
             state.platform.native_project_binding_receipt = None;
             let _ = refresh_registry(state);
             crate::workbench::app_state::session::autosave::start_restart_search(state);
@@ -1116,19 +1131,16 @@ pub fn save_native(
         if design {
             record_saved_view_times(state, scope);
         }
+        kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
         let working = snapshot(state)?;
-        let documents = match scope {
-            SaveScope::AllDocuments => None,
-            SaveScope::ActiveDocument => Some(active_save_candidate(state)),
-            SaveScope::Results => Some(vec![ProjectDocumentId::ResultHistory]),
-        };
-        let candidate = match documents {
-            None => working,
-            Some(documents) => state
-                .lifecycle_view()
-                .platform
-                .project_lifecycle
-                .accepted_document_candidate(&working, &documents)?,
+        let documents = active_save_candidate(state);
+        let lifecycle = &state.lifecycle_parts().platform.project_lifecycle;
+        let candidate = match scope {
+            SaveScope::AllDocuments => working,
+            SaveScope::ActiveDocument => {
+                lifecycle.accepted_document_candidate(&working, &documents)?
+            }
+            SaveScope::Results => lifecycle.accepted_results_candidate(&working)?,
         };
         let ProjectSnapshot {
             mut file,
@@ -1199,17 +1211,7 @@ pub fn save_native(
             );
         }
         let mut read = file_segments(&published.candidate);
-        // A run deleted since the project opened can be restored until it closes: its segments
-        // stay in the folder with the ones the file reads.
-        let deleted = &state
-            .lifecycle_parts()
-            .model
-            .simulation
-            .retained
-            .deleted_runs;
-        read.extend(deleted.iter().flat_map(|run| {
-            rspice_formats::project_results::ProjectSimulationRun::from(run).stored_segments()
-        }));
+        read.extend(kept_runs::deleted_segments(state.lifecycle_parts().model));
         let candidate = ProjectSnapshot {
             file: published.candidate,
             workspace_session,
@@ -1222,6 +1224,7 @@ pub fn save_native(
             published.registry,
             false,
         );
+        results_writes::report_refused_runs(&mut state.lifecycle_parts(), published.refused_runs);
         // Only once the version this save replaced is kept as a checkpoint, with its results,
         // does the folder let go of what the saved file no longer reads.
         crate::io::result_segments::release_unread_segments(&read, path);
@@ -1416,6 +1419,7 @@ pub fn begin_results_save(
     require_destination_writable(state.model, state.platform, path, authority)?;
     require_file_in_place(path, authority)?;
     require_file_not_marked_read_only(path)?;
+    kept_runs::keep_runs_of_file(state);
     let results = state
         .platform
         .project_lifecycle
@@ -1616,6 +1620,7 @@ pub fn prepare_browser_save(
         if !project_copy {
             record_saved_view_times(state, scope);
         }
+        kept_runs::keep_runs_of_file(state);
         let working = snapshot(state)?;
         let candidate = if project_copy || scope == SaveScope::AllDocuments {
             working
@@ -2144,8 +2149,10 @@ fn adopt_successful_save(
         .platform
         .project_lifecycle
         .accept_project(candidate, Some(binding));
+    kept_runs::settle_deletions(state);
     #[cfg(not(target_arch = "wasm32"))]
     {
+        results_writes::settle_after_save(state);
         state.platform.native_project_binding_receipt = Some(native_receipt);
         state.platform.browser_project_binding_receipt = None;
         open_access::follow_save(state);
@@ -2219,6 +2226,8 @@ fn adopt_results_save(
         .platform
         .project_lifecycle
         .accept_results(candidate, binding);
+    kept_runs::settle_deletions(state);
+    results_writes::settle_after_save(state);
     state.platform.native_project_binding_receipt = Some(receipt);
     state.platform.browser_project_binding_receipt = None;
     state
@@ -2567,18 +2576,31 @@ fn retire_prepared_runs(model: &mut Model) {
 /// As held for the working state: for what is drawn. A decision reads
 /// [`dirty_documents_fresh`].
 pub fn dirty_documents(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> {
-    dirty_answer::read(&state.lifecycle_view(), DirtyComparison::dirty_documents)
+    let view = state.lifecycle_view();
+    dirty_answer::read(&view, |comparison| unsaved_documents(&view, comparison))
+}
+
+/// The documents `comparison` found changed, and last the result history when
+/// its own write could not put it in the file.
+fn unsaved_documents(
+    view: &LifecycleView<'_>,
+    comparison: &DirtyComparison,
+) -> Vec<ProjectDocumentId> {
+    let mut documents = comparison.dirty_documents();
+    if results_held_back(view, comparison) {
+        documents.push(ProjectDocumentId::ResultHistory);
+    }
+    documents
 }
 
 /// [`dirty_documents`] from the working project as captured now.
 pub fn dirty_documents_fresh(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> {
-    dirty_answer::fresh(&state.lifecycle_view(), DirtyComparison::dirty_documents)
+    let view = state.lifecycle_view();
+    dirty_answer::fresh(&view, |comparison| unsaved_documents(&view, comparison))
 }
 
 pub fn dirty_document_count(state: &dyn LifecycleSource) -> usize {
-    dirty_answer::read(&state.lifecycle_view(), |comparison| {
-        comparison.dirty_documents().len()
-    })
+    dirty_documents(state).len()
 }
 
 pub fn can_close_active_document(state: &dyn LifecycleSource) -> bool {
@@ -2603,9 +2625,10 @@ pub fn begin_project_replacement(
             .ensure_replacement_available()?;
     }
     // The project's latest runs are in its file before another takes its
-    // place; the write leaves the working project as it was.
+    // place; the write leaves the working project as it was. Runs that could
+    // not be written keep the project open.
     #[cfg(not(target_arch = "wasm32"))]
-    keep_results_before_leaving(state);
+    keep_results_before_leaving(state)?;
     let state = &mut state.lifecycle_parts();
     let content =
         registry::content_digest(&capture_snapshot(state, SnapshotContent::Current)?.file)

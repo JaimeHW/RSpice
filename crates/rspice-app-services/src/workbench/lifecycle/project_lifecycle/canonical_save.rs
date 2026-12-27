@@ -23,6 +23,7 @@ pub struct PublishedSave {
     comparison: DocumentRegistry,
     checkpoint_error: Option<String>,
     had_segments: bool,
+    refused_runs: Vec<rspice_formats::project_results::RefusedRun>,
 }
 
 impl CanonicalSave {
@@ -58,6 +59,7 @@ impl CanonicalSave {
         let budget = project_checkpoint::budget_bytes(view.model);
         let previous = lifecycle.accepted_snapshot()?;
         record_saved_view_times(state, SaveScope::AllDocuments);
+        kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
         let candidate = snapshot(state)?;
         if candidate.file.libraries.references().next().is_some()
             || candidate.file.workspace.project.path.as_deref() != Some(path)
@@ -122,6 +124,7 @@ impl CanonicalSave {
             comparison: published.registry,
             checkpoint_error,
             had_segments: !file_segments(&self.previous.file).is_empty(),
+            refused_runs: published.refused_runs,
         }))
     }
 }
@@ -156,19 +159,7 @@ impl PublishedSave {
         // its old checkpoint has been made durable.
         if !newer && self.had_segments && self.checkpoint_error.is_none() {
             let mut read = file_segments(&self.saved.file);
-            read.extend(
-                state
-                    .lifecycle_view()
-                    .model
-                    .simulation
-                    .retained
-                    .deleted_runs
-                    .iter()
-                    .flat_map(|run| {
-                        rspice_formats::project_results::ProjectSimulationRun::from(run)
-                            .stored_segments()
-                    }),
-            );
+            read.extend(kept_runs::deleted_segments(state.lifecycle_view().model));
             crate::io::result_segments::release_unread_segments(
                 &read,
                 &self.binding.canonical_path,
@@ -182,6 +173,7 @@ impl PublishedSave {
             self.comparison,
             true,
         );
+        results_writes::report_refused_runs(&mut state.lifecycle_parts(), self.refused_runs);
         if let Some(error) = self.checkpoint_error {
             state.lifecycle_parts().model.report_warning(
                 "Checkpoints not updated",

@@ -39,6 +39,25 @@ impl AcceptedProject {
         Ok(candidate)
     }
 
+    /// The accepted content with the results of `working` and the documents
+    /// that view them: what the results' own write publishes. A run names the
+    /// project revision it was made at, so the revision goes with the runs,
+    /// and nothing else of the project does.
+    pub fn results_candidate(&self, working: &ProjectFile) -> ProjectFile {
+        let mut candidate = self.baseline.clone();
+        candidate.simulation_results = working.simulation_results.clone();
+        candidate.result_signal_sets = working.result_signal_sets.clone();
+        candidate.workspace.visualization_documents =
+            working.workspace.visualization_documents.clone();
+        candidate.workspace.visualization_documents_changed_at =
+            working.workspace.visualization_documents_changed_at.clone();
+        candidate
+            .workspace
+            .project
+            .raise_revision(working.workspace.project.revision());
+        candidate
+    }
+
     /// Whether `working`'s decks and its project sources each differ from
     /// the accepted content, in that order. A deck's text is compared as
     /// [`rspice_design::deck::DeckText::kept_as`] compares it, so a deck the

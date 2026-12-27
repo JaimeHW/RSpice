@@ -20,6 +20,7 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     has_unsaved_changes_fresh, results_unsaved,
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{ComponentType, Point};
 use rspice_app_state::workbench::examples::EXAMPLES;
@@ -337,6 +338,15 @@ fn a_run_of_an_unsaved_plan_change_is_written_and_opens_with_the_project() {
     remove(&path);
 }
 
+/// Whether anything was said against the results.
+fn refused(app: &RSpiceApp) -> bool {
+    app.state
+        .model
+        .log_buffer
+        .entries()
+        .any(|entry| entry.message.starts_with("Results not written"))
+}
+
 /// Each run's results files in the folder beside the project at `path`.
 fn results_files(path: &Path) -> Vec<String> {
     let mut files: Vec<String> =
@@ -352,60 +362,82 @@ fn results_files(path: &Path) -> Vec<String> {
     files
 }
 
-/// A run made after a model file joins the project, before a save, ran a
-/// project its file does not hold yet: the file holds the project as last
-/// saved. Its results wait, with nothing said against them, and Save all
-/// writes them with the model file.
-#[test]
-fn a_run_after_an_unsaved_model_file_is_written_by_the_save() {
+/// The model file `extra.lib` added to the open project, an edit of the
+/// project itself, which moves its revision.
+fn add_model_file(user: &mut User) -> String {
     use rspice_app_state::workbench::app_state::design_history::publish_model_library_candidate;
 
-    let (mut user, path) = saved_example("run-results-unsaved-model-file");
-    let saved = user.app.state.model.workspace.content.project.revision();
     let model = &mut user.app.state.model;
+    let before = model.workspace.content.project.revision();
     let mut candidate = model.model_library_manager.clone();
     let name = candidate
         .load_library_bytes("extra.lib", b".model dq d(is=1e-14)\n".to_vec(), None)
         .expect("the model file reads");
     publish_model_library_candidate(model, candidate, &name, "add extra.lib")
         .expect("the model file joins the project");
-    assert!(model.workspace.content.project.revision() > saved);
+    assert!(model.workspace.content.project.revision() > before);
     user.settle();
+    name
+}
 
+/// A run made after a model file joins the project, before a save, is
+/// written like any other. The project opened again without the model file
+/// holds the run, and a save after it keeps both.
+#[test]
+fn a_run_after_an_unsaved_model_file_is_written_without_it() {
+    let (mut user, path) = saved_example("run-results-unsaved-model-file");
+    let name = add_model_file(&mut user);
     run(&mut user);
-    let refused = |app: &RSpiceApp| {
-        app.state
-            .model
-            .log_buffer
-            .entries()
-            .any(|entry| entry.message.contains("not written to the project file"))
-    };
-    for _ in 0..20 {
-        user.settle();
-    }
-    assert!(!refused(&user.app), "nothing is said against the results");
-    assert!(
-        results_unsaved(&user.app.state),
-        "the results wait for the save"
-    );
-
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
     written(&mut user);
     assert!(!refused(&user.app), "nothing is said against the results");
-    let ran = run_ids(&user.app);
-    drop(user);
-
-    let again = reopened(&path);
-    assert_eq!(run_ids(&again), ran, "the run is in the file");
     assert!(
-        again
-            .state
+        has_unsaved_changes_fresh(&user.app.state),
+        "the model file is still the reader's to save"
+    );
+    let ran = run_ids(&user.app);
+    let holds = |app: &RSpiceApp| {
+        app.state
             .model
             .model_library_manager
             .get_library(&name)
-            .is_some(),
-        "the model file is in the file"
-    );
+            .is_some()
+    };
+    let again = reopened(&path);
+    assert_eq!(run_ids(&again), ran, "the run is in the file");
+    assert!(!holds(&again), "the model file is not");
+    drop(again);
+
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
+    drop(user);
+    let again = reopened(&path);
+    assert_eq!(run_ids(&again), ran, "the run is in the file");
+    assert!(holds(&again), "the model file is in the file");
+    remove(&path);
+}
+
+/// A drawing of two sheets moves the project's revision with each part
+/// placed on it. Every run after a save is in the file when the project is
+/// closed and opened again.
+#[test]
+fn runs_after_an_edit_of_a_two_sheet_drawing_are_written() {
+    let (mut user, path) = saved_example("run-results-two-sheets");
+    user.app.execute_command_key(SheetsCommand::NewSheet.key());
+    user.settle();
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
+    let saved = user.app.state.model.workspace.content.project.revision();
+    user.place(ComponentType::Resistor, Point::new(400, 400));
+    user.settle();
+    assert!(user.app.state.model.workspace.content.project.revision() > saved);
+    run(&mut user);
+    run(&mut user);
+    written(&mut user);
+    assert!(!refused(&user.app), "nothing is said against the results");
+    let ran = run_ids(&user.app);
+    assert_eq!(ran.len(), 2);
+    drop(user);
+    assert_eq!(run_ids(&reopened(&path)), ran, "both runs are in the file");
     remove(&path);
 }
 
@@ -470,6 +502,42 @@ fn deleting_an_unused_cell_or_library_keeps_every_run() {
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     drop(user);
     assert_eq!(kept(&reopened(&path)), before, "in the file");
+    remove(&path);
+}
+
+/// The project file changed on disk by another program, then a run: its
+/// results cannot be written, so they are unsaved work. Save asks which
+/// version to keep, and closing asks as well.
+#[test]
+fn results_a_changed_file_keeps_out_are_unsaved_work() {
+    let (mut user, path) = saved_example("run-results-changed-outside");
+    let mut text = std::fs::read_to_string(&path).expect("the project file");
+    text.push('\n');
+    std::fs::write(&path, text).expect("another program writes the file");
+    run(&mut user);
+    user.wait_for("the refusal", refused);
+    user.settle();
+    assert_eq!(marks(&user).0, UNSAVED);
+    assert!(has_unsaved_changes_fresh(&user.app.state));
+
+    user.app
+        .execute_command_key(ProjectCommand::CloseProject.key());
+    assert!(
+        user.app.state.platform.project_lifecycle.is_open()
+            && user
+                .app
+                .state
+                .workbench
+                .project_review_dialog
+                .request
+                .is_some(),
+        "closing asks"
+    );
+    user.app.state.workbench.project_review_dialog.close();
+    user.app.execute_command_key(ids::SAVE);
+    user.wait_for("the question", |app| {
+        app.state.platform.project_lifecycle.save_conflict.is_some()
+    });
     remove(&path);
 }
 
@@ -562,4 +630,67 @@ fn run_and_delete_it(user: &mut User) {
         .deleted_runs
         .clear();
     written(user);
+}
+
+#[derive(Default)]
+struct MemoryStorage(std::collections::HashMap<String, String>);
+
+impl eframe::Storage for MemoryStorage {
+    fn get_string(&self, key: &str) -> Option<String> {
+        self.0.get(key).cloned()
+    }
+
+    fn set_string(&mut self, key: &str, value: String) {
+        self.0.insert(key.to_owned(), value);
+    }
+
+    fn remove_string(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    fn flush(&mut self) {}
+}
+
+/// A session stored without its runs, as one that could not keep their
+/// results is, says nothing of the runs in the project's file: the next
+/// start has them all, and its writes keep them. A run deleted before the
+/// session ended, which the file still held, stays deleted.
+#[test]
+fn a_start_after_a_session_without_its_runs_has_the_runs_of_the_file() {
+    use crate::workbench::app_state::AppState;
+
+    let (mut user, path) = saved_example("run-results-lost-session");
+    for resistance in ["2k", "3k", "4k"] {
+        run_at(&mut user, resistance);
+        written(&mut user);
+    }
+    let ran = run_ids(&user.app);
+    let deleted = user.app.state.model.simulation.retained.runs[0].run_id;
+    user.app
+        .state
+        .model
+        .simulation
+        .delete_runs(|run| run.run_id != deleted);
+    rspice_app_services::io::result_segments::close_without_session_results();
+    let mut storage = MemoryStorage::default();
+    user.app.state.store_session(&mut storage);
+    drop(user);
+
+    let mut app = RSpiceApp::test_instance();
+    app.state = AppState::restore_eframe_session(&storage).expect("a stored session");
+    assert!(
+        run_ids(&app).is_empty(),
+        "the session was stored without its runs"
+    );
+    app.state.open_session_project();
+    assert_eq!(run_ids(&app), ran[1..], "the start has the file's runs");
+    let mut user = User::new(app);
+    run(&mut user);
+    written(&mut user);
+    let all = run_ids(&user.app);
+    assert_eq!(all[1..], ran[1..]);
+    drop(user);
+    assert_eq!(run_ids(&reopened(&path)), all, "the file keeps them");
+    assert_eq!(results_files(&path).len(), 3);
+    remove(&path);
 }

@@ -50,6 +50,23 @@ impl ProjectLifecycleState {
         })
     }
 
+    /// The accepted project with `working`'s results: what their own write
+    /// publishes ([`rspice_project::AcceptedProject::results_candidate`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn accepted_results_candidate(
+        &self,
+        working: &ProjectSnapshot,
+    ) -> Result<ProjectSnapshot, ProjectLifecycleError> {
+        let accepted = self
+            .authority
+            .accepted()
+            .ok_or(ProjectLifecycleError::NoAcceptedBaseline)?;
+        Ok(ProjectSnapshot {
+            file: accepted.results_candidate(&working.file),
+            workspace_session: (*self.accepted_session).clone(),
+        })
+    }
+
     /// The accepted project with `ids` taken from `working`: what saving
     /// those documents, and no others, publishes.
     pub fn accepted_document_candidate(
