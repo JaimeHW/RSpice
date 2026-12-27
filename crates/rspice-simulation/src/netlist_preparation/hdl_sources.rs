@@ -916,7 +916,7 @@ impl Sealer<'_> {
             &sources,
             &names,
             bundle.include_paths(),
-            roots.len(),
+            &unit_roots,
             first_key,
             self.deck,
             &string_overrides,
@@ -1213,7 +1213,7 @@ fn select_modules(
 }
 
 /// The identity of one compile: every file it read, by its name in the
-/// sealed bundle and its bytes, how many of them are the roots it compiled,
+/// sealed bundle and its bytes, the roots in their compilation order,
 /// the macros the roots' lines define and the deck's `wreal` resolution. The
 /// deck's cells and its min:typ:max selection are part of the sealed
 /// runtime's own identity.
@@ -1221,7 +1221,7 @@ fn compile_identity(
     sources: &[closure::HostSource],
     names: &[String],
     include_paths: &[String],
-    roots: usize,
+    unit_roots: &[String],
     profile: &SourceUnderMacros,
     deck: &DeckContext,
     string_overrides: &rspice_veriloga::SpectrumParameters,
@@ -1245,7 +1245,15 @@ fn compile_identity(
         field(b"spectrum-argument");
         field(identity);
     }
-    field(&(roots as u64).to_le_bytes());
+    field(&(unit_roots.len().max(1) as u64).to_le_bytes());
+    // The first occurrence is often an include. Re-reading a file as
+    // a root changes macro state even with the same distinct documents.
+    if !unit_roots.is_empty() {
+        field(b"ordered roots v1");
+        for path in unit_roots {
+            field(path.as_bytes());
+        }
+    }
     field(&(sources.len() as u64).to_le_bytes());
     for (source, name) in sources.iter().zip(names) {
         field(name.as_bytes());

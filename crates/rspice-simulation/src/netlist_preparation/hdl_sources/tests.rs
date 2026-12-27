@@ -462,6 +462,33 @@ fn files_named_without_macros_compile_as_one_unit() {
     assert!(refusal.detail.contains("leaf"), "{refusal}");
 }
 
+#[test]
+fn unit_identity_binds_roots_already_read_as_includes() {
+    let scratch = Scratch::new("unit-order");
+    scratch.write("defs.sv", "`include \"flags.sv\"\n`include \"empty.sv\"\n");
+    scratch.write(
+        "flags.sv",
+        "`ifdef SEEN\n`define TWICE\n`endif\n`define SEEN\n",
+    );
+    scratch.write("empty.sv", "// no second flag\n");
+    scratch.write(
+        "top.sv",
+        "`ifdef TWICE\n`define EXPR 1'b1\n`else\n`define EXPR 1'b0\n`endif\n\
+         module top(output logic q); initial q = `EXPR; endmodule\n",
+    );
+    let key = |second: &str| {
+        let deck =
+            format!("t\n.hdl defs.sv\n.hdl {second}\n.hdl top.sv\nX1 q top\nR1 q 0 1k\n.end\n");
+        device_keys(&seal(&deck, &scratch.deck()))
+    };
+    // Each read visits defs, flags, empty and top, in that order, with
+    // three roots and identical include edges.
+    let once = key("empty.sv");
+    assert_eq!(once.len(), 1);
+    assert_ne!(once, key("flags.sv"));
+    assert_eq!(once, key("empty.sv"));
+}
+
 /// A file of a unit that declares no module, only the macros the files
 /// after it read, has no runtime; its line keeps its place as a comment.
 #[test]
