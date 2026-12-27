@@ -918,6 +918,10 @@ pub(crate) fn is_reference_symbol(name: &str) -> bool {
 /// extend before converting rows to bit addresses.
 pub(crate) const PACKED_ROW_INDEX: &str = "$rspice packed row index";
 
+/// Normalize one packed record member index without accessing adjacent
+/// fields. The generated name cannot be written as a system-function token.
+pub(crate) const PACKED_MEMBER_INDEX: &str = "$rspice packed member index";
+
 /// Packed type bounds of a `$bits` query, paired in declaration order.
 pub(crate) const BITS_TYPE: &str = "$rspice bits type";
 

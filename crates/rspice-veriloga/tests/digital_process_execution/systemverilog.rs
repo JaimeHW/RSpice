@@ -951,6 +951,38 @@ fn disjoint_record_nbas_cross_a_word_and_preserve_intervening_writes() {
 }
 
 #[test]
+fn dynamic_member_bit_nbas_capture_coordinates_before_checkpoint() {
+    let mut h = fixture(
+        "typedef struct packed {logic hi; logic [64:0] data; logic lo;} packet_t;
+         packet_t slots[2];
+         integer i, j;
+         initial begin
+             slots[0]='0; slots[1]='0;
+             i=1; j=64; slots[i].data[j] <= 1;
+             j=63; slots[i].data[j] <= 1'bz;
+             j=-1; slots[i].data[j] <= 1;
+             j=65; slots[i].data[j] <= 1;
+             i=0; j=0; slots[1].data[j]=1;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.deferred_count(), 2);
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    for update in &mut h.store.deferred {
+        let checkpoint = DigitalDeferredCheckpoint::capture(&h.plan, update);
+        let bytes = serde_json::to_vec(&checkpoint).unwrap();
+        *update = reader
+            .restore_deferred(&serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
+    }
+    drop(reader);
+    h.flush_nonblocking();
+    assert_eq!(h.get("slots[0]"), "0".repeat(67));
+    assert_eq!(h.get("slots[1]"), format!("01z{}10", "0".repeat(62)));
+}
+
+#[test]
 fn record_array_member_nbas_capture_the_selected_element() {
     let mut h = fixture(
         "typedef struct packed {logic [3:0] code; logic valid;} item_t;

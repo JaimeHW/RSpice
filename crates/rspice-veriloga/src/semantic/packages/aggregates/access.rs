@@ -119,6 +119,10 @@ impl<'a> Access<'a> {
     pub(crate) fn assignment(&self, target: &DigitalLValue, value: &mut Expression) {
         if let DigitalLValue::Identifier { name, .. } = target {
             self.initializer(name, value);
+        } else if let DigitalLValue::BitSelect { name, .. } = target
+            && self.fields.get(name).is_some_and(|f| f.coerce)
+        {
+            *value = two_state_bit(value.clone());
         }
     }
     pub(crate) fn initializer(&self, name: &SmolStr, value: &mut Expression) {
@@ -164,9 +168,16 @@ impl<'a> Access<'a> {
             return;
         };
         let cast = matches!(select, Select::Whole) && (field.layout.signed || field.coerce);
+        let bit = matches!(select, Select::Bit(_)) && field.layout.two_state;
         if let Some(target) = self.check(field.target(&self.shapes, select, span)) {
             let read = target.read_expression();
-            *expr = if cast { field.layout.cast(read) } else { read };
+            *expr = if cast {
+                field.layout.cast(read)
+            } else if bit {
+                two_state_bit(read)
+            } else {
+                read
+            };
         }
     }
     pub(crate) fn write(&self, target: &mut DigitalLValue) {
@@ -199,7 +210,60 @@ enum Select<'a> {
     Indexed(&'a IndexedPartSelectExpr),
 }
 
+fn two_state_bit(value: Expression) -> Expression {
+    let span = value.span();
+    Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
+        target: IntegralCastTarget::Integral(SvIntegralType::Bit),
+        signing: None,
+        operand: Box::new(value),
+        span,
+    }))
+}
+
 impl Field<'_> {
+    /// Translate a dynamic subscript only after bounding it to this
+    /// field. Padding or neighbouring members must never be selected.
+    fn bit_target(&self, bit: &Expression, span: Span) -> DigitalLValue {
+        let bounds = self.layout.bounds;
+        let coordinate = Expression::SystemFunction(SystemFunction {
+            name: PACKED_MEMBER_INDEX.into(),
+            args: vec![
+                bit.clone(),
+                number(bounds.msb, span),
+                number(bounds.lsb, span),
+            ],
+            span,
+        });
+        let ascending = bounds.msb < bounds.lsb;
+        let origin = if ascending {
+            self.offset + bounds.width() - 1
+        } else {
+            self.offset
+        };
+        let base = if origin == 0 && !ascending {
+            coordinate
+        } else {
+            Expression::Binary(BinaryExpr {
+                op: if ascending {
+                    BinaryOp::Sub
+                } else {
+                    BinaryOp::Add
+                },
+                left: Box::new(number(i64::from(origin), span)),
+                right: Box::new(coordinate),
+                span,
+            })
+        };
+        DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
+            name: self.name.clone(),
+            indices: self.array_index.iter().cloned().collect(),
+            base: Box::new(base),
+            width: Box::new(number(1, span)),
+            ascending: true,
+            span,
+        })
+    }
+
     fn target(
         &self,
         shapes: &Shapes,
@@ -223,7 +287,9 @@ impl Field<'_> {
         let (msb, lsb) = match select {
             Select::Whole => (index(bounds.msb)?, index(bounds.lsb)?),
             Select::Bit(bit) => {
-                let n = index(shapes.integer(bit)?)?;
+                let Ok(n) = shapes.integer(bit).and_then(index) else {
+                    return Ok(self.bit_target(bit, span));
+                };
                 (n, n)
             }
             Select::Part(a, b) => (index(shapes.integer(a)?)?, index(shapes.integer(b)?)?),

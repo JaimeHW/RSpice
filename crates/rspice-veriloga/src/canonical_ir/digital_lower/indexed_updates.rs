@@ -9,7 +9,10 @@ impl ProcessLowerer<'_> {
         debug_assert!(assign.timing.is_none());
         let mut target = assign.target.clone();
         let mut expression = assign.value.clone();
-        let left = match &mut expression {
+        // A two-state member in a four-state container converts the final
+        // result after the update, as well as the selected bit on read.
+        let operator = uncast(&mut expression);
+        let left = match operator {
             Expression::Binary(binary) => &mut binary.left,
             Expression::Digital(DigitalExpr::ArithmeticShiftRight(shift)) => &mut shift.left,
             _ => {
@@ -19,7 +22,7 @@ impl ProcessLowerer<'_> {
         };
         self.scopes.push(Vec::new());
         self.capture_selectors(block, &mut target);
-        **left = target.read_expression();
+        *uncast(left) = target.read_expression();
         let value = if self.lvalue_is_real(&target) {
             self.real_expression(block, &expression)
         } else {
@@ -88,5 +91,13 @@ impl ProcessLowerer<'_> {
             );
         }
         *index = Expression::Identifier(Identifier { name, span });
+    }
+}
+
+fn uncast(expr: &mut Expression) -> &mut Expression {
+    if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = expr {
+        &mut cast.operand
+    } else {
+        expr
     }
 }

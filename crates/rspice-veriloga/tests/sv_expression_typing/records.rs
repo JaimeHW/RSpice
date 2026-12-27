@@ -189,3 +189,73 @@ fn invalid_package_layouts_are_checked_even_if_not_imported() {
         );
     }
 }
+
+#[test]
+fn member_subscripts_respect_both_guards_across_a_word() {
+    let source = r#"module m;
+        typedef struct packed {logic hi; logic [64:0] field; logic lo;} packet_t;
+        packet_t pkt;
+        integer i;
+        logic [6:0] observed;
+        initial begin
+            pkt='0; observed='0;
+            i=64; pkt.field[i]=1; observed[6]=pkt.field[i];
+            i=63; pkt.field[i]^=1; observed[5]=pkt.field[i];
+            i=-1; pkt.field[i]=1; observed[4]=pkt.field[i];
+            i=65; pkt.field[i]=1; observed[3]=pkt.field[i];
+            i='x; pkt.field[i]=1; observed[2]=pkt.field[i];
+            i='z; pkt.field[i]=1; observed[1]=pkt.field[i];
+            pkt.field[65]=1; observed[0]=pkt.field[-1];
+        end
+    endmodule"#;
+    let [observed, pkt] = execute(source, ["observed", "pkt"]);
+    assert_eq!(observed, "11xxxxx");
+    assert_eq!(pkt, format!("011{}", "0".repeat(64)));
+}
+
+#[test]
+fn nested_union_member_updates_evaluate_both_subscripts_once() {
+    let source = r#"module m;
+        typedef struct packed {logic hi; logic [4:9] field; logic lo;} packet_t;
+        typedef union packed {packet_t p; logic [7:0] raw;} view_t;
+        view_t slots[2];
+        int r, c;
+        logic [7:0] before_write, after_write, calls;
+        logic [2:0] observed;
+        function automatic int row(); r=r+1; return 1; endfunction
+        function automatic int col(); c=c+1; return 4; endfunction
+        initial begin
+            r=0; c=0; slots[0]='1; slots[1]='0; observed='0;
+            slots[row()].p.field[col()]^=1;
+            before_write=slots[1].raw;
+            observed[2]=slots[row()].p.field[col()];
+            slots[r-1].p.field[c+7]=1;
+            slots[r-1].p.field[c+8]=1;
+            slots[r-1].p.field[c+1]=1;
+            observed[1]=slots[r-1].p.field[c+8];
+            observed[0]=slots[r-1].p.field[c+1];
+            after_write=slots[1].raw; calls={r[3:0],c[3:0]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["before_write", "after_write", "observed", "calls"]),
+        ["01000000", "01000010", "1xx", "00100010"]
+    );
+}
+
+#[test]
+fn two_state_member_bit_selects_convert_on_read_and_write() {
+    let source = r#"module m;
+        typedef struct packed {logic hi; bit [7:4] field; logic lo;} packet_t;
+        packet_t pkt;
+        integer i;
+        logic [2:0] observed;
+        initial begin
+            pkt='x; observed='0;
+            i=7; observed[2]=pkt.field[i]; pkt.field[i]^=1;
+            i=4; pkt.field[i]='z; observed[1]=pkt.field[i];
+            i=3; pkt.field[i]=1; observed[0]=pkt.field[i];
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["observed", "pkt"]), ["000", "x1xx0x"]);
+}

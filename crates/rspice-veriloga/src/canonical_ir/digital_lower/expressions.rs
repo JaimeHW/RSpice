@@ -489,6 +489,11 @@ fn system_function_shape(
         real: true,
     };
     Some(match function.name.as_str() {
+        crate::ast::PACKED_MEMBER_INDEX => Shape {
+            width: 64,
+            signed: false,
+            real: false,
+        },
         crate::ast::PACKED_ROW_INDEX => {
             let operand = argument(function.args.first()?);
             // Reserve the sign and subtraction carry, then enough bits
@@ -1318,6 +1323,36 @@ pub(super) fn lower_prepared(
                     );
                 } else {
                     values.push(lowerer.unknown(REAL_BIT_PATTERN_WIDTH));
+                }
+            }
+            Expression::SystemFunction(function)
+                if function.name == crate::ast::PACKED_MEMBER_INDEX =>
+            {
+                // Keep the index self-determined. The existing offset node
+                // rejects an unknown or out-of-field coordinate before
+                // the slice is moved into the complete packed object.
+                if let [
+                    argument,
+                    Expression::Number(left),
+                    Expression::Number(right),
+                ] = function.args.as_slice()
+                    && let (Ok(left), Ok(right)) =
+                        (left.raw.parse::<i64>(), right.raw.parse::<i64>())
+                    && !shapes.get(argument).real
+                {
+                    pending.push(Work::ArrayOffset(
+                        block,
+                        vec![(left, right)],
+                        vec![shapes.get(argument).signed],
+                    ));
+                    pending.push(Work::Expression(
+                        block,
+                        argument,
+                        Mode::Bits(Context::SELF_DETERMINED),
+                    ));
+                } else {
+                    lowerer.error("a packed member index must be integral", function.span);
+                    values.push(lowerer.unknown(64));
                 }
             }
             Expression::SystemFunction(function)

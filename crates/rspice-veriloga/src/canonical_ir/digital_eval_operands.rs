@@ -713,6 +713,16 @@ pub(crate) fn array_offset<O: DigitalOperands + ?Sized>(
     if dimensions.len() != indices.len() {
         return Err(DigitalEvalError::InvalidArrayShape(id));
     }
+    // A single bounded coordinate needs no layout construction or lookup.
+    if let ([(left, right)], [(index, signed)]) = (dimensions.as_slice(), indices) {
+        let low = (*left).min(*right);
+        let high = (*left).max(*right);
+        let value = match ops.selection_index(*index, *signed)? {
+            Some(i) if (low..=high).contains(&i) => FourStateValue::from_u64(64, i.abs_diff(low)),
+            _ => FourStateValue::splat(64, FourStateBit::Unknown),
+        };
+        return Ok(DigitalScalar::FourState(value));
+    }
     if !layouts.contains_key(dimensions) {
         let layout = crate::array_index::UnpackedArrayLayout::new(
             dimensions,

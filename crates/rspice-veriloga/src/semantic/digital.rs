@@ -896,6 +896,7 @@ impl SystemFunction {
             "$countbits" => Some(self.args.len().max(2)),
             "$onehot" | "$onehot0" | "$isunknown" | "$countones" => Some(1),
             name if crate::ast::ArrayQuery::from_name(name).is_some() => Some(self.args.len()),
+            crate::ast::PACKED_MEMBER_INDEX => Some(3),
             crate::ast::PACKED_ROW_INDEX
             | "$bits"
             | "$signed"
