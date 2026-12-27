@@ -2746,6 +2746,20 @@ pub struct GeneratedReactiveStamper<'a> {
 }
 
 impl<'a> GeneratedReactiveStamper<'a> {
+    /// A finite frequency in hertz can have an angular frequency outside the
+    /// binary64 normal range. Keep its exponent through the final scale.
+    #[inline]
+    fn angular_magnitude(&self) -> arithmetic::ScaledValue {
+        use arithmetic::ScaledValue;
+        if !self.omega.is_normal()
+            && let Some(hertz) = self.hertz
+        {
+            ScaledValue::new(std::f64::consts::TAU).multiply(ScaledValue::new(hertz))
+        } else {
+            ScaledValue::new(self.omega)
+        }
+    }
+
     /// Whether this stamp supplied a non-finite real or imaginary component.
     #[inline]
     pub fn has_non_finite_matrix_entry(&self) -> bool {
@@ -2817,9 +2831,10 @@ impl<'a> GeneratedReactiveStamper<'a> {
         if idt > 0 && ctx.periodic_frame().is_some() {
             return None;
         }
-        let error = if !self.omega.is_finite() || self.omega < 0.0 {
+        let frequency = self.hertz.unwrap_or(self.omega);
+        let error = if !frequency.is_finite() || frequency < 0.0 {
             Some("angular frequency must be finite and nonnegative")
-        } else if self.omega == 0.0 && idt > 0 {
+        } else if frequency == 0.0 && idt > 0 {
             Some("idt small-signal transfer is singular at zero frequency")
         } else if !coefficient.is_finite() {
             Some("non-finite frequency coefficient")
@@ -2833,7 +2848,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
             return None;
         }
         let exponent = i64::from(ddt) - i64::from(idt);
-        let mut value = Self::scale_frequency_coefficient(coefficient, scale, self.omega, exponent);
+        let mut value = self.scale_frequency_coefficient(coefficient, scale, exponent);
         if !value.is_finite() {
             ctx.report_small_signal_error("frequency response overflows");
             return None;
@@ -2845,12 +2860,8 @@ impl<'a> GeneratedReactiveStamper<'a> {
     }
 
     #[inline]
-    fn scale_frequency_coefficient(
-        value: Value,
-        scale: Value,
-        omega: Value,
-        exponent: i64,
-    ) -> Value {
+    fn scale_frequency_coefficient(&self, value: Value, scale: Value, exponent: i64) -> Value {
+        let omega = self.omega;
         if exponent == 0 || value == 0.0 || scale == 0.0 {
             return value * scale;
         }
@@ -2858,16 +2869,19 @@ impl<'a> GeneratedReactiveStamper<'a> {
             // Negative powers were rejected before reaching this helper.
             return 0.0_f64.copysign(value * scale);
         }
+        if !omega.is_normal() {
+            return self.wide_frequency_coefficient(value, scale, exponent);
+        }
         let partial = match exponent {
             1 => value * omega,
             -1 => value / omega,
             _ => {
                 let Ok(power) = i32::try_from(exponent) else {
-                    return Self::wide_frequency_coefficient(value, scale, omega, exponent);
+                    return self.wide_frequency_coefficient(value, scale, exponent);
                 };
                 let factor = omega.va_powi(power);
                 if !factor.is_normal() {
-                    return Self::wide_frequency_coefficient(value, scale, omega, exponent);
+                    return self.wide_frequency_coefficient(value, scale, exponent);
                 }
                 value * factor
             }
@@ -2876,21 +2890,18 @@ impl<'a> GeneratedReactiveStamper<'a> {
         if partial.is_normal() && result.is_normal() {
             result
         } else {
-            Self::wide_frequency_coefficient(value, scale, omega, exponent)
+            self.wide_frequency_coefficient(value, scale, exponent)
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn wide_frequency_coefficient(
-        value: Value,
-        scale: Value,
-        omega: Value,
-        exponent: i64,
-    ) -> Value {
+    fn wide_frequency_coefficient(&self, value: Value, scale: Value, exponent: i64) -> Value {
         use arithmetic::ScaledValue;
         // A difference of two u32 orders always has magnitude at most u32::MAX.
-        let power = ScaledValue::new(omega).powu(exponent.unsigned_abs() as u32);
+        let power = self
+            .angular_magnitude()
+            .powu(exponent.unsigned_abs() as u32);
         let coefficient = ScaledValue::new(value);
         let value = if exponent < 0 {
             coefficient.divide(power)
@@ -3003,7 +3014,8 @@ impl<'a> GeneratedReactiveStamper<'a> {
             return;
         }
 
-        let derivative_scale = arithmetic::ScaledValue::new(self.omega)
+        let derivative_scale = self
+            .angular_magnitude()
             .multiply(arithmetic::ScaledValue::new(derivative_scale));
         let width = cache.axis_count();
         let slots_ready = width != 0 && cache.slots.len() == width * width;
@@ -3120,6 +3132,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
         let Some(row_axis) = cache.branch_axis(branch) else {
             return;
         };
+        let negative_omega = self.angular_magnitude().negated();
         let width = cache.axis_count();
         let slots_ready = width != 0 && cache.slots.len() == width * width;
         for (node, derivative) in nodes.iter().copied().zip(node_derivatives.iter().copied()) {
@@ -3135,7 +3148,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
                 width,
                 row_axis,
                 col_axis,
-                -self.omega * derivative,
+                negative_omega.multiply_binary64(derivative),
             );
         }
         for (branch, derivative) in branches
@@ -3155,7 +3168,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
                 width,
                 row_axis,
                 col_axis,
-                -self.omega * derivative,
+                negative_omega.multiply_binary64(derivative),
             );
         }
     }
@@ -3386,6 +3399,74 @@ mod fixed_lane_tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn generated_hertz_preserves_scaled_angular_values_on_all_stamp_paths() {
+        let structure =
+            StaticMatrix::from_triplets(2, 2, &[(0, 0, 0.), (0, 1, 0.), (1, 0, 0.), (1, 1, 0.)])
+                .unwrap();
+        let mut cache = GeneratedStaticStampCache::default();
+        cache.link(&structure, &[1], &[1], 1);
+        for (hz, derivative) in [(1e308, 1e-308), (f64::from_bits(1), 1e308)] {
+            let ctx = GeneratedEvalContext::with_analysis(
+                &[0., 0.],
+                300.15,
+                1,
+                GeneratedAnalysisKind::Ac,
+            );
+            let mut matrix = ComplexMatrix::from_real_structure(&structure);
+            let mut stamper = GeneratedReactiveStamper::new_with_local_maps_and_static_cache(
+                &mut matrix,
+                &[1],
+                &[1],
+                1,
+                GeneratedFrequency::from_hz(hz),
+                &cache,
+            );
+            let expected = (hz * derivative) * std::f64::consts::TAU;
+            let close =
+                |a: f64, b: f64| assert!((a / b - 1.).abs() <= 4. * f64::EPSILON, "{a} != {b}");
+            close(
+                stamper
+                    .scaled_frequency_coefficient(&ctx, derivative, 1., 1, 0)
+                    .unwrap(),
+                expected,
+            );
+            close(
+                stamper
+                    .scaled_frequency_coefficient(&ctx, hz, 1., 0, 1)
+                    .unwrap(),
+                -1. / std::f64::consts::TAU,
+            );
+            assert_eq!(
+                stamper.scaled_frequency_coefficient(&ctx, 1., 1., 1, 1),
+                Some(1.)
+            );
+            stamper.stamp_current_reactive_indexed_dense_local(
+                Some(0),
+                None,
+                &[0],
+                &[derivative],
+                &[0],
+                &[-derivative],
+                1.,
+            );
+            stamper.stamp_potential_reactive_indexed_dense_local(
+                0,
+                &[0],
+                &[derivative],
+                &[0],
+                &[-derivative],
+            );
+            assert!(!stamper.has_non_finite_matrix_entry());
+            assert!(!ctx.evaluation_failed());
+            let imag = matrix.to_dense_imag();
+            close(imag[0][0], expected);
+            close(imag[0][1], -expected);
+            close(imag[1][0], -expected);
+            close(imag[1][1], expected);
         }
     }
 
