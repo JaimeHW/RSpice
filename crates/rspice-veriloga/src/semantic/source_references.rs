@@ -895,8 +895,16 @@ impl Resolver {
         overrides.sort_by_key(|(index, _)| *index);
         let parent_source = &self.frames[parent].source;
         let constants = DigitalConstants::from_module(parent_source);
-        let mut child = source.clone();
         let mut specialization = Vec::new();
+        let types = crate::semantic::packages::type_parameters::close(
+            &instance,
+            Some(parent_source),
+            &constants,
+            source,
+            &mut specialization,
+        )?;
+        let value_start = specialization.len();
+        let mut child = crate::semantic::packages::type_parameters::instantiate(source, types)?;
         for (index, expression) in overrides {
             let value = super::instance_parameters::close_override(
                 &source.parameters[index],
@@ -917,13 +925,13 @@ impl Resolver {
         super::instance_parameters::validate_array_replacements(
             source,
             &child,
-            &specialization
+            &specialization[value_start..]
                 .iter()
                 .map(|(index, _)| *index)
                 .collect::<Vec<_>>(),
             &path,
         )?;
-        crate::parser::expand_specialized_generates(&mut child)?;
+        crate::semantic::packages::type_parameters::expand(&mut child)?;
         validate_parameter_references(&child)?;
         context::extend_insertions(&self.sources, &mut child, &path);
         let index = self.frames.len();

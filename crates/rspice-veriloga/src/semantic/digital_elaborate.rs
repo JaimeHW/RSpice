@@ -657,10 +657,16 @@ impl DigitalElaborator<'_> {
             child_source,
             child,
             &parent_scope.constants,
-            ancestors
-                .last()
-                .and_then(|parent| self.source_modules.get(&parent.key.module))
-                .copied(),
+            ancestors.last().and_then(|parent| {
+                // Forwarded types are lexical to the specialized parent.
+                // Ordinary value arguments already have its constant table.
+                if !instance.type_arguments.is_empty()
+                    && let Some(m) = self.occurrences.get(&parent.path)
+                {
+                    return Some(&m.source);
+                }
+                self.source_modules.get(&parent.key.module).copied()
+            }),
             parent_scope.time_scale,
             path,
         )?;
@@ -1385,7 +1391,8 @@ pub(super) fn specialize_module(
     path: &str,
 ) -> CompileResult<(SpecializationKey, Option<std::sync::Arc<SpecializedModule>>)> {
     let occurrence = super::source_references::context::occurrence(source, path);
-    if instance.parameters.is_empty() && occurrence.is_none() {
+    if instance.parameters.is_empty() && instance.type_arguments.is_empty() && occurrence.is_none()
+    {
         validate_parameter_ranges(source, path)?;
         return Ok((
             SpecializationKey {
@@ -1432,6 +1439,9 @@ pub(super) fn specialize_module(
         key.push((index, identity));
         values.push((index, value));
     }
+    let types = crate::semantic::packages::type_parameters::close(
+        instance, parent, constants, source, &mut key,
+    )?;
     let key = SpecializationKey {
         module: instance.module.clone(),
         overrides: key,
@@ -1441,13 +1451,16 @@ pub(super) fn specialize_module(
         return Ok((key, Some(specialized.clone())));
     }
     let has_occurrence = occurrence.is_some();
-    let mut source = occurrence.unwrap_or_else(|| source.clone());
+    let mut source = match occurrence {
+        Some(concrete) => concrete,
+        None => crate::semantic::packages::type_parameters::instantiate(source, types)?,
+    };
     if !has_occurrence {
         for (index, value) in values {
             source.parameters[index].default = Some(value);
             source.parameters[index].is_given = true;
         }
-        crate::parser::expand_specialized_generates(&mut source)?;
+        crate::semantic::packages::type_parameters::expand(&mut source)?;
     }
     validate_parameter_ranges(&source, path)?;
     let mut analyzer = super::SemanticAnalyzer::new().with_limexp(analyzed.limexp);

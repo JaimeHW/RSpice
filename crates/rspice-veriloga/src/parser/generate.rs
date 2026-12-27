@@ -999,6 +999,12 @@ impl Unroller<'_> {
             }
             for override_ in &mut copy.parameters {
                 self.substitute(&mut override_.value);
+                if let Some(ty) = &mut override_.data_type {
+                    self.substitute_type(ty);
+                }
+            }
+            for (_, ty) in &mut copy.type_arguments {
+                self.substitute_type(ty);
             }
             if let Some(crate::ast::InstanceArray::Range { left, right }) = &mut copy.array {
                 self.substitute(left);
@@ -1069,6 +1075,20 @@ impl Unroller<'_> {
             self.rename(&mut copy.name);
             self.substitute_routine(&mut copy);
             out.digital_routines.push(copy);
+        }
+    }
+
+    fn substitute_type(&self, spec: &mut crate::ast::SvTypeSpec) {
+        if let crate::ast::SvTypeSpec::Integral(ty) = spec {
+            if let Some(range) = &mut ty.range {
+                self.substitute(&mut range.msb);
+                self.substitute(&mut range.lsb);
+            }
+            if let Some(group) = &mut ty.aggregate {
+                for field in &mut std::sync::Arc::make_mut(group).fields {
+                    self.substitute_type(&mut field.ty);
+                }
+            }
         }
     }
 

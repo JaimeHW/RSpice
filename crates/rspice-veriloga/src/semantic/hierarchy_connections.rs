@@ -834,6 +834,7 @@ fn prepare_boundaries(
                 (private_expression, upper)
             };
             prepared.instances.push(ModuleInstance {
+                type_arguments: Vec::new(),
                 module: body_name,
                 name: insertion.instance.into(),
                 parameters: insertion.parameters,
@@ -1081,6 +1082,7 @@ impl ConnectionModules {
                 &body,
                 &rule.connect_module,
                 ModuleInstance {
+                    type_arguments: Vec::new(),
                     module: name.clone(),
                     name: insertion.instance.clone().into(),
                     parameters: insertion.parameters.clone(),

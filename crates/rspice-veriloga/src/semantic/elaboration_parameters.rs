@@ -123,13 +123,16 @@ impl HierarchyElaborator<'_> {
     /// whatever its overrides are.
     pub(super) fn specialize_parameters(
         &mut self,
+        instance: &crate::ast::ModuleInstance,
         source: &Module,
         child: &AnalyzedModule,
         parent: &Module,
         overrides: &HashMap<usize, Expression>,
         path: &str,
     ) -> CompileResult<(SpecializationKey, Option<std::sync::Arc<SpecializedModule>>)> {
-        if overrides.is_empty() || !self.specialization_modules.contains(&source.name) {
+        if instance.type_arguments.is_empty()
+            && (overrides.is_empty() || !self.specialization_modules.contains(&source.name))
+        {
             return Ok(((source.name.clone(), Vec::new()), None));
         }
         let constants = crate::semantic::instance_parameters::constants(parent);
@@ -163,16 +166,23 @@ impl HierarchyElaborator<'_> {
             key.push((index, identity));
             values.push((index, value));
         }
+        let types = crate::semantic::packages::type_parameters::close(
+            instance,
+            Some(parent),
+            &constants,
+            source,
+            &mut key,
+        )?;
         let key = (source.name.clone(), key);
         if let Some(specialized) = self.specializations.get(&key) {
             return Ok((key, Some(specialized.clone())));
         }
-        let mut source = source.clone();
+        let mut source = crate::semantic::packages::type_parameters::instantiate(source, types)?;
         for (index, value) in values {
             source.parameters[index].default = Some(value);
             source.parameters[index].is_given = true;
         }
-        crate::parser::expand_specialized_generates(&mut source)?;
+        crate::semantic::packages::type_parameters::expand(&mut source)?;
         let mut analyzer = SemanticAnalyzer::new().with_limexp(self.analyzed.limexp);
         analyzer.disciplines = self.analyzed.disciplines.clone();
         analyzer.implicit_discrete_ports =

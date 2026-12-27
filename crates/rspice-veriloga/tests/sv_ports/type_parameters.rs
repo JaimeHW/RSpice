@@ -1,0 +1,144 @@
+//! IEEE 1800-2017 6.20.3 and 23.10. A type argument denotes more than a width.
+use super::*;
+
+#[test]
+fn ordered_and_named_arguments_keep_nominal_shape_and_storage_domain() {
+    let plan = compile(
+        "module leaf #(parameter type T=logic, type U=T, parameter int N=2)();
+        T x=8'b1xz01011;
+        U y='1;
+        logic [7:0] w=$bits(U);
+        logic [7:0] k=N;
+    endmodule
+    module top;
+        leaf #(.T(logic signed[7:0])) a();
+        leaf #(.T(byte unsigned)) b();
+        leaf #(.N(4),.T(logic[7:0])) c();
+        leaf #(byte unsigned,logic[0:7],int'(9)) d();
+        leaf #(,bit [0:7],3) e();
+    endmodule",
+    )
+    .unwrap();
+    assert!(signal(&plan, "a.x").signed);
+    assert!(signal(&plan, "a.y").signed);
+    assert!(!signal(&plan, "b.y").signed);
+    assert!(!signal(&plan, "c.x").signed);
+    assert!(!signal(&plan, "c.x").kind.is_two_state());
+    assert!(signal(&plan, "b.x").kind.is_two_state());
+    assert_eq!(initial(&plan, "a.x"), "1xz01011");
+    assert_eq!(initial(&plan, "b.x"), "10001011");
+    assert_eq!(initial(&plan, "c.x"), "1xz01011");
+    assert_eq!(initial(&plan, "d.k"), "00001001");
+    assert_eq!(initial(&plan, "e.k"), "00000011");
+    assert_eq!(signal(&plan, "d.y").bounds, Some((0, 7)));
+    assert_eq!(signal(&plan, "e.x").width, 1);
+    assert!(signal(&plan, "e.y").kind.is_two_state());
+}
+
+#[test]
+fn a_typed_value_parameter_converts_after_both_overrides_are_bound() {
+    let plan = compile(
+        "module leaf #(parameter type T=logic, parameter T P='1)();
+        T x=P;
+        logic [7:0] w=$bits(P);
+    endmodule
+    module top;
+        leaf #(.T(logic[68:0]),.P(4)) a();
+        leaf #(.T(bit [7:0])) b();
+    endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&plan, "a.w"), "01000101");
+    assert_eq!(initial(&plan, "a.x"), format!("{}100", "0".repeat(66)));
+    assert_eq!(initial(&plan, "b.w"), "00001000");
+    assert_eq!(initial(&plan, "b.x"), "11111111");
+}
+
+#[test]
+fn forwarded_types_and_genvar_ranges_choose_their_own_generate_branch() {
+    let plan = compile(
+        "module leaf #(parameter type T=logic[4:0])();
+        if($bits(T)>6) begin : wide
+            T data='1;
+        end else begin : narrow
+            T data='0;
+        end
+    endmodule
+    module parent #(type U=int, parameter int W=2)();
+        leaf #(.T(U)) forwarded();
+        for (genvar i=0;i<W;i++) begin : rows
+            leaf #(.T(logic signed [i+5:0])) u();
+        end
+    endmodule
+    module top;
+        parent #(.W(3), .U(bit [68:0])) a();
+        parent #(.U(logic[0:2]), .W(1)) b();
+    endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&plan, "a.forwarded.wide.data"), "1".repeat(69));
+    assert_eq!(initial(&plan, "b.forwarded.narrow.data"), "000");
+    assert_eq!(initial(&plan, "a.rows[0].u.narrow.data"), "000000");
+    assert_eq!(initial(&plan, "a.rows[1].u.wide.data"), "1111111");
+    assert_eq!(initial(&plan, "a.rows[2].u.wide.data"), "11111111");
+    assert!(signal(&plan, "b.rows[0].u.narrow.data").signed);
+    assert_eq!(plan.signals.len(), 6);
+}
+
+#[test]
+fn package_and_local_types_keep_member_layouts_and_enum_identity() {
+    let plan = compile(
+        "package cfg;
+        typedef enum logic [2:0] {IDLE=1,LOST=3'b1zx} state_t;
+        typedef struct packed {logic tag; logic[0:1] value;} word_t;
+    endpackage
+    module cell_t #(type T=logic)(); T data; endmodule
+    module top;
+        typedef logic signed [1:3] signed_t;
+        cell_t #(.T(cfg::word_t)) a();
+        cell_t #(.T(cfg::state_t)) b();
+        cell_t #(.T(signed_t)) c();
+    endmodule",
+    )
+    .unwrap();
+    let a = signal(&plan, "a.data").sv_layout.as_ref().unwrap();
+    let b = signal(&plan, "b.data").sv_layout.as_ref().unwrap();
+    assert_eq!(a.fields[1].range, Some((0, 1)));
+    assert_eq!(b.enumerations[0][1].bits, "1zx");
+    let c = signal(&plan, "c.data");
+    assert_eq!(c.bounds, Some((1, 3)));
+    assert!(c.signed && c.sv_layout.is_none());
+}
+
+#[test]
+fn omitted_required_unknown_and_misplaced_type_arguments_are_rejected() {
+    for (args, expected) in [
+        ("", "needs a type"),
+        ("#(.T())", "needs a type"),
+        ("#(.T(no_such_type))", "unknown type"),
+        ("#(.T(q))", "unknown type"),
+        ("#(.T(7))", "data type"),
+        ("#(.T(int),.T(int))", "duplicate"),
+        ("#(int,bit)", "value parameter"),
+        ("#(byte,1,5)", "too many"),
+        ("#(.T(logic[q:0]))", "constant integer"),
+    ] {
+        let src = format!(
+            "module leaf #(type T,parameter int N=1)();T x;endmodule
+            module top; int q; leaf {args} u();endmodule"
+        );
+        let err = compile(&src).unwrap_err().to_string();
+        assert!(
+            err.to_ascii_lowercase().contains(expected),
+            "{src} => {err}"
+        );
+    }
+    for src in [
+        "module top #(type T)(); T a; endmodule",
+        "module top; localparam type T; endmodule",
+        "module top #(parameter type T=logic,parameter T=0)(); endmodule",
+        "module leaf #(parameter N=1)(); endmodule module top; leaf #(.N(int)) u();endmodule",
+    ] {
+        assert!(compile(src).is_err(), "{src}");
+    }
+}

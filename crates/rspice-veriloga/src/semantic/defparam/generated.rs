@@ -42,6 +42,7 @@ impl GeneratedOverride {
                 .is_none_or(|name| canonical(name, &self.aliases) != self.parameter.as_str())
         });
         instance.parameters.push(ParameterOverride {
+            data_type: None,
             name: Some(self.parameter.clone()),
             value: self.value.clone(),
             span: self.span,
@@ -88,7 +89,14 @@ fn specialize(parent: &Module, instance: &ModuleInstance, child: &Module) -> Com
         .collect();
     let values = instance_parameters::bind_overrides(instance, &names, &aliases, &instance.name)?;
     let constants = DigitalConstants::from_module(parent);
-    let mut result = child.clone();
+    let types = crate::semantic::packages::type_parameters::close(
+        instance,
+        Some(parent),
+        &constants,
+        child,
+        &mut Vec::new(),
+    )?;
+    let mut result = crate::semantic::packages::type_parameters::instantiate(child, types)?;
     for (index, value) in values {
         let parameter = &mut result.parameters[index];
         let value =
@@ -97,7 +105,7 @@ fn specialize(parent: &Module, instance: &ModuleInstance, child: &Module) -> Com
         parameter.default = Some(value);
         parameter.is_given = true;
     }
-    crate::parser::expand_specialized_generates(&mut result)?;
+    crate::semantic::packages::type_parameters::expand(&mut result)?;
     Ok(result)
 }
 
@@ -268,7 +276,7 @@ pub(super) fn normalize(
         current = instance.module.clone();
         if position < keys.len()
             && count(&current) == 1
-            && !instance.parameters.is_empty()
+            && (!instance.parameters.is_empty() || !instance.type_arguments.is_empty())
             && !specialized.contains_key(&current)
             && let Some(child) = modules.get(&current)
             && child.generate_template.is_some()

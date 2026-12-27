@@ -27,6 +27,7 @@
 pub(crate) mod aggregates;
 mod functions;
 mod typedefs;
+pub(crate) mod type_parameters;
 
 use crate::ast::*;
 use crate::error::{SemanticError, SemanticErrorKind};
@@ -35,7 +36,7 @@ use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Bind the packages, imports and nettypes of a parsed unit.
-pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
+pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()> {
     let systemverilog = source.items.iter().any(|item| match item {
         Item::Package(_) | Item::UnitItem(_) => true,
         Item::Module(module) | Item::ConnectModule(module) => {
@@ -46,6 +47,7 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
     if !systemverilog {
         return Ok(());
     }
+    type_parameters::partition(source)?;
     let mut unit = Unit::collect(source)?;
     unit.enum_values = std::sync::Arc::new(unit.check()?);
     for item in &mut source.items {
@@ -55,7 +57,12 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
         if module.language != SourceLanguage::SystemVerilog {
             continue;
         }
-        let bound = unit.bind_module(module)?;
+        let mut bound = unit.bind_module(module)?;
+        let prototype_types = if module.type_parameters.is_empty() {
+            None
+        } else {
+            bound.types.take()
+        };
         bound.apply_nets(module)?;
         module.resolution_functions = bound.resolvers.clone();
         if let Some(template) = &mut module.generate_template {
@@ -89,6 +96,14 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
         crate::parser::bind_routine_calls(module, &source.named_arguments)?;
         if let Some(template) = &mut module.generate_template {
             crate::parser::bind_routine_calls(&mut template.module, &source.named_arguments)?;
+        }
+        if let Some(types) = prototype_types {
+            module.type_template = Some(std::sync::Arc::new(module.clone()));
+            type_parameters::apply(module, types)?;
+            if module.generate_template.is_some() {
+                crate::parser::expand_generic_declaration(module)?;
+                type_parameters::generated_objects(module)?;
+            }
         }
         aggregates::specialize(module)?;
     }

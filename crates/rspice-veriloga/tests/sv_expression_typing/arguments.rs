@@ -407,3 +407,36 @@ fn function_output_calls_reject_invalid_targets_and_read_only_contexts() {
         rspice_veriloga::ast::SourceLanguage::Verilog2005,
     );
 }
+
+#[test]
+fn type_arguments_control_live_casts_sign_extension_and_xz() {
+    let source = "module leaf #(parameter type T=logic, parameter T RESET='1)();
+        typedef T local_t;
+        T data;
+        local_t v;
+        logic [8:0] width;
+        logic [15:0] extended;
+        initial begin
+            data=RESET;
+            v=local_t'(8'b1xz0_0101);
+            width=$bits(local_t);
+            extended=data;
+        end
+    endmodule
+    module m;
+        leaf #(.T(byte),.RESET(-3)) u();
+    endmodule";
+    for (ty, expected_bits, expected_extension) in [
+        ("byte", "10000101", "1111111111111101"),
+        ("bit [0:7]", "10000101", "0000000011111101"),
+        ("logic [7:0]", "1xz00101", "0000000011111101"),
+        ("logic signed [7:0]", "1xz00101", "1111111111111101"),
+    ] {
+        let src = source.replace("byte", ty);
+        assert_eq!(
+            execute(&src, ["u.data", "u.v", "u.width", "u.extended"]),
+            ["11111101", expected_bits, "000001000", expected_extension],
+            "{ty}"
+        );
+    }
+}

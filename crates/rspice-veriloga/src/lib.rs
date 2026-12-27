@@ -2062,6 +2062,7 @@ impl VerilogACompiler {
         // Packages, imports and nettypes (IEEE 1800-2017 clause 26), once the
         // whole unit is read, so a package may follow its importer.
         semantic::packages::resolve(&mut source_file)?;
+        semantic::packages::type_parameters::require_root_defaults(&source_file, module_name)?;
         // Library maps and configurations (IEEE 1364-2005 clause 13) leave an
         // ordinary module set, which a configuration's name selects from.
         semantic::library_binding::bind(&mut source_file)?;

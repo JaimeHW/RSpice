@@ -311,17 +311,20 @@ impl Parser<'_> {
     /// existed, and a Verilog-A source may still declare `real signed;`. One is
     /// read as a qualifier only where a declaration can continue past it, so
     /// `input signed;` still declares a port called `signed` while
-    /// `input signed [7:0] bus;` declares a signed vector.
+    /// `input signed [7:0] bus;` declares a signed vector. In SV these
+    /// are keywords even at the end of a type argument or type default.
     pub(super) fn parse_signedness(&mut self) -> Signedness {
         let qualifier = match self.current().kind {
             TokenKind::Signed => Signedness::Signed,
             TokenKind::Unsigned => Signedness::Unsigned,
             _ => return Signedness::Unsigned,
         };
-        if matches!(
-            self.tokens.get(self.pos + 1).map(|token| token.kind),
-            Some(TokenKind::Semicolon | TokenKind::Comma | TokenKind::Assign_)
-        ) {
+        if self.language != SourceLanguage::SystemVerilog
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|token| token.kind),
+                Some(TokenKind::Semicolon | TokenKind::Comma | TokenKind::Assign_)
+            )
+        {
             return Signedness::Unsigned;
         }
         self.advance();

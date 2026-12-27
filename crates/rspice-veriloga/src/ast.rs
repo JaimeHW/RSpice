@@ -211,6 +211,16 @@ pub enum NettypeData {
     Alias(TypeRef),
 }
 
+/// An overridable SystemVerilog type occupies one ordered argument slot,
+/// but never becomes a numeric model parameter.
+#[derive(Debug, Clone)]
+pub(crate) struct SvTypeParameter {
+    pub name: SmolStr,
+    pub slot: usize,
+    pub required: bool,
+    pub span: Span,
+}
+
 /// A named data type. A typedef creates an alias, independent of whether
 /// an object of that type is a net, port or variable (IEEE 1800-2017 6.18).
 #[derive(Debug, Clone)]
@@ -591,6 +601,10 @@ pub struct Module {
     /// The nettypes it declares (section 6.6.7).
     pub nettypes: Vec<NettypeDecl>,
     pub typedefs: Vec<SvTypedef>,
+    pub(crate) type_parameters: Vec<SvTypeParameter>,
+    /// The bound declarations before a type parameter changes ports,
+    /// storage, aliases or member access. Shared by all instances.
+    pub(crate) type_template: Option<std::sync::Arc<Module>>,
     /// Resolved named data types used in this module, shared by its specializations.
     pub(crate) sv_types: Option<std::sync::Arc<SvTypes>>,
     /// The resolution functions its nettype nets resolve through, bound and
@@ -811,6 +825,8 @@ impl Module {
             imports: Vec::new(),
             nettypes: Vec::new(),
             typedefs: Vec::new(),
+            type_parameters: Vec::new(),
+            type_template: None,
             sv_types: None,
             resolution_functions: Vec::new(),
             identifier_uses: Vec::new(),
@@ -2787,6 +2803,7 @@ pub struct ParamSetDef {
 #[derive(Debug, Clone)]
 pub struct ModuleInstance {
     pub module: SmolStr,
+    pub(crate) type_arguments: Vec<(SmolStr, SvTypeSpec)>,
     pub name: SmolStr,
     pub connections: Vec<Connection>,
     pub parameters: Vec<ParameterOverride>,
@@ -2841,6 +2858,9 @@ impl DefparamAssignment {
 #[derive(Debug, Clone)]
 pub struct ParameterOverride {
     pub name: Option<SmolStr>,
+    /// An unambiguous built-in data type. An identifier is disambiguated
+    /// only once the child module's parameter declarations are available.
+    pub data_type: Option<Box<SvTypeSpec>>,
     pub value: Expression,
     pub span: Span,
 }

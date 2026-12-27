@@ -792,8 +792,14 @@ impl<'a> HierarchyElaborator<'a> {
         // it, since a module above a discrete one is itself shared, so the
         // keys below compare only occurrences this pass specializes.
         let (key, specialized) = if shared.is_none() {
-            let (key, specialized) =
-                self.specialize_parameters(child_source, child, parent_source, &overrides, path)?;
+            let (key, specialized) = self.specialize_parameters(
+                instance,
+                child_source,
+                child,
+                parent_source,
+                &overrides,
+                path,
+            )?;
             (Some(key), specialized)
         } else {
             (None, None)

@@ -30,6 +30,7 @@ mod scope_rules;
 mod specify;
 mod time_declarations;
 mod typedefs;
+mod type_parameters;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
@@ -1076,7 +1077,11 @@ impl<'a> Parser<'a> {
             })
         });
         scope_rules::reject_block_name_collisions(&module)?;
-        generate::expand(&mut module, &mut self.next_process_id)?;
+        // A type-dependent generate (for example $bits(T)) cannot be
+        // evaluated before the lexical type declarations are bound.
+        if module.type_parameters.is_empty() {
+            generate::expand(&mut module, &mut self.next_process_id)?;
+        }
         module.generate_template = template;
         Ok(module)
     }
@@ -1376,6 +1381,11 @@ impl<'a> Parser<'a> {
                 decl.attributes.splice(0..0, attributes.iter().cloned());
                 Self::expand_port_net_type(module, &mut decl, dimensions);
                 module.port_declarations.push(decl);
+            }
+            TokenKind::Parameter | TokenKind::Localparam if self.type_parameter_follows() => {
+                let local = self.check(TokenKind::Localparam);
+                self.parse_type_parameters(module, local, false)?;
+                self.expect(TokenKind::Semicolon)?;
             }
             TokenKind::Parameter => {
                 let params = self.parse_parameter(&attributes)?;
@@ -1758,6 +1768,7 @@ impl<'a> Parser<'a> {
                 let start = self.current_span();
                 let value = self.parse_delay_value()?;
                 vec![ParameterOverride {
+                    data_type: None,
                     name: None,
                     value,
                     span: start.extend(self.previous_span()),
@@ -1791,6 +1802,7 @@ impl<'a> Parser<'a> {
             };
             let connections = self.parse_instance_connections()?;
             instances.push(ModuleInstance {
+                type_arguments: Vec::new(),
                 module: module.clone(),
                 name,
                 connections,
@@ -1857,6 +1869,7 @@ impl<'a> Parser<'a> {
             let named = self.check(TokenKind::Dot);
             loop {
                 let start = self.current_span();
+                let mut data_type = None;
                 let (name, value) = if named {
                     self.expect(TokenKind::Dot)?;
                     let name: SmolStr = self.expect_identifier("parameter override name")?.into();
@@ -1864,21 +1877,18 @@ impl<'a> Parser<'a> {
                     let value = if self.check(TokenKind::RParen) {
                         Expression::NullArgument(self.current_span())
                     } else {
-                        self.parse_mintypmax_expression()?
+                        self.parse_override_actual(&mut data_type)?
                     };
                     self.expect(TokenKind::RParen)?;
                     (Some(name), value)
                 } else if self.check(TokenKind::Comma) || self.check(TokenKind::RParen) {
-                    // Keep the slot until binding so following ordered values
-                    // retain their positions. The omitted value keeps its default.
+                    // Preserve the position of a defaulted argument.
                     (None, Expression::NullArgument(start))
                 } else {
-                    // An ordered value is an expression (IEEE 1364-2005
-                    // A.4.1.1), but a primitive instance's delays are read
-                    // here too, and they may be `min : typ : max`.
-                    (None, self.parse_mintypmax_expression()?)
+                    (None, self.parse_override_actual(&mut data_type)?)
                 };
                 parameters.push(ParameterOverride {
+                    data_type,
                     name,
                     value,
                     span: start.extend(self.previous_span()),
@@ -2474,6 +2484,13 @@ impl<'a> Parser<'a> {
                     self.current_span(),
                 ));
             }
+            if sv && self.type_parameter_follows() {
+                self.parse_type_parameters(module, local, true)?;
+                if !self.match_token(TokenKind::Comma) {
+                    break;
+                }
+                continue;
+            }
             let declarations = self.parse_parameter_items(&attributes, true)?;
             if let Some(declaration) = declarations
                 .iter()
@@ -2721,6 +2738,7 @@ impl<'a> Parser<'a> {
                                     | TokenKind::Unsigned
                                     | TokenKind::LBracket
                             ) || Self::integral_token(token).is_some()
+                                || Self::type_keyword(token)
                                 || (token.kind == TokenKind::AmsDigital
                                     && matches!(token.text.as_deref(), Some("time" | "realtime")))
                         })))
@@ -6759,6 +6777,15 @@ pub(crate) fn substitute_string_parameters(
     generate::substitute_string_parameters(module, values);
 }
 
+/// The initial expansion of a generic module runs after binding its types.
+pub(crate) fn expand_generic_declaration(module: &mut Module) -> Result<(), ParseError> {
+    if let Some(template) = &module.generate_template {
+        let mut next = template.next_process_id;
+        generate::expand(module, &mut next)?;
+    }
+    Ok(())
+}
+
 /// Rebuild generated items from authored structure after parameter specialization.
 pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error::CompileResult<()> {
     let Some(template) = &module.generate_template else {
@@ -6766,11 +6793,15 @@ pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error:
     };
     let mut expanded = template.module.clone();
     expanded.parameters = module.parameters.clone();
+    expanded.type_template = module.type_template.clone();
     expanded.reference_sources = module.reference_sources.clone();
     expanded.reference_context = module.reference_context.clone();
     expanded.unspecialized_parameters = module.unspecialized_parameters.clone();
     let mut next_process_id = template.next_process_id;
     generate::expand(&mut expanded, &mut next_process_id)?;
+    if !expanded.type_parameters.is_empty() {
+        crate::semantic::packages::type_parameters::generated_objects(&mut expanded)?;
+    }
     crate::semantic::defparam::apply_generated(&mut expanded, &template.defparams)?;
     expanded.generate_template = Some(template.clone());
     crate::semantic::packages::aggregates::specialize(&mut expanded)?;
