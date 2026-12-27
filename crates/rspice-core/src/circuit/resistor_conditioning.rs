@@ -57,6 +57,7 @@ fn scan_magnitudes(
 struct VoltageBounds {
     levels: Vec<Value>,
     offsets: Vec<(NodeId, Value)>,
+    weak_plates: Vec<(NodeId, Value)>,
 }
 
 #[derive(Clone, Copy)]
@@ -621,7 +622,14 @@ impl CircuitData {
         if !levels.is_empty() {
             levels[0] = 0.;
         }
-        Ok((peak, VoltageBounds { levels, offsets }))
+        Ok((
+            peak,
+            VoltageBounds {
+                levels,
+                offsets,
+                weak_plates: Vec::new(),
+            },
+        ))
     }
 
     // In a current-fed group a controlled voltage can move every node
@@ -1021,13 +1029,15 @@ impl CircuitData {
     }
 
     // A shunted current ramp can drive an ordinary passive RC ladder.
-    // The peak voltage is bounded by |I| / G_return with positive links
-    // and grounded, uncharged plates. Budget the slowest displacement
-    // current too. Keep the full analysis for steps or reversing slopes.
-    fn bounded_norton_ramp(
+    // Its open-circuit voltage bounds every node when the links are
+    // positive and the grounded plates start discharged. For either
+    // drive type, budget C*dV/dt at the slowest ramp as well.
+    fn passive_ramp_loads(
         &self,
         excitation: Excitation<'_>,
         max: Value,
+        local: &[LocalConductance],
+        bounds: &mut VoltageBounds,
         abort: &dyn AbortSignal,
     ) -> Result<bool, SimulationError> {
         use crate::engine::periodic_capability::PeriodicDeviceFamily as Family;
@@ -1039,32 +1049,51 @@ impl CircuitData {
         else {
             return Ok(false);
         };
-        let loads = &self.current_sources;
-        let [
-            Some(SourceSpec::Pwl {
-                points,
-                repeat_from: None,
-                delay,
-            }),
-        ] = loads.source_specs.as_slice()
+        let v = &self.voltage_sources;
+        let i = &self.current_sources;
+        let (spec, p, n, is_voltage) = match (v.source_specs.as_slice(), i.source_specs.as_slice())
+        {
+            ([], [Some(s)])
+                if i.dc_multipliers.is_empty() && i.dc_values[0] == 0. && local.is_empty() =>
+            {
+                (s, i.node_pos[0], i.node_neg[0], false)
+            }
+            ([Some(s)], [])
+                if v.dc_values[0] == 0.
+                    && !self.capacitors.is_empty()
+                    && bounds.levels.is_empty() =>
+            {
+                (s, v.node_pos[0], v.node_neg[0], true)
+            }
+            _ => return Ok(false),
+        };
+        let SourceSpec::Pwl {
+            points,
+            repeat_from: None,
+            delay,
+        } = spec
         else {
             return Ok(false);
         };
-        let (p, n) = (loads.node_pos[0], loads.node_neg[0]);
         let [(first, 0.), .., (_, peak)] = points.as_slice() else {
             return Ok(false);
         };
         if (p != 0 && n != 0)
-            || loads.dc_values[0] != 0.
-            || !loads.dc_multipliers.is_empty()
             || self.global_shunt_conductance < 0.
             || *delay < 0.
             || *first < 0.
             || *peak == 0.
+            || local.len() != self.vccs.len() + self.behavioral_sources.len()
+            || local.iter().any(|link| link.g <= 0.)
             || Family::ALL.into_iter().any(|f| {
                 !matches!(
                     f,
-                    Family::CurrentSource | Family::Resistor | Family::Capacitor
+                    Family::CurrentSource
+                        | Family::VoltageSource
+                        | Family::Resistor
+                        | Family::Capacitor
+                        | Family::Vccs
+                        | Family::BehavioralSource
                 ) && f.instance_count(self) != 0
             })
         {
@@ -1087,6 +1116,31 @@ impl CircuitData {
             return Ok(false);
         }
         let peak = peak.abs();
+        let caps = &self.capacitors;
+        let mut weak = Vec::new();
+        for (i, stamp) in caps.stamps.iter().enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let (a, b) = (stamp.pp.row, stamp.nn.row);
+            if (a != 0 && b != 0)
+                || caps.capacitances[i] <= 0.
+                || caps.value_expressions[i].is_some()
+                || caps.ic[i].is_some_and(|v| v != 0.)
+            {
+                return Ok(false);
+            }
+            let load = caps.capacitances[i] * (slew / peak);
+            if at_risk(max, load) {
+                if !is_voltage {
+                    return Ok(false);
+                }
+                weak.push((a.max(b), load));
+            }
+        }
+        if is_voltage && weak.is_empty() {
+            return Ok(false);
+        }
         let mut shunt = 0.0_f64;
         for (i, stamp) in self.resistors.stamps.iter().enumerate() {
             if i.is_multiple_of(4096) && abort.is_aborted() {
@@ -1101,19 +1155,11 @@ impl CircuitData {
                 shunt = shunt.max(g);
             }
         }
-        let caps = &self.capacitors;
-        for (i, stamp) in caps.stamps.iter().enumerate() {
-            if i.is_multiple_of(4096) && abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            if (stamp.pp.row != 0 && stamp.nn.row != 0)
-                || caps.capacitances[i] <= 0.
-                || at_risk(max, caps.capacitances[i] * (slew / peak))
-                || caps.value_expressions[i].is_some()
-                || caps.ic[i].is_some_and(|v| v != 0.)
-            {
-                return Ok(false);
-            }
+        if is_voltage {
+            bounds.levels.resize(self.num_nodes() + 1, 0.);
+            bounds.levels[p.max(n)] = peak;
+            bounds.weak_plates = weak;
+            return Ok(false);
         }
         Ok(shunt > 0. && !at_risk(max, load_scale(0., current_abstol) / (peak / shunt)))
     }
@@ -1162,13 +1208,18 @@ impl CircuitData {
                 min = min.min(link.weak);
             }
         }
-        if max == 0. || (!at_risk(max, min) && self.bounded_norton_ramp(excitation, max, abort)?) {
+        if max == 0. {
             return Ok(());
         }
 
         let mut weakest = Vec::new();
         let mut bounds =
             self.weak_current_loads(excitation, local, max, &mut min, &mut weakest, abort)?;
+        if (!at_risk(max, min) || self.current_sources.is_empty())
+            && self.passive_ramp_loads(excitation, max, local, &mut bounds, abort)?
+        {
+            return Ok(());
+        }
         let mut contacts = self.generated_load_contacts(
             excitation,
             !bounds.levels.is_empty(),
@@ -1187,6 +1238,7 @@ impl CircuitData {
         let VoltageBounds {
             mut levels,
             offsets,
+            weak_plates,
         } = bounds;
         weakest.resize(group.len(), Value::INFINITY);
         let mut join = |p: usize, n: usize, resistive: bool| {
@@ -1299,6 +1351,14 @@ impl CircuitData {
             let id = group[node];
             if id != 0 {
                 levels[id] += drop;
+            }
+        }
+        // Only a group that the ramp actually reaches can lose a
+        // displacement current in its common-mode voltage.
+        for (node, load) in weak_plates {
+            let id = group[node];
+            if id != 0 && levels[id] > 0. {
+                weakest[id] = weakest[id].min(load);
             }
         }
         // A link either joins one group to a held terminal (group zero)

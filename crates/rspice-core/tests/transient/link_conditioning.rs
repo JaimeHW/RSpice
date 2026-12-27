@@ -232,6 +232,36 @@ fn passive_voltage_bounds_stop_at_their_own_supply() {
 }
 
 #[test]
+fn a_small_ramp_preserves_displacement_current_above_abstol() {
+    // 1 V/ms into 1.2 fF draws 1.2 pA. At 0.9 V the 250 micro-ohm
+    // drop is 3e-16 V. Subtracting rounded nodal voltages loses 11%.
+    for link in [
+        "R1 rail z 250u",
+        "G1 rail z rail z 4k",
+        "B1 rail z I=4000*V(rail,z)",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "small ramp\nV1 rail 0 PWL(0 0 1m 1)\n{link}\nC1 z 0 1.2f\n\
+             Ra off1 off2 250u\nRb off2 0 1k\nCa off1 0 1e-29\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        assert!(
+            engine
+                .build_circuit(&deck)
+                .unwrap()
+                .get_branch_by_name("Ra")
+                .is_none()
+        );
+        let trace = engine.run_tran(&deck, 0.9e-3, 1e-5).unwrap();
+        for name in [&link[..2], "C1"] {
+            let i = trace.try_branch_current_waveform_named(name).unwrap();
+            assert!((i.last().unwrap() - 1.2e-12).abs() < 1e-18, "{link} {name}");
+        }
+    }
+}
+
+#[test]
 fn a_series_stack_can_cross_the_current_budget_together() {
     // Each ramp alone moves a one-ohm conductor by less than ABSTOL
     // per ulp. The series combination needs the extra current equation.
