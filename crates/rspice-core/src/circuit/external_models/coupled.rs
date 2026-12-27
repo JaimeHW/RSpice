@@ -522,7 +522,7 @@ impl<'a> XspiceDigitalParticipant<'a> {
     /// the solver.
     ///
     /// This is the mixed half's rule, on the other kernel's queue:
-    /// `xspice::verilog::mixed::shared::MixedDigitalCoordinator::activation_was_reachable`
+    /// `xspice::verilog::mixed::check_activation_landing`
     /// and `MixedSignalHost::begin_trial_with_integration_rules`' contract
     /// state it for HDL activations, against the same floor
     /// `CircuitScheduler::set_analog_step_floor` stores for both. A zero

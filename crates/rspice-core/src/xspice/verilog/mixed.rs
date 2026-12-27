@@ -211,6 +211,29 @@ fn hdl_tick(
     rule(at).map_err(DigitalRunError::from)
 }
 
+/// A missed activation needs room for its own timepoint on both sides.
+/// A tick inside the floor after the accepted point cannot be reached. A
+/// tick inside the floor before this trial shares its landing with a later
+/// event, just as a coupled code-model event does. The queue still runs
+/// every activation at its own tick, including ticks with identical seconds.
+fn check_activation_landing(
+    scheduled_seconds: f64,
+    accepted_seconds: f64,
+    trial_seconds: f64,
+    floor: f64,
+) -> Result<(), MixedSignalError> {
+    if scheduled_seconds < trial_seconds
+        && (!floor.is_finite() || floor <= 0.0 || scheduled_seconds - accepted_seconds >= floor)
+        && !crate::numerics::integration::coincides_before(scheduled_seconds, trial_seconds, floor)
+    {
+        return Err(MixedSignalError::MissedDigitalBreakpoint {
+            scheduled_seconds,
+            trial_seconds,
+        });
+    }
+    Ok(())
+}
+
 /// Which half of a boundary a reported bit came from.
 ///
 /// A deck node can carry both: one module drives it through a D/A converter while
@@ -3948,8 +3971,9 @@ impl MixedSignalHost {
     /// that window coalesces onto one analog timepoint. A `` `timescale
     /// 1ps/1fs `` clock, a sub-picosecond `#delay` chained onto an A/D
     /// crossing, and two activations inside one breakpoint tolerance all land
-    /// this way. [`MixedSignalError::MissedDigitalBreakpoint`] is kept for an
-    /// activation the stepper had a legal interval to and skipped anyway.
+    /// this way. Likewise, an activation less than one floor before a later
+    /// landing shares that landing. [`MixedSignalError::MissedDigitalBreakpoint`]
+    /// is kept for an activation the stepper could land on separately.
     #[allow(clippy::too_many_arguments)]
     #[doc(hidden)]
     pub fn begin_trial_with_integration_rules(
@@ -4014,25 +4038,12 @@ impl MixedSignalHost {
                 .resolution
                 .ticks_to_seconds(next)
                 .map_err(DigitalRunError::from)?;
-            // An activation the stepper had a legal interval to and stepped
-            // over is a lost breakpoint. One closer to the accepted analog
-            // time than the solver's hard minimum is not reachable at all, so
-            // it is landed on this timepoint instead of ending the run: the
-            // queue below drains to this trial's tick in tick order, which is
-            // where the activation keeps its exact time and its ordering.
-            // A trial at the activation's own seconds has landed on it, even
-            // where those seconds are a later tick's too and floor to it.
-            let floor = self.analog_step_floor();
-            if scheduled_seconds < time_seconds
-                && (!floor.is_finite()
-                    || floor <= 0.0
-                    || scheduled_seconds - self.accepted_analog_time() >= floor)
-            {
-                return Err(MixedSignalError::MissedDigitalBreakpoint {
-                    scheduled_seconds,
-                    trial_seconds: time_seconds,
-                });
-            }
+            check_activation_landing(
+                scheduled_seconds,
+                self.accepted_analog_time(),
+                time_seconds,
+                self.analog_step_floor(),
+            )?;
         }
 
         // Taken before anything in this function can run the discrete half,
@@ -7181,10 +7192,9 @@ endmodule
     /// point — and it also means the refusal can no longer be provoked from a
     /// deck, which is how a guard rots into one that fires on the wrong side.
     /// Both sides of the line are therefore pinned from the module's own
-    /// interface: an activation a whole floor or more after the accepted time
-    /// is a lost breakpoint, and the same activation under a floor wider than
-    /// the interval to it is not a fault at all — no analog time exists between
-    /// the accepted point and it.
+    /// interface. A full step on each side of the activation makes it a
+    /// separate breakpoint. A floor wider than the interval to it leaves no
+    /// analog time between the accepted point and it.
     #[test]
     fn only_an_activation_with_an_interval_to_it_is_a_missed_breakpoint() {
         let (mut host, accepted, due) = a_pending_activation();
@@ -7229,6 +7239,33 @@ endmodule
         )
         .expect("an activation no analog step can reach is landed, not refused");
         host.reject_trial().expect("the trial rolls back");
+    }
+
+    #[test]
+    fn a_rejected_landing_restores_the_tick_just_inside_its_floor() {
+        let (mut host, accepted, due) = a_pending_activation();
+        let past = due + 1.0e-9;
+        let open = |host: &mut MixedSignalHost| {
+            host.begin_trial(
+                past,
+                past - accepted,
+                IntegrationCoefficients::inactive(),
+                false,
+                false,
+            )
+        };
+        host.set_analog_step_floor(past - due);
+        assert!(matches!(
+            open(&mut host),
+            Err(MixedSignalError::MissedDigitalBreakpoint { .. })
+        ));
+        host.set_analog_step_floor((past - due).next_up());
+        open(&mut host).unwrap();
+        host.reject_trial().unwrap();
+        assert_eq!(host.next_event_time().unwrap(), Some(due));
+        open(&mut host).unwrap();
+        settle_and_accept(&mut host, &[0.0]);
+        assert_eq!(host.next_event_time().unwrap(), None);
     }
 
     #[test]

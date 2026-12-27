@@ -1307,25 +1307,6 @@ impl MixedDigitalCoordinator {
         EventLattice::new(self.resolution, self.analog_step_floor)
     }
 
-    /// Whether an activation the analog side stepped past was one it could
-    /// have landed on.
-    ///
-    /// A digital tick more than one hard-minimum step after the accepted
-    /// analog time is reachable: the stepper had a legal interval to it and
-    /// did not take it, which is the missed-breakpoint fault this refuses.
-    /// One closer than that is not reachable at all — there is no analog time
-    /// between the accepted point and it — so refusing it would end a run over
-    /// a schedule the analog side is simply too coarse to resolve, which is
-    /// not what Spectre/AMS Designer does with one.
-    fn activation_was_reachable(&self, scheduled_seconds: f64) -> bool {
-        let floor = self.analog_step_floor();
-        if floor <= 0.0 {
-            return true;
-        }
-        let accepted = self.accepted_time.unwrap_or(0.0);
-        scheduled_seconds - accepted >= floor
-    }
-
     /// Open a trial at an analog time.
     ///
     /// # Contract for a schedule finer than the analog resolution
@@ -1336,9 +1317,9 @@ impl MixedDigitalCoordinator {
     /// not refused, whenever that activation is closer to the accepted analog
     /// time than [`Self::set_analog_step_floor`]'s interval: the queue is then
     /// drained to this trial's tick in tick order, and every activation inside
-    /// that window coalesces onto this one analog timepoint. The refusal is
-    /// kept for an activation the stepper could have landed on, because that
-    /// one is a lost breakpoint rather than a resolution limit.
+    /// that window coalesces onto this one analog timepoint. The same holds
+    /// for a tick inside the floor before this landing. A full interval on
+    /// both sides means the stepper missed a separate breakpoint.
     #[doc(hidden)]
     pub fn open_trial(
         &mut self,
@@ -1379,14 +1360,12 @@ impl MixedDigitalCoordinator {
                 .resolution
                 .ticks_to_seconds(next)
                 .map_err(DigitalRunError::from)?;
-            // A trial at the activation's own seconds has landed on it, even
-            // where those seconds are a later tick's too and floor to it.
-            if scheduled_seconds < time && self.activation_was_reachable(scheduled_seconds) {
-                return Err(MixedSignalError::MissedDigitalBreakpoint {
-                    scheduled_seconds,
-                    trial_seconds: time,
-                });
-            }
+            super::check_activation_landing(
+                scheduled_seconds,
+                self.accepted_time.unwrap_or(0.0),
+                time,
+                self.analog_step_floor(),
+            )?;
         }
         // Read before the queue is drained, and reported to the instances by
         // the circuit trial: see `ActiveTrial::scheduled_activation`.

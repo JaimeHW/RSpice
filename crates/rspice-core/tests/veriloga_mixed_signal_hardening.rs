@@ -6308,6 +6308,81 @@ fn a_sub_minimum_toggling_clock_is_bounded_by_its_schedule_and_not_by_the_flip_c
     );
 }
 
+/// A timer 2 fs after the first HDL edge falls inside the 10 fs minimum
+/// step. The next tick still runs at its own digital time. The edge 32 fs
+/// after the first is resolvable and needs its own analog timepoint.
+#[test]
+fn a_timer_and_hdl_edges_share_a_landing_without_losing_ticks() {
+    const TIMER: f64 = 0.010000000000002;
+    const LAST: f64 = 0.010000000000032;
+    let model = ModelFile::new(
+        "tick_landing",
+        r#"`timescale 1fs/1fs
+module tick_landing(count,code,offset,timers);
+  inout count,code,offset,timers;
+  electrical count,code,offset,timers;
+  reg q = 0;
+  integer n, triggers;
+  integer sequence_code = 0, ticks = 0;
+  initial begin
+    #(64'd10000000000000) q=1;
+    #1 q=0;
+    #31 q=1;
+  end
+  always @(q) if ($time>0) begin
+    sequence_code=10*sequence_code+q+1;
+    ticks=ticks+($time-64'd10000000000000);
+  end
+  analog begin
+    @(timer(0.010000000000002)) triggers=triggers+1;
+    @(q) if ($abstime>0) n=n+1;
+    V(count)<+n;
+    V(code)<+sequence_code;
+    V(offset)<+ticks;
+    V(timers)<+triggers;
+  end
+endmodule"#,
+    );
+    let deck = format!(
+        "* HDL activation sharing a timer landing\n.va \"{}\"\n\
+         X1 count code offset timers tick_landing\n.end\n",
+        model.deck_path()
+    );
+    let netlist = Netlist::parse(&deck).unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let (stop, step) = (0.015, 0.001);
+    let (baseline, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[0.005, TIMER],
+            &NoAbort,
+        )
+        .unwrap();
+    assert!(baseline.time.contains(&TIMER));
+    assert!(baseline.time.contains(&LAST));
+    for (node, value) in [
+        ("count", 3.0),
+        ("code", 212.0),
+        ("offset", 33.0),
+        ("timers", 1.0),
+    ] {
+        let index = baseline.node_index_named(node).unwrap();
+        let waveform = baseline.try_voltage_waveform(index).unwrap();
+        assert_eq!(waveform.last(), Some(&value), "{node}");
+    }
+    assert_eq!(scheduled.len(), 2);
+    for point in &scheduled {
+        let saved = through_disk(&point.checkpoint);
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
+            .unwrap();
+        assert_resumes_bit_for_bit(&baseline, &resumed, saved.time);
+    }
+}
+
 /// Three activations 1 fs apart: `q` goes 1 at 1 us, 0 a femtosecond later
 /// and 1 again a femtosecond after that.
 const FEMTOSECOND_GLITCH: &str = "`timescale 1ns/1fs\n\
