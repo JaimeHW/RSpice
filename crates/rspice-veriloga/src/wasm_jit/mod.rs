@@ -229,7 +229,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 86 rebuilds array snapshots, guarded derivatives and angle quotients.
 /// Version 87 rebuilds directional, guarded and scaled derivatives.
 /// Version 88 reuses normalized Boolean operands in the shared CFG lowering.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 88;
+/// Version 89 rebuilds guarded mixed partials and differential readbacks.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 89;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

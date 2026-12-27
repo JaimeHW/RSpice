@@ -627,7 +627,9 @@ use super::*;
 // Version 218 rebuilds typed overrides, driver indices and pre-write derivative guards.
 // Version 219 rebuilds sampled reads, parameter setup, array snapshots and derivatives.
 // Version 220 rebuilds guarded derivatives, timed event conditions and timer setup.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 220;
+// Version 221 separates internal slots and updates packed expressions, timers
+// and small-signal derivatives.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 221;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
