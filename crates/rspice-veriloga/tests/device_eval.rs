@@ -48,6 +48,33 @@ fn nested_stamping_keeps_the_outer_matrix_and_rhs_intact() {
 }
 
 #[test]
+fn boolean_guards_and_real_operands_keep_distinct_truth_conversions() {
+    let fixture = compile(
+        "module guards(p,q); inout p,q; electrical p,q; real x;
+         analog begin
+           x=0;
+           if (V(p)>1 && V(q)>1) x=V(p);
+           I(p)<+sqrt(x)*V(q);
+           I(q)<+!!V(p)+2*!!(V(q)>0)+4*(V(p)&&V(q));
+         end endmodule",
+    );
+    let mut device = fixture.device("guards", &[1, 2]);
+    for (p, q, current, gain, flags) in [
+        (4.0, 3.0, 6.0, 0.75, 7.0),
+        (-2.0, 3.0, 0.0, 0.0, 7.0),
+        (4.0, -3.0, 0.0, 0.0, 5.0),
+        (-0.0, -3.0, 0.0, 0.0, 0.0),
+        (0.125, 0.0, 0.0, 0.0, 1.0),
+    ] {
+        device.update_voltages(&[p, q]);
+        assert_eq!(device.try_evaluate().unwrap(), [current, flags]);
+        let (matrix, rhs) = collect_stamps(&mut device, &[p, q]);
+        assert_eq!(matrix.get(&(0, 0)).copied().unwrap_or(0.0), gain);
+        assert_eq!(rhs.get(&1).copied().unwrap_or(0.0), -flags);
+    }
+}
+
+#[test]
 fn event_readback_preserves_higher_derivatives_without_replaying_the_event() {
     let fixture = compile(
         "module event_readback(p,n); inout p,n; electrical p,n;

@@ -1662,6 +1662,29 @@ impl Lowerer<'_> {
                 op: CfgUnaryOp::FreezeDerivative,
                 input,
             } => self.read(lowered, *input),
+            // Boolean SSA values are already 0.0 or 1.0. Reuse that
+            // representation for double negation and conjunction. A real
+            // operand still needs its own conversion to a truth value.
+            CfgValueKind::Unary {
+                op: CfgUnaryOp::Not,
+                input,
+            } if let CfgValueKind::Unary {
+                op: CfgUnaryOp::Not,
+                input: inner,
+            } = self.function.value(*input).kind
+                && self.function.value(inner).value_type == CfgValueType::Boolean =>
+            {
+                operand(inner)
+            }
+            CfgValueKind::Binary {
+                op: CfgBinaryOp::And,
+                left,
+                right,
+            } if self.function.value(*left).value_type == CfgValueType::Boolean
+                && self.function.value(*right).value_type == CfgValueType::Boolean =>
+            {
+                push(NativeOp::Mul, &[operand(*left)?, operand(*right)?])
+            }
             CfgValueKind::Unary { op, input } => {
                 let input = operand(*input)?;
                 let native = unary_op(*op).ok_or_else(|| {

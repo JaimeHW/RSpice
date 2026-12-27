@@ -132,7 +132,7 @@ the compiler sources.
 
 RSpice 0.1.0 uses
 [canonical IR 222](src/canonical_ir/metadata.rs) and
-[browser JIT ABI 27, emitter 87](src/wasm_jit/mod.rs). For a particular run, record the
+[browser JIT ABI 27, emitter 88](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
 | Source or backend | What it can establish | Checks and limits |
