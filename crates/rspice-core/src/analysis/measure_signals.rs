@@ -4354,7 +4354,7 @@ fn compile_live_measure_state(
                 && crossing.is_none()
                 && lower <= upper
                 && (lower.is_finite() || upper.is_finite())
-                && (axis.windows(2).all(|p| p[0] <= p[1]) || axis.windows(2).all(|p| p[0] >= p[1]));
+                && (axis.is_sorted() || axis.is_sorted_by(|a, b| a >= b));
             LiveMeasureState::Extremum {
                 signal: LiveMeasureOperand::compile(signal, params)?,
                 lower,
