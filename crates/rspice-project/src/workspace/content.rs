@@ -59,6 +59,10 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             // when each view last changed. Printing changes no design.
             hardcopy_receipts: _,
             visualization_documents_changed_at: _,
+            // What earlier compiles said of the sources of a library that is
+            // not read at the moment. Reading the library moves it to the
+            // sources, and the reader edits none of it.
+            library_compiles: _,
             // The session's own marks, which are never written.
             decks_dirty: _,
             project_sources_dirty: _,

@@ -785,6 +785,21 @@ pub struct ProjectSourceBundle {
     library_id: Option<ProjectSourceId>,
 }
 
+/// What the compiles made in one project say of a source: its compile
+/// history and the text a compile last passed. A project keeps it for the
+/// sources of a library read from a folder of its own, whose files hold the
+/// sources alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSourceCompiles {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_validated: Option<ProjectSourceValidationIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    validated: Option<ProjectSourceValidationIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    qualifications: Vec<ProjectSourceQualificationRecord>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProjectSourceQualificationDisposition {
@@ -1330,12 +1345,14 @@ impl ProjectSourceRegistry {
     }
 
     /// Put `source`, read from the file of a library, in the place of what is
-    /// held of it. A source of another cell that has its identity, as one of
-    /// an embedded copy of the library has, is left alone: the one read takes
-    /// an identity of its own, the same each time it is read.
+    /// held of it, and give it what this project's compiles said of it. A
+    /// source of another cell that has its identity, as one of an embedded
+    /// copy of the library has, is left alone: the one read takes an identity
+    /// of its own, the same each time it is read.
     pub fn insert_library_source(
         &mut self,
         mut source: ProjectSourceBundle,
+        compiles: impl FnOnce(ProjectSourceId) -> Option<ProjectSourceCompiles>,
     ) -> Result<(), ProjectSourceError> {
         let taken = |id| {
             self.get_bundle(id)
@@ -1344,7 +1361,13 @@ impl ProjectSourceRegistry {
         if taken(source.id) {
             source.take_library_identity();
         }
-        self.remove_bundle(source.id);
+        let compiled = self
+            .remove_bundle(source.id)
+            .and_then(|held| held.compiles())
+            .or_else(|| compiles(source.id));
+        if let Some(compiled) = compiled {
+            source.take_compiles(compiled);
+        }
         self.insert_bundle(source)
     }
 

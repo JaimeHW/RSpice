@@ -17,7 +17,7 @@ use rspice_design_model::cell_view::CellViewRef;
 use rspice_project_contract::ProjectLibraries;
 use uuid::Uuid;
 
-use super::ProjectWorkspace;
+use super::{LibrarySourceCompiles, ProjectWorkspace};
 
 /// Everything a library folder holds, as its files' contents. Each file's
 /// revision is stamped when it is encoded.
@@ -111,11 +111,25 @@ impl ProjectWorkspace {
     }
 
     /// Take every part of `library` out of the stores: its drawings and
-    /// source bundles. The catalog record is the caller's.
+    /// source bundles. What this project's compiles said of its sources stays
+    /// until the library is read again or [`Self::forget_library_compiles`].
+    /// The catalog record is the caller's.
     pub fn remove_library_parts(&mut self, libraries: &ProjectLibraries, name: &str) {
         let Some(library) = libraries.get_library(name) else {
             return;
         };
+        self.library_compiles
+            .extend(self.project_sources.iter_bundles().filter_map(|source| {
+                source
+                    .cell_views()
+                    .any(|view| view.library == name)
+                    .then(|| source.compiles())
+                    .flatten()
+                    .map(|compiles| {
+                        let library = name.to_owned();
+                        (source.id(), LibrarySourceCompiles { library, compiles })
+                    })
+            }));
         let cells = library.cells.keys().cloned().collect::<Vec<_>>();
         let prefix = format!("{name}/");
         self.schematic_buffers
@@ -130,6 +144,13 @@ impl ProjectWorkspace {
         if released {
             self.project_sources_dirty = true;
         }
+    }
+
+    /// Forget what the compiles of this project said of the sources of
+    /// `library`, which it no longer reads from a folder.
+    pub fn forget_library_compiles(&mut self, library: &str) {
+        self.library_compiles
+            .retain(|_, kept| kept.library != library);
     }
 
     /// Take one cellview's parts out of the stores.
@@ -174,6 +195,8 @@ impl ProjectWorkspace {
         for (file, record) in &image.cellviews {
             self.insert_cell_view_parts(&name, file, record)?;
         }
+        // What is left is of sources its folder holds no more.
+        self.forget_library_compiles(&name);
         Ok(())
     }
 
@@ -189,14 +212,24 @@ impl ProjectWorkspace {
             return Ok(());
         };
         let reference = CellViewRef::new(library, cell, view);
+        let compiled = self
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(reference.clone()))
+            .and_then(|source| Some((source.id(), source.compiles()?)));
         self.remove_cell_view_parts(&reference);
         if let Some(drawing) = &record.drawing {
             self.schematic_buffers
                 .insert(reference.key(), drawing.clone());
         }
         if let Some(source) = &record.source {
+            let kept = &mut self.library_compiles;
             self.project_sources
-                .insert_library_source(source.clone())
+                .insert_library_source(source.clone(), |id| {
+                    compiled
+                        .filter(|(held, _)| *held == id)
+                        .map(|(_, compiles)| compiles)
+                        .or_else(|| kept.remove(&id).map(|kept| kept.compiles))
+                })
                 .map_err(|error| {
                     format!("The source of {} cannot be read: {error}", reference.key())
                 })?;

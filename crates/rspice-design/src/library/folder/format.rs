@@ -312,8 +312,9 @@ pub struct CellViewFile {
     pub view: ViewRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Schematic>,
-    /// Written under the identity the file gives it, whatever the project
-    /// knows it by.
+    /// Written as its author wrote it: what a compile says of it is kept by
+    /// the project that compiled it, so a compile or a run changes no library
+    /// file.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

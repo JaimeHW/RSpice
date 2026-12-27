@@ -40,6 +40,15 @@ pub use reference_preparation::{ProjectReferenceTransaction, reference_from_key}
 pub const MAX_PROJECT_VISUALIZATION_DOCUMENTS: usize = 1_024;
 pub const MAX_PROJECT_HARDCOPY_SOURCE_SETS: usize = 64;
 
+/// What the compiles made in a project say of one source of a library read
+/// from a folder of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibrarySourceCompiles {
+    pub library: String,
+    pub compiles: ProjectSourceCompiles,
+}
+
 /// Project-level workspace state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectWorkspace {
@@ -128,6 +137,12 @@ pub struct ProjectWorkspace {
     /// views are open. An empty registry is not written.
     #[serde(default, skip_serializing_if = "ProjectSourceRegistry::is_empty")]
     pub project_sources: ProjectSourceRegistry,
+    /// What the compiles made in this project say of the sources of each
+    /// library read from a folder of its own, by the source's identity here.
+    /// The library's files never hold it. A library that could not be read
+    /// keeps its own until it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub library_compiles: BTreeMap<ProjectSourceId, LibrarySourceCompiles>,
     /// Runtime dirty state for `decks`: a deck added or removed since the
     /// project was last saved.
     #[serde(default, skip)]
@@ -201,6 +216,7 @@ impl Default for ProjectWorkspace {
             stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary::default(),
             decks: Vec::new(),
             project_sources: ProjectSourceRegistry::default(),
+            library_compiles: BTreeMap::new(),
             decks_dirty: false,
             project_sources_dirty: false,
             project_metadata_dirty: false,

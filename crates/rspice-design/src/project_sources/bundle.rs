@@ -275,6 +275,40 @@ impl ProjectSourceBundle {
         Ok(sequence)
     }
 
+    /// What the compiles made here say of this source, if it was compiled.
+    #[must_use]
+    pub fn compiles(&self) -> Option<ProjectSourceCompiles> {
+        let compiles = ProjectSourceCompiles {
+            root_validated: self.root.validated_identity,
+            validated: self.validated_identity,
+            qualifications: self.qualifications.clone(),
+        };
+        (compiles.root_validated.is_some()
+            || compiles.validated.is_some()
+            || !compiles.qualifications.is_empty())
+        .then_some(compiles)
+    }
+
+    /// Take what the compiles of this project said of the source, unless it
+    /// brings its own. A text that is not the one a compile passed is not
+    /// marked as passed.
+    pub(super) fn take_compiles(&mut self, compiles: ProjectSourceCompiles) {
+        if self.compiles().is_some() {
+            return;
+        }
+        self.root.validated_identity = compiles.root_validated;
+        if !self.root.validation_is_current() {
+            self.root.validated_identity = None;
+        }
+        self.validated_identity = compiles.validated;
+        if !self.validation_is_current() {
+            self.validated_identity = None;
+        }
+        self.qualifications = compiles.qualifications;
+        self.qualifications
+            .retain(|record| record.source_revision <= self.revision.get());
+    }
+
     /// Take an identity of this source's own, kept from its library's file:
     /// one that follows from its cell and the identity the file gives it.
     pub(super) fn take_library_identity(&mut self) {
@@ -287,13 +321,20 @@ impl ProjectSourceBundle {
     }
 
     /// This source as the file of its library holds it: under the identity
-    /// the file gives it.
+    /// the file gives it, and without what one project's compiles said of it.
     #[must_use]
     pub fn library_record(&self) -> Self {
         let mut record = self.clone();
         record.id = self.library_id.unwrap_or(self.id);
         record.library_id = None;
+        record.without_compiles();
         record
+    }
+
+    fn without_compiles(&mut self) {
+        self.root.validated_identity = None;
+        self.validated_identity = None;
+        self.qualifications = Vec::new();
     }
 
     /// This bundle as its author wrote it, without what a compile proved of
@@ -305,9 +346,7 @@ impl ProjectSourceBundle {
     #[must_use]
     pub fn authored_content(&self) -> Self {
         let mut authored = self.clone();
-        authored.root.validated_identity = None;
-        authored.validated_identity = None;
-        authored.qualifications = Vec::new();
+        authored.without_compiles();
         if authored.file.is_some() {
             let on_disk = |path: &str, content: &str| {
                 self.disk_text(path).known == Some(source_text_digest(content))

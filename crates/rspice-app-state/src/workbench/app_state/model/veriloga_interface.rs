@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use rspice_core::PortCarrier;
 use rspice_design::library::metadata::{
     CellParameter, ParameterDeclaration, ParameterRange, ParameterScope, ParameterValueType,
@@ -630,6 +631,24 @@ impl Model {
         };
         if !wrote {
             return outcome;
+        }
+        // The cell takes no edit where its drawings take none; the compile
+        // stands, and the cell keeps the interface it has.
+        if let Some(cause) = self.view_read_only_cause(reference) {
+            return VerilogAInterfaceOutcome::Refused(match cause {
+                ReadOnlyCause::Project => "the project is read-only".to_owned(),
+                ReadOnlyCause::HierarchyReference => {
+                    "the cell is open as a read-only reference".to_owned()
+                }
+                ReadOnlyCause::LockedElsewhere => {
+                    self.view_locked_elsewhere(reference).map_or_else(
+                        || "the cell is being edited elsewhere".to_owned(),
+                        |lock| format!("the cell is being edited by {}", lock.holder()),
+                    )
+                }
+                // Nothing was written then, and the answer says why.
+                ReadOnlyCause::ReadOnlyLibrary => return outcome,
+            });
         }
         let placed = !self
             .cell_instances(&reference.library, &reference.cell, None)

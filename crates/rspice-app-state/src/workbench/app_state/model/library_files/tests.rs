@@ -712,6 +712,88 @@ fn a_waiver_is_refused_where_its_drawing_takes_no_edit() {
     );
 }
 
+/// A project beside the author's that attaches `folder`, read-only as a
+/// library is attached.
+fn attached(scratch: &Scratch, folder: &Path) -> Model {
+    let mut model = project(&scratch.0.join("second").join("design.rspiceproj"));
+    let path = model.library_path_choice(folder).unwrap().stored;
+    model.attach_library(folder, path).unwrap();
+    model
+}
+
+/// Compiling a cell of a read-only library, or a run that compiles it,
+/// changes no file of the library, so the project still saves. What the
+/// compile said is the project's, and is there when the project opens again.
+#[test]
+fn a_compile_changes_no_library_file_and_its_history_is_the_projects() {
+    use crate::workbench::app_state::model::{
+        CompileRecordInputs, compile_project_bundle_receipt, compile_record,
+    };
+
+    let scratch = Scratch::new("compiled");
+    let beside = scratch.0.join("first");
+    let folder = scratch.0.join("libraries").join(LIBRARY);
+    let mut author = project(&beside.join("design.rspiceproj"));
+    with_source_in_a_file(&mut author, &beside);
+    author.move_library_to_folder(LIBRARY, &folder).unwrap();
+
+    let mut reader = attached(&scratch, &folder);
+    let id = source(&reader).id();
+    let receipt = compile_project_bundle_receipt(
+        reader.workspace.content.project.id(),
+        source(&reader),
+        Some("vres"),
+    )
+    .unwrap();
+    let report = receipt.compilation.report();
+    let attempt = compile_record(
+        source(&reader),
+        CompileRecordInputs {
+            report: Some(report),
+            diagnostics: &[],
+            selected_module: Some("vres"),
+            duration: None,
+            trigger: crate::state::ProjectSourceCompileTrigger::Run,
+            passed: true,
+        },
+    )
+    .unwrap();
+    let content = &mut reader.workspace.content;
+    content
+        .append_project_source_qualification(id, attempt)
+        .unwrap();
+    content.project_sources.mark_bundle_validated(id).unwrap();
+    assert!(
+        matches!(
+            reader.publish_compiled_interface(&source_view(), report, false),
+            crate::state::VerilogAInterfaceOutcome::Refused(reason)
+                if reason.contains("read-only")
+        ),
+        "the cell keeps the interface its library gives it"
+    );
+
+    reader.check_library_files();
+    assert_eq!(reader.unsaved_library_files(), []);
+    let mut file = working_file(&reader);
+    assert!(reader.write_library_files(&mut file).is_empty());
+    let text =
+        rspice_project::serialize_project_file(&file.without_referenced_libraries()).unwrap();
+    let mut again: ProjectFile = serde_json::from_str(&text).unwrap();
+    again.workspace.project.path = reader.workspace.content.project.path.clone();
+    let _ = reader.read_referenced_libraries(&mut again);
+    let read = again
+        .workspace
+        .project_sources
+        .get_bundle(id)
+        .expect("the library's source");
+    assert!(read.validation_is_current());
+    assert_eq!(read.qualifications(), source(&reader).qualifications());
+    assert!(again.workspace.library_compiles.is_empty());
+
+    reader.detach_library(LIBRARY).unwrap();
+    assert!(reader.workspace.content.library_compiles.is_empty());
+}
+
 /// Reading a library never touches a source of another: beside an embedded
 /// copy of it, renamed and edited, the library's own source is read under an
 /// identity of its own, and its folder has nothing to be written.

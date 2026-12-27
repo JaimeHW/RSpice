@@ -1105,6 +1105,7 @@ impl Model {
                 .remove_library_parts(&self.library_manager, library);
             self.library_manager.remove_library(library);
         }
+        self.workspace.content.forget_library_compiles(library);
         self.library_manager.remove_reference(library);
         self.library_files.remove(library);
     }
