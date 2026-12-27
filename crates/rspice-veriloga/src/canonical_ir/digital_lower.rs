@@ -491,7 +491,10 @@ fn lower_with_analog_variables(
         precision_exponent: digital.instances.iter().fold(
             precision(digital.time_scale, digital.compilation_precision),
             |finest, instance| {
-                finest.min(precision(instance.time_scale, instance.compilation_precision))
+                finest.min(precision(
+                    instance.time_scale,
+                    instance.compilation_precision,
+                ))
             },
         ),
     };

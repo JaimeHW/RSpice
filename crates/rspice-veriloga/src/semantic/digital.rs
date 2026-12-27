@@ -4351,7 +4351,10 @@ impl SemanticAnalyzer {
                 let object = position == 0 && call.is_object_query();
                 if object
                     && let Expression::Identifier(id) = argument
-                    && self.sv_types.as_ref().is_some_and(|types| types.aliases.contains_key(&id.name))
+                    && self
+                        .sv_types
+                        .as_ref()
+                        .is_some_and(|types| types.aliases.contains_key(&id.name))
                 {
                     continue;
                 }
