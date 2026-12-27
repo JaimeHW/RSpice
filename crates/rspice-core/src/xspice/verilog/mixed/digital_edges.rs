@@ -189,10 +189,7 @@ impl AnalogEdgeLatch {
             if watched & edge_bit(event) == 0 {
                 continue;
             }
-            let term = DigitalSensitivityTerm {
-                signal,
-                edge: event.edge(),
-            };
+            let term = DigitalSensitivityTerm::whole(signal, event.edge());
             let seen = match values {
                 TransitionValues::FourState { previous, next } => {
                     term_is_satisfied(&term, previous, next)

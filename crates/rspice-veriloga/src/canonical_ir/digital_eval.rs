@@ -1561,7 +1561,10 @@ pub fn term_is_satisfied(
 ) -> bool {
     match term.edge {
         Some(edge) => classify_edge(previous.bit(0), next.bit(0)) == Some(edge),
-        None => previous != next,
+        None => match term.bits {
+            None => previous != next,
+            Some((start, end)) => previous.differs_in(next, start, end),
+        },
     }
 }
 
@@ -4023,10 +4026,10 @@ mod tests {
                     result: ValueId::from(1usize),
                 }],
                 terminator: CfgTerminator::Wait {
-                    wait: DigitalWait::Event(vec![DigitalSensitivityTerm {
-                        signal: DigitalSignalId::from(0usize),
-                        edge: None,
-                    }]),
+                    wait: DigitalWait::Event(vec![DigitalSensitivityTerm::whole(
+                        DigitalSignalId::from(0usize),
+                        None,
+                    )]),
                     resume: BlockId::from(1usize),
                     resume_args: Vec::new(),
                 },
@@ -4182,10 +4185,10 @@ mod tests {
     /// 1364-2005 section 9.7.2 — the other bits may do anything.
     #[test]
     fn an_edge_term_watches_the_least_significant_bit() {
-        let term = DigitalSensitivityTerm {
-            signal: DigitalSignalId::from(0usize),
-            edge: Some(DigitalEdge::Posedge),
-        };
+        let term = DigitalSensitivityTerm::whole(
+            DigitalSignalId::from(0usize),
+            Some(DigitalEdge::Posedge),
+        );
         assert!(term_is_satisfied(&term, &value("0000"), &value("1111")));
         assert!(term_is_satisfied(&term, &value("1110"), &value("0001")));
         // The LSB did not move, however much the rest of the word did.
@@ -4197,15 +4200,33 @@ mod tests {
     /// combinational process.
     #[test]
     fn a_level_term_fires_on_any_change_and_not_on_a_rewrite() {
-        let term = DigitalSensitivityTerm {
-            signal: DigitalSignalId::from(0usize),
-            edge: None,
-        };
+        let term = DigitalSensitivityTerm::whole(DigitalSignalId::from(0usize), None);
         assert!(term_is_satisfied(&term, &value("00"), &value("01")));
         assert!(term_is_satisfied(&term, &value("01"), &value("0x")));
         assert!(term_is_satisfied(&term, &value("0x"), &value("0z")));
         assert!(!term_is_satisfied(&term, &value("01"), &value("01")));
         assert!(!term_is_satisfied(&term, &value("0x"), &value("0x")));
+    }
+
+    #[test]
+    fn selected_terms_ignore_changes_outside_their_range_and_compare_both_planes() {
+        let term = DigitalSensitivityTerm {
+            signal: DigitalSignalId::from(0usize),
+            edge: None,
+            bits: Some((1, 3)),
+        };
+        for (before, after, wakes) in [
+            ("0000", "1001", false),
+            ("0xz0", "zxzx", false),
+            ("0000", "0100", true),
+            ("0000", "00z0", true),
+            ("00x0", "00z0", true),
+        ] {
+            assert_eq!(
+                term_is_satisfied(&term, &value(before), &value(after)),
+                wakes
+            );
+        }
     }
 
     /// A list only answers for the signal that changed.
@@ -4214,14 +4235,8 @@ mod tests {
         let clock = DigitalSignalId::from(0usize);
         let reset = DigitalSignalId::from(1usize);
         let terms = [
-            DigitalSensitivityTerm {
-                signal: clock,
-                edge: Some(DigitalEdge::Posedge),
-            },
-            DigitalSensitivityTerm {
-                signal: reset,
-                edge: Some(DigitalEdge::Negedge),
-            },
+            DigitalSensitivityTerm::whole(clock, Some(DigitalEdge::Posedge)),
+            DigitalSensitivityTerm::whole(reset, Some(DigitalEdge::Negedge)),
         ];
         assert!(any_term_is_satisfied(
             &terms,

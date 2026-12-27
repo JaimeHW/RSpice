@@ -2601,7 +2601,7 @@ fn lower_continuous_assign(
     let terms: Vec<DigitalSensitivityTerm> = reads
         .into_iter()
         .flat_map(|name| lowerer.read_dependencies(&name))
-        .map(|signal| DigitalSensitivityTerm { signal, edge: None })
+        .map(|signal| DigitalSensitivityTerm::whole(signal, None))
         .collect();
 
     let static_sensitivity = if terms.is_empty() {
@@ -5510,11 +5510,11 @@ impl ProcessLowerer<'_> {
                                             it only inside @(...) statements"),term.span);
                     }
                     return self.arrays[&signal].storage.cell_range().expect("validated occurrence array")
-                        .map(|signal| DigitalSensitivityTerm { signal: DigitalSignalId::new(signal), edge: None }).collect();
+                        .map(|signal| DigitalSensitivityTerm::whole(DigitalSignalId::new(signal), None)).collect();
                 }
-                vec![DigitalSensitivityTerm { signal, edge: term.edge.map(|edge| match edge {
+                vec![DigitalSensitivityTerm::whole(signal, term.edge.map(|edge| match edge {
                     EdgeKind::Posedge => DigitalEdge::Posedge, EdgeKind::Negedge => DigitalEdge::Negedge,
-                }) }]
+                }))]
             }).collect(),
             crate::ast::Sensitivity::Implicit => {
                 let terms = guarded.map(|statement| self.scoped_read_dependencies(statement))
@@ -5522,7 +5522,7 @@ impl ProcessLowerer<'_> {
                 // An implicit empty read set suspends indefinitely. This is
                 // still a wait: a containing scope can be disabled.
                 terms.into_iter()
-                    .map(|signal| DigitalSensitivityTerm { signal, edge: None })
+                    .map(|signal| DigitalSensitivityTerm::whole(signal, None))
                     .collect()
             }
         }

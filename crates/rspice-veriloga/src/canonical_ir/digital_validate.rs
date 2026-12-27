@@ -712,6 +712,11 @@ impl CanonicalDigitalPlan {
                 .any(|term| term.edge.is_some() && self.signal(term.signal).unwrap().kind.is_real())
             {
                 Err(error("digital edge sensitivity requires integral storage"))
+            } else if terms
+                .iter()
+                .any(|term| !term.valid_selection(self.signal(term.signal).unwrap()))
+            {
+                Err(error("digital sensitivity selects an invalid bit range"))
             } else {
                 Ok(())
             }

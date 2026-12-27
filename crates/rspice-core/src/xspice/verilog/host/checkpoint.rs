@@ -1383,14 +1383,8 @@ endmodule
                 host.slots.push(ProcessSlot::start(0));
             }
             let terms = vec![
-                DigitalSensitivityTerm {
-                    signal: a,
-                    edge: None,
-                },
-                DigitalSensitivityTerm {
-                    signal: b,
-                    edge: None,
-                },
+                DigitalSensitivityTerm::whole(a, None),
+                DigitalSensitivityTerm::whole(b, None),
             ];
             host.subscribe(index, &terms);
             host.slots[index].status = ProcessStatus::AwaitingEvent(terms);

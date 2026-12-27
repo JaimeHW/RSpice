@@ -343,6 +343,26 @@ pub struct DigitalSensitivityTerm {
     pub signal: DigitalSignalId,
     /// `None` is level-sensitive: any value change triggers it.
     pub edge: Option<DigitalEdge>,
+    /// Half-open positions from the LSB for a statically selected read
+    /// in `always_comb` or `always_latch`. Omitted for whole signals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bits: Option<(u32, u32)>,
+}
+
+impl DigitalSensitivityTerm {
+    pub const fn whole(signal: DigitalSignalId, edge: Option<DigitalEdge>) -> Self {
+        Self {
+            signal,
+            edge,
+            bits: None,
+        }
+    }
+
+    pub(crate) fn valid_selection(&self, signal: &DigitalSignal) -> bool {
+        self.bits.is_none_or(|(start, end)| {
+            self.edge.is_none() && !signal.kind.is_real() && start < end && end <= signal.width
+        })
+    }
 }
 
 /// One computed event expression, evaluated at registration and input changes.

@@ -1394,10 +1394,7 @@ fn add_copy_process(
     builder.set_terminator(
         entry,
         CfgTerminator::Wait {
-            wait: DigitalWait::Event(vec![DigitalSensitivityTerm {
-                signal: source,
-                edge: None,
-            }]),
+            wait: DigitalWait::Event(vec![DigitalSensitivityTerm::whole(source, None)]),
             resume: entry,
             resume_args: Vec::new(),
         },

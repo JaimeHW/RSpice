@@ -452,6 +452,32 @@ impl FourStateValue {
         }
     }
 
+    /// Compare an already normalized sensitivity range without extracting
+    /// or allocating temporary vectors. Both X and Z transitions matter.
+    pub(super) fn differs_in(&self, other: &Self, start: u32, end: u32) -> bool {
+        if start >= end || end > self.width.min(other.width) {
+            return false;
+        }
+        let first = start / PLANE_WORD_BITS;
+        let last = (end - 1) / PLANE_WORD_BITS;
+        let (a, b) = self.plane_words();
+        let (c, d) = other.plane_words();
+        for word in first..=last {
+            let i = word as usize;
+            let mut diff = (a[i] ^ c[i]) | (b[i] ^ d[i]);
+            if word == first {
+                diff &= u32::MAX << (start % PLANE_WORD_BITS);
+            }
+            if word == last {
+                diff &= u32::MAX >> ((PLANE_WORD_BITS - end % PLANE_WORD_BITS) % PLANE_WORD_BITS);
+            }
+            if diff != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
     fn plane_words_mut(&mut self) -> (&mut [u32], &mut [u32]) {
         match &mut self.planes {
             Planes::Inline { aval, bval } => (aval.as_mut_slice(), bval.as_mut_slice()),

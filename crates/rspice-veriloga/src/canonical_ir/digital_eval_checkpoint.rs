@@ -768,6 +768,9 @@ impl<'a> DigitalCheckpointReader<'a> {
                     if signal.kind.is_real() && term.edge.is_some() {
                         return Err(invalid("edge subscription names a real signal"));
                     }
+                    if !term.valid_selection(signal) {
+                        return Err(invalid("event subscription selects an invalid bit range"));
+                    }
                 }
                 DigitalWaitRequest::Event(terms.clone())
             }
