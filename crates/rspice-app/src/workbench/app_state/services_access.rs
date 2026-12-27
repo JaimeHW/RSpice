@@ -302,6 +302,12 @@ fn revert_cell_view(
             }
             if project_lifecycle::revert_cell_view_sources(&mut state.model, baseline, reference)? {
                 state.code.source_editing.veriloga = Default::default();
+                // What a source kept in files was saved as is what its files
+                // hold, which may have changed since the project was saved.
+                rspice_app_code::workbench::documents::source_editing::read_veriloga_files(
+                    &mut state.model,
+                    &mut state.code.source_editing,
+                );
             }
         }
     }

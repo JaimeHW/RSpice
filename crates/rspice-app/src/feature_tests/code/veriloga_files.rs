@@ -5,11 +5,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::workbench::RSpiceApp;
-use crate::workbench::app_state::services_access::restore_checkpoint_in_place;
+use crate::workbench::app_state::services_access::{restore_checkpoint_in_place, revert_document};
 use rspice_app_code::workbench::documents::source_editing::read_veriloga_files;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointReason, create, load, publish_recovery_copy,
 };
+use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectDocumentId;
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_state::state::{
     Cell, CellViewRef, ProjectSourceBundle, ProjectSourceOwner, View, ViewType,
@@ -196,4 +197,29 @@ fn an_older_version_opened_beside_its_project_holds_its_own_veriloga_text() {
         "the save asks before it writes over the newer text"
     );
     assert_eq!(kept.on_disk(), newer);
+}
+
+/// Revert gives a source kept in a file what the file holds, and an edit
+/// made after it is saved like any other.
+#[test]
+fn an_edit_after_a_revert_is_saved_to_its_file() {
+    let mut kept = Kept::new("veriloga-reverted");
+    let project = kept.project();
+    kept.restart_with(&project);
+    kept.type_text(&with_line("// given up"));
+    let outside = with_line("// changed in another program");
+    std::fs::write(kept.file(), &outside).expect("the file changes outside");
+    revert_document(
+        &mut kept.app.state,
+        ProjectDocumentId::CellView(kept.view.clone()),
+    )
+    .expect("the view is reverted");
+    assert_eq!(kept.text(), outside);
+
+    let typed = format!("{outside}// typed after\n");
+    kept.type_text(&typed);
+    kept.read_files();
+    assert_eq!(kept.text(), typed);
+    kept.save();
+    assert_eq!(kept.on_disk(), typed);
 }
