@@ -319,20 +319,20 @@ impl Jfet {
         vgd: Value,
         temp: Value,
     ) -> (Value, Value, Value, Value) {
-        let (temp_common, temp_source, temp_drain) = self.resolved_temperatures(temp);
-        let pol = self.jfet_type.polarity();
-        let vgs_int = pol * vgs;
-        let vgd_int = pol * vgd;
-
+        // Both level-2 evaluators resolve TEMP/DTEMP in jfet2_temperature_terms.
         if matches!(self.params.channel_model, JfetChannelModel::ParkerSkellern) {
-            return self.jfet2_gate_junctions(vgs, vgd, temp_common);
+            return self.jfet2_gate_junctions(vgs, vgd, temp);
         }
         if matches!(
             self.params.channel_model,
             JfetChannelModel::XyceModifiedShockley
         ) {
-            return self.xyce_jfet2_gate_junctions(vgs, vgd, temp_common);
+            return self.xyce_jfet2_gate_junctions(vgs, vgd, temp);
         }
+        let (temp_common, temp_source, temp_drain) = self.resolved_temperatures(temp);
+        let pol = self.jfet_type.polarity();
+        let vgs_int = pol * vgs;
+        let vgd_int = pol * vgd;
         if matches!(self.params.channel_model, JfetChannelModel::XyceSydney) {
             let terms = self.xyce_jfet1_temperature_terms_at(temp_common);
             let (igs_internal, ggs) = self.xyce_jfet1_junction_terms(vgs_int, terms);

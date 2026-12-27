@@ -846,6 +846,30 @@ fn jfet2_gate_current_uses_circuit_temperature_like_ngspice46() {
 }
 
 #[test]
+fn jfet2_instance_temperature_is_applied_once_to_noise_bias() {
+    for device in [
+        Jfet::njf("j1", 1, 2, 3).enable_jfet2_model(),
+        Jfet::njf("j1", 1, 2, 3).enable_xyce_jfet2_model(),
+    ] {
+        let bias = |j: &Jfet, ambient| {
+            (
+                j.gate_shot_noise_currents(-0.5, -1.5, ambient),
+                j.calculate(-0.5, 1.0, ambient),
+            )
+        };
+        let hot = bias(&device, 360.15);
+        assert_ne!(hot.0, bias(&device, 300.15).0);
+        for params in [
+            vec![("DTEMP".into(), 60.0)],
+            vec![("TEMP".into(), 87.0), ("DTEMP".into(), -20.0)],
+        ] {
+            let mapped = device.clone().with_instance_params(&params);
+            assert_eq!(bias(&mapped, 300.15), hot, "{params:?}");
+        }
+    }
+}
+
+#[test]
 fn jfet2_common_source_ac_matches_ngspice46() {
     let netlist = Netlist::parse(jfet2_ac_deck()).expect("deck parses");
     let freqs = [1.0e6, 5.05e7, 1.0e8];

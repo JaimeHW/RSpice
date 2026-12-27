@@ -1038,14 +1038,15 @@ impl Jfet {
             JfetChannelModel::XyceSydney => {
                 self.calculate_xyce_sydney_level1(vgs, vds, temp_common)
             }
+            // The level-2 operating-point paths take the ambient temperature.
             JfetChannelModel::XyceModifiedShockley => {
                 let vgd = vgs - vds;
-                let terms = self.xyce_jfet2_operating_terms(vgs, vds, vgd, temp_common);
+                let terms = self.xyce_jfet2_operating_terms(vgs, vds, vgd, temp);
                 (terms.ids, terms.gm, terms.gds)
             }
             JfetChannelModel::ParkerSkellern => {
                 let vgd = vgs - vds;
-                let terms = self.jfet2_operating_terms(vgs, vds, vgd, temp_common);
+                let terms = self.jfet2_operating_terms(vgs, vds, vgd, temp);
                 (terms.ids, terms.gm, terms.gds)
             }
             JfetChannelModel::LegacyMesfet => self.calculate_legacy_mesfet(vgs, vds),
