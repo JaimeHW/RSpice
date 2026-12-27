@@ -703,6 +703,7 @@ struct LocatedInputCrossing {
     element: usize,
     threshold: usize,
     crossing: crate::xspice::LocatedCrossing,
+    roundoff: Value,
 }
 
 /// What a context is configured with before it first evaluates: its port
@@ -1516,13 +1517,15 @@ impl CmContext {
         element: usize,
         threshold: usize,
         crossing: Option<crate::xspice::LocatedCrossing>,
+        roundoff: Value,
     ) {
         let position = self.located_crossings.iter().position(|located| {
             located.element == element && located.threshold == threshold && *located.port == *port
         });
         match (position, crossing) {
             (Some(position), Some(crossing)) => {
-                self.located_crossings[position].crossing = crossing
+                self.located_crossings[position].crossing = crossing;
+                self.located_crossings[position].roundoff = roundoff;
             }
             (Some(position), None) => {
                 self.located_crossings.swap_remove(position);
@@ -1532,6 +1535,7 @@ impl CmContext {
                 element,
                 threshold,
                 crossing,
+                roundoff,
             }),
             (None, None) => {}
         }
@@ -1627,6 +1631,17 @@ impl CmContext {
         element: usize,
         threshold: usize,
     ) -> Option<crate::xspice::LocatedCrossing> {
+        self.located_crossing_with_roundoff(port, element, threshold)
+            .map(|(crossing, _)| crossing)
+    }
+
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn located_crossing_with_roundoff(
+        &self,
+        port: &str,
+        element: usize,
+        threshold: usize,
+    ) -> Option<(crate::xspice::LocatedCrossing, Value)> {
         self.located_crossings
             .iter()
             .find(|located| {
@@ -1634,7 +1649,7 @@ impl CmContext {
                     && located.threshold == threshold
                     && *located.port == *port
             })
-            .map(|located| located.crossing)
+            .map(|located| (located.crossing, located.roundoff))
     }
 
     /// Resolved drive from all other contributors on an inout port. Unlike the

@@ -407,6 +407,28 @@ pub(crate) struct XspiceDigitalParticipant<'a> {
 }
 
 impl<'a> XspiceDigitalParticipant<'a> {
+    fn adc_pwl_source(&self, instance: usize, port: &str, element: usize) -> Option<(usize, f64)> {
+        use crate::xspice::PortConnection;
+        let adc = self.circuit.xspice_instances.get(instance)?;
+        if adc.model_name() != "adc_bridge" {
+            return None;
+        }
+        let (p, n) = match adc.connection(port)? {
+            PortConnection::Analog(node) => (*node, 0),
+            PortConnection::Differential(p, n) => (*p, *n),
+            PortConnection::AnalogVector(nodes) => (*nodes.get(element)?, 0),
+            PortConnection::TypedAnalogVector(inputs) => {
+                inputs.get(element)?.voltage_control_nodes()?
+            }
+            _ => return None,
+        };
+        let sources = &self.bindings.pwl_sources;
+        sources
+            .get(&(p, n))
+            .map(|&i| (i, 1.0))
+            .or_else(|| sources.get(&(n, p)).map(|&i| (i, -1.0)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         circuit: &'a mut CircuitData,
@@ -604,32 +626,14 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
         element: usize,
         at: f64,
     ) -> Option<[(f64, f64); 2]> {
-        use crate::xspice::PortConnection;
-        let adc = self.circuit.xspice_instances.get(instance)?;
-        if adc.model_name() != "adc_bridge" {
-            return None;
-        }
-        let (p, n) = match adc.connection(port)? {
-            PortConnection::Analog(node) => (*node, 0),
-            PortConnection::Differential(p, n) => (*p, *n),
-            PortConnection::AnalogVector(nodes) => (*nodes.get(element)?, 0),
-            PortConnection::TypedAnalogVector(inputs) => {
-                inputs.get(element)?.voltage_control_nodes()?
-            }
-            _ => return None,
-        };
-        let sources = &self.bindings.pwl_sources;
-        if let Some(&i) = sources.get(&(p, n)) {
-            self.circuit.voltage_sources.pwl_interval(i, at)
-        } else {
-            let i = *sources.get(&(n, p))?;
-            Some(
-                self.circuit
-                    .voltage_sources
-                    .pwl_interval(i, at)?
-                    .map(|(t, v)| (t, -v)),
-            )
-        }
+        let (i, sign) = self.adc_pwl_source(instance, port, element)?;
+        Some(
+            self.circuit
+                .voltage_sources
+                .pwl_interval(i, at)?
+                .points
+                .map(|(t, v)| (t, sign * v)),
+        )
     }
 
     fn locate_analog_crossing(
@@ -645,12 +649,21 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
             state,
             threshold,
         });
-        if let Some(converter) = self.circuit.xspice_instances.get_mut(instance)
+        if let Some(converter) = self.circuit.xspice_instances.get(instance)
             && converter.located_crossing_differs(port, element, threshold, crossing)
         {
-            converter
+            let roundoff = crossing
+                .and_then(|root| {
+                    let (i, sign) = self.adc_pwl_source(instance, port, element)?;
+                    self.circuit
+                        .voltage_sources
+                        .pwl_interval(i, root.time)?
+                        .crossing_roundoff(root.time, sign * root.threshold)
+                })
+                .unwrap_or_default();
+            self.circuit.xspice_instances[instance]
                 .make_mut()
-                .set_located_crossing(port, element, threshold, crossing);
+                .set_located_crossing_with_roundoff(port, element, threshold, crossing, roundoff);
         }
     }
 

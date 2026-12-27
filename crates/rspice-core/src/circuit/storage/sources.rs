@@ -764,11 +764,64 @@ macro_rules! shared_source_methods {
     };
 }
 
+#[cfg(feature = "veriloga")]
+pub(crate) struct PwlInterval {
+    pub points: [(Value, Value); 2],
+    authored: [Value; 2],
+    delay: Value,
+    cycle_offset: Value,
+}
+
+#[cfg(feature = "veriloga")]
+impl PwlInterval {
+    /// Low part of a directly imposed crossing clock. Adding a delay or
+    /// cycle offset to the endpoints can move an ADC arrival across
+    /// a half-tick when its propagation delay is added later.
+    pub fn crossing_roundoff(&self, at: Value, threshold: Value) -> Option<Value> {
+        let [(t0, v0), (t1, v1)] = self.points;
+        if (self.delay <= 0.0 && self.cycle_offset == 0.0)
+            || !(threshold > v0.min(v1) && threshold < v0.max(v1))
+        {
+            return None;
+        }
+        let direct = crate::xspice::threshold_crossing::threshold_crossing_time(
+            t1,
+            t0,
+            t1 - t0,
+            v0,
+            v1,
+            threshold,
+        );
+        if at != direct {
+            return None;
+        }
+        let [a, b] = self.authored;
+        let left = (v1 - threshold).abs();
+        let right = (threshold - v0).abs();
+        let residual = rspice_veriloga_runtime::arithmetic::sum_products_ratio(
+            [
+                (a, left),
+                (b, right),
+                (self.delay, left),
+                (self.delay, right),
+                (self.cycle_offset, left),
+                (self.cycle_offset, right),
+                (-at, left),
+                (-at, right),
+            ]
+            .into_iter(),
+            [(left, 1.0), (right, 1.0)].into_iter(),
+        )
+        .ok()?;
+        (residual.abs() <= crate::numerics::integration::clock_resolution(at)).then_some(residual)
+    }
+}
+
 impl VoltageSources {
     /// Endpoints of the affine segment containing a proposed crossing.
     /// At a knot or a repeated boundary the trial samples stay authoritative.
     #[cfg(feature = "veriloga")]
-    pub(crate) fn pwl_interval(&self, source: usize, at: Value) -> Option<[(Value, Value); 2]> {
+    pub(crate) fn pwl_interval(&self, source: usize, at: Value) -> Option<PwlInterval> {
         let crate::netlist::SourceSpec::Pwl {
             points,
             delay,
@@ -788,10 +841,11 @@ impl VoltageSources {
         let i = pwl_segment(points, local, true)?;
         let (t0, v0) = points[i];
         let (t1, v1) = points[i + 1];
+        let authored = [t0, t1];
         // Use the same represented clocks as source breakpoints. Otherwise
         // a repeated ramp gets re-interpolated from rounded trial voltages
         // and simultaneous ADC arrivals can split at an HDL half-tick.
-        let (t0, t1) = if shifted > last {
+        let (t0, t1, cycle_offset) = if shifted > last {
             let (start, period) = crate::numerics::pwl_repeat_geometry(first, last, *repeat_from)?;
             let cycle = ((shifted - local) / period).round();
             let clock = |t| {
@@ -806,12 +860,17 @@ impl VoltageSources {
             if at <= clock(start) || at >= clock(last) {
                 return None;
             }
-            (clock(t0), clock(t1))
+            (clock(t0), clock(t1), period * cycle)
         } else {
-            (t0 + delay, t1 + delay)
+            (t0 + delay, t1 + delay, 0.0)
         };
         let offset = self.steady_offsets.get(source).copied().unwrap_or_default();
-        (t0 < at && at < t1).then_some([(t0, v0 + offset), (t1, v1 + offset)])
+        (t0 < at && at < t1).then_some(PwlInterval {
+            points: [(t0, v0 + offset), (t1, v1 + offset)],
+            authored,
+            delay: *delay,
+            cycle_offset,
+        })
     }
 
     pub fn new() -> Self {

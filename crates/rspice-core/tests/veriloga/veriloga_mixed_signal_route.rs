@@ -6246,6 +6246,28 @@ endmodule
         let bad = result.digital_trace_named("bad").unwrap();
         assert_eq!(bad.len(), 1 + usize::from(skew), "{deck}{bad:?}");
     }
+
+    // The common TD puts the falling arrivals at 30.1625 ns. Splitting
+    // the delays by two femtoseconds really does straddle that half tick.
+    for (fast, slow, skew) in [("125f", "125f", false), ("124f", "126f", true)] {
+        let deck = format!(
+            "* delayed ramps\n.param vcc=2\nV1 0 fast pwl(0 0 20.00075n -2 40n 0) r=0 td={fast}\n\
+             V2 slow 0 pwl(0 0.984375 20.25075n 1.015625 40n 0.984375) r=0 td={slow}\n\
+             AF [fast] [lsb] adcf\nAS [slow] [msb] adcs\n\
+             .model adcf adc_bridge(in_low=1 in_high=1 rise_delay=162p fall_delay=162p)\n\
+             .model adcs adc_bridge(in_low=1 in_high=1 rise_delay=37p fall_delay=37p)\n\
+             X1 msb lsb bad atomic_adc\nRbad bad 0 1k\n.va \"{}\" atomic_adc\n.end\n",
+            model.deck_path()
+        );
+        let result = run(&deck, 120e-9, 5e-9);
+        let fast = result.digital_trace_named("lsb").unwrap();
+        let slow = result.digital_trace_named("msb").unwrap();
+        assert_eq!(fast.len(), 7);
+        assert_eq!(slow.len(), fast.len());
+        for (left, right) in fast.iter().zip(slow).skip(1) {
+            assert_eq!(left.time == right.time, !skew, "{deck}");
+        }
+    }
 }
 
 #[test]

@@ -1934,8 +1934,20 @@ impl XspiceInstance {
         threshold: usize,
         crossing: Option<super::LocatedCrossing>,
     ) {
+        self.set_located_crossing_with_roundoff(port, element, threshold, crossing, 0.0);
+    }
+
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn set_located_crossing_with_roundoff(
+        &mut self,
+        port: &str,
+        element: usize,
+        threshold: usize,
+        crossing: Option<super::LocatedCrossing>,
+        roundoff: Value,
+    ) {
         self.context
-            .set_located_crossing(port, element, threshold, crossing);
+            .set_located_crossing(port, element, threshold, crossing, roundoff);
     }
 
     /// The present value of the connected input `port[element]` itself, in

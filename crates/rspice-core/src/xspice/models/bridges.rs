@@ -341,8 +341,8 @@ fn tracking_input_thresholds(
 /// far side, dated at the crossing. `None` decides by the sample. See
 /// [`crate::xspice::LocatedCrossing`].
 #[cfg(feature = "veriloga")]
-fn located_adc_decision(ctx: &CmContext, index: usize) -> Option<(i64, Value)> {
-    let located = ctx.located_crossing("in", index, 0)?;
+fn located_adc_decision(ctx: &CmContext, index: usize) -> Option<(i64, Value, Value)> {
+    let (located, roundoff) = ctx.located_crossing_with_roundoff("in", index, 0)?;
     if ctx.time < located.time {
         return None;
     }
@@ -351,12 +351,12 @@ fn located_adc_decision(ctx: &CmContext, index: usize) -> Option<(i64, Value)> {
         DigitalState::One => 1,
         _ => -1,
     };
-    Some((state, located.time))
+    Some((state, located.time, roundoff))
 }
 
 /// Without a coupled run there is no root to locate a crossing.
 #[cfg(not(feature = "veriloga"))]
-fn located_adc_decision(_ctx: &CmContext, _index: usize) -> Option<(i64, Value)> {
+fn located_adc_decision(_ctx: &CmContext, _index: usize) -> Option<(i64, Value, Value)> {
     None
 }
 
@@ -412,8 +412,8 @@ fn evaluate_stock_adc_bridge(ctx: &mut CmContext, supply: Option<Value>) -> CmRe
         // delay. A ramp through 0.45 V at 450 ns under a 30 ns maximum step
         // gives the edge at 461.96 ns in both, the accepted point at
         // 460.96 ns plus 1 ns.
-        let (new_state, dated) = located_adc_decision(ctx, index)
-            .unwrap_or_else(|| (adc_bridge_state(v_in, prev, in_low, in_high), ctx.time));
+        let (new_state, dated, roundoff) = located_adc_decision(ctx, index)
+            .unwrap_or_else(|| (adc_bridge_state(v_in, prev, in_low, in_high), ctx.time, 0.0));
 
         if commit_outputs && new_state != prev {
             let val = match new_state {
@@ -425,7 +425,12 @@ fn evaluate_stock_adc_bridge(ctx: &mut CmContext, supply: Option<Value>) -> CmRe
                 adc_bridge_delay_for_transition(dated, prev, new_state, rise_delay, fall_delay);
             // Scheduled from `ctx.time`, so an event dated at an earlier
             // crossing carries the difference in its delay.
-            let delay = if dated == ctx.time {
+            let delay = if roundoff != 0.0 && delay > 0.0 && dated + delay > ctx.time {
+                // Round the source crossing and propagation once, before
+                // the scheduler tests its exact HDL tick boundaries.
+                rspice_veriloga_runtime::arithmetic::exact_sum_div(&[dated, roundoff, delay], 1.0)
+                    - ctx.time
+            } else if dated == ctx.time {
                 delay
             } else {
                 (dated - ctx.time) + delay
@@ -2764,7 +2769,7 @@ mod tests {
                 let mut ctx = ctx.clone();
                 ctx.time = time;
                 ctx.timestep = time - 1.0e-9;
-                ctx.set_located_crossing("in", 0, 0, located);
+                ctx.set_located_crossing("in", 0, 0, located, 0.0);
                 AdcBridge.evaluate(&mut ctx).expect("evaluates the landing");
                 ctx.take_pending_events()
                     .into_iter()
