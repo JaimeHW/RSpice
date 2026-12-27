@@ -124,8 +124,7 @@ fn a_package_cannot_capture_a_callers_variable_or_function() {
         let err = VerilogACompiler::default()
             .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
             .and_then(|unit| unit.compile(Some("m")))
-            .err()
-            .expect("illegal capture")
+            .expect_err("illegal capture")
             .to_string();
         assert!(err.contains("missing") && err.contains("package"), "{err}");
     }
