@@ -73,6 +73,7 @@ const GENERATOR_SOURCE_DIGEST_INPUTS: &[&str] = &[
     "src/analog_tasks.rs",
     "src/array_index.rs",
     "src/array_values.rs",
+    "src/ast",
     "src/ast.rs",
     "src/ast_walk.rs",
     "src/branch_identity.rs",
