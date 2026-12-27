@@ -389,8 +389,17 @@ impl CellFile {
 }
 
 impl CellViewFile {
+    /// A source is text in the library's own file, whatever the file says:
+    /// one kept in a file beside its author's project is no file of this
+    /// library's other readers.
     pub fn decode(bytes: &[u8]) -> Result<Self, LibraryFileError> {
-        decode_checked(bytes)
+        let mut record: Self = decode_checked(bytes)?;
+        if let Some(source) = &mut record.source {
+            source
+                .keep_as_text()
+                .map_err(|error| LibraryFileError::Damaged(error.to_string()))?;
+        }
+        Ok(record)
     }
 }
 

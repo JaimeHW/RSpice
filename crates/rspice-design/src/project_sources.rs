@@ -1176,6 +1176,26 @@ impl ProjectSourceRegistry {
         }
     }
 
+    /// Keep every source a cell view of `library` uses as text; see
+    /// [`ProjectSourceBundle::keep_as_text`]. A library kept in a folder of
+    /// its own holds its sources in its own files, which every project that
+    /// uses it reads, so none of them is in a file beside one project.
+    pub fn keep_library_as_text(&mut self, library: &str) -> Result<(), ProjectSourceError> {
+        let library = canonical_owner_segment(library);
+        let mut candidate = self.clone();
+        for bundle in candidate.bundles.iter_mut() {
+            if bundle.file().is_some()
+                && bundle
+                    .cell_views()
+                    .any(|view| canonical_owner_segment(&view.library) == library)
+            {
+                bundle.keep_as_text()?;
+            }
+        }
+        *self = candidate;
+        Ok(())
+    }
+
     /// Keep each source kept in files where it is when the project moves
     /// from the folder `from` to the folder `to`, as a deck is kept.
     pub fn rebase_files(&mut self, from: Option<&std::path::Path>, to: Option<&std::path::Path>) {
@@ -1345,6 +1365,10 @@ impl ProjectSourceRegistry {
         let mut candidate = self.clone();
         let mut inserted = Vec::with_capacity(originals.len());
         for (bundle, view) in originals {
+            // A copy is text where its cell is, never the original's file.
+            let mut bundle = bundle.clone();
+            bundle.drop_files_not_included();
+            bundle.keep_as_text()?;
             let cloned_files = bundle
                 .files
                 .iter()
@@ -1354,11 +1378,11 @@ impl ProjectSourceRegistry {
                 .collect::<Result<Vec<_>, _>>()?;
             let clone = ProjectSourceBundle::try_new_with_build_profile(
                 ProjectSourceOwner::cell_view(CellViewRef::new(target_library, target_cell, view)),
-                bundle.root.file_name.clone(),
-                bundle.root.content.clone(),
+                bundle.root.file_name,
+                bundle.root.content,
                 cloned_files,
-                bundle.dependencies.clone(),
-                bundle.build_profile.clone(),
+                bundle.dependencies,
+                bundle.build_profile,
             )?;
             inserted.push(clone.id());
             candidate.insert_bundle(clone)?;

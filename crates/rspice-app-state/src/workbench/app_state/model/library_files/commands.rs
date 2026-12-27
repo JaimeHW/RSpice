@@ -179,7 +179,16 @@ impl Model {
             }
             let path = self.library_path_choice(folder)?.stored;
             self.workspace.save_active_schematic(&self.schematic);
+            let before = self.capture_library_place(library);
             let id = uuid::Uuid::new_v4();
+            // The library's folder is where its sources live from now on,
+            // unsaved edits included; a file beside this project is not one
+            // its other readers have.
+            let mut content = self.workspace.content.project_sources.clone();
+            content.keep_library_as_text(library).map_err(|error| {
+                format!("Library '{library}' was not moved, and stays in the project: {error}")
+            })?;
+            let kept = std::mem::replace(&mut self.workspace.content.project_sources, content);
             let image = self
                 .workspace
                 .content
@@ -208,6 +217,7 @@ impl Model {
                 let (encoded, stamp) = match written {
                     Ok(written) => written,
                     Err(error) => {
+                        self.workspace.content.project_sources = kept;
                         if created {
                             let _ = std::fs::remove_dir_all(folder);
                         }
@@ -229,7 +239,6 @@ impl Model {
                     },
                 );
             }
-            let before = self.capture_library_place(library);
             let mut reference = LibraryReference::new(library, path, id);
             reference.mode = if read_only {
                 LibraryMode::ReadOnly

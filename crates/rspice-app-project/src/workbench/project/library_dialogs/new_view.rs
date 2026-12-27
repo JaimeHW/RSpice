@@ -486,13 +486,16 @@ fn create_hdl_cell_view(
             return false;
         }
     };
-    // The source is kept in a file in the project's folder, written now.
+    // The source is kept in a file in the project's folder, written now. A
+    // library in a folder of its own keeps its sources in its own files.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Err(error) = crate::state::workspace::keep_bundle_in_file(
-        &mut bundle,
-        None,
-        cx.model.workspace.content.project.data_root(),
-    ) {
+    if !cx.model.library_manager.is_referenced(library)
+        && let Err(error) = crate::state::workspace::keep_bundle_in_file(
+            &mut bundle,
+            None,
+            cx.model.workspace.content.project.data_root(),
+        )
+    {
         cx.state.new_view_error = Some(error);
         return false;
     }

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::state::{Cell, CellViewRef, View, ViewType};
 use crate::workbench::app_state::design_history::HistoryEffects;
+use rspice_design::library::folder::encode_library_file;
 use rspice_project::ProjectFile;
 
 const LIBRARY: &str = "shared_parts";
@@ -477,4 +478,160 @@ fn an_edit_held_for_a_library_that_cannot_be_read_is_kept_until_it_can_be() {
             .map(String::as_str),
         Some("mine")
     );
+}
+
+const RESISTOR: &str = "module vres(p, n);\nendmodule\n";
+
+fn source_view() -> CellViewRef {
+    CellViewRef::new(LIBRARY, "vres", "veriloga")
+}
+
+fn source_file() -> LibraryFile {
+    LibraryFile::cell_view("vres", &View::new("veriloga", ViewType::VerilogA))
+}
+
+fn source(model: &Model) -> &crate::state::ProjectSourceBundle {
+    model
+        .workspace
+        .content
+        .project_sources
+        .bundle_for_owner(&crate::state::ProjectSourceOwner::cell_view(source_view()))
+        .expect("the cell's source")
+}
+
+/// Add `line` to the cell's source, as typing it does.
+fn type_line(model: &mut Model, line: &str) {
+    let (id, path, text) = {
+        let source = source(model);
+        (
+            source.id(),
+            source.root().logical_path().to_owned(),
+            format!("{}{line}\n", source.root().content()),
+        )
+    };
+    assert!(
+        model
+            .workspace
+            .content
+            .replace_project_source_bundle_file(id, &path, text)
+            .unwrap()
+    );
+}
+
+/// `model` with the library `shared_parts`, one cell of it a Verilog-A
+/// source kept in the file it returns, beside the project.
+fn with_source_in_a_file(model: &mut Model, project_folder: &Path) -> PathBuf {
+    std::fs::create_dir_all(project_folder).unwrap();
+    with_library(model);
+    let mut cell = Cell::new("vres");
+    cell.add_view(View::new("veriloga", ViewType::VerilogA));
+    model
+        .library_manager
+        .get_library_mut(LIBRARY)
+        .unwrap()
+        .add_cell(cell);
+    let mut bundle = crate::state::ProjectSourceBundle::try_new(
+        crate::state::ProjectSourceOwner::cell_view(source_view()),
+        "vres.va",
+        RESISTOR,
+        [],
+        [],
+    )
+    .unwrap();
+    crate::state::workspace::keep_bundle_in_file(&mut bundle, None, Some(project_folder)).unwrap();
+    model
+        .workspace
+        .content
+        .project_sources
+        .insert_bundle(bundle)
+        .unwrap();
+    project_folder.join("vres.va")
+}
+
+/// The source of a library's cell is in the library alone. The file it had
+/// beside its author's project is read no more once the library has a folder
+/// of its own, so what another project saves in the library stays.
+#[test]
+fn a_file_beside_one_project_never_replaces_the_source_a_shared_library_holds() {
+    let scratch = Scratch::new("veriloga");
+    let (beside, folder) = (
+        scratch.0.join("first"),
+        scratch.0.join("libraries").join(LIBRARY),
+    );
+    let mut author = project(&beside.join("design.rspiceproj"));
+    let private = with_source_in_a_file(&mut author, &beside);
+    type_line(&mut author, "// typed, not saved");
+    let embedded = project_bytes(&author);
+    author.move_library_to_folder(LIBRARY, &folder).unwrap();
+    assert_eq!(source(&author).file(), None);
+    assert_eq!(source(&author).root().logical_path(), "vres.va");
+    let with_edit = format!("{RESISTOR}// typed, not saved\n");
+    assert_eq!(source(&author).root().content(), with_edit);
+    step(&mut author, false);
+    assert_eq!(
+        project_bytes(&author),
+        embedded,
+        "Undo keeps the file again"
+    );
+    step(&mut author, true);
+    assert_eq!(source(&author).file(), None);
+
+    let mut colleague = project(&scratch.0.join("second").join("design.rspiceproj"));
+    let path = colleague.library_path_choice(&folder).unwrap().stored;
+    colleague.attach_library(&folder, path).unwrap();
+    colleague
+        .set_library_mode(LIBRARY, LibraryMode::Editable)
+        .unwrap();
+    type_line(&mut colleague, "// theirs");
+    let mut file = working_file(&colleague);
+    assert!(colleague.write_library_files(&mut file).is_empty());
+
+    author.check_library_files();
+    let (reloaded, _) = author
+        .refresh_library_files(&[(LIBRARY.to_owned(), source_file())])
+        .unwrap();
+    assert_eq!(reloaded, 1);
+    // What Compile, Run and an open do, then what Save does.
+    let sources = &mut author.workspace.content.project_sources;
+    let read = crate::state::workspace::read_source_files(sources, Some(&beside));
+    assert!(
+        read.changed.is_empty() && read.problems.is_empty(),
+        "{read:?}"
+    );
+    assert!(
+        crate::state::workspace::write_source_files(sources)
+            .unwrap()
+            .is_empty()
+    );
+    let theirs = format!("{with_edit}// theirs\n");
+    assert_eq!(source(&author).root().content(), theirs);
+    let mut file = working_file(&author);
+    assert!(author.write_library_files(&mut file).is_empty());
+    assert_eq!(
+        file.libraries.reference(LIBRARY).unwrap().files[&source_file()].revision,
+        2,
+        "the author's save has nothing to write"
+    );
+    assert_eq!(std::fs::read_to_string(private).unwrap(), RESISTOR);
+}
+
+/// A library file written with a file beside its author's project named in
+/// it is read as the text it holds.
+#[test]
+fn a_library_file_that_names_its_authors_file_is_read_as_its_text() {
+    let scratch = Scratch::new("veriloga-named");
+    let beside = scratch.0.join("first");
+    let mut author = project(&beside.join("design.rspiceproj"));
+    with_source_in_a_file(&mut author, &beside);
+    let view = View::new("veriloga", ViewType::VerilogA);
+    let mut record = rspice_design::library::folder::CellViewFile::of_view(&view, 1);
+    record.source = Some(source(&author).clone());
+    let bytes = encode_library_file(&record).unwrap().bytes;
+    let read = rspice_design::library::folder::CellViewFile::decode(&bytes)
+        .unwrap()
+        .source
+        .expect("the source is read");
+    assert_eq!(read.file(), None);
+    assert_eq!(read.root().logical_path(), "vres.va");
+    assert_eq!(read.root().content(), RESISTOR);
 }

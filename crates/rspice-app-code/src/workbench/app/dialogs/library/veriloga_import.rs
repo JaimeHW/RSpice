@@ -1050,9 +1050,17 @@ pub fn publish_veriloga_import(
         }
     }
     // A file read from this computer stays a file: the source is read from
-    // it, and saved to it.
+    // it, and saved to it. A library in a folder of its own keeps the text
+    // in its own files instead, which its other readers have too.
     #[cfg(not(target_arch = "wasm32"))]
     let written = keep_in_file(model, &form, &mut bundle, copy.as_ref())?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if model.library_manager.is_referenced(&form.library)
+        && let Err(error) = bundle.keep_as_text()
+    {
+        written.rollback();
+        return Err(error.to_string());
+    }
     let bundle_id = bundle.id();
     if let Err(error) = model.publish_veriloga_cells(&plan, first_is_new, bundle, None) {
         #[cfg(not(target_arch = "wasm32"))]

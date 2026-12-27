@@ -14,6 +14,9 @@
 //! the edit where there is one. A save writes each file whose text is not
 //! the disk's, and refuses one that changed on disk since it was read rather
 //! than write over that change.
+//!
+//! A library kept in a folder of its own holds its sources as text in its
+//! own files, so none of them is read or written here.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

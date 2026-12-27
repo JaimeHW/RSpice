@@ -1048,6 +1048,57 @@ fn a_file_under_an_unsaved_edit_has_changed_only_when_it_holds_a_third_text() {
     assert_eq!(unknown.found(edit, Some(outside)).changed, Some(outside));
 }
 
+/// A source that moves into a library's own files names its files from the
+/// folder that holds them all, and its include folders follow.
+#[test]
+fn a_source_kept_as_text_names_no_folder_of_its_author() {
+    let profile = "include_paths = [\"../headers\"]\nschema = \"rspice.veriloga-build/v1\"\n";
+    let mut bundle = ProjectSourceBundle::try_new_with_build_profile(
+        ProjectSourceOwner::cell_view(CellViewRef::new("shared", "amp", "veriloga")),
+        "C/Users/name/one/amp.va",
+        "`include \"sub/a.inc\"\n`include \"b.inc\"\nmodule amp; endmodule\n",
+        [
+            ProjectSourceFile::try_new("C/Users/name/one/sub/a.inc", "// a\n").unwrap(),
+            ProjectSourceFile::try_new("C/Users/name/headers/b.inc", "// b\n").unwrap(),
+            ProjectSourceFile::try_new(".rspice/build.toml", profile).unwrap(),
+        ],
+        [
+            ProjectSourceDependency::try_new(
+                "C/Users/name/one/amp.va",
+                "C/Users/name/one/sub/a.inc",
+            )
+            .unwrap(),
+            ProjectSourceDependency::try_new(
+                "C/Users/name/one/amp.va",
+                "C/Users/name/headers/b.inc",
+            )
+            .unwrap(),
+            ProjectSourceDependency::try_new("C/Users/name/one/amp.va", ".rspice/build.toml")
+                .unwrap(),
+        ],
+        Some(".rspice/build.toml".to_owned()),
+    )
+    .unwrap();
+    bundle.set_file(Some(std::path::Path::new("amp.va")), None);
+    bundle.keep_as_text().unwrap();
+    assert_eq!(bundle.file(), None);
+    assert_eq!(bundle.root().logical_path(), "one/amp.va");
+    assert_eq!(
+        bundle
+            .files()
+            .iter()
+            .map(ProjectSourceFile::logical_path)
+            .collect::<Vec<_>>(),
+        [".rspice/build.toml", "headers/b.inc", "one/sub/a.inc"]
+    );
+    let profile = bundle.file_content(".rspice/build.toml").unwrap();
+    assert!(
+        profile.contains("include_paths = [\"headers\"]"),
+        "{profile}"
+    );
+    assert!(profile.contains("rspice.veriloga-build/v1"), "{profile}");
+}
+
 /// The files of a project whose folder has another place are found in the
 /// new one, with their unsaved edits.
 #[test]

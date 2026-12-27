@@ -562,12 +562,17 @@ impl Model {
         let (from, to) = ((library, cell), (target_library, new_name));
 
         let mut candidate_sources = self.workspace.content.project_sources.clone();
-        let moved_source_ids =
+        let refused = |error: crate::state::project_sources::ProjectSourceError| {
+            format!("Could not move the cell's project source ownership: {error}")
+        };
+        let moved_source_ids = candidate_sources
+            .move_cell_view_bundles(from, to)
+            .map_err(refused)?;
+        if self.library_manager.is_referenced(target_library) {
             candidate_sources
-                .move_cell_view_bundles(from, to)
-                .map_err(|error| {
-                    format!("Could not move the cell's project source ownership: {error}")
-                })?;
+                .keep_library_as_text(target_library)
+                .map_err(refused)?;
+        }
         let mut candidate_configurations = self.workspace.content.configuration_sets.clone();
         let moved_configuration_roots = candidate_configurations
             .move_cell_roots(from, to)

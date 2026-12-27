@@ -481,6 +481,66 @@ impl ProjectSourceBundle {
         }
     }
 
+    /// Keep this source as text where its cell is, in no file of its own.
+    /// Its files are named from the folder that holds them all, so an
+    /// include still resolves between them and no name says where they were
+    /// on disk; the include folders of its build settings follow.
+    pub fn keep_as_text(&mut self) -> Result<(), ProjectSourceError> {
+        if self.file.is_none() {
+            return Ok(());
+        }
+        let root_folder = self.root.file_name.rsplit_once('/').map(|(root, _)| root);
+        // Read as a table, so what the profile says besides is kept.
+        let profile = self
+            .build_profile
+            .as_deref()
+            .and_then(|path| self.file_content(path))
+            .and_then(|text| toml::from_str::<toml::Table>(text).ok());
+        let include_folders = profile
+            .as_ref()
+            .and_then(|profile| profile.get("include_paths")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .filter_map(|folder| super::logical_include_folder(root_folder, folder))
+            .collect::<Vec<_>>();
+        let top = {
+            let mut top = root_folder.map_or("", |folder| &self.root.file_name[..=folder.len()]);
+            let holds = |top: &str| {
+                self.disk_files()
+                    .map(|(path, _)| path)
+                    .chain(include_folders.iter().map(String::as_str))
+                    .all(|path| path.len() > top.len() && path.starts_with(top))
+            };
+            while !holds(top) {
+                top = top[..top.len() - 1].rfind('/').map_or("", |at| &top[..=at]);
+            }
+            top.to_owned()
+        };
+        let inside = |path: &str| path.strip_prefix(&top).unwrap_or(path).to_owned();
+        let mut candidate = self.clone();
+        if let Some(mut profile) = profile.filter(|_| !include_folders.is_empty())
+            && let Some(path) = candidate.build_profile.clone()
+        {
+            profile.insert(
+                "include_paths".to_owned(),
+                include_folders
+                    .iter()
+                    .map(|folder| toml::Value::String(inside(folder)))
+                    .collect::<Vec<_>>()
+                    .into(),
+            );
+            if let Ok(text) = toml::to_string_pretty(&profile) {
+                candidate.replace_file_content_without_bundle_revision(&path, text)?;
+            }
+        }
+        candidate.file = None;
+        candidate.disk.clear();
+        candidate.rename_files(inside)?;
+        *self = candidate;
+        Ok(())
+    }
+
     /// Give each file the name `renamed` answers, the build profile aside.
     fn rename_files(&mut self, renamed: impl Fn(&str) -> String) -> Result<(), ProjectSourceError> {
         let profile = self.build_profile.as_deref().map(path_key);
@@ -507,6 +567,24 @@ impl ProjectSourceBundle {
         self.invalidate_validation();
         self.canonicalize();
         self.validate()
+    }
+
+    /// The include graph by folded path.
+    fn include_graph(&self) -> BTreeMap<String, Vec<String>> {
+        let mut graph = BTreeMap::<String, Vec<String>>::new();
+        for dependency in &self.dependencies {
+            let (importer, imported) = dependency.canonical_key();
+            graph.entry(importer).or_default().push(imported);
+        }
+        graph
+    }
+
+    /// Drop each file no include reaches, as a source kept in files holds
+    /// one while it has unsaved edits.
+    pub(super) fn drop_files_not_included(&mut self) {
+        let reached = super::reached_files(&path_key(&self.root.file_name), &self.include_graph());
+        self.files
+            .retain(|file| reached.contains(&path_key(&file.logical_path)));
     }
 
     /// Replace a source kept in files with what was read of its files from
