@@ -912,23 +912,32 @@ impl CodeModel for Igbt {
         let static_terminals = device.currents.terminals();
         // d and e are private unknowns. On a short step the same dQ/dt
         // appears in their KCL rows with opposite signs. Sum those rows
-        // algebraically, then express the remaining stiff junction equation
-        // in volts. The diagonal is a fixed Newton row scale for this solve.
+        // algebraically and eliminate e from the sum. Both internal residuals
+        // then measure voltage corrections, even when the redistribution
+        // current in the sum has a large slope. Freeze the two pivots for
+        // this Newton solve; the physical currents and AC rows stay intact.
         let emitter = terminals[EMITTER];
         let diagonal = emitter.slope[VEB] - emitter.slope[VAE];
-        let stiff = dynamic
-            && diagonal.is_finite()
+        let mut scaled = false;
+        if dynamic
+            && diagonal.is_normal()
             && diagonal > 0.0
-            && branches.emitter_drain.slope[VEB] > emitter.slope[VAE].abs();
-        if stiff {
-            terminals[DRAIN] =
-                branches.drain_cathode + branches.drain_gate + branches.emitter_cathode
-                    - branches.anode_emitter;
-            terminals[EMITTER] = emitter / diagonal;
+            && branches.emitter_drain.slope[VEB] > emitter.slope[VAE].abs()
+        {
+            let emitter = emitter / diagonal;
+            let sum = branches.drain_cathode + branches.drain_gate + branches.emitter_cathode
+                - branches.anode_emitter;
+            let drain = sum - emitter * (sum.slope[VEB] - sum.slope[VAE]);
+            let pivot = drain.slope[VDS] - drain.slope[VEB];
+            if pivot.is_normal() && pivot > 0.0 {
+                terminals[DRAIN] = drain / pivot;
+                terminals[EMITTER] = emitter;
+                scaled = true;
+            }
         }
         let rows = TERMINALS.map(|port| ctx.port_node(port).unwrap_or(0).checked_sub(1));
         for (terminal, current) in terminals.iter().enumerate() {
-            let scale = if stiff && terminal == EMITTER {
+            let scale = if scaled && matches!(terminal, DRAIN | EMITTER) {
                 1.0
             } else {
                 law.multiplier

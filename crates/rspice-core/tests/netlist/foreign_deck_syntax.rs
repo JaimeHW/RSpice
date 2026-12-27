@@ -2858,11 +2858,11 @@ fn an_igbt_small_signal_gain_and_input_follow_ltspice() {
 
 #[test]
 fn an_igbt_preserves_current_when_the_base_charge_rides_on_a_high_voltage() {
-    let run = |common: f64, rise: f64| {
+    let run = |common: f64, rise: f64, options: &str| {
         let deck = parse(&format!(
             "Held IGBT\nVc c 0 {}\nVk k 0 {common}\nVg g 0 PWL(0 {} 20n {})\n\
              Z1 c g k n1\n.model n1 NIGBT(AREA=60u AGD=20u VT=4.1 KP=.7 WB=120u TAU=3u TNOM=40)\n\
-             .tran 1n 20n 0 1n\n.end",
+             {options}\n.tran 1n 20n 0 1n\n.end",
             common + 200.0,
             common + 10.0,
             common + 10.0 + rise
@@ -2874,10 +2874,22 @@ fn an_igbt_preserves_current_when_the_base_charge_rides_on_a_high_voltage() {
         }
         *currents.last().unwrap()
     };
-    for rise in [0.0, 0.5] {
-        let reference = run(-200.0, rise);
+    for (rise, options) in [
+        (0.0, ""),
+        (0.5, ""),
+        (
+            0.0,
+            ".options reltol=1e-8 vntol=1e-11 abstol=1e-14 gmin=1e-15",
+        ),
+    ] {
+        let reference = run(-200.0, rise, options);
         assert!(reference < -20.0);
-        assert_close("collector current", run(0.0, rise), reference, 1e-4);
+        assert_close(
+            "collector current",
+            run(0.0, rise, options),
+            reference,
+            1e-4,
+        );
     }
 }
 
