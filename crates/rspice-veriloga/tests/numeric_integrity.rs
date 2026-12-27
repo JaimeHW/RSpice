@@ -1,3 +1,5 @@
+#[path = "support/derivative_cases.rs"]
+mod derivative_cases;
 mod support;
 
 use rspice_veriloga::vm::VmError;
@@ -1005,6 +1007,18 @@ mod derivative_domains {
                     let y = (x - 1.0_f64).sqrt();
                     check(&mut dev, x, y, 0.5 / y, expr);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_derivative_cases() {
+        for (name, body, x, value, gain) in super::derivative_cases::cases() {
+            for extra in ["", "analog I(x)<+absdelay(V(y),1e-6);"] {
+                let source =
+                    format!("module dut(x,y); inout x,y; electrical x,y; {body} {extra} endmodule");
+                let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                check(&mut dev, x, value, gain, name);
             }
         }
     }

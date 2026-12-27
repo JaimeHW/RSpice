@@ -2,6 +2,20 @@
 use super::{generated_parts, indent, runtime_host};
 use std::fmt::Write;
 
+#[path = "../support/derivative_cases.rs"]
+mod derivative_cases;
+
+#[test]
+fn shared_derivative_cases() {
+    let mut devices = Vec::new();
+    let mut main = String::new();
+    for (name, body, x, value, gain) in derivative_cases::cases() {
+        devices.push((name, body));
+        writeln!(main, "check_stamp!({name},{x:?},{value:?},{gain:?});").unwrap();
+    }
+    runtime_host::run_both("shared-derivatives", &host(&devices, &main));
+}
+
 fn host(devices: &[(&str, &str)], main: &str) -> String {
     host_with_module("module dut", devices, main)
 }

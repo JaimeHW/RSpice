@@ -1766,6 +1766,10 @@ fn binary_error(error: wasmparser::BinaryReaderError) -> WasmJitError {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/derivative_cases.rs"]
+mod derivative_cases;
+
+#[cfg(test)]
 #[path = "../../tests/support/nonlinear_branch.rs"]
 mod nonlinear_branch;
 
@@ -7377,6 +7381,16 @@ endmodule
             &result,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn shared_derivative_cases() {
+        for (name, body, x, value, gain) in super::derivative_cases::cases() {
+            let source = format!(
+                "module domains(x,y); inout x,y; electrical x,y; parameter real p=1; {body} endmodule"
+            );
+            check_source_domain(&source, name, x, 1., value, gain);
+        }
     }
 
     #[test]
