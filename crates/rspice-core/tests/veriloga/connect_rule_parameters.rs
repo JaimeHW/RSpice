@@ -1330,6 +1330,38 @@ fn uncoupled_converter_dates_a_moving_band_and_power_threshold() {
     }
 }
 
+/// An XSPICE inverter holds a constant one. The D/A alone must request
+/// a landing where its live supply changes power state. Equality is powered.
+#[test]
+fn uncoupled_dac_changes_power_at_the_rail_crossing() {
+    let directory = TempDirectory::new("tracking-dac");
+    let rules = directory.write(
+        "live.va",
+        "connectrules live;\n    connect a2d #(.vsup(3.3));\n    \
+         connect d2a #(.vsup(vdd), .vsupmin(2.5), .vhi(3.3), .tdelay(5n));\nendconnectrules\n",
+    );
+    for (ramp, edge_ns) in [
+        ("0 3 1u 2", 500.0),
+        ("0 2 1u 3", 500.0),
+        ("0 3 400n 2.5 600n 2.5 1u 2", 600.0),
+        ("0 2 400n 2.5 1u 2.5", 400.0),
+    ] {
+        let deck = format!(
+            "* XSPICE power threshold\n.veriloga \"{rules}\"\n\
+             vdd vdd 0 pwl({ramp})\nvin din 0 0\nrin din 0 1meg\n\
+             ainv din dout inverter\n.model inverter d_inverter\n\
+             rout dout 0 1meg\n.end\n"
+        );
+        let result = run(&deck, 1.0e-6, 70.0e-9);
+        let at = crossing(&result, "dout", 1.65, 0.0);
+        let expected = (edge_ns + 5.0) * 1.0e-9;
+        assert!(
+            (at - expected).abs() < 2.0e-12,
+            "{ramp}: {at:e} vs {expected:e}"
+        );
+    }
+}
+
 /// A supply-tracking A/D declares each band edge as the zero of its own
 /// crossing function. With V(vdd) = 4 V, `vtlo` = vsup/2 tracks to 2 V and
 /// `vthi` = 3 V, and an input held at 2.5 V lies inside the band: the

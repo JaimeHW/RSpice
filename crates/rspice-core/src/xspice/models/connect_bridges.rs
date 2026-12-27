@@ -479,11 +479,32 @@ impl AdcSlots {
     fn supply(self, width: usize) -> usize {
         self.state + 2 * width
     }
+
+    // A bidirectional converter already saves the rail in its D/A power
+    // history, directly after the A/D state. The one-way A/D owns its slot.
+    fn owns_supply(self) -> bool {
+        self.state == 0
+    }
+
+    fn previous_supply(
+        self,
+        ctx: &CmContext,
+        width: usize,
+        supply: Option<Value>,
+    ) -> Option<Value> {
+        supply.map(|now| {
+            if self.owns_supply() {
+                ctx.state_prev(self.supply(width))
+            } else {
+                dac_previous_supply(ctx).unwrap_or(now)
+            }
+        })
+    }
 }
 
 fn init_adc(ctx: &mut CmContext, slots: AdcSlots, width: usize, tracking: bool) {
     ctx.allocate_int_states(width);
-    ctx.allocate_states(slots.supply(width) + usize::from(tracking));
+    ctx.allocate_states(slots.supply(width) + usize::from(tracking && slots.owns_supply()));
     for index in 0..width {
         ctx.set_int_state(index, ADC_UNINITIALIZED_STATE);
         ctx.set_initial_state(slots.state + width + index, NO_BAND_ENTRY);
@@ -507,9 +528,12 @@ fn evaluate_adc(
 ) -> CmResult<()> {
     let commit = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
     let supply = tracking.then(|| tracked_supply(ctx));
-    let previous_supply = supply.map(|_| ctx.state_prev(slots.supply(width)));
+    let previous_supply = slots.previous_supply(ctx, width, supply);
     let (_, _, previous_high) = law.terms(0.0, previous_supply);
-    if commit && let Some(supply) = supply {
+    if commit
+        && slots.owns_supply()
+        && let Some(supply) = supply
+    {
         ctx.set_state(slots.supply(width), supply);
     }
     let off = unpowered(supply, law.supply_min);
@@ -831,7 +855,18 @@ fn power_crossing(
     {
         return None;
     }
-    Some(ChordCrossing::at(ctx, before, after, minimum))
+    let mut crossing = ChordCrossing::at(ctx, before, after, minimum);
+    // Equality is powered. On leaving a plateau downward the edge belongs
+    // to its end, so sample just beyond it before a full step can elapse.
+    if before == minimum {
+        let start = ctx.time_prev;
+        crossing.landing = Some(root_landing(
+            start,
+            start,
+            first_landing_after(start, ctx.coincidence),
+        ));
+    }
+    Some(crossing)
 }
 
 /// Without a coupled run there is no root to locate a crossing.
@@ -994,7 +1029,7 @@ fn adc_candidate_event_time(
     width: usize,
 ) -> Option<Value> {
     let supply = tracking.then(|| tracked_supply(ctx));
-    let previous_supply = supply.map(|_| ctx.state_prev(slots.supply(width)));
+    let previous_supply = slots.previous_supply(ctx, width, supply);
     let (_, _, previous_high) = law.terms(0.0, previous_supply);
     let power = power_crossing(ctx, law.supply_min, previous_supply, supply);
     (0..width)
@@ -1361,8 +1396,8 @@ fn driver_input(ctx: &CmContext, slots: DacSlots, index: usize) -> (DigitalValue
     }
 }
 
-// The supply is common to all drivers. Keep its last accepted side of
-// vsupmin and the instant it changed after both halves' per-element state.
+// The supply is common to all drivers. Keep its last accepted voltage and
+// the instant power changed after both halves' per-element state.
 // The layout must stay valid when a sweep changes tdelay or vsupmin.
 fn init_dac_power(ctx: &mut CmContext, tracking: bool) {
     if tracking {
@@ -1370,10 +1405,22 @@ fn init_dac_power(ctx: &mut CmContext, tracking: bool) {
     }
 }
 
-fn power_event(ctx: &CmContext, off: bool) -> Value {
+// Older checkpoints stored an off flag and a nonnegative timestamp. Negate
+// the timestamp (including zero) to distinguish a voltage from that flag
+// without losing a time bit or changing the two-slot layout.
+fn dac_previous_supply(ctx: &CmContext) -> Option<Value> {
+    let &[voltage, stamp] = ctx.accepted_states().last_chunk()?;
+    stamp.is_sign_negative().then_some(voltage)
+}
+
+fn power_event(ctx: &CmContext, minimum: Value, off: bool) -> Value {
     let base = ctx.accepted_states().len() - 2;
-    if (ctx.state_prev(base) != 0.0) == off {
-        ctx.state_prev(base + 1)
+    let was_off = dac_previous_supply(ctx).map_or_else(
+        || ctx.state_prev(base) != 0.0,
+        |voltage| minimum > 0.0 && voltage < minimum,
+    );
+    if was_off == off {
+        ctx.state_prev(base + 1).abs()
     } else {
         ctx.time
     }
@@ -1425,7 +1472,7 @@ fn dac_drive(
     // crossing while its delay runs, even if the old drive is still ramping.
     let power_changed = target == TARGET_UNPOWERED || accepted.target == TARGET_UNPOWERED;
     let event = if power_changed {
-        let at = power_event(ctx, unpowered);
+        let at = power_event(ctx, law.supply_min, unpowered);
         if unpowered {
             at
         } else {
@@ -1480,12 +1527,15 @@ fn evaluate_dac(
 ) -> CmResult<()> {
     let supply = tracking.then(|| tracked_supply(ctx));
     let commit = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
-    if commit && tracking && law.supply_min > 0.0 {
+    if commit
+        && (law.supply_min > 0.0 || slots.sense.is_some())
+        && let Some(voltage) = supply
+    {
         let off = unpowered(supply, law.supply_min);
-        let at = power_event(ctx, off);
+        let at = power_event(ctx, law.supply_min, off);
         let base = ctx.accepted_states().len() - 2;
-        ctx.set_state(base, if off { 1.0 } else { 0.0 });
-        ctx.set_state(base + 1, at);
+        ctx.set_state(base, voltage);
+        ctx.set_state(base + 1, -at);
     }
     for index in 0..width {
         let drive = dac_drive(ctx, law, slots, index, supply);
@@ -1708,6 +1758,25 @@ impl CodeModel for ConnectDac {
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let Reading { width, law } = Reading::dac(ctx, self.name(), self.tracking)?;
         evaluate_dac(ctx, &law, self.tracking, DAC_SLOTS, width)
+    }
+
+    fn probe_writes_only_outputs(&self) -> bool {
+        self.tracking
+    }
+
+    fn candidate_event_time(&self, ctx: &CmContext) -> Option<Value> {
+        if !self.tracking {
+            return None;
+        }
+        let law = Reading::dac(ctx, self.name(), self.tracking).ok()?.law;
+        power_crossing(
+            ctx,
+            law.supply_min,
+            dac_previous_supply(ctx),
+            Some(tracked_supply(ctx)),
+        )?
+        .landing
+        .filter(|&landing| landing < ctx.time)
     }
 
     fn output_vector_input_partials(

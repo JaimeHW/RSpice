@@ -1134,6 +1134,7 @@ fn a_delayed_power_change_keeps_its_deadline_across_probes_and_restart() {
         let mut ctx = context(model, 1, &params);
         let low = (0.0, 1.0 / 50.0);
         assert_eq!(sample(&mut ctx, 0.0, 0.5, accept), low);
+        assert_eq!(dac_previous_supply(&ctx), Some(0.5));
         let start = 10.0e-9 + delay;
         assert_eq!(sample(&mut ctx, 10.0e-9, 3.3, accept), low);
         assert_eq!(ctx.take_requested_breakpoints(), [start]);
@@ -1143,7 +1144,17 @@ fn a_delayed_power_change_keeps_its_deadline_across_probes_and_restart() {
         assert!(ctx.take_requested_breakpoints().is_empty());
         let mut resumed = context(model, 1, &params);
         resumed.restore_checkpoint_state(&saved).unwrap();
-        for path in [&mut ctx, &mut resumed] {
+        // The earlier two slots held an off flag and a positive timestamp.
+        // Restoring that image still honors the pending delay.
+        let mut legacy = saved;
+        let base = legacy.state.len() - 2;
+        for values in [&mut legacy.state, &mut legacy.state_prev] {
+            values[base] = 0.0;
+            values[base + 1] = 10.0e-9;
+        }
+        let mut older = context(model, 1, &params);
+        older.restore_checkpoint_state(&legacy).unwrap();
+        for path in [&mut ctx, &mut resumed, &mut older] {
             assert_eq!(sample(path, 11.0e-9, 3.3, accept), low);
             assert_eq!(path.take_requested_breakpoints(), [start]);
             assert_eq!(sample(path, start, 3.3, accept), low);
