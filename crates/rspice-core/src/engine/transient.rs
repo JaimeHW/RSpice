@@ -10603,8 +10603,12 @@ impl Engine {
                             // candidate's own and is accepted there, and a
                             // later root is chased on from it. A chord that
                             // converges is left to land on its root.
-                            let model_cut =
-                                (model_root == Some(target)).then_some(candidate_time - target);
+                            // Independent converter chords can also straddle a
+                            // step at the accepted point, e.g. an ideal supply
+                            // turning on under UIC. Give them the same probe.
+                            let is_model_root =
+                                |at| model_root == Some(at) || code_model_event == Some(at);
+                            let model_cut = is_model_root(target).then_some(candidate_time - target);
                             let slow_cut = model_cut
                                 .zip(model_root_last_cut)
                                 .is_some_and(|(cut, last)| cut >= 0.5 * last);
@@ -10629,7 +10633,7 @@ impl Engine {
                             } else {
                                 (target, refinement_dt)
                             };
-                            if model_root == Some(target) {
+                            if is_model_root(target) {
                                 model_root_slow_cuts = if slow_cut {
                                     model_root_slow_cuts.saturating_add(1)
                                 } else {
