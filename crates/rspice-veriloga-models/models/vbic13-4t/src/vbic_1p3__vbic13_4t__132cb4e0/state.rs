@@ -406,7 +406,7 @@ pub struct Instance {
 	pub(crate) event_state_accepted: Box<[f64; 20]>,
 	pub(crate) event_state_candidate: Box<[f64; 20]>,
 	pub(crate) canonical_limit: Box<CanonicalLimitState<14>>,
-	pub(crate) canonical_reactive: Box<[f64; 74]>,
+	pub(crate) canonical_reactive: Box<[f64; 75]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 }
 
@@ -583,7 +583,7 @@ impl Instance {
 	pub const DDT_STATE_COUNT: usize = 13;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([82, 69, 166, 215, 234, 242, 73, 69, 112, 58, 103, 90, 40, 227, 171, 73, 92, 249, 50, 56, 75, 107, 143, 131, 67, 170, 94, 135, 126, 167, 155, 251]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([251, 73, 187, 202, 86, 55, 80, 107, 14, 168, 100, 25, 17, 127, 84, 40, 205, 233, 50, 92, 211, 150, 30, 110, 181, 76, 243, 111, 132, 51, 135, 35]);
 	pub const EVENT_STATE_COUNT: usize = 20;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = true;
 	pub const HB_ADMISSIBLE: bool = true;

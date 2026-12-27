@@ -25,7 +25,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 758];
+		let mut prepared = [0.0; 799];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -63,40 +63,40 @@ impl Instance {
 		let temperature = ctx.temperature();
 		let staged = &prepared[..];
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12])];
-	let B=0f64;let A=1f64;let Gs=staged[500]!=0.0;let H=2f64;let AB=staged[265];
+	let B=0f64;let A=1f64;let Gs=staged[541]!=0.0;let H=2f64;let AB=staged[265];
 	let W=staged[21]!=0.0;let S=staged[228];let F=1e-6f64;let K=1e-38f64;let DU=parameters[2];
 	let AC=1.60219e-19f64;let DV=staged[223];let DW=staged[253];let Bi=staged[264];
 	let Aw=staged[227];let DX=staged[245];let DY=staged[243];let DZ=staged[241];let Bj=staged[284];
 	let Da=staged[296];let Db=staged[235];let Dc=staged[237];let Dd=staged[283];let De=staged[335];
-	let Df=staged[340];let Dg=staged[350];let Dh=staged[353];let AD=staged[528]!=0.0;
+	let Df=staged[340];let Dg=staged[350];let Dh=staged[353];let AD=staged[569]!=0.0;
 	let Di=staged[68];let Dj=staged[222];let E=80f64;let L=5.540622384e34f64;
-	let G=1.804851387e-35f64;let Dk=staged[547]!=0.0;let Dl=staged[239];let Dm=staged[106];
-	let Dn=staged[113];let Do=staged[120];let Gt=staged[580]!=0.0;let Dp=staged[116];
-	let Dq=staged[233];let Dr=staged[636]!=0.0;let Ds=staged[638]!=0.0;let Dt=parameters[458];
+	let G=1.804851387e-35f64;let Dk=staged[588]!=0.0;let Dl=staged[239];let Dm=staged[106];
+	let Dn=staged[113];let Do=staged[120];let Gt=staged[621]!=0.0;let Dp=staged[116];
+	let Dq=staged[233];let Dr=staged[677]!=0.0;let Ds=staged[679]!=0.0;let Dt=parameters[458];
 	let Du=parameters[463];let Dv=parameters[464];let Ax=1e-3f64;let Dw=parameters[67];
-	let U=1e-4f64;let C=0.5f64;let Bk=staged[268];let Ay=staged[273];let Gx=staged[694];
-	let Gz=staged[695];let Dy=staged[47];let D1=4.389473684210526f64;let D2=staged[58];
-	let D3=parameters[100];let X=staged[696]!=0.0;let D4=staged[56];let D6=staged[61];
-	let D7=parameters[102];let D8=staged[59];let HW=staged[697]!=0.0;let EA=staged[71];
-	let EB=staged[69];let ED=staged[73];let EF=staged[77];let Hc=staged[698]!=0.0;let By=staged[83];
+	let U=1e-4f64;let C=0.5f64;let Bk=staged[268];let Ay=staged[273];let Gx=staged[735];
+	let Gz=staged[736];let Dy=staged[47];let D1=4.389473684210526f64;let D2=staged[58];
+	let D3=parameters[100];let X=staged[737]!=0.0;let D4=staged[56];let D6=staged[61];
+	let D7=parameters[102];let D8=staged[59];let HW=staged[738]!=0.0;let EA=staged[71];
+	let EB=staged[69];let ED=staged[73];let EF=staged[77];let Hc=staged[739]!=0.0;let By=staged[83];
 	let Bz=staged[80];let Hd=false;let EG=staged[81];let B2=staged[87];let B3=staged[84];
 	let Hh=false;let EH=staged[85];let AV=staged[103];let EK=staged[104];let Y=1e3f64;
 	let EM=staged[110];let EN=staged[107];let EO=staged[108];let EQ=staged[111];let ES=staged[114];
 	let EU=staged[117];let EV=staged[118];let EY=staged[126];let A5=staged[123];let EZ=staged[124];
 	let Eb=staged[129];let Ec=staged[127];let AW=0.01f64;let Ee=staged[138];let Ef=staged[142];
 	let Eg=staged[146];let Eh=staged[156];let Ei=staged[164];let Ej=staged[168];let Ek=staged[172];
-	let El=staged[176];let En=staged[180];let IQ=staged[699]!=0.0;let IR=staged[700]!=0.0;
-	let O=staged[221];let Ep=parameters[75];let IU=parameters[334];let IW=staged[702];
-	let IZ=staged[703];let Ie=staged[460]!=0.0;let Cc=node_potentials[7];let Cd=node_potentials[5];
+	let El=staged[176];let En=staged[180];let IQ=staged[740]!=0.0;let IR=staged[741]!=0.0;
+	let O=staged[221];let Ep=parameters[75];let IU=parameters[334];let IW=staged[743];
+	let IZ=staged[744];let Ie=staged[503]!=0.0;let Cc=node_potentials[7];let Cd=node_potentials[5];
 	let Ce=node_potentials[6];let Cg=node_potentials[3];let Ih=-1f64;let Ev=staged[230];
-	let Ez=staged[247];let AA=staged[255];let JL=staged[704]!=0.0;let JN=parameters[118];
-	let BE=parameters[513];let FJ=staged[269];let Cr=parameters[27];let Jf=staged[705]!=0.0;
-	let BF=staged[270];let FM=staged[272];let BG=staged[271];let KF=staged[706]!=0.0;
-	let KU=staged[709]!=0.0;let KX=staged[710]!=0.0;let K7=staged[713]!=0.0;let LS=staged[716]!=0.0;
-	let LV=staged[717]!=0.0;let LX=staged[718]!=0.0;let Fy=staged[727]!=0.0;let Fz=staged[352];
-	let F2=parameters[324];let F5=parameters[329];let M2=staged[732]!=0.0;let DO=parameters[460];
-	let GD=parameters[461];let GE=parameters[462];let M6=staged[735];let M8=staged[736]!=0.0;
-	let DQ=1e10f64;let GK=staged[737]!=0.0;let NJ=staged[738]!=0.0;let Ng=staged[746]!=0.0;
+	let Ez=staged[247];let AA=staged[255];let JL=staged[745]!=0.0;let JN=parameters[118];
+	let BE=parameters[513];let FJ=staged[269];let Cr=parameters[27];let Jf=staged[746]!=0.0;
+	let BF=staged[270];let FM=staged[272];let BG=staged[271];let KF=staged[747]!=0.0;
+	let KU=staged[750]!=0.0;let KX=staged[751]!=0.0;let K7=staged[754]!=0.0;let LS=staged[757]!=0.0;
+	let LV=staged[758]!=0.0;let LX=staged[759]!=0.0;let Fy=staged[768]!=0.0;let Fz=staged[352];
+	let F2=parameters[324];let F5=parameters[329];let M2=staged[773]!=0.0;let DO=parameters[460];
+	let GD=parameters[461];let GE=parameters[462];let M6=staged[776];let M8=staged[777]!=0.0;
+	let DQ=1e10f64;let GK=staged[778]!=0.0;let NJ=staged[779]!=0.0;let Ng=staged[787]!=0.0;
 	let Gu=AB/H;
 	let Gv=Du>=Gu;
 	let M7=if Gv{

@@ -28,7 +28,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 91];
+		let mut prepared = [0.0; 94];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -70,18 +70,18 @@ impl Instance {
 	let EU=parameters[1];let BF=staged[0];let BG=node_potentials[3];let C=1f64;let Al=parameters[8];
 	let BI=parameters[68];let Am=parameters[20];let BJ=parameters[80];let BK=parameters[26];
 	let BL=parameters[9];let AP=parameters[78];let BM=parameters[45];let BN=parameters[21];
-	let BO=parameters[81];let Eg=staged[25];let J=0.5f64;let Ei=parameters[43];
+	let BO=parameters[81];let Eg=staged[28];let J=0.5f64;let Ei=parameters[43];
 	let BP=parameters[19];let BR=parameters[64];let BS=parameters[11];let BT=parameters[18];
 	let BV=parameters[69];let BX=parameters[13];let BY=parameters[70];let Ap=parameters[10];
 	let F=parameters[15];let Bb=parameters[22];let AC=parameters[12];let AD=parameters[14];
-	let Ek=staged[26]!=0.0;let Q=parameters[16];let Em=staged[27]!=0.0;let K=parameters[17];
-	let U=parameters[23];let Eo=2f64;let Ep=staged[28]!=0.0;let Er=staged[29]!=0.0;
-	let Et=staged[30]!=0.0;let AY=parameters[65];let Ev=staged[32];let Cz=parameters[47];
-	let C0=parameters[48];let Ay=parameters[50];let E8=staged[33]!=0.0;let C4=parameters[84];
-	let FD=staged[34]!=0.0;let AE=parameters[0];let C6=1.3806503e-23f64;let FQ=staged[49]!=0.0;
-	let FS=staged[50]!=0.0;let FU=staged[52];let FW=staged[53]!=0.0;let FZ=parameters[98];
-	let Fa=staged[54]!=0.0;let C9=parameters[87];let DB=parameters[90];let Fg=staged[55]!=0.0;
-	let DC=parameters[91];let DD=parameters[92];let Fj=staged[58]!=0.0;let B=1f64;let R=-1f64;
+	let Ek=staged[29]!=0.0;let Q=parameters[16];let Em=staged[30]!=0.0;let K=parameters[17];
+	let U=parameters[23];let Eo=2f64;let Ep=staged[31]!=0.0;let Er=staged[32]!=0.0;
+	let Et=staged[33]!=0.0;let AY=parameters[65];let Ev=staged[35];let Cz=parameters[47];
+	let C0=parameters[48];let Ay=parameters[50];let E8=staged[36]!=0.0;let C4=parameters[84];
+	let FD=staged[37]!=0.0;let AE=parameters[0];let C6=1.3806503e-23f64;let FQ=staged[52]!=0.0;
+	let FS=staged[53]!=0.0;let FU=staged[55];let FW=staged[56]!=0.0;let FZ=parameters[98];
+	let Fa=staged[57]!=0.0;let C9=parameters[87];let DB=parameters[90];let Fg=staged[58]!=0.0;
+	let DC=parameters[91];let DD=parameters[92];let Fj=staged[61]!=0.0;let B=1f64;let R=-1f64;
 	let AN=0f64;let I=80f64;let Gj=L6([0f64;6]);
 	let ET=node_potentials[12]-Ai;let Dk=L2([0.0,1f64])-L2([1f64,0.0]);
 	let AA=node_potentials[10]-BD;let AM=L2([0.0,1f64])-L2([1f64,0.0]);let Aj=-AA;let Dl=AM*R;

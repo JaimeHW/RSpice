@@ -21,7 +21,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 110];
+		let mut prepared = [0.0; 121];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -48,22 +48,22 @@ impl Instance {
 		let staged = &prepared[..];
 		let node_potentials = [ctx.node_voltage(self.nodes[0]), ctx.node_voltage(self.nodes[1]), ctx.node_voltage(self.nodes[2]), ctx.node_voltage(self.nodes[3]), ctx.node_voltage(self.nodes[4]), ctx.node_voltage(self.nodes[5]), ctx.node_voltage(self.nodes[6]), ctx.node_voltage(self.nodes[7]), ctx.node_voltage(self.nodes[8]), ctx.node_voltage(self.nodes[9]), ctx.node_voltage(self.nodes[10]), ctx.node_voltage(self.nodes[11]), ctx.node_voltage(self.nodes[12]), ctx.node_voltage(self.nodes[13]), ctx.node_voltage(self.nodes[14]), ctx.node_voltage(self.nodes[15]), ctx.node_voltage(self.nodes[16])];
 	let B=0f64;let AD=parameters[110];let A1=node_potentials[6];let A2=staged[0];let E=0.5f64;
-	let A=1f64;let A3=parameters[34];let CP=staged[109];let CQ=staged[36];let CR=staged[35];
-	let A4=parameters[35];let U=4f64;let CS=staged[43];let AT=parameters[36];let CT=staged[42];
-	let CU=staged[44];let A5=parameters[38];let CV=staged[46];let AU=parameters[39];
-	let CW=staged[45];let CX=staged[47];let CY=staged[57];let CZ=staged[58];let Ca=staged[34];
-	let M=parameters[43];let Cb=staged[33];let Cc=staged[59];let Cd=staged[52];
-	let A6=parameters[83];let Ce=staged[51];let Cf=staged[40];let Cg=staged[41];
-	let A7=parameters[64];let A8=parameters[65];let A9=staged[26]!=0.0;let Ch=staged[50];
-	let Ci=staged[62];let Cj=staged[32];let Ck=staged[48];let Cl=staged[49];let BA=staged[29]!=0.0;
-	let Cm=staged[54];let Cn=staged[53];let Co=staged[69];let Cp=staged[63];let Cq=staged[68];
-	let Cr=staged[31];let Ct=173.14999999999998f64;let Cv=600f64;let BL=parameters[44];
-	let AY=2.4f64;let D=80f64;let S=1.921812f64;let DQ=staged[71]!=0.0;let Di=staged[38];
-	let Dm=staged[39];let Bb=parameters[67];let D2=staged[72]!=0.0;let EC=staged[73]!=0.0;
-	let X=parameters[11];let Bs=staged[74]!=0.0;let ES=staged[75]!=0.0;let K=0.3333333333333333f64;
-	let EX=staged[77];let AQ=1e-20f64;let Eu=staged[78]!=0.0;let E1=staged[79]!=0.0;
-	let FA=staged[80]!=0.0;let FS=staged[87];let FT=node_potentials[9];let FX=staged[88]!=0.0;
-	let FZ=staged[89]!=0.0;let Fc=staged[95];let CF=3.204352924e-19f64;
+	let A=1f64;let A3=parameters[34];let CP=staged[120];let CQ=staged[47];let CR=staged[46];
+	let A4=parameters[35];let U=4f64;let CS=staged[54];let AT=parameters[36];let CT=staged[53];
+	let CU=staged[55];let A5=parameters[38];let CV=staged[57];let AU=parameters[39];
+	let CW=staged[56];let CX=staged[58];let CY=staged[68];let CZ=staged[69];let Ca=staged[45];
+	let M=parameters[43];let Cb=staged[44];let Cc=staged[70];let Cd=staged[63];
+	let A6=parameters[83];let Ce=staged[62];let Cf=staged[51];let Cg=staged[52];
+	let A7=parameters[64];let A8=parameters[65];let A9=staged[37]!=0.0;let Ch=staged[61];
+	let Ci=staged[73];let Cj=staged[43];let Ck=staged[59];let Cl=staged[60];let BA=staged[40]!=0.0;
+	let Cm=staged[65];let Cn=staged[64];let Co=staged[80];let Cp=staged[74];let Cq=staged[79];
+	let Cr=staged[42];let Ct=173.14999999999998f64;let Cv=600f64;let BL=parameters[44];
+	let AY=2.4f64;let D=80f64;let S=1.921812f64;let DQ=staged[82]!=0.0;let Di=staged[49];
+	let Dm=staged[50];let Bb=parameters[67];let D2=staged[83]!=0.0;let EC=staged[84]!=0.0;
+	let X=parameters[11];let Bs=staged[85]!=0.0;let ES=staged[86]!=0.0;let K=0.3333333333333333f64;
+	let EX=staged[88];let AQ=1e-20f64;let Eu=staged[89]!=0.0;let E1=staged[90]!=0.0;
+	let FA=staged[91]!=0.0;let FS=staged[98];let FT=node_potentials[9];let FX=staged[99]!=0.0;
+	let FZ=staged[100]!=0.0;let Fc=staged[106];let CF=3.204352924e-19f64;
 	let H=AD*(A1-node_potentials[5]);let L=AD*(A1-node_potentials[7]);let CO=L-H;
 	let DN;
 	let BK;
@@ -708,13 +708,12 @@ impl Instance {
 		};
 		let EN=BB*CY;let EO=(BC*CY)*(Bs*AA).va_exp();let EP=BD*(CZ*F).va_exp();
 		let EQ=BE*(Ca*F).va_exp();let ER=BF*(Cb*F).va_exp();let ES=!((parameters[103]!=B));
-		let EU;
-		if ES{
-		EU=B;
+		let EU=if ES{
+		B
 		}else{
 		let ET=!((!((parameters[104]>=AP))));
-		EU=(ET as u8 as f64);
-		}
+		(ET as u8 as f64)
+		};
 		let E0;
 		let Cm;
 		let J;

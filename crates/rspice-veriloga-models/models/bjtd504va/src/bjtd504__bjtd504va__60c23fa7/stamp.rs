@@ -2,7 +2,7 @@
 #![allow(dead_code, non_snake_case, unused_imports, unused_mut, unused_parens, unused_variables)]
 
 use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
-use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, L7, L8, integer, arithmetic::product_div as muldiv, arithmetic::product_sum_div as dot2q, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes as lanesq, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
+use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, GeneratedDerivative, arithmetic::ScaledValue as AcScale, install_generated_stage_values, L2, L3, L4, L5, L7, L8, integer, arithmetic::product_div as muldiv, arithmetic::product_sum_div as dot2q, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes as lanesq, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 118] = [137, 65, 182, 183, 22, 28, 58, 62, 0, 138, 2, 14, 15, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21, 27, 143, 144, 145, 29, 33, 35, 37, 146, 147, 48, 50, 51, 56, 148, 149, 150, 151, 66, 74, 79, 86, 87, 152, 96, 97, 98, 99, 100, 153, 154, 155, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 156, 157, 105, 158, 106, 159, 160, 177, 178, 179, 180, 181, 110, 109, 114, 113, 112, 111, 116, 115, 120, 119, 118, 117, 122, 121, 126, 125, 124, 123, 127, 128, 129, 131, 130, 135, 134, 133, 132];
@@ -2716,124 +2716,124 @@ impl Instance {
         self.canonical_reactive[25] = Ff;
         self.canonical_reactive[26] = Fg;
         self.canonical_reactive[27] = E4;
-        self.canonical_reactive[28] = Fh;
-        self.canonical_reactive[29] = Fi;
-        self.canonical_reactive[30] = E5;
-        self.canonical_reactive[31] = Fj;
-        self.canonical_reactive[32] = Fk;
-        self.canonical_reactive[33] = B7;
-        self.canonical_reactive[34] = B8;
-        self.canonical_reactive[35] = Ph;
-        self.canonical_reactive[36] = SU;
-        self.canonical_reactive[37] = SV;
-        self.canonical_reactive[38] = SW;
-        self.canonical_reactive[39] = SX;
-        self.canonical_reactive[40] = SY;
-        self.canonical_reactive[41] = SZ;
-        self.canonical_reactive[42] = Sa;
-        self.canonical_reactive[43] = Sb;
-        self.canonical_reactive[44] = B9;
-        self.canonical_reactive[45] = Pi;
-        self.canonical_reactive[46] = Sc;
-        self.canonical_reactive[47] = Sd;
-        self.canonical_reactive[48] = Se;
-        self.canonical_reactive[49] = Sf;
-        self.canonical_reactive[50] = Sg;
-        self.canonical_reactive[51] = CA;
-        self.canonical_reactive[52] = Pj;
-        self.canonical_reactive[53] = Sh;
-        self.canonical_reactive[54] = Si;
-        self.canonical_reactive[55] = Sj;
-        self.canonical_reactive[56] = Sk;
-        self.canonical_reactive[57] = Sl;
-        self.canonical_reactive[58] = CB;
-        self.canonical_reactive[59] = CC;
-        self.canonical_reactive[60] = CD;
-        self.canonical_reactive[61] = CE;
-        self.canonical_reactive[62] = Pk;
-        self.canonical_reactive[63] = Sm;
-        self.canonical_reactive[64] = Sn;
-        self.canonical_reactive[65] = So;
-        self.canonical_reactive[66] = Sp;
-        self.canonical_reactive[67] = Sq;
-        self.canonical_reactive[68] = Pl;
-        self.canonical_reactive[69] = Sr;
-        self.canonical_reactive[70] = Ss;
-        self.canonical_reactive[71] = St;
-        self.canonical_reactive[72] = Su;
-        self.canonical_reactive[73] = Sv;
-        self.canonical_reactive[74] = Sw;
-        self.canonical_reactive[75] = Sx;
-        self.canonical_reactive[76] = Sy;
-        self.canonical_reactive[77] = CF;
-        self.canonical_reactive[78] = CG;
-        self.canonical_reactive[79] = CH;
-        self.canonical_reactive[80] = Pm;
-        self.canonical_reactive[81] = Sz;
-        self.canonical_reactive[82] = S0;
-        self.canonical_reactive[83] = S1;
-        self.canonical_reactive[84] = S2;
-        self.canonical_reactive[85] = S3;
-        self.canonical_reactive[86] = Pn;
-        self.canonical_reactive[87] = S4;
-        self.canonical_reactive[88] = S5;
-        self.canonical_reactive[89] = S6;
-        self.canonical_reactive[90] = S7;
-        self.canonical_reactive[91] = S8;
-        self.canonical_reactive[92] = S9;
-        self.canonical_reactive[93] = TA;
-        self.canonical_reactive[94] = TB;
-        self.canonical_reactive[95] = CI;
-        self.canonical_reactive[96] = staged[161];
+        self.canonical_reactive[28] = E5;
+        self.canonical_reactive[29] = B7;
+        self.canonical_reactive[30] = B8;
+        self.canonical_reactive[31] = Ph;
+        self.canonical_reactive[32] = SU;
+        self.canonical_reactive[33] = SV;
+        self.canonical_reactive[34] = SW;
+        self.canonical_reactive[35] = SX;
+        self.canonical_reactive[36] = SY;
+        self.canonical_reactive[37] = SZ;
+        self.canonical_reactive[38] = Sa;
+        self.canonical_reactive[39] = Sb;
+        self.canonical_reactive[40] = B9;
+        self.canonical_reactive[41] = Pi;
+        self.canonical_reactive[42] = Sc;
+        self.canonical_reactive[43] = Sd;
+        self.canonical_reactive[44] = Se;
+        self.canonical_reactive[45] = Sf;
+        self.canonical_reactive[46] = Sg;
+        self.canonical_reactive[47] = CA;
+        self.canonical_reactive[48] = Pj;
+        self.canonical_reactive[49] = Sh;
+        self.canonical_reactive[50] = Si;
+        self.canonical_reactive[51] = Sj;
+        self.canonical_reactive[52] = Sk;
+        self.canonical_reactive[53] = Sl;
+        self.canonical_reactive[54] = CB;
+        self.canonical_reactive[55] = CC;
+        self.canonical_reactive[56] = CD;
+        self.canonical_reactive[57] = CE;
+        self.canonical_reactive[58] = Pk;
+        self.canonical_reactive[59] = Sm;
+        self.canonical_reactive[60] = Sn;
+        self.canonical_reactive[61] = So;
+        self.canonical_reactive[62] = Sp;
+        self.canonical_reactive[63] = Sq;
+        self.canonical_reactive[64] = Pl;
+        self.canonical_reactive[65] = Sr;
+        self.canonical_reactive[66] = Ss;
+        self.canonical_reactive[67] = St;
+        self.canonical_reactive[68] = Su;
+        self.canonical_reactive[69] = Sv;
+        self.canonical_reactive[70] = Sw;
+        self.canonical_reactive[71] = Sx;
+        self.canonical_reactive[72] = Sy;
+        self.canonical_reactive[73] = CF;
+        self.canonical_reactive[74] = CG;
+        self.canonical_reactive[75] = CH;
+        self.canonical_reactive[76] = Pm;
+        self.canonical_reactive[77] = Sz;
+        self.canonical_reactive[78] = S0;
+        self.canonical_reactive[79] = S1;
+        self.canonical_reactive[80] = S2;
+        self.canonical_reactive[81] = S3;
+        self.canonical_reactive[82] = Pn;
+        self.canonical_reactive[83] = S4;
+        self.canonical_reactive[84] = S5;
+        self.canonical_reactive[85] = S6;
+        self.canonical_reactive[86] = S7;
+        self.canonical_reactive[87] = S8;
+        self.canonical_reactive[88] = S9;
+        self.canonical_reactive[89] = TA;
+        self.canonical_reactive[90] = TB;
+        self.canonical_reactive[91] = CI;
+        self.canonical_reactive[92] = staged[161];
+        self.canonical_reactive[93] = AF;
+        self.canonical_reactive[94] = QJ;
+        self.canonical_reactive[95] = TC;
+        self.canonical_reactive[96] = CK;
         self.canonical_reactive[97] = AF;
-        self.canonical_reactive[98] = QJ;
-        self.canonical_reactive[99] = TC;
-        self.canonical_reactive[100] = CK;
-        self.canonical_reactive[101] = AF;
-        self.canonical_reactive[102] = staged[162];
-        self.canonical_reactive[103] = staged[163];
-        self.canonical_reactive[104] = staged[164];
-        self.canonical_reactive[105] = staged[165];
-        self.canonical_reactive[106] = staged[166];
-        self.canonical_reactive[107] = staged[167];
-        self.canonical_reactive[108] = staged[168];
-        self.canonical_reactive[109] = staged[169];
-        self.canonical_reactive[110] = staged[170];
-        self.canonical_reactive[111] = staged[171];
-        self.canonical_reactive[112] = staged[172];
-        self.canonical_reactive[113] = staged[173];
-        self.canonical_reactive[114] = staged[174];
-        self.canonical_reactive[115] = staged[175];
-        self.canonical_reactive[116] = staged[176];
-        self.canonical_reactive[117] = staged[177];
-        self.canonical_reactive[118] = staged[178];
-        self.canonical_reactive[119] = staged[179];
-        self.canonical_reactive[120] = staged[180];
-        self.canonical_reactive[121] = staged[181];
-        self.canonical_reactive[122] = AG;
-        self.canonical_reactive[123] = AG;
-        self.canonical_reactive[124] = AH;
-        self.canonical_reactive[125] = AH;
-        self.canonical_reactive[126] = AI;
-        self.canonical_reactive[127] = AI;
-        self.canonical_reactive[128] = AJ;
-        self.canonical_reactive[129] = AJ;
-        self.canonical_reactive[130] = AK;
-        self.canonical_reactive[131] = AK;
-        self.canonical_reactive[132] = AL;
-        self.canonical_reactive[133] = AL;
-        self.canonical_reactive[134] = AM;
-        self.canonical_reactive[135] = AM;
-        self.canonical_reactive[136] = AN;
-        self.canonical_reactive[137] = AN;
-        self.canonical_reactive[138] = AO;
-        self.canonical_reactive[139] = AO;
-        self.canonical_reactive[140] = CL;
-        self.canonical_reactive[141] = CM;
-        self.canonical_reactive[142] = CN;
-        self.canonical_reactive[143] = CO;
-        self.canonical_reactive[144] = AP;
-        self.canonical_reactive[145] = AP;
+        self.canonical_reactive[98] = staged[162];
+        self.canonical_reactive[99] = staged[163];
+        self.canonical_reactive[100] = staged[164];
+        self.canonical_reactive[101] = staged[165];
+        self.canonical_reactive[102] = staged[166];
+        self.canonical_reactive[103] = staged[167];
+        self.canonical_reactive[104] = staged[168];
+        self.canonical_reactive[105] = staged[169];
+        self.canonical_reactive[106] = staged[170];
+        self.canonical_reactive[107] = staged[171];
+        self.canonical_reactive[108] = staged[172];
+        self.canonical_reactive[109] = staged[173];
+        self.canonical_reactive[110] = staged[174];
+        self.canonical_reactive[111] = staged[175];
+        self.canonical_reactive[112] = staged[176];
+        self.canonical_reactive[113] = staged[177];
+        self.canonical_reactive[114] = staged[178];
+        self.canonical_reactive[115] = staged[179];
+        self.canonical_reactive[116] = staged[180];
+        self.canonical_reactive[117] = staged[181];
+        self.canonical_reactive[118] = AG;
+        self.canonical_reactive[119] = AG;
+        self.canonical_reactive[120] = AH;
+        self.canonical_reactive[121] = AH;
+        self.canonical_reactive[122] = AI;
+        self.canonical_reactive[123] = AI;
+        self.canonical_reactive[124] = AJ;
+        self.canonical_reactive[125] = AJ;
+        self.canonical_reactive[126] = AK;
+        self.canonical_reactive[127] = AK;
+        self.canonical_reactive[128] = AL;
+        self.canonical_reactive[129] = AL;
+        self.canonical_reactive[130] = AM;
+        self.canonical_reactive[131] = AM;
+        self.canonical_reactive[132] = AN;
+        self.canonical_reactive[133] = AN;
+        self.canonical_reactive[134] = AO;
+        self.canonical_reactive[135] = AO;
+        self.canonical_reactive[136] = CL;
+        self.canonical_reactive[137] = CM;
+        self.canonical_reactive[138] = CN;
+        self.canonical_reactive[139] = CO;
+        self.canonical_reactive[140] = AP;
+        self.canonical_reactive[141] = AP;
+        [self.canonical_reactive[142], self.canonical_reactive[146]] = (AcScale::new(-1.).multiply(AcScale::new(C)).multiply(AcScale::new(staged[99]))).parts();
+        [self.canonical_reactive[143], self.canonical_reactive[147]] = (AcScale::new(1.).multiply(AcScale::new(C)).multiply(AcScale::new(staged[99]))).parts();
+        [self.canonical_reactive[144], self.canonical_reactive[148]] = (AcScale::new(1.).multiply(AcScale::new(C)).multiply(AcScale::new(staged[100]))).parts();
+        [self.canonical_reactive[145], self.canonical_reactive[149]] = (AcScale::new(-1.).multiply(AcScale::new(C)).multiply(AcScale::new(staged[100]))).parts();
     }
 
     #[cold]
@@ -3111,28 +3111,10 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_reactive_indexed_dense_local(
-            Some(16),
-            None,
-            &[1, 2],
-            &[cached[28], cached[29]],
-            &[],
-            &[],
-            multiplicity,
-        );
-        stamper.stamp_current_reactive_indexed_dense_local(
-            Some(12),
-            None,
-            &[0, 1],
-            &[cached[31], cached[32]],
-            &[],
-            &[],
-            multiplicity,
-        );
-        stamper.stamp_current_reactive_indexed_dense_local(
             Some(14),
             None,
             &[0, 1, 4, 5, 6, 7, 8, 9],
-            &[cached[36], cached[37], cached[38], cached[39], cached[40], cached[41], cached[42], cached[43]],
+            &[cached[32], cached[33], cached[34], cached[35], cached[36], cached[37], cached[38], cached[39]],
             &[],
             &[],
             multiplicity,
@@ -3141,7 +3123,7 @@ impl Instance {
             Some(4),
             Some(9),
             &[4, 5, 6, 7, 9],
-            &[cached[46], cached[47], cached[48], cached[49], cached[50]],
+            &[cached[42], cached[43], cached[44], cached[45], cached[46]],
             &[],
             &[],
             multiplicity,
@@ -3150,7 +3132,7 @@ impl Instance {
             Some(4),
             Some(6),
             &[4, 5, 6, 7, 9],
-            &[cached[53], cached[54], cached[55], cached[56], cached[57]],
+            &[cached[49], cached[50], cached[51], cached[52], cached[53]],
             &[],
             &[],
             multiplicity,
@@ -3159,7 +3141,7 @@ impl Instance {
             Some(4),
             Some(9),
             &[4, 5, 6, 7, 9],
-            &[cached[63], cached[64], cached[65], cached[66], cached[67]],
+            &[cached[59], cached[60], cached[61], cached[62], cached[63]],
             &[],
             &[],
             multiplicity,
@@ -3168,7 +3150,7 @@ impl Instance {
             Some(15),
             None,
             &[0, 1, 4, 5, 6, 7, 8, 9],
-            &[cached[69], cached[70], cached[71], cached[72], cached[73], cached[74], cached[75], cached[76]],
+            &[cached[65], cached[66], cached[67], cached[68], cached[69], cached[70], cached[71], cached[72]],
             &[],
             &[],
             multiplicity,
@@ -3177,7 +3159,7 @@ impl Instance {
             Some(4),
             Some(6),
             &[4, 5, 6, 7, 9],
-            &[cached[81], cached[82], cached[83], cached[84], cached[85]],
+            &[cached[77], cached[78], cached[79], cached[80], cached[81]],
             &[],
             &[],
             multiplicity,
@@ -3186,7 +3168,7 @@ impl Instance {
             Some(13),
             None,
             &[0, 1, 4, 5, 6, 7, 8, 9],
-            &[cached[87], cached[88], cached[89], cached[90], cached[91], cached[92], cached[93], cached[94]],
+            &[cached[83], cached[84], cached[85], cached[86], cached[87], cached[88], cached[89], cached[90]],
             &[],
             &[],
             multiplicity,
@@ -3195,11 +3177,23 @@ impl Instance {
             Some(5),
             Some(3),
             &[10],
-            &[cached[99]],
+            &[cached[95]],
             &[],
             &[],
             multiplicity,
         );
+        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[142],cached[146]]), multiplicity, 1, 0) {
+            stamper.stamp_current_frequency_local::<false>(Some(16), None, GeneratedDerivative::node(1, value));
+        }
+        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[143],cached[147]]), multiplicity, 1, 0) {
+            stamper.stamp_current_frequency_local::<false>(Some(16), None, GeneratedDerivative::node(2, value));
+        }
+        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[144],cached[148]]), multiplicity, 1, 0) {
+            stamper.stamp_current_frequency_local::<false>(Some(12), None, GeneratedDerivative::node(0, value));
+        }
+        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[145],cached[149]]), multiplicity, 1, 0) {
+            stamper.stamp_current_frequency_local::<false>(Some(12), None, GeneratedDerivative::node(1, value));
+        }
     }
 
 

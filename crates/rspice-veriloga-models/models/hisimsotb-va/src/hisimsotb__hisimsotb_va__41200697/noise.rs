@@ -105,23 +105,23 @@ impl Instance {
 		let Ahb=false;let I7=0.5f64;let I8=parameters[136];let Ahs=2.220446049250313e-15f64;
 		let Qj=1.3f64;let C4=0.03f64;let Qm=4.12f64;let Qn=parameters[144];let Qr=parameters[142];
 		let JD=-34f64;let Qv=7.38905609893065f64;let Q6=parameters[123];let AiT=parameters[27];
-		let AiW=true;let Aid=3f64;let RP=1.4142135623730951f64;let AL=80f64;let Ae=5.540622384e34f64;
-		let HO=20f64;let Rf=1.4142135623730951f64;let Ru=1.4142135623730951f64;let FW=25f64;
-		let AkJ=false;let ST=1.15f64;let SU=1.15f64;let SW=1.15f64;let AD0=5e-13f64;
-		let AD2=2.220446049250313e-15f64;let Ake=2.220446049250313e-15f64;
-		let AD6=2.220446049250313e-15f64;let Akm=2.220446049250313e-15f64;let Aku=false;let Alr=3f64;
-		let TP=1.4142135623730951f64;let Tg=1.4142135623730951f64;let Tv=1.4142135623730951f64;
-		let Ud=-0.5f64;let Ue=-0.5f64;let AE9=parameters[178];let BJ=parameters[176];
-		let AFH=parameters[217];let An3=2.220446049250313e-15f64;let AFJ=1.034943e-12f64;
-		let AFS=parameters[85];let AFT=parameters[84];let AF=parameters[114];let AFm=parameters[240];
-		let AFn=parameters[241];let ApH=false;let ApI=true;let ApJ=false;let ApK=false;let ApO=false;
-		let ApP=true;let ApQ=false;let ApR=false;let Uw=parameters[160];let Apz=false;let Ap0=false;
-		let Ap1=true;let Ap2=false;let Ap6=false;let Ap7=false;let Ap8=true;let Ap9=false;
-		let AGE=parameters[23];let AGQ=parameters[209];let AGR=parameters[208];let AGU=parameters[212];
-		let AGV=parameters[260];let VD=parameters[265];let VH=parameters[273];let Ho=parameters[45];
-		let Hp=parameters[175];let ArF=1f64;let VQ=0f64;let VR=-0f64;let AGs=parameters[39];
-		let F1=0.3333333333333333f64;let ArW=2.220446049250313e-15f64;let ArZ=2.220446049250313e-15f64;
-		let KA=parameters[30];let KC=41f64;let AHH=0.29693154855771f64;let KD=0.006115288895133179f64;
+		let Aid=3f64;let RP=1.4142135623730951f64;let AL=80f64;let Ae=5.540622384e34f64;let HO=20f64;
+		let Rf=1.4142135623730951f64;let Ru=1.4142135623730951f64;let FW=25f64;let AkJ=false;
+		let ST=1.15f64;let SU=1.15f64;let SW=1.15f64;let AD0=5e-13f64;let AD2=2.220446049250313e-15f64;
+		let Ake=2.220446049250313e-15f64;let AD6=2.220446049250313e-15f64;
+		let Akm=2.220446049250313e-15f64;let Aku=false;let Alr=3f64;let TP=1.4142135623730951f64;
+		let Tg=1.4142135623730951f64;let Tv=1.4142135623730951f64;let Ud=-0.5f64;let Ue=-0.5f64;
+		let AE9=parameters[178];let BJ=parameters[176];let AFH=parameters[217];
+		let An3=2.220446049250313e-15f64;let AFJ=1.034943e-12f64;let AFS=parameters[85];
+		let AFT=parameters[84];let AF=parameters[114];let AFm=parameters[240];let AFn=parameters[241];
+		let ApH=false;let ApI=true;let ApJ=false;let ApK=false;let ApO=false;let ApP=true;let ApQ=false;
+		let ApR=false;let Uw=parameters[160];let Apz=false;let Ap0=false;let Ap1=true;let Ap2=false;
+		let Ap6=false;let Ap7=false;let Ap8=true;let Ap9=false;let AGE=parameters[23];
+		let AGQ=parameters[209];let AGR=parameters[208];let AGU=parameters[212];let AGV=parameters[260];
+		let VD=parameters[265];let VH=parameters[273];let Ho=parameters[45];let Hp=parameters[175];
+		let ArF=1f64;let VQ=0f64;let VR=-0f64;let AGs=parameters[39];let F1=0.3333333333333333f64;
+		let ArW=2.220446049250313e-15f64;let ArZ=2.220446049250313e-15f64;let KA=parameters[30];
+		let KC=41f64;let AHH=0.29693154855771f64;let KD=0.006115288895133179f64;
 		let KE=0.707106781186548f64;let AHK=0.0178800506338833f64;let KF=6.36964918866352e-5f64;
 		let Vk=0f64;let AsQ=1f64;let Vl=-0f64;let Asi=2.220446049250313e-15f64;
 		let Asl=2.220446049250313e-15f64;let KQ=parameters[174];let KR=parameters[173];let WB=-0.5f64;
@@ -2346,8 +2346,9 @@ impl Instance {
 		ADo=B;AkN=ADv;AF6=Ab5;Apv=NB;AJl=B;AJm=B;Ayq=AJL;Ayr=AJM;
 		}
 		let ADH=AiV-AD;let ARS=AxK-AH;let ART=AxL-AI;
+		let AiW=ctx.integer_result(integer::integer_binary(integer::IntegerBinaryOperation::BitAnd, (true as u8 as f64), A));
 		let By;
-		if AiW{
+		if AiW!=0.0{
 		let AiX=-AA;
 		By=AiX;
 		}else{
