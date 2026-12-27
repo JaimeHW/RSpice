@@ -16,6 +16,7 @@ enum Factor {
     Number(f64),
     Input(ValueId),
     Output(usize),
+    Temporary(usize),
 }
 
 #[derive(Clone, Default)]
@@ -25,8 +26,19 @@ struct Term {
     guards: Vec<(Factor, bool)>,
 }
 
+/// Address intermediate results by index so shared subexpressions are only
+/// emitted once, even if two operands of a product use the same tangent.
+enum Temporary {
+    Sum(Vec<Term>),
+    // Keep each product intact through the sum and divide only once.
+    Dot {
+        pairs: Vec<[Vec<Term>; 2]>,
+        divisor: Vec<Term>,
+    },
+}
+
 /// A scalar or an individual packed derivative lane.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Part {
     id: ValueId,
     lane: Option<u32>,
@@ -123,46 +135,89 @@ pub(super) fn choices(function: &CfgFunction) -> Choices {
 
 pub(super) struct Coefficient {
     terms: Vec<Term>,
+    temporaries: Vec<Temporary>,
     constant: Option<ScaledValue>,
     pub slot: usize,
 }
 
-impl Coefficient {
-    fn recover(
-        function: &CfgFunction,
+/// Explicit terminal-charge devices use the charge-routing arithmetic.
+/// For ordinary Verilog-A, recover the gain applied to each dynamic term.
+pub(super) enum RateGains {
+    TerminalCharges,
+    Polynomial,
+    Projected(HashSet<ValueId>),
+}
+
+impl RateGains {
+    fn applies(&self, id: ValueId) -> bool {
+        match self {
+            Self::TerminalCharges => false,
+            Self::Polynomial => true,
+            Self::Projected(rates) => !rates.is_empty() && rates.contains(&id),
+        }
+    }
+}
+
+struct Recovery<'a> {
+    function: &'a CfgFunction,
+    choices: &'a Choices,
+    general: bool,
+    primal: &'a [bool],
+    gains: &'a RateGains,
+    remaining: usize,
+    temporaries: Vec<Temporary>,
+    cached: HashMap<Part, usize>,
+    dynamic: bool,
+}
+
+impl Recovery<'_> {
+    // The ordinary gain walk is iterative. Limit only the additional
+    // recursion needed for nested dot operands in the polynomial path.
+    const MAX_DEPTH: u8 = 16;
+
+    fn save(&mut self, part: Part, value: Temporary) -> Factor {
+        let index = self.temporaries.len();
+        self.temporaries.push(value);
+        self.cached.insert(part, index);
+        self.dynamic = true;
+        Factor::Temporary(index)
+    }
+
+    fn terms(
+        &mut self,
         roots: &[(ValueId, bool)],
-        choices: &Choices,
-        general: bool,
-        primal: &[bool],
-    ) -> Option<Box<Self>> {
+        lane: Option<u32>,
+        depth: u8,
+    ) -> Option<Vec<Term>> {
+        let function = self.function;
+        let primal = self.primal;
         let mut terms = Vec::new();
         let mut pending: Vec<_> = roots
             .iter()
             .rev()
             .map(|&(id, negative)| {
                 (
-                    vec![(Part::scalar(id), false)],
+                    vec![(Part { id, lane }, false)],
                     Term {
                         negative,
                         ..Term::default()
                     },
+                    depth > 0,
                 )
             })
             .collect();
-        let mut dynamic = false;
         let mut product = false;
         let mut addends = roots.len();
-        // Bound both DAG unfolding and duplication of partially built terms.
-        // Recovery is optional and never expands a product of sums unboundedly.
-        let mut remaining = function
-            .values
-            .len()
-            .saturating_mul(2)
-            .saturating_add(roots.len());
-        while let Some((mut operands, mut term)) = pending.pop() {
+        while let Some((mut operands, mut term, mut extended)) = pending.pop() {
             while let Some((part, divide)) = operands.pop() {
-                remaining = remaining.checked_sub(1)?;
-                let factor = match function.value(part.id).kind {
+                self.remaining = self.remaining.checked_sub(1)?;
+                extended |= self.gains.applies(part.id);
+                if extended && let Some(&index) = self.cached.get(&part) {
+                    term.factors.push((Factor::Temporary(index), divide));
+                    continue;
+                }
+                let value = function.value(part.id);
+                let factor = match value.kind {
                     // An authored gain, e.g. (a*b)*ddt(q), has already
                     // rounded to a real. Only work across multiplication
                     // introduced by charge recovery or differentiation.
@@ -170,7 +225,7 @@ impl Coefficient {
                         op: Op::Add | Op::Sub | Op::Mul | Op::Div,
                         ..
                     } if primal[usize::from(part.id)] => {
-                        dynamic = true;
+                        self.dynamic = true;
                         Factor::Input(part.id)
                     }
                     Kind::LaneExtract { input, lane } => {
@@ -191,6 +246,25 @@ impl Coefficient {
                         }
                         continue;
                     }
+                    // Inside a dot product, evaluate a scalar gain once
+                    // instead of distributing other factors over the sum.
+                    // This also keeps the two arms of a packed selection
+                    // from duplicating their surrounding products.
+                    Kind::Binary {
+                        op: Op::Add | Op::Sub,
+                        ..
+                    }
+                    | Kind::Select { .. }
+                        if depth > 0
+                            && depth < Self::MAX_DEPTH
+                            && !divide
+                            && (!operands.is_empty() || !term.factors.is_empty())
+                            && (part.lane.is_some()
+                                || matches!(value.kind, Kind::Binary { .. })) =>
+                    {
+                        let sum = self.terms(&[(part.id, false)], part.lane, depth + 1)?;
+                        self.save(part, Temporary::Sum(sum))
+                    }
                     Kind::Binary {
                         op: op @ (Op::Add | Op::Sub),
                         left,
@@ -209,7 +283,7 @@ impl Coefficient {
                         } else if part.at(right).absent(function) {
                             operands.push((part.at(left), false));
                         } else {
-                            remaining = remaining.checked_sub(
+                            self.remaining = self.remaining.checked_sub(
                                 operands.len() + term.factors.len() + term.guards.len(),
                             )?;
                             addends += 1;
@@ -217,7 +291,7 @@ impl Coefficient {
                             rhs.push((part.at(right), false));
                             let mut other = term.clone();
                             other.negative ^= op == Op::Sub;
-                            pending.push((rhs, other));
+                            pending.push((rhs, other, extended));
                             operands.push((part.at(left), false));
                         }
                         continue;
@@ -231,15 +305,29 @@ impl Coefficient {
                         let mut active = terms
                             .iter()
                             .copied()
-                            .filter(|&(v, _)| !part.at(v).absent(function));
+                            .filter(|&(v, _)| !part.at(v).absent(function))
+                            .peekable();
                         let (vector, scalar) = active.next()?;
-                        if active.next().is_some() {
+                        if active.peek().is_none() {
+                            operands.push((Part::scalar(divisor), true));
+                            operands.push((Part::scalar(scalar), false));
+                            operands.push((part.at(vector), false));
+                            continue;
+                        }
+                        // Bound recursion as well as the shared unfolding budget.
+                        if !extended || depth >= Self::MAX_DEPTH {
                             return None;
                         }
-                        operands.push((Part::scalar(divisor), true));
-                        operands.push((Part::scalar(scalar), false));
-                        operands.push((part.at(vector), false));
-                        continue;
+                        let mut pairs = Vec::new();
+                        for (v, k) in std::iter::once((vector, scalar)).chain(active) {
+                            pairs.push([
+                                self.terms(&[(v, false)], part.lane, depth + 1)?,
+                                self.terms(&[(k, false)], None, depth + 1)?,
+                            ]);
+                        }
+                        let divisor = self.terms(&[(divisor, false)], None, depth + 1)?;
+                        product = true;
+                        self.save(part, Temporary::Dot { pairs, divisor })
                     }
                     Kind::Unary {
                         op: op @ (CfgUnaryOp::Neg | CfgUnaryOp::FreezeDerivative),
@@ -276,20 +364,22 @@ impl Coefficient {
                         operands.push((part.at(left), divide));
                         continue;
                     }
-                    Kind::BlockParameter
-                        if !divide && let Some(&(condition, yes, no)) = choices.get(&part.id) =>
+                    Kind::BlockParameter | Kind::Select { .. }
+                        if !divide
+                            && let Some((condition, yes, no)) = self.choice(part, extended) =>
                     {
                         // A join can sit inside a product or numerator.
                         // Both arms still need the factors on either
                         // side of that join, e.g. a*(s ? ddt(b*v) : 0).
-                        dynamic = true;
-                        remaining = remaining
+                        self.dynamic = true;
+                        self.remaining = self
+                            .remaining
                             .checked_sub(operands.len() + term.factors.len() + term.guards.len())?;
                         let mut otherwise = operands.clone();
                         otherwise.push((part.at(no), false));
                         let mut other = term.clone();
                         other.guards.push((Factor::Input(condition), false));
-                        pending.push((otherwise, other));
+                        pending.push((otherwise, other, extended));
                         term.guards.push((Factor::Input(condition), true));
                         operands.push((part.at(yes), false));
                         continue;
@@ -308,19 +398,22 @@ impl Coefficient {
                     | Kind::Multiplicity
                     | Kind::NodePotential(_)
                     | Kind::BranchUnknownFlow(_) => {
-                        dynamic = true;
+                        self.dynamic = true;
                         Factor::Input(part.id)
                     }
-                    // Reuse the actual bias-point value of a predicate's
-                    // selected gain or a nonlinear derivative such as cos(V).
-                    _ if (general
-                        || matches!(
-                            function.value(part.id).kind,
-                            Kind::Unary { .. } | Kind::BlockParameter
-                        ))
-                        && function.value(part.id).value_type == CfgValueType::Real =>
+                    // Reuse the actual bias-point gain or nonlinear derivative.
+                    // AD may use predicates numerically, e.g. 2*(x>0)-1 for
+                    // abs(x). numeric_newton_output supplies their 0/1 values.
+                    _ if extended && value.value_type == CfgValueType::Boolean
+                        || value.value_type == CfgValueType::Real
+                            && (self.general
+                                || extended
+                                || matches!(
+                                    value.kind,
+                                    Kind::Unary { .. } | Kind::BlockParameter
+                                )) =>
                     {
-                        dynamic = true;
+                        self.dynamic = true;
                         Factor::Input(part.id)
                     }
                     _ => return None,
@@ -346,16 +439,59 @@ impl Coefficient {
             product |= term.factors.len() > 1 || matches!(term.factors.as_slice(), [(_, true)]);
             terms.push(term);
         }
-        if !product && (addends < 3 || terms.len() < 3) {
+        if depth == 0 && !product && (addends < 3 || terms.len() < 3) {
             return None;
         }
-        let constant = if dynamic {
+        Some(terms)
+    }
+
+    fn choice(&self, part: Part, extended: bool) -> Option<(ValueId, ValueId, ValueId)> {
+        match self.function.value(part.id).kind {
+            Kind::Select {
+                condition,
+                then_value,
+                else_value,
+            } if extended && part.lane.is_some() => Some((condition, then_value, else_value)),
+            _ => self.choices.get(&part.id).copied(),
+        }
+    }
+}
+
+impl Coefficient {
+    fn recover(
+        function: &CfgFunction,
+        roots: &[(ValueId, bool)],
+        choices: &Choices,
+        general: bool,
+        primal: &[bool],
+        gains: &RateGains,
+    ) -> Option<Box<Self>> {
+        // Bound DAG unfolding and duplication of partially built terms across
+        // all operands. Nested dot products are referenced by index, not copied.
+        let mut recovery = Recovery {
+            function,
+            choices,
+            general,
+            primal,
+            gains,
+            remaining: function
+                .values
+                .len()
+                .saturating_mul(2)
+                .saturating_add(roots.len()),
+            temporaries: Vec::new(),
+            cached: HashMap::new(),
+            dynamic: false,
+        };
+        let terms = recovery.terms(roots, None, 0)?;
+        let constant = if recovery.dynamic {
             None
         } else {
             Some(constant(&terms)?)
         };
         Some(Box::new(Self {
             terms,
+            temporaries: recovery.temporaries,
             constant,
             slot: 0,
         }))
@@ -363,11 +499,25 @@ impl Coefficient {
 
     pub(super) fn place(&mut self, outputs: &mut Vec<ValueId>, slot: usize) {
         self.slot = slot;
-        for term in &mut self.terms {
-            for (factor, _) in term.factors.iter_mut().chain(&mut term.guards) {
-                if let Factor::Input(id) = *factor {
-                    *factor = Factor::Output(outputs.len());
-                    outputs.push(id);
+        let mut place = |terms: &mut [Term]| {
+            for term in terms {
+                for (factor, _) in term.factors.iter_mut().chain(&mut term.guards) {
+                    if let Factor::Input(id) = *factor {
+                        *factor = Factor::Output(outputs.len());
+                        outputs.push(id);
+                    }
+                }
+            }
+        };
+        place(&mut self.terms);
+        for temporary in &mut self.temporaries {
+            match temporary {
+                Temporary::Sum(terms) => place(terms),
+                Temporary::Dot { pairs, divisor } => {
+                    for operand in pairs.iter_mut().flatten() {
+                        place(operand);
+                    }
+                    place(divisor);
                 }
             }
         }
@@ -378,13 +528,39 @@ impl Coefficient {
             let [v, e] = value.parts();
             return format!("[{v:?}f64, f64::from_bits({})]", e.to_bits());
         }
+        if self.temporaries.is_empty() {
+            return format!("{}.parts()", self.sum(&self.terms, &value));
+        }
+        let mut bindings = String::new();
+        for (index, temporary) in self.temporaries.iter().enumerate() {
+            let expression = match temporary {
+                Temporary::Sum(terms) => self.sum(terms, &value),
+                Temporary::Dot { pairs, divisor } => {
+                    let pairs = pairs
+                        .iter()
+                        .map(|[v, k]| format!("[{},{}]", self.sum(v, &value), self.sum(k, &value)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let divisor = self.sum(divisor, &value);
+                    format!(
+                        "AcScale::sum_products_div([{pairs}].into_iter(),{divisor}).unwrap_or(AcScale::new(f64::NAN))"
+                    )
+                }
+            };
+            bindings.push_str(&format!("let ac_gain_{index}={expression};"));
+        }
+        format!("{{{bindings}{}.parts()}}", self.sum(&self.terms, &value))
+    }
+
+    fn sum(&self, summands: &[Term], value: &impl Fn(usize) -> String) -> String {
         let input = |factor: &Factor| match factor {
             Factor::Number(v) => format!("{v:?}f64"),
             Factor::Output(pos) => value(*pos),
             Factor::Input(_) => unreachable!("coefficient has not been placed"),
+            Factor::Temporary(_) => unreachable!("a scaled result is not a binary64 input"),
         };
-        let mut terms = Vec::with_capacity(self.terms.len());
-        for term in &self.terms {
+        let mut terms = Vec::with_capacity(summands.len());
+        for term in summands {
             let mut expr = format!("AcScale::new({}1.)", if term.negative { "-" } else { "" });
             let mut bindings = String::new();
             for (index, (factor, divide)) in term.factors.iter().enumerate() {
@@ -394,7 +570,15 @@ impl Coefficient {
                     expr = "gain".to_owned();
                 }
                 let op = if *divide { "divide" } else { "multiply" };
-                expr.push_str(&format!(".{op}(AcScale::new({}))", input(factor)));
+                let scaled = match factor {
+                    Factor::Temporary(i) => format!("ac_gain_{i}"),
+                    _ => format!("AcScale::new({})", input(factor)),
+                };
+                if index == 0 && !term.negative && !divide && !self.temporaries.is_empty() {
+                    expr = scaled;
+                } else {
+                    expr.push_str(&format!(".{op}({scaled})"));
+                }
             }
             if !bindings.is_empty() {
                 expr = format!("{{{bindings}{expr}}}");
@@ -413,11 +597,14 @@ impl Coefficient {
             }
             terms.push(expr);
         }
+        if terms.is_empty() {
+            return "AcScale::new(0.)".to_owned();
+        }
         if terms.len() == 1 {
-            return format!("({}).parts()", terms[0]);
+            return format!("({})", terms[0]);
         }
         if let [a, b] = terms.as_slice() {
-            return format!("({a}).plus({b}).parts()");
+            return format!("({a}).plus({b})");
         }
         let products = terms
             .into_iter()
@@ -425,7 +612,7 @@ impl Coefficient {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "AcScale::sum_triple_products_ratio([{products}].into_iter(),[[AcScale::new(1.);3]].into_iter()).unwrap_or(AcScale::new(f64::NAN)).parts()"
+            "AcScale::sum_triple_products_ratio([{products}].into_iter(),[[AcScale::new(1.);3]].into_iter()).unwrap_or(AcScale::new(f64::NAN))"
         )
     }
 }
@@ -458,6 +645,7 @@ fn constant(terms: &[Term]) -> Option<ScaledValue> {
 pub(super) fn plan(
     function: &CfgFunction,
     primal_ids: &[Option<ValueId>],
+    gains: &RateGains,
     conduction: &StampPlan,
     reactive: &mut StampPlan,
     frequency: &mut Vec<FrequencyEntry>,
@@ -516,7 +704,8 @@ pub(super) fn plan(
             .iter()
             .map(|&(at, flip)| (entries[at].value, flip != reversed))
             .collect();
-        let Some(extended) = Coefficient::recover(function, &roots, &choices, general, &primal)
+        let Some(extended) =
+            Coefficient::recover(function, &roots, &choices, general, &primal, gains)
         else {
             continue;
         };
@@ -539,6 +728,7 @@ pub(super) fn plan(
                 &choices,
                 general,
                 &primal,
+                gains,
             );
         }
         if entry.extended.is_some() {

@@ -2488,6 +2488,92 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
             false,
         ),
         ("I(p,n)<+a*ddt(b*ddt(V(p,n)))", 1e150, -1e-200, false),
+        // At bias the two inputs are 1 and 2. Both tangents reach the
+        // same lane, so the product rule is a sum with a common divisor.
+        (
+            "x=1+ddt(a*ddt(V(p,n))); I(p,n)<+b*(x*(2+3*ddt(a*ddt(V(p,n)))))",
+            1e150,
+            -5e-200,
+            false,
+        ),
+        (
+            "x=ddt(ddt(V(p,n))); I(p,n)<+(a+a*x)*(a-a*k*x)",
+            1e150,
+            -1e50 * (1e-250 - 1e-250 * 0.9999999999999999),
+            false,
+        ),
+        (
+            "x=1+ddt(a*ddt(V(p,n))); I(p,n)<+b*max(x,0.0)",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "x=1+b*ddt(a*ddt(V(p,n))); I(p,n)<+max(x,0.0)",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "x=1+b*ddt(a*ddt(V(p,n))); I(p,n)<+min(x,0.0)",
+            1e150,
+            0.,
+            false,
+        ),
+        (
+            "x=-1+ddt(a*ddt(V(p,n))); I(p,n)<+b*abs(x)",
+            1e150,
+            1e-200,
+            false,
+        ),
+        // In a linear AC row the gain outside ddt must survive until
+        // stamping. An authored product inside ddt still rounds as a real.
+        (
+            "I(p,n)<+b*ddt((1+a*V(p,n))*(2+3*a*V(p,n)))",
+            1e300,
+            5e-200,
+            true,
+        ),
+        (
+            "I(p,n)<+ddt((a*b)*((1+V(p,n))*(2+3*V(p,n))))",
+            1e300,
+            0.,
+            true,
+        ),
+        ("I(p,n)<+b*ddt(abs(a*V(p,n)))", 1e300, 1e-200, true),
+        ("I(p,n)<+ddt((a*b)*abs(V(p,n)))", 1e300, 0., true),
+        (
+            "if(a>0) I(p,n)<+b*ddt(max(1+a*V(p,n),0.0))",
+            1e300,
+            1e-200,
+            true,
+        ),
+        (
+            "if(a<0) I(p,n)<+b*ddt(max(1+a*V(p,n),0.0))",
+            1e300,
+            0.,
+            true,
+        ),
+        (
+            "I(p,n)<+1e-250*ddt(max(1+a*V(p,n),0.0))",
+            1e300,
+            1e-200,
+            true,
+        ),
+        // Linearizing ddx(f(x),V) yields f''(1) * (1e-170 s)^2.
+        // At this frequency the full stamp is -f''(1).
+        (
+            "x=1+1e-170*ddt(V(p,n)); I(p,n)<+1e300*ddx(atan(x),V(p,n))",
+            1e20,
+            0.5,
+            false,
+        ),
+        (
+            "x=1+1e-170*ddt(V(p,n)); I(p,n)<+1e300*ddx(tanh(x),V(p,n))",
+            1e20,
+            2.0 * 1.0_f64.tanh() / 1.0_f64.cosh().powi(2),
+            false,
+        ),
         ("I(p,n)<+ddt(V(p,n))/1e-310", 1e-300, 1e-300 / 1e-310, true),
         ("I(p,n)<+ddt(V(p,n))*1e250*1e250", 1e-300, 1e200, true),
         ("I(p,n)<+1e250*ddt(1e250*V(p,n))", 1e-300, 1e200, true),
@@ -2580,6 +2666,8 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
             true,
         ),
         ("I(p,n)<+(a+b)*ddt(a*V(p,n))", 1e300, 2e-200, true),
+        // These are two independently applied derivative factors.
+        ("I(p,n)<+ddt(a*(b*V(p,n)))", 1e300, 1e-200, true),
         // A separately evaluated real gain underflows before its use.
         ("I(p,n)<+a*(a+b)*ddt(V(p,n))", 1e300, 0., true),
         ("I(p,n)<+ddt(a*(a+b)*V(p,n))", 1e300, 0., true),

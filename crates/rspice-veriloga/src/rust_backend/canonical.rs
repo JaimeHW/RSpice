@@ -1503,6 +1503,7 @@ impl ModelPlan {
         let unrecovered = (!ddt_slots.is_empty()).then(|| cfg.clone());
         let authored_values = cfg.function.values.len();
         let (charges, first_order_complete) = recover_stored_charges(&mut cfg.function, &residuals);
+        let projection = authored_values..cfg.function.values.len();
         let general_frequency = filters.active()
             || !first_order_complete
             || !idt_slots.is_empty()
@@ -2042,9 +2043,36 @@ impl ModelPlan {
         let phase_started = web_time::Instant::now();
         // The output list both stamps read from, conduction first.
         let mut outputs = Vec::new();
+        // The linear AC path represents g*ddt(q) as a projected g*q. Mark
+        // only the tangents of products and quotients added by that projection.
+        // An authored ddt(g*q) and explicit terminal charges keep their own
+        // arithmetic. Use the tracked ids even if the optimizer folded a
+        // literal gain's FreezeDerivative into the scalar itself.
+        let gains = if artifact.metadata.terminal_charges() {
+            frequency_scale::RateGains::TerminalCharges
+        } else if general_frequency {
+            frequency_scale::RateGains::Polynomial
+        } else {
+            let mut projected_rates = HashSet::new();
+            for value in &cfg.function.values[projection] {
+                if matches!(
+                    value.kind,
+                    CfgValueKind::Binary {
+                        op: CfgBinaryOp::Mul | CfgBinaryOp::Div,
+                        ..
+                    }
+                ) && let Some(derivative) = differentiated.packed(value.id)
+                    && let Some(id) = tracked[usize::from(derivative)]
+                {
+                    projected_rates.insert(id);
+                }
+            }
+            frequency_scale::RateGains::Projected(projected_rates)
+        };
         let coefficient_checks = frequency_scale::plan(
             &function,
             &stamp_primal_values[..authored_values],
+            &gains,
             &conduction,
             &mut reactive,
             &mut frequency,
