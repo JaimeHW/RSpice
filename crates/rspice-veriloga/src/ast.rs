@@ -613,6 +613,15 @@ pub enum SourceLanguage {
 }
 
 impl Module {
+    /// Even a purely structural digital module can read a variable
+    /// without ever assigning it in a process.
+    pub(crate) fn numeric_storage_is_digital(&self) -> bool {
+        self.language != SourceLanguage::VerilogAms
+            && self.analog_block.is_none()
+            && self.analog_initial.is_none()
+            && self.analog_final.is_none()
+    }
+
     /// Names declared in this lexical module or generate-item scope.
     pub(crate) fn declared_names(&self) -> std::collections::HashSet<SmolStr> {
         self.ports

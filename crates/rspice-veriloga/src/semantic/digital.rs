@@ -1740,7 +1740,7 @@ impl SemanticAnalyzer {
         let reads_stay_analog = module.analog_block.is_some()
             || module.analog_initial.is_some()
             || module.analog_final.is_some()
-            || module.digital_processes.is_empty();
+            || (module.digital_processes.is_empty() && !module.numeric_storage_is_digital());
         for block in [
             module.analog_block.as_ref(),
             module.analog_initial.as_ref(),

@@ -210,3 +210,33 @@ fn foreach_rejects_extra_dimensions_name_conflicts_and_writes_to_indices() {
         );
     }
 }
+
+#[test]
+fn read_only_numeric_indices_and_real_constants_need_no_analog_participant() {
+    for (name, mode) in [("index.v", Verilog2005), ("index.sv", SystemVerilog)] {
+        for process in [
+            "",
+            "initial #1 $display(\"%h\", result);",
+            "always @* copy = i;",
+        ] {
+            let source = format!(
+                "module m; reg [2:0] words[1:0]; integer i = 1, copy;
+                 real bias=2.5;
+                 wire [2:0] result = words[i] + $rtoi(bias);
+                 {process} endmodule"
+            );
+            let plan = compiler()
+                .prepare_testbench_roots(&[(name.into(), source)], mode, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .unwrap()
+                .digital;
+            assert!(plan.analog_probes.is_empty(), "{name}: {process}");
+            for variable in ["i", "bias"] {
+                assert!(
+                    plan.signals.iter().any(|s| s.name == variable),
+                    "{variable}"
+                );
+            }
+        }
+    }
+}

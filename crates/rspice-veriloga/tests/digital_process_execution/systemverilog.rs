@@ -1038,3 +1038,18 @@ fn foreach_maps_omissions_to_axes_and_iterates_packed_dimensions_in_order() {
         assert_eq!(h.get(signal), format!("{value:032b}"), "{signal}");
     }
 }
+
+#[test]
+fn a_read_only_integer_indexes_zero_initialized_two_state_memory_at_time_zero() {
+    let mut h = fixture(
+        "integer i=1; bit [1:0] slots[2]; wire [3:0] word = {1'b1,slots[i],slots[1][0]};
+         wire [1:0] fixed = slots[0];",
+    );
+    assert!(h.plan.analog_probes.is_empty());
+    for i in 0..h.plan.processes.len() {
+        h.start(i);
+    }
+    h.resolve_drivers();
+    assert_eq!(h.get("word"), "1000");
+    assert_eq!(h.get("fixed"), "00");
+}

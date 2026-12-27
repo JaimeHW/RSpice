@@ -39,22 +39,28 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
     // Numeric declarations acquire digital ownership from their procedural
     // writers. Analog ownership/event classification is completed after function
     // copy-outs and all other assignments have been semantically lowered.
-    let mut digital_writes = HashSet::new();
-    for body in source
-        .digital_processes
-        .iter()
-        .map(|process| &process.body)
-        .chain(source.digital_routines.iter().map(|routine| &routine.body))
-    {
-        super::digital_walk::collect_module_writes(body, &mut digital_writes);
-    }
-    let candidates: BTreeSet<_> = source
-        .variables
-        .iter()
-        .flat_map(|decl| &decl.items)
-        .filter(|item| !digital_writes.contains(&item.name))
-        .map(|item| item.name.clone())
-        .collect();
+    // A continuous assignment reading a digital integer or real must
+    // not manufacture an analog block and thereby change its ownership.
+    let candidates = if source.variables.is_empty() || source.numeric_storage_is_digital() {
+        BTreeSet::new()
+    } else {
+        let mut digital_writes = HashSet::new();
+        for body in source
+            .digital_processes
+            .iter()
+            .map(|process| &process.body)
+            .chain(source.digital_routines.iter().map(|routine| &routine.body))
+        {
+            super::digital_walk::collect_module_writes(body, &mut digital_writes);
+        }
+        source
+            .variables
+            .iter()
+            .flat_map(|decl| &decl.items)
+            .filter(|item| !digital_writes.contains(&item.name))
+            .map(|item| item.name.clone())
+            .collect()
+    };
     let mut analog_local_names = BTreeSet::new();
     for block in source.analog_block.iter().chain(&source.analog_initial) {
         reserve_locals(&block.statements, &mut analog_local_names);
@@ -349,6 +355,9 @@ impl Lower {
         binding
     }
     fn continuous_reads(&mut self, expression: &Expression) {
+        if self.candidates.is_empty() {
+            return;
+        }
         super::flow_probes::visit_expression(expression, &mut |expression| {
             let name = match expression {
                 Expression::Identifier(id) => &id.name,
