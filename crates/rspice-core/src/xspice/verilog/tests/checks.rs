@@ -146,6 +146,84 @@ endmodule"#;
     assert_eq!(stdout(&report), "1 1\n");
 }
 
+/// A later blocking write in the same activation cannot qualify or erase
+/// the earlier edge. The first two rising edges both see c high. Only the
+/// first sees e high, so only the first data change violates hold.
+#[test]
+fn conditions_are_sampled_at_the_transition_within_an_activation() {
+    let report = bench(
+        r#"`timescale 1ns/1ns
+module w(input c, input d, input e);
+  reg n=0, m=0;
+  specify
+    $period(posedge c &&& c, 5, n);
+    $hold(posedge c &&& e, d, 2, m);
+  endspecify
+endmodule
+module t;
+  reg c, d, e;
+  w u(c,d,e);
+  initial begin
+    c=0; d=0; e=1;
+    #10 c=1; c=0; e=0;
+    #1 d=1;
+    #1 c=1; e=1;
+    #1 d=0;
+    #1 $display("%b %b",u.n,u.m);
+  end
+endmodule"#,
+        &[],
+    );
+    let mut expected = violations("$hold(posedge c &&& e, d, 2)", &[11]);
+    expected.extend(violations("$period(posedge c &&& c, 5)", &[12]));
+    assert_eq!(warnings(&report), expected);
+    assert_eq!(stdout(&report), "1 1\n");
+}
+
+/// Same-slot nonblocking updates arrive in source order. At 10 and 12
+/// both qualifiers are high at their edges. At 20 and 22 both are low.
+/// An x or z at the clock edge enables only the nondeterministic equality.
+#[test]
+fn nonblocking_edges_sample_both_qualifiers_before_later_writes() {
+    let report = bench(
+        r#"`timescale 1ns/1ns
+module w(input c, input d, input s, input k);
+  specify
+    $setuphold(posedge c, d, 0, 5, , s, k);
+    $hold(posedge c &&& s, d &&& k, 5);
+    $hold(posedge c &&& s == 1'b1, d &&& k, 5);
+  endspecify
+endmodule
+module t;
+  reg c, d, s, k;
+  w u(c,d,s,k);
+  initial begin
+    c=0; d=0; s=1; k=1;
+    #10 c<=1; s<=0;
+    #2 d<=1; k<=0;
+    #1 c=0;
+    #7 c<=1; s<=1;
+    #2 d<=0; k<=1;
+    #1 c=0; s=1'bx;
+    #7 c<=1; s<=1;
+    #2 d<=1;
+    #1 c=0; s=1'bz;
+    #7 c<=1; s<=1;
+    #2 d<=0;
+    #1 $finish;
+  end
+endmodule"#,
+        &[],
+    );
+    let mut expected = violations("$setuphold(posedge c, d, 0, 5)", &[12]);
+    expected.extend(violations("$hold(posedge c &&& s, d &&& k, 5)", &[12]));
+    expected.extend(violations(
+        "$hold(posedge c &&& s == 1'b1, d &&& k, 5)",
+        &[12, 32, 42],
+    ));
+    assert_eq!(warnings(&report), expected);
+}
+
 const CLOCKS: &str = r#"`timescale 1ns/1ns
 module k(input c, input d, input s);
   specify

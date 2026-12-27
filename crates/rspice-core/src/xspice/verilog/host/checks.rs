@@ -198,6 +198,10 @@ pub(super) struct CheckState {
 pub(super) struct TimingChecks {
     tables: Arc<CheckTables>,
     states: Vec<CheckState>,
+    /// Scratch for one dispatch round. Only signals used as conditions
+    /// have a slot, and no sampled levels survive the round.
+    levels: BTreeMap<DigitalSignalId, Option<FourStateBit>>,
+    events: Vec<(usize, Events)>,
 }
 
 /// A violation: the warning text, where its check was written and the
@@ -221,7 +225,7 @@ enum Pass {
 
 /// Which of a check's events one transition is, and whether its timestamp
 /// and timecheck conditions hold.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Events {
     reference: bool,
     data: bool,
@@ -246,6 +250,7 @@ impl TimingChecks {
             return None;
         }
         let precision = plan.timing.precision_exponent;
+        let mut levels = BTreeMap::new();
         let mut tables = CheckTables {
             checks: Vec::with_capacity(plan.delays.checks.len()),
             by_signal: BTreeMap::new(),
@@ -265,6 +270,17 @@ impl TimingChecks {
                 Kind::Period => None,
                 _ => check.data,
             };
+            for condition in [
+                check.reference.condition,
+                data.and_then(|event| event.condition),
+                check.timestamp_condition,
+                check.timecheck_condition,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                levels.insert(condition.signal, None);
+            }
             for signal in
                 std::iter::once(check.reference.signal).chain(data.map(|data| data.signal))
             {
@@ -297,6 +313,8 @@ impl TimingChecks {
         Some(Self {
             states: vec![CheckState::default(); tables.checks.len()],
             tables: Arc::new(tables),
+            levels,
+            events: Vec::new(),
         })
     }
 
@@ -346,6 +364,57 @@ impl TimingChecks {
         warnings
     }
 
+    /// The store holds the final values. Walk backwards, undoing each write
+    /// *after* taking its events so a condition on the clock sees the new
+    /// level. All three passes then see the same sampled conditions.
+    fn sample(&mut self, store: &DigitalSignalStore, drained: &[SignalTransition]) {
+        let replay = drained.len() > 1 && !self.levels.is_empty();
+        for transition in drained.iter().rev() {
+            if let Some(checks) = self.tables.by_signal.get(&transition.signal) {
+                let holds = |condition: Option<DigitalCheckCondition>| {
+                    condition.is_none_or(|condition| {
+                        let level = self.levels[&condition.signal]
+                            .or_else(|| store.value(condition.signal).map(|value| value.bit(0)));
+                        match level {
+                            Some(FourStateBit::Zero) => !condition.enabling,
+                            Some(FourStateBit::One) => condition.enabling,
+                            _ => condition.unknown_enables,
+                        }
+                    })
+                };
+                let counts = |event: DigitalCheckEvent| {
+                    changed(&event, transition) && holds(event.condition)
+                };
+                for &index in checks.iter().rev() {
+                    let check = &self.tables.checks[index];
+                    let events = Events {
+                        reference: counts(check.reference),
+                        data: check.data.is_some_and(counts),
+                        trailing: check.trailing.is_some_and(counts),
+                        stamps: holds(check.timestamp),
+                        checks: holds(check.timecheck),
+                    };
+                    if events.reference || events.data || events.trailing {
+                        self.events.push((index, events));
+                    }
+                }
+            }
+            if replay
+                && let Some(level) = self.levels.get_mut(&transition.signal)
+                && let TransitionValues::FourState { previous, .. } = &transition.values
+            {
+                *level = Some(previous.bit(0));
+            }
+        }
+        if replay {
+            for transition in drained {
+                if let Some(level) = self.levels.get_mut(&transition.signal) {
+                    *level = None;
+                }
+            }
+        }
+    }
+
     /// Take a round's transitions at `tick`, and return the violations they
     /// make, in check order within each pass.
     pub(super) fn note(
@@ -359,75 +428,33 @@ impl TimingChecks {
         // order the host takes the timer's wakeup and the round in does not
         // matter.
         let mut violations = self.expire(tick, precision);
+        self.sample(store, drained);
         // The `$fullskew` checks whose reference event this round was a
         // timecheck event, which therefore stamps nothing.
         let mut timechecked = BTreeSet::new();
         for pass in [Pass::Reference, Pass::Stamp, Pass::Data] {
-            for transition in drained {
-                let Some(checks) = self.tables.by_signal.get(&transition.signal) else {
-                    continue;
+            for &(index, events) in self.events.iter().rev() {
+                let check = &self.tables.checks[index];
+                let state = &mut self.states[index];
+                let violated = if matches!(check.kind, Kind::TimeSkew | Kind::FullSkew) {
+                    skew_step(check, state, events, tick, pass, &mut timechecked, index)
+                } else {
+                    step(check, state, events, tick, pass)
                 };
-                for &index in checks {
-                    let check = &self.tables.checks[index];
-                    if matches!(check.kind, Kind::TimeSkew | Kind::FullSkew) {
-                        let events = Events {
-                            reference: counts(&check.reference, transition, store),
-                            data: check
-                                .data
-                                .as_ref()
-                                .is_some_and(|event| counts(event, transition, store)),
-                            trailing: false,
-                            stamps: true,
-                            checks: true,
-                        };
-                        if skew_step(
-                            check,
-                            &mut self.states[index],
-                            events,
-                            tick,
-                            pass,
-                            &mut timechecked,
-                            index,
-                        ) {
-                            violations.push(Violation {
-                                message: format!(
-                                    "{} violated at {}",
-                                    check.label,
-                                    time_text(tick, precision)
-                                ),
-                                origin: check.origin.clone(),
-                                notifier: check.notifier,
-                            });
-                        }
-                        continue;
-                    }
-                    let events = Events {
-                        reference: counts(&check.reference, transition, store),
-                        data: check
-                            .data
-                            .as_ref()
-                            .is_some_and(|event| counts(event, transition, store)),
-                        trailing: check
-                            .trailing
-                            .as_ref()
-                            .is_some_and(|event| counts(event, transition, store)),
-                        stamps: holds(check.timestamp.as_ref(), store),
-                        checks: holds(check.timecheck.as_ref(), store),
-                    };
-                    if step(check, &mut self.states[index], events, tick, pass) {
-                        violations.push(Violation {
-                            message: format!(
-                                "{} violated at {}",
-                                check.label,
-                                time_text(tick, precision)
-                            ),
-                            origin: check.origin.clone(),
-                            notifier: check.notifier,
-                        });
-                    }
+                if violated {
+                    violations.push(Violation {
+                        message: format!(
+                            "{} violated at {}",
+                            check.label,
+                            time_text(tick, precision)
+                        ),
+                        origin: check.origin.clone(),
+                        notifier: check.notifier,
+                    });
                 }
             }
         }
+        self.events.clear();
         violations
     }
 
@@ -582,12 +609,8 @@ fn reversed(edges: u16) -> u16 {
         .fold(0, |mask, (_, partner)| mask | (1 << partner))
 }
 
-/// Whether `transition` is `event`, its condition holding.
-fn counts(
-    event: &DigitalCheckEvent,
-    transition: &SignalTransition,
-    store: &DigitalSignalStore,
-) -> bool {
+/// Whether `transition` matches the terminal and edge of `event`.
+fn changed(event: &DigitalCheckEvent, transition: &SignalTransition) -> bool {
     if event.signal != transition.signal {
         return false;
     }
@@ -597,7 +620,7 @@ fn counts(
     // A.7.5.3: a select's event is a change of its bits, and an edge of the
     // least significant of them.
     let low = event.bits.map_or(0, |bits| bits.low);
-    let changed = match (event.edges, event.bits) {
+    match (event.edges, event.bits) {
         (None, None) => previous != next,
         (None, Some(bits)) => (bits.low..bits.low.saturating_add(bits.width))
             .any(|bit| previous.bit(bit) != next.bit(bit)),
@@ -605,21 +628,7 @@ fn counts(
             let (from, to) = (previous.bit(low), next.bit(low));
             from != to && edges & (1 << super::paths::transition_index(from, to)) != 0
         }
-    };
-    changed && holds(event.condition.as_ref(), store)
-}
-
-/// Whether `condition` holds, or there is none. Section 15.6 and OVI Verilog
-/// LRM 1.0 B.9.10: `x` or `z` on the conditioning signal enables the check
-/// only through `==` or `!=`.
-fn holds(condition: Option<&DigitalCheckCondition>, store: &DigitalSignalStore) -> bool {
-    condition.is_none_or(|condition| {
-        match store.value(condition.signal).map(|value| value.bit(0)) {
-            Some(FourStateBit::Zero) => !condition.enabling,
-            Some(FourStateBit::One) => condition.enabling,
-            _ => condition.unknown_enables,
-        }
-    })
+    }
 }
 
 /// One check's response to its events at `tick` in one pass; whether it is

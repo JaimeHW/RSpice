@@ -1781,6 +1781,35 @@ endmodule
         }
     }
 
+    #[test]
+    fn checkpoint_keeps_an_edge_qualified_before_the_clock_fell() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+module c;
+  reg k;
+  specify $period(posedge k &&& k, 5); endspecify
+  initial begin k=0; #10 k=1; k=0; #2 k=1; end
+endmodule"#;
+        let mut original = host(SOURCE);
+        original.start().unwrap();
+        original.advance_to(11).unwrap();
+        let mut restored = host(SOURCE);
+        restored
+            .restore_checkpoint(
+                &transport(&image(&original)),
+                HostCheckpointLimits::default(),
+            )
+            .unwrap();
+        for host in [&mut original, &mut restored] {
+            host.advance_to(12).unwrap();
+            let warnings = host.drain_hdl_output();
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(
+                warnings[0].text,
+                "$period(posedge k &&& k, 5) violated at 12 ns"
+            );
+        }
+    }
+
     /// IEEE 1364-2005 section 15.3: an image taken while a timer-based
     /// `$timeskew` waits for its data event carries the check's timestamp
     /// event, that it is active, and the host's wakeup at its deadline. The
