@@ -100,7 +100,7 @@ fn import_bundle(
         imported_edges(form)?,
     )
     .map_err(|error| error.to_string())?;
-    if form.preprocessing != Default::default() {
+    if form.unit_profile.is_some() || form.preprocessing != Default::default() {
         let file =
             ProjectSourceFile::try_new(".rspice/veriloga-build.toml", form.profile().to_toml()?)
                 .map_err(|error| error.to_string())?;
@@ -990,8 +990,9 @@ pub fn publish_veriloga_import(
     // A syntactically valid module may use a net type, package or other
     // feature the RNM compiler cannot elaborate. Check every selected top
     // before the first copy or library mutation, using the run compiler.
-    if crate::state::ViewType::of_hdl_root(&form.file_name)
-        == Some(crate::state::ViewType::SystemVerilog)
+    if form.unit_profile.is_some()
+        || crate::state::ViewType::of_hdl_root(&form.file_name)
+            == Some(crate::state::ViewType::SystemVerilog)
     {
         for (module, _, _) in &plan {
             rspice_simulation::project_veriloga::receipt::compile_project_bundle_receipt(
@@ -1257,6 +1258,101 @@ mod tests {
             .unwrap();
         assert_eq!(source.file_content("types.svh"), Some(header));
         assert_eq!(source.root().content(), root);
+    }
+
+    #[test]
+    fn ordered_unit_import_preserves_sibling_headers_entry_owner_and_mode() {
+        use rspice_simulation::project_veriloga::build_profile::{
+            RootLanguage, VerilogABuildProfile, VerilogAUnitRoot, resolve_veriloga_build_profile,
+        };
+        use rspice_simulation::project_veriloga::project_bundle_source_closure;
+
+        let mut profile = VerilogABuildProfile::starter("chip");
+        profile.unit_roots = ["package/cfg.sv", "ip/child.v", "rtl/top.v"]
+            .map(|path| VerilogAUnitRoot {
+                path: path.into(),
+                language: (path == "rtl/top.v").then_some(RootLanguage::SystemVerilog),
+            })
+            .to_vec();
+        let picked = |folder: &str, name: &str, content: &str| PickedSource {
+            folder: Some(Path::new("portable").join(folder)),
+            name: name.into(),
+            contents: content.into(),
+        };
+        let top = "module chip(output wire [1:0] q); import cfg::*;\n\
+                   child #(.CODE(CODE)) u(.q(q)); endmodule\n";
+        // Pick in a different order than compilation. No file exists on disk.
+        let picks = vec![
+            picked("rtl", "top.v", top),
+            picked("package", "defs.svh", "`define INITIAL 2\n"),
+            picked("ip", "defs.svh", "`define WIDTH 2\n"),
+            picked(
+                "package",
+                "cfg.sv",
+                "`include \"defs.svh\"\npackage cfg; localparam int CODE=`INITIAL; endpackage\n",
+            ),
+            picked(
+                "ip",
+                "child.v",
+                "`include \"defs.svh\"\nmodule child #(parameter CODE=0)(output [`WIDTH-1:0] q); assign q=CODE; endmodule\n",
+            ),
+            picked("unused", "defs.svh", "bad source"),
+            picked(
+                ".rspice",
+                "veriloga-build.toml",
+                &profile.to_toml().unwrap(),
+            ),
+        ];
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        let mut duplicate = picks.clone();
+        duplicate.push(picked("IP", "Defs.svh", "collision"));
+        assert!(import_dropped_veriloga_sources(&h.model, editor, duplicate).is_err());
+        assert!(editor.import_form.is_none() && editor.import_queue.is_empty());
+        import_dropped_veriloga_sources(&h.model, editor, picks).unwrap();
+        let form = editor.import_form.as_ref().unwrap();
+        assert_eq!(form.chosen, ["chip"], "{:?}", form.closure);
+        assert_eq!(form.file_name, "rtl/top.v");
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        assert_eq!(first.view, ViewType::SystemVerilog.display_name());
+        let view = h
+            .model
+            .library_manager
+            .get_library(&first.library)
+            .unwrap()
+            .get_cell(&first.cell)
+            .unwrap()
+            .get_view(&first.view)
+            .unwrap();
+        assert_eq!(view.view_type, ViewType::SystemVerilog);
+        assert_eq!(view.metadata["veriloga.source"], "rtl/top.v");
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(bundle.root().content(), top);
+        assert_eq!(bundle.root().logical_path(), "rtl/top.v");
+        assert_eq!(bundle.file_content("unused/defs.svh"), None);
+        assert_eq!(
+            resolve_veriloga_build_profile(bundle).unwrap().profile,
+            profile
+        );
+        let closure = project_bundle_source_closure(bundle, "chip").unwrap();
+        let edges: Vec<_> = closure
+            .include_graph
+            .iter()
+            .map(|e| (e.including_path.as_str(), e.included_path.as_str()))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("package/cfg.sv", "package/defs.svh"),
+                ("ip/child.v", "ip/defs.svh")
+            ]
+        );
     }
 
     #[test]

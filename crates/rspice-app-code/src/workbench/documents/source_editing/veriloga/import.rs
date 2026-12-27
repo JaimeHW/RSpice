@@ -298,6 +298,22 @@ fn open_veriloga_import_forms(
     veriloga: &mut VerilogAWorkbenchState,
     picked: Vec<PickedSource>,
 ) -> Result<(), String> {
+    // A picked profile explicitly groups a compilation. Ordinary picks
+    // retain the original one-form-per-root behavior.
+    if let Some(index) = picked.iter().position(|file| {
+        matches!(
+            file.name.as_str(),
+            "veriloga-build.toml" | ".rspice/veriloga-build.toml"
+        )
+    }) {
+        let profile = VerilogABuildProfile::parse(&picked[index].contents)?;
+        if !profile.unit_roots.is_empty() {
+            let form = ordered_import(model, picked, index, profile)?;
+            veriloga.import_form = Some(form);
+            veriloga.import_queue.clear();
+            return Ok(());
+        }
+    }
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     for (index, file) in picked.iter().enumerate() {
         groups
@@ -331,6 +347,7 @@ fn open_veriloga_import_forms(
                 source.name.clone(),
                 files.clone(),
                 folder.cloned(),
+                None,
             );
             included.extend(
                 form.closure
@@ -382,6 +399,60 @@ fn open_veriloga_import_forms(
     Ok(())
 }
 
+/// Copy one explicit unit from the picked bytes. Paths in the build
+/// profile are relative to the project tree containing the profile.
+/// No subsequent survey consults the host or reopens a picked file.
+fn ordered_import(
+    model: &Model,
+    mut picked: Vec<PickedSource>,
+    index: usize,
+    profile: VerilogABuildProfile,
+) -> Result<VerilogAImportFormState, String> {
+    let manifest = picked.remove(index);
+    let base = manifest.folder.as_deref().map(|dir| {
+        if dir.file_name().is_some_and(|name| name == ".rspice") {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        }
+    });
+    let mut files = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    for file in picked {
+        let path = match (base, file.folder.as_deref()) {
+            (Some(base), Some(folder)) => folder
+                .join(&file.name)
+                .strip_prefix(base)
+                .map_err(|_| format!("{} is outside the profile's source tree.", file.name))?
+                .to_str()
+                .ok_or("The selected source path is not UTF-8.")?
+                .replace('\\', "/"),
+            (None, None) => file.name,
+            _ => return Err("Select all sources from the same project tree.".to_owned()),
+        };
+        rspice_design::project_sources::validate_logical_path(&path)
+            .map_err(|error| error.to_string())?;
+        if !names.insert(path.to_lowercase()) {
+            return Err(format!("Selected files collide at project path '{path}'."));
+        }
+        if matches!(
+            path.as_str(),
+            "veriloga-build.toml" | ".rspice/veriloga-build.toml"
+        ) {
+            return Err("Only one compilation profile can be imported at once.".into());
+        }
+        files.insert(path, file.contents);
+    }
+    let first = profile.unit_roots[0].path.clone();
+    Ok(VerilogAImportFormState::read(
+        model,
+        first,
+        files,
+        None,
+        Some(profile),
+    ))
+}
+
 /// Close File > Import's form, opening the next root of the same pick or
 /// drop when one is waiting.
 pub fn close_veriloga_import_form(veriloga: &mut VerilogAWorkbenchState) {
@@ -398,6 +469,7 @@ impl VerilogAImportFormState {
         file_name: String,
         files: BTreeMap<String, String>,
         folder: Option<PathBuf>,
+        unit_profile: Option<VerilogABuildProfile>,
     ) -> Self {
         let writable = writable_libraries(&model.library_manager);
         let library = [
@@ -415,6 +487,7 @@ impl VerilogAImportFormState {
             file_name,
             files,
             folder,
+            unit_profile,
             preprocessing: Default::default(),
             module_filter: String::new(),
             missing_folder: None,
@@ -435,6 +508,15 @@ impl VerilogAImportFormState {
             from_folders: BTreeSet::new(),
             copy: true,
         };
+        if let Some(profile) = &form.unit_profile {
+            form.preprocessing
+                .include_paths
+                .clone_from(&profile.include_paths);
+            form.preprocessing.defines = profile.preprocessor.defines.clone().into_iter().collect();
+            form.preprocessing
+                .undefines
+                .clone_from(&profile.preprocessor.undefines);
+        }
         form.resolve();
         form.chosen = form
             .closure
@@ -447,8 +529,12 @@ impl VerilogAImportFormState {
     }
 
     pub(crate) fn profile(&self) -> VerilogABuildProfile {
-        let mut profile = VerilogABuildProfile::starter(&module_name_from_path(&self.file_name));
-        profile.entry_modules.clear();
+        let mut profile = self.unit_profile.clone().unwrap_or_else(|| {
+            let mut profile =
+                VerilogABuildProfile::starter(&module_name_from_path(&self.file_name));
+            profile.entry_modules.clear();
+            profile
+        });
         self.preview_preprocessing
             .as_ref()
             .unwrap_or(&self.preprocessing)
@@ -609,14 +695,22 @@ impl VerilogAImportFormState {
             .flatten()
             .map(|module| module.name.clone())
             .collect::<BTreeSet<_>>();
-        self.closure = resolve_veriloga_import_with_profile(
-            &self.file_name,
-            &mut self.files,
-            &read,
-            &profile.preprocessor,
-            &search,
-            self.folder.is_some(),
-        );
+        if self.unit_profile.is_some() {
+            if let Err(error) = self.resolve_unit(&profile) {
+                self.closure.files.clear();
+                self.closure.edges.clear();
+                self.closure.modules = Err(error);
+            }
+        } else {
+            self.closure = resolve_veriloga_import_with_profile(
+                &self.file_name,
+                &mut self.files,
+                &read,
+                &profile.preprocessor,
+                &search,
+                self.folder.is_some(),
+            );
+        }
         if crate::state::ViewType::of_hdl_root(&self.file_name)
             == Some(crate::state::ViewType::SystemVerilog)
             && self.closure.modules.is_err()
@@ -642,6 +736,67 @@ impl VerilogAImportFormState {
             .collect();
         self.error = None;
     }
+
+    fn resolve_unit(&mut self, profile: &VerilogABuildProfile) -> Result<(), String> {
+        use crate::state::workspace::ImportClosureFile;
+        use rspice_simulation::project_veriloga::source_profile::survey_import_closure;
+        use rspice_veriloga::{SourceDocumentOrigin, VirtualSourceFile};
+        let files = self
+            .files
+            .iter()
+            .map(|(path, source)| VirtualSourceFile::new(path, source));
+        let (survey, closure) = survey_import_closure(&self.file_name, files, profile)?;
+        let first = survey
+            .tops
+            .first()
+            .and_then(|module| module.declaration.as_ref())
+            .ok_or("No entry module with a source location in this unit.")?;
+        if is_hdl_root(&first.path) {
+            self.file_name.clone_from(&first.path);
+            self.root_choices = vec![first.path.clone()];
+        }
+        let mut found = Vec::new();
+        let mut edges = Vec::new();
+        let mut parents = BTreeMap::new();
+        for edge in &closure.include_graph {
+            parents
+                .entry(&edge.included_path)
+                .or_insert(&edge.including_path);
+        }
+        for file in closure.dependency_closure {
+            let path = file.logical_path;
+            if path == self.file_name {
+                continue;
+            }
+            let include = match file.origin {
+                SourceDocumentOrigin::BuiltIn => ImportedInclude::BuiltIn,
+                SourceDocumentOrigin::Provider => {
+                    // Roots are direct project dependencies, regardless of
+                    // any includes naming them. Include-only files retain
+                    // the edge by which the compiler first reached them.
+                    let parent = if profile.unit_roots.iter().any(|root| root.path == path) {
+                        &self.file_name
+                    } else {
+                        parents
+                            .get(&path)
+                            .copied()
+                            .filter(|p| self.files.contains_key(*p))
+                            .unwrap_or(&self.file_name)
+                    };
+                    edges.push((parent.clone(), path.clone()));
+                    ImportedInclude::Found
+                }
+            };
+            found.push(ImportClosureFile { path, include });
+        }
+        self.closure = ImportClosure {
+            files: found,
+            edges,
+            modules: Ok(survey.tops),
+        };
+        Ok(())
+    }
+
     /// `contents` is the missing file `path`: keep it and walk the includes
     /// again, which may reach files it includes in turn. A file read from
     /// this computer is found through its folder instead.

@@ -133,6 +133,7 @@ const OUTSIDE_THE_APPLICATION_GATE: &[GateRow] = &[
                 project_id: state.model.workspace.content.project.id(),
                 file_name: "gain.va".to_owned(),
                 root_choices: vec!["gain.va".to_owned()],
+                unit_profile: None,
                 files: std::collections::BTreeMap::new(),
                 folder: None,
                 preprocessing: Default::default(),

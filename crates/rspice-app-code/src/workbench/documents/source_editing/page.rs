@@ -192,6 +192,10 @@ pub struct VerilogAImportFormState {
     /// Picked HDL files grouped with this root by the initial survey.
     /// A file reached as a header may itself be the intended top.
     pub root_choices: Vec<String>,
+    /// A picked compilation profile keeps its ordered roots independent
+    /// of the file the selected module's view opens.
+    pub unit_profile:
+        Option<rspice_simulation::project_veriloga::build_profile::VerilogABuildProfile>,
     /// Every file the import holds, root included, by the path it takes in
     /// the bundle: what was picked or dropped, what was read from the root's
     /// folder, and what Locate supplied.
