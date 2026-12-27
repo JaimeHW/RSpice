@@ -20,6 +20,8 @@ const UNIT_GAP: f32 = 3.0;
 const JOIN_GAP: f32 = 6.0;
 /// The air between two biases on a row.
 pub(in crate::workbench::surfaces) const GROUP_GAP: f32 = 16.0;
+/// The least air between two biases, where a row is short of room.
+pub(super) const TIGHT_GAP: f32 = 10.0;
 /// A well's room beside its value: egui's single-line inset either side and
 /// the cursor's width.
 const WELL_PAD: f32 = 2.0 * 4.0 + 2.0;
@@ -213,6 +215,17 @@ impl Drafts {
         };
     }
 
+    /// The text of every well of `fixture`'s strip, the temperatures' first
+    /// where the bench draws a family at several.
+    fn texts(&mut self, fixture: Fixture) -> Vec<&mut String> {
+        (fixture
+            .temperature_family()
+            .then_some(&mut self.temperatures))
+        .into_iter()
+        .chain(&mut self.wells)
+        .collect()
+    }
+
     /// Type `text` into the well at `index`, as a reader would.
     #[cfg(test)]
     pub(super) fn set_well(&mut self, index: usize, text: &str) {
@@ -318,39 +331,215 @@ fn well_id(well: usize) -> egui::Id {
     egui::Id::new(("workbench.models.curves.bias", well))
 }
 
-/// Draw the strip for `fixture`'s biases, as `shown` holds them, each named
-/// as `device`'s bench names it. Returns the biases the reader has just set,
-/// when they differ from `shown`.
+/// The strip for `fixture`'s biases, as `shown` holds them, each named as
+/// `device`'s bench names it, measured before anything of it is laid out so
+/// that the band above can give it room beside the bench choice.
 ///
 /// Each bias is its name, then each value in a well as wide as the value,
 /// its unit after it, a range's two joined by "to", in the words and wells
 /// Results' instrument bar sets its controls in, every name, value and unit
-/// on one baseline. The biases stand on one row where it holds them all, else
-/// on a grid of as few rows as hold them, its columns lined up.
-pub(super) fn bias_strip(
-    ui: &mut Ui,
-    drafts: &mut Drafts,
-    bench: BenchOf,
-    device: CurveDevice,
+/// on one baseline.
+pub(super) struct BiasStrip<'d> {
+    drafts: &'d mut Drafts,
     fixture: Fixture,
-    shown: Option<&Biases>,
-) -> Option<Biases> {
-    // A well being typed in keeps its text; focus anywhere else, as in the
-    // text of the model beside the strip, leaves the wells to follow.
-    let editing = drafts.filled_for == Some(bench)
-        && ui.ctx().memory(|memory| {
-            memory.focused().is_some_and(|focused| {
-                (0..=drafts.wells.len()).any(|well| focused == well_id(well))
+    shown: Option<&'d Biases>,
+    biases: Vec<Bias>,
+    /// Each bias's name width and the width of what follows its name.
+    measured: Vec<(f32, f32)>,
+}
+
+impl<'d> BiasStrip<'d> {
+    /// `None` for a bench with no bias to set.
+    pub(super) fn of(
+        ui: &Ui,
+        drafts: &'d mut Drafts,
+        bench: BenchOf,
+        device: CurveDevice,
+        fixture: Fixture,
+        shown: Option<&'d Biases>,
+    ) -> Option<Self> {
+        // A well being typed in keeps its text; focus anywhere else, as in the
+        // text of the model beside the strip, leaves the wells to follow.
+        let editing = drafts.filled_for == Some(bench)
+            && ui.ctx().memory(|memory| {
+                memory.focused().is_some_and(|focused| {
+                    (0..=drafts.wells.len()).any(|well| focused == well_id(well))
+                })
+            });
+        if drafts.filled_for != Some(bench) || (!editing && drafts.filled_from.as_ref() != shown) {
+            drafts.fill(bench, fixture, shown);
+        }
+        let biases = biases_of(device, fixture);
+        if biases.is_empty() {
+            return None;
+        }
+        let well_widths = drafts
+            .texts(fixture)
+            .iter()
+            .map(|text| well_width(ui, text))
+            .collect::<Vec<_>>();
+        let to_width = bar_words(ui, "to").size().x;
+        let measured = biases
+            .iter()
+            .map(|bias| {
+                let name = bar_words(ui, &bias.name).size().x;
+                let unit = bar_words(ui, bias.unit).size().x;
+                let wells = bias
+                    .wells
+                    .clone()
+                    .map(|well| well_widths[well] + UNIT_GAP + unit)
+                    .sum::<f32>()
+                    + (bias.wells.len().saturating_sub(1)) as f32 * (2.0 * JOIN_GAP + to_width);
+                (name, NAME_GAP + wells)
             })
-        });
-    if drafts.filled_for != Some(bench) || (!editing && drafts.filled_from.as_ref() != shown) {
-        drafts.fill(bench, fixture, shown);
+            .collect();
+        Some(Self {
+            drafts,
+            fixture,
+            shown,
+            biases,
+            measured,
+        })
     }
-    let t = Tokens::get(ui.ctx());
-    // Every bias, its wells by their places among the texts: the
-    // temperatures first, where the bench draws a family at several.
+
+    pub(super) fn len(&self) -> usize {
+        self.biases.len()
+    }
+
+    /// How wide the first `count` biases stand on one row, `gap` apart.
+    pub(super) fn row_width(&self, count: usize, gap: f32) -> f32 {
+        let first = &self.measured[..count];
+        let wide: f32 = first.iter().map(|(name, wells)| name + wells).sum();
+        wide + gap * count.saturating_sub(1) as f32
+    }
+
+    /// The rows `room` wide that the biases after the first `count` need.
+    pub(super) fn rows_after(&self, count: usize, room: f32) -> usize {
+        Layout::of(&self.measured[count..], room).rows
+    }
+
+    /// Draw the biases: the first of them `beside` the bench choice on the
+    /// band above, and the others on rows of their own under it, one row
+    /// where it holds them, or a grid of as few rows as hold them, its
+    /// columns lined up. Returns the biases the reader has just set, when
+    /// they differ from those shown.
+    pub(super) fn show(self, ui: &mut Ui, beside: Option<Beside>) -> Option<Biases> {
+        let Self {
+            drafts,
+            fixture,
+            shown,
+            biases,
+            measured,
+        } = self;
+        let t = Tokens::get(ui.ctx());
+        let room = ui.available_width() - 2.0 * STRIP_INSET;
+        let above = beside.as_ref().map_or(0, |beside| beside.count);
+        let layout = Layout::of(&measured[above..], room);
+
+        // Each row as tall as a bar, the last one's last point the strip's
+        // rule. What a refused well says takes a row under the biases,
+        // wherever they stand.
+        let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui);
+        let own_rows = layout.rows;
+        let rows = own_rows + usize::from(drafts.refused.is_some());
+        let own = Rect::from_min_size(
+            ui.cursor().min,
+            vec2(ui.available_width(), rows as f32 * row_h),
+        );
+        let band = beside.as_ref().map_or(own, |beside| match own_rows {
+            0 => beside.room,
+            _ => beside.room.union(own),
+        });
+        if rows > 0 {
+            ui.allocate_rect(own, Sense::hover());
+            ui.painter().rect_filled(own, 0.0, t.color.bg_panel);
+            ui.painter().hline(
+                own.x_range(),
+                own.bottom() - 0.5,
+                egui::Stroke::new(1.0, t.color.border),
+            );
+        }
+        ui.interact(band, ui.id().with("bench-biases"), Sense::hover())
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Bench biases")
+            });
+        let mut content = ui.new_child(UiBuilder::new().max_rect(band));
+        content.set_clip_rect(band.intersect(ui.clip_rect()));
+        if shown.is_none() {
+            content.disable();
+        }
+        // Where each bias stands: its left, the top of its row, and the room
+        // its name takes.
+        let mut spots = Vec::with_capacity(biases.len());
+        if let Some(Beside { room, gap, .. }) = beside {
+            let mut left = room.left();
+            for &(name, wells) in &measured[..above] {
+                spots.push((left, room.top(), name));
+                left += name + wells + gap;
+            }
+        }
+        spots.extend(layout.spots.iter().map(|spot| {
+            let top = own.top() + row_h * spot.row as f32;
+            (own.left() + STRIP_INSET + spot.left, top, spot.name)
+        }));
+        let mut committed = false;
+        let mut texts = drafts.texts(fixture);
+        for (bias, (left, top, name)) in biases.iter().zip(spots) {
+            let mut row = WellRow::new(&mut content, left, top + (row_h - 1.0) * 0.5);
+            row.name(&bias.name);
+            // The wells of a column start after its widest name.
+            row.x = left + name + NAME_GAP;
+            for (part, well) in bias.wells.clone().enumerate() {
+                if part > 0 {
+                    row.x += JOIN_GAP;
+                    row.words("to");
+                    row.x += JOIN_GAP;
+                }
+                let response = row.well(well_id(well), texts[well], &bias.label, false);
+                committed |= taken(&response);
+                row.unit(bias.unit);
+            }
+        }
+        if let Some(refusal) = &drafts.refused {
+            let line = Rect::from_min_max(
+                pos2(
+                    own.left() + STRIP_INSET,
+                    own.top() + own_rows as f32 * row_h,
+                ),
+                pos2(own.right() - STRIP_INSET, own.bottom() - 1.0),
+            );
+            ui.new_child(UiBuilder::new().max_rect(line)).put(
+                line,
+                egui::Label::new(
+                    RichText::new(refusal)
+                        .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                        .color(t.color.err),
+                )
+                .truncate(),
+            );
+        }
+        if !committed {
+            return None;
+        }
+        match drafts.read(fixture) {
+            Ok(biases) => {
+                drafts.refused = None;
+                (Some(&biases) != shown).then_some(biases)
+            }
+            Err(refusal) => {
+                drafts.refused = Some(refusal);
+                None
+            }
+        }
+    }
+}
+
+/// Every bias of `fixture`, its wells by their places among the strip's
+/// texts ([`Drafts::texts`]): the temperatures first, where the bench draws
+/// a family at several.
+fn biases_of(device: CurveDevice, fixture: Fixture) -> Vec<Bias> {
     let mut biases = Vec::new();
-    let mut texts: Vec<&mut String> = Vec::new();
+    let mut wells = 0;
     if fixture.temperature_family() {
         biases.push(Bias {
             name: "T".into(),
@@ -358,128 +547,39 @@ pub(super) fn bias_strip(
             label: "Temperatures".into(),
             wells: 0..1,
         });
-        texts.push(&mut drafts.temperatures);
+        wells = 1;
     }
-    let mut wells = drafts.wells.iter_mut();
     for field in fixture.fields() {
-        let count = match field.kind {
+        let first = wells;
+        wells += match field.kind {
             BiasKind::Range { .. } => 2,
             BiasKind::Value | BiasKind::Steps => 1,
         };
-        let first = texts.len();
-        texts.extend(wells.by_ref().take(count));
         let name = field.name_for(device);
         biases.push(Bias {
             label: name.clone(),
             name,
             unit: field.unit,
-            wells: first..texts.len(),
+            wells: first..wells,
         });
     }
-    if biases.is_empty() {
-        return None;
-    }
+    biases
+}
 
-    // Measured before anything is laid out, so the rows are chosen whole.
-    let well_widths = texts
-        .iter()
-        .map(|text| well_width(ui, text))
-        .collect::<Vec<_>>();
-    let to_width = bar_words(ui, "to").size().x;
-    let measured = biases
-        .iter()
-        .map(|bias| {
-            let name = bar_words(ui, &bias.name).size().x;
-            let unit = bar_words(ui, bias.unit).size().x;
-            let wells = bias
-                .wells
-                .clone()
-                .map(|well| well_widths[well] + UNIT_GAP + unit)
-                .sum::<f32>()
-                + (bias.wells.len().saturating_sub(1)) as f32 * (2.0 * JOIN_GAP + to_width);
-            (name, NAME_GAP + wells)
-        })
-        .collect::<Vec<_>>();
-    let room = ui.available_width() - 2.0 * STRIP_INSET;
-    let layout = Layout::of(&measured, room);
-
-    // Each row as tall as a bar, the last one's last point the strip's rule.
-    let row_h = rspice_ui_kit::widgets::compact_page_bar_height(ui);
-    let refusal_rows = usize::from(drafts.refused.is_some());
-    let height = (layout.rows + refusal_rows) as f32 * row_h;
-    let (rect, strip) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    strip.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Bench biases")
-    });
-    ui.painter().rect_filled(rect, 0.0, t.color.bg_panel);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    let mut content = ui.new_child(UiBuilder::new().max_rect(rect));
-    content.set_clip_rect(rect.intersect(ui.clip_rect()));
-    if shown.is_none() {
-        content.disable();
-    }
-    let mut committed = false;
-    for (index, bias) in biases.iter().enumerate() {
-        let spot = layout.spots[index];
-        let centre = rect.top() + row_h * spot.row as f32 + (row_h - 1.0) * 0.5;
-        let left = rect.left() + STRIP_INSET + spot.left;
-        let mut row = WellRow::new(&mut content, left, centre);
-        row.name(&bias.name);
-        // The wells of a column start after its widest name.
-        row.x = left + spot.name + NAME_GAP;
-        for (part, well) in bias.wells.clone().enumerate() {
-            if part > 0 {
-                row.x += JOIN_GAP;
-                row.words("to");
-                row.x += JOIN_GAP;
-            }
-            let response = row.well(well_id(well), texts[well], &bias.label, false);
-            committed |= taken(&response);
-            row.unit(bias.unit);
-        }
-    }
-    if let Some(refusal) = &drafts.refused {
-        let line = Rect::from_min_max(
-            pos2(
-                rect.left() + STRIP_INSET,
-                rect.top() + layout.rows as f32 * row_h,
-            ),
-            pos2(rect.right() - STRIP_INSET, rect.bottom() - 1.0),
-        );
-        content.put(
-            line,
-            egui::Label::new(
-                RichText::new(refusal)
-                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                    .color(t.color.err),
-            )
-            .truncate(),
-        );
-    }
-    if !committed {
-        return None;
-    }
-    match drafts.read(fixture) {
-        Ok(biases) => {
-            drafts.refused = None;
-            (Some(&biases) != shown).then_some(biases)
-        }
-        Err(refusal) => {
-            drafts.refused = Some(refusal);
-            None
-        }
-    }
+/// Room for the first of a bench's biases on one row beside the bench choice.
+pub(super) struct Beside {
+    /// How many stand there.
+    pub(super) count: usize,
+    pub(super) room: Rect,
+    /// The air between two biases there.
+    pub(super) gap: f32,
 }
 
 /// One bias of the strip: its name, its unit, the name its wells are read
 /// out by, and its wells, by their places among the strip's texts.
-struct Bias<'a> {
+struct Bias {
     name: std::borrow::Cow<'static, str>,
-    unit: &'a str,
+    unit: &'static str,
     label: std::borrow::Cow<'static, str>,
     wells: std::ops::Range<usize>,
 }

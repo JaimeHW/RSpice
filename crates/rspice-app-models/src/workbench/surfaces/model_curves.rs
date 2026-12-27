@@ -32,13 +32,12 @@ use rspice_simulation::model_curves::{
     Biases, CurveDevice, CurveKey, CurveModel, CurveRequest, CurveRunError, CurveSet,
     DatasheetBiases, DatasheetPoints, Fixture,
 };
+use rspice_ui_kit::icons::Icon;
 
 use crate::state::model_library::{LibraryPartKind, ModelLibrary};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{
-    Button, SegmentedWidth, busy_mark, segmented, segmented_natural_width, select, select_width,
-};
+use crate::ui::widgets::{Button, IconButton, busy_mark, narrow_select, select_value_width};
 
 use solving::Solving;
 pub use subject::{NoBench, RunReads, curve_model_of_part};
@@ -531,7 +530,25 @@ pub fn show_model_curves(
         }
     };
 
-    let actions = bench_band(ui, fixtures, fixture, state.is_solving(), chosen.is_some());
+    let solving = state.is_solving();
+    let shown_biases = state.biases_of(subject, fixture);
+    let strip = strip::BiasStrip::of(
+        ui,
+        &mut state.drafts,
+        bench_of,
+        subject.model.device,
+        fixture,
+        shown_biases.as_ref(),
+    );
+    let (actions, beside) = bench_band(
+        ui,
+        fixtures,
+        fixture,
+        solving,
+        chosen.is_some(),
+        strip.as_ref(),
+    );
+    let set = strip.and_then(|strip| strip.show(ui, beside));
     if let Some(choice) = actions.fixture {
         state.fixture = Some(choice);
         return None;
@@ -548,15 +565,7 @@ pub fn show_model_curves(
         state.choose(subject, fixture, None);
         return None;
     }
-    let shown_biases = state.biases_of(subject, fixture);
-    if let Some(biases) = strip::bias_strip(
-        ui,
-        &mut state.drafts,
-        bench_of,
-        subject.model.device,
-        fixture,
-        shown_biases.as_ref(),
-    ) {
+    if let Some(biases) = set {
         state.choose(subject, fixture, Some(biases));
     }
     let cancelled = matches!(answer.as_deref(), Some(Err(CurveRunError::Cancelled)));
@@ -634,16 +643,24 @@ struct BandActions {
     defaults: bool,
 }
 
-/// The band on top: the benches as a choice on the left; on the right, while
-/// a request solves, a busy mark and the Cancel button, and once the reader
-/// has set biases of their own, the button that restores the defaults.
+/// The band on top: on the left the list the bench is chosen from, only as
+/// wide as the name in it; on the right, while a request solves, a busy mark
+/// and the Cancel button, and once the reader has set biases of their own,
+/// the button that restores the defaults. Between the two stand the biases of
+/// `strip`, where that saves a row under the band: all of them, or as many of
+/// the first as fit where the others then need fewer rows. The room for them
+/// is the second value returned. Where it is short the buttons give up their
+/// words first, and then the biases some of the air between them. The
+/// buttons' room is kept while there is none to press, so no value moves when
+/// one is set.
 fn bench_band(
     ui: &mut Ui,
     fixtures: &[Fixture],
     fixture: Fixture,
     solving: bool,
     chosen: bool,
-) -> BandActions {
+    strip: Option<&strip::BiasStrip>,
+) -> (BandActions, Option<strip::Beside>) {
     let t = Tokens::get(ui.ctx());
     let mut actions = BandActions {
         fixture: None,
@@ -676,47 +693,67 @@ fn bench_band(
         .iter()
         .map(|fixture| fixture.title())
         .collect::<Vec<_>>();
-    let mut index = fixtures
+    let index = fixtures
         .iter()
         .position(|candidate| *candidate == fixture)
         .unwrap_or_default();
-    // The benches side by side where they fit beside the band's buttons, else
-    // a list that opens.
-    let buttons = if solving {
-        Button::new("Cancel").measured_width(&row) + 80.0
+    let options = titles
+        .iter()
+        .map(|title| (*title).to_owned())
+        .collect::<Vec<_>>();
+    let list = select_value_width(&row, titles[index]);
+    let buttons = (Button::new("Cancel").measured_width(&row) + 80.0)
+        .max(Button::new("Restore defaults").measured_width(&row));
+    let icon = if t.metrics.is_touch() {
+        t.metrics.touch_target()
     } else {
-        Button::new("Restore defaults").measured_width(&row)
+        crate::ui::widgets::compact_height(&t.metrics)
     };
-    if segmented_natural_width(&row, &titles) + buttons + 8.0 <= row.available_width() {
-        if segmented(
-            &mut row,
-            "model-curves-bench",
-            &titles,
-            &mut index,
-            SegmentedWidth::Natural,
-        ) {
-            actions.fixture = fixtures.get(index).copied();
+    let room = row.available_width() - list - 8.0;
+    let ways = [
+        (true, strip::GROUP_GAP),
+        (false, strip::GROUP_GAP),
+        (false, strip::TIGHT_GAP),
+    ];
+    let way = strip.and_then(|strip| {
+        let under = |count| strip.rows_after(count, row.available_width());
+        let rows = under(0);
+        let saving = (1..=strip.len()).rev().filter(|&count| under(count) < rows);
+        saving
+            .flat_map(|count| ways.map(|(words, gap)| (words, gap, count)))
+            .map(|(words, gap, count)| (words, gap, count, strip.row_width(count, gap)))
+            .find(|(words, gap, _, wide)| gap + wide + if *words { buttons } else { icon } <= room)
+    });
+    let words = way.map_or(buttons <= room, |(words, ..)| words);
+    let beside = way.map(|(_, gap, count, wide)| {
+        let left = row.max_rect().left() + list + gap;
+        strip::Beside {
+            count,
+            room: egui::Rect::from_min_size(egui::pos2(left, band.top()), vec2(wide, height)),
+            gap,
         }
-    } else {
-        let options = titles
-            .iter()
-            .map(|title| (*title).to_owned())
-            .collect::<Vec<_>>();
-        let width = select_width(&row, &options).min(row.available_width() - buttons - 8.0);
-        if let Some(picked) = select(
-            &mut row,
-            "model-curves-bench-list",
-            "Bench",
-            titles[index],
-            &options,
-            width.max(80.0),
-        ) {
-            actions.fixture = fixtures.get(picked).copied();
-        }
+    });
+    if let Some(picked) = narrow_select(
+        &mut row,
+        "model-curves-bench-list",
+        "Bench",
+        titles[index],
+        &options,
+    ) {
+        actions.fixture = fixtures.get(picked).copied();
     }
     row.with_layout(Layout::right_to_left(Align::Center), |row| {
         row.spacing_mut().item_spacing.x = 4.0;
-        if solving {
+        if !words {
+            let button = |icon_drawn, name| IconButton::new(icon_drawn).side(icon).tooltip(name);
+            if solving {
+                actions.cancel = button(Icon::Stop, "Cancel").show(row).clicked();
+            } else if chosen {
+                actions.defaults = button(Icon::Refresh, "Restore defaults")
+                    .show(row)
+                    .clicked();
+            }
+        } else if solving {
             actions.cancel = Button::new("Cancel").show(row).clicked();
             row.label(
                 RichText::new("Solving")
@@ -728,7 +765,7 @@ fn bench_band(
             actions.defaults = Button::new("Restore defaults").show(row).clicked();
         }
     });
-    actions
+    (actions, beside)
 }
 
 /// The row a cancelled request leaves, with the button that solves it

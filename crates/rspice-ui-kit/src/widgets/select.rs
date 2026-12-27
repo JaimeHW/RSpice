@@ -432,6 +432,38 @@ pub fn squeezing_row<R>(
     inner
 }
 
+/// A [`select`] only as wide as it needs to say `selected`, whose list is as
+/// wide as its widest choice.
+pub fn narrow_select(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    options: &[String],
+) -> Option<usize> {
+    let active = squeeze_id(ui.layer_id());
+    let outer = ui.data_mut(|data| {
+        let outer = data.get_temp::<Squeeze>(active);
+        data.insert_temp(
+            active,
+            Squeeze {
+                keep: 0.0,
+                selects: RowSelects::default(),
+            },
+        );
+        outer
+    });
+    let width = select_width(ui, options);
+    let picked = select(ui, id_salt, accessible_label, selected, options, width);
+    ui.data_mut(|data| {
+        data.remove::<Squeeze>(active);
+        if let Some(outer) = outer {
+            data.insert_temp(active, outer);
+        }
+    });
+    picked
+}
+
 /// The share of what a row's selects could give up that they keep in
 /// `room`, where the row last stood `width` wide with `selects` in it: all
 /// of it while the row fits with them at their full widths, none once it
