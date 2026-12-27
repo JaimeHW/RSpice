@@ -307,6 +307,7 @@ impl Effects {
             && (!self.may_call() || self.contains(Self::PURE_MATH_CALL))
     }
 
+    #[cfg(test)]
     fn is_semantically_pure(self) -> bool {
         self.0
             & (Self::READ_CONTEXT
@@ -320,6 +321,12 @@ impl Effects {
     fn contains(self, flag: u16) -> bool {
         self.0 & flag != 0
     }
+}
+
+/// Physical analysis remains fixed across solver phases. The IC, static,
+/// nodeset and step-event flags may change within one run.
+pub(super) fn fixed_analysis(id: u8) -> bool {
+    matches!(id, 0..=3 | 6 | 10..=14)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -336,7 +343,7 @@ impl Instruction {
     /// disabled site's store can both reject convergence and evaluate an
     /// undefined proposal (for instance a disabled junction with zero scale).
     /// Time-domain history still has to advance on every evaluation of an
-    /// enabled site. Only a parameter-only guard can disable an integrator.
+    /// enabled site. Only a fixed guard can disable an integrator.
     fn requires_unconditional_write(&self) -> bool {
         self.effects.writes_state() && !matches!(self.op, NativeOp::LimiterStore(_))
     }
@@ -1255,7 +1262,7 @@ impl Program {
         self.validate_reaches_exit(&predecessors)?;
         self.validate_dominance(&dominance)?;
         let joins = self.validate_structured_regions(&dominance, &loops)?;
-        self.validate_effect_discipline(&dominance, &loops, &idom, &joins)
+        self.validate_effect_discipline(&dominance, &loops, &idom, &joins, &predecessors)
     }
 
     /// This program with each value computed once where one computation of it
@@ -1924,9 +1931,13 @@ impl Program {
         Ok(())
     }
 
-    /// A merge, a mutable load or a voltage-dependent branch cannot prove
-    /// that an integration site stays enabled for the entire simulation.
-    fn parameter_guard(&self, condition: ValueId) -> bool {
+    /// Only predicates fixed for this analysis may disable a history write.
+    /// A conditional can be a flat IfElse or a split branch with a merge.
+    fn fixed_guard(
+        &self,
+        condition: ValueId,
+        merge: impl Fn(ValueId) -> Option<[ValueId; 3]>,
+    ) -> bool {
         let mut pending = vec![condition];
         let mut seen = rustc_hash::FxHashSet::default();
         while let Some(value) = pending.pop() {
@@ -1934,18 +1945,26 @@ impl Program {
                 continue;
             }
             let Some(inst) = self.instructions.get(value.index()) else {
-                return false;
+                let Some(inputs) = merge(value) else {
+                    return false;
+                };
+                pending.extend(inputs);
+                continue;
             };
             if matches!(
                 inst.op,
-                NativeOp::LoadParam(_) | NativeOp::LoadParamGiven(_) | NativeOp::Const(_)
-            ) {
+                NativeOp::LoadParam(_)
+                    | NativeOp::LoadParamGiven(_)
+                    | NativeOp::LoadPortConnected(_)
+                    | NativeOp::Const(_)
+            ) || matches!(inst.op, NativeOp::Analysis(id) if fixed_analysis(id))
+            {
                 continue;
             }
-            if inst.operands.is_empty()
-                || inst.op == NativeOp::IfElse
-                || !inst.effects.is_semantically_pure()
-            {
+            // Parameter arithmetic, including checked integer operations,
+            // remains fixed. The guard itself still runs and can report an
+            // invalid operand before executing either arm.
+            if inst.operands.is_empty() || !super::expr::is_parameter_default_op(&inst.op) {
                 return false;
             }
             pending.extend_from_slice(&inst.operands);
@@ -1954,7 +1973,7 @@ impl Program {
     }
 
     /// A time-domain state write must execute exactly once per evaluation
-    /// unless a fixed parameter gate disables the entire site.
+    /// unless a fixed gate disables the entire site.
     ///
     /// Verilog-A analog operators carry per-evaluation state whose continuity
     /// the solver depends on, so sinking one under a mutable guard silently
@@ -1981,7 +2000,57 @@ impl Program {
         loops: &[LoopRange],
         idom: &[Option<BlockId>],
         joins: &[Option<BlockId>],
+        predecessors: &[Vec<BlockId>],
     ) -> JitResult<()> {
+        // Recover exactly a two-arm selection, including a short-circuit
+        // expression. Merging two constants under a mutable condition is
+        // still mutable, so the proof must visit the condition as well.
+        let merge = |value: ValueId| {
+            let index = value.index() - self.instructions.len();
+            let join = self
+                .blocks
+                .get(self.blocks.partition_point(|b| b.parameter_end <= index))?;
+            let slot = index - join.parameter_start;
+            let parent = idom[join.id.index()]?;
+            let sources = &predecessors[join.id.index()];
+            if sources.iter().any(|p| p.index() >= join.id.index())
+                || joins[parent.index()] != Some(join.id)
+            {
+                return None;
+            }
+            let Terminator::Branch {
+                condition,
+                then_edge,
+                else_edge,
+            } = &self.blocks[parent.index()].terminator
+            else {
+                return None;
+            };
+            if then_edge.target == else_edge.target {
+                if then_edge.target != join.id || sources.as_slice() != [parent] {
+                    return None;
+                }
+            } else if sources.len() != 2 {
+                return None;
+            }
+            let arm = |edge: &Edge| {
+                if edge.target == join.id {
+                    return edge.arguments.get(slot).copied();
+                }
+                let mut within = sources
+                    .iter()
+                    .filter(|&&source| dominance.dominates(edge.target, source));
+                let source = within.next()?;
+                if within.next().is_some() {
+                    return None;
+                }
+                let Terminator::Jump(incoming) = &self.blocks[source.index()].terminator else {
+                    return None;
+                };
+                incoming.arguments.get(slot).copied()
+            };
+            Some([*condition, arm(then_edge)?, arm(else_edge)?])
+        };
         // Walk the enclosing regions, ignoring branches already rejoined
         // before this operation. Check this on the final SSA from either
         // route, independently of the decision to keep a conditional write.
@@ -1992,7 +2061,7 @@ impl Program {
                 };
                 if let Terminator::Branch { condition, .. } = self.blocks[parent.index()].terminator
                     && joins[parent.index()] != Some(cursor)
-                    && !self.parameter_guard(condition)
+                    && !self.fixed_guard(condition, merge)
                 {
                     return false;
                 }
@@ -2277,7 +2346,7 @@ impl Program {
             if exclusive && integration {
                 let mut gate = owner;
                 while let Some(arm) = gate {
-                    if !self.parameter_guard(self.instructions[arm.conditional].operands[0]) {
+                    if !self.fixed_guard(self.instructions[arm.conditional].operands[0], |_| None) {
                         exclusive = false;
                         break;
                     }
@@ -5581,6 +5650,46 @@ mod tests {
                 .any(|instruction| instruction.effects().writes_state()),
             "analog state must advance whichever arm the condition selects"
         );
+    }
+
+    #[test]
+    fn merging_constants_under_a_mutable_selector_is_not_a_fixed_guard() {
+        let mut split = Program::lower(&program(
+            vec![
+                NativeOp::LoadParam(0),
+                NativeOp::Const(1.0),
+                NativeOp::Const(0.0),
+                NativeOp::IfElse,
+                NativeOp::LoadVariable(1),
+                NativeOp::DdtState(0),
+                NativeOp::Const(0.0),
+                NativeOp::IfElse,
+            ],
+            3,
+        ))
+        .unwrap()
+        .with_branching_conditionals()
+        .unwrap();
+        split.instructions[0].op = NativeOp::LoadVariable(0);
+        split.instructions[0].effects = Effects::for_op(NativeOp::LoadVariable(0));
+        assert!(
+            split
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("writes state")
+        );
+    }
+
+    #[test]
+    fn integration_guards_reject_analysis_phase_and_step_queries() {
+        for id in [4, 5, 7, 8, 9] {
+            let flat = Program::lower(&program(vec![NativeOp::Analysis(id)], 1)).unwrap();
+            assert!(
+                !flat.fixed_guard(flat.result(), |_| None),
+                "analysis query {id}"
+            );
+        }
     }
 
     #[test]

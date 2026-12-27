@@ -686,49 +686,76 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// A direct arm controlled solely by parameters can omit its integration
-    /// site for the whole run. Keep the existing schedule for operand merges
-    /// and loops. The SSA verifier independently checks all enclosing guards.
-    fn parameter_arm(&self, layout: &Layout, mut block: usize) -> bool {
+    /// The nearest enclosing arm whose guards stay fixed throughout this
+    /// analysis. Jump across reconverged branches so a two-arm operand merge
+    /// is still lowered as a select, but inside the fixed outer guard.
+    fn fixed_arm(
+        &self,
+        layout: &Layout,
+        definition: &[Option<usize>],
+        mut block: usize,
+    ) -> Option<usize> {
+        let mut target = None;
         let mut pending = Vec::new();
         while !dominates(&layout.idom, block, layout.exit) {
-            let [parent] = layout.predecessors[block].as_slice() else {
-                return false;
-            };
-            let CfgTerminator::Branch { condition, .. } = self.function.blocks[*parent].terminator
-            else {
-                return false;
-            };
-            if layout.in_loop[block] {
-                return false;
+            let parent = layout.idom[block]?;
+            if parent == block || layout.in_loop[block] || layout.in_loop[parent] {
+                return None;
             }
-            pending.push(condition);
-            block = *parent;
+            if let CfgTerminator::Branch { condition, .. } = self.function.blocks[parent].terminator
+                && layout.ipdom[parent] != Some(block)
+            {
+                target.get_or_insert(block);
+                pending.push(condition);
+            }
+            block = parent;
         }
         let mut seen = rustc_hash::FxHashSet::default();
         while let Some(value) = pending.pop() {
             if !seen.insert(value) {
                 continue;
             }
-            match self.function.value(value).kind {
+            match &self.function.value(value).kind {
                 CfgValueKind::Parameter(_)
                 | CfgValueKind::ParameterGiven(_)
+                | CfgValueKind::PortConnected(_)
                 | CfgValueKind::BooleanConstant(_)
                 | CfgValueKind::RealConstant(_) => {}
-                CfgValueKind::Unary { input, .. } => pending.push(input),
-                CfgValueKind::Binary { left, right, .. } => pending.extend([left, right]),
-                _ => return false,
+                CfgValueKind::Analysis(name)
+                    if analysis_code(name).is_none_or(super::ssa::fixed_analysis) => {}
+                // Logical short circuiting lowers to a diamond. Its result is
+                // fixed only if the selector AND both incoming values are.
+                CfgValueKind::BlockParameter => {
+                    let join = definition[usize::from(value)]?;
+                    pending.extend(self.two_arm_merge(layout, join, value)?);
+                }
+                CfgValueKind::Select {
+                    condition,
+                    then_value,
+                    else_value,
+                } => {
+                    pending.extend([*condition, *then_value, *else_value]);
+                }
+                CfgValueKind::Unary { input, .. } | CfgValueKind::IntegerBitwiseNot { input } => {
+                    pending.push(*input)
+                }
+                CfgValueKind::Binary { left, right, .. }
+                | CfgValueKind::IntegerArithmetic { left, right, .. }
+                | CfgValueKind::IntegerBitwise { left, right, .. } => {
+                    pending.extend([*left, *right])
+                }
+                _ => return None,
             }
         }
-        true
+        target
     }
 
     /// Schedule history writes by CFG block. An enabled site's record must
     /// advance once per evaluation, including when a mutable guard changes.
     /// Move its operator to the deepest block that dominates the exit and
     /// still follows each operand. The result is read only where the source
-    /// read it. A parameter guard can disable an integration site for the
-    /// whole run, in which case its operands may be undefined.
+    /// read it. A fixed guard can disable an integration site for the
+    /// whole analysis, in which case its operands may be undefined.
     ///
     /// When the operator's own operand is computed inside the conditional, the
     /// operand's cone is *speculated*: moved to the same block, so that it too
@@ -744,6 +771,7 @@ impl Lowerer<'_> {
             if dominates(&layout.idom, index, layout.exit) {
                 continue;
             }
+            let mut fixed_arm = None;
             for instruction in &self.function.block(*block).instructions {
                 let value = self.function.value(instruction.result);
                 // Only the primal ddt/idt/idtmod advances history. A tangent
@@ -752,12 +780,6 @@ impl Lowerer<'_> {
                 // an inactive integrator's pole on the zero-frequency tape.
                 // A limiter likewise owns only the active Newton history.
                 if value.kind.state_site().is_none()
-                    || (matches!(
-                        value.kind,
-                        CfgValueKind::Ddt { .. }
-                            | CfgValueKind::Idt { .. }
-                            | CfgValueKind::IdtMod { .. }
-                    ) && self.parameter_arm(layout, index))
                     || matches!(
                         value.kind,
                         CfgValueKind::DdtDerivative { .. }
@@ -768,22 +790,34 @@ impl Lowerer<'_> {
                 {
                     continue;
                 }
-                // The destination is a property of the operator's position
-                // alone: the deepest block that still dominates the exit. The
-                // entry block always qualifies, so the walk terminates.
-                let mut target = index;
-                while !dominates(&layout.idom, target, layout.exit) {
-                    match layout.idom[target] {
-                        Some(parent) if parent != target => target = parent,
-                        _ => break,
+                let gate = if matches!(
+                    value.kind,
+                    CfgValueKind::Ddt { .. }
+                        | CfgValueKind::Idt { .. }
+                        | CfgValueKind::IdtMod { .. }
+                ) {
+                    *fixed_arm.get_or_insert_with(|| self.fixed_arm(layout, &definition, index))
+                } else {
+                    None
+                };
+                let target = if let Some(arm) = gate {
+                    if arm == index {
+                        continue;
                     }
-                }
-                if !dominates(&layout.idom, target, layout.exit) {
-                    return Err(self.refuse(format!(
-                        "canonical analog operator {} runs in a block with no dominator that reaches the exit",
-                        kind_name(&value.kind)
-                    )));
-                }
+                    arm
+                } else {
+                    // Mutable guards require the deepest dominator of the exit.
+                    let mut target = index;
+                    while !dominates(&layout.idom, target, layout.exit) {
+                        target = layout.idom[target].filter(|&parent| parent != target).ok_or_else(|| {
+                            self.refuse(format!(
+                                "canonical analog operator {} runs in a block with no dominator that reaches the exit",
+                                kind_name(&value.kind)
+                            ))
+                        })?;
+                    }
+                    target
+                };
                 let cone = self.speculation_cone(
                     layout,
                     &definition,
@@ -946,10 +980,10 @@ impl Lowerer<'_> {
     /// its join is a two-arm `if`/`else`.
     ///
     /// The shape admitted is the one a structured conditional lowers to and
-    /// nothing looser: the join has exactly two predecessors and is outside any
+    /// nothing looser: the join has exactly two incoming edges and is outside any
     /// loop; its immediate dominator ends in a `Branch` with two distinct
-    /// targets; each target is either the join itself (an empty arm, whose
-    /// edge is the branch's own) or a block only the branch enters; and each
+    /// targets unless both arms are empty. Each target is either the join itself
+    /// (an empty arm) or a block only the branch enters, and each
     /// predecessor lies in a different arm, reaching the join by a plain jump.
     /// Then every execution that reaches the join took exactly one arm, and
     /// took the then arm exactly when the condition held — so the parameter
@@ -964,7 +998,7 @@ impl Lowerer<'_> {
         parameter: CfgValueId,
     ) -> Option<[CfgValueId; 3]> {
         let predecessors = &layout.predecessors[join];
-        if layout.in_loop[join] || predecessors.len() != 2 || predecessors[0] == predecessors[1] {
+        if layout.in_loop[join] {
             return None;
         }
         let branch = layout.idom[join].filter(|branch| *branch != join)?;
@@ -982,13 +1016,16 @@ impl Lowerer<'_> {
             return None;
         };
         let (then_target, else_target) = (usize::from(*then_target), usize::from(*else_target));
-        if then_target == else_target {
-            return None;
-        }
         let slot = self.function.blocks[join]
             .params
             .iter()
             .position(|param| *param == parameter)?;
+        if then_target == join && else_target == join && predecessors.as_slice() == [branch] {
+            return Some([*condition, *then_args.get(slot)?, *else_args.get(slot)?]);
+        }
+        if then_target == else_target || predecessors.len() != 2 {
+            return None;
+        }
         // What one arm hands the join: the branch's own edge for an empty arm,
         // otherwise the jump of the one predecessor that arm dominates.
         let arm = |entry: usize, edge_args: &[CfgValueId]| -> Option<(usize, CfgValueId)> {
@@ -2109,6 +2146,8 @@ struct Layout {
     order: Vec<CfgBlockId>,
     /// Immediate dominators over the CFG, indexed by raw block index.
     idom: Vec<Option<usize>>,
+    /// Immediate post-dominators identify branches already rejoined.
+    ipdom: Vec<Option<usize>>,
     /// Each block's predecessors, indexed the same way.
     predecessors: Vec<Vec<usize>>,
     /// The block that returns.
@@ -2216,6 +2255,7 @@ fn layout_order(function: &CfgFunction) -> JitResult<Layout> {
     Ok(Layout {
         order: order.into_iter().map(CfgBlockId::from).collect::<Vec<_>>(),
         idom,
+        ipdom,
         predecessors,
         exit,
         in_loop,

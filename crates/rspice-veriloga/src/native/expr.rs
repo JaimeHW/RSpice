@@ -9534,7 +9534,7 @@ fn validate_entry_ops(model: SmolStr, entry_kind: EntryKind, ops: &[NativeOp]) -
     Ok(())
 }
 
-fn is_parameter_default_op(op: &NativeOp) -> bool {
+pub(super) fn is_parameter_default_op(op: &NativeOp) -> bool {
     matches!(
         op,
         NativeOp::Const(_)

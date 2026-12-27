@@ -2763,11 +2763,17 @@ endmodule
             "I(p)<+ (on ? idtmod(V(p),0.25,m) : 0);",
             "I(p)<+ (!on ? 0 : idt(sqrt(V(p)),0));",
             "x=on>0 ? ddt(sqrt(V(p))) : 0; I(p)<+x;",
+            "I(p)<+ (on && rev>0 ? idtmod(V(p),0.25,m) : 0);",
+            "I(p)<+ ((on & 1)!=0 ? idtmod(V(p),0.25,m) : 0);",
+            "I(p)<+ (on+1==2 ? idtmod(V(p),0.25,m) : 0);",
+            r#"I(p)<+ (analysis("tran") || on ? idtmod(V(p),0.25,m) : 3.0);"#,
+            "I(p)<+ (!$port_connected(p) || on ? idtmod(V(p),0.25,m) : 3.0);",
+            "I(p)<+ (on ? idtmod(rev ? V(p) : -V(p),0.25,m) : 0);",
         ] {
             for tail in ["", r#"I(q)<+$limit(V(q),"pnjlim",0.026,0.65);"#] {
                 let (model, artifact) = compile(&format!(
                     "module gated(p,q); inout p,q; electrical p,q; real x;
-                     parameter integer on=0; parameter real m=0;
+                     parameter integer on=0,rev=1; parameter real m=0;
                      analog begin {body} {tail} end endmodule"
                 ));
                 let (_, refusal) = build_default_model_plan_reported(&model, &artifact).unwrap();
