@@ -6002,6 +6002,7 @@ dependencies = [
 name = "rspice-output"
 version = "0.1.0"
 dependencies = [
+ "log",
  "proptest",
  "rustix 1.1.6",
  "sha2 0.10.9",

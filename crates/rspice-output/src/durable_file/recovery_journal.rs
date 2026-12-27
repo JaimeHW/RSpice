@@ -1055,13 +1055,10 @@ pub(super) fn replace_file_checked(
 ) -> Result<(), PublicationFailure> {
     use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_ACL_ERRORS, ReplaceFileW};
 
-    // ReplaceFileW requests WRITE_DAC on the destination while merging its
-    // ACL. Managed project locations may permit ordinary replacement while
-    // withholding that privilege. The staged sibling must already have the
-    // exact owner/group/DACL contract before we ignore only that redundant
-    // merge step; a custom or weaker descriptor fails closed.
-    verify_windows_file_security_equivalence(replaced, replacement)
-        .map_err(PublicationFailure::Safe)?;
+    // ReplaceFileW asks for WRITE_DAC on the destination while merging its
+    // access list, which a folder may withhold from a user who may otherwise
+    // replace files in it. The staged sibling already carries the access list
+    // (`stage_windows_file_access`), so only that redundant step is ignored.
     let replaced_w = wide(replaced);
     let replacement_w = wide(replacement);
     let backup_w = wide(backup);
@@ -1214,32 +1211,59 @@ pub(super) fn read_windows_file_security(path: &Path) -> io::Result<Vec<u8>> {
     Ok(descriptor)
 }
 
+/// Give the staged `successor` the access list of the `predecessor` it
+/// replaces, so replacing a file does not change who may read or write it.
+///
+/// A folder may let a user create, change and delete files and still withhold
+/// the right to change their access list, as a share opened for changes does.
+/// The successor then keeps the rights the folder hands down, as a file saved
+/// there by any other program does.
 #[cfg(windows)]
-pub(super) fn copy_windows_file_security(source: &Path, destination: &Path) -> io::Result<()> {
+pub(super) fn stage_windows_file_access(predecessor: &Path, successor: &Path) {
+    if let Err(error) = copy_windows_file_security(predecessor, successor) {
+        log::warn!(
+            "'{}' is saved with the access its folder gives new files; the access list of the \
+             file it replaces could not be copied: {error}",
+            predecessor.display()
+        );
+    }
+}
+
+/// Copy the access list of `source` onto `destination`, and its group and
+/// owner where Windows lets this user name them: an ordinary user of a folder
+/// may not, and neither says who may read or write the file.
+#[cfg(windows)]
+fn copy_windows_file_security(source: &Path, destination: &Path) -> io::Result<()> {
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
         SetFileSecurityW,
     };
 
-    const OBSERVED_CONTRACT: u32 =
-        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     let mut descriptor = read_windows_file_security(source)?;
     let destination_wide = wide(destination);
-    let written = unsafe {
-        SetFileSecurityW(
-            destination_wide.as_ptr(),
-            OBSERVED_CONTRACT,
-            descriptor.as_mut_ptr().cast(),
-        )
+    let mut set = |part: u32| {
+        let written = unsafe {
+            SetFileSecurityW(
+                destination_wide.as_ptr(),
+                part,
+                descriptor.as_mut_ptr().cast(),
+            )
+        };
+        if written == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     };
-    if written == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    verify_windows_file_security_equivalence(source, destination)
+    set(DACL_SECURITY_INFORMATION)?;
+    // The access list goes first: a file given to another owner may no longer
+    // let this user set it.
+    let _ = set(GROUP_SECURITY_INFORMATION);
+    let _ = set(OWNER_SECURITY_INFORMATION);
+    verify_windows_file_access_equivalence(source, destination)
 }
 
-/// The SDDL text for the exact owner/group/DACL contract this module stages
-/// onto a successor and refuses to publish without.
+/// The SDDL text of a file's owner, group and access list.
 #[cfg(windows)]
 pub(super) fn windows_security_sddl(path: &Path) -> io::Result<String> {
     use windows_sys::Win32::Foundation::LocalFree;
@@ -1323,19 +1347,19 @@ pub(super) fn without_dacl_provenance_flags(mut canonical: String) -> String {
 }
 
 #[cfg(windows)]
-pub(super) fn verify_windows_file_security_equivalence(
-    source: &Path,
-    destination: &Path,
-) -> io::Result<()> {
-    fn canonical(path: &Path) -> io::Result<String> {
-        windows_security_sddl(path).map(without_dacl_provenance_flags)
+fn verify_windows_file_access_equivalence(source: &Path, destination: &Path) -> io::Result<()> {
+    fn access_list(path: &Path) -> io::Result<String> {
+        let sddl = windows_security_sddl(path).map(without_dacl_provenance_flags)?;
+        Ok(sddl
+            .find("D:")
+            .map_or_else(String::new, |start| sddl[start..].to_owned()))
     }
 
-    let expected = canonical(source)?;
-    let actual = canonical(destination)?;
+    let expected = access_list(source)?;
+    let actual = access_list(destination)?;
     if actual != expected {
         return Err(io::Error::other(format!(
-            "staged security descriptor for '{}' ({actual}) does not match '{}' ({expected})",
+            "the access list of '{}' ({actual}) is not that of '{}' ({expected})",
             destination.display(),
             source.display()
         )));

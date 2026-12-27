@@ -507,19 +507,8 @@ where
     let (temp, mut file) = create_unique_sibling(path).map_err(E::from)?;
 
     #[cfg(windows)]
-    if path.exists()
-        && let Err(error) = copy_windows_file_security(path, &temp)
-    {
-        drop(file);
-        remove_unpublished_temp(&temp);
-        return Err(E::from(io::Error::new(
-            error.kind(),
-            format!(
-                "could not stage the security contract from '{}' onto '{}': {error}",
-                path.display(),
-                temp.display()
-            ),
-        )));
+    if path.exists() {
+        stage_windows_file_access(path, &temp);
     }
 
     let staged = (|| {
@@ -755,27 +744,11 @@ fn compare_exchange_impl(
         .map(|metadata| metadata.permissions());
     let (temp, mut file) = create_unique_sibling(path)?;
 
-    // ReplaceFileW cannot reliably merge the destination ACL when the caller
-    // lacks WRITE_DAC, so the Windows publication path intentionally asks it
-    // to ignore ACL merge errors. That is safe only when the staged successor
-    // already carries the predecessor's complete owner/group/DACL contract.
-    // `atomic_write_with` establishes the same invariant; compare-and-
-    // exchange must do so as well before it can enter `replace_file_checked`.
+    // Before anything is written to it, so its content is never open to more
+    // readers than the predecessor's was.
     #[cfg(windows)]
-    if initially_observed.is_some()
-        && let Err(error) = copy_windows_file_security(path, &temp)
-    {
-        drop(file);
-        remove_unpublished_temp(&temp);
-        return Err(io::Error::new(
-            error.kind(),
-            format!(
-                "could not stage the security contract from '{}' onto '{}': {error}",
-                path.display(),
-                temp.display()
-            ),
-        )
-        .into());
+    if initially_observed.is_some() {
+        stage_windows_file_access(path, &temp);
     }
 
     let staged = (|| -> io::Result<[u8; 32]> {

@@ -301,6 +301,63 @@ fn compare_exchange_preserves_the_existing_windows_security_contract() {
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
+/// A folder outside the user's own, such as C:\work or a shared folder, lets
+/// its users create, change and delete files and withholds the rights to give
+/// one an owner, and on a share to change its access list. A file there is
+/// saved again and again, keeps the access it was given while that can be
+/// copied, and otherwise takes what the folder hands down.
+#[cfg(windows)]
+#[test]
+fn a_folder_that_grants_only_modify_takes_every_save() {
+    // Without an entry of its own, a file's owner may change its access list.
+    for (label, owner_rights) in [
+        ("modify-only", None),
+        ("modify-only-owner-too", Some("*S-1-3-4:(OI)(CI)M")),
+    ] {
+        let root = unique_temp_dir(label);
+        let user = std::env::var("USERNAME").expect("Windows names the user");
+        let mut grant = std::process::Command::new("icacls");
+        grant
+            .arg(&root)
+            .args(["/inheritance:r", "/grant:r"])
+            .arg(format!("{user}:(OI)(CI)M"));
+        if let Some(owner_rights) = owner_rights {
+            grant.arg(owner_rights);
+        }
+        let granted = grant.output().expect("icacls runs");
+        assert!(granted.status.success(), "{granted:?}");
+
+        let target = root.join("amp.rspiceproj");
+        std::fs::write(&target, b"0").expect("the first save");
+        let inherited = access_entries(&target);
+        for save in 1_u8..4 {
+            compare_exchange_bytes(
+                &target,
+                ExpectedContent::Digest(Sha256::digest([b'0' + save - 1]).into()),
+                &[b'0' + save],
+            )
+            .expect("a save over the file");
+        }
+        atomic_write_bytes(&target, b"exported").expect("an export over the file");
+        assert_eq!(std::fs::read(&target).expect("read"), b"exported");
+        assert_eq!(access_entries(&target), inherited, "{label}");
+        assert_no_windows_recovery_artifacts(&target);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// The entries of a file's access list, without the note of where each came
+/// from.
+#[cfg(windows)]
+fn access_entries(path: &Path) -> Vec<String> {
+    windows_security_sddl(path)
+        .expect("read the access list")
+        .split('(')
+        .skip(1)
+        .map(|entry| entry.replacen(";ID;", ";;", 1))
+        .collect()
+}
+
 /// Add one explicit ACE to whatever `path` inherited, leaving the inherited
 /// ACEs and their order alone. An explicit allow precedes the inherited allows
 /// in canonical order, so it is prepended.

@@ -13,6 +13,7 @@ rust-version.workspace = true
 # shipping build.
 test-support = []
 durable-file = [
+    "dep:log",
     "dep:sha2",
     "dep:uuid",
     "dep:rustix",
@@ -28,6 +29,7 @@ thiserror.workspace = true
 proptest.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+log = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 
