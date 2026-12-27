@@ -122,6 +122,7 @@ impl ScalarParameterValue {
         }
         Ok(Expression::ArrayLiteral(ArrayLiteralExpr {
             elements,
+            keys: None,
             assignment_pattern: true,
             span,
         }))

@@ -1244,6 +1244,7 @@ impl Parser<'_> {
                     ArrayLiteralElement::Value(enable),
                     ArrayLiteralElement::Value(data),
                 ],
+                keys: None,
                 assignment_pattern: false,
                 span,
             })

@@ -4,6 +4,8 @@
 mod packages;
 #[path = "sv_expression_typing/queries.rs"]
 mod queries;
+#[path = "sv_expression_typing/records.rs"]
+mod records;
 
 use rspice_veriloga::{
     CompilerOptions, VerilogACompiler,

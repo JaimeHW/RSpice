@@ -34,6 +34,9 @@ impl State {
 
 #[derive(Default)]
 pub(super) struct Bindings {
+    /// The index before `.member` can be a runtime array coordinate on
+    /// a typed variable. Only generated scope indices must be constant.
+    data_arrays: HashSet<SmolStr>,
     pub authored: BTreeMap<SmolStr, HierarchicalName>,
     pub(super) scopes: HashMap<Vec<ScopeKey>, Scope>,
     state: RefCell<State>,
@@ -76,6 +79,21 @@ impl Bindings {
         reserve(module, &mut state.reserved);
         Self {
             authored: module.hierarchical_names.clone(),
+            data_arrays: module
+                .digital_nets
+                .iter()
+                .filter(|d| d.nettype.is_some())
+                .flat_map(|d| &d.items)
+                .chain(module.sv_types.iter().flat_map(|types| {
+                    module
+                        .digital_variables
+                        .iter()
+                        .flat_map(|d| &d.items)
+                        .filter(|item| types.objects.contains_key(&item.name))
+                }))
+                .filter(|item| !item.dimensions.is_empty())
+                .map(|item| item.name.clone())
+                .collect(),
             scopes: HashMap::from([(
                 Vec::new(),
                 Scope {
@@ -229,6 +247,16 @@ impl Unroller<'_> {
         let mut index_dependencies = Vec::new();
         for segment in &source.segments[..source.segments.len() - 1] {
             let index = match &segment.index {
+                Some(expression)
+                    if scopes.is_empty()
+                        && !source.absolute
+                        && self.hierarchy.data_arrays.contains(&segment.name) =>
+                {
+                    let mut dependency = expression.clone();
+                    self.substitute(&mut dependency);
+                    index_dependencies.push(dependency);
+                    None
+                }
                 Some(expression) => match self.value(expression, "hierarchical scope index") {
                     Ok(value) => {
                         let mut dependency = expression.clone();
@@ -345,6 +373,7 @@ pub(super) fn iteration_parameter(name: &SmolStr, value: i64, span: Span) -> Par
         is_given: false,
         param_type: ParamType::Integer,
         type_is_explicit: true,
+        sv_type: None,
         sv_integral: None,
         signedness: None,
         packed_range: None,

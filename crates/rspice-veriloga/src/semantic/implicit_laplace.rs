@@ -106,6 +106,7 @@ impl SemanticAnalyzer {
                         .iter()
                         .map(|&v| ArrayLiteralElement::Value(Self::number_expr(v, span)))
                         .collect(),
+                    keys: None,
                     assignment_pattern: true,
                     span,
                 })

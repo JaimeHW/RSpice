@@ -86,6 +86,7 @@ impl Connections<'_> {
                 },
                 value: Expression::ArrayLiteral(crate::ast::ArrayLiteralExpr {
                     elements: digital_values,
+                    keys: None,
                     assignment_pattern: false,
                     span,
                 }),

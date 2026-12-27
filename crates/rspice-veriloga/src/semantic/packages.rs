@@ -24,6 +24,7 @@
 //! is referenced, and an explicitly imported name may not also be declared
 //! in the importing scope.
 
+pub(crate) mod aggregates;
 mod functions;
 mod typedefs;
 
@@ -62,9 +63,6 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
             template.module.resolution_functions = bound.resolvers.clone();
         }
         let mut added = bound.parameters;
-        if added.is_empty() {
-            continue;
-        }
         // A module holds what it imports from where it starts, so the use
         // order check never sees a package that a later file declares as a
         // declaration below the use. Its expressions keep the package's
@@ -87,6 +85,7 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
                 .splice(0..0, added.iter().cloned());
         }
         module.localparams.splice(0..0, added);
+        aggregates::specialize(module)?;
     }
     Ok(())
 }
@@ -602,6 +601,7 @@ impl Unit {
             };
             parameters.import(scope.qualify(name), scope, found)?;
         }
+        let types = parameters.attach_types(types);
         Ok(BoundModule {
             types,
             functions: std::mem::take(&mut parameters.functions)
@@ -808,9 +808,11 @@ impl ModuleScope<'_, '_> {
 /// stand for, each rewritten into scoped names.
 struct Parameters<'u> {
     unit: &'u Unit,
+    parameter_types: BTreeMap<SmolStr, SvPackedType>,
     added: BTreeMap<SmolStr, ParameterDecl>,
     functions: BTreeMap<SmolStr, DigitalRoutine>,
     binding_depth: usize,
+    aggregate_budget: usize,
     /// The added names, each after the ones its expressions use, which is
     /// the order a parameter default may refer back in.
     order: Vec<SmolStr>,
@@ -820,9 +822,11 @@ impl<'u> Parameters<'u> {
     fn new(unit: &'u Unit) -> Self {
         Self {
             unit,
+            parameter_types: BTreeMap::new(),
             added: BTreeMap::new(),
             functions: BTreeMap::new(),
             binding_depth: 0,
+            aggregate_budget: aggregates::MAX_FIELDS,
             order: Vec::new(),
         }
     }
@@ -844,6 +848,9 @@ impl<'u> Parameters<'u> {
         copy.is_given = true;
         // Reserve the name first, so a parameter that uses itself ends.
         self.added.insert(name.clone(), copy.clone());
+        if let Some(target) = &mut copy.sv_type {
+            self.bind_parameter_type(scope, target)?;
+        }
         let mut failure = None;
         for_each_expression(&mut copy, &mut |expression| {
             if failure.is_none() {

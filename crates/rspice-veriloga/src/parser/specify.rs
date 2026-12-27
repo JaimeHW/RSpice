@@ -194,6 +194,7 @@ impl Parser<'_> {
                 is_given: false,
                 param_type: ParamType::Real,
                 type_is_explicit: false,
+                sv_type: None,
                 sv_integral: None,
                 signedness: None,
                 packed_range: packed_range.clone(),

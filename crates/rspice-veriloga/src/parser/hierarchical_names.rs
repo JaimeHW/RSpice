@@ -67,7 +67,13 @@ impl Parser<'_> {
                 });
                 break;
             }
-            let name = self.expect_identifier(context)?.into();
+            // A package object can be followed by a select or a member,
+            // just as an unqualified object can.
+            let name = if segments.is_empty() && !absolute && self.scoped_name_follows() {
+                self.parse_type_ref()?.written().into()
+            } else {
+                self.expect_identifier(context)?.into()
+            };
             let index = if self.scope_selector_follows() {
                 self.expect(TokenKind::LBracket)?;
                 let value = self.parse_expression()?;

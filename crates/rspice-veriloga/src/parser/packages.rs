@@ -288,26 +288,6 @@ impl Parser<'_> {
             && self.peek_is(TokenKind::ColonColon)
     }
 
-    /// `p::name` in an expression: the name, as one identifier spelled
-    /// `p::name`, which no declaration can spell, for the package pass to
-    /// bind.
-    pub(super) fn parse_scoped_identifier(&mut self) -> Result<Expression, ParseError> {
-        let type_ref = self.parse_type_ref()?;
-        if self.check(TokenKind::LParen) {
-            let args = self.parse_arg_list()?;
-            return Ok(Expression::Call(CallExpr {
-                resolved_builtin: false,
-                name: type_ref.written().into(),
-                args,
-                span: type_ref.span.extend(self.previous_span()),
-            }));
-        }
-        Ok(Expression::Identifier(Identifier {
-            name: type_ref.written().into(),
-            span: type_ref.span,
-        }))
-    }
-
     /// Whether the cursor starts a net declaration whose type is a nettype
     /// name: `rnet a, b;`, `p::rnet y = x;`. A module instance has the same
     /// opening, and its parentheses tell it apart.

@@ -62,6 +62,32 @@ impl Unit {
         for decl in &d.typedefs {
             self.type_source(scope, decl)?;
         }
+        // The validity of a union and its constant initializers must not
+        // depend on which package names a particular top happens to use.
+        if d.typedefs.iter().any(|decl| {
+            matches!(&decl.data,
+                SvTypeSpec::Integral(ty) if ty.aggregate.is_some())
+        }) || d.parameters.iter().any(|p| p.sv_type.is_some())
+        {
+            let mut params = Parameters::new(self);
+            for ty in &d.typedefs {
+                if matches!(&ty.data,SvTypeSpec::Integral(t) if t.aggregate.is_some()) {
+                    let data = params.import_type(scope, ty)?;
+                    params.parameter_types.insert(scope.qualify(&ty.name), data);
+                }
+            }
+            for p in d.parameters.iter().filter(|p| p.sv_type.is_some()) {
+                params.add(scope.qualify(&p.name), scope, p)?;
+            }
+            let mut module = Module::new("$record", d.span.unwrap_or_else(Span::dummy));
+            module.language = SourceLanguage::SystemVerilog;
+            module.sv_types = params.attach_types(None);
+            module.digital_routines = std::mem::take(&mut params.functions)
+                .into_values()
+                .collect();
+            module.localparams = params.finish();
+            aggregates::specialize(&mut module)?;
+        }
         if d.typedefs.iter().any(|decl| decl.enumeration().is_some()) {
             // Package constants are checked even if the importing module
             // uses only a subset of the enumeration (or no member at all).
@@ -86,7 +112,7 @@ impl Unit {
     }
 
     /// A package using an imported alias keeps that alias's declaring scope.
-    fn type_source<'a>(
+    pub(super) fn type_source<'a>(
         &'a self,
         mut scope: Scope<'a>,
         mut decl: &'a SvTypedef,
@@ -121,13 +147,14 @@ impl Unit {
 }
 
 impl<'u> Parameters<'u> {
-    fn import_type(
+    pub(super) fn import_type(
         &mut self,
         scope: Scope<'u>,
         alias: &'u SvTypedef,
     ) -> Result<SvPackedType, SemanticError> {
         let (scope, ty) = self.unit.type_source(scope, alias)?;
         let mut data = ty.clone();
+        self.bind_fields(scope, &mut data, 0)?;
         if let Some(range) = &mut data.range {
             for expr in [&mut range.msb, &mut range.lsb] {
                 let mut result = Ok(());
@@ -212,7 +239,7 @@ impl<'u> ModuleScope<'_, 'u> {
                     }
                 }
             }
-            let data = match &decl.data {
+            let mut data = match &decl.data {
                 SvTypeSpec::Integral(ty) => (**ty).clone(),
                 SvTypeSpec::Alias(target) => types
                     .aliases
@@ -220,10 +247,21 @@ impl<'u> ModuleScope<'_, 'u> {
                     .ok_or_else(|| missing(target))?
                     .clone(),
             };
+            types.resolve_local_fields(&mut data)?;
             types.aliases.insert(decl.name.clone(), data);
         }
         if types.aliases.is_empty() && types.enumerators.is_empty() {
             return Ok(None);
+        }
+        for port in &self.module.port_declarations {
+            if let Some(target) = &port.nettype {
+                let name: SmolStr = target.written().into();
+                if types.aliases.contains_key(&name) {
+                    for port_name in &port.names {
+                        types.objects.insert(port_name.clone(), name.clone());
+                    }
+                }
+            }
         }
         for net in &self.module.digital_nets {
             let Some(target) = &net.nettype else { continue };

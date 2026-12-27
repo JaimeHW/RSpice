@@ -8696,6 +8696,7 @@ impl SemanticAnalyzer {
                         )
                     })
                     .collect::<CompileResult<Vec<_>>>()?,
+                keys: array.keys.clone(),
                 assignment_pattern: array.assignment_pattern,
                 span: array.span,
             }),
@@ -10321,6 +10322,7 @@ impl SemanticAnalyzer {
                     .collect::<CompileResult<Vec<_>>>()?;
                 Expression::ArrayLiteral(ArrayLiteralExpr {
                     elements,
+                    keys: a.keys.clone(),
                     assignment_pattern: a.assignment_pattern,
                     span: a.span,
                 })
@@ -10398,6 +10400,7 @@ impl SemanticAnalyzer {
                 .collect();
             return Ok(Expression::ArrayLiteral(ArrayLiteralExpr {
                 elements,
+                keys: None,
                 assignment_pattern: true,
                 span: operand.span(),
             }));
@@ -11244,6 +11247,7 @@ impl SemanticAnalyzer {
                     self.array_coordinate_error(&id.name, "has an invalid shape", id.span)
                 })?;
                 *argument = Expression::ArrayLiteral(ArrayLiteralExpr {
+                    keys: None,
                     assignment_pattern: true,
                     elements: (0..shape.len())
                         .map(|ordinal| {
@@ -13349,6 +13353,7 @@ impl SemanticAnalyzer {
         )?;
         Ok(ArrayLiteralExpr {
             elements,
+            keys: array.keys.clone(),
             assignment_pattern: array.assignment_pattern,
             span: array.span,
         })

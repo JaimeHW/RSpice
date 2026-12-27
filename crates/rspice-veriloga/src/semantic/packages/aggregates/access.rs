@@ -1,0 +1,266 @@
+//! A member path has already been parsed as a candidate hierarchical
+//! reference. Consume only paths rooted at an object of aggregate type.
+use super::*;
+use std::cell::RefCell;
+
+pub(super) struct Field<'a> {
+    name: SmolStr,
+    offset: u32,
+    layout: &'a Layout,
+    coerce: bool,
+    whole: bool,
+    array_index: Option<Expression>,
+}
+pub(crate) struct Access<'a> {
+    pub(super) objects: BTreeMap<SmolStr, &'a Layout>,
+    pub(super) fields: BTreeMap<SmolStr, Field<'a>>,
+    shapes: Shapes,
+    layouts: &'a BTreeMap<SmolStr, Layout>,
+    failure: RefCell<Option<SemanticError>>,
+}
+
+impl<'a> Access<'a> {
+    pub(super) fn new(shapes: Shapes, layouts: &'a BTreeMap<SmolStr, Layout>) -> Self {
+        Self {
+            shapes,
+            layouts,
+            objects: Default::default(),
+            fields: Default::default(),
+            failure: Default::default(),
+        }
+    }
+    pub(super) fn resolve(
+        &self,
+        r: &ScopedHierarchicalReference,
+        arrays: &HashMap<SmolStr, (VectorBounds, VectorBounds)>,
+    ) -> Result<Option<Field<'a>>, SemanticError> {
+        if r.source.absolute || r.source.branch.is_some() || r.source.segments.len() < 2 {
+            return Ok(None);
+        }
+        let first = &r.source.segments[0];
+        let Some(mut layout) = self.objects.get(&first.name).copied() else {
+            return Ok(None);
+        };
+        let object_width = layout.bounds.width();
+        let mut offset = match (
+            arrays.get(&first.name),
+            r.scopes.first().and_then(|s| s.index),
+        ) {
+            (None, None) => 0,
+            (Some((rows, _)), Some(row)) if rows.contains(row) => {
+                rows.checked_position_of(row).unwrap() as u32 * layout.bounds.width()
+            }
+            _ => {
+                return Err(error(
+                    "packed member selection requires a valid record index".into(),
+                    first.span,
+                ));
+            }
+        };
+        let mut coerce = false;
+        for segment in &r.source.segments[1..] {
+            if segment.index.is_some() {
+                return Err(error(
+                    "a packed member may only have a final bit or part select".into(),
+                    segment.span,
+                ));
+            }
+            let field = layout
+                .members
+                .iter()
+                .find(|f| f.name == segment.name)
+                .ok_or_else(|| {
+                    error(
+                        format!("no packed member `{}` of `{}`", segment.name, layout.key),
+                        segment.span,
+                    )
+                })?;
+            coerce = field.data.two_state && !layout.two_state;
+            layout = &field.data;
+            offset += field.offset;
+        }
+        Ok(Some(Field {
+            name: first.name.clone(),
+            offset,
+            layout,
+            coerce,
+            array_index: if first.index.is_some() && !arrays.contains_key(&first.name) {
+                Some(
+                    r.index_dependencies
+                        .first()
+                        .ok_or_else(|| error("missing array coordinate".into(), first.span))?
+                        .clone(),
+                )
+            } else {
+                None
+            },
+            whole: first.index.is_none()
+                && !arrays.contains_key(&first.name)
+                && object_width == layout.bounds.width(),
+        }))
+    }
+
+    fn check<T>(&self, result: Result<T, SemanticError>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(err) => {
+                let mut failure = self.failure.borrow_mut();
+                if failure.is_none() {
+                    *failure = Some(err);
+                }
+                None
+            }
+        }
+    }
+    pub(super) fn finish(self) -> Result<(), SemanticError> {
+        self.failure.into_inner().map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn assignment(&self, target: &DigitalLValue, value: &mut Expression) {
+        if let DigitalLValue::Identifier { name, .. } = target {
+            self.initializer(name, value);
+        }
+    }
+    pub(crate) fn initializer(&self, name: &SmolStr, value: &mut Expression) {
+        if let Some(field) = self.fields.get(name) {
+            self.check(field.layout.pattern(value, None));
+            if field.coerce {
+                *value = field.layout.cast(value.clone());
+            }
+        } else if let Some(layout) = self.objects.get(name) {
+            self.check(layout.pattern(value, None));
+        }
+    }
+
+    pub(crate) fn typed_pattern(&self, cast: &mut IntegralCastExpr) {
+        if let IntegralCastTarget::Width(t) = &cast.target
+            && let Expression::Identifier(id) = t.as_ref()
+            && let Some(layout) = self.layouts.get(&id.name)
+        {
+            self.check(layout.pattern(&mut cast.operand, None));
+        }
+    }
+    pub(crate) fn read(&self, expr: &mut Expression) {
+        if let Expression::ArrayLiteral(a) = expr
+            && a.keys.is_some()
+        {
+            self.check::<()>(Err(error(
+                "named assignment pattern requires a packed struct destination".into(),
+                a.span,
+            )));
+            return;
+        }
+        let span = expr.span();
+        let (name, select) = match expr {
+            Expression::Identifier(id) => (&id.name, Select::Whole),
+            Expression::ArrayAccess(a) => (&a.array, Select::Bit(&a.index)),
+            Expression::Digital(DigitalExpr::PartSelect(s)) => {
+                (&s.name, Select::Part(&s.msb, &s.lsb))
+            }
+            Expression::Digital(DigitalExpr::IndexedPartSelect(s)) => (&s.name, Select::Indexed(s)),
+            _ => return,
+        };
+        let Some(field) = self.fields.get(name) else {
+            return;
+        };
+        let cast = matches!(select, Select::Whole) && (field.layout.signed || field.coerce);
+        if let Some(target) = self.check(field.target(&self.shapes, select, span)) {
+            let read = target.read_expression();
+            *expr = if cast { field.layout.cast(read) } else { read };
+        }
+    }
+    pub(crate) fn write(&self, target: &mut DigitalLValue) {
+        let span = target.span();
+        let (name, select) = match target {
+            DigitalLValue::Identifier { name, .. } => (&*name, Select::Whole),
+            DigitalLValue::BitSelect { name, index, .. } => (&*name, Select::Bit(index)),
+            DigitalLValue::PartSelect { name, msb, lsb, .. } => (&*name, Select::Part(msb, lsb)),
+            DigitalLValue::IndexedPartSelect(s) => (&s.name, Select::Indexed(s)),
+            _ => return,
+        };
+        if let Some(field) = self.fields.get(name) {
+            // A whole union view needs no read-modify-write.
+            if field.whole && matches!(select, Select::Whole) {
+                *target = DigitalLValue::Identifier {
+                    name: field.name.clone(),
+                    span,
+                };
+            } else if let Some(slice) = self.check(field.target(&self.shapes, select, span)) {
+                *target = slice;
+            }
+        }
+    }
+}
+
+enum Select<'a> {
+    Whole,
+    Bit(&'a Expression),
+    Part(&'a Expression, &'a Expression),
+    Indexed(&'a IndexedPartSelectExpr),
+}
+
+impl Field<'_> {
+    fn target(
+        &self,
+        shapes: &Shapes,
+        select: Select<'_>,
+        span: Span,
+    ) -> Result<DigitalLValue, SemanticError> {
+        let bounds = self.layout.bounds;
+        let err = || {
+            error(
+                "packed member selection exceeds its declared range or has reversed direction"
+                    .into(),
+                span,
+            )
+        };
+        let index = |i: i64| -> Result<_, SemanticError> {
+            if !bounds.contains(i) {
+                return Err(err());
+            }
+            Ok(i64::from(self.offset) + bounds.checked_position_of(i).unwrap())
+        };
+        let (msb, lsb) = match select {
+            Select::Whole => (index(bounds.msb)?, index(bounds.lsb)?),
+            Select::Bit(bit) => {
+                let n = index(shapes.integer(bit)?)?;
+                (n, n)
+            }
+            Select::Part(a, b) => (index(shapes.integer(a)?)?, index(shapes.integer(b)?)?),
+            Select::Indexed(sel) => {
+                if !sel.indices.is_empty() {
+                    return Err(err());
+                }
+                let base = shapes.integer(&sel.base)?;
+                let size = shapes.integer(&sel.width)?;
+                if size < 1 || size > i64::from(bounds.width()) {
+                    return Err(err());
+                }
+                let end = base
+                    .checked_add(if sel.ascending { size - 1 } else { 1 - size })
+                    .ok_or_else(err)?;
+                let (l, r) = (index(base)?, index(end)?);
+                (l.max(r), l.min(r))
+            }
+        };
+        if msb < lsb {
+            return Err(err());
+        }
+        if let Some(index) = &self.array_index {
+            return Ok(DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
+                name: self.name.clone(),
+                indices: vec![index.clone()],
+                base: Box::new(number(lsb, span)),
+                width: Box::new(number(msb - lsb + 1, span)),
+                ascending: true,
+                span,
+            }));
+        }
+        Ok(DigitalLValue::PartSelect {
+            name: self.name.clone(),
+            msb: Box::new(number(msb, span)),
+            lsb: Box::new(number(lsb, span)),
+            span,
+        })
+    }
+}

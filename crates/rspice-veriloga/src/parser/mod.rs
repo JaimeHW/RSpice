@@ -10,6 +10,7 @@ use crate::numeric_literal::parse_numeric_literal;
 use crate::source::Span;
 use smol_str::SmolStr;
 
+mod aggregates;
 mod assertions;
 mod bits;
 mod config;
@@ -31,7 +32,7 @@ mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
-pub(crate) use generate::bind_package_routine;
+pub(crate) use generate::{bind_package_routine, rewrite_aggregate_accesses};
 pub(crate) use paramset::PARAMSET_OVERLOAD_MARK;
 
 /// Declared attributes carried forward to the bare names that follow a typed
@@ -1021,6 +1022,9 @@ impl<'a> Parser<'a> {
 
         if module.language == SourceLanguage::SystemVerilog {
             module.identifier_uses = self.identifier_uses(first_token);
+            module.named_patterns = self.tokens[first_token..self.pos].windows(3).any(|s| {
+                s[0].kind == TokenKind::AssignmentPatternStart && s[2].kind == TokenKind::Colon
+            });
             module.queries_bits = self.tokens[first_token..self.pos].iter().any(|token| {
                 token.kind == TokenKind::SystemIdentifier
                     && token.text.as_deref().is_some_and(|name| {
@@ -2467,6 +2471,11 @@ impl<'a> Parser<'a> {
         }
 
         let sv = self.language == SourceLanguage::SystemVerilog;
+        let sv_type = if sv && self.named_parameter_type_follows() {
+            Some(Box::new(self.parse_type_ref()?))
+        } else {
+            None
+        };
         let sv_integral = self
             .sv_integral()
             .or_else(|| (sv && self.check(TokenKind::Reg)).then_some(SvIntegralType::Logic));
@@ -2622,6 +2631,7 @@ impl<'a> Parser<'a> {
                 is_given: false,
                 param_type,
                 type_is_explicit,
+                sv_type: sv_type.clone(),
                 sv_integral,
                 signedness,
                 packed_range: packed_range.clone(),
@@ -4470,6 +4480,21 @@ impl<'a> Parser<'a> {
             (target, qualifier.then(|| self.parse_signedness()))
         } else {
             let atom = self.parse_primary_atom()?;
+            if self.language == SourceLanguage::SystemVerilog
+                && self.check(TokenKind::AssignmentPatternStart)
+                && matches!(atom, Expression::Identifier(_))
+            {
+                let operand = Box::new(self.parse_primary_atom()?);
+                let span = start.extend(operand.span());
+                return Ok(Expression::Digital(DigitalExpr::IntegralCast(
+                    IntegralCastExpr {
+                        target: Target::Width(Box::new(atom)),
+                        signing: None,
+                        operand,
+                        span,
+                    },
+                )));
+            }
             if !self.check(TokenKind::CastQuote) {
                 return Ok(atom);
             }
@@ -4491,10 +4516,6 @@ impl<'a> Parser<'a> {
 
     fn parse_primary_atom(&mut self) -> Result<Expression, ParseError> {
         let start = self.current_span();
-        if self.scoped_name_follows() {
-            return self.parse_scoped_identifier();
-        }
-
         match self.current().kind {
             TokenKind::TimeLiteral => self.time_literal(),
             TokenKind::IntegerLiteral | TokenKind::RealLiteral => {
@@ -4531,7 +4552,7 @@ impl<'a> Parser<'a> {
                     span: start.extend(self.previous_span()),
                 }))
             }
-            TokenKind::SystemIdentifier if !self.is_root_reference() => {
+            TokenKind::SystemIdentifier if !self.is_root_reference() && !self.at_unit_scope() => {
                 let name: SmolStr = self.current().text.clone().unwrap_or_default().into();
                 self.advance();
                 if name == "$bits" || ArrayQuery::from_name(&name).is_some() {
@@ -4711,9 +4732,17 @@ impl<'a> Parser<'a> {
             TokenKind::LBrace | TokenKind::AssignmentPatternStart => {
                 let assignment_pattern = self.check(TokenKind::AssignmentPatternStart);
                 self.advance();
-                let elements = self.parse_array_literal_elements()?;
+                let (elements, keys) = if assignment_pattern
+                    && self.language == SourceLanguage::SystemVerilog
+                    && self.peek_is(TokenKind::Colon)
+                {
+                    self.parse_field_pattern()?
+                } else {
+                    (self.parse_array_literal_elements()?, None)
+                };
                 Ok(Expression::ArrayLiteral(ArrayLiteralExpr {
                     elements,
+                    keys,
                     assignment_pattern,
                     span: start.extend(self.previous_span()),
                 }))
@@ -6640,6 +6669,7 @@ pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error:
     generate::expand(&mut expanded, &mut next_process_id)?;
     crate::semantic::defparam::apply_generated(&mut expanded, &template.defparams)?;
     expanded.generate_template = Some(template.clone());
+    crate::semantic::packages::aggregates::specialize(&mut expanded)?;
     *module = expanded;
     crate::semantic::source_references::bind(module)?;
     Ok(())

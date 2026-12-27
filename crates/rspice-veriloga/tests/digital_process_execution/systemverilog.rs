@@ -924,3 +924,52 @@ fn structured_jumps_reject_cross_thread_transfers_and_bad_return_types() {
         assert!(result.is_err(), "accepted {body}");
     }
 }
+
+#[test]
+fn disjoint_record_nbas_cross_a_word_and_preserve_intervening_writes() {
+    let mut h = fixture(
+        "typedef struct packed {
+             logic [2:0] tag;
+             logic [7:0] data;
+             logic [58:0] tail;
+         } packet_t;
+         packet_t pkt;
+         logic [7:0] src;
+         initial begin
+             pkt='0; src=8'b01xz1101;
+             pkt.data<=src;
+             pkt.tag<=3'b1zx;
+             src='1;
+             pkt.tail[1:0]=2'b11;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.deferred_count(), 2);
+    assert_eq!(h.get("pkt"), format!("{}11", "0".repeat(68)));
+    h.flush_nonblocking();
+    assert_eq!(h.get("pkt"), format!("1zx01xz1101{}11", "0".repeat(57)));
+}
+
+#[test]
+fn record_array_member_nbas_capture_the_selected_element() {
+    let mut h = fixture(
+        "typedef struct packed {logic [3:0] code; logic valid;} item_t;
+         item_t slots[2];
+         int i;
+         logic [3:0] saved;
+         initial begin
+             slots[0]='1; slots[1]='0;
+             i=1;
+             slots[i].code<=4'bz1x0;
+             slots[i].valid=1;
+             i=0;
+             saved=slots[i].code;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("saved"), "1111");
+    assert_eq!(h.deferred_count(), 1);
+    h.flush_nonblocking();
+    assert_eq!(h.get("slots[0]"), "11111");
+    assert_eq!(h.get("slots[1]"), "z1x01");
+}

@@ -41,6 +41,7 @@ mod packed;
 mod scope;
 
 use super::Parser;
+use crate::semantic::packages::aggregates::Access;
 use crate::ast::*;
 use crate::error::{ParseError, ParseErrorKind};
 use crate::lexer::TokenKind;
@@ -343,6 +344,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     let constants = module_constants(module);
 
     let mut unroller = Unroller {
+        aggregates: None,
         package_name: None,
         packed: Default::default(),
         packed_error: Default::default(),
@@ -476,6 +478,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     hierarchy.authored.clear();
     let mut next_process_id = 0;
     let mut unroller = Unroller {
+        aggregates: None,
         package_name: None,
         packed: Default::default(),
         packed_error: Default::default(),
@@ -540,27 +543,64 @@ pub(crate) fn bind_package_routine(
     qualify: impl FnMut(&mut SmolStr),
 ) {
     let qualify = std::cell::RefCell::new(qualify);
-    let mut resolver = Unroller {
-        package_name: Some(&|name| qualify.borrow_mut()(name)),
-        packed: Default::default(),
-        packed_error: Default::default(),
-        genvars: Vec::new(),
-        genvar_names: HashMap::new(),
-        constants: Default::default(),
-        time_scale: Default::default(),
-        bindings: HashMap::new(),
-        strings: HashMap::new(),
-        module_name: None,
-        scoped_names: HashMap::new(),
-        scope_prefix: String::new(),
-        next_process_id: &mut 0,
-        hierarchy: Default::default(),
-        scope_path: Vec::new(),
-    };
+    let bind = |name: &mut SmolStr| qualify.borrow_mut()(name);
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.package_name = Some(&bind);
     resolver.substitute_routine(routine);
 }
 
+pub(crate) fn rewrite_aggregate_accesses(
+    module: &mut Module,
+    bindings: &Access<'_>,
+    rows: HashMap<SmolStr, (crate::semantic::VectorBounds, crate::semantic::VectorBounds)>,
+) -> Result<(), crate::error::SemanticError> {
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.aggregates = Some(bindings);
+    if !rows.is_empty() {
+        resolver.packed = rows
+            .into_iter()
+            .map(|(name, (rows, columns))| (name, packed::Shape { rows, columns }))
+            .collect();
+        resolver.time_scale = module.time_scale;
+        resolver.constants = module_constants(module);
+    }
+    resolver.rewrite_items(module);
+    if let Some(error) = resolver.packed_error.into_inner() {
+        return Err(crate::error::SemanticError::new(
+            crate::error::SemanticErrorKind::SvPackage(error.to_string()),
+            error.span,
+        ));
+    }
+    Ok(())
+}
+
+impl<'a> Unroller<'a> {
+    fn for_bindings(next_process_id: &'a mut u32) -> Self {
+        Unroller {
+            aggregates: None,
+            package_name: None,
+            packed: Default::default(),
+            packed_error: Default::default(),
+            genvars: Vec::new(),
+            genvar_names: HashMap::new(),
+            constants: Default::default(),
+            time_scale: Default::default(),
+            bindings: HashMap::new(),
+            strings: HashMap::new(),
+            module_name: None,
+            scoped_names: HashMap::new(),
+            scope_prefix: String::new(),
+            next_process_id,
+            hierarchy: Default::default(),
+            scope_path: Vec::new(),
+        }
+    }
+}
+
 struct Unroller<'a> {
+    aggregates: Option<&'a Access<'a>>,
     package_name: Option<&'a dyn Fn(&mut SmolStr)>,
     packed: HashMap<SmolStr, packed::Shape>,
     packed_error: std::cell::RefCell<Option<ParseError>>,
@@ -923,6 +963,9 @@ impl Unroller<'_> {
 
         for assignment in &items.continuous_assigns {
             let mut copy = assignment.clone();
+            if let Some(access) = self.aggregates {
+                access.assignment(&copy.target, &mut copy.value);
+            }
             self.substitute_lvalue(&mut copy.target);
             self.substitute(&mut copy.value);
             for value in copy.delay.iter_mut().flat_map(|delay| &mut delay.values) {
@@ -1031,6 +1074,7 @@ impl Unroller<'_> {
                 is_given: false,
                 param_type: ParamType::Integer,
                 type_is_explicit: true,
+                sv_type: None,
                 sv_integral: None,
                 signedness: None,
                 packed_range: None,
@@ -1059,6 +1103,7 @@ impl Unroller<'_> {
             is_given: false,
             param_type: ParamType::Integer,
             type_is_explicit: true,
+            sv_type: None,
             sv_integral: None,
             signedness: None,
             packed_range: None,
@@ -1274,6 +1319,9 @@ impl Unroller<'_> {
         if !self.packed.is_empty() {
             self.flatten_read(expression);
         }
+        if let Some(access) = self.aggregates {
+            access.read(expression);
+        }
     }
 
     fn substitute_digital(&self, digital: &mut DigitalExpr) {
@@ -1317,6 +1365,9 @@ impl Unroller<'_> {
             }
             DigitalExpr::Reduction(reduction) => self.substitute(&mut reduction.operand),
             DigitalExpr::IntegralCast(cast) => {
+                if let Some(access) = self.aggregates {
+                    access.typed_pattern(cast);
+                }
                 if let IntegralCastTarget::Width(width) = &mut cast.target {
                     self.substitute(width);
                 }
@@ -1373,6 +1424,9 @@ impl Unroller<'_> {
         }
         if !self.packed.is_empty() {
             self.flatten_write(target);
+        }
+        if let Some(access) = self.aggregates {
+            access.write(target);
         }
     }
 
@@ -1481,6 +1535,9 @@ impl Unroller<'_> {
     }
 
     fn substitute_assign(&self, assign: &mut DigitalAssign) {
+        if let Some(access) = self.aggregates {
+            access.assignment(&assign.target, &mut assign.value);
+        }
         self.substitute_lvalue(&mut assign.target);
         if let Some(timing) = &mut assign.timing {
             self.substitute_timing(timing);

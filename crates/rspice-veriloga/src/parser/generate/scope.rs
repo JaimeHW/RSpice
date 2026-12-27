@@ -161,6 +161,9 @@ impl Unroller<'_> {
             }
             self.substitute_dimensions(&mut item.dimensions);
             if let Some(value) = &mut item.init {
+                if let Some(access) = self.aggregates {
+                    access.initializer(&item.name, value);
+                }
                 self.substitute(value);
             }
         }

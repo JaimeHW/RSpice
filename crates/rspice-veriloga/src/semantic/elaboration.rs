@@ -2361,6 +2361,7 @@ fn rewrite_expression(expression: &Expression, scope: &ScopeMap) -> CompileResul
                         rewrite_expression(expression, scope).map(ArrayLiteralElement::Value)
                     })
                     .collect::<CompileResult<Vec<_>>>()?,
+                keys: array.keys.clone(),
                 assignment_pattern: array.assignment_pattern,
                 span: array.span,
             })

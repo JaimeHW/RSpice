@@ -2661,6 +2661,7 @@ mod tests {
                 .map(number)
                 .map(ArrayLiteralElement::Value)
                 .collect(),
+            keys: None,
             assignment_pattern,
             span: Span::dummy(),
         })
@@ -2673,6 +2674,7 @@ mod tests {
                 elements,
                 span: Span::dummy(),
             })],
+            keys: None,
             assignment_pattern: true,
             span: Span::dummy(),
         })

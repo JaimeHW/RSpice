@@ -53,6 +53,7 @@ impl ConnectionScope {
             return Ok((
                 Expression::ArrayLiteral(crate::ast::ArrayLiteralExpr {
                     elements,
+                    keys: None,
                     assignment_pattern: false,
                     span: concat.span,
                 }),

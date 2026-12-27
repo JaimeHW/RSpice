@@ -1,0 +1,434 @@
+//! Packed records are integral objects with one storage identity. Resolve
+//! widths at specialization, then express each member access as a slice of
+//! that object. No member table or dynamic name lookup reaches execution.
+use super::*;
+use crate::semantic::{DigitalConstants, MAX_DIGITAL_VECTOR_WIDTH, VectorBounds};
+use std::sync::Arc;
+
+pub(super) const MAX_FIELDS: usize = 65_536;
+
+fn unresolved(target: &TypeRef) -> SemanticError {
+    error(
+        format!("`{}` is not a visible packed type", target.written()),
+        target.span,
+    )
+}
+
+impl<'u> Parameters<'u> {
+    fn lookup_type(
+        &self,
+        scope: Scope<'u>,
+        target: &TypeRef,
+    ) -> Result<(Scope<'u>, &'u SvTypedef), SemanticError> {
+        let found = match &target.package {
+            Some(p) => Some(self.unit.scoped(p, &target.name, target.span)?),
+            None => self.unit.lookup(scope, &target.name, target.span)?,
+        };
+        match found {
+            Some((owner, Declared::Typedef(ty))) => Ok((owner, ty)),
+            _ => Err(unresolved(target)),
+        }
+    }
+
+    pub(super) fn bind_parameter_type(
+        &mut self,
+        scope: Scope<'u>,
+        target: &mut TypeRef,
+    ) -> Result<(), SemanticError> {
+        let (owner, ty) = self.lookup_type(scope, target)?;
+        let key = owner.qualify(&ty.name);
+        if !self.parameter_types.contains_key(&key) {
+            let data = self.import_type(owner, ty)?;
+            self.parameter_types.insert(key, data);
+        }
+        target.package = Some(match owner {
+            Scope::Package(p) => p.into(),
+            Scope::Unit => "$unit".into(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn attach_types(&mut self, mut types: Option<Arc<SvTypes>>) -> Option<Arc<SvTypes>> {
+        if !self.parameter_types.is_empty() {
+            let data = Arc::make_mut(types.get_or_insert_with(Default::default));
+            data.aliases.append(&mut self.parameter_types);
+        }
+        types
+    }
+
+    pub(super) fn bind_fields(
+        &mut self,
+        scope: Scope<'u>,
+        ty: &mut SvPackedType,
+        depth: usize,
+    ) -> Result<(), SemanticError> {
+        let Some(aggregate) = &mut ty.aggregate else {
+            return Ok(());
+        };
+        if depth >= 32 {
+            return Err(error(
+                "cyclic or excessively nested packed aggregate".into(),
+                aggregate.span,
+            ));
+        }
+        self.aggregate_budget = self
+            .aggregate_budget
+            .checked_sub(aggregate.fields.len())
+            .ok_or_else(|| {
+                error(
+                    "packed type expansion exceeds the field limit".into(),
+                    aggregate.span,
+                )
+            })?;
+        let data = Arc::make_mut(aggregate);
+        let mut bits = true;
+        for field in &mut data.fields {
+            let owner = match &field.ty {
+                SvTypeSpec::Alias(target) => {
+                    let (scope, alias) = self.lookup_type(scope, target)?;
+                    let (owner, source) = self.unit.type_source(scope, alias)?;
+                    field.ty = SvTypeSpec::Integral(Box::new(source.clone()));
+                    owner
+                }
+                _ => scope,
+            };
+            let SvTypeSpec::Integral(member) = &mut field.ty else {
+                unreachable!()
+            };
+            self.bind_fields(owner, member, depth + 1)?;
+            if let Some(range) = &mut member.range {
+                self.bind_constant(owner, &mut range.msb)?;
+                self.bind_constant(owner, &mut range.lsb)?;
+            }
+            bits &= member.integral.is_two_state();
+        }
+        ty.integral = if bits {
+            SvIntegralType::Bit
+        } else {
+            SvIntegralType::Logic
+        };
+        Ok(())
+    }
+}
+
+impl SvTypes {
+    pub(super) fn resolve_local_fields(&self, ty: &mut SvPackedType) -> Result<(), SemanticError> {
+        let Some(aggregate) = &mut ty.aggregate else {
+            return Ok(());
+        };
+        let mut bits = true;
+        for field in &mut Arc::make_mut(aggregate).fields {
+            if let SvTypeSpec::Alias(target) = &field.ty {
+                let data = self
+                    .aliases
+                    .get(target.written().as_str())
+                    .ok_or_else(|| unresolved(target))?;
+                field.ty = SvTypeSpec::Integral(Box::new(data.clone()));
+            }
+            let SvTypeSpec::Integral(data) = &field.ty else {
+                unreachable!()
+            };
+            bits &= data.integral.is_two_state();
+        }
+        ty.integral = if bits {
+            SvIntegralType::Bit
+        } else {
+            SvIntegralType::Logic
+        };
+        Ok(())
+    }
+}
+
+fn number(value: i64, span: Span) -> Expression {
+    Expression::Number(NumberLit {
+        value: value as f64,
+        raw: value.to_string().into(),
+        span,
+    })
+}
+fn vector(width: u32, span: Span) -> VectorRange {
+    VectorRange {
+        msb: number(i64::from(width - 1), span),
+        lsb: number(0, span),
+        span,
+    }
+}
+
+struct Shapes {
+    constants: DigitalConstants,
+    time: crate::time_scale::ModuleTimeScale,
+    remaining: usize,
+}
+impl Shapes {
+    fn integer(&self, expr: &Expression) -> Result<i64, SemanticError> {
+        match crate::canonical_ir::digital_lower::elaboration_constant(
+            expr,
+            &self.constants,
+            self.time,
+        ) {
+            Some(crate::numeric_literal::NumericLiteralValue::Integer(n)) => Ok(n),
+            _ => Err(error(
+                "expected a constant integer packed bound".into(),
+                expr.span(),
+            )),
+        }
+    }
+    fn bounds(&self, range: &VectorRange) -> Result<VectorBounds, SemanticError> {
+        let msb = self.integer(&range.msb)?;
+        let lsb = self.integer(&range.lsb)?;
+        if msb.abs_diff(lsb) >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
+            return Err(error(
+                "packed dimension exceeds the vector width limit".into(),
+                range.span,
+            ));
+        }
+        Ok(VectorBounds { msb, lsb })
+    }
+}
+
+struct Layout {
+    key: SmolStr,
+    bounds: VectorBounds,
+    signed: bool,
+    two_state: bool,
+    union: bool,
+    members: Vec<Member>,
+}
+struct Member {
+    name: SmolStr,
+    offset: u32,
+    data: Layout,
+}
+
+impl Shapes {
+    fn layout(
+        &mut self,
+        key: SmolStr,
+        ty: &mut SvPackedType,
+        aliases: &mut BTreeMap<SmolStr, SvPackedType>,
+        depth: usize,
+        span: Span,
+    ) -> Result<Layout, SemanticError> {
+        if depth >= 32 || self.remaining == 0 {
+            return Err(error(
+                "packed aggregate layout exceeds the expansion limit".into(),
+                span,
+            ));
+        }
+        self.remaining -= 1;
+        let mut members = Vec::new();
+        let mut union = false;
+        let bounds = if let Some(data) = &ty.aggregate {
+            union = data.union;
+            let mut width = 0u32;
+            for field in data.fields.iter().rev() {
+                let SvTypeSpec::Integral(inner) = &field.ty else {
+                    return Err(error("unresolved packed field type".into(), field.span));
+                };
+                let mut inner = (**inner).clone();
+                // The space is not a source identifier character. A field
+                // cast uses the exact same conversion as a named type cast.
+                let name: SmolStr = format!("{key} {}", field.name).into();
+                let child =
+                    self.layout(name.clone(), &mut inner, aliases, depth + 1, field.span)?;
+                aliases.insert(name, inner);
+                let size = child.bounds.width();
+                let offset = if union { 0 } else { width };
+                if union && width != 0 && width != size {
+                    return Err(error(
+                        format!(
+                            "packed union member `{}` has width {size}, expected {width}",
+                            field.name
+                        ),
+                        field.span,
+                    ));
+                }
+                width = offset
+                    .checked_add(size)
+                    .filter(|w| *w <= MAX_DIGITAL_VECTOR_WIDTH)
+                    .ok_or_else(|| {
+                        error(
+                            "packed aggregate exceeds the vector width limit".into(),
+                            field.span,
+                        )
+                    })?;
+                members.push(Member {
+                    name: field.name.clone(),
+                    offset,
+                    data: child,
+                });
+            }
+            members.reverse();
+            ty.range = Some(vector(width, data.span));
+            VectorBounds {
+                msb: i64::from(width - 1),
+                lsb: 0,
+            }
+        } else if let Some(range) = &ty.range {
+            self.bounds(range)?
+        } else {
+            VectorBounds { msb: 0, lsb: 0 }
+        };
+        Ok(Layout {
+            key,
+            bounds,
+            signed: ty.signedness.is_signed(),
+            two_state: ty.integral.is_two_state(),
+            members,
+            union,
+        })
+    }
+}
+
+mod access;
+mod patterns;
+
+/// Called on the initial module and after every instance override. Keep the
+/// template's original ranges, patterns and source paths for the next one.
+pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
+    let has_named_params = module
+        .parameters
+        .iter()
+        .chain(&module.localparams)
+        .any(|p| p.sv_type.is_some());
+    if !has_named_params
+        && !module.named_patterns
+        && !module
+            .sv_types
+            .as_ref()
+            .is_some_and(|t| t.aliases.values().any(|a| a.aggregate.is_some()))
+    {
+        return Ok(());
+    }
+    if module.generate_template.is_none() && !module.parameters.is_empty() {
+        module.generate_template = Some(Box::new(GenerateTemplate {
+            module: module.clone(),
+            defparams: Vec::new(),
+            next_process_id: 0,
+        }));
+    }
+    let mut shapes = Shapes {
+        constants: DigitalConstants::from_module(module),
+        time: module.time_scale,
+        remaining: MAX_FIELDS,
+    };
+    let mut layouts = BTreeMap::new();
+    let mut field_types = BTreeMap::new();
+    let types = Arc::make_mut(module.sv_types.get_or_insert_with(Default::default));
+    for (key, ty) in &mut types.aliases {
+        if ty.aggregate.is_some() {
+            let layout = shapes.layout(key.clone(), ty, &mut field_types, 0, module.span)?;
+            layouts.insert(key.clone(), layout);
+        }
+    }
+    types.aliases.append(&mut field_types);
+    let mut rows = HashMap::new();
+    for parameter in module.parameters.iter_mut().chain(&mut module.localparams) {
+        let Some(target) = parameter.sv_type.take() else {
+            continue;
+        };
+        let key: SmolStr = target.written().into();
+        let ty = types.aliases.get(&key).ok_or_else(|| unresolved(&target))?;
+        let extra = parameter
+            .packed_range
+            .take()
+            .map(|r| shapes.bounds(&r))
+            .transpose()?;
+        if let Some(bounds) = extra {
+            let columns = ty
+                .range
+                .as_ref()
+                .map(|r| shapes.bounds(r))
+                .transpose()?
+                .unwrap_or(VectorBounds::SCALAR);
+            let size = bounds
+                .width()
+                .checked_mul(columns.width())
+                .filter(|w| *w <= MAX_DIGITAL_VECTOR_WIDTH)
+                .ok_or_else(|| {
+                    error(
+                        "packed parameter exceeds the vector width limit".into(),
+                        parameter.span,
+                    )
+                })?;
+            parameter.packed_range = Some(vector(size, parameter.span));
+            rows.insert(parameter.name.clone(), (bounds, columns));
+        } else {
+            parameter.packed_range = Some(
+                ty.range
+                    .clone()
+                    .unwrap_or_else(|| vector(1, parameter.span)),
+            );
+        }
+        parameter.sv_integral = Some(if extra.is_some() {
+            if ty.integral.is_two_state() {
+                SvIntegralType::Bit
+            } else {
+                SvIntegralType::Logic
+            }
+        } else {
+            ty.integral
+        });
+        parameter.signedness = Some(if extra.is_some() {
+            Signedness::Unsigned
+        } else {
+            ty.signedness
+        });
+        types.objects.insert(parameter.name.clone(), key.clone());
+        if let Some(layout) = layouts.get(&key)
+            && let Some(expr) = &mut parameter.default
+        {
+            layout.pattern(expr, extra)?;
+        }
+    }
+    if layouts.is_empty() && rows.is_empty() && !module.named_patterns {
+        return Ok(());
+    }
+    let range = |key: &SmolStr| {
+        let ty = types.objects.get(key)?;
+        layouts
+            .contains_key(ty)
+            .then(|| types.aliases[ty].range.clone())
+            .flatten()
+    };
+    for port in &mut module.port_declarations {
+        if let Some(bounds) = port.names.first().and_then(range) {
+            port.range = Some(bounds);
+        }
+    }
+    for (items, range_slot) in module
+        .digital_nets
+        .iter_mut()
+        .map(|d| (&d.items, &mut d.range))
+        .chain(
+            module
+                .digital_variables
+                .iter_mut()
+                .map(|d| (&d.items, &mut d.range)),
+        )
+    {
+        if let Some(bounds) = items.first().and_then(|i| range(&i.name)) {
+            *range_slot = Some(bounds);
+        }
+    }
+    let mut bindings = access::Access::new(shapes, &layouts);
+    for (object, ty) in &types.objects {
+        let Some(layout) = layouts.get(ty) else {
+            continue;
+        };
+        bindings.objects.insert(object.clone(), layout);
+    }
+    let mut seen = Vec::new();
+    for (symbol, reference) in &module.pending_hierarchical_references {
+        if let Some(field) = bindings.resolve(reference, &rows)? {
+            bindings.fields.insert(symbol.clone(), field);
+            seen.push(symbol.clone());
+        }
+    }
+    for name in seen {
+        module.pending_hierarchical_references.remove(&name);
+    }
+    crate::parser::rewrite_aggregate_accesses(module, &bindings, rows)?;
+    bindings.finish()
+}
+pub(crate) use access::Access;

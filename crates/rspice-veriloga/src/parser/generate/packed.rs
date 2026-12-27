@@ -8,8 +8,8 @@ use crate::semantic::{DigitalConstants, MAX_DIGITAL_VECTOR_WIDTH, VectorBounds};
 
 #[derive(Clone, Copy)]
 pub(super) struct Shape {
-    rows: VectorBounds,
-    columns: VectorBounds,
+    pub(super) rows: VectorBounds,
+    pub(super) columns: VectorBounds,
 }
 
 fn integer(value: i64, span: Span) -> Expression {

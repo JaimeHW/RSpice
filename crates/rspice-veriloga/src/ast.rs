@@ -225,11 +225,26 @@ pub enum SvTypeSpec {
 
 #[derive(Debug, Clone)]
 pub struct SvPackedType {
+    pub aggregate: Option<std::sync::Arc<SvAggregate>>,
     /// The defining enum is nominal. Aliases of it share the same origin.
     pub enumeration: Option<std::sync::Arc<SvEnumeration>>,
     pub integral: SvIntegralType,
     pub signedness: Signedness,
     pub range: Option<VectorRange>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SvAggregate {
+    pub union: bool,
+    pub fields: Vec<SvField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct SvField {
+    pub name: SmolStr,
+    pub ty: SvTypeSpec,
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -245,7 +260,7 @@ pub struct SvEnumMember {
     pub implicit: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct SvTypes {
     /// Enumerators actually visible here, including scoped spellings.
     pub enumerators: std::collections::BTreeMap<SmolStr, Span>,
@@ -506,6 +521,9 @@ pub struct Module {
     pub(crate) packed_rows: std::collections::HashMap<SmolStr, VectorRange>,
     /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
+    /// Named assignment patterns must be resolved against a destination
+    /// type before the value can be lowered as a concatenation.
+    pub(crate) named_patterns: bool,
     /// Provider data carried through generate expansion and instance specialization.
     pub(crate) noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// Structured source references, interned under collision-free AST symbols.
@@ -746,6 +764,7 @@ impl Module {
             empty_ports: Vec::new(),
             packed_rows: Default::default(),
             queries_bits: false,
+            named_patterns: false,
             noise_resources: None,
             hierarchical_scopes: Default::default(),
             pending_hierarchical_references: Default::default(),
@@ -1190,6 +1209,8 @@ pub struct ParameterDecl {
     pub type_is_explicit: bool,
     /// SystemVerilog packed integral type, independent of the numeric ABI.
     pub sv_integral: Option<SvIntegralType>,
+    /// Resolve a named data type after collecting the compilation unit.
+    pub sv_type: Option<Box<TypeRef>>,
     /// Optional packed signing and range, distinct from unpacked array dimensions.
     pub signedness: Option<Signedness>,
     pub packed_range: Option<VectorRange>,
@@ -2477,6 +2498,8 @@ pub struct ReplicationExpr {
 #[derive(Debug, Clone)]
 pub struct ArrayLiteralExpr {
     pub elements: Vec<ArrayLiteralElement>,
+    /// Field keys in source order for a named struct or union pattern.
+    pub keys: Option<Box<[SmolStr]>>,
     /// True for the Verilog-AMS assignment-pattern opener `'{`, and for a
     /// brace list read as an unpacked array's value; false for an ordinary
     /// concatenation `{`.
@@ -3883,6 +3906,7 @@ impl DigitalLValue {
                         .iter()
                         .map(|element| ArrayLiteralElement::Value(element.read_expression()))
                         .collect(),
+                    keys: None,
                     assignment_pattern: false,
                     span: *span,
                 })

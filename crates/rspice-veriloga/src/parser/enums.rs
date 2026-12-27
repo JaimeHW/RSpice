@@ -42,6 +42,7 @@ impl Parser<'_> {
         self.advance();
         let mut base = if self.check(TokenKind::LBrace) {
             Box::new(SvPackedType {
+                aggregate: None,
                 enumeration: None,
                 integral: SvIntegralType::Int,
                 signedness: Signedness::Signed,
@@ -93,6 +94,7 @@ impl Parser<'_> {
                 name: name.clone(),
                 param_type: ParamType::Real,
                 type_is_explicit: false,
+                sv_type: None,
                 sv_integral: Some(base.integral),
                 signedness: Some(base.signedness),
                 packed_range: Some(
