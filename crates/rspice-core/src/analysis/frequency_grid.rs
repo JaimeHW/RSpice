@@ -162,6 +162,7 @@ pub(crate) fn frequency_point_count(
 struct LogarithmicLayout {
     count: usize,
     span_steps: Value,
+    log_step: Value,
     aligned_stop: bool,
 }
 
@@ -177,7 +178,9 @@ fn logarithmic_layout(
         FrequencyGridScale::Linear => unreachable!("linear grid has no logarithmic layout"),
     };
     let ratio = stop / start;
-    let span = if ratio.is_finite() {
+    let span = if stop - start < 0.5 * start {
+        ((stop - start) / start).ln_1p()
+    } else if ratio.is_finite() {
         ratio.ln()
     } else {
         stop.ln() - start.ln()
@@ -198,8 +201,27 @@ fn logarithmic_layout(
     Ok(LogarithmicLayout {
         count: intervals + 1,
         span_steps,
+        log_step: base_log / density as Value,
         aligned_stop,
     })
+}
+
+/// Anchor a linear sweep at the start and include the exact stop. Repeated
+/// additions can accumulate a whole extra point on a narrow RF sweep.
+pub(super) fn linear_frequency(start: Value, stop: Value, index: usize, count: usize) -> Value {
+    if index == 0 {
+        return start;
+    }
+    if index == count - 1 {
+        return stop;
+    }
+    let intervals = (count - 1) as Value;
+    let step = (stop - start) / intervals;
+    if step.is_normal() {
+        (index as Value).mul_add(step, start)
+    } else {
+        (index as Value / intervals).mul_add(stop - start, start)
+    }
 }
 
 /// Construct a validated generated grid with fallible retention and cancellation.
@@ -245,16 +267,18 @@ pub(crate) fn generate_frequency_grid(
         } else if let Some(layout) = &layout {
             if layout.aligned_stop && index == count - 1 {
                 stop
+            } else if stop - start < 0.5 * start {
+                // At a large carrier frequency the endpoint logarithms can
+                // round to the same value even when every point is distinct.
+                start.mul_add((index as Value * layout.log_step).exp_m1(), start)
             } else {
                 // Convex interpolation in log space avoids both ratio overflow
                 // and the overflow of base^(index/density) for extreme spans.
                 let fraction = index as Value / layout.span_steps;
                 ((1.0 - fraction) * low + fraction * high).exp()
             }
-        } else if index == count - 1 {
-            stop
         } else {
-            start + index as Value * ((stop - start) / (count - 1) as Value)
+            linear_frequency(start, stop, index, count)
         };
         if !value.is_finite()
             || value < start
@@ -295,6 +319,26 @@ fn poll_abort(abort: &dyn AbortSignal, index: usize) -> Result<(), FrequencyGrid
 mod tests {
     use super::*;
     use crate::abort_signal::{CountingAbort, ImmediateAbort, NoAbort};
+
+    #[test]
+    fn narrow_frequency_ranges_preserve_logarithmic_spacing() {
+        let start = 1e9;
+        let stop = start + 0.001;
+        let density = 1_000_000_000_000_000;
+        let scale = FrequencyGridScale::Decade;
+        let grid = generate_frequency_grid(start, stop, density, scale, false, &NoAbort).unwrap();
+        assert_eq!(grid.len(), 435);
+        assert_eq!(
+            frequency_point_count(start, stop, density, scale),
+            Ok(grid.len())
+        );
+        // Less than 1e-15 Hz separates these logarithmic points from
+        // the first-order expansion over this short span.
+        for (i, &freq) in grid.iter().enumerate() {
+            let expected = start + 1e-6 * std::f64::consts::LN_10 * i as Value;
+            assert_eq!(freq, expected);
+        }
+    }
 
     #[test]
     fn periodic_frequency_density_reaches_pac_pxf_and_stb_configs() {

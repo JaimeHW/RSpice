@@ -62,33 +62,14 @@ pub fn try_ac_sweep_frequencies_with_abort(
     fstop: Value,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<Value>, FrequencyGridError> {
-    let (delta, sweep_limit) =
-        checked_ac_sweep_parameters(variation, points, fstart, fstop, abort)?;
-    let retained_capacity =
-        checked_ac_retained_capacity(variation, points, fstart, sweep_limit, delta)?;
-    let mut frequencies = Vec::new();
-    frequencies
-        .try_reserve_exact(retained_capacity)
-        .map_err(|source| FrequencyGridError::Allocation {
-            requested: retained_capacity,
-            source,
-        })?;
-    populate_ac_sweep(
-        &mut frequencies,
-        variation,
-        fstart,
-        sweep_limit,
-        delta,
-        retained_capacity,
-        abort,
-    )?;
-    Ok(frequencies)
+    let sweep = AcSweep::new(variation, points, fstart, fstop, abort)?;
+    sweep.collect(sweep.capacity()?, abort)
 }
 
 /// Generate a checked AC sweep without allocating or retaining more points
 /// than `max_points`.
 ///
-/// If repeated floating-point stepping proves the sweep exceeds the limit,
+/// If stepping proves the sweep exceeds the limit,
 /// [`FrequencyGridError::LimitExceeded`] reports `max_points + 1` as the
 /// first known retained count above the ceiling. This bounded dry run avoids
 /// both oversized allocation and attacker-controlled unbounded preflight.
@@ -100,27 +81,9 @@ pub fn try_ac_sweep_frequencies_bounded_with_abort(
     max_points: usize,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<Value>, FrequencyGridError> {
-    let (delta, sweep_limit) =
-        checked_ac_sweep_parameters(variation, points, fstart, fstop, abort)?;
-    let retained_count =
-        bounded_ac_sweep_point_count(variation, fstart, sweep_limit, delta, max_points, abort)?;
-    let mut frequencies = Vec::new();
-    frequencies
-        .try_reserve_exact(retained_count)
-        .map_err(|source| FrequencyGridError::Allocation {
-            requested: retained_count,
-            source,
-        })?;
-    populate_ac_sweep(
-        &mut frequencies,
-        variation,
-        fstart,
-        sweep_limit,
-        delta,
-        retained_count,
-        abort,
-    )?;
-    Ok(frequencies)
+    let sweep = AcSweep::new(variation, points, fstart, fstop, abort)?;
+    let count = sweep.visit(max_points, abort, |_| {})?;
+    sweep.collect(count, abort)
 }
 
 /// Count the exact ngspice-compatible sweep without allocating frequency storage.
@@ -134,236 +97,197 @@ pub fn try_ac_sweep_point_count_bounded_with_abort(
     max_points: usize,
     abort: &dyn AbortSignal,
 ) -> Result<usize, FrequencyGridError> {
-    let (delta, sweep_limit) =
-        checked_ac_sweep_parameters(variation, points, fstart, fstop, abort)?;
-    bounded_ac_sweep_point_count(variation, fstart, sweep_limit, delta, max_points, abort)
+    AcSweep::new(variation, points, fstart, fstop, abort)?.visit(max_points, abort, |_| {})
 }
 
-fn checked_ac_sweep_parameters(
-    variation: FreqVariation,
-    points: usize,
-    fstart: Value,
-    fstop: Value,
-    abort: &dyn AbortSignal,
-) -> Result<(Value, Value), FrequencyGridError> {
-    ensure_not_aborted(abort)?;
-    if points == 0 {
-        return Err(FrequencyGridError::EmptySweep);
-    }
-    let valid_start = fstart.is_finite()
-        && match variation {
-            FreqVariation::Dec | FreqVariation::Oct => fstart > 0.0,
-            FreqVariation::Lin => fstart >= 0.0,
-        };
-    if !valid_start {
-        return Err(FrequencyGridError::InvalidStartFrequency);
-    }
-    if !fstop.is_finite() || fstart > fstop {
-        return Err(FrequencyGridError::InvalidStopFrequency);
-    }
+/// The point count, resource check and solver all traverse the same grid.
+/// Linear sweeps have a specified count. Only logarithmic ones stop by
+/// comparing successive products against a frequency limit.
+enum AcSweep {
+    Linear {
+        start: Value,
+        stop: Value,
+        count: usize,
+    },
+    Log {
+        start: Value,
+        limit: Value,
+        ratio: Value,
+        endpoint: Option<(usize, Value)>,
+    },
+}
 
-    let delta = match variation {
-        FreqVariation::Dec => {
-            if fstop / 10.0 < fstart {
-                // Less than a decade apart: pure ratio anchored at fstart.
-                if fstop == fstart {
-                    1.0
-                } else {
-                    (std::f64::consts::LN_10 / points as Value).exp()
-                }
-            } else {
+fn log_span(start: Value, stop: Value) -> Value {
+    let ratio = stop / start;
+    if ratio.is_finite() {
+        ratio.ln()
+    } else {
+        stop.ln() - start.ln()
+    }
+}
+
+impl AcSweep {
+    fn new(
+        variation: FreqVariation,
+        points: usize,
+        start: Value,
+        stop: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, FrequencyGridError> {
+        ensure_not_aborted(abort)?;
+        if points == 0 {
+            return Err(FrequencyGridError::EmptySweep);
+        }
+        if !start.is_finite() || start < 0.0 || (variation != FreqVariation::Lin && start == 0.0) {
+            return Err(FrequencyGridError::InvalidStartFrequency);
+        }
+        if !stop.is_finite() || start > stop {
+            return Err(FrequencyGridError::InvalidStopFrequency);
+        }
+        if start == stop || variation == FreqVariation::Lin {
+            let count = if start == stop { 1 } else { points };
+            if count > 1 && super::frequency_grid::linear_frequency(start, stop, 1, count) <= start
+            {
+                return Err(FrequencyGridError::UnrepresentableSpacing);
+            }
+            return Ok(Self::Linear { start, stop, count });
+        }
+        let (ratio, endpoint) = match variation {
+            FreqVariation::Dec if stop / start < 10.0 => {
+                ((std::f64::consts::LN_10 / points as Value).exp(), None)
+            }
+            FreqVariation::Dec => {
                 // Warp the ratio so floor(decades*n) steps span the range.
-                let num_steps = ((fstop / fstart).log10().abs() * points as Value).floor();
-                ((fstop / fstart).ln() / num_steps).exp()
+                let span = stop / start;
+                let decades = if span.is_finite() {
+                    span.log10()
+                } else {
+                    stop.log10() - start.log10()
+                };
+                let steps = (decades * points as Value).floor();
+                (
+                    (log_span(start, stop) / steps).exp(),
+                    Some((steps as usize, stop)),
+                )
             }
-        }
-        FreqVariation::Oct => (std::f64::consts::LN_2 / points as Value).exp(),
-        FreqVariation::Lin => {
-            if points > 1 {
-                (fstop - fstart) / (points - 1) as Value
-            } else {
-                0.0
-            }
-        }
-    };
-
-    // A point count so large that one step cannot leave `fstart` in double
-    // precision (`.ac dec 1e18 1 10` has a ratio that rounds to exactly 1)
-    // describes a grid no simulator can visit. Refuse it here: stepping it
-    // would stop after the first point and silently report a one-point
-    // sweep for a card that asked for 1e18.
-    if fstop > fstart {
-        let first_step = match variation {
-            FreqVariation::Lin if delta == 0.0 => None,
-            FreqVariation::Lin => Some(fstart + delta),
-            FreqVariation::Dec | FreqVariation::Oct => Some(fstart * delta),
+            FreqVariation::Oct => ((std::f64::consts::LN_2 / points as Value).exp(), None),
+            FreqVariation::Lin => unreachable!(),
         };
-        if first_step.is_some_and(|next| !next.is_finite() || next <= fstart) {
+        if !ratio.is_finite() || start * ratio <= start {
             return Err(FrequencyGridError::UnrepresentableSpacing);
         }
+        let limit = stop + ratio * (stop * SWEEP_RELTOL);
+        Ok(Self::Log {
+            start,
+            ratio,
+            endpoint,
+            limit: if limit.is_finite() { limit } else { stop },
+        })
     }
 
-    let freq_tol = match variation {
-        FreqVariation::Lin => delta * SWEEP_RELTOL,
-        _ => delta * fstop * SWEEP_RELTOL,
-    };
-    // Adding the endpoint tolerance can overflow even though both authored
-    // endpoints are finite. An infinite loop bound would admit the first
-    // overflowed frequency forever (`inf <= inf`). The tolerance is only an
-    // endpoint-rounding allowance, so falling back to the exact finite stop is
-    // the only meaningful behavior when that addition overflows.
-    let sweep_limit = match fstop + freq_tol {
-        limit if limit.is_finite() => limit,
-        _ => fstop,
-    };
-
-    Ok((delta, sweep_limit))
-}
-
-fn populate_ac_sweep(
-    frequencies: &mut Vec<Value>,
-    variation: FreqVariation,
-    fstart: Value,
-    sweep_limit: Value,
-    delta: Value,
-    retained_capacity: usize,
-    abort: &dyn AbortSignal,
-) -> Result<(), FrequencyGridError> {
-    let mut freq = fstart;
-    let mut index = 0_usize;
-    while freq <= sweep_limit {
-        if index.is_multiple_of(256) {
-            ensure_not_aborted(abort)?;
-        }
-        if frequencies.len() == retained_capacity {
-            return Err(FrequencyGridError::PointCountOverflow);
-        }
-        frequencies.push(freq);
-        let next = match variation {
-            FreqVariation::Lin => {
-                if delta == 0.0 {
-                    break;
+    fn capacity(&self) -> Result<usize, FrequencyGridError> {
+        match *self {
+            Self::Linear { count, .. } => Ok(count),
+            Self::Log {
+                start,
+                limit,
+                ratio,
+                ..
+            } => {
+                // Step zero and one spare slot for repeated-product rounding.
+                let capacity = (log_span(start, limit) / ratio.ln()).ceil() + 2.0;
+                if !capacity.is_finite() || capacity >= usize::MAX as Value {
+                    return Err(FrequencyGridError::PointCountOverflow);
                 }
-                freq + delta
+                Ok(capacity as usize)
             }
-            _ => {
-                if delta == 1.0 {
-                    break;
-                }
-                freq * delta
-            }
+        }
+    }
+
+    fn visit(
+        &self,
+        max_points: usize,
+        abort: &dyn AbortSignal,
+        mut emit: impl FnMut(Value),
+    ) -> Result<usize, FrequencyGridError> {
+        let mut freq = match *self {
+            Self::Linear { start, .. } | Self::Log { start, .. } => start,
         };
-        // The step after the largest finite value can overflow; that step
-        // is past the stop anyway. A representable positive delta/ratio can
-        // also fail to advance a larger frequency, which would end the sweep
-        // short of its stop without saying so.
-        if !next.is_finite() {
-            break;
-        }
-        if next <= freq {
-            return Err(FrequencyGridError::UnrepresentableSpacing);
-        }
-        freq = next;
-        index = index
-            .checked_add(1)
-            .ok_or(FrequencyGridError::PointCountOverflow)?;
-    }
-    ensure_not_aborted(abort)?;
-    Ok(())
-}
-
-fn bounded_ac_sweep_point_count(
-    variation: FreqVariation,
-    fstart: Value,
-    sweep_limit: Value,
-    delta: Value,
-    max_points: usize,
-    abort: &dyn AbortSignal,
-) -> Result<usize, FrequencyGridError> {
-    let mut retained_count = 0_usize;
-    let mut freq = fstart;
-    while freq <= sweep_limit {
-        if retained_count.is_multiple_of(256) {
-            ensure_not_aborted(abort)?;
-        }
-        if retained_count == max_points {
-            let requested = max_points
-                .checked_add(1)
-                .ok_or(FrequencyGridError::PointCountOverflow)?;
-            return Err(FrequencyGridError::LimitExceeded {
-                requested,
-                limit: max_points,
-            });
-        }
-        retained_count = retained_count
-            .checked_add(1)
-            .ok_or(FrequencyGridError::PointCountOverflow)?;
-        let next = match variation {
-            FreqVariation::Lin => {
-                if delta == 0.0 {
-                    break;
-                }
-                freq + delta
+        let mut index = 0usize;
+        loop {
+            if index.is_multiple_of(256) {
+                ensure_not_aborted(abort)?;
             }
-            FreqVariation::Dec | FreqVariation::Oct => {
-                if delta == 1.0 {
-                    break;
-                }
-                freq * delta
+            if index == max_points {
+                return Err(FrequencyGridError::LimitExceeded {
+                    requested: max_points
+                        .checked_add(1)
+                        .ok_or(FrequencyGridError::PointCountOverflow)?,
+                    limit: max_points,
+                });
             }
-        };
-        if !next.is_finite() {
-            break;
+            emit(freq);
+            index += 1;
+            let next = match *self {
+                Self::Linear { start, stop, count } => {
+                    if index == count {
+                        break;
+                    }
+                    super::frequency_grid::linear_frequency(start, stop, index, count)
+                }
+                Self::Log {
+                    start,
+                    ratio,
+                    limit,
+                    endpoint,
+                } => {
+                    let next = if let Some((step, stop)) = endpoint
+                        && index == step
+                    {
+                        // The warped last product can round past even MAX.
+                        stop
+                    } else if freq.is_subnormal() {
+                        // Do not carry the rounding of a subnormal product
+                        // into later steps. While subnormal, freq/start is
+                        // at most 2^52, so the factor is safe to form.
+                        start * ratio.powf(index as Value)
+                    } else {
+                        freq * ratio
+                    };
+                    if next > limit {
+                        break;
+                    }
+                    next
+                }
+            };
+            if !next.is_finite() || next <= freq {
+                return Err(FrequencyGridError::UnrepresentableSpacing);
+            }
+            freq = next;
         }
-        if next <= freq {
-            return Err(FrequencyGridError::UnrepresentableSpacing);
-        }
-        freq = next;
+        ensure_not_aborted(abort)?;
+        Ok(index)
     }
-    ensure_not_aborted(abort)?;
-    Ok(retained_count)
-}
 
-fn checked_ac_retained_capacity(
-    variation: FreqVariation,
-    points: usize,
-    fstart: Value,
-    sweep_limit: Value,
-    delta: Value,
-) -> Result<usize, FrequencyGridError> {
-    let single_point = match variation {
-        FreqVariation::Lin => delta == 0.0,
-        FreqVariation::Dec | FreqVariation::Oct => delta == 1.0,
-    };
-    if single_point {
-        return Ok(1);
+    fn collect(
+        &self,
+        capacity: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, FrequencyGridError> {
+        let mut frequencies = Vec::new();
+        frequencies.try_reserve_exact(capacity).map_err(|source| {
+            FrequencyGridError::Allocation {
+                requested: capacity,
+                source,
+            }
+        })?;
+        self.visit(capacity, abort, |f| frequencies.push(f))
+            .map_err(|error| match error {
+                FrequencyGridError::LimitExceeded { .. } => FrequencyGridError::PointCountOverflow,
+                other => other,
+            })?;
+        Ok(frequencies)
     }
-    let first_step = match variation {
-        FreqVariation::Lin => fstart + delta,
-        FreqVariation::Dec | FreqVariation::Oct => fstart * delta,
-    };
-    if !first_step.is_finite() || first_step <= fstart {
-        return Ok(1);
-    }
-    let raw_steps = match variation {
-        FreqVariation::Lin => (sweep_limit - fstart) / delta,
-        FreqVariation::Dec | FreqVariation::Oct => (sweep_limit / fstart).ln() / delta.ln(),
-    };
-    // The loop includes step zero. One additional slot covers the final
-    // floating-point endpoint comparison if the analytic quotient rounds
-    // just below the integer reached by repeated stepping.
-    let capacity = raw_steps.ceil() + 2.0;
-    if !capacity.is_finite() || capacity >= usize::MAX as Value {
-        return Err(FrequencyGridError::PointCountOverflow);
-    }
-    let capacity = capacity as usize;
-    // Linear ngspice semantics cannot retain more than the authored point
-    // count, but using the smaller checked bound avoids enormous speculative
-    // reservations when endpoint rounding stops the loop early.
-    Ok(match variation {
-        FreqVariation::Lin => capacity.min(points.max(1)),
-        FreqVariation::Dec | FreqVariation::Oct => capacity.max(1),
-    })
 }
 
 #[inline]
@@ -534,6 +458,66 @@ mod tests {
     }
 
     #[test]
+    fn narrow_linear_sweeps_keep_the_count_and_endpoints_on_every_route() {
+        for (start, stop, count) in [
+            (1e9, 1e9 + 1.0, 1001),
+            (1e9, 1e9 + 0.001, 1001),
+            (1e12, 1e12 + 1.0, 101),
+            (0.0, Value::from_bits(15), 11),
+        ] {
+            let grid = sweep(FreqVariation::Lin, count, start, stop);
+            assert_eq!(grid.len(), count);
+            assert_eq!((grid[0], grid[count - 1]), (start, stop));
+            assert!(grid.windows(2).all(|pair| pair[0] < pair[1]));
+            assert_eq!(
+                try_ac_sweep_frequencies_bounded_with_abort(
+                    FreqVariation::Lin,
+                    count,
+                    start,
+                    stop,
+                    count,
+                    &NoAbort
+                )
+                .unwrap(),
+                grid
+            );
+        }
+    }
+
+    #[test]
+    fn logarithmic_sweep_handles_coincident_and_widely_separated_endpoints() {
+        assert_eq!(sweep(FreqVariation::Oct, 10000, 1e9, 1e9), [1e9]);
+        let unit = Value::from_bits(1);
+        assert_eq!(sweep(FreqVariation::Dec, 1, unit, 6.0 * unit), [unit]);
+        // The third and fourth steps from 35 both round to 38 units.
+        assert_eq!(
+            try_ac_sweep_frequencies(FreqVariation::Dec, 100, 35.0 * unit, 175.0 * unit),
+            Err(FrequencyGridError::UnrepresentableSpacing)
+        );
+        let grid = sweep(FreqVariation::Dec, 100, 44.0 * unit, 220.0 * unit);
+        assert_eq!(grid.len(), 70);
+        let grid = sweep(FreqVariation::Dec, 10, 1e300, Value::MAX);
+        assert_eq!(grid.last(), Some(&Value::MAX));
+        for (variation, density, count) in [
+            (FreqVariation::Dec, 10, 4021),
+            (FreqVariation::Oct, 1, 1336),
+        ] {
+            let grid = sweep(variation, density, 1e-202, 1e200);
+            assert_eq!(grid.len(), count);
+            if variation == FreqVariation::Dec {
+                assert_eq!(grid.last(), Some(&1e200));
+            }
+            assert_eq!(
+                grid,
+                try_ac_sweep_frequencies_bounded_with_abort(
+                    variation, density, 1e-202, 1e200, count, &NoAbort
+                )
+                .unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn extreme_linear_sweep_never_admits_an_infinite_frequency() {
         let frequencies = sweep(FreqVariation::Lin, 3, 0.0, Value::MAX);
         assert_eq!(frequencies, vec![0.0, Value::MAX / 2.0, Value::MAX]);
@@ -547,6 +531,7 @@ mod tests {
     fn a_step_rounding_cannot_take_is_refused_not_cut_to_one_point() {
         let huge = 1_000_000_000_000_000_000_usize;
         for (variation, points, start, stop) in [
+            (FreqVariation::Lin, 3, 0.0, Value::from_bits(1)),
             (
                 FreqVariation::Lin,
                 usize::MAX,
