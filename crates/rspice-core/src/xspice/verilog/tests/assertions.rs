@@ -1,0 +1,97 @@
+//! IEEE 1800-2017 section 16.3, simple immediate assertions.
+use super::*;
+
+fn run(source: &str) -> HdlTestbenchReport {
+    testbench(&[("checks.sv", source)], &Default::default())
+}
+
+#[test]
+fn assert_and_assume_report_failures_at_their_source_time_and_site() {
+    let report = run(r#"`timescale 1ns/1ns
+module top;
+    initial begin
+        assert (1'b1);
+        assume (4'bx1z0);
+        #2 assert (1'b0);
+        #1 assert (1'bx);
+        #1 assume (1'bz);
+        #1 assert (0) else $warning("handled");
+        #1 assume (0) else ;
+        #1 assert (0) else $fatal(1, "stop");
+        $display("unreachable");
+    end
+endmodule"#);
+    assert_eq!(stdout(&report), "");
+    assert_eq!(report.end, HdlTestbenchEnd::Fatal);
+    assert_eq!((report.warnings, report.errors, report.fatals), (1, 3, 1));
+    let diagnostics: Vec<_> = report
+        .records
+        .iter()
+        .filter_map(|record| {
+            let HdlStream::Diagnostic { severity } = record.stream else {
+                return None;
+            };
+            assert!(record.origin.file.ends_with("checks.sv"));
+            Some((
+                severity,
+                record.origin.line,
+                record.tick,
+                record.text.as_str(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        diagnostics,
+        [
+            (HdlSeverity::Error, 6, 2, "immediate assert failed"),
+            (HdlSeverity::Error, 7, 3, "immediate assert failed"),
+            (HdlSeverity::Error, 8, 4, "immediate assume failed"),
+            (HdlSeverity::Warning, 9, 5, "handled"),
+            (HdlSeverity::Fatal, 11, 7, "stop"),
+        ]
+    );
+}
+
+#[test]
+fn assertions_execute_once_and_preserve_else_binding() {
+    let report = run(r#"module tb;
+        integer n, calls;
+        function automatic probe(input logic value);
+            begin calls=calls+1; probe=value; end
+        endfunction
+        initial begin
+            calls=0; n=0;
+            if (0) assert (0); else n=1;
+            if (1) assert (probe(0)) n=99; else n=n+2;
+            assume (probe(1)) n=n+4; else n=99;
+            assert (0) assert (1); else n=n+8;
+            unique if (1) n=n+16; else assert (probe(1));
+            assert (1'bx) else #2 n=n+32;
+            $display("%0d %0d",n,calls);
+        end endmodule"#);
+    assert_eq!(stdout(&report), "63 2\n");
+    assert_eq!((report.errors, report.warnings), (0, 0));
+}
+
+#[test]
+fn unsupported_assertions_are_refused_and_legacy_names_are_preserved() {
+    for body in [
+        "initial assert #0 (1);",
+        "initial assume final (1);",
+        "initial assert property (1);",
+        "initial label: assert (1);",
+        "assert property (1);",
+        "initial assert(1); else ;",
+    ] {
+        let source = format!("module tb; {body} endmodule");
+        assert!(
+            run_digital_testbench(&[("bad.sv".into(), source)], &Default::default()).is_err(),
+            "{body}"
+        );
+    }
+    let legacy = bench(
+        "module tb; reg assert, assume, cover; initial begin assert=1; assume=0; cover=1; $display(\"%b%b%b\",assert,assume,cover); end endmodule",
+        &[],
+    );
+    assert_eq!(stdout(&legacy), "101\n");
+}

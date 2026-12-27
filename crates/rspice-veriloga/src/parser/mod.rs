@@ -10,6 +10,7 @@ use crate::numeric_literal::parse_numeric_literal;
 use crate::source::Span;
 use smol_str::SmolStr;
 
+mod assertions;
 mod bits;
 mod config;
 mod digital;
@@ -1289,6 +1290,9 @@ impl<'a> Parser<'a> {
 
     /// Parse a module item (declaration or statement)
     fn parse_module_item(&mut self, module: &mut Module) -> Result<(), ParseError> {
+        if self.assertion_follows() || self.labeled_assertion_follows() {
+            return Err(self.unsupported_assertion("module-level or concurrent assertion"));
+        }
         if self.check(TokenKind::Module) || self.check(TokenKind::Macromodule) {
             return self.refuse_nested_module(module);
         }

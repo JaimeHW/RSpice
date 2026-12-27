@@ -116,6 +116,28 @@ fn standalone_sources_select_keywords_per_root_without_changing_include_order() 
 }
 
 #[test]
+fn immediate_assertion_severity_controls_exit_status_at_the_source_site() {
+    let dir = common::test_dir("hdl immediate assertions");
+    fs::write(
+        dir.join("checks.sv"),
+        "`timescale 1ns/1ns\nmodule tb;\ninitial begin\n#3 assert (1'bx);\nend endmodule",
+    )
+    .unwrap();
+    let doc = summary(&dir, &["checks.sv"], 3);
+    assert_eq!(doc["end_tick"], 3);
+    assert_eq!(doc["hdl_diagnostics"][0]["file"], "checks.sv");
+    assert_eq!(doc["hdl_diagnostics"][0]["line"], 4);
+    assert_eq!(doc["hdl_output"]["diagnostics"]["errors"], 1);
+    fs::write(
+        dir.join("checks.sv"),
+        "module tb; initial assume(0) else $warning(\"handled\"); endmodule",
+    )
+    .unwrap();
+    let doc = summary(&dir, &["checks.sv"], 0);
+    assert_eq!(doc["hdl_output"]["diagnostics"]["warnings"], 1);
+}
+
+#[test]
 fn standalone_diagnostics_keep_the_second_roots_own_lines() {
     let dir = common::test_dir("hdl named diagnostics");
     fs::write(dir.join("first.v"), "`define FAIL $error\n\n").unwrap();
