@@ -952,6 +952,34 @@ impl<'a> NativeLoweringLimits<'a> {
                     condition,
                     then_expr,
                     else_expr,
+                }) if let Some(HirExprKind::Conditional {
+                    condition: first,
+                    then_expr: short,
+                    else_expr: last,
+                }) = kind(*condition)
+                    && let Some(HirExprKind::Number {
+                        value: skip @ (0.0 | 1.0),
+                        ..
+                    }) = kind(*short)
+                    && let Some(selected) = Selection::short_circuit(
+                        id,
+                        *first,
+                        *skip == 1.,
+                        *last,
+                        [snapshot(*then_expr), snapshot(*else_expr)],
+                        |id| match kind(id)? {
+                            HirExprKind::Unary { op, operand } if op == "Not" => Some(*operand),
+                            _ => None,
+                        },
+                        |id| Self::comparison(kind(id)?, snapshot),
+                    ) =>
+                {
+                    selected
+                }
+                Some(HirExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
                 }) => {
                     // Capture the guard and retained value now. Neither
                     // lookup may follow a later assignment to its name.
@@ -1001,7 +1029,27 @@ impl<'a> NativeLoweringLimits<'a> {
                     id,
                     *left,
                     *right,
-                    snapshot,
+                    |id| match kind(id) {
+                        Some(HirExprKind::Binary { op, left, right })
+                            if matches!(op.as_str(), "Add" | "Sub")
+                                && matches!(
+                                    kind(*right),
+                                    Some(HirExprKind::Number { value: 0.0, .. })
+                                ) =>
+                        {
+                            snapshot(*left)
+                        }
+                        Some(HirExprKind::Binary { op, left, right })
+                            if op == "Add"
+                                && matches!(
+                                    kind(*left),
+                                    Some(HirExprKind::Number { value: 0.0, .. })
+                                ) =>
+                        {
+                            snapshot(*right)
+                        }
+                        _ => snapshot(id),
+                    },
                     |id| match kind(id)? {
                         HirExprKind::Call { name, args } if args.len() == 2 && name == "min" => {
                             Some((Relation::Less, args[0], args[1]))

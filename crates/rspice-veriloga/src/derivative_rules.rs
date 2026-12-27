@@ -55,6 +55,7 @@ pub(crate) enum Selection<T> {
     Value(T),
     Comparison(Guard<T>),
     Branch(T, Condition<T>, Condition<T>, Condition<T>),
+    ShortCircuit(T, Guard<T>, Guard<T>, bool, T, T),
     Product(T, T, [Option<(T, T)>; 2]),
     Composed(T, Option<T>),
     Extreme(Relation, T, T),
@@ -73,7 +74,7 @@ impl<T: Copy + Eq> Selection<T> {
     /// expression on every axis. Check that in try_path before use.
     pub(crate) fn subscript(self) -> Option<T> {
         match self {
-            Self::Branch(expr, ..) => Some(expr),
+            Self::Branch(expr, ..) | Self::ShortCircuit(expr, ..) => Some(expr),
             _ => self.value(),
         }
     }
@@ -143,6 +144,29 @@ impl<T: Copy + Eq> Selection<T> {
         }
     }
 
+    /// Semantic lowering represents A && B as !A ? 0 : !!B, and
+    /// A || B as A ? 1 : !!B. Keep both comparisons at the write.
+    pub(crate) fn short_circuit(
+        expr: T,
+        first: T,
+        skip: bool,
+        last: T,
+        arms: [T; 2],
+        not: impl Fn(T) -> Option<T>,
+        compare: impl Fn(T) -> Option<Guard<T>>,
+    ) -> Option<Self> {
+        let first = if skip { first } else { not(first)? };
+        let second = not(not(last)?)?;
+        Some(Self::ShortCircuit(
+            expr,
+            compare(first)?,
+            compare(second)?,
+            skip,
+            arms[0],
+            arms[1],
+        ))
+    }
+
     pub(crate) fn guarded(
         expr: T,
         condition: Condition<T>,
@@ -197,6 +221,22 @@ impl<T: Copy + Eq> Selection<T> {
         Ok(match self {
             Self::Value(v) => operand(v, axis, budget)?,
             Self::Comparison(g) => arm(Condition::Compare(g))?,
+            Self::ShortCircuit(_, first, second, skip, yes, no) => {
+                if !guard_ok(first, budget)? || !guard_ok(second, budget)? {
+                    return Ok(Flat::Never);
+                }
+                let short = operand(if skip { yes } else { no }, axis, budget)?;
+                let right = Flat::branch(
+                    second,
+                    operand(yes, axis, budget)?,
+                    operand(no, axis, budget)?,
+                );
+                if skip {
+                    Flat::branch(first, short, right)
+                } else {
+                    Flat::branch(first, right, short)
+                }
+            }
             Self::Product(a, b, clamps) => {
                 let mut proof = Flat::try_product(a, b, axis, |v, dir| operand(v, dir, budget))?;
                 for (x, y) in clamps.into_iter().flatten() {

@@ -3446,6 +3446,24 @@ pub mod autodiff {
                 };
                 def
             }
+            Node::Conditional(cond, yes, no)
+                if let Node::Conditional(first, short, last) = *arena.node(cond)
+                    && let Node::Const(skip @ (0.0 | 1.0)) = *arena.node(short)
+                    && let Some(selection) = Selection::short_circuit(
+                        expr,
+                        first,
+                        skip == 1.,
+                        last,
+                        [capture(yes), capture(no)],
+                        |id| match *arena.node(id) {
+                            Node::Unary(IrUnaryOp::Not, inner) => Some(inner),
+                            _ => None,
+                        },
+                        |id| comparison(arena, id, capture),
+                    ) =>
+            {
+                selection
+            }
             Node::Conditional(cond, yes, no) => {
                 let (guard, negated) = match *arena.node(cond) {
                     Node::Unary(IrUnaryOp::Not, arg) => (arg, true),
@@ -3492,7 +3510,19 @@ pub mod autodiff {
                 expr,
                 l,
                 r,
-                capture,
+                |id| match *arena.node(id) {
+                    Node::Binary(BinaryOp::Add | BinaryOp::Sub, a, b)
+                        if matches!(arena.node(b), Node::Const(0.0)) =>
+                    {
+                        capture(a)
+                    }
+                    Node::Binary(BinaryOp::Add, a, b)
+                        if matches!(arena.node(a), Node::Const(0.0)) =>
+                    {
+                        capture(b)
+                    }
+                    _ => capture(id),
+                },
                 |id| match *arena.node(id) {
                     Node::Call {
                         func: IrFunction::Min,
