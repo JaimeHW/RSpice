@@ -1070,8 +1070,99 @@ impl ProjectSourceRegistry {
                 owner: owner_key.to_string(),
             });
         }
+        let id = bundle.id;
         self.bundles.push(bundle);
         self.canonicalize();
+        self.join_shared_files(id)
+    }
+
+    /// Change the bundle `id` by `change`. A file of it kept on disk is one
+    /// text whichever source includes it, so every other source that holds
+    /// the file holds the changed text with it.
+    fn change_bundle<T>(
+        &mut self,
+        id: ProjectSourceId,
+        change: impl FnOnce(&mut ProjectSourceBundle) -> Result<T, ProjectSourceError>,
+    ) -> Result<T, ProjectSourceError> {
+        let bundle = self
+            .bundles
+            .iter_mut()
+            .find(|bundle| bundle.id == id)
+            .ok_or(ProjectSourceError::MissingIdentity { id })?;
+        let changed = change(bundle)?;
+        self.share_files(id, true)?;
+        Ok(changed)
+    }
+
+    /// Give every other source that holds a file of the bundle `id` kept on
+    /// disk the text just read of it. One that holds an unsaved edit of its
+    /// own keeps it.
+    pub fn share_read_files(&mut self, id: ProjectSourceId) -> Result<(), ProjectSourceError> {
+        self.share_files(id, false)
+    }
+
+    /// Give every other source that holds a file of the bundle `id` kept on
+    /// disk the text held there, and what is known of the file: over an
+    /// unsaved edit too when `over_edits`, as a later edit of the one text.
+    fn share_files(
+        &mut self,
+        id: ProjectSourceId,
+        over_edits: bool,
+    ) -> Result<(), ProjectSourceError> {
+        let Some(bundle) = self.get_bundle(id) else {
+            return Ok(());
+        };
+        let differs = |other: &ProjectSourceBundle, path: &str, text: &str| {
+            other.id != id
+                && other.disk_path(path).is_some()
+                && other.file_content(path).is_some_and(|held| {
+                    held != text || other.disk_text(path) != bundle.disk_text(path)
+                })
+        };
+        let shared = bundle
+            .disk_files()
+            .filter(|(path, text)| self.bundles.iter().any(|other| differs(other, path, text)))
+            .map(|(path, text)| (path.to_owned(), text.to_owned(), bundle.disk_text(path)))
+            .collect::<Vec<_>>();
+        for (path, text, disk) in shared {
+            for other in self.bundles.iter_mut().filter(|other| {
+                other.id != id
+                    && other.disk_path(&path).is_some()
+                    && other.contains_file(&path)
+                    && (over_edits || !other.has_unsaved_disk_file(&path))
+            }) {
+                other.take_disk_text(&path, &text, disk)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Give the bundle `id`, new here, the unsaved text of each file another
+    /// source holds already, and the others the unsaved text it brings.
+    fn join_shared_files(&mut self, id: ProjectSourceId) -> Result<(), ProjectSourceError> {
+        let Some(bundle) = self.get_bundle(id).filter(|bundle| bundle.file().is_some()) else {
+            return Ok(());
+        };
+        let edited = bundle
+            .disk_files()
+            .filter_map(|(path, _)| {
+                let other = self
+                    .bundles
+                    .iter()
+                    .find(|other| other.id != id && other.has_unsaved_disk_file(path))?;
+                let text = other.file_content(path)?;
+                Some((path.to_owned(), text.to_owned(), other.disk_text(path)))
+            })
+            .collect::<Vec<_>>();
+        let brings_edits = !bundle.unsaved_disk_files().is_empty();
+        if let Some(bundle) = self.bundles.iter_mut().find(|bundle| bundle.id == id) {
+            for (path, text, disk) in edited {
+                bundle.take_disk_text(&path, &text, disk)?;
+            }
+        }
+        if brings_edits {
+            self.share_files(id, true)?;
+        }
         Ok(())
     }
 
@@ -1093,11 +1184,9 @@ impl ProjectSourceRegistry {
         expected_current: ObjectRevision,
         graph: ProjectSourceGraph,
     ) -> Result<bool, ProjectSourceError> {
-        self.bundles
-            .iter_mut()
-            .find(|bundle| bundle.id == id)
-            .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .restore_source_graph(expected_current, graph)
+        self.change_bundle(id, |bundle| {
+            bundle.restore_source_graph(expected_current, graph)
+        })
     }
 
     /// The bundle that serves `owner`: the one it owns, or for a cell view,
@@ -1542,8 +1631,13 @@ impl ProjectSourceRegistry {
         {
             candidate.remove_bundle(id);
         }
+        // A file it shares with another source is put back in both: it is one
+        // file, saved or given up as one.
         if let Some(bundle) = replacement {
-            candidate.insert_bundle(bundle)?;
+            let id = bundle.id;
+            candidate.bundles.push(bundle);
+            candidate.canonicalize();
+            candidate.share_files(id, true)?;
         }
         candidate.validate()?;
         if candidate == *self {
@@ -1624,11 +1718,9 @@ impl ProjectSourceRegistry {
         logical_path: &str,
         content: String,
     ) -> Result<bool, ProjectSourceError> {
-        self.bundles
-            .iter_mut()
-            .find(|bundle| bundle.id == id)
-            .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .replace_file_content(logical_path, content)
+        self.change_bundle(id, |bundle| {
+            bundle.replace_file_content(logical_path, content)
+        })
     }
 
     /// Replace multiple documents as one source-graph transaction. Every
@@ -1650,6 +1742,7 @@ impl ProjectSourceRegistry {
         if changed == 0 {
             return Ok(0);
         }
+        candidate.share_files(id, true)?;
         candidate.validate()?;
         *self = candidate;
         Ok(changed)
@@ -1662,11 +1755,7 @@ impl ProjectSourceRegistry {
         file: ProjectSourceFile,
         line: Option<usize>,
     ) -> Result<bool, ProjectSourceError> {
-        self.bundles
-            .iter_mut()
-            .find(|bundle| bundle.id == id)
-            .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .add_file(importer, file, line)
+        self.change_bundle(id, |bundle| bundle.add_file(importer, file, line))
     }
 
     pub fn add_bundle_build_profile_file(
@@ -1700,11 +1789,7 @@ impl ProjectSourceRegistry {
         current_path: &str,
         new_path: &str,
     ) -> Result<bool, ProjectSourceError> {
-        self.bundles
-            .iter_mut()
-            .find(|bundle| bundle.id == id)
-            .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .rename_file(current_path, new_path)
+        self.change_bundle(id, |bundle| bundle.rename_file(current_path, new_path))
     }
 
     pub fn remove_bundle_file(
@@ -1712,11 +1797,7 @@ impl ProjectSourceRegistry {
         id: ProjectSourceId,
         logical_path: &str,
     ) -> Result<bool, ProjectSourceError> {
-        self.bundles
-            .iter_mut()
-            .find(|bundle| bundle.id == id)
-            .ok_or(ProjectSourceError::MissingIdentity { id })?
-            .remove_file(logical_path)
+        self.change_bundle(id, |bundle| bundle.remove_file(logical_path))
     }
 
     pub fn replace_imported(

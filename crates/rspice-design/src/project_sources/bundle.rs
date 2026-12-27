@@ -439,6 +439,31 @@ impl ProjectSourceBundle {
             .collect()
     }
 
+    /// Whether the file at `logical_path` is kept on disk and its text is
+    /// not what it is known to hold there.
+    #[must_use]
+    pub fn has_unsaved_disk_file(&self, logical_path: &str) -> bool {
+        self.disk_path(logical_path).is_some()
+            && self.file_content(logical_path).is_some_and(|content| {
+                self.disk_text(logical_path).known != Some(source_text_digest(content))
+            })
+    }
+
+    /// Hold `content` as the text of the file at `logical_path`, with `disk`
+    /// known of it, as another source that holds the same file does.
+    pub(super) fn take_disk_text(
+        &mut self,
+        logical_path: &str,
+        content: &str,
+        disk: ProjectSourceDiskText,
+    ) -> Result<(), ProjectSourceError> {
+        if self.file_content(logical_path) != Some(content) {
+            self.replace_file_content(logical_path, content.to_owned())?;
+        }
+        self.disk.insert(path_key(logical_path), disk);
+        Ok(())
+    }
+
     /// Make every held text an edit over what the disk holds, whatever was
     /// on disk when the text was kept: an older version a reader brings back
     /// is what they asked for, though its files hold newer text.

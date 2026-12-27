@@ -294,19 +294,28 @@ pub fn read_source_files(
     sources: &mut ProjectSourceRegistry,
     project_folder: Option<&Path>,
 ) -> SourceFilesRead {
-    let ids: Vec<_> = sources
+    let before: Vec<_> = sources
         .iter_bundles()
         .filter(|bundle| bundle.file().is_some())
-        .map(ProjectSourceBundle::id)
+        .map(|bundle| (bundle.id(), bundle.revision()))
         .collect();
     let mut read = SourceFilesRead::default();
-    for id in ids {
-        match read_source_file(sources, id, project_folder) {
-            Ok(true) => read.changed.push(id),
-            Ok(false) => {}
-            Err(problem) => read.problems.push(problem),
+    for (id, _) in &before {
+        if let Err(problem) = read_source_file(sources, *id, project_folder) {
+            read.problems.push(problem);
         }
     }
+    // A file two sources hold is read with the first of them, so which of
+    // them changed is known once every one is read.
+    read.changed = before
+        .into_iter()
+        .filter(|(id, revision)| {
+            sources
+                .get_bundle(*id)
+                .is_some_and(|bundle| bundle.revision() != *revision)
+        })
+        .map(|(id, _)| id)
+        .collect();
     read
 }
 
@@ -333,9 +342,13 @@ pub fn read_source_file(
         return Ok(false);
     };
     sources.follow_moved_project(id, &root);
+    // An edit made through another source that holds the same file is an edit
+    // of this one's: the one here comes last, and is the one kept.
     let edits = sources
-        .get_bundle(id)
-        .map(|bundle| {
+        .iter_bundles()
+        .filter(|bundle| bundle.id() != id)
+        .chain(sources.get_bundle(id))
+        .flat_map(|bundle| {
             bundle
                 .unsaved_disk_files()
                 .into_iter()
@@ -345,10 +358,13 @@ pub fn read_source_file(
                         (text.to_owned(), bundle.disk_text(logical)),
                     )
                 })
-                .collect()
         })
-        .unwrap_or_default();
-    read_source_file_over(sources, id, &root, &edits)
+        .collect();
+    let changed = read_source_file_over(sources, id, &root, &edits)?;
+    sources
+        .share_read_files(id)
+        .map_err(|error| error.to_string())?;
+    Ok(changed)
 }
 
 /// Read the source `id`, whose main file is `root`, from disk, `edits`
@@ -390,46 +406,73 @@ pub fn write_source_files(
 ) -> Result<Vec<(crate::state::ProjectSourceId, String, ContentDigest)>, String> {
     let mut written = Vec::new();
     let mut refusals = Vec::new();
-    let unsaved: Vec<_> = sources
-        .iter_bundles()
-        .flat_map(|bundle| {
-            bundle
-                .unsaved_disk_files()
-                .into_iter()
-                .filter_map(|(logical, text)| {
-                    Some((
-                        bundle.id(),
-                        logical.to_owned(),
-                        bundle.disk_path(logical)?,
-                        text.to_owned(),
-                        bundle.disk_text(logical).known,
-                    ))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut unsaved: Vec<UnsavedFile> = Vec::new();
+    for bundle in sources.iter_bundles() {
+        for (logical, text) in bundle.unsaved_disk_files() {
+            let Some(path) = bundle.disk_path(logical) else {
+                continue;
+            };
+            let holder = (bundle.id(), logical.to_owned());
+            let known = bundle.disk_text(logical).known;
+            match unsaved
+                .iter_mut()
+                .find(|file| file.logical == logical.to_lowercase())
+            {
+                Some(file) => {
+                    file.two_texts |= file.text != text;
+                    file.known.push(known);
+                    file.holders.push(holder);
+                }
+                None => unsaved.push(UnsavedFile {
+                    logical: logical.to_lowercase(),
+                    path,
+                    text: text.to_owned(),
+                    two_texts: false,
+                    known: vec![known],
+                    holders: vec![holder],
+                }),
+            }
+        }
+    }
     // Every file is looked at before any is written, so a refusal leaves
     // the disk as it was. A file that already holds the text to write is no
     // conflict: a save that stopped part way wrote it. One that is gone is
     // written again.
-    for (_, _, path, text, known) in &unsaved {
-        let on_disk = disk_digest(path);
-        if on_disk.is_some() && on_disk != *known && on_disk != Some(source_text_digest(text)) {
+    for file in &unsaved {
+        let on_disk = disk_digest(&file.path);
+        if file.two_texts {
+            refusals.push(format!(
+                "Two cells hold different unsaved text for {}. Nothing was saved over it. Edit \
+                 the file in either cell, and both hold that text.",
+                file.path.display()
+            ));
+        } else if on_disk.is_some()
+            && !file.known.contains(&on_disk)
+            && on_disk != Some(source_text_digest(&file.text))
+        {
             refusals.push(format!(
                 "{} changed on disk since it was read. Nothing was saved over it.",
-                path.display()
+                file.path.display()
             ));
         }
     }
     if !refusals.is_empty() {
         return Err(refusals.join(" "));
     }
-    for (id, logical, path, text, _) in unsaved {
-        if let Err(error) = write_through_temporary(&path, &text) {
-            refusals.push(format!("{} could not be written: {error}", path.display()));
+    for file in unsaved {
+        if let Err(error) = write_through_temporary(&file.path, &file.text) {
+            refusals.push(format!(
+                "{} could not be written: {error}",
+                file.path.display()
+            ));
             continue;
         }
-        written.push((id, logical, source_text_digest(&text)));
+        let digest = source_text_digest(&file.text);
+        written.extend(
+            file.holders
+                .into_iter()
+                .map(|(id, logical)| (id, logical, digest)),
+        );
     }
     for (id, logical, digest) in &written {
         sources.record_disk_text(*id, logical, *digest);
@@ -439,6 +482,19 @@ pub fn write_source_files(
     } else {
         Err(refusals.join(" "))
     }
+}
+
+/// One file with an edit to save, and every source that holds it.
+struct UnsavedFile {
+    /// Its folded logical path, one for one file whichever source holds it.
+    logical: String,
+    path: PathBuf,
+    text: String,
+    /// Whether two sources hold different unsaved text for it.
+    two_texts: bool,
+    /// What each source last knew the file to hold.
+    known: Vec<Option<ContentDigest>>,
+    holders: Vec<(crate::state::ProjectSourceId, String)>,
 }
 
 /// Write `text` to `path` through a file beside it, renamed over it once
@@ -849,6 +905,95 @@ mod tests {
             std::fs::read_to_string(project.join("main.va")).expect("the file"),
             "// newer\n"
         );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// The source of the cell `cell`, kept in `<cell>.va` of `project` and
+    /// including `common.vams` there.
+    fn including_source(project: &Path, cell: &str) -> ProjectSourceBundle {
+        let file = project.join(format!("{cell}.va"));
+        write(
+            &file,
+            &format!("`include \"common.vams\"\nmodule {cell}; endmodule\n"),
+        );
+        let mut bundle = ProjectSourceBundle::try_new(
+            ProjectSourceOwner::cell_view(crate::state::CellViewRef::new("lib", cell, "veriloga")),
+            format!("{cell}.va"),
+            std::fs::read_to_string(&file).expect("the file"),
+            [],
+            [],
+        )
+        .expect("the source is made");
+        keep_bundle_in_file(&mut bundle, Some(&file), Some(project))
+            .expect("the source is kept in its file");
+        bundle
+    }
+
+    /// The logical path of the file `name` of `bundle`.
+    fn named(bundle: &ProjectSourceBundle, name: &str) -> String {
+        bundle
+            .files()
+            .iter()
+            .map(|file| file.logical_path())
+            .find(|path| path.ends_with(name))
+            .expect("the file is held")
+            .to_owned()
+    }
+
+    /// A header two cells include is one text: an edit made through either
+    /// is in both, a cell added later has it too, a save writes the file
+    /// once, and a change made outside reaches both.
+    #[test]
+    fn a_header_two_cells_include_is_one_text() {
+        let project = folder("shared-header");
+        write(&project.join("common.vams"), "// common\n");
+        let mut sources = ProjectSourceRegistry::default();
+        let first = including_source(&project, "one");
+        let second = including_source(&project, "two");
+        let header = named(&first, "common.vams");
+        let (one, two) = (first.id(), second.id());
+        sources.insert_bundle(first).expect("held");
+        sources.insert_bundle(second).expect("held");
+        let text = |sources: &ProjectSourceRegistry, id| {
+            sources
+                .get_bundle(id)
+                .and_then(|bundle| bundle.file_content(&header))
+                .expect("the header")
+                .to_owned()
+        };
+        sources
+            .replace_bundle_file_content(one, &header, "// common\n// one\n".to_owned())
+            .expect("the edit is made");
+        assert_eq!(text(&sources, two), "// common\n// one\n");
+        let both = "// common\n// one\n// two\n";
+        sources
+            .replace_bundle_files_transactionally(two, [(header.clone(), both.to_owned())])
+            .expect("the edit is made");
+        assert_eq!(text(&sources, one), both);
+        let late = including_source(&project, "late");
+        let third = late.id();
+        assert_eq!(late.file_content(&header), Some("// common\n"));
+        sources.insert_bundle(late).expect("held");
+        assert_eq!(text(&sources, third), both);
+
+        read_source_files(&mut sources, Some(&project));
+        let written = write_source_files(&mut sources).expect("the save writes the header");
+        assert_eq!(written.len(), 3, "each cell knows what was written");
+        assert_eq!(
+            std::fs::read_to_string(project.join("common.vams")).expect("the file"),
+            both
+        );
+        assert!(
+            sources
+                .iter_bundles()
+                .all(|bundle| bundle.unsaved_disk_files().is_empty())
+        );
+        write(&project.join("common.vams"), "// outside\n");
+        let read = read_source_files(&mut sources, Some(&project));
+        assert_eq!(read.changed.len(), 3, "each cell's text changed");
+        for id in [one, two, third] {
+            assert_eq!(text(&sources, id), "// outside\n");
+        }
         let _ = std::fs::remove_dir_all(project);
     }
 
