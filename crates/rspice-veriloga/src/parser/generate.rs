@@ -120,6 +120,8 @@ impl Parser<'_> {
         let start = self.current_span();
         self.advance(); // `for`
         self.expect(TokenKind::LParen)?;
+        let declares_genvar =
+            self.language == SourceLanguage::SystemVerilog && self.match_token(TokenKind::Genvar);
         let genvar: SmolStr = self.expect_identifier("generate loop variable")?.into();
         self.expect(TokenKind::Assign_)?;
         let init = self.parse_expression()?;
@@ -130,7 +132,23 @@ impl Parser<'_> {
         // The update is an assignment to the same genvar, per section 12.4.1.
         // A header that advances some other name would silently loop forever.
         let update_start = self.current_span();
-        let updated: SmolStr = self.expect_identifier("generate loop variable")?.into();
+        let (updated, update) = if self.language == SourceLanguage::SystemVerilog {
+            // IEEE 1800-2017 27.4 permits both increment forms and
+            // compound assignments, still on the one genvar identifier.
+            let assignment = self.parse_digital_assignment_expression()?;
+            let DigitalLValue::Identifier { name, .. } = assignment.target else {
+                return Err(ParseError::expected(
+                    "a single genvar identifier",
+                    "a selected or compound target",
+                    assignment.span,
+                ));
+            };
+            (name, assignment.value)
+        } else {
+            let name = self.expect_identifier("generate loop variable")?.into();
+            self.expect(TokenKind::Assign_)?;
+            (name, self.parse_expression()?)
+        };
         if updated != genvar {
             return Err(ParseError::new(
                 ParseErrorKind::UnsupportedConstruct {
@@ -143,12 +161,11 @@ impl Parser<'_> {
                 update_start,
             ));
         }
-        self.expect(TokenKind::Assign_)?;
-        let update = self.parse_expression()?;
         self.expect(TokenKind::RParen)?;
 
         let body = self.parse_generate_block()?;
         Ok(GenerateConstruct::Loop(Box::new(GenerateLoop {
+            declares_genvar,
             genvar,
             init,
             condition,
@@ -690,12 +707,15 @@ impl Unroller<'_> {
         prefix: &str,
         out: &mut Module,
     ) -> Result<(), ParseError> {
-        let genvar = self
-            .genvar_names
-            .get(&loop_.genvar)
-            .cloned()
-            .unwrap_or_else(|| loop_.genvar.clone());
-        if !self.genvars.contains(&genvar) {
+        let genvar = if loop_.declares_genvar {
+            loop_.genvar.clone()
+        } else {
+            self.genvar_names
+                .get(&loop_.genvar)
+                .cloned()
+                .unwrap_or_else(|| loop_.genvar.clone())
+        };
+        if !loop_.declares_genvar && !self.genvars.contains(&genvar) {
             return Err(ParseError::new(
                 ParseErrorKind::UnsupportedConstruct {
                     context: "generate for".to_string(),
@@ -725,9 +745,9 @@ impl Unroller<'_> {
             ));
         };
 
-        // A genvar already bound is an outer loop using the same name, which
-        // would make the inner binding shadow it and every reference ambiguous.
-        if self.bindings.contains_key(&genvar) {
+        // Reusing the very same index in a nested loop is illegal. A new
+        // declaration in the header instead shadows the outer binding.
+        if !loop_.declares_genvar && self.bindings.contains_key(&genvar) {
             return Err(ParseError::new(
                 ParseErrorKind::UnsupportedConstruct {
                     context: "generate for".to_string(),
@@ -741,7 +761,26 @@ impl Unroller<'_> {
             ));
         }
 
-        let mut index = self.genvar_assignment(&loop_.init, "generate for initial value")?;
+        let index = self.genvar_assignment(&loop_.init, "generate for initial value")?;
+        let shadows = if loop_.declares_genvar {
+            self.hide(vec![genvar.clone()])
+        } else {
+            Vec::new()
+        };
+        let result = self.unroll_steps(loop_, prefix, out, genvar, block_name, index);
+        self.restore(shadows);
+        result
+    }
+
+    fn unroll_steps(
+        &mut self,
+        loop_: &GenerateLoop,
+        prefix: &str,
+        out: &mut Module,
+        genvar: SmolStr,
+        block_name: &SmolStr,
+        mut index: i64,
+    ) -> Result<(), ParseError> {
         let mut visited = std::collections::HashSet::new();
         let mut iterations = 0usize;
         loop {

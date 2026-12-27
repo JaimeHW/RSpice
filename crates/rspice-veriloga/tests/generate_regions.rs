@@ -776,3 +776,97 @@ fn generated_paths_require_existing_visible_scopes_and_constant_indices() {
         );
     }
 }
+
+fn sv_plan(source: &str) -> Result<CanonicalDigitalPlan, rspice_veriloga::CompileError> {
+    let compiler = VerilogACompiler::default();
+    let unit = compiler.prepare_testbench_roots(
+        &[("design.sv".into(), source.into())],
+        rspice_veriloga::ast::SourceLanguage::SystemVerilog,
+        None,
+    )?;
+    Ok(unit.compile(Some("top"))?.digital)
+}
+
+#[test]
+fn inline_genvars_are_local_and_each_update_is_specialized() {
+    let source = r#"module leaf #(parameter int N=2) ();
+        for(genvar i=0;i<N;++i) begin : up logic [i:0] w; end
+        for(genvar i=N-1;i>=0;i--) begin : down logic [i:0] w; end
+        for(genvar i=1;i<N;i+=2) begin : odds logic [i:0] w; end
+        genvar j;
+        for(j=N-1;j>=0;--j) begin : prior logic [j:0] w; end
+    endmodule
+    module top; leaf #(.N(4)) u(); endmodule"#;
+    let plan = sv_plan(source).unwrap();
+    for (label, indices) in [
+        ("up", &[0, 1, 2, 3][..]),
+        ("down", &[0, 1, 2, 3]),
+        ("prior", &[0, 1, 2, 3]),
+        ("odds", &[1, 3]),
+    ] {
+        for i in indices {
+            let expected = format!("u.{label}[{i}].w");
+            assert!(
+                plan.signals
+                    .iter()
+                    .any(|s| s.name == expected && s.width == i + 1),
+                "{expected}"
+            );
+        }
+    }
+    assert_eq!(plan.signals.len(), 14);
+}
+
+#[test]
+fn nested_inline_genvars_shadow_then_restore_the_outer_index() {
+    let plan = sv_plan(
+        r#"module top;
+        localparam int i=3;
+        for(genvar i=0;i<2;i++)begin:g
+            for(genvar i=0;i<2;i++)begin:h
+                logic [i:0] inner;
+            end
+            if(i==1)begin:only logic [i:0] outer;end
+        end
+        logic [i:0] restored;
+    endmodule"#,
+    )
+    .unwrap();
+    for (name, width) in [
+        ("g[0].h[0].inner", 1),
+        ("g[1].h[0].inner", 1),
+        ("g[0].h[1].inner", 2),
+        ("g[1].h[1].inner", 2),
+        ("g[1].only.outer", 2),
+        ("restored", 4),
+    ] {
+        assert!(
+            plan.signals
+                .iter()
+                .any(|s| s.name == name && s.width == width),
+            "{name}"
+        );
+    }
+    assert_eq!(plan.signals.len(), 6);
+}
+
+#[test]
+fn generate_updates_must_advance_the_declared_genvar() {
+    for body in [
+        "for(genvar i=0;i<2;j++) begin:g end",
+        "for(genvar i=0;i<2;i[0]++) begin:g end",
+        "for(genvar i=0;i<2;i+=0) begin:g end",
+        "for(genvar i=0;i<2;i++)begin:g end for(i=0;i<2;i++)begin:h end",
+        "for(genvar i=0;i<2;i++)begin:g logic i; end",
+    ] {
+        assert!(
+            sv_plan(&format!("module top; {body} endmodule")).is_err(),
+            "{body}"
+        );
+    }
+    for header in ["for(genvar i=0;i<2;i=i+1)", "genvar i; for(i=0;i<2;i++)"] {
+        compile_error(&format!(
+            "module top; {header} begin:g wire w; end endmodule"
+        ));
+    }
+}

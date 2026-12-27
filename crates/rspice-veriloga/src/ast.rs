@@ -1058,6 +1058,9 @@ pub struct GenerateBlock {
 /// `for (genvar = init; condition; genvar = update) body`
 #[derive(Debug, Clone)]
 pub struct GenerateLoop {
+    /// `for (genvar i = ...; ...)` introduces a loop-local name. A
+    /// plain initializer must instead name an enclosing genvar.
+    pub declares_genvar: bool,
     pub genvar: SmolStr,
     pub init: Expression,
     pub condition: Expression,

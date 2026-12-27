@@ -2446,7 +2446,9 @@ impl Parser<'_> {
     /// terminating semicolon and no timing control. The IEEE 1800-2017
     /// section 11.4 forms `i++`, `++i`, `i--`, `--i` and `i op= e` are
     /// accepted too, as both reference simulators do in a `.v` source.
-    fn parse_digital_assignment_expression(&mut self) -> Result<DigitalAssign, ParseError> {
+    pub(super) fn parse_digital_assignment_expression(
+        &mut self,
+    ) -> Result<DigitalAssign, ParseError> {
         let start = self.current_span();
         if self.step_operator_follows() {
             return self.parse_prefix_step();
