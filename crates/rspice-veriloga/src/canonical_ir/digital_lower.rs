@@ -4328,7 +4328,7 @@ impl ProcessLowerer<'_> {
     /// and not a lowering trick.
     fn case(&mut self, block: BlockId, case: &DigitalCase) -> BlockId {
         let match_kind = match case.kind {
-            crate::ast::CaseKind::Exact => DigitalCaseMatch::Exact,
+            crate::ast::CaseKind::Exact | crate::ast::CaseKind::Inside => DigitalCaseMatch::Exact,
             crate::ast::CaseKind::WildcardZ => DigitalCaseMatch::WildcardZ,
             crate::ast::CaseKind::WildcardXZ => DigitalCaseMatch::WildcardXZ,
         };
@@ -4345,12 +4345,28 @@ impl ProcessLowerer<'_> {
             context.signed &= shape.signed;
             real |= shape.real;
         }
+        let inside = case.kind == crate::ast::CaseKind::Inside;
         let selector = if real {
             self.real_expression(block, &case.selector)
+        } else if inside {
+            expressions::lower(
+                self,
+                block,
+                &case.selector,
+                expressions::Mode::Operand(context),
+            )
         } else {
             self.sized(block, &case.selector, context)
         };
         let compare = |this: &mut Self, current, label: &Expression| {
+            if inside {
+                let shape = expressions::Shape {
+                    width: context.width,
+                    signed: context.signed,
+                    real,
+                };
+                return this.inside_case_item(current, shape, selector, label);
+            }
             let comparison = if real {
                 let right = this.real_expression(current, label);
                 CfgValueKind::DigitalRealCompare {
@@ -6901,6 +6917,9 @@ impl ProcessLowerer<'_> {
                 crate::ast::DigitalExpr::Xnor(_)
                 | crate::ast::DigitalExpr::ArithmeticShiftRight(_)
                 | crate::ast::DigitalExpr::CaseEquality(_)
+                | crate::ast::DigitalExpr::WildcardEquality(_)
+                | crate::ast::DigitalExpr::Inside(_)
+                | crate::ast::DigitalExpr::ValueRange(_)
                 | crate::ast::DigitalExpr::IntegralCast(_)
                 | crate::ast::DigitalExpr::Reduction(_),
             ) => unreachable!("iterative operator lowering"),
@@ -7152,6 +7171,8 @@ impl ProcessLowerer<'_> {
             | Expression::ArrayLiteral(_) => false,
             // Rules (g) and (h).
             Expression::Digital(crate::ast::DigitalExpr::CaseEquality(_))
+            | Expression::Digital(crate::ast::DigitalExpr::WildcardEquality(_))
+            | Expression::Digital(crate::ast::DigitalExpr::Inside(_))
             | Expression::Digital(crate::ast::DigitalExpr::Reduction(_)) => false,
             // A driver access function's count, strength and type are
             // `integer`s (Verilog-AMS LRM 2.4 section 9.22).
@@ -7201,6 +7222,8 @@ impl ProcessLowerer<'_> {
             // Section 4.1.8: an identity comparison is one bit, and so is a
             // reduction of section 5.1.10.
             Expression::Digital(crate::ast::DigitalExpr::CaseEquality(_))
+            | Expression::Digital(crate::ast::DigitalExpr::WildcardEquality(_))
+            | Expression::Digital(crate::ast::DigitalExpr::Inside(_))
             | Expression::Digital(crate::ast::DigitalExpr::Reduction(_)) => 1,
             Expression::Number(number) => match crate::four_state::decode(&number.raw) {
                 Ok(literal) => literal.width(),

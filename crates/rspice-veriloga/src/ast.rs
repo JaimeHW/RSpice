@@ -1776,6 +1776,12 @@ pub enum DigitalExpr {
     Xnor(XnorExpr),
     /// Case equality: `a === b`, `a !== b` (section 5.1.8).
     CaseEquality(CaseEqualityExpr),
+    /// Asymmetric SystemVerilog comparison, `==?` or `!=?`.
+    WildcardEquality(CaseEqualityExpr),
+    /// SystemVerilog set membership, `value inside {items}`.
+    Inside(InsideExpr),
+    /// Inclusive interval used only in a set or `case (...) inside`.
+    ValueRange(ValueRangeExpr),
     /// A reduction operator: `&a`, `~&a`, `|a`, `~|a`, `^a`, `~^a` (section
     /// 5.1.10).
     Reduction(ReductionExpr),
@@ -1801,7 +1807,9 @@ impl DigitalExpr {
             Self::IndexedPartSelect(select) => select.span,
             Self::ArraySelect(select) => select.span,
             Self::Xnor(xnor) => xnor.span,
-            Self::CaseEquality(equality) => equality.span,
+            Self::CaseEquality(equality) | Self::WildcardEquality(equality) => equality.span,
+            Self::Inside(set) => set.span,
+            Self::ValueRange(range) => range.span,
             Self::Reduction(reduction) => reduction.span,
             Self::IntegralCast(cast) => cast.span,
             Self::ArithmeticShiftRight(shift) => shift.span,
@@ -1817,6 +1825,9 @@ impl DigitalExpr {
             Self::ArraySelect(_) => "array element or packed select",
             Self::Xnor(_) => "bitwise XNOR operator",
             Self::CaseEquality(_) => "case equality operator",
+            Self::WildcardEquality(_) => "wildcard equality operator",
+            Self::Inside(_) => "inside operator",
+            Self::ValueRange(_) => "inside value range",
             Self::Reduction(_) => "reduction operator",
             Self::IntegralCast(_) => "integral cast",
             Self::ArithmeticShiftRight(_) => "arithmetic right shift operator",
@@ -1843,7 +1854,18 @@ impl DigitalExpr {
             Self::IndexedPartSelect(select) => select.children(),
             Self::ArraySelect(select) => select.children(),
             Self::Xnor(xnor) => vec![&xnor.left, &xnor.right],
-            Self::CaseEquality(equality) => vec![&equality.left, &equality.right],
+            Self::CaseEquality(equality) | Self::WildcardEquality(equality) => {
+                vec![&equality.left, &equality.right]
+            }
+            Self::Inside(set) => std::iter::once(set.value.as_ref())
+                .chain(&set.items)
+                .collect(),
+            Self::ValueRange(range) => range
+                .lower
+                .as_deref()
+                .into_iter()
+                .chain(range.upper.as_deref())
+                .collect(),
             Self::Reduction(reduction) => vec![&reduction.operand],
             Self::IntegralCast(cast) => match &cast.target {
                 IntegralCastTarget::Width(width) => vec![width, &cast.operand],
@@ -1863,6 +1885,9 @@ impl DigitalExpr {
             Self::FourState(_)
             | Self::Xnor(_)
             | Self::CaseEquality(_)
+            | Self::WildcardEquality(_)
+            | Self::Inside(_)
+            | Self::ValueRange(_)
             | Self::Reduction(_)
             | Self::IntegralCast(_)
             | Self::ArithmeticShiftRight(_) => None,
@@ -1894,14 +1919,28 @@ pub struct ArithmeticShiftExpr {
     pub span: Span,
 }
 
-/// Case equality: `a === b`, or its negation `a !== b`.
+/// SystemVerilog 11.4.13, a nonempty set of values or inclusive intervals.
+#[derive(Debug, Clone)]
+pub struct InsideExpr {
+    pub value: Box<Expression>,
+    pub items: Vec<Expression>,
+    pub span: Span,
+}
+
+/// A missing endpoint is `$`, the open bound on that side.
+#[derive(Debug, Clone)]
+pub struct ValueRangeExpr {
+    pub lower: Option<Box<Expression>>,
+    pub upper: Option<Box<Expression>>,
+    pub span: Span,
+}
+
+/// Operands shared by case equality and wildcard equality.
 #[derive(Debug, Clone)]
 pub struct CaseEqualityExpr {
     pub left: Box<Expression>,
     pub right: Box<Expression>,
-    /// `true` for `!==`. Carried as a flag rather than as two variants because
-    /// section 5.1.8 defines `!==` as the complement of `===` and nothing but
-    /// the sense differs.
+    /// `true` for `!==` or `!=?`.
     pub negate: bool,
     pub span: Span,
 }
@@ -3831,6 +3870,8 @@ pub struct DigitalConditional {
 /// Which of the three case forms was written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseKind {
+    /// `case (...) inside`, using asymmetric membership comparisons.
+    Inside,
     /// `case`: `x` and `z` in a label match only themselves.
     Exact,
     /// `casez`: `z` and `?` in either operand are don't-care.
@@ -3843,6 +3884,7 @@ impl CaseKind {
     pub const fn keyword(self) -> &'static str {
         match self {
             Self::Exact => "case",
+            Self::Inside => "case inside",
             Self::WildcardZ => "casez",
             Self::WildcardXZ => "casex",
         }

@@ -326,3 +326,129 @@ fn integral_casts_round_real_operands_at_the_target_width() {
         &format!("{:064b}", 3_000_000_000u64),
     );
 }
+
+#[test]
+fn wildcard_patterns_mask_only_the_right_hand_unknowns() {
+    for width in WIDTHS {
+        let pad = "0".repeat(width - 1);
+        let unknown = format!("{width}'bz{pad}");
+        let pattern = format!("{width}'bx{pad}");
+        let known = format!("{width}'b1{pad}");
+        check(
+            &unknown,
+            &pattern,
+            "{lhs ==? rhs, lhs !=? rhs, lhs inside {rhs}}",
+            "101",
+        );
+        check(
+            &unknown,
+            &known,
+            "{lhs ==? rhs, lhs !=? rhs, lhs inside {rhs}}",
+            "xxx",
+        );
+    }
+    check("2'bx0", "2'b11", "{lhs==?rhs,lhs!=?rhs,rhs==?lhs}", "010");
+    check(
+        "4'b01xz",
+        "4'b0100",
+        "{lhs inside {rhs,4'b01??},lhs inside {rhs,4'b11??}}",
+        "1x",
+    );
+    check(
+        "4'shf",
+        "8'shff",
+        "{lhs==?rhs, lhs inside {rhs, 32'd9}}",
+        "10",
+    );
+}
+
+#[test]
+fn membership_sizes_all_operands_and_compares_inclusive_bounds() {
+    check(
+        "4'shf",
+        "4'sh1",
+        "{lhs inside {[-2:rhs]}, lhs inside {[-2:rhs], 32'd9}}",
+        "10",
+    );
+    check(
+        "4'd8",
+        "4'd11",
+        "{lhs+rhs inside {8'h13}, 8'h13 inside {lhs+rhs}}",
+        "11",
+    );
+    check(
+        "4'd3",
+        "4'd3",
+        "{lhs inside {[$:rhs]}, lhs inside {[rhs:$]}, lhs inside {[rhs:rhs]}}",
+        "111",
+    );
+    check(
+        "4'd5",
+        "4'd7",
+        "{lhs inside {[rhs:lhs]}, lhs inside {[4:rhs]}, lhs inside {[4:4]}}",
+        "010",
+    );
+    check(
+        "1'bx",
+        "1'b1",
+        "{lhs inside {[0:rhs]}, lhs inside {rhs,'x}}",
+        "x1",
+    );
+    check(
+        "1'b0",
+        "1'b0",
+        "{1.5 inside {[1.0:2.0]}, 2.0 inside {2,3.5}}",
+        "11",
+    );
+}
+
+#[test]
+fn membership_short_circuits_and_case_inside_treats_unknown_as_no_match() {
+    let source = r#"module m;
+        logic [7:0] calls;
+        logic [1:0] a, b, c;
+        function automatic [3:0] probe(input [3:0] n);
+            begin calls=calls+1; probe=n; end
+        endfunction
+        initial begin
+            calls=0;
+            a=probe(5) inside {probe(2), [probe(4):probe(6)], probe(5)};
+            unique case (probe(9)) inside
+                [0:7], 4'b11??: b=0;
+                4'b10??: b=2;
+                default: b=1;
+            endcase
+            priority case (4'b1x00) inside
+                4'b1100: c=1;
+                4'b1?00: c=3;
+                probe(3): c=2;
+            endcase
+        end endmodule"#;
+    assert_eq!(
+        execute(source, ["calls", "a", "b", "c"]),
+        ["00000101", "01", "10", "11"]
+    );
+}
+
+#[test]
+fn malformed_memberships_and_nonintegral_wildcard_operands_are_rejected() {
+    for expression in [
+        "a inside {}",
+        "a inside {1,}",
+        "a inside {[$:$]}",
+        "a inside {[1]}",
+        "a inside {[:1]}",
+        "1.0 ==? a",
+        "a !=? 3.0",
+    ] {
+        let source = format!("module m; logic a,b; initial b={expression}; endmodule");
+        let compiler = VerilogACompiler::default();
+        assert!(
+            compiler
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{expression}"
+        );
+    }
+}

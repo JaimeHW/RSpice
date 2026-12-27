@@ -4,6 +4,8 @@
 //! The borrowed AST remains fixed throughout each walk; pointer keys identify
 //! its nodes only within that walk and are never dereferenced or persisted.
 
+mod membership;
+
 use super::super::digital_value::DigitalMathFunction;
 use super::*;
 use crate::ast::{DigitalExpr, IntegralCastTarget, PackedSelect};
@@ -26,7 +28,12 @@ fn children(expression: &Expression) -> Vec<&Expression> {
         Expression::Digital(DigitalExpr::ArithmeticShiftRight(value)) => {
             vec![&value.left, &value.right]
         }
-        Expression::Digital(DigitalExpr::CaseEquality(value)) => vec![&value.left, &value.right],
+        Expression::Digital(
+            DigitalExpr::CaseEquality(value) | DigitalExpr::WildcardEquality(value),
+        ) => vec![&value.left, &value.right],
+        Expression::Digital(digital @ (DigitalExpr::Inside(_) | DigitalExpr::ValueRange(_))) => {
+            digital.children()
+        }
         Expression::Digital(DigitalExpr::Reduction(value)) => vec![&value.operand],
         Expression::Digital(digital @ DigitalExpr::IntegralCast(_)) => digital.children(),
         Expression::ArrayAccess(value) => vec![&value.index],
@@ -180,7 +187,23 @@ pub(crate) fn operator_shape(
             real: false,
             ..get(&value.left)
         },
-        Expression::Digital(DigitalExpr::CaseEquality(_) | DigitalExpr::Reduction(_)) => Shape {
+        Expression::Digital(DigitalExpr::ValueRange(range)) => {
+            let mut shape = Shape {
+                width: 0,
+                signed: true,
+                real: false,
+            };
+            for bound in range.lower.iter().chain(&range.upper) {
+                shape = membership::common(shape, get(bound));
+            }
+            shape
+        }
+        Expression::Digital(
+            DigitalExpr::CaseEquality(_)
+            | DigitalExpr::WildcardEquality(_)
+            | DigitalExpr::Inside(_)
+            | DigitalExpr::Reduction(_),
+        ) => Shape {
             width: 1,
             signed: false,
             real: false,
@@ -518,6 +541,7 @@ enum Operation {
     Xnor(Context),
     ArithmeticShift(Context),
     CaseEquality(bool, bool),
+    WildcardEquality(Context, bool),
     Reduction(crate::ast::ReductionOp),
     PackedMath(DigitalMathFunction, Context),
     BitsToReal,
@@ -557,6 +581,8 @@ enum Work<'a> {
     ),
     LogicalLeft(BlockId, LogicalOp, &'a Expression),
     LogicalRight(LogicalFrame),
+    Membership(BlockId, Shape, &'a [Expression], Option<ValueId>),
+    Member(BlockId, Shape, &'a Expression, ValueId),
     Conditional(BlockId, &'a crate::ast::ConditionalExpr, ConditionalDomain),
     Then(ConditionalFrame, &'a Expression),
     Else(ConditionalFrame, ValueId, ValueId),
@@ -773,6 +799,26 @@ pub(super) fn lower_prepared(
                         shapes,
                     )),
                 }
+                continue;
+            }
+            Work::Membership(block, shape, items, selector) => {
+                let previous = values
+                    .pop()
+                    .expect("membership selector or previous comparison");
+                membership::schedule(
+                    lowerer,
+                    &mut pending,
+                    block,
+                    shape,
+                    items,
+                    selector,
+                    previous,
+                );
+                continue;
+            }
+            Work::Member(block, shape, label, selector) => {
+                let value = membership::finish(lowerer, block, shape, label, selector, &mut values);
+                values.push(value);
                 continue;
             }
             Work::LogicalLeft(block, op, right) => {
@@ -1448,11 +1494,39 @@ pub(super) fn lower_prepared(
                 ));
                 pending.push(Work::Expression(block, &value.left, Mode::Operand(context)));
             }
-            Expression::Digital(DigitalExpr::CaseEquality(value)) => {
+            Expression::Digital(DigitalExpr::Inside(set)) => {
+                let shape = set
+                    .items
+                    .iter()
+                    .fold(shapes.get(&set.value), |shape, item| {
+                        membership::common(shape, shapes.get(item))
+                    });
+                pending.push(Work::Membership(block, shape, &set.items, None));
+                pending.push(Work::Expression(block, &set.value, membership::mode(shape)));
+            }
+            Expression::Digital(DigitalExpr::ValueRange(range)) => {
+                lowerer.error(
+                    "an inside range must be part of a membership list",
+                    range.span,
+                );
+                values.push(lowerer.unknown(1));
+            }
+            Expression::Digital(
+                DigitalExpr::CaseEquality(value) | DigitalExpr::WildcardEquality(value),
+            ) => {
                 let left = shapes[&key(&value.left)];
                 let right = shapes[&key(&value.right)];
+                let wildcard = matches!(
+                    expression,
+                    Expression::Digital(DigitalExpr::WildcardEquality(_))
+                );
                 if left.real || right.real {
-                    let operator = if value.negate { "!==" } else { "===" };
+                    let operator = match (wildcard, value.negate) {
+                        (false, true) => "!==",
+                        (false, false) => "===",
+                        (true, true) => "!=?",
+                        (true, false) => "==?",
+                    };
                     lowerer.error(format!("{operator} cannot compare real operands. Use == or != to compare numeric values or wreal4state X/Z tags"), value.span);
                     values.push(lowerer.unknown(1));
                     continue;
@@ -1463,7 +1537,11 @@ pub(super) fn lower_prepared(
                 };
                 pending.push(Work::Apply(
                     block,
-                    Operation::CaseEquality(context.signed, value.negate),
+                    if wildcard {
+                        Operation::WildcardEquality(context, value.negate)
+                    } else {
+                        Operation::CaseEquality(context.signed, value.negate)
+                    },
                 ));
                 pending.push(Work::Expression(
                     block,
@@ -1805,6 +1883,10 @@ fn apply(
                     count: right,
                 },
             )
+        }
+        Operation::WildcardEquality(context, negate) => {
+            let left = values.pop().expect("wildcard selector");
+            return membership::wildcard(lowerer, block, context, left, right, negate);
         }
         Operation::CaseEquality(signed, negate) => {
             let selector = values.pop().expect("case selector");

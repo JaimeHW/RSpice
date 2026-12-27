@@ -1235,7 +1235,18 @@ pub(super) fn for_child_mut<'a>(
                 visit(&mut expr.left);
                 visit(&mut expr.right);
             }
-            DigitalExpr::CaseEquality(expr) => {
+            DigitalExpr::Inside(set) => {
+                visit(&mut set.value);
+                for item in &mut set.items {
+                    visit(item);
+                }
+            }
+            DigitalExpr::ValueRange(range) => {
+                for bound in range.lower.iter_mut().chain(&mut range.upper) {
+                    visit(bound);
+                }
+            }
+            DigitalExpr::CaseEquality(expr) | DigitalExpr::WildcardEquality(expr) => {
                 visit(&mut expr.left);
                 visit(&mut expr.right);
             }

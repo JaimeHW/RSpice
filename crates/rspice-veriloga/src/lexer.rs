@@ -257,6 +257,8 @@ pub enum TokenKind {
     CaseEq, // ===
     /// `!==`, the negation of [`TokenKind::CaseEq`].
     CaseNe, // !==
+    WildcardEq, // ==?
+    WildcardNe, // !=?
     Lt, // <
     Le, // <=
     Gt, // >
@@ -593,6 +595,8 @@ impl TokenKind {
             TokenKind::Ne => "'!='",
             TokenKind::CaseEq => "'==='",
             TokenKind::CaseNe => "'!=='",
+            TokenKind::WildcardEq => "'==?'",
+            TokenKind::WildcardNe => "'!=?'",
             TokenKind::Lt => "'<'",
             TokenKind::Le => "'<='",
             TokenKind::Gt => "'>'",
@@ -946,6 +950,11 @@ impl<'a> Lexer<'a> {
                     if self.peek_char() == Some('=') {
                         self.advance();
                         TokenKind::CaseEq
+                    } else if self.peek_char() == Some('?')
+                        && self.keywords == crate::keyword_sets::KeywordSet::SystemVerilog2017
+                    {
+                        self.advance();
+                        TokenKind::WildcardEq
                     } else {
                         TokenKind::Eq
                     }
@@ -959,6 +968,11 @@ impl<'a> Lexer<'a> {
                     if self.peek_char() == Some('=') {
                         self.advance();
                         TokenKind::CaseNe
+                    } else if self.peek_char() == Some('?')
+                        && self.keywords == crate::keyword_sets::KeywordSet::SystemVerilog2017
+                    {
+                        self.advance();
+                        TokenKind::WildcardNe
                     } else {
                         TokenKind::Ne
                     }

@@ -1268,7 +1268,18 @@ impl Unroller<'_> {
                 self.substitute(&mut xnor.left);
                 self.substitute(&mut xnor.right);
             }
-            DigitalExpr::CaseEquality(equality) => {
+            DigitalExpr::Inside(set) => {
+                self.substitute(&mut set.value);
+                for item in &mut set.items {
+                    self.substitute(item);
+                }
+            }
+            DigitalExpr::ValueRange(range) => {
+                for bound in range.lower.iter_mut().chain(&mut range.upper) {
+                    self.substitute(bound);
+                }
+            }
+            DigitalExpr::CaseEquality(equality) | DigitalExpr::WildcardEquality(equality) => {
                 self.substitute(&mut equality.left);
                 self.substitute(&mut equality.right);
             }

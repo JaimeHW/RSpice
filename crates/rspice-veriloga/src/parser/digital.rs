@@ -1865,6 +1865,11 @@ impl Parser<'_> {
         self.expect(TokenKind::LParen)?;
         let selector = self.parse_expression()?;
         self.expect(TokenKind::RParen)?;
+        let kind = if kind == CaseKind::Exact && self.match_inside() {
+            CaseKind::Inside
+        } else {
+            kind
+        };
 
         let mut items = Vec::new();
         let mut default: Option<Box<DigitalStatement>> = None;
@@ -1891,13 +1896,7 @@ impl Parser<'_> {
             }
 
             let item_start = self.current_span();
-            let mut labels = Vec::new();
-            loop {
-                labels.push(self.parse_expression()?);
-                if !self.match_token(TokenKind::Comma) {
-                    break;
-                }
-            }
+            let labels = self.parse_value_list(kind == CaseKind::Inside)?;
             self.expect(TokenKind::Colon)?;
             let statement = Box::new(self.parse_digital_statement()?);
             items.push(DigitalCaseItem {

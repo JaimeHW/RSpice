@@ -18,6 +18,7 @@ mod gate_arrays;
 mod generate;
 mod hierarchical_names;
 mod implicit_nets;
+mod membership;
 mod packages;
 mod paramset;
 mod port_mappings;
@@ -4027,25 +4028,27 @@ impl<'a> Parser<'a> {
         Ok(left)
     }
 
-    /// Parse equality (`==`, `!=`, `===`, `!==`) below relational comparisons.
+    /// Parse equality (`==`, `!=`, `===`, `!==`, `==?`, `!=?`) below relational comparisons.
     ///
-    /// All four share one precedence tier, which is what IEEE 1364-2005 table
-    /// 4-2 gives them. The case forms are a different *operator*, not a
-    /// different tier: `a === b == c` groups left exactly as `a == b == c`
-    /// does.
+    /// The case and wildcard forms have the precedence of ordinary equality
+    /// (IEEE 1800-2017 11.4.6). All associate to the left.
     fn parse_equality(&mut self) -> Result<Expression, ParseError> {
         let start = self.current_span();
         let mut left = self.parse_relational()?;
 
         loop {
-            // `None` is a case-equality operator, carrying its sense.
+            // `None` is a digital-only equality operator.
             let op = match self.current().kind {
                 TokenKind::Eq => Some(BinaryOp::Eq),
                 TokenKind::Ne => Some(BinaryOp::Ne),
-                TokenKind::CaseEq | TokenKind::CaseNe => None,
+                TokenKind::CaseEq
+                | TokenKind::CaseNe
+                | TokenKind::WildcardEq
+                | TokenKind::WildcardNe => None,
                 _ => break,
             };
-            let negate = self.check(TokenKind::CaseNe);
+            let negate = self.check(TokenKind::CaseNe) || self.check(TokenKind::WildcardNe);
+            let wildcard = self.check(TokenKind::WildcardEq) || self.check(TokenKind::WildcardNe);
             self.advance();
 
             self.operator_attributes()?;
@@ -4058,12 +4061,19 @@ impl<'a> Parser<'a> {
                     right: Box::new(right),
                     span,
                 }),
-                None => Expression::Digital(DigitalExpr::CaseEquality(CaseEqualityExpr {
-                    left: Box::new(left),
-                    right: Box::new(right),
-                    negate,
-                    span,
-                })),
+                None => {
+                    let expr = CaseEqualityExpr {
+                        left: Box::new(left),
+                        right: Box::new(right),
+                        negate,
+                        span,
+                    };
+                    Expression::Digital(if wildcard {
+                        DigitalExpr::WildcardEquality(expr)
+                    } else {
+                        DigitalExpr::CaseEquality(expr)
+                    })
+                }
             };
         }
 
@@ -4076,6 +4086,17 @@ impl<'a> Parser<'a> {
         let mut left = self.parse_shift()?;
 
         loop {
+            if self.match_inside() {
+                self.expect(TokenKind::LBrace)?;
+                let items = self.parse_value_list(true)?;
+                self.expect(TokenKind::RBrace)?;
+                left = Expression::Digital(DigitalExpr::Inside(InsideExpr {
+                    value: Box::new(left),
+                    items,
+                    span: start.extend(self.previous_span()),
+                }));
+                continue;
+            }
             let op = match self.current().kind {
                 TokenKind::Lt => {
                     self.advance();
