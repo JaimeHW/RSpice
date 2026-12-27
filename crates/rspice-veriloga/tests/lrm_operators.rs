@@ -126,6 +126,28 @@ fn packed_operators_agree_at_real_conversions_and_in_guards() {
     );
 }
 
+#[test]
+fn unsigned_operands_keep_their_value_when_captured_in_a_temporary() {
+    // XOR reduction yields one bit. Its integer quotient by two is
+    // always zero, even when evaluating the operand needs a temporary.
+    for (v, parity) in [(1.0, 1.0), (3.0, 0.0), (7.0, 1.0)] {
+        for (body, expected) in [
+            ("I(o)<+V(a)>0 ? (^$rtoi(V(a)))/2 : 9;", 0.0),
+            ("I(o)<+V(a)>0 ? (^$rtoi(V(a)))>0 : 9;", parity),
+            ("I(o)<+$rtoi((^n)/2);", 0.0),
+            ("I(o)<+^((^n)/2);", 0.0),
+            ("case ((^n)/2) 0: I(o)<+1; default: I(o)<+2; endcase", 1.0),
+            ("case (0) ((^n)/2): I(o)<+1; default: I(o)<+2; endcase", 1.0),
+        ] {
+            assert_eq!(
+                current("integer n;", &format!("n=V(a); {body}"), v),
+                expected,
+                "{body} at {v}"
+            );
+        }
+    }
+}
+
 /// The lowering of `^`, `~^` and `>>>` reads its operand several times; a
 /// draw or a call in it still happens once, and operators nest.
 #[test]

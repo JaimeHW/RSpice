@@ -591,12 +591,24 @@ fn unsigned_to_real(value: &mut Expression) -> &mut Expression {
         original,
         exact_integer_expression(i64::from(i32::MIN), span),
     );
+    // The XOR produces a signed runtime lane. A conditional arm, case
+    // comparison or captured operand can acquire its own assignment and
+    // be sized again. Preserve that signedness across the real conversion
+    // so the second pass cannot add another unsigned bias.
+    let signed = Expression::Unary(UnaryExpr {
+        op: UnaryOp::ToInteger,
+        operand: Box::new(biased),
+        span,
+    });
     *value = SemanticAnalyzer::binary_expr(
         BinaryOp::Add,
-        biased,
+        signed,
         SemanticAnalyzer::number_expr(-f64::from(i32::MIN), span),
     );
-    left(left(value))
+    let Expression::Unary(signed) = left(value) else {
+        unreachable!()
+    };
+    left(&mut signed.operand)
 }
 
 fn unsigned_word(shape: Shape) -> bool {

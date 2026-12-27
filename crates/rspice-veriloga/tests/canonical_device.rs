@@ -1616,7 +1616,8 @@ analog function integer round_input;
 endfunction
 analog begin
     q=V(p,n); a[0]=V(p,n); a[1]=-V(p,n);
-    I(p,n)<+q+a[0]-a[1]+round_input(V(p,n))+0.25*V(p,n)+shifted+(q&3)+(q^2)+(q|4)+~q+(q<<1)+(q>>1);
+    I(p,n)<+q+a[0]-a[1]+round_input(V(p,n))+0.25*V(p,n)+shifted+(q&3)+(q^2)+(q|4)+~q+(q<<1)+(q>>1)
+             + (q ? (^a[0])/2 : 0);
 end
 endmodule
 "#;
