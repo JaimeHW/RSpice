@@ -1301,10 +1301,11 @@ impl FunctionCompiler {
                             0,
                             crate::native::abi::rspice_discrete_value_native,
                         )?,
-                        NativeOp::CheckedValue => self.emit_checked_binary(
-                            0,
-                            crate::native::abi::rspice_checked_value_native,
-                        )?,
+                        NativeOp::CheckedValue | NativeOp::CheckedTangent => self
+                            .emit_checked_binary(
+                                usize::from(matches!(op, NativeOp::CheckedTangent)),
+                                crate::native::abi::rspice_checked_value_native,
+                            )?,
                         NativeOp::IntegerBinary(op) => self.emit_integer_binary(op)?,
                         NativeOp::IntegerShiftConst(op, count) => {
                             self.emit_integer_shift_const(op, count)?

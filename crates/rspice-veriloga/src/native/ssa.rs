@@ -4188,6 +4188,7 @@ fn op_may_call(op: NativeOp) -> bool {
             | NativeOp::ProductRatio
             | NativeOp::SumProductsDiv(_)
             | NativeOp::CheckedValue
+            | NativeOp::CheckedTangent
             | NativeOp::DiscreteValue
             | NativeOp::LoadDiscreteVariableDyn { .. }
             | NativeOp::LoadPackedVariableDyn { .. }
@@ -4446,6 +4447,7 @@ fn op_may_fail(op: NativeOp) -> bool {
             | NativeOp::DdtDerivativeState(_)
             | NativeOp::IdtModDerivativeState(_)
             | NativeOp::CheckedValue
+            | NativeOp::CheckedTangent
             | NativeOp::DiscreteValue
             | NativeOp::CheckedArrayIndex { .. }
             | NativeOp::IntegerCast

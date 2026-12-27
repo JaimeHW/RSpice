@@ -800,7 +800,13 @@ impl MirEquationLowerer<'_, '_> {
                 }
             }
         }
-        self.append_checked_value()
+        if axes.is_empty() {
+            self.append_checked_value()
+        } else {
+            self.pop_binary("checked derivative")?;
+            self.ops.push(NativeOp::CheckedTangent);
+            Ok(())
+        }
     }
 
     fn lower_opaque_call_mixed_derivative(

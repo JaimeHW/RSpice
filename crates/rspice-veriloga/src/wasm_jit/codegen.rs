@@ -2462,6 +2462,10 @@ fn helper_descriptor(op: NativeOp) -> WasmJitResult<HelperDescriptor> {
             descriptor.aux0 = index_i32(terms)?;
         }
         NativeOp::CheckedValue => descriptor.opcode = 340,
+        NativeOp::CheckedTangent => {
+            descriptor.opcode = 340;
+            descriptor.aux0 = 1;
+        }
         NativeOp::DiscreteValue => descriptor.opcode = 341,
         NativeOp::CheckedArrayIndex { len, lower } => {
             descriptor.opcode = 3;

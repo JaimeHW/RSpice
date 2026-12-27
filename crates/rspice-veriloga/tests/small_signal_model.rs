@@ -1083,6 +1083,29 @@ fn check(label: &str, fixture: &Fixture, expected: Expected) {
 }
 
 #[test]
+fn ddx_reads_the_operating_point_while_its_outer_derivative_follows_the_probe() {
+    // At V(a,b) = .75 the primal ddt and the value of its ddx are
+    // zero. Only the outer derivative of ddx contributes 2*s here.
+    for (body, weight) in [
+        ("I(a,b)<+ddx(ddt(V(a,b)*V(a,b)),V(a,b))*V(a,b);", 1.5),
+        ("x=ddx(ddt(V(a,b)*V(a,b)),V(a,b)); I(a,b)<+x*V(a,b);", 1.5),
+        ("x=ddt(V(a,b)*V(a,b)); I(a,b)<+ddx(x,V(a,b))*V(a,b);", 1.5),
+        // The same derivative shadow also drives its own stamp.
+        ("x=ddt(V(a,b)*V(a,b)); I(a,b)<+x+ddx(x,V(a,b))*V(a,b);", 3.),
+        (
+            "I(a,b)<+((ddx(ddt(V(a,b)),V(a,b))>1e100)?7:2)*ddt(V(a,b));",
+            2.,
+        ),
+    ] {
+        check(
+            body,
+            &Fixture::two_terminal(body),
+            Box::new(move |s| branch_admittance(weight * s)),
+        );
+    }
+}
+
+#[test]
 fn an_integral_is_refused_at_dc_only_where_a_signal_reaches_it() {
     let fixture = Fixture::two_terminal("I(a,b) <+ V(a,b) + idt(V(a,b), 0.5);");
     let model = fixture

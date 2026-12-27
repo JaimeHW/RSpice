@@ -191,6 +191,10 @@ pub(crate) enum Seed {
 #[derive(Clone, Debug)]
 pub struct SmallSignalTape {
     seed: Seed,
+    // A ddx readback is a primal value. It can share an operator with
+    // an actual Jacobian entry, but must never observe its probe value.
+    readbacks: Vec<f64>,
+    read_cursor: Option<usize>,
     /// Each cut the run evaluated, in order, with the tangent it was given.
     pub(crate) cuts: Vec<(Cut, f64)>,
     /// Calls made by the assignment pass can reach any matrix entry.
@@ -227,11 +231,22 @@ struct CircularCut {
     stationary: bool,
 }
 
-impl SmallSignalTape {
-    pub(crate) fn new(seed: Seed, capacity: usize) -> Self {
-        Self {
+/// Storage reused between measurements of a single operating point.
+/// Record checked values in execution order, including repeated loop
+/// visits. Hand the same buffer back even when a wide probe overflows.
+#[derive(Default)]
+pub(crate) struct Replay {
+    cut_capacity: usize,
+    readbacks: Option<Vec<f64>>,
+}
+
+impl Replay {
+    pub(crate) fn begin(&mut self, seed: Seed) -> Box<SmallSignalTape> {
+        Box::new(SmallSignalTape {
             seed,
-            cuts: Vec::with_capacity(capacity),
+            read_cursor: self.readbacks.is_some().then_some(0),
+            readbacks: self.readbacks.take().unwrap_or_default(),
+            cuts: Vec::with_capacity(self.cut_capacity),
             shared_drives: 0,
             entry_start: 0,
             summed_drives: false,
@@ -241,6 +256,35 @@ impl SmallSignalTape {
             circular_blocker: None,
             zi_timing: Vec::new(),
             circular: Vec::new(),
+        })
+    }
+
+    pub(crate) fn finish(&mut self, tape: &mut SmallSignalTape) {
+        self.cut_capacity = tape.cuts.len();
+        if let Some(count) = tape.read_cursor
+            && count != tape.readbacks.len()
+        {
+            tape.error.get_or_insert_with(|| {
+                VmError::InvalidRuntimeConfiguration(
+                    "the model changed its ddx readback sequence during AC measurement".into(),
+                )
+            });
+        }
+        self.readbacks = Some(std::mem::take(&mut tape.readbacks));
+    }
+}
+
+impl SmallSignalTape {
+    /// Keep the original checked value in the primal. Its outer
+    /// derivative is a separate expression and still sees every cut.
+    pub(crate) fn readback(&mut self, value: f64) -> f64 {
+        if let Some(index) = &mut self.read_cursor {
+            let original = self.readbacks.get(*index).copied();
+            *index += 1;
+            original.unwrap_or(value)
+        } else {
+            self.readbacks.push(value);
+            value
         }
     }
 

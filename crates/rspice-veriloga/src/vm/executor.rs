@@ -641,8 +641,12 @@ impl<'a> Vm<'a> {
             Instruction::CheckedValue => {
                 let derivative = self.pop()?;
                 let primal = self.pop()?;
-                let value = rspice_veriloga_runtime::checked_derivative_value(primal, derivative)
-                    .map_err(|reason| VmError::InvalidNumericResult(reason.into()))?;
+                let mut value =
+                    rspice_veriloga_runtime::checked_derivative_value(primal, derivative)
+                        .map_err(|reason| VmError::InvalidNumericResult(reason.into()))?;
+                if let Some(tape) = self.context.small_signal_tape.as_deref_mut() {
+                    value = tape.readback(value);
+                }
                 self.stack.push(value);
             }
             Instruction::Add => self.binary_op(|a, b| a + b)?,

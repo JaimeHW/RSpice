@@ -497,7 +497,7 @@ fn event_integer_operand(name: &str, value: f64) -> Result<i32, (bool, String)> 
 pub unsafe extern "C" fn rspice_checked_value_native(
     operands: *const f64,
     ctx: *const EvalContext,
-    _descriptor: usize,
+    tangent: usize,
 ) -> f64 {
     if operands.is_null() {
         set_native_context_error_ptr(ctx, "checked derivative received null operands");
@@ -506,7 +506,17 @@ pub unsafe extern "C" fn rspice_checked_value_native(
     // SAFETY: the instruction supplies the two operands required by this ABI.
     let (primal, derivative) = unsafe { (*operands, *operands.add(1)) };
     match rspice_veriloga_runtime::checked_derivative_value(primal, derivative) {
-        Ok(value) => value,
+        Ok(value) => {
+            // SAFETY: the dispatch owns this frame and the tape for the
+            // duration of the helper. Normal loads have no tape installed.
+            if tangent == 0
+                && let Some(ctx) = unsafe { ctx.as_ref() }
+                && let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) }
+            {
+                return tape.readback(value);
+            }
+            value
+        }
         // A non-finite operand or derivative belongs to this iterate, as the
         // interpreter's `InvalidNumericResult` says: the Newton trial fails
         // and the solver may retry, rather than the analysis stopping.

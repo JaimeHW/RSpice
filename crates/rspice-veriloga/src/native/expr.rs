@@ -364,6 +364,9 @@ pub(crate) enum NativeOp {
     /// Range-protected sum of `terms` products divided by the final operand.
     SumProductsDiv(usize),
     CheckedValue,
+    /// A further derivative of a ddx readback. Validate both operands,
+    /// but retain the operator response during small-signal probes.
+    CheckedTangent,
     /// Validate the left discrete-input validity flag and return the right numeric value.
     DiscreteValue,
     CheckedArrayIndex {
@@ -9502,6 +9505,7 @@ fn is_parameter_default_op(op: &NativeOp) -> bool {
             | NativeOp::CheckedArrayIndex { .. }
             | NativeOp::IntegerCast
             | NativeOp::CheckedValue
+            | NativeOp::CheckedTangent
             | NativeOp::DiscreteValue
             | NativeOp::IntegerBinary(_)
             | NativeOp::IntegerShiftConst(_, _)
@@ -9574,6 +9578,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::ProductRatio => "ProductRatio",
         NativeOp::SumProductsDiv(_) => "SumProductsDiv",
         NativeOp::CheckedValue => "CheckedValue",
+        NativeOp::CheckedTangent => "CheckedTangent",
         NativeOp::DiscreteValue => "DiscreteValue",
         NativeOp::CheckedArrayIndex { .. } => "CheckedArrayIndex",
         NativeOp::IntegerCast => "IntegerCast",
@@ -10614,6 +10619,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::Extremum(_)
         | NativeOp::BinaryMath(_)
         | NativeOp::CheckedValue
+        | NativeOp::CheckedTangent
         | NativeOp::DiscreteValue
         | NativeOp::IntegerBinary(_)
         | NativeOp::TableDerivativeApply(..)

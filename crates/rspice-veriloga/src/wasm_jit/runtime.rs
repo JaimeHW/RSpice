@@ -265,8 +265,17 @@ pub(super) fn evaluate_helper_with_session(
         }
         341 => rspice_veriloga_runtime::checked_discrete_value(operands[0], operands[1])
             .map_err(HelperError::InvalidDiscreteValue),
-        340 => rspice_veriloga_runtime::checked_derivative_value(operands[0], operands[1])
-            .map_err(HelperError::InvalidDerivative),
+        340 => {
+            let value = rspice_veriloga_runtime::checked_derivative_value(operands[0], operands[1])
+                .map_err(HelperError::InvalidDerivative)?;
+            if aux0 == 0
+                && let Some(runtime) = session
+                && let Some(tape) = runtime.context.small_signal_tape.as_deref_mut()
+            {
+                return Ok(tape.readback(value));
+            }
+            Ok(value)
+        }
         300 => real_to_integer(operands[0])
             .map(f64::from)
             .map_err(HelperError::InvalidIntegerOperation),

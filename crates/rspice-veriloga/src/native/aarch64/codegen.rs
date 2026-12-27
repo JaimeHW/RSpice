@@ -1773,10 +1773,10 @@ impl FunctionCompiler {
                 0,
                 crate::native::abi::rspice_discrete_value_native as *const () as usize,
             )?,
-            NativeOp::CheckedValue => self.emit_operand_context_helper(
+            NativeOp::CheckedValue | NativeOp::CheckedTangent => self.emit_operand_context_helper(
                 prepared,
                 2,
-                0,
+                usize::from(matches!(op, NativeOp::CheckedTangent)),
                 crate::native::abi::rspice_checked_value_native as *const () as usize,
             )?,
             NativeOp::IntegerBinary(integer) => self.emit_integer_binary(prepared, integer)?,

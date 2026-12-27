@@ -589,7 +589,7 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
                     .map_err(|_| PostfixRefusal::RuntimeError(name))?;
                 stack.push(value);
             }
-            NativeOp::CheckedValue => {
+            NativeOp::CheckedValue | NativeOp::CheckedTangent => {
                 let (primal, derivative) = Self::two(stack, name)?;
                 rspice_veriloga_runtime::checked_derivative_value(primal.real(), derivative.real())
                     .map_err(|_| PostfixRefusal::RuntimeError(name))?;

@@ -209,6 +209,7 @@ fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
         | IfElse
         | ProductRatio
         | CheckedValue
+        | CheckedTangent
         | DiscreteValue
         | LoadTemperature
         | LoadThermalVoltage

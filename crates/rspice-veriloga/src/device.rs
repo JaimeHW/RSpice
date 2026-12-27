@@ -9302,7 +9302,7 @@ impl VerilogADevice {
             &dyn Fn(crate::small_signal::Cut) -> Result<crate::small_signal::Transfer, VmError>,
         ) -> Result<T, VmError>,
     ) -> Result<T, VmError> {
-        use crate::small_signal::{Run, Seed, SmallSignalTape, Transfer};
+        use crate::small_signal::{Replay, Run, Seed, Transfer};
 
         self.try_update_all_voltages(circuit_voltages)?;
         // Declarations (including parameter arrays) belong to every seed,
@@ -9371,23 +9371,22 @@ impl VerilogADevice {
             }
         }
 
-        let mut cut_capacity = 0;
+        let mut replay = Replay::default();
         let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
             device.context.variables.clone_from(&variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
-            device.context.small_signal_tape =
-                Some(Box::new(SmallSignalTape::new(seed, cut_capacity)));
+            device.context.small_signal_tape = Some(replay.begin(seed));
             let entries = Self::run_small_signal_entries(device, &structural_values);
-            let tape = *device
+            let mut tape = *device
                 .context
                 .small_signal_tape
                 .take()
                 .expect("the tape stays installed for the run");
+            replay.finish(&mut tape);
             let entries = entries?;
             if let Some(error) = tape.error {
                 return Err(error);
             }
-            cut_capacity = tape.cuts.len();
             Ok(Run { entries, tape })
         };
         let measured = (|| {
@@ -13211,30 +13210,29 @@ impl VerilogADevice {
             &dyn Fn(crate::small_signal::Cut) -> Result<crate::small_signal::Transfer, VmError>,
         ) -> Result<T, VmError>,
     ) -> Result<T, VmError> {
-        use crate::small_signal::{Run, Seed, SmallSignalTape, Transfer};
+        use crate::small_signal::{Replay, Run, Seed, Transfer};
 
         let operating_point = self.context.variables.clone();
-        let mut cut_capacity = 0;
+        let mut replay = Replay::default();
         // What the first run found each process to add to a solved operator.
         let mut into_operators = None;
         let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
             device.context.variables.clear();
             device.context.variables.extend_from_slice(variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
-            device.context.small_signal_tape =
-                Some(Box::new(SmallSignalTape::new(seed, cut_capacity)));
+            device.context.small_signal_tape = Some(replay.begin(seed));
             let entries = Self::run_noise_gains(device, gains);
             let mut tape = *device
                 .context
                 .small_signal_tape
                 .take()
                 .expect("the tape stays installed for the run");
+            replay.finish(&mut tape);
             let entries = entries?;
             if let Some(error) = tape.error {
                 return Err(error);
             }
             tape.finish_entry(true);
-            cut_capacity = tape.cuts.len();
             if let Some(record) = device.periodic_operator_record() {
                 let first = into_operators.get_or_insert_with(|| record.noise_partials.clone());
                 if *first != record.noise_partials {
