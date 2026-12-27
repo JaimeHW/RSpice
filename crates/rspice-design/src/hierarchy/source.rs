@@ -5,10 +5,13 @@ use crate::library::{Cell, LibraryCatalog, View, ViewType};
 use crate::projection::{ConfigurationExecutionProjection, DesignProjection};
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::schematic::component::LibraryCellInstance;
+use crate::schematic::design_note::DesignNoteKind;
 use crate::schematic::document::SchematicDocument;
+use crate::schematic::spice_directive::global_card_names;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::hierarchy_path::InstancePath;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Borrow the source map's symbol and global declarations without copying it.
 trait SchematicBuffers {
@@ -54,6 +57,17 @@ pub struct HierarchySource<'a> {
     libraries: Option<&'a LibraryCatalog>,
     schematic_buffers: Option<&'a dyn SchematicBuffers>,
     execution_plan: Option<ConfigurationExecutionPlan>,
+    /// The nodes the design shares under a plain name, by that name in lower
+    /// case: see [`Self::shared_names`].
+    shared_names: OnceLock<BTreeMap<String, String>>,
+}
+
+/// Whether `name` is one SPICE shares across a whole design by its spelling:
+/// `$G_VDD`, as LTspice, QSPICE and PSpice write a global node and as the
+/// engine reads one.
+fn is_shared_by_spelling(name: &str) -> bool {
+    name.get(..2)
+        .is_some_and(|start| start.eq_ignore_ascii_case("$G"))
 }
 
 impl<'a> HierarchySource<'a> {
@@ -77,6 +91,7 @@ impl<'a> HierarchySource<'a> {
             libraries: None,
             schematic_buffers: None,
             execution_plan: None,
+            shared_names: OnceLock::new(),
         }
     }
 
@@ -130,11 +145,16 @@ impl<'a> HierarchySource<'a> {
         Self::from_design_projection(libraries, projection)
     }
 
-    /// The global node an authored label names: a label is global when it
-    /// says so itself, by a trailing `!` (a supply symbol's declaration
-    /// carries one), and names its node exactly as written.
+    /// The global node an authored label names, exactly as written: this is
+    /// what decides whether a name is global. A label is global when it says
+    /// so itself, by a trailing `!` (a supply symbol's declaration carries
+    /// one), when SPICE shares its spelling (`$G_VDD`), and when a `.global`
+    /// card on a sheet of the design names it.
     pub fn canonical_global_label(&self, name: &str) -> Option<String> {
-        name.ends_with('!').then(|| name.to_owned())
+        (name.ends_with('!')
+            || is_shared_by_spelling(name)
+            || self.shared_names().contains_key(&name.to_ascii_lowercase()))
+        .then(|| name.to_owned())
     }
 
     /// Every `.GLOBAL` node the indexed views declare, sorted and once each.
@@ -142,6 +162,57 @@ impl<'a> HierarchySource<'a> {
         self.schematic_buffers
             .map(SchematicBuffers::explicit_global_declarations)
             .unwrap_or_default()
+            .into_iter()
+            .chain(self.shared_names().values().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// The nodes the design shares under a plain name: each label SPICE
+    /// shares by its spelling, and each name a `.global` card on one of its
+    /// sheets lists. A frozen plan says which drawings are the design's, so
+    /// a card on a drawing nothing places shares no name here; without one,
+    /// every indexed drawing counts.
+    fn shared_names(&self) -> &BTreeMap<String, String> {
+        self.shared_names.get_or_init(|| {
+            let planned = self.execution_plan.as_ref().map(|plan| {
+                plan.occurrences
+                    .nodes
+                    .iter()
+                    .filter_map(|node| node.binding.as_ref())
+                    .map(|binding| {
+                        let bound = &binding.resolved_reference;
+                        Self::view_key(&bound.library, &bound.cell, &bound.view)
+                    })
+                    .collect::<HashSet<_>>()
+            });
+            let mut names = BTreeMap::new();
+            for (reference, document) in &self.references {
+                let key = Self::view_key(&reference.library, &reference.cell, &reference.view);
+                if planned
+                    .as_ref()
+                    .is_some_and(|planned| !planned.contains(&key))
+                {
+                    continue;
+                }
+                let labels = document
+                    .net_labels
+                    .iter()
+                    .map(|label| label.name.trim())
+                    .filter(|name| is_shared_by_spelling(name))
+                    .map(str::to_owned);
+                let cards = document
+                    .design_notes
+                    .iter()
+                    .filter(|note| note.kind == DesignNoteKind::SpiceDirective)
+                    .flat_map(|note| global_card_names(&note.text));
+                for name in labels.chain(cards) {
+                    names.entry(name.to_ascii_lowercase()).or_insert(name);
+                }
+            }
+            names
+        })
     }
 
     /// Resolve one exact Library/Cell/View schematic master.
@@ -304,5 +375,58 @@ impl<'a> HierarchySource<'a> {
             cell.to_ascii_lowercase(),
             view.to_ascii_lowercase()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::design_note::DesignNote;
+    use crate::schematic::net_label::{NetLabel, SupplyGlyph};
+    use rspice_design_model::Point;
+
+    /// LTspice, QSPICE and the engine share `$G_VDD` and a name a `.global`
+    /// card lists under the name as written, so a flag of that name on any
+    /// sheet is the one net of the design.
+    #[test]
+    fn a_name_spice_shares_is_global_as_it_is_written() {
+        let drawing = |labels: &[&str], card: Option<&str>| {
+            let mut document = SchematicDocument::default();
+            for (id, name) in (1..).zip(labels) {
+                document
+                    .net_labels
+                    .push(NetLabel::new(id, Point::default(), *name));
+            }
+            document.design_notes.extend(card.map(|card| {
+                DesignNote::new(99, Point::default(), DesignNoteKind::SpiceDirective, card)
+                    .expect("a directive note")
+            }));
+            document
+        };
+        let mut top = drawing(&["Shared", "$G_REF", "VCC"], Some(".global SHARED"));
+        top.net_labels.push(NetLabel::supply(
+            50,
+            Point::default(),
+            "VDD",
+            SupplyGlyph::Bar,
+        ));
+        let buffers = HashMap::from([
+            ("work/top/schematic".to_owned(), top),
+            (
+                "work/block/schematic".to_owned(),
+                drawing(&["shared", "VCC"], None),
+            ),
+        ]);
+        let libraries = LibraryCatalog::default();
+        let hierarchy = HierarchySource::from_workspace(&libraries, &buffers);
+        for name in ["shared", "SHARED", "$G_REF", "$g_ref", "VDD!"] {
+            assert_eq!(
+                hierarchy.canonical_global_label(name).as_deref(),
+                Some(name),
+                "{name} is one net of the whole design"
+            );
+        }
+        assert_eq!(hierarchy.canonical_global_label("VCC"), None);
+        assert_eq!(hierarchy.global_net_names(), ["$G_REF", "SHARED", "VDD!"]);
     }
 }

@@ -73,6 +73,38 @@ pub fn directive_keyword(line: &str) -> Option<String> {
     word.starts_with('.').then(|| word.to_ascii_lowercase())
 }
 
+/// The nodes the `.global` cards of `text` share across the whole design,
+/// in order.
+pub fn global_card_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut in_card = false;
+    for line in text.lines() {
+        let line = line.split(';').next().unwrap_or_default().trim();
+        let words = match line.strip_prefix('+') {
+            Some(rest) if in_card => rest,
+            Some(_) => continue,
+            None => {
+                if line.is_empty() || line.starts_with('*') {
+                    continue;
+                }
+                in_card = directive_keyword(line).as_deref() == Some(".global");
+                if !in_card {
+                    continue;
+                }
+                line.split_once(char::is_whitespace)
+                    .map_or("", |(_, words)| words)
+            }
+        };
+        names.extend(
+            words
+                .split(|character: char| character.is_whitespace() || character == ',')
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    names
+}
+
 /// Every line of `text` a directive note may not hold.
 pub fn refused_directive_lines(text: &str) -> Vec<RefusedDirectiveLine> {
     text.lines()
@@ -145,6 +177,16 @@ mod tests {
         assert_eq!(
             refused[1].to_string(),
             "Line 5: .step is a sweep, and the test owns sweeps: set it in Simulate ▸ Corners & sweeps"
+        );
+    }
+
+    #[test]
+    fn a_global_card_lists_its_nodes_across_its_continuations() {
+        assert_eq!(
+            global_card_names(
+                ".param r=1k\n+ x=2\n.GLOBAL vdd, vss ; rails\n* a comment\n+ clk\n.ic v(a)=1\n+ v(b)=2"
+            ),
+            ["vdd", "vss", "clk"]
         );
     }
 
