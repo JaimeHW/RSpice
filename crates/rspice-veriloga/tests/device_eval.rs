@@ -20,6 +20,34 @@ fn compile(source: &str) -> DeviceFixture {
 }
 
 #[test]
+fn nested_stamping_keeps_the_outer_matrix_and_rhs_intact() {
+    let fixture = compile(
+        "module load(p,n); inout p,n; electrical p,n;
+         analog I(p,n)<+V(p,n)*V(p,n)+1; endmodule",
+    );
+    let mut outer = fixture.device("outer", &[1, 2]);
+    let mut inner = fixture.device("inner", &[1, 2]);
+    let expected = collect_stamps(&mut outer, &[3.0, 1.0]);
+    let nested = collect_stamps(&mut inner, &[0.0, 3.0]);
+    assert_ne!(expected, nested);
+    let mut matrix = HashMap::new();
+    let mut rhs = HashMap::new();
+    outer
+        .try_stamp(
+            &[3.0, 1.0],
+            |i, j, v| {
+                assert_eq!(collect_stamps(&mut inner, &[0.0, 3.0]), nested);
+                *matrix.entry((i, j)).or_insert(0.0) += v;
+            },
+            |i, v| *rhs.entry(i).or_insert(0.0) += v,
+        )
+        .unwrap();
+    assert!(!matrix.is_empty());
+    assert_eq!((matrix, rhs), expected);
+    assert_eq!(collect_stamps(&mut outer, &[3.0, 1.0]), expected);
+}
+
+#[test]
 fn event_readback_preserves_higher_derivatives_without_replaying_the_event() {
     let fixture = compile(
         "module event_readback(p,n); inout p,n; electrical p,n;

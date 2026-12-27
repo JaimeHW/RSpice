@@ -2340,18 +2340,22 @@ struct StampScratch {
 }
 
 thread_local! {
-    static STAMP_SCRATCH: std::cell::Cell<StampScratch> = std::cell::Cell::default();
+    static STAMP_SCRATCH: std::cell::RefCell<StampScratch> = std::cell::RefCell::default();
 }
 
 impl StampScratch {
     /// Run `stamp` in this thread's scratch.
     fn with<T>(stamp: impl FnOnce(&mut Self) -> T) -> T {
-        let mut scratch = STAMP_SCRATCH.take();
-        scratch.matrix.clear();
-        scratch.sources.clear();
-        let result = stamp(&mut scratch);
-        STAMP_SCRATCH.set(scratch);
-        result
+        STAMP_SCRATCH.with(|slot| {
+            // A solver callback can stamp another device before we are done
+            // publishing this one's entries. Give that call private storage.
+            let Ok(mut scratch) = slot.try_borrow_mut() else {
+                return stamp(&mut Self::default());
+            };
+            scratch.matrix.clear();
+            scratch.sources.clear();
+            stamp(&mut scratch)
+        })
     }
 
     /// Hand the stamp to the solver.
