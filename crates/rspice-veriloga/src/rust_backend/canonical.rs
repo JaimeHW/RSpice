@@ -4543,7 +4543,19 @@ fn canonical_model_cache_intern(
             };
             let guard = if let Some(index) = entry.active_position {
                 let active_at = self.reactive.width() + self.frequency.len() + index;
-                format!("cached[{active_at}] != 0.0 && ")
+                if entry.power.idt > 0 && entry.sites.is_empty() && entry.extended.is_some() {
+                    // A static join or sum can hide a nonzero integral input
+                    // in the rounded activity graph. The scaled coefficient
+                    // follows the selected arms, and its cached mantissa is
+                    // nonzero exactly when the recovered value is. Still
+                    // honor executed poles with zero output gain, and never
+                    // use the coefficient to activate a skipped filter.
+                    format!(
+                        "(cached[{active_at}] != 0.0 || (cached[{at}] != 0.0 && cached[{at}].is_finite())) && "
+                    )
+                } else {
+                    format!("cached[{active_at}] != 0.0 && ")
+                }
             } else {
                 String::new()
             };

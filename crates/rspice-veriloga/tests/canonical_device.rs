@@ -2795,6 +2795,55 @@ for (gain,omega,expected) in {samples:?} {{
 }
 
 #[test]
+fn generated_integral_drive_survives_rounded_joins_without_enabling_dead_paths() {
+    for (index, (route, factor, always_executed)) in [
+        (
+            "if (en) z=a*(b*V(p)); else z=0; I(p,n)<+idt(z,0);",
+            1.,
+            false,
+        ),
+        ("z=a*(b*V(p)); I(p,n)<+idt(z+(en ? z : -z),0);", 2., false),
+        ("if (en) I(p,n)<+idt(a*(b*V(p)),0);", 1., false),
+        ("z=idt(a*(b*V(p)),0); if (en) I(p,n)<+z;", 1., true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("integral input route {index}");
+        let source = format!(
+            "module m(p,n); inout p,n; electrical p,n;
+            parameter real a=1e-250,b=1e-250; parameter integer en=0;
+            real z; analog begin {route} end endmodule"
+        );
+        let (state, stamp, noise) = generated_parts(&source, &name);
+        let main = format!(
+            r#"
+runtime::set_dynamic_operators_enabled(false);
+let mut instance=device::state::Instance::new(&[0,1]);
+for enabled in [0.,1.,0.] {{
+    runtime::clear_evaluation_error();
+    instance.set_parameter("en",enabled).unwrap();
+    instance.finalize_parameters().unwrap();
+    let ctx=runtime::GeneratedEvalContext{{voltages:&[0.,0.],temperature:123.}};
+    instance.stamp(&ctx,&mut runtime::GeneratedStamper::default());
+    runtime::FREQUENCY_OMEGA.store(1e-300f64.to_bits(), std::sync::atomic::Ordering::SeqCst);
+    let mut response=[0.;6];
+    instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper{{sink:Some(&mut response)}});
+    assert!(!ctx.evaluation_failed());
+    let expected=-1e-200*enabled*{factor:?};
+    assert!((response[0]-expected).abs()<=1e-14*expected.abs(),"{{enabled}} {{response:?}}");
+    runtime::FREQUENCY_OMEGA.store(0, std::sync::atomic::Ordering::SeqCst);
+    instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper::default());
+    assert_eq!(ctx.evaluation_failed(),{always_executed} || enabled!=0.,"DC at enable {{enabled}}");
+}}
+"#
+        );
+        run_generated_main(&name, &state, &stamp, &noise, &main)
+            .unwrap_or_else(|report| panic!("{route}: {report}"));
+    }
+}
+
+#[test]
 fn generated_deep_product_rules_reuse_the_last_bias_in_ac() {
     // At bias each update maps zero to zero with slope one. Shared product
     // rules therefore leave a*b*s² intact even when a*b underflows in f64.
