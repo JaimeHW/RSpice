@@ -40,6 +40,28 @@ fn jiles_atherton_hysteresis_ignores_discarded_newton_iterates() {
 }
 
 #[test]
+fn jiles_atherton_ac_tangent_at_finite_dc_bias() {
+    // At alpha=0, H=500 A/m, Mirr/Ms = integral from 0 to 5 of
+    // exp(x-5) (coth(x)-1/x) dx = 0.7309646337985194. Thus
+    // dMirr/dH = (Man-Mirr)/k and dMan/dH follows Langevin directly.
+    for c in [0.0, 0.4, 1.0] {
+        let deck = Netlist::parse(&format!(
+            "Biased core\nI1 0 p DC 5 AC 1\nL1 p 0 1m JM\n\
+             .model JM CORE MS=1e6 A=100 K=100 C={c} ALPHA=0 N=10 AREA=1e-4 LEN=.1\n.end\n"
+        ))
+        .unwrap();
+        let point = Engine::default()
+            .run_ac(&deck, &[1e3])
+            .unwrap()
+            .pop()
+            .unwrap();
+        let chi = (1.0 - c) * 691.261701835 + c * 398.183837906;
+        let expected = std::f64::consts::TAU * 1e3 * 4e-8 * std::f64::consts::PI * (1.0 + chi);
+        assert!((point.voltages[0].im / expected - 1.0).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn mutual_inductance_extremes_preserve_ac_transfer() {
     let engine = Engine::default();
     for (inductance, turns) in [

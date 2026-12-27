@@ -479,7 +479,11 @@ impl JilesAthertonInductor {
         let h = current * self.params.n_turns / self.params.length;
         self.state.h = h;
         // Start on anhysteretic curve
-        self.state.m = self.anhysteretic(h);
+        self.state.m = if self.params.xyce_core {
+            self.xyce_anhysteretic(h, self.state.m)
+        } else {
+            self.native_anhysteretic(h, self.params.alpha).0
+        };
         self.xyce_reported_magnetization = self.state.m;
         if self.params.xyce_core && self.params.gap > 0.0 {
             self.state.h = (current * self.params.n_turns - self.params.gap * self.state.m)
@@ -516,137 +520,139 @@ impl JilesAthertonInductor {
         4.0 * PI * 1e-7
     }
 
-    /// Calculate anhysteretic magnetization using modified Langevin function
-    ///
-    /// Man = Ms * L(He/a) where L(x) = coth(x) - 1/x (Langevin function)
-    fn anhysteretic(&self, h: Value) -> Value {
-        if self.params.xyce_core {
-            return self.xyce_anhysteretic(h, self.state.m);
-        }
-
-        let he = h + self.params.alpha * self.state.m; // Effective field
-
-        let x = he / self.params.a;
-
-        if x.abs() < 1e-6 {
-            // Taylor series for small x: L(x) ≈ x/3 - x³/45
-            self.params.ms * (x / 3.0 - x.powi(3) / 45.0)
+    /// Native Langevin magnetization and derivative with respect to He.
+    fn langevin(&self, field: Value) -> (Value, Value) {
+        let p = &self.params;
+        let x = field / p.a;
+        // Both hyperbolic expressions subtract nearly equal terms at zero.
+        let (value, slope) = if x.abs() < 0.02 {
+            let z = x * x;
+            (
+                x * (1.0 / 3.0 + z * (-1.0 / 45.0 + z * (2.0 / 945.0))),
+                1.0 / 3.0 + z * (-1.0 / 15.0 + z * (2.0 / 189.0)),
+            )
         } else {
-            // Full Langevin function: coth(x) - 1/x
-            let coth_x = 1.0 / x.tanh();
-            self.params.ms * (coth_x - 1.0 / x)
-        }
+            let inverse = x.recip();
+            (
+                x.tanh().recip() - inverse,
+                inverse * inverse - x.sinh().recip().powi(2),
+            )
+        };
+        (p.ms * value, p.ms * slope / p.a)
     }
 
-    /// Calculate derivative of anhysteretic magnetization dMan/dH
-    fn anhysteretic_derivative(&self, h: Value) -> Value {
-        let he = h + self.params.alpha * self.state.m;
-
-        if self.params.xyce_core {
-            let heo = self.params.beta_h * self.params.a;
-            let root = (heo * heo + he * he).sqrt();
-            let denominator = self.params.a + root;
-            return if denominator.is_finite() && denominator > 0.0 && root > 0.0 {
-                self.params.ms * (self.params.a + heo * heo / root) / (denominator * denominator)
-            } else {
-                0.0
-            };
+    /// Solve Man = Ms L((bias + gain Man)/a). Start Newton at the outer
+    /// bound on the concave positive (or symmetric negative) branch.
+    fn native_anhysteretic(&self, bias: Value, gain: Value) -> (Value, Value) {
+        if gain == 0.0 || bias == 0.0 {
+            return self.langevin(bias);
         }
-
-        let x = he / self.params.a;
-
-        if x.abs() < 1e-6 {
-            // Taylor series derivative: dL/dx ≈ 1/3 - x²/15
-            self.params.ms / (3.0 * self.params.a)
-        } else {
-            // dL/dx = 1/x² - 1/sinh²(x)
-            let sinh_x = x.sinh();
-            let dl_dx = 1.0 / (x * x) - 1.0 / (sinh_x * sinh_x);
-            self.params.ms * dl_dx / self.params.a
+        let mut he = bias + (gain * self.params.ms).copysign(bias);
+        for _ in 0..10 {
+            let (man, slope) = self.langevin(he);
+            let residual = (he - bias) - gain * man;
+            if gain * slope >= 1.0 || residual.abs() <= 8.0 * Value::EPSILON * he.abs() {
+                return (man, slope);
+            }
+            he -= residual / (1.0 - gain * slope);
         }
+        self.langevin(he)
     }
 
-    /// Calculate differential susceptibility dM/dH using J-A equation
-    ///
-    /// dM/dH = (1-c) * (Man - Mirr) / (k*δ - α*(Man - Mirr)) + c * dMan/dH
-    fn differential_susceptibility(&self, h: Value, delta: Value) -> Value {
-        let man = self.anhysteretic(h);
-
-        if self.params.xyce_core {
-            return self.xyce_differential_susceptibility(h, self.state.m, delta);
-        }
-
-        let m_diff = man - self.state.m_irr;
-
-        // Prevent negative denominator (ensures physical behavior)
-        let denom = self.params.k * delta - self.params.alpha * m_diff;
-
-        // Irreversible component
-        let dm_dh_irr = if denom.abs() > 1e-12 && delta * m_diff >= 0.0 {
-            (1.0 - self.params.c) * m_diff / denom
+    /// Jiles (1992) uses M = (1-c) Mirr + c Man, with Man evaluated at
+    /// He = H + alpha M. Solve this scalar relation at *each* RK stage so
+    /// the reversible component does not accumulate any integration drift.
+    fn native_point(&self, h: Value, irr: Value, direction: Value) -> (Value, Value, Value) {
+        let p = &self.params;
+        let bias = h + p.alpha * (1.0 - p.c) * irr;
+        let gain = p.alpha * p.c;
+        let (man, slope) = self.native_anhysteretic(bias, gain);
+        // Irreversible wall motion stops on reversal until Man crosses Mirr.
+        let drive = direction * (man - irr);
+        let pinning = p.k - p.alpha * drive;
+        let d_irr = if drive > 0.0 && pinning > 0.0 {
+            drive / pinning
         } else {
             0.0
         };
-
-        // Reversible component
-        let dm_dh_rev = self.params.c * self.anhysteretic_derivative(h);
-
-        dm_dh_irr + dm_dh_rev
+        // dMan/dH = dMan/dHe * (1 + alpha * dM/dH).
+        let feedback = 1.0 - gain * slope;
+        let dm = if feedback > 0.0 {
+            ((1.0 - p.c) * d_irr + p.c * slope) / feedback
+        } else {
+            0.0
+        };
+        ((1.0 - p.c) * irr + p.c * man, dm, d_irr)
     }
 
-    /// Integrate magnetization for a change in H
-    ///
-    /// Uses 4th-order Runge-Kutta for accurate hysteresis tracking
-    fn integrate_magnetization(&mut self, h_new: Value) {
-        let h = self.state.h;
-        let dh = h_new - h;
+    fn advance_irreversible(&self, h_new: Value, change: Value) -> Value {
+        let p = &self.params;
+        let direction = change.signum();
+        let mut irr = self.state.m_irr;
+        if p.c == 1.0 {
+            return irr;
+        }
+        // A large DC or trial excursion can span thousands of pinning
+        // lengths. Without feedback the unpinned memory decays as exp(-|dH|/K).
+        // Keep the accepted value if still pinned, and resolve the last
+        // 24 lengths even at extreme bias. Short steps need just one RK4 step.
+        let mut span = change.abs().min(24.0 * p.k);
+        if span < change.abs() {
+            let h = h_new - direction * span;
+            let man = self.native_anhysteretic(h, p.alpha).0;
+            if direction * (man - irr) > 0.0 {
+                irr = man;
+            }
+        }
+        // No irreversible motion before the release field. Locating it
+        // once avoids crossing a kink in a single Runge-Kutta interval.
+        let pinned = |h| direction * (self.langevin(h + p.alpha * irr).0 - irr) < 0.0;
+        if pinned(h_new - direction * span) {
+            if pinned(h_new) {
+                return irr;
+            }
+            let mut free = 0.0;
+            for _ in 0..32 {
+                let mid = (span + free) * 0.5;
+                if pinned(h_new - direction * mid) {
+                    span = mid;
+                } else {
+                    free = mid;
+                }
+            }
+        }
+        let count = (10.0 * span / p.a.min(p.k)).ceil().clamp(1.0, 512.0) as usize;
+        let dh = direction * span / count as Value;
+        let rate = |h, m| self.native_point(h, m, direction).2;
+        for i in (1..=count).rev() {
+            let h = h_new - (i as Value) * dh;
+            let k1 = rate(h, irr);
+            let k2 = rate(h + 0.5 * dh, irr + 0.5 * dh * k1);
+            let k3 = rate(h + 0.5 * dh, irr + 0.5 * dh * k2);
+            let k4 = rate(h + dh, irr + dh * k3);
+            let step = (dh / 6.0) * (k1 + 2.0 * (k2 + k3) + k4);
+            irr = (irr + step).clamp(-p.ms, p.ms);
+        }
+        irr
+    }
 
-        if dh.abs() < 1e-12 {
+    fn integrate_magnetization(&mut self, h_new: Value) {
+        let change = h_new - self.state.h;
+        if change == 0.0 {
             return;
         }
-
-        // Update direction
-        self.state.delta = dh.signum();
-
-        // RK4 integration for accuracy.  The CORE constitutive derivative is
-        // evaluated against each intermediate magnetization, rather than the
-        // stale accepted value, so reversals follow Xyce's implicit M/R
-        // trajectory instead of accumulating a branch-dependent offset.
-        let k1 = self.core_or_ja_differential_susceptibility(h, self.state.m, self.state.delta);
-        let m2 = self.state.m + 0.5 * dh * k1;
-        let k2 = self.core_or_ja_differential_susceptibility(h + 0.5 * dh, m2, self.state.delta);
-        let m3 = self.state.m + 0.5 * dh * k2;
-        let k3 = self.core_or_ja_differential_susceptibility(h + 0.5 * dh, m3, self.state.delta);
-        let m4 = self.state.m + dh * k3;
-        let k4 = self.core_or_ja_differential_susceptibility(h_new, m4, self.state.delta);
-
-        let dm = (dh / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-
-        // Update magnetization
+        let direction = change.signum();
+        let irr = self.advance_irreversible(h_new, change);
+        self.state.delta = direction;
         self.state.m_prev = self.state.m;
-        self.state.m += dm;
-
-        // Clamp to physical limits
-        self.state.m = self.state.m.clamp(-self.params.ms, self.params.ms);
-
-        // Update irreversible component
-        let man = self.anhysteretic(h_new);
-        let m_diff = man - self.state.m_irr;
-        if self.state.delta * m_diff >= 0.0 {
-            self.state.m_irr += dm * (1.0 - self.params.c);
-        }
-
-        // Update H
+        self.state.m_irr = irr;
+        self.state.m = self.native_point(h_new, irr, direction).0;
         self.state.h = h_new;
-
-        // Calculate B = μ₀(H + M)
         self.state.b_prev = self.state.b;
         self.state.b = Self::mu_0() * (h_new + self.state.m);
     }
 
-    /// Xyce's CORE anhysteretic magnetization evaluated for an explicit
-    /// `(H, M)` pair.  Keeping the trial magnetization as an argument makes
-    /// RK4 stages consistent with the constitutive differential equation.
+    /// Xyce's CORE anhysteretic magnetization evaluated at the initial field.
     fn xyce_anhysteretic(&self, h: Value, m: Value) -> Value {
         let he = h + self.params.alpha * m;
         let heo = self.params.beta_h * self.params.a;
@@ -657,14 +663,6 @@ impl JilesAthertonInductor {
         } else {
             0.0
         }
-    }
-
-    /// Xyce's CORE differential susceptibility for an explicit `(H, M)`
-    /// trial state and signed field direction.  This compatibility wrapper is
-    /// retained for the ordinary J-A path; the native Core update supplies
-    /// Xyce's voltage-derived `tanh(qV)` factor directly.
-    fn xyce_differential_susceptibility(&self, h: Value, m: Value, delta: Value) -> Value {
-        self.xyce_core_p(h, m, delta.signum())
     }
 
     /// Evaluate Xyce's P constitutive factor for an explicit `(H, M)` state.
@@ -1989,14 +1987,6 @@ impl JilesAthertonInductor {
         self.l_eff = self.effective_inductance();
     }
 
-    fn core_or_ja_differential_susceptibility(&self, h: Value, m: Value, delta: Value) -> Value {
-        if self.params.xyce_core {
-            self.xyce_differential_susceptibility(h, m, delta)
-        } else {
-            self.differential_susceptibility(h, delta)
-        }
-    }
-
     /// Calculate effective inductance at current operating point
     /// L = N * dΦ/dI = N² * A * dB/dH * 1/(N/l) = N * A * l * dB/dH / l = N² * A / l * μr
     pub fn effective_inductance(&self) -> Value {
@@ -2014,7 +2004,7 @@ impl JilesAthertonInductor {
             return self.params.base_inductance() * 1.0e-12;
         }
         let h = self.state.h;
-        let dm_dh = self.differential_susceptibility(h, self.state.delta);
+        let dm_dh = self.native_point(h, self.state.m_irr, self.state.delta).1;
         let mu_r = 1.0 + dm_dh.max(0.0);
 
         const MU_0: Value = 4.0 * PI * 1e-7;
@@ -2606,9 +2596,7 @@ impl NonlinearDevice for JilesAthertonInductor {
         self.state.clone_from(&self.accepted_ja);
         self.current = new_current;
         let h_new = self.current * self.params.n_turns / self.params.length;
-        if (h_new - self.state.h).abs() > 1e-6 {
-            self.integrate_magnetization(h_new);
-        }
+        self.integrate_magnetization(h_new);
         self.l_eff = self.effective_inductance();
         self.state.m_prev = previous_trial;
     }
@@ -2712,6 +2700,40 @@ mod tests {
             retried.step(&accepted, 1e-6);
             assert_eq!(direct.magnetization(), retried.magnetization());
             assert_eq!(direct.current_value(), current);
+        }
+    }
+
+    #[test]
+    fn reversible_and_irreversible_motion_follow_the_same_field_history() {
+        use super::NonlinearDevice;
+        // Independent DOP853 integration of Mirr(H), solving the implicit
+        // Langevin equation for M at each stage. N/l = 100 A/m per ampere.
+        for steps in [1, 200] {
+            let mut core =
+                JilesAthertonInductor::new("L".into(), 1, 0).with_params(JilesAthertonParams {
+                    ms: 1e6,
+                    a: 100.0,
+                    k: 100.0,
+                    c: 0.4,
+                    alpha: 1e-5,
+                    n_turns: 10.0,
+                    ..Default::default()
+                });
+            core.set_branch_index(2);
+            for (end, expected) in [
+                (5.0, 763_017.684),
+                (0.0, 166_850.974),
+                (-5.0, -762_038.653),
+                (0.0, -166_827.440),
+            ] {
+                let start = core.current_value();
+                for i in 1..=steps {
+                    let current = start + (end - start) * i as f64 / steps as f64;
+                    core.update(&[0.0, current]);
+                    core.commit_native_magnetization();
+                }
+                assert!((core.magnetization() - expected).abs() < 0.2);
+            }
         }
     }
 
