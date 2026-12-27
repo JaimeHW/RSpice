@@ -1106,6 +1106,8 @@ mod derivative_domains {
             "s=V(a); t=0; if(V(y)>-1 && s>0)t=s; s=1;",
             "s=max(0,V(a)); t=s; s=V(y);",
             "s=max(0,V(a)); t=abs(s); s=V(y);",
+            "s=V(a); t=max(s,0)*(V(y)+1); s=-1;",
+            "s=-V(a); t=(V(y)-1)*min(0,s); s=1;",
         ] {
             // The second equation also exercises a plan without a CFG prelude.
             for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {

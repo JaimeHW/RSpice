@@ -55,7 +55,7 @@ pub(crate) enum Selection<T> {
     Value(T),
     Comparison(Guard<T>),
     Branch(T, Condition<T>, Condition<T>, Condition<T>),
-    Product(T, T),
+    Product(T, T, [Option<(T, T)>; 2]),
     Composed(T, Option<T>),
     Extreme(Relation, T, T),
     Indexed(Member<T>, T, Option<T>),
@@ -95,12 +95,42 @@ impl<T: Copy + Eq> Selection<T> {
         }
     }
 
-    pub(crate) fn product(expr: T, left: T, right: T, snapshot: impl Fn(T) -> T) -> Self {
+    pub(crate) fn product(
+        expr: T,
+        left: T,
+        right: T,
+        snapshot: impl Fn(T) -> T,
+        extreme: impl Fn(T) -> Option<(Relation, T, T)>,
+        zero: impl Fn(T) -> bool,
+    ) -> Self {
+        // A nested max(local,0) can cease to be replayable immediately
+        // after this write. Capture its strict zero arm now, before a
+        // later write to the local. Never rebind an older copied RHS.
+        let clamp = |operand| {
+            let (op, x, y) = extreme(operand)?;
+            let (a, b) = (snapshot(x), snapshot(y));
+            if (x, y) == (a, b) {
+                return None;
+            }
+            let (v, z) = if zero(a) {
+                (b, a)
+            } else if zero(b) {
+                (a, b)
+            } else {
+                return None;
+            };
+            Some(if op == Relation::Greater {
+                (v, z)
+            } else {
+                (z, v)
+            })
+        };
+        let clamps = [clamp(left), clamp(right)];
         let (a, b) = (snapshot(left), snapshot(right));
-        if (a, b) == (left, right) {
+        if (a, b) == (left, right) && clamps == [None, None] {
             Self::Value(expr)
         } else {
-            Self::Product(a, b)
+            Self::Product(a, b, clamps)
         }
     }
 
@@ -167,7 +197,15 @@ impl<T: Copy + Eq> Selection<T> {
         Ok(match self {
             Self::Value(v) => operand(v, axis, budget)?,
             Self::Comparison(g) => arm(Condition::Compare(g))?,
-            Self::Product(a, b) => Flat::try_product(a, b, axis, |v, dir| operand(v, dir, budget))?,
+            Self::Product(a, b, clamps) => {
+                let mut proof = Flat::try_product(a, b, axis, |v, dir| operand(v, dir, budget))?;
+                for (x, y) in clamps.into_iter().flatten() {
+                    if stable(x, budget)? && stable(y, budget)? {
+                        proof = proof.either(Flat::Less(x, y));
+                    }
+                }
+                proof
+            }
             Self::Composed(a, b) => {
                 let left = operand(a, axis, budget)?;
                 match b {

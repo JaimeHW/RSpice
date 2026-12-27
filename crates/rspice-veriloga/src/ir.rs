@@ -3488,9 +3488,28 @@ pub mod autodiff {
                 };
                 Selection::extreme(expr, op, l, r, |id| snapshot(arena, reads, id))
             }
-            Node::Binary(BinaryOp::Mul, l, r) => {
-                Selection::product(expr, l, r, |id| snapshot(arena, reads, id))
-            }
+            Node::Binary(BinaryOp::Mul, l, r) => Selection::product(
+                expr,
+                l,
+                r,
+                capture,
+                |id| match *arena.node(id) {
+                    Node::Call {
+                        func: IrFunction::Min,
+                        a: Some(l),
+                        b: Some(r),
+                        ..
+                    } => Some((Relation::Less, l, r)),
+                    Node::Call {
+                        func: IrFunction::Max,
+                        a: Some(l),
+                        b: Some(r),
+                        ..
+                    } => Some((Relation::Greater, l, r)),
+                    _ => None,
+                },
+                |id| matches!(arena.node(id), Node::Const(0.0)),
+            ),
             Node::Binary(_, l, r) => comparison(arena, expr, capture).map_or_else(
                 || Selection::composed(expr, l, Some(r), capture),
                 Selection::Comparison,

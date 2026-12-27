@@ -997,9 +997,22 @@ impl<'a> NativeLoweringLimits<'a> {
                     };
                     Selection::extreme(id, op, args[0], args[1], snapshot)
                 }
-                Some(HirExprKind::Binary { op, left, right }) if op == "Mul" => {
-                    Selection::product(id, *left, *right, snapshot)
-                }
+                Some(HirExprKind::Binary { op, left, right }) if op == "Mul" => Selection::product(
+                    id,
+                    *left,
+                    *right,
+                    snapshot,
+                    |id| match kind(id)? {
+                        HirExprKind::Call { name, args } if args.len() == 2 && name == "min" => {
+                            Some((Relation::Less, args[0], args[1]))
+                        }
+                        HirExprKind::Call { name, args } if args.len() == 2 && name == "max" => {
+                            Some((Relation::Greater, args[0], args[1]))
+                        }
+                        _ => None,
+                    },
+                    |id| matches!(kind(id), Some(HirExprKind::Number { value: 0.0, .. })),
+                ),
                 Some(kind @ HirExprKind::Binary { left, right, .. }) => {
                     Self::comparison(kind, snapshot).map_or_else(
                         || Selection::composed(id, *left, Some(*right), snapshot),
