@@ -66,6 +66,8 @@ pub mod checkpoint;
 mod checks;
 mod coupled;
 mod delays;
+#[cfg(test)]
+mod delta_tests;
 mod image;
 mod oscillation;
 mod paths;
@@ -1856,8 +1858,13 @@ impl DigitalHost {
                 .note_delta_cycle(bound)
                 .map_err(|error| name_oscillating_tick(resolution, error))?;
             if self.scheduler.slot_delta_cycles() >= REPETITION_SUSPICION
-                && let Some(period) =
-                    search.observe(self, bound, || participant.holds_hidden_step_state())
+                && let Some(period) = search.observe(
+                    self,
+                    bound,
+                    // Both reported Active work and queued analog returns
+                    // can wake subscribers from outside the host image.
+                    more || !returns.is_empty() || participant.holds_hidden_step_state(),
+                )
             {
                 // A thread that can only ever wait on `#0` again is the more
                 // exact reason, when it is the one. Wherever in the cycle the

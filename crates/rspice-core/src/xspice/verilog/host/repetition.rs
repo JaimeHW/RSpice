@@ -83,46 +83,48 @@ impl RepetitionSearch {
     /// state is proven to repeat: the step goes round every `period` delta
     /// cycles and can never settle.
     ///
-    /// `hidden` says whether a participant holds state of its own that could
-    /// break a cycle the host's state alone repeats. It is asked only where a
-    /// state is taken or compared: a state taken while it does is no proof,
-    /// and the search starts over.
+    /// Work outside the image can break a cycle even between comparisons.
+    /// Restart the search once the host again accounts for the whole step.
     pub(super) fn observe(
         &mut self,
         host: &DigitalHost,
         bound: Instant,
-        hidden: impl FnOnce() -> bool,
+        hidden: bool,
     ) -> Option<u32> {
+        if hidden {
+            self.armed = false;
+            return None;
+        }
         if !self.armed {
-            if !hidden() {
-                self.stride = comparison_stride(host);
-                self.countdown = self.stride;
-                self.refining = None;
-                self.power = 1;
-                host.scheduler.due_events_into(bound, &mut self.due);
-                self.save(host);
-            }
+            self.stride = comparison_stride(host);
+            self.countdown = self.stride;
+            self.refining = None;
+            self.power = 1;
+            host.scheduler.due_events_into(bound, &mut self.due);
+            self.save(host);
             return None;
         }
         if let Some((multiple, elapsed)) = &mut self.refining {
             *elapsed += 1;
             let (multiple, elapsed) = (*multiple, *elapsed);
             // `saved` is the state the repeat was found in. The period
-            // divides `multiple`, so only a divisor can be it, and at
-            // `multiple` itself the state is back whatever else holds.
-            return (multiple % elapsed == 0
-                && (elapsed == multiple || (!hidden() && self.matches(host, bound))))
-            .then_some(elapsed);
+            // divides `multiple`, so only a divisor can be it. Require
+            // a fresh proof even at the last divisor. External work can
+            // invalidate an earlier candidate during refinement.
+            if multiple % elapsed == 0 {
+                if self.matches(host, bound) {
+                    return Some(elapsed);
+                } else if elapsed == multiple {
+                    self.armed = false;
+                }
+            }
+            return None;
         }
         self.countdown -= 1;
         if self.countdown > 0 {
             return None;
         }
         self.countdown = self.stride;
-        if hidden() {
-            self.armed = false;
-            return None;
-        }
         self.distance += 1;
         if self.matches(host, bound) {
             let multiple = self.distance * self.stride;
@@ -250,7 +252,15 @@ impl DigitalHost {
             && *inactive == saved.inactive
             && *analog_waiters == saved.analog_waiters
             && *analog_ready == saved.analog_ready
-            && *delayed_updates == saved.delayed_updates
+            && delayed_updates.len() == saved.delayed_updates.len()
+            && delayed_updates
+                .iter()
+                .zip(&saved.delayed_updates)
+                .all(|((due, now), (at, then))| {
+                    due == at
+                        && now.len() == then.len()
+                        && now.iter().zip(then).all(|(a, b)| a.same_step_state(b))
+                })
             && bits(analog_activation_seconds) == bits(&saved.analog_activation_seconds)
             && bits(analog_exchange_seconds) == bits(&saved.analog_exchange_seconds)
             && store.same_step_state(&saved.store)
@@ -274,7 +284,11 @@ impl ProcessSlot {
             && *parent == saved.parent
             && *children == saved.children
             && *status == saved.status
-            && *resume == saved.resume
+            && match (resume, &saved.resume) {
+                (None, None) => true,
+                (Some(now), Some(then)) => now.same_step_state(then),
+                _ => false,
+            }
             && *remaining_events == saved.remaining_events
     }
 }

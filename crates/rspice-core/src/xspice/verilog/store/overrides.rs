@@ -57,6 +57,19 @@ pub(crate) struct SignalOverride {
 }
 
 impl SignalOverride {
+    fn same_step_state(&self, saved: &Self) -> bool {
+        fn same(a: &OverrideValue, b: &OverrideValue) -> bool {
+            match (a, b) {
+                (OverrideValue::Real(a), OverrideValue::Real(b)) => a.to_bits() == b.to_bits(),
+                _ => a == b,
+            }
+        }
+        self.owners == saved.owners
+            && self.assignments == saved.assignments
+            && same(&self.base, &saved.base)
+            && same(&self.forced, &saved.forced)
+    }
+
     fn is_empty(&self) -> bool {
         self.assignments.iter().all(Option::is_none) && self.owners.iter().all(Option::is_none)
     }
@@ -159,7 +172,11 @@ impl Overrides {
         } = self;
         error.is_none()
             && saved.error.is_none()
-            && *signals == saved.signals
+            && signals.len() == saved.signals.len()
+            && signals
+                .iter()
+                .zip(&saved.signals)
+                .all(|((id, now), (other, then))| id == other && now.same_step_state(then))
             && *inputs == saved.inputs
             && *active == saved.active
             && *pending == saved.pending

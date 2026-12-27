@@ -414,6 +414,24 @@ pub struct DigitalDeferredUpdate {
     pub wait: Option<DigitalWaitRequest>,
 }
 
+impl DigitalDeferredUpdate {
+    /// Exact equality for zero-time cycle detection, after the host has
+    /// extracted event subscriptions. A pending real may feed $realtobits.
+    pub fn same_step_state(&self, saved: &Self) -> bool {
+        self.target == saved.target
+            && self.region == saved.region
+            && match (&self.wait, &saved.wait) {
+                (None, None) => true,
+                (Some(DigitalWaitRequest::Delay(a)), Some(DigitalWaitRequest::Delay(b))) => a == b,
+                _ => false,
+            }
+            && match (&self.value, &saved.value) {
+                (DigitalUpdate::Real(a), DigitalUpdate::Real(b)) => a.to_bits() == b.to_bits(),
+                (a, b) => a == b,
+            }
+    }
+}
+
 /// The value half of a deferred update.
 ///
 /// Two cases because the two domains defer differently in one respect that
@@ -925,6 +943,34 @@ pub struct DigitalCallerFrame {
 }
 
 impl DigitalResumeState {
+    /// Compare the complete suspended stack for a zero-time cycle proof.
+    /// Ordinary scalar equality merges signed zeros and rejects matching NaN
+    /// payloads. Both bit patterns are observable after resumption.
+    pub fn same_step_state(&self, saved: &Self) -> bool {
+        fn values(now: &[DigitalScalar], then: &[DigitalScalar]) -> bool {
+            now.len() == then.len()
+                && now.iter().zip(then).all(|(a, b)| match (a, b) {
+                    (DigitalScalar::Real(a), DigitalScalar::Real(b)) => a.to_bits() == b.to_bits(),
+                    _ => a == b,
+                })
+        }
+        self.plan_identity == saved.plan_identity
+            && self.process == saved.process
+            && self.block == saved.block
+            && self.analog_instruction == saved.analog_instruction
+            && self.routine == saved.routine
+            && self.unwinding == saved.unwinding
+            && values(&self.arguments, &saved.arguments)
+            && values(&self.slots, &saved.slots)
+            && self.callers.len() == saved.callers.len()
+            && self.callers.iter().zip(&saved.callers).all(|(a, b)| {
+                a.routine == b.routine
+                    && a.ret == b.ret
+                    && values(&a.arguments, &b.arguments)
+                    && values(&a.slots, &b.slots)
+            })
+    }
+
     /// The routine the suspended frame runs, if it is not the process's own.
     pub fn routine(&self) -> Option<DigitalRoutineId> {
         self.routine

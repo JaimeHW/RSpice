@@ -100,11 +100,22 @@ impl DigitalSignalStore {
             && deferred
                 .iter()
                 .zip(&saved.deferred)
-                .all(|(now, then)| now.update == then.update)
-            && *delayed == saved.delayed
-            && *analog_samples == saved.analog_samples
+                .all(|(now, then)| now.update.same_step_state(&then.update))
+            && delayed.len() == saved.delayed.len()
+            && delayed
+                .iter()
+                .zip(&saved.delayed)
+                .all(|(now, then)| now.same_step_state(then))
+            && analog_samples.len() == saved.analog_samples.len()
+            && analog_samples
+                .iter()
+                .zip(&saved.analog_samples)
+                .all(|(now, then)| now.map(f64::to_bits) == then.map(f64::to_bits))
             && *analog_variable_probes == saved.analog_variable_probes
-            && *activation_clock == saved.activation_clock
+            && activation_clock.map(|c| (c.tick, c.absolute_seconds.to_bits()))
+                == saved
+                    .activation_clock
+                    .map(|c| (c.tick, c.absolute_seconds.to_bits()))
             && match (connected, &saved.connected) {
                 (None, None) => true,
                 (Some(now), Some(then)) => now.same_step_state(then),

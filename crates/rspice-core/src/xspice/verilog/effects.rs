@@ -307,7 +307,7 @@ impl HdlEffects {
             journal: _,
             random_seed,
             urandom,
-            time_format: _,
+            time_format,
             monitor,
             queue,
             monitor_queued,
@@ -325,6 +325,8 @@ impl HdlEffects {
             && saved.finish.is_none()
             && *random_seed == saved.random_seed
             && *urandom == saved.urandom
+            // $sformat can write a formatted time back to the design.
+            && *time_format == saved.time_format
             && *monitor == saved.monitor
             && *queue == saved.queue
             && *monitor_queued == saved.monitor_queued
