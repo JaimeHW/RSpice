@@ -36,7 +36,9 @@ use rspice_veriloga_runtime::arithmetic::IdtModOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod history;
+mod products;
 pub use history::{NoiseHistory, TransientNoiseTransfer};
+pub use products::Product;
 use rspice_veriloga_runtime::arithmetic::{ArithmeticError, Phasor};
 
 /// A row or column of a [`SmallSignalDescriptor`].
@@ -134,6 +136,10 @@ pub(crate) const IDTMOD: &str = "idtmod";
 /// The frequency-dependent action of one cut.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Cut {
+    /// One observation immediately preceding a product. Never driven.
+    Operand,
+    /// A product of tangents from a dynamic derivative readback.
+    Product(Product),
     /// `ddt`, by its state slot: `jω`.
     Derivative(usize),
     /// `idt` and the input of `idtmod`, by state slot, and the integral's
@@ -153,6 +159,8 @@ impl Cut {
     /// seeded run can measure both together.
     fn same_transfer(self, other: Self) -> bool {
         match (self, other) {
+            (Self::Operand, Self::Operand) => true,
+            (Self::Product(a), Self::Product(b)) => a == b,
             (Self::Derivative(_), Self::Derivative(_)) | (Self::Integral(_), Self::Integral(_)) => {
                 true
             }
@@ -177,7 +185,9 @@ impl Cut {
 pub(crate) enum Seed {
     /// Capture physical readbacks before opening the operator paths.
     Readback,
-    /// Every cut returns zero: the static linearization.
+    /// All solver directions and product outputs disabled.
+    Isolated,
+    /// Physical slopes with operator outputs held at zero.
     Zero,
     /// Scaled zero-run inputs of one transfer class, zero elsewhere.
     Class(Box<[f64]>),
@@ -204,6 +214,7 @@ pub struct SmallSignalTape {
     shared_drives: usize,
     entry_start: usize,
     summed_drives: bool,
+    has_products: bool,
     parallel_charges: bool,
     /// The first failure a cut met. A helper cannot return an error, so it
     /// records one here and returns zero; the run reports it.
@@ -252,6 +263,7 @@ impl Replay {
             shared_drives: 0,
             entry_start: 0,
             summed_drives: false,
+            has_products: false,
             parallel_charges: false,
             error: None,
             origins: Vec::new(),
@@ -424,7 +436,7 @@ impl SmallSignalTape {
         self.cuts.push((cut, input));
         match self.seed {
             Seed::Readback if matches!(cut, Cut::Delay { .. }) => input,
-            Seed::Readback | Seed::Zero => 0.0,
+            Seed::Readback | Seed::Zero | Seed::Isolated => 0.0,
             Seed::Class(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
             Seed::Call {
                 index: seeded,
@@ -447,6 +459,8 @@ impl SmallSignalTape {
 /// The transfer of one class of cuts, frozen at the operating point.
 #[derive(Clone, Debug)]
 pub(crate) enum Transfer {
+    Operand,
+    Product(Product),
     Derivative,
     Integral,
     Laplace(usize, Box<StateSpaceFilter>),
@@ -463,6 +477,8 @@ impl Transfer {
         zi: &[ZiFilter],
     ) -> Result<Self, VmError> {
         Ok(match cut {
+            Cut::Operand => Self::Operand,
+            Cut::Product(op) => Self::Product(op),
             Cut::Derivative(_) => Self::Derivative,
             Cut::Integral(_) => Self::Integral,
             Cut::Laplace(id) => Self::Laplace(
@@ -492,6 +508,7 @@ impl Transfer {
     /// The transfer at `frequency_hz`, or the reason it has none there.
     fn response(&self, frequency_hz: f64) -> Result<Phasor, VmError> {
         match self {
+            Self::Operand | Self::Product(_) => unreachable!("products use the nested evaluation"),
             Self::Derivative => Ok(Phasor::angular(frequency_hz, false)),
             Self::Integral => {
                 if frequency_hz == 0.0 {
@@ -575,8 +592,17 @@ impl Dynamics {
             } => {
                 let mut depends = Vec::with_capacity(calls.len());
                 for (&class, feed) in calls.iter().zip(feeds) {
-                    depends
-                        .push(filter(&transfers[class]) || feed.iter().any(|&(i, _)| depends[i]));
+                    let filtered_product = match transfers[class] {
+                        Transfer::Product(op) => {
+                            depends[depends.len() - op.operands()..].contains(&true)
+                        }
+                        _ => false,
+                    };
+                    depends.push(
+                        filtered_product
+                            || filter(&transfers[class])
+                            || feed.iter().any(|&(i, _)| depends[i]),
+                    );
                 }
                 group.iter().any(|&(_, call, _)| depends[call])
             }
@@ -783,10 +809,20 @@ impl SmallSignalModel {
                     responses.clear();
                     responses.resize(transfers.len(), None);
                     for ((&class, &input), feed) in calls.iter().zip(inputs).zip(feeds) {
-                        let total = Phasor::sum(input, feed.iter().copied(), outputs)
-                            .map_err(transfer_error)?;
+                        let total = Phasor::sum(
+                            if matches!(transfers[class], Transfer::Operand) {
+                                0.
+                            } else {
+                                input
+                            },
+                            feed.iter().copied(),
+                            outputs,
+                        )
+                        .map_err(transfer_error)?;
                         // Evaluate only where a nonzero signal reaches it.
-                        let output = if total.is_zero() {
+                        let output = if let Transfer::Product(op) = transfers[class] {
+                            op.change(inputs, outputs, false)?
+                        } else if total.is_zero() || matches!(transfers[class], Transfer::Operand) {
                             total
                         } else {
                             let response = match responses[class] {
@@ -1198,7 +1234,13 @@ impl SmallSignalDynamics {
     pub(crate) fn reactive(
         base: &Run,
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
+        transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
     ) -> Result<Vec<(usize, f64)>, VmError> {
+        if base.tape.has_products {
+            let mut factors = Vec::new();
+            return Calls::measure_with_probes(base, run, transfer, Some(&mut factors))?
+                .product_reactive(&factors);
+        }
         Ok(Self::probe_class(&mut run, base, Cut::Derivative(0), false)?.0)
     }
 
@@ -1339,8 +1381,11 @@ impl SmallSignalDynamics {
         // Flat until a seeded run shows a cut's input moving.
         let mut flat = Vec::with_capacity(classes.len());
         let mut entries = Vec::new();
-        let mut nested = false;
+        let mut nested = base.tape.has_products;
         for &class in &classes {
+            if nested {
+                break;
+            }
             let (terms, keep_calls) = Self::probe_class(&mut run, base, class, true)?;
             if keep_calls {
                 nested = true;
@@ -1990,6 +2035,9 @@ impl Calls {
                         Form::state(state, Coefficient { g: 2.0, c: 0.0 }).plus(&input.scaled(-1.0))
                     }
                 }
+                Cut::Operand | Cut::Product(_) => {
+                    return Err(VmError::NonRationalOperator("dynamic ddx product"));
+                }
                 Cut::Zi(_) => return Err(VmError::NonRationalOperator(ZI)),
                 Cut::Delay { .. } => return Err(VmError::NonRationalOperator(ABSDELAY)),
             };
@@ -2187,6 +2235,9 @@ impl Calls {
         let mut feeds = vec![Vec::new(); cuts.len()];
         let mut entries = Vec::new();
         for index in 0..cuts.len() {
+            if matches!(cuts[index].0, Cut::Operand) {
+                continue;
+            }
             let (seeded, mut scale) =
                 SmallSignalDynamics::probe_call(&mut run, base, index, probe_factors.is_some())?;
             if let Some(factors) = probe_factors.as_mut()

@@ -187,6 +187,9 @@ impl Calls {
         }
         for i in (0..used.len()).rev() {
             if used[i] {
+                if matches!(self.cuts[i].0, Cut::Operand | Cut::Product(_)) {
+                    return Err(VmError::NonRationalOperator("dynamic ddx product"));
+                }
                 for &(source, weight) in &self.feeds[i] {
                     if weight != 0.0 {
                         used[source] = true;
@@ -486,6 +489,7 @@ impl NoiseHistory {
             }
             let input = stage.terms.value(source, &values[..i]);
             let output = match &stage.transfer {
+                Transfer::Operand | Transfer::Product(_) => unreachable!("no product memory stage"),
                 Transfer::Delay(delay) => delayed(
                     &stage.history,
                     Interval {

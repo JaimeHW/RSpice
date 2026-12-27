@@ -30,6 +30,7 @@ impl NoiseHistory {
                 out.float(gain);
             }
             match &stage.transfer {
+                Transfer::Operand | Transfer::Product(_) => unreachable!("no product memory stage"),
                 Transfer::Derivative => out.word(0),
                 Transfer::Integral => {
                     out.word(1);

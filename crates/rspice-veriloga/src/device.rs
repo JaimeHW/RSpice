@@ -9147,8 +9147,9 @@ impl VerilogADevice {
         if self.needs_reactive_replay
             || (!self.one_step_dae_split_safe && !self.dynamic_charge_slots.is_empty())
         {
-            return self.measure_small_signal(circuit_voltages, |layout, base, run, _| {
-                for (entry, value) in crate::small_signal::SmallSignalDynamics::reactive(base, run)?
+            return self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
+                for (entry, value) in
+                    crate::small_signal::SmallSignalDynamics::reactive(base, run, transfer)?
                 {
                     let (row, col) = layout.positions[entry];
                     let value =
@@ -9409,7 +9410,7 @@ impl VerilogADevice {
                 // Use the same excitation for both ends of the difference.
                 // The physical zero-cut run still supplies G and the true
                 // direct inputs to each operator.
-                let origin = run(self, Seed::Zero, true)?;
+                let origin = run(self, Seed::Isolated, true)?;
                 origin.check_layout(&base)?;
                 if !origin.is_finite() {
                     return Err(VmError::InvalidNumericResult(
