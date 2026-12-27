@@ -1391,16 +1391,23 @@ fn request_dac_breakpoints(
         ctx.request_breakpoint(start);
     }
     let change = drive.change;
-    if !change.from.differs_from(law.level(change.target)) {
+    let level_changes = change.from.differs_from(law.level(change.target));
+    let conductance_changes = change.g_from != change.g_to;
+    if !level_changes && !conductance_changes {
         return;
     }
+    // A strength change moves a loaded node even at a fixed drive level.
+    // Match drive_at: finite conductances ramp, a release or seize switches
+    // immediately even when the level itself has a finite transition time.
+    let switches = conductance_changes && (change.g_from == 0.0 || change.g_to == 0.0);
     let duration = law.duration(change.from, change.target, supply);
-    if duration > 0.0 {
+    if duration > 0.0 && (level_changes || !switches) {
         let end = change.start + duration;
         if ctx.is_ahead(end) {
             ctx.request_breakpoint(end);
         }
-    } else {
+    }
+    if duration == 0.0 || switches {
         let done = change.start + OFFICIAL_BRIDGE_TIMING_MIN;
         if ctx.is_ahead(done) {
             ctx.request_edge_completion(done);

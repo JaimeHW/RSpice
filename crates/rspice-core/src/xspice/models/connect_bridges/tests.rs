@@ -736,6 +736,33 @@ fn assert_breakpoints(ctx: &mut CmContext, expected: &[Value]) {
     }
 }
 
+#[test]
+fn a_fixed_level_still_needs_the_end_of_a_conductance_change() {
+    let model = ConnectDac { tracking: false };
+    let conductance = |ctx: &mut CmContext, time, value| {
+        let event = (time > 0.0).then_some(10.0e-9);
+        dac_step(&model, ctx, time, &[value], event, None)[0].1
+    };
+    let mut ctx = context(&model, 1, &[("trise", 4.0e-9)]);
+    let pull = DigitalValue::new(DigitalState::OneR, DigitalStrength::Resistive);
+    conductance(&mut ctx, 0.0, DigitalValue::one());
+    assert_eq!(conductance(&mut ctx, 10.0e-9, pull), 1.0 / 20.0);
+    assert_breakpoints(&mut ctx, &[14.0e-9]);
+    let middle = (1.0 / 20.0 + 1.0 / 1.0e4) / 2.0;
+    assert!((conductance(&mut ctx, 12.0e-9, pull) - middle).abs() < 1.0e-14);
+    assert_eq!(conductance(&mut ctx, 15.0e-9, pull), 1.0 / 1.0e4);
+
+    // X and Z share a level by default. Releasing the net still opens
+    // the branch immediately after the left limit, even with finite trise.
+    let mut ctx = context(&model, 1, &[("trise", 4.0e-9)]);
+    let z = DigitalValue::high_z();
+    conductance(&mut ctx, 0.0, DigitalValue::unknown());
+    let done = 10.0e-9 + OFFICIAL_BRIDGE_TIMING_MIN;
+    assert_eq!(conductance(&mut ctx, 10.0e-9, z), 1.0 / 20.0);
+    assert_breakpoints(&mut ctx, &[done]);
+    assert_eq!(conductance(&mut ctx, done, z), 0.0);
+}
+
 /// `tdelay` holds the old drive until the change starts, and asks the
 /// stepper to land on the start.
 #[test]
