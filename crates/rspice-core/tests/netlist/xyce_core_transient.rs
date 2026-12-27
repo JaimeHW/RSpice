@@ -81,6 +81,26 @@ fn assert_physical_closure(result: &TransientResult) {
 }
 
 #[test]
+fn factorms_preserves_the_physical_magnetization_of_a_shared_core() {
+    // Xyce 7.10, 4 V ramp across two 10:30 windings. LEVEL=1 uses
+    // normalized P for its zero threshold and LEVEL=2 ignores FACTORMS.
+    for (level, expected) in [(1, 2.10399852), (2, 1.78556337)] {
+        let (engine, netlist) = fixture_from_source(&format!(
+            "Normalized magnetization\nVsrc in 0 PWL(0 0 100u 4)\nRs in a 2\n\
+             L1 a 0 10\nL2 b 0 30\nK1 L1 L2 .99 km\nR2 b 0 100\n\
+             .model km CORE (LEVEL={level} FACTORMS=1)\n.tran .2u 100u 0 .2u\n.end"
+        ));
+        let result = engine.run_tran(&netlist, 100e-6, 0.2e-6).unwrap();
+        let output = result.try_voltage_waveform_named("b").unwrap();
+        let actual = *output.last().unwrap();
+        assert!(
+            (actual - expected).abs() < 0.002 * expected,
+            "LEVEL={level} got {actual}, expected {expected}"
+        );
+    }
+}
+
+#[test]
 fn shared_level2_core_preserves_ideal_winding_voltages_and_load_currents() {
     let (engine, netlist) = fixture();
     let result = engine.run_tran(&netlist, 1e-3, 1e-4).unwrap();

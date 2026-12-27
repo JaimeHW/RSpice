@@ -146,7 +146,7 @@ pub struct XyceCoreStep {
 pub struct XyceCoreTrial {
     /// Endpoint magnetization in A/m.
     pub magnetization: Value,
-    /// Differential constitutive factor P used by MutIndNonLin.
+    /// Differential constitutive factor P in physical M and H coordinates.
     pub p: Value,
     /// `1 + (1-gap/path) * P`, the normalized branch factor.
     pub mid: Value,
@@ -719,12 +719,7 @@ impl JilesAthertonInductor {
             + (gap_path - self.params.alpha) * self.params.c * man_prime
             + gap_path * (1.0 - self.params.c) * mirr_prime;
         if denominator.abs() > 1.0e-18 {
-            let p = (self.params.c * man_prime + (1.0 - self.params.c) * mirr_prime) / denominator;
-            if self.params.factor_ms {
-                p / self.params.ms
-            } else {
-                p
-            }
+            (self.params.c * man_prime + (1.0 - self.params.c) * mirr_prime) / denominator
         } else {
             0.0
         }
@@ -732,12 +727,25 @@ impl JilesAthertonInductor {
 
     #[inline]
     fn xyce_core_mid_from_p(&self, p: Value) -> Value {
-        let factor = if self.params.factor_ms {
+        1.0 + (1.0 - self.params.gap / self.params.length) * p
+    }
+
+    // LEVEL=1 can solve for M/Ms. Keep P, dM, the hidden residual and
+    // history in physical coordinates. Only the solver variable, row scale
+    // and PZEROTOL test see that normalization. LEVEL=2 has no hidden M row.
+    #[inline]
+    fn xyce_core_m_factor(&self) -> Value {
+        if self.params.factor_ms && !self.params.xyce_core_level2 {
             self.params.ms
         } else {
             1.0
-        };
-        1.0 + (1.0 - self.params.gap / self.params.length) * p * factor
+        }
+    }
+
+    #[inline]
+    fn xyce_core_level1_p_zero(&self, p: Value) -> bool {
+        let normalized = p / self.xyce_core_m_factor();
+        normalized.is_finite() && normalized.abs() <= self.params.p_zero_tol
     }
 
     /// Return the integrated LEVEL=1 `P=0` regularization term used by
@@ -754,39 +762,24 @@ impl JilesAthertonInductor {
         one_step_order2: bool,
     ) -> Value {
         if !self.has_xyce_core_m_equation()
-            || !p.is_finite()
-            || p.abs() > self.params.p_zero_tol
+            || !self.xyce_core_level1_p_zero(p)
             || !magnetization.is_finite()
             || !dt.is_finite()
             || dt <= 0.0
         {
             return 0.0;
         }
-        let factor_ms = if self.params.factor_ms {
-            self.params.ms
-        } else {
-            1.0
-        };
         let m_eq_scaling = self.params.m_eq_scaling;
-        if !factor_ms.is_finite()
-            || factor_ms.abs() <= 1.0e-30
-            || !m_eq_scaling.is_finite()
-            || m_eq_scaling.abs() <= 1.0e-30
-        {
+        if !m_eq_scaling.is_finite() || m_eq_scaling.abs() <= 1.0e-30 {
             return 0.0;
         }
         let static_scale = if one_step_order2 { 0.5 } else { 1.0 };
-        // Xyce's current F term is -mVarScaling * x_trial. `magnetization`
-        // is physical M, so divide by Ms only when FACTORMS made x normalized.
-        let current = -static_scale * dt * (magnetization / factor_ms) / m_eq_scaling;
+        let current = -static_scale * dt * magnetization / m_eq_scaling;
         // OneStep order-2 also carries the previous accepted F-B vector. Its
         // P=0 contribution is present only when the accepted endpoint itself
         // was in the regularized branch.
-        let previous = if one_step_order2
-            && self.xyce_level1_p.is_finite()
-            && self.xyce_level1_p.abs() <= self.params.p_zero_tol
-        {
-            -0.5 * dt * (self.state.m / factor_ms) / m_eq_scaling
+        let previous = if one_step_order2 && self.xyce_core_level1_p_zero(self.xyce_level1_p) {
+            -0.5 * dt * self.state.m / m_eq_scaling
         } else {
             0.0
         };
@@ -805,19 +798,13 @@ impl JilesAthertonInductor {
         one_step_order2: bool,
     ) -> Value {
         if !self.has_xyce_core_m_equation()
-            || !p.is_finite()
-            || p.abs() > self.params.p_zero_tol
+            || !self.xyce_core_level1_p_zero(p)
             || !dt.is_finite()
             || dt <= 0.0
         {
             return 0.0;
         }
-        let factor_ms = if self.params.factor_ms {
-            self.params.ms
-        } else {
-            1.0
-        };
-        let m_var_scaling = self.params.m_var_scaling * factor_ms;
+        let m_var_scaling = self.params.m_var_scaling;
         let m_eq_scaling = self.params.m_eq_scaling;
         if !m_var_scaling.is_finite()
             || m_var_scaling.abs() <= 1.0e-30
@@ -1230,11 +1217,6 @@ impl JilesAthertonInductor {
             return None;
         }
         let p_scale = 1.0 - gap_path;
-        let p_to_mid_scale = if self.params.factor_ms {
-            self.params.ms
-        } else {
-            1.0
-        };
         let (fixed_mid_m, fixed_mid_happ, fixed_mid_voltage) = (
             self.xyce_core_dmid_d_magnetization(
                 trial.applied_field,
@@ -1250,7 +1232,6 @@ impl JilesAthertonInductor {
             self.xyce_core_dmid_d_voltage(trial.applied_field, voltage, trial.latest_magnetization)
                 .unwrap_or(0.0),
         );
-        let p_scale = p_scale * p_to_mid_scale;
         let (dp_dm, dp_dhapp, dp_dvoltage) = if p_scale.abs() > 1.0e-18 {
             (
                 fixed_mid_m / p_scale,
@@ -2049,7 +2030,7 @@ impl JilesAthertonInductor {
     #[inline]
     #[doc(hidden)]
     pub fn xyce_core_m_eq_scaling(&self) -> Value {
-        self.params.m_eq_scaling
+        self.params.m_eq_scaling / self.xyce_core_m_factor()
     }
 
     #[inline]
@@ -2064,12 +2045,7 @@ impl JilesAthertonInductor {
     #[inline]
     #[doc(hidden)]
     pub fn xyce_core_m_var_scaling(&self) -> Value {
-        let factor = if self.params.factor_ms {
-            self.params.ms
-        } else {
-            1.0
-        };
-        self.params.m_var_scaling * factor
+        self.params.m_var_scaling * self.xyce_core_m_factor()
     }
 
     /// Physical scale of the hidden R variable in Xyce's solver coordinate.
