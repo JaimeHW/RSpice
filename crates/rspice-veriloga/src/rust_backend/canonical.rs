@@ -57,6 +57,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 mod filters;
+mod frequency_scale;
 mod kept_charges;
 use super::harmonic_balance;
 use crate::canonical_ir::charge::recover_stored_charges;
@@ -1131,6 +1132,7 @@ struct ModelPlan {
     filters: FilterPlan,
     /// Output positions of the distinct integral-activation flags.
     frequency_activity: Vec<usize>,
+    frequency_exponents: usize,
     /// The conduction body cut by invalidation class, or empty when the split
     /// was measured not to be worth taking for this model.
     stages: Vec<Stage>,
@@ -1293,6 +1295,7 @@ struct FrequencyEntry {
     position: usize,
     active: Option<ValueId>,
     active_position: Option<usize>,
+    extended: Option<Box<frequency_scale::Coefficient>>,
 }
 
 impl ModelPlan {
@@ -1710,6 +1713,7 @@ impl ModelPlan {
                             position: 0,
                             active: value.active,
                             active_position: None,
+                            extended: None,
                         }),
                 );
             }
@@ -1967,15 +1971,27 @@ impl ModelPlan {
         let phase_started = web_time::Instant::now();
         // The output list both stamps read from, conduction first.
         let mut outputs = Vec::new();
+        let coefficient_checks = frequency_scale::plan(
+            &function,
+            &stamp_primal_values,
+            &conduction,
+            &mut reactive,
+            &mut frequency,
+        );
         let conduction = Stamps::place(conduction, &mut outputs);
         let reactive = Stamps::place(reactive, &mut outputs);
         let row_equations: Vec<bool> = row_charges.iter().map(Option::is_some).collect();
         let row_charges = Stamps::place(row_stamps, &mut outputs);
         let mut frequency_activity = Vec::new();
+        let mut frequency_exponents = 0;
         let mut activity_indices = HashMap::new();
         for entry in &mut frequency {
             entry.position = outputs.len();
             outputs.push(entry.value);
+            if let Some(extended) = &mut entry.extended {
+                extended.place(&mut outputs, frequency_exponents);
+                frequency_exponents += 1;
+            }
             entry.active_position = entry.active.map(|active| {
                 *activity_indices.entry(active).or_insert_with(|| {
                     let index = frequency_activity.len();
@@ -2012,6 +2028,7 @@ impl ModelPlan {
         // These positions keep execution live through scheduling and emission;
         // they produce no numerical stamp or exported device state.
         outputs.extend(task_effects.iter().copied());
+        outputs.extend(coefficient_checks);
         let output_positions = output_values
             .iter()
             .map(|value| {
@@ -2288,6 +2305,7 @@ impl ModelPlan {
             frequency,
             filters,
             frequency_activity,
+            frequency_exponents,
             stages,
             slots,
             node_count: artifact.mir.nodes.len(),
@@ -3332,6 +3350,9 @@ impl ModelPlan {
         if !self.frequency.is_empty() {
             runtime_support.push("GeneratedDerivative".to_string());
         }
+        if self.frequency_exponents > 0 {
+            runtime_support.push("arithmetic::ScaledValue as AcScale".to_string());
+        }
         if self
             .stages
             .iter()
@@ -4192,6 +4213,15 @@ fn canonical_model_cache_intern(
         }
         for (index, entry) in self.frequency.iter().enumerate() {
             let at = self.reactive.width() + index;
+            if let Some(extended) = &entry.extended {
+                let exponent = self.frequency_exponent_slot(extended);
+                let _ = writeln!(
+                    out,
+                    "        [self.canonical_reactive[{at}], self.canonical_reactive[{exponent}]] = {};",
+                    extended.emit(|index| self.numeric_newton_output(newton, &values, index))
+                );
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "        self.canonical_reactive[{at}] = {};",
@@ -4299,6 +4329,10 @@ fn canonical_model_cache_intern(
         Ok(())
     }
 
+    fn frequency_exponent_slot(&self, extended: &frequency_scale::Coefficient) -> usize {
+        self.reactive.width() + self.frequency.len() + self.frequency_activity.len() + extended.slot
+    }
+
     /// The reactive matrix, written from what `stamp` already worked out.
     ///
     /// First-order charge models cache C and stamp jωC. General expressions
@@ -4339,6 +4373,13 @@ fn canonical_model_cache_intern(
         for (index, entry) in self.frequency.iter().enumerate() {
             let row = &self.conduction.rows[entry.equation];
             let at = self.reactive.width() + index;
+            let coefficient = match &entry.extended {
+                Some(extended) => format!(
+                    "AcScale::from_parts([cached[{at}],cached[{}]])",
+                    self.frequency_exponent_slot(extended)
+                ),
+                None => format!("cached[{at}]"),
+            };
             let (axis, unknown) = if entry.unknown < self.node_count {
                 ("node", entry.unknown)
             } else {
@@ -4359,14 +4400,14 @@ fn canonical_model_cache_intern(
             if entry.sites.is_empty() {
                 let _ = writeln!(
                     out,
-                    "        if {guard}let Some(value) = stamper.scaled_frequency_coefficient(ctx, cached[{at}], {scale}, {}, {}) {{",
+                    "        if {guard}let Some(value) = stamper.scaled_frequency_coefficient(ctx, {coefficient}, {scale}, {}, {}) {{",
                     entry.power.ddt, entry.power.idt
                 );
             } else {
                 let filters = self.filters.emit_frequency(&entry.sites);
                 let _ = writeln!(
                     out,
-                    "        if {guard}let Some((real,imag))=stamper.filtered_frequency_coefficient(ctx,cached[{at}],{scale},{},{},&[{filters}]) {{",
+                    "        if {guard}let Some((real,imag))=stamper.filtered_frequency_coefficient(ctx,{coefficient},{scale},{},{},&[{filters}]) {{",
                     entry.power.ddt, entry.power.idt
                 );
             }
@@ -6219,7 +6260,10 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         extensions
             .impl_methods
             .push_str("        Ok(())\n    }\n\n");
-        let reactive = self.reactive.width() + self.frequency.len() + self.frequency_activity.len();
+        let reactive = self.reactive.width()
+            + self.frequency.len()
+            + self.frequency_activity.len()
+            + self.frequency_exponents;
         if reactive > 0 {
             extensions
                 .after_begin_analysis

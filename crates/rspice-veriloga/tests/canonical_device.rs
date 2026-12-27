@@ -2473,6 +2473,106 @@ assert!(!device::state::Instance::ONE_STEP_DAE_SPLIT_SAFE);
 }
 
 #[test]
+fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
+    for (index, (statements, omega, expected, imaginary)) in [
+        (
+            "I(p,n)<+1e-250*ddt(1e-250*ddt(V(p,n)))",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "I(p,n)<+1e250*ddt(1e250*ddt(V(p,n)))",
+            1e-100,
+            -1e300,
+            false,
+        ),
+        ("I(p,n)<+a*ddt(b*ddt(V(p,n)))", 1e150, -1e-200, false),
+        (
+            "if(a>0) I(p,n)<+a*ddt(b*ddt(V(p,n)))",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "I(p,n)<+a*ddt((a>0?b:0)*ddt(V(p,n)))",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "if(a<0) I(p,n)<+a*ddt(b*ddt(V(p,n))); else I(p,n)<+-2*ddt(ddt(V(p,n)))",
+            2.,
+            8.,
+            false,
+        ),
+        (
+            "I(p,n)<+3.0*(1.0-k)*ddt(V(p,n))",
+            1.,
+            3. * (1.0 - 0.9999999999999999),
+            true,
+        ),
+        (
+            "I(p,n)<+a*ddt(b*ddt(sin(V(p))))",
+            1e150,
+            -1e-200 * 0.25_f64.cos(),
+            false,
+        ),
+        (
+            "I(p,n)<+ddt(1e10*V(p,n))+ddt(1e-18*V(p,n))-ddt(1e10*V(p,n))",
+            1e9,
+            1e-9,
+            true,
+        ),
+        (
+            "x=ddt(V(p,n)); I(p,n)<+x; I(p,n)<+1e-20*x; I(p,n)<+-x",
+            1e9,
+            1e-11,
+            true,
+        ),
+        (
+            "x=ddt(V(p,n)); I(p,n)<+x; I(p,n)<+a*x; I(n,p)<+x",
+            1e9,
+            1e-241,
+            true,
+        ),
+        (
+            "x=ddt(ddt(V(p))); I(p,n)<+x/(a>0?4.0:2.0); I(p,n)<+x; I(p,n)<+-x",
+            2.,
+            -1.,
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("nested gain {index}");
+        let source = format!(
+            "module m(p,n); inout p,n; electrical p,n;
+            parameter real a=1e-250,b=1e-250,k=0.9999999999999999; real x;
+            analog begin {statements}; end endmodule"
+        );
+        let (state, stamp, noise) = generated_parts(&source, &name);
+        let body = format!(
+            r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+runtime::set_dynamic_operators_enabled(false);
+let ctx=runtime::GeneratedEvalContext{{voltages:&[0.25,0.],temperature:300.15}};
+instance.stamp(&ctx,&mut runtime::GeneratedStamper{{sink:None}});
+runtime::FREQUENCY_OMEGA.store(({omega:?}f64).to_bits(), std::sync::atomic::Ordering::SeqCst);
+let mut response=[0.;6];
+instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper{{sink:Some(&mut response)}});
+assert!(!ctx.evaluation_failed());
+assert!((response[{}]/({expected:?}f64)-1.).abs()<1e-14,"{{response:?}}");
+"#,
+            if imaginary { 0 } else { 3 }
+        );
+        run_generated_main(&name, &state, &stamp, &noise, &body)
+            .unwrap_or_else(|report| panic!("{statements}: {report}"));
+    }
+}
+
+#[test]
 fn generated_dynamic_coefficients_apply_multiplicity_before_range_conversion() {
     let (state, stamp, noise) = generated_parts(
         "module scaled_dynamic(p,n); inout p,n; electrical p,n; parameter real gain=1.0; analog I(p,n)<+gain*sin(ddt(V(p,n))); endmodule",
@@ -9106,14 +9206,16 @@ pub mod runtime {
     }
 
     impl GeneratedReactiveStamper<'_> {
-        pub fn scaled_frequency_coefficient(&self, ctx: &GeneratedEvalContext<'_>, coefficient: Value, scale: Value, ddt: u32, idt: u32) -> Option<Value> {
+        pub fn scaled_frequency_coefficient(&self, ctx: &GeneratedEvalContext<'_>, coefficient: impl Into<arithmetic::ScaledValue>, scale: Value, ddt: u32, idt: u32) -> Option<Value> {
             let omega = f64::from_bits(FREQUENCY_OMEGA.load(std::sync::atomic::Ordering::SeqCst));
             if !omega.is_finite() || omega < 0.0 || (omega == 0.0 && idt > 0) {
                 ctx.report_initialization_error(0);
                 return None;
             }
             let power = ddt as i32 - idt as i32;
-            let value = (coefficient * scale) * omega.powi(power);
+            let factor = arithmetic::ScaledValue::new(omega).powu(power.unsigned_abs());
+            let coefficient = coefficient.into();
+            let value = if power < 0 { coefficient.divide(factor) } else { coefficient.multiply(factor) }.multiply_binary64(scale);
             Some(if power.rem_euclid(4) >= 2 { -value } else { value })
         }
 
