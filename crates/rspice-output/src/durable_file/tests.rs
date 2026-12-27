@@ -534,7 +534,8 @@ fn replace_failure_recovery_covers_every_documented_postcondition() {
 
 /// A publication ended at any point is settled by what the target holds: it
 /// keeps or gets back one whole version, a save goes through afterwards, and
-/// nothing the settlement understood is left beside it.
+/// nothing the settlement understood is left beside it. That holds as well
+/// where the folder was moved or renamed after the crash.
 #[cfg(windows)]
 #[test]
 fn every_interrupted_publication_settles_and_the_next_save_goes_through() {
@@ -669,17 +670,19 @@ fn every_interrupted_publication_settles_and_the_next_save_goes_through() {
         ),
         point("prepared, then deleted", None, None, None, None, None),
     ];
-    for Interrupted {
-        when,
-        marker,
-        target: left,
-        backup,
-        rollback,
-        settled,
-    } in points
-    {
-        let root = unique_temp_dir("interrupted-publication");
-        let target = internal_target(&root);
+    let in_place = points.iter().map(|point| (point, false));
+    let moved = points.iter().map(|point| (point, true));
+    for (point, folder_moved) in in_place.chain(moved) {
+        let Interrupted {
+            when,
+            marker,
+            target: left,
+            backup,
+            rollback,
+            settled,
+        } = *point;
+        let mut root = unique_temp_dir("interrupted-publication");
+        let mut target = internal_target(&root);
         let staged = root.join("staged.json");
         std::fs::write(&target, OLD).expect("write the version before");
         std::fs::write(&staged, NEW).expect("write the version being saved");
@@ -709,6 +712,12 @@ fn every_interrupted_publication_settles_and_the_next_save_goes_through() {
                 Some(bytes) => std::fs::write(&path, bytes).expect("lay out the crash"),
                 None => drop(std::fs::remove_file(&path)),
             }
+        }
+        if folder_moved {
+            let there = unique_temp_dir("interrupted-publication-moved").join("renamed");
+            std::fs::rename(&root, &there).expect("the folder is moved");
+            root = there;
+            target = internal_target(&root);
         }
 
         reconcile_publication(&target).unwrap_or_else(|error| panic!("{when}: {error}"));
@@ -994,7 +1003,7 @@ fn recovery_slots_never_replace_an_occupied_or_invalid_inactive_slot() {
 
 #[cfg(windows)]
 #[test]
-fn recovery_slot_binding_ambiguity_and_generation_overflow_fail_closed() {
+fn recovery_slot_ambiguity_and_generation_overflow_fail_closed() {
     fn reseal_header(bytes: &mut [u8]) {
         let checksum: [u8; 32] = Sha256::new()
             .chain_update(b"rspice-windows-recovery-header\0v1\0")
@@ -1015,19 +1024,6 @@ fn recovery_slot_binding_ambiguity_and_generation_overflow_fail_closed() {
         .expect("install generation");
     let inactive = recovery_slot_paths(&target)[1].clone();
     let original = std::fs::read(&active.path).expect("read active bundle");
-
-    let mut wrong_binding = original.clone();
-    wrong_binding[56] ^= 0x80;
-    reseal_header(&mut wrong_binding);
-    std::fs::write(&inactive, &wrong_binding).expect("write wrong-binding inactive slot");
-    assert!(matches!(
-        select_active_windows_recovery(&target),
-        Err(PublicationFailure::Uncertain { .. })
-    ));
-    assert_eq!(
-        std::fs::read(&inactive).expect("wrong-binding record is preserved"),
-        wrong_binding
-    );
 
     let mut ambiguous = original.clone();
     ambiguous[24..40].copy_from_slice(Uuid::new_v4().as_bytes());
@@ -1056,49 +1052,6 @@ fn recovery_slot_binding_ambiguity_and_generation_overflow_fail_closed() {
             .generation,
         u64::MAX
     );
-    std::fs::remove_dir_all(root).expect("remove fixture");
-}
-
-/// Evidence sealed before destinations were resolved binds this same
-/// destination under the pathname a lexical derivation produced. That digest
-/// stays owned: it can admit no other file's record, while refusing it would
-/// leave a crashed publication behind a destination no later save could
-/// reconcile.
-#[cfg(windows)]
-#[test]
-fn evidence_bound_before_the_destination_was_resolved_is_still_owned() {
-    let root = unique_temp_dir("pre-resolution-binding");
-    let target = internal_target(&root);
-    let staged = root.join("staged.json");
-    std::fs::write(&target, b"before").expect("write predecessor");
-    std::fs::write(&staged, b"after").expect("write successor");
-    let sealed = install_windows_recovery_bundle(
-        &target,
-        &staged,
-        Sha256::digest(b"before").into(),
-        Sha256::digest(b"after").into(),
-    )
-    .expect("install generation");
-
-    let lexical = pre_resolution_destination(&target).expect("a resolved destination restates one");
-    assert_ne!(lexical, target);
-    let legacy = target_binding_digest(&lexical);
-    let mut bytes = std::fs::read(&sealed.path).expect("read sealed bundle");
-    bytes[56..88].copy_from_slice(&legacy);
-    let checksum: [u8; 32] = Sha256::new()
-        .chain_update(b"rspice-windows-recovery-header\0v1\0")
-        .chain_update(&bytes[..RECOVERY_HEADER_PREFIX_LEN])
-        .finalize()
-        .into();
-    bytes[RECOVERY_HEADER_PREFIX_LEN..RECOVERY_HEADER_LEN].copy_from_slice(&checksum);
-    std::fs::write(&sealed.path, bytes).expect("rebind to the lexical pathname");
-
-    let active = select_active_windows_recovery(&target)
-        .expect("a lexical binding still names this destination")
-        .expect("the sealed generation is active");
-    assert_eq!(active.path, sealed.path);
-    assert_eq!(active.record.generation, sealed.record.generation);
-    assert_eq!(active.record.target_binding, legacy);
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
@@ -1424,13 +1377,17 @@ fn prepared_unix_exchange_is_rolled_back_during_restart_reconciliation() {
             .expect("prepare durable recovery");
     exchange_paths_checked(&backup, &target, after_digest, before_digest)
         .expect("simulate crash after exchange");
+    // The journal explains the file wherever its folder went since.
+    let moved = unique_temp_dir("unix-prepared-exchange-moved").join("renamed");
+    std::fs::rename(&root, &moved).expect("the folder is moved");
+    let target = internal_target(&moved);
 
     reconcile_unix_recovery_slots(&target).expect("rollback prepared exchange");
 
     assert_eq!(std::fs::read(&target).expect("read predecessor"), before);
-    assert!(!backup.exists());
-    assert!(!active.path.exists());
-    std::fs::remove_dir_all(root).expect("remove fixture");
+    assert!(!recovery_backup_path(&target, active.record.backup_id).exists());
+    assert_only_target(&moved, &target);
+    std::fs::remove_dir_all(moved).expect("remove fixture");
 }
 
 #[cfg(unix)]

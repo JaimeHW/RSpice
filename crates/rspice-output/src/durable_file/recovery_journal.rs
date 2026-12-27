@@ -25,8 +25,8 @@ pub(super) fn read_windows_recovery_record(path: &Path) -> io::Result<Option<Rec
     file.read_exact(&mut header)?;
     let allowed_flags = RECOVERY_FLAG_BEFORE_PRESENT | RECOVERY_FLAG_READ_ONLY;
     if header[..16] != RECOVERY_HEADER_MAGIC
-        || header[89..96].iter().any(|byte| *byte != 0)
-        || header[88] & !allowed_flags != 0
+        || header[57..64].iter().any(|byte| *byte != 0)
+        || header[56] & !allowed_flags != 0
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -63,19 +63,17 @@ pub(super) fn read_windows_recovery_record(path: &Path) -> io::Result<Option<Rec
     transaction.copy_from_slice(&header[24..40]);
     let mut backup_id = [0_u8; 16];
     backup_id.copy_from_slice(&header[40..56]);
-    let mut target_binding = [0_u8; 32];
-    target_binding.copy_from_slice(&header[56..88]);
-    let before_present = header[88] & RECOVERY_FLAG_BEFORE_PRESENT != 0;
+    let before_present = header[56] & RECOVERY_FLAG_BEFORE_PRESENT != 0;
     let mut predecessor_len = [0_u8; 8];
-    predecessor_len.copy_from_slice(&header[96..104]);
+    predecessor_len.copy_from_slice(&header[64..72]);
     let predecessor_len = u64::from_le_bytes(predecessor_len);
     let mut successor_len = [0_u8; 8];
-    successor_len.copy_from_slice(&header[104..112]);
+    successor_len.copy_from_slice(&header[72..80]);
     let successor_len = u64::from_le_bytes(successor_len);
     let mut predecessor_digest = [0_u8; 32];
-    predecessor_digest.copy_from_slice(&header[112..144]);
+    predecessor_digest.copy_from_slice(&header[80..112]);
     let mut successor_digest = [0_u8; 32];
-    successor_digest.copy_from_slice(&header[144..176]);
+    successor_digest.copy_from_slice(&header[112..144]);
     let empty_digest: [u8; 32] = Sha256::digest([]).into();
     if !before_present && (predecessor_len != 0 || predecessor_digest != empty_digest) {
         return Err(io::Error::new(
@@ -134,13 +132,12 @@ pub(super) fn read_windows_recovery_record(path: &Path) -> io::Result<Option<Rec
         generation,
         transaction,
         backup_id: Uuid::from_bytes(backup_id),
-        target_binding,
         before_present,
         predecessor_len,
         successor_len,
         predecessor_digest,
         successor_digest,
-        predecessor_read_only: header[88] & RECOVERY_FLAG_READ_ONLY != 0,
+        predecessor_read_only: header[56] & RECOVERY_FLAG_READ_ONLY != 0,
         header_checksum,
         state,
     }))
@@ -177,73 +174,29 @@ pub(super) fn seal_file_image(
     Ok(())
 }
 
-/// Bind a record to the destination it explains. The pathname is taken as the
-/// caller states it, so a record is owned by exactly the destination whose
-/// resolution produced it.
-pub(super) fn target_binding_digest(path: &Path) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        hasher.update(b"rspice-unix-recovery-target\0v1\0");
-        hasher.update(path.as_os_str().as_bytes());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        hasher.update(b"rspice-windows-recovery-target\0v1\0");
-        for unit in path.as_os_str().encode_wide() {
-            hasher.update(unit.to_le_bytes());
-        }
-    }
-    hasher.finalize().into()
-}
-
-/// Every binding under which durable evidence still names this destination.
-///
-/// A record is always sealed under the first: the destination's resolved
-/// identity. Evidence sealed before that identity was resolved names this same
-/// file by the pathname a lexical derivation produced, and that digest is
-/// honoured on read — it is a digest of this very destination, so it can admit
-/// no other file's record, while refusing it would strand a crashed
-/// publication behind a pathname nothing can ever reconcile.
-fn accepted_target_bindings(target: &Path) -> Vec<[u8; 32]> {
-    let mut bindings = vec![target_binding_digest(target)];
-    if let Some(lexical) = pre_resolution_destination(target) {
-        let binding = target_binding_digest(&lexical);
-        if !bindings.contains(&binding) {
-            bindings.push(binding);
-        }
-    }
-    bindings
-}
-
 pub(super) fn select_active_windows_recovery(
     target: &Path,
 ) -> Result<Option<ActiveRecoveryRecord>, PublicationFailure> {
     recovery_records(target).map(|mut records| records.pop())
 }
 
-/// The publications of `target` its journal holds, the newest last.
+/// The publications of `target` its journal holds, the newest last. A journal
+/// lies beside the file under its name and tells the two versions of it by
+/// their digests, so it explains the file wherever their folder is moved to.
 fn recovery_records(target: &Path) -> Result<Vec<ActiveRecoveryRecord>, PublicationFailure> {
-    let bindings = accepted_target_bindings(target);
     let slots = recovery_slot_paths(target);
     let mut valid = Vec::new();
     let mut invalid = Vec::new();
 
     for (slot_index, path) in slots.iter().enumerate() {
         match read_windows_recovery_record(path) {
-            Ok(Some(record)) if bindings.contains(&record.target_binding) => {
+            Ok(Some(record)) => {
                 valid.push(ActiveRecoveryRecord {
                     slot_index,
                     path: path.clone(),
                     record,
                 });
             }
-            Ok(Some(_)) => invalid.push((
-                path.clone(),
-                "target binding does not match the canonical pathname".to_owned(),
-            )),
             Ok(None) => {}
             Err(error) => invalid.push((path.clone(), error.to_string())),
         }
@@ -252,7 +205,7 @@ fn recovery_records(target: &Path) -> Result<Vec<ActiveRecoveryRecord>, Publicat
     if !invalid.is_empty() {
         return Err(PublicationFailure::Uncertain {
             message: format!(
-                "foreign or corrupted recovery evidence exists for '{}': {invalid:?}",
+                "corrupted recovery evidence exists for '{}': {invalid:?}",
                 target.display()
             ),
             recovery_paths: invalid.into_iter().map(|(path, _)| path).collect(),
@@ -312,7 +265,6 @@ pub(super) fn install_recovery_bundle(
     let slot_index = active.as_ref().map_or(0, |active| 1 - active.slot_index);
     let path = recovery_slot_paths(target)[slot_index].clone();
     let transaction = Uuid::new_v4();
-    let target_binding = target_binding_digest(target);
     let successor_metadata = std::fs::metadata(staged).map_err(PublicationFailure::Safe)?;
     let predecessor_metadata = match predecessor_digest {
         Some(_) => Some(std::fs::metadata(target).map_err(PublicationFailure::Safe)?),
@@ -342,7 +294,6 @@ pub(super) fn install_recovery_bundle(
         generation,
         transaction,
         backup_id,
-        target_binding,
         before_present,
         predecessor_len,
         successor_len,
@@ -356,7 +307,6 @@ pub(super) fn install_recovery_bundle(
         generation,
         transaction,
         backup_id,
-        target_binding,
         before_present,
         predecessor_len,
         successor_len,

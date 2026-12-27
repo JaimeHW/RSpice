@@ -24,8 +24,8 @@ const RECOVERY_BACKUP_SUFFIX: &str = ".rspice.replace-backup-v1.";
 const RECOVERY_INTERRUPTED_SUFFIX: &str = ".rspice.interrupted-save-v1.";
 const RECOVERY_HEADER_MAGIC: [u8; 16] = *b"RSPICE-RECOV-V1!";
 const RECOVERY_RESOLUTION_MAGIC: [u8; 16] = *b"RSPICE-RESOL-V1!";
-const RECOVERY_HEADER_PREFIX_LEN: usize = 176;
-const RECOVERY_HEADER_LEN: usize = 208;
+const RECOVERY_HEADER_PREFIX_LEN: usize = 144;
+const RECOVERY_HEADER_LEN: usize = 176;
 const RECOVERY_RESOLUTION_PREFIX_LEN: usize = 48;
 const RECOVERY_RESOLUTION_LEN: usize = 80;
 const RECOVERY_FLAG_BEFORE_PRESENT: u8 = 1;
@@ -191,7 +191,6 @@ struct RecoveryRecord {
     generation: u64,
     transaction: Uuid,
     backup_id: Uuid,
-    target_binding: [u8; 32],
     before_present: bool,
     predecessor_len: u64,
     successor_len: u64,
@@ -1218,43 +1217,6 @@ fn absolute_destination(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The pathname a derivation that did not resolve destinations produced for
-/// this same file.
-///
-/// Resolution restates a Windows destination in the verbatim form that lifts
-/// the pathname limit and changes nothing else about the spelling, so dropping
-/// that restatement recovers what a lexical derivation named. A resolution
-/// that followed a link cannot be un-followed, so it names nothing here.
-#[cfg(windows)]
-fn pre_resolution_destination(resolved: &Path) -> Option<PathBuf> {
-    use std::ffi::OsString;
-    use std::path::{Component, Prefix};
-
-    let mut components = resolved.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return None;
-    };
-    let root = match prefix.kind() {
-        Prefix::VerbatimDisk(letter) => OsString::from(format!("{}:", char::from(letter))),
-        Prefix::VerbatimUNC(server, share) => {
-            let mut root = OsString::from(r"\\");
-            root.push(server);
-            root.push(r"\");
-            root.push(share);
-            root
-        }
-        _ => return None,
-    };
-    let mut lexical = PathBuf::from(root);
-    lexical.extend(components);
-    Some(lexical)
-}
-
-#[cfg(not(windows))]
-fn pre_resolution_destination(_resolved: &Path) -> Option<PathBuf> {
-    None
-}
-
 fn unique_sibling(path: &Path) -> PathBuf {
     let mut value = path.as_os_str().to_owned();
     value.push(format!(".{}.tmp", Uuid::new_v4()));
@@ -1752,7 +1714,6 @@ struct RecoveryHeaderInput {
     generation: u64,
     transaction: Uuid,
     backup_id: Uuid,
-    target_binding: [u8; 32],
     before_present: bool,
     predecessor_len: u64,
     successor_len: u64,
@@ -1766,7 +1727,6 @@ fn encode_recovery_header(input: RecoveryHeaderInput) -> [u8; RECOVERY_HEADER_LE
         generation,
         transaction,
         backup_id,
-        target_binding,
         before_present,
         predecessor_len,
         successor_len,
@@ -1779,13 +1739,12 @@ fn encode_recovery_header(input: RecoveryHeaderInput) -> [u8; RECOVERY_HEADER_LE
     header[16..24].copy_from_slice(&generation.to_le_bytes());
     header[24..40].copy_from_slice(transaction.as_bytes());
     header[40..56].copy_from_slice(backup_id.as_bytes());
-    header[56..88].copy_from_slice(&target_binding);
-    header[88] = (u8::from(before_present) * RECOVERY_FLAG_BEFORE_PRESENT)
+    header[56] = (u8::from(before_present) * RECOVERY_FLAG_BEFORE_PRESENT)
         | (u8::from(predecessor_read_only) * RECOVERY_FLAG_READ_ONLY);
-    header[96..104].copy_from_slice(&predecessor_len.to_le_bytes());
-    header[104..112].copy_from_slice(&successor_len.to_le_bytes());
-    header[112..144].copy_from_slice(&predecessor_digest);
-    header[144..176].copy_from_slice(&successor_digest);
+    header[64..72].copy_from_slice(&predecessor_len.to_le_bytes());
+    header[72..80].copy_from_slice(&successor_len.to_le_bytes());
+    header[80..112].copy_from_slice(&predecessor_digest);
+    header[112..144].copy_from_slice(&successor_digest);
     let checksum: [u8; 32] = Sha256::new()
         .chain_update(b"rspice-windows-recovery-header\0v1\0")
         .chain_update(&header[..RECOVERY_HEADER_PREFIX_LEN])
