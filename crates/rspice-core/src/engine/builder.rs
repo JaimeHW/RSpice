@@ -10076,6 +10076,7 @@ impl Engine {
                             &model_key,
                             &bsim4_params,
                             instance_params,
+                            self.config.spice_dialect,
                             self.bsim_temperature(&element.name, level, instance_params)?,
                             tnom_default_k,
                             self.config.device_voltage_limiting,

@@ -711,6 +711,9 @@ impl Bsim4v8SizeDep {
         wdrn: Value,
         nf: Value,
     ) -> Result<Self, String> {
+        if !nf.is_finite() || nf <= 0.0 {
+            return Err("BSIM4: NF must be finite and positive".into());
+        }
         let m = model;
         let mut p = Self {
             width: wdrn,
@@ -765,6 +768,12 @@ impl Bsim4v8SizeDep {
         p.weff_cj = wnew - 2.0 * p.dwj;
         if p.weff_cj <= 0.0 {
             return Err("BSIM4: effective channel width for S/D junctions <= 0".to_string());
+        }
+        if [p.leff, p.weff, p.leff_cv, p.weff_cv, p.weff_cj]
+            .iter()
+            .any(|x| !x.is_finite())
+        {
+            return Err("BSIM4: non-finite effective channel dimensions".into());
         }
 
         // --- Binned parameters ---
@@ -1478,8 +1487,8 @@ impl Default for Bsim4v8Geometry {
 /// `BSIM4NumFingerDiff` (b4geo.c): how many isolated/shared diffusions an
 /// NF-finger device has on each side.
 fn num_finger_diff(nf: Value, min_sd: i32) -> (Value, Value, Value, Value) {
-    let nf_int = nf as i64;
-    if nf_int % 2 != 0 {
+    // Avoid saturating a large, even count to i64::MAX (odd).
+    if nf.trunc() % 2.0 != 0.0 {
         let nu_end = 1.0;
         let nu_int = 2.0 * ((nf - 1.0) / 2.0).max(0.0);
         (nu_int, nu_end, nu_int, nu_end)
@@ -2048,6 +2057,59 @@ fn compat0_eot_toxp(
     (toxpf, epsrox * EPS0 / toxpf)
 }
 
+/// BSIM4's stress average sums ceil(NF) reciprocal distances, divided by NF.
+/// Keep the original order for small layouts. Past 64 pitches use the
+/// Euler-Maclaurin tail, where pitch / distance <= 1/64. The first omitted
+/// term in the scaled sum is bounded by (1/64)^7 / 240.
+fn inverse_stress_distance(nf: Value, edge: Value, pitch: Value) -> Value {
+    let mut sum = 1.0 / nf / edge;
+    // Keep edge + 64 * pitch representable even near the upper limit.
+    let scale = if edge + 64.0 * pitch > Value::MAX {
+        1.0 / 128.0
+    } else {
+        1.0
+    };
+    let edge = edge * scale;
+    let pitch = pitch * scale;
+    let mut i = 1.0;
+    while i < nf.min(64.0) {
+        sum += scale / nf / (edge + i * pitch);
+        i += 1.0;
+    }
+    if i < nf {
+        let count = nf.ceil() - i;
+        let distance = edge + i * pitch;
+        let step = pitch / distance;
+        let span = count * step;
+        let mean = if span == 0.0 {
+            1.0
+        } else {
+            span.ln_1p() / span
+        };
+        let end = 1.0 / (1.0 + span);
+        let correction = (1.0 - end) / 2.0 + step * (1.0 - end * end) / 12.0
+            - step.powi(3) * (1.0 - end.powi(4)) / 120.0
+            + step.powi(5) * (1.0 - end.powi(6)) / 252.0;
+        sum += scale * ((count / nf) * mean + correction / nf) / distance;
+    }
+    sum
+}
+
+#[test]
+fn stress_distance_matches_direct_sum_and_large_harmonic_limit() {
+    for nf in [63.5_f64, 64.0, 64.5, 65.0, 300.25, 10001.5] {
+        let expected = (0..nf.ceil() as usize)
+            .map(|i| 1.0 / nf / (2e-6 + i as f64 * 3e-7))
+            .sum::<Value>();
+        let got = inverse_stress_distance(nf, 2e-6, 3e-7);
+        assert!((got / expected - 1.0).abs() < 1e-13);
+    }
+    // Beyond 2^53 a floating-point counter can no longer advance.
+    let expected = (1e18_f64.ln() + 0.577_215_664_901_532_9) / 1e18;
+    assert!((inverse_stress_distance(1e18, 1.0, 1.0) / expected - 1.0).abs() < 1e-14);
+    assert_eq!(num_finger_diff(1e20, 0).1, 0.0);
+}
+
 impl Bsim4v8InstTemp {
     pub fn new(
         model: &Bsim4v8Model,
@@ -2063,15 +2125,9 @@ impl Bsim4v8InstTemp {
         let stress_active =
             geom.sa > 0.0 && geom.sb > 0.0 && (geom.nf == 1.0 || (geom.nf > 1.0 && geom.sd > 0.0));
         let (mut vth0_pre, eta0, mut k2, vsattemp, mut u0temp_pre) = if stress_active {
-            let mut inv_sa = 0.0;
-            let mut inv_sb = 0.0;
-            let mut i = 0.0;
-            while i < nf {
-                let offset = i * (geom.sd + geom.l);
-                inv_sa += 1.0 / nf / (geom.sa + 0.5 * geom.l + offset);
-                inv_sb += 1.0 / nf / (geom.sb + 0.5 * geom.l + offset);
-                i += 1.0;
-            }
+            let pitch = geom.sd + geom.l;
+            let inv_sa = inverse_stress_distance(nf, geom.sa + 0.5 * geom.l, pitch);
+            let inv_sb = inverse_stress_distance(nf, geom.sb + 0.5 * geom.l, pitch);
 
             let kvsat = if m.kvsat < -1.0 {
                 let stated = warn_line!("BSIM4: KVSAT = {} is too small; using -1", m.kvsat);

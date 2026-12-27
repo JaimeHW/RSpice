@@ -562,6 +562,36 @@ fn engine() -> Engine {
     Engine::new(SimulationConfig::default())
 }
 
+#[test]
+fn bsim4_respects_dialect_finger_counts() {
+    use rspice_core::engine::SpiceDialect;
+    let current = |nf: f64, dialect| {
+        let net = Netlist::parse(&format!(
+            "* fingers\nVd d 0 1\nVg g 0 1.1\nVb b 0 -.15\n\
+             M1 d g 0 b mx W=10u L=1u NF={nf}\n.model mx NMOS(level=54 TOXE=8n VTH0=.45)\n.end\n"
+        ))
+        .unwrap();
+        Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op(&net)
+            .map(|op| op.branch_current_named("vd").unwrap())
+    };
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        assert!(current(0.0, dialect).is_err());
+        assert!(current(-1.0, dialect).is_err());
+        assert!((current(1.5, dialect).unwrap() + 0.00020918545).abs() < 1e-10);
+        if dialect == SpiceDialect::Xyce {
+            // Xyce 7.10 accepts positive counts below one.
+            assert!((current(0.5, dialect).unwrap() + 0.0002373563464).abs() < 1e-10);
+        } else {
+            assert!(current(0.5, dialect).is_err());
+        }
+    }
+}
+
 fn bsim4_nmos_op_id(instance_suffix: &str) -> Result<f64, String> {
     let deck = format!(
         "* bsim4 native multiplier op\n\

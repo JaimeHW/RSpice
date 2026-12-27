@@ -1146,6 +1146,7 @@ impl Engine {
         model_key: &str,
         params_map: &HashMap<String, f64>,
         instance_params: &[(String, f64)],
+        spice_dialect: SpiceDialect,
         temperature: BsimTemperature,
         tnom_default_k: f64,
         voltage_limiting: bool,
@@ -1222,12 +1223,19 @@ impl Engine {
             defaults.min_sd,
             &[0, 1],
         )?;
+        let nf = given(&["NF"]).unwrap_or(defaults.nf);
+        let xyce = spice_dialect == SpiceDialect::Xyce;
+        if !nf.is_finite() || nf <= 0.0 || (!xyce && nf < 1.0) {
+            let bound = if xyce { "positive" } else { "at least 1" };
+            return Err(SimulationError::Circuit(format!(
+                "MOSFET '{}': BSIM4 NF={nf} must be finite and {bound}",
+                element.name
+            )));
+        }
         let geom = Bsim4v8Geometry {
             l: given(&["L"]).unwrap_or(defaults.l),
             w: given(&["W"]).unwrap_or(defaults.w),
-            nf: given(&["NF"])
-                .filter(|nf| nf.is_finite() && *nf >= 1.0)
-                .unwrap_or(defaults.nf),
+            nf,
             m: multiplier,
             geo_mod,
             geo_mod_given,
