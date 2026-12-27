@@ -148,6 +148,21 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
         .with_path_guard(|path| destinations::protect(path).map_err(io::Error::other));
     let sources = sources::load(&args.inputs.files, &provider, limits);
     destinations.finish()?;
+    // Relative roots name a relocatable unit. Its headers must not embed
+    // the current checkout in `__FILE__ or diagnostic source locations.
+    let provider = if sources
+        .as_ref()
+        .is_ok_and(|roots| roots.iter().all(|(path, _)| path.is_relative()))
+    {
+        provider
+            .with_logical_root(Path::new("."))
+            .map_err(|source| CliError::InputReadError {
+                path: ".".into(),
+                source,
+            })?
+    } else {
+        provider
+    };
     let inputs_ready = Cell::new(false);
     let mut include_dirs = super::input::hdl_include_paths(&args.include_dirs, config)?;
     if let Ok(sources) = &sources {

@@ -78,6 +78,53 @@ endmodule"#,
 }
 
 #[test]
+fn named_headers_remain_distinct_and_relocatable_with_relative_entry_paths() {
+    let dir = common::test_dir("HDL header identities");
+    let project = dir.join("project");
+    for (folder, tag) in [("ip", "one"), ("rtl", "two")] {
+        let parent = project.join(folder);
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join("config.svh"), "`include \"leaf.svh\"\n").unwrap();
+        fs::write(
+            parent.join("leaf.svh"),
+            format!("$display(\"{tag} %s %0d\",`__FILE__,`__LINE__);\n"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        project.join("tb.sv"),
+        "module tb; initial begin\n`include \"ip/config.svh\"\n`include \"rtl/config.svh\"\nend endmodule\n",
+    ).unwrap();
+    fs::write(project.join("empty.sv"), "// empty\n").unwrap();
+    fs::write(project.join("files.f"), "tb.sv\n").unwrap();
+    let run = |path: &std::path::Path, inputs: &[&str]| {
+        let out = invoke(
+            path,
+            &[&["--isolated", "--top", "tb"][..], inputs].concat(),
+            0,
+        );
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .replace('\\', "/")
+            .replace("\r\n", "\n")
+    };
+    let expected = "one ip/leaf.svh 1\ntwo rtl/leaf.svh 1\n";
+    assert_eq!(run(&project, &["-f", "files.f"]), expected);
+    let absolute = project.join("tb.sv");
+    for inputs in [
+        vec![absolute.to_str().unwrap()],
+        vec!["empty.sv", absolute.to_str().unwrap()],
+    ] {
+        let output = run(&project, &inputs);
+        assert!(output.contains("/project/ip/leaf.svh 1"), "{output}");
+        assert!(output.contains("/project/rtl/leaf.svh 1"), "{output}");
+    }
+    let moved = dir.join("relocated");
+    fs::rename(&project, &moved).unwrap();
+    assert_eq!(run(&moved, &["-f", "files.f"]), expected);
+}
+
+#[test]
 fn reject_bad_nested_entries_with_list_and_line_and_protect_every_list() {
     let dir = common::test_dir("invalid nested HDL entry");
     fs::create_dir(dir.join("lists")).unwrap();

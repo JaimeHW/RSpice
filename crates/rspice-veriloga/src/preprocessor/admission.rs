@@ -44,6 +44,7 @@ pub struct BoundedFileSystemSourceProvider<'a> {
     control: &'a dyn PipelineControl,
     admitted: RefCell<BTreeMap<PathBuf, usize>>,
     admitted_bytes: Cell<usize>,
+    logical_root: Option<PathBuf>,
     protect: Option<fn(&Path) -> std::io::Result<()>>,
     missing_headers: RefCell<BTreeSet<PathBuf>>,
 }
@@ -62,6 +63,7 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
             control,
             admitted: RefCell::new(BTreeMap::new()),
             admitted_bytes: Cell::new(0),
+            logical_root: None,
             protect: None,
             missing_headers: RefCell::new(BTreeSet::new()),
         }
@@ -73,6 +75,14 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
     pub fn with_path_guard(mut self, protect: fn(&Path) -> std::io::Result<()>) -> Self {
         self.protect = Some(protect);
         self
+    }
+
+    /// Present files under this directory by their relative names. All
+    /// admission, alias checks and guards still use canonical disk paths.
+    /// Files outside the root keep their absolute identities.
+    pub fn with_logical_root(mut self, root: &Path) -> std::io::Result<Self> {
+        self.logical_root = Some(root.canonicalize()?);
+        Ok(self)
     }
 
     fn guard(&self, path: &Path) -> Result<(), PreprocessorError> {
@@ -170,7 +180,13 @@ impl<'a> BoundedFileSystemSourceProvider<'a> {
         self.admitted
             .borrow_mut()
             .insert(path.clone(), source.len());
-        Ok(SourceDocument::provided(path, source))
+        let logical = self
+            .logical_root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .map(Path::to_owned)
+            .unwrap_or(path);
+        Ok(SourceDocument::provided(logical, source))
     }
 }
 
@@ -186,8 +202,13 @@ impl SourceProvider for BoundedFileSystemSourceProvider<'_> {
         include_paths: &[PathBuf],
         requested: &str,
     ) -> Result<Option<SourceDocument>, PreprocessorError> {
-        for directory in including_file
-            .and_then(Path::parent)
+        let parent = including_file.and_then(Path::parent);
+        let physical = parent
+            .filter(|path| path.is_relative())
+            .and_then(|path| self.logical_root.as_ref().map(|root| root.join(path)));
+        for directory in physical
+            .as_deref()
+            .or(parent)
             .into_iter()
             .chain(include_paths.iter().map(PathBuf::as_path))
         {

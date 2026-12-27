@@ -164,6 +164,66 @@ fn streaming_line_admission_matches_text_lines_at_chunk_boundaries() {
 }
 
 #[test]
+fn logical_names_are_opt_in_and_do_not_change_nested_search_or_source_admission() {
+    use rspice_veriloga::SourceProvider;
+    use rspice_veriloga::preprocessor::{BoundedFileSystemSourceProvider, SourceResource};
+
+    let files = Sources::new();
+    let root = files.0.join("project");
+    std::fs::create_dir_all(root.join("ip")).unwrap();
+    let header = files.write("project/ip/config.svh", "// config");
+    files.write("project/ip/leaf.svh", "local");
+    let outside = files.write("leaf.svh", "external");
+    let provider = || {
+        BoundedFileSystemSourceProvider::new(
+            SourceProviderLimits {
+                max_dependencies: 3,
+                ..SourceProviderLimits::UNBOUNDED
+            },
+            usize::MAX,
+            usize::MAX,
+            &NoPipelineControl,
+        )
+    };
+    assert_eq!(
+        provider().load_root(&header).unwrap().logical_path,
+        header.canonicalize().unwrap()
+    );
+    let logical = provider().with_logical_root(&root).unwrap();
+    let id = logical.load_root(&header).unwrap().logical_path;
+    assert_eq!(id, Path::new("ip/config.svh"));
+    let child = logical
+        .resolve_include(Some(&id), std::slice::from_ref(&files.0), "leaf.svh")
+        .unwrap()
+        .unwrap();
+    assert_eq!(child.logical_path, Path::new("ip/leaf.svh"));
+    assert_eq!(child.source, "local");
+    assert_eq!(
+        logical.load_root(&outside).unwrap().logical_path,
+        outside.canonicalize().unwrap()
+    );
+    // A second spelling still consumes one dependency. A distinct file
+    // under the same root must pass the same canonical budget checks.
+    assert_eq!(
+        logical
+            .load_root(&root.join("ip/../ip/config.svh"))
+            .unwrap()
+            .logical_path,
+        id
+    );
+    let extra = files.write("project/more.svh", "extra");
+    assert_eq!(
+        logical
+            .load_root(&extra)
+            .unwrap_err()
+            .resource_limit
+            .unwrap()
+            .resource,
+        SourceResource::Dependencies
+    );
+}
+
+#[test]
 fn filesystem_sources_reject_directories_without_changing_include_precedence() {
     use rspice_veriloga::preprocessor::{
         BoundedFileSystemSourceProvider, FileSystemSourceProvider,
