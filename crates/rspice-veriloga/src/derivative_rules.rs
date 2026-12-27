@@ -144,7 +144,7 @@ impl<T: Copy> Guard<T> {
 /// semantic::capture_guard emits single-assignment condition snapshots.
 /// Their saved truth values can be reused but still need a strict proof.
 pub(crate) fn guard_snapshot(name: &str) -> bool {
-    name.strip_prefix("__guard")
+    name.strip_prefix(crate::semantic::GUARD_PREFIX)
         .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
 }
 

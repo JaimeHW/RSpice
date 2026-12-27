@@ -4309,17 +4309,19 @@ endmodule
 
     #[test]
     fn native_assignment_roots_excludes_internal_derivative_shadows_and_guards() {
-        let mut model = compiled_model_with_variables(4);
+        let mut model = compiled_model_with_variables(6);
         model.variable_names = vec![
             SmolStr::new("x"),
             SmolStr::new("x@d0"),
-            SmolStr::new("__guard0"),
+            SmolStr::new("__guard 0"),
             SmolStr::new("array@d1[0]"),
+            SmolStr::new("__guard0"),
+            SmolStr::new("__guard_user"),
         ];
 
         let live = native_assignment_roots(&model);
 
-        assert_eq!(live, vec![true, false, false, false]);
+        assert_eq!(live, vec![true, false, false, false, true, true]);
     }
 
     #[test]
@@ -4438,7 +4440,7 @@ endmodule
         model.variable_names = vec![
             SmolStr::new("x"),
             SmolStr::new("x@d0"),
-            SmolStr::new("__guard0"),
+            SmolStr::new("__guard 0"),
         ];
         model.stamp_programs.push(StampProgram {
             stamp_locations: Vec::new(),
@@ -5226,7 +5228,7 @@ endmodule
             .find_map(|step| {
                 match step {
                 AssignmentStep::Assign(assignment)
-                    if model.variable_names[assignment.var_index].starts_with("__guard")
+                    if model.variable_names[assignment.var_index].starts_with(crate::semantic::GUARD_PREFIX)
                         && assignment.program.instructions.iter().any(|instruction| {
                             matches!(instruction, Instruction::PushVariable(index) if *index == t)
                         }) =>
@@ -5732,7 +5734,7 @@ endmodule
     /// `condition_snapshot_of_an_untaken_block_stays_out_of_the_physics` pins
     /// the shape.
     fn variable_is_condition_snapshot(name: &str) -> bool {
-        name.starts_with("__guard")
+        name.starts_with(crate::semantic::GUARD_PREFIX)
     }
 
     #[derive(Default, serde::Serialize)]

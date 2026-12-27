@@ -55,7 +55,7 @@ pub(super) fn build(
     let mut outputs = Vec::new();
     let mut targets = Vec::new();
     for (variable, value) in artifact.hir.variables.iter().zip(&cfg.observation_roots) {
-        if variable.name.contains('@') || variable.name.starts_with("__guard") {
+        if !super::plan_builder::native_assignment_root_is_externally_observable(&variable.name) {
             continue;
         }
         let slot = variables

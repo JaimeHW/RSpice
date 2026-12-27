@@ -4637,7 +4637,7 @@ fn mark_native_program_variable_reads(program: &NativeProgram, live: &mut [bool]
 }
 
 pub(crate) fn native_assignment_root_is_externally_observable(name: &str) -> bool {
-    !name.contains('@') && !name.starts_with("__guard")
+    !name.contains('@') && !crate::derivative_rules::guard_snapshot(name)
 }
 
 fn filter_live_assignment_steps(steps: &[AssignmentStep], live: &[bool]) -> Vec<AssignmentStep> {

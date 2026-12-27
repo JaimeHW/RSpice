@@ -24,6 +24,9 @@ use std::collections::{HashMap, HashSet};
 /// Only this compiler-created limiter starts an uninitialized site at
 /// zero. A named `$limit` from the source starts at its proposal.
 pub(crate) const LIMEXP_LIMITER: &str = "$limexp";
+/// Whitespace terminates even escaped identifiers, so source code can
+/// never name a condition snapshot or impersonate a single-assignment slot.
+pub(crate) const GUARD_PREFIX: &str = "__guard ";
 /// The longest `?:` chain whose arms are lowered as nested `if`s; a longer
 /// one is lowered flat (see `materialize_conditional_chain`).
 const FLAT_CHAIN_ARMS: usize = 256;
@@ -5327,7 +5330,7 @@ impl SemanticAnalyzer {
         }
 
         self.local_counter += 1;
-        let name: SmolStr = format!("__guard{}", self.local_counter).into();
+        let name: SmolStr = format!("{GUARD_PREFIX}{}", self.local_counter).into();
 
         let var_index = module.variables.len();
         module.variables.push(AnalyzedVariable {

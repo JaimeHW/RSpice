@@ -1318,7 +1318,9 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
     if source_evaluation {
         for (variable, output) in artifact.hir.variables.iter().zip(&cfg.observation_roots) {
             if !variable.is_state
-                && (variable.name.contains('@') || variable.name.starts_with("__guard"))
+                && !super::plan_builder::native_assignment_root_is_externally_observable(
+                    &variable.name,
+                )
             {
                 continue;
             }
