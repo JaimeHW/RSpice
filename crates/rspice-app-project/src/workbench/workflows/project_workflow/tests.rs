@@ -24,6 +24,39 @@ fn only_verified_canonical_completion_authorizes_an_immediate_destructive_action
     );
 }
 
+/// A save that failed is recorded and told as a failure, whatever stopped
+/// it. A guard that refused the command only answers the gesture.
+#[test]
+fn a_save_that_failed_is_told_as_a_failure() {
+    let mut model = Model::session_start();
+    let mut workbench = WorkbenchSession::default();
+    let failed = "amp.va could not be written";
+    report_lifecycle_error(
+        &mut model,
+        &mut workbench,
+        ProjectLifecycleError::SourceFiles(failed.to_owned()),
+        "Project save failed",
+    );
+    let recorded = |model: &Model| {
+        model
+            .log_buffer
+            .entries()
+            .filter(|entry| entry.message.contains("Project save failed"))
+            .count()
+    };
+    assert_eq!(recorded(&model), 1);
+    assert!(workbench.prompt.is_none());
+
+    report_lifecycle_error(
+        &mut model,
+        &mut workbench,
+        ProjectLifecycleError::TransactionInProgress,
+        "Project save failed",
+    );
+    assert_eq!(recorded(&model), 1);
+    assert!(workbench.prompt.is_some());
+}
+
 #[test]
 fn browser_canonical_origin_is_distinct_from_copy_import_semantics() {
     let canonical = ProjectLoadOrigin::BrowserCanonical("sensor-afe.rspiceproj");

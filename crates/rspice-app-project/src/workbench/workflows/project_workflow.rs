@@ -2131,9 +2131,9 @@ pub fn settle_browser_canonical_open(
 /// A guard that refused the command (no project, a run in progress, another
 /// operation pending, a project open read-only) answers the gesture: the
 /// command is greyed with the same reason, so only its shortcut reaches it.
-/// What is found only once the command has run (a project that could not be
-/// read or written, a file or a review that changed meanwhile) is a failure
-/// the session records and tells the user about.
+/// Everything else is found only once the command has run (a project that
+/// could not be read or written, a file or a review that changed meanwhile),
+/// and is a failure the session records and tells the user about.
 pub fn report_lifecycle_error(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
@@ -2141,22 +2141,16 @@ pub fn report_lifecycle_error(
     context: &str,
 ) {
     match error {
-        ProjectLifecycleError::InvalidState(_)
-        | ProjectLifecycleError::Persistence(_)
-        | ProjectLifecycleError::LibraryFiles(_)
-        | ProjectLifecycleError::ReplacementChanged
-        | ProjectLifecycleError::BrowserExternalChange
-        | ProjectLifecycleError::RevertReviewStale => {
-            model.report_failure(context, error.to_string());
+        ProjectLifecycleError::NoProject
+        | ProjectLifecycleError::ReadOnly(_)
+        | ProjectLifecycleError::ActiveRun
+        | ProjectLifecycleError::NoAcceptedBaseline
+        | ProjectLifecycleError::LastPresentedDocument
+        | ProjectLifecycleError::TransactionInProgress
+        | ProjectLifecycleError::BrowserBindingRestorePending => {
+            workbench.prompt(format!("{context}: {error}"));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        ProjectLifecycleError::FileGone(_)
-        | ProjectLifecycleError::FileReadOnly(_)
-        | ProjectLifecycleError::CopyDestinationIsCanonical
-        | ProjectLifecycleError::UnreadableCanonical(_) => {
-            model.report_failure(context, error.to_string());
-        }
-        _ => workbench.prompt(format!("{context}: {error}")),
+        _ => model.report_failure(context, error.to_string()),
     }
 }
 
