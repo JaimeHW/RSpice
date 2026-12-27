@@ -11,6 +11,7 @@ use super::*;
 mod dc_sweep;
 mod hb_current;
 mod hdl_run_files;
+mod ordered_unit;
 mod result_round_trip;
 mod veriloga_delay_select;
 

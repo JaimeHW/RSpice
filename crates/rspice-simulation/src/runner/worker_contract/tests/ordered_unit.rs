@@ -1,0 +1,111 @@
+//! One included file read again as a root must run its macros again, even
+//! across cache hits, project serialization and worker transfer.
+
+use super::*;
+use crate::project_veriloga::build_profile::{VerilogABuildProfile, VerilogAUnitRoot};
+use crate::project_veriloga::project_bundle_source_closure;
+use crate::project_veriloga::receipt::compile_project_bundle_receipt;
+use rspice_design::project_sources::{
+    ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
+};
+
+fn ordered_profile(second: &str) -> String {
+    let mut profile = VerilogABuildProfile::starter("top");
+    profile.unit_roots = ["defs.sv", second, "top.sv"]
+        .map(|root| VerilogAUnitRoot {
+            path: root.into(),
+            language: None,
+        })
+        .to_vec();
+    profile.to_toml().unwrap()
+}
+
+#[test]
+fn ordered_unit_changes_the_worker_value_even_with_the_same_include_graph() {
+    let project = rspice_vocabulary::product::ProjectId::new();
+    let sources = [
+        (
+            "defs.sv",
+            "`timescale 1ns/1ps\n`include \"flags.sv\"\n`include \"empty.sv\"\n",
+        ),
+        (
+            "flags.sv",
+            "`ifdef SEEN\n`define TWICE\n`endif\n`define SEEN\n",
+        ),
+        ("empty.sv", "// no flags\n"),
+    ];
+    let mut bundle = ProjectSourceBundle::try_new(
+        ProjectSourceOwner::ProjectWide,
+        "top.sv",
+        "module top(output logic q);\n`ifdef TWICE\ninitial q=1;\n`else\ninitial q=0;\n`endif\nendmodule\n",
+        sources.map(|(path, text)| ProjectSourceFile::try_new(path, text).unwrap()),
+        sources.map(|(path, _)| ProjectSourceDependency::try_new("top.sv", path).unwrap()),
+    )
+    .unwrap();
+    let profile = "build.toml";
+    bundle
+        .add_build_profile_file(
+            "top.sv",
+            ProjectSourceFile::try_new(profile, ordered_profile("empty.sv")).unwrap(),
+        )
+        .unwrap();
+    let first = project_bundle_source_closure(&bundle, "top").unwrap();
+    let (once, _) = compile_project_bundle_receipt(project, &bundle, Some("top")).unwrap();
+    for (second, expected) in [("empty.sv", 0), ("flags.sv", 1), ("empty.sv", 0)] {
+        bundle
+            .replace_file_content(profile, ordered_profile(second))
+            .unwrap();
+        let saved = serde_json::to_vec(&bundle).unwrap();
+        let reopened: ProjectSourceBundle = serde_json::from_slice(&saved).unwrap();
+        let closure = project_bundle_source_closure(&reopened, "top").unwrap();
+        assert_eq!(closure.include_graph, first.include_graph);
+        assert_eq!(closure.dependency_closure, first.dependency_closure);
+        if expected == 1 {
+            assert!(once.prepare_runtime(project, &reopened).is_err());
+        }
+        let (receipt, _) = compile_project_bundle_receipt(project, &reopened, Some("top")).unwrap();
+        let runtime = receipt.prepare_runtime(project, &reopened).unwrap();
+        let directive = crate::netlist_preparation::project_veriloga_directive(
+            runtime.source_key(),
+            runtime.module_name(),
+        );
+        let request = WorkerRequest {
+            measurement_references: Default::default(),
+            data_files: Default::default(),
+            id: 71,
+            request: WorkerSimulationRequest::Config(Box::new(WorkerAnalysisConfig::Transient {
+                stop_time: 2e-9,
+                step_time: 0.2e-9,
+                start_time: 0.0,
+                max_timestep: None,
+                uic: false,
+            })),
+            netlist: format!("* roots\n{directive}\nx1 q top\nr1 q 0 1k\n.end\n"),
+            source_path: None,
+            project_veriloga_runtimes: crate::veriloga::PreparedVerilogARuntimeSet::try_new(vec![
+                runtime,
+            ])
+            .unwrap(),
+            dependencies: Default::default(),
+            environment: None,
+            stream_transient_samples: false,
+            execution_limits: rspice_core::ResourceLimits::default(),
+            transient_states: Default::default(),
+            hdl_run_files: Default::default(),
+        };
+        let mut transport = WorkerRequestTransport::from_request(request).unwrap();
+        transport.request =
+            serde_json::from_slice(&serde_json::to_vec(&transport.request).unwrap()).unwrap();
+        let request = transport.into_request().unwrap();
+        let result = worker_response_from_request(request).into_result().unwrap();
+        let SimulationResult::Transient { events, .. } = result else {
+            panic!("a transient run");
+        };
+        let q = events
+            .digital
+            .iter()
+            .find(|trace| trace.node_name == "Q")
+            .unwrap();
+        assert_eq!(q.points.last().unwrap().value_code, expected, "{second}");
+    }
+}

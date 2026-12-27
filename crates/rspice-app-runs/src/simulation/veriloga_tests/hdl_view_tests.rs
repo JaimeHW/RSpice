@@ -60,6 +60,17 @@ fn add_source_cell(
     root: &str,
     source: &str,
 ) -> CellViewRef {
+    add_cell_bundle(state, cell, view_type, |owner| {
+        ProjectSourceBundle::try_new(owner, root, source, [], []).expect("a cell-view source")
+    })
+}
+
+fn add_cell_bundle(
+    state: &mut RunTestHost,
+    cell: &str,
+    view_type: ViewType,
+    bundle: impl FnOnce(ProjectSourceOwner) -> ProjectSourceBundle,
+) -> CellViewRef {
     if state.model.library_manager.get_library(LIBRARY).is_none() {
         state
             .model
@@ -78,14 +89,7 @@ fn add_source_cell(
         .get_library_mut(LIBRARY)
         .expect("the library")
         .add_cell(library_cell);
-    let bundle = ProjectSourceBundle::try_new(
-        ProjectSourceOwner::cell_view(reference.clone()),
-        root,
-        source,
-        [],
-        [],
-    )
-    .expect("a cell-view source");
+    let bundle = bundle(ProjectSourceOwner::cell_view(reference.clone()));
     state
         .model
         .workspace
@@ -274,6 +278,10 @@ fn transient(state: &mut RunTestHost, stop: &str) {
 fn design() -> RunTestHost {
     let mut state = RunTestHost::default();
     let blink = add_source_cell(&mut state, "blink", ViewType::Verilog, "blink.v", BLINK);
+    loaded_blink(state, blink)
+}
+
+fn loaded_blink(mut state: RunTestHost, blink: CellViewRef) -> RunTestHost {
     let level = add_source_cell(
         &mut state,
         "level",
@@ -719,6 +727,101 @@ fn a_systemverilog_real_nettype_doubler_runs_as_its_hdl_deck_twin() {
         out.at(9e-9),
         twin.deck
     );
+}
+
+#[test]
+fn ordered_unit_reopens_and_cancelling_a_rerun_preserves_the_first_result() {
+    use crate::simulation::controller::test_execution::{MockExportWorkflowIo, wait_until_settled};
+    use rspice_design::project_sources::{ProjectSourceDependency, ProjectSourceFile};
+    use rspice_simulation::project_veriloga::build_profile::{
+        RootLanguage, VerilogABuildProfile, VerilogAUnitRoot,
+    };
+
+    let mut state = RunTestHost::default();
+    let blink = add_cell_bundle(&mut state, "blink", ViewType::SystemVerilog, |owner| {
+        let mut profile = VerilogABuildProfile::starter("blink");
+        let top = "rtl/blink.v";
+        profile.unit_roots = ["pkg/timing.sv", "ip/osc.sv", top]
+            .into_iter()
+            .map(|path| VerilogAUnitRoot {
+                path: path.to_owned(),
+                language: (path == top).then_some(RootLanguage::SystemVerilog),
+            })
+            .collect();
+        let files = [
+            (
+                "pkg/timing.sv",
+                "`timescale 1ns/1ps\npackage timing; localparam int HALF = 5; endpackage\n",
+            ),
+            (
+                "ip/osc.sv",
+                "module osc #(parameter int T=10)(output logic q);\n\
+             initial q=0; always #T q=~q; endmodule\n",
+            ),
+        ];
+        let mut bundle = ProjectSourceBundle::try_new(
+            owner,
+            top,
+            "module blink(output wire q); import timing::*;\n\
+            osc #(.T(HALF)) u(.q(q)); endmodule\n",
+            files.map(|(path, text)| ProjectSourceFile::try_new(path, text).unwrap()),
+            files.map(|(path, _)| ProjectSourceDependency::try_new(top, path).unwrap()),
+        )
+        .unwrap();
+        bundle
+            .add_build_profile_file(
+                top,
+                ProjectSourceFile::try_new(
+                    ".rspice/veriloga-build.toml",
+                    profile.to_toml().unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        bundle
+    });
+    let state = loaded_blink(state, blink);
+    let reopened = super::exit_projects::save_and_reopen(&state, "ordered_unit");
+    drop(state);
+    let mut state = run_generated_batches(reopened, 1);
+    let first = state.model.simulation.active_run().unwrap();
+    assert_eq!(first.lifecycle, SimulationRunLifecycle::Completed);
+    let first_id = first.run_id;
+    let digest = first.analyses[0].result_data_digest();
+    let Some(AnalysisResultPayload::TransientEvents { digital_traces, .. }) =
+        &first.analyses[0].result_payload
+    else {
+        panic!("digital histories from the loaded oscillator");
+    };
+    let d = digital_traces
+        .iter()
+        .find(|trace| trace.node_name == "D")
+        .unwrap();
+    assert_eq!(d.points[1].value_code, 1);
+    assert!((d.points[1].time_s - 5e-9).abs() < 1e-15);
+
+    // Cancel after the worker finished but before its result was polled.
+    let mut controller = SimulationController::new();
+    controller.preflight_run_set(&state).unwrap();
+    controller.start_simulation(&mut state);
+    wait_until_settled(&controller);
+    let cancelled = state.model.simulation.request_abort_active_run().unwrap();
+    controller.update(&mut state, &MockExportWorkflowIo::default());
+    let history = &state.model.simulation.retained;
+    let aborted = history.run_by_stable_id(cancelled.run_id).unwrap();
+    assert_eq!(aborted.lifecycle, SimulationRunLifecycle::Aborted);
+    assert_ne!(cancelled.run_id, first_id);
+    assert!(!aborted.success);
+    // A stopped transient may retain a prefix under the current save policy.
+    assert!(
+        aborted
+            .analyses
+            .iter()
+            .all(|a| !a.success && !a.is_live_partial())
+    );
+    let kept = history.run_by_stable_id(first_id).unwrap();
+    assert_eq!(kept.lifecycle, SimulationRunLifecycle::Completed);
+    assert_eq!(kept.analyses[0].result_data_digest(), digest);
 }
 
 /// A purely digital Verilog module and a Verilog-AMS module, placed from
