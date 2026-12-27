@@ -1284,6 +1284,7 @@ mod tests {
             idtmod_origins: std::ptr::null_mut(),
             state_integration: std::ptr::null(),
             gear_derivatives: std::ptr::null(),
+            timer_accepted_time: 0.0,
             evaluation_state_inputs: std::ptr::null(),
             evaluation_state_inputs_len: 0,
             analog_occurrences: std::ptr::null_mut(),

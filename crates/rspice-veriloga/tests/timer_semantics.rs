@@ -1,4 +1,4 @@
-use rspice_veriloga::device::VerilogADevice;
+use rspice_veriloga::device::{VerilogADevice, VerilogADeviceCheckpoint};
 
 mod support;
 
@@ -51,6 +51,62 @@ endmodule
         1.0_f64.to_bits(),
         "the accepted one-shot event must not repeat"
     );
+}
+
+#[test]
+fn a_long_step_keeps_the_exact_open_timer_endpoint_after_restart() {
+    let model = DeviceFixture::compile(
+        r#"
+module narrow_timer(p,n);
+    inout p,n; electrical p,n; real ticks;
+    analog begin
+        @(timer(1e-9)) ticks = ticks + 1;
+        I(p,n) <+ ticks;
+    end
+endmodule
+"#,
+    );
+    let edge = 1e-9;
+    for end in [1.0, 1e8] {
+        let mut device = model.device("A", &[1, 0]);
+        evaluate(&mut device, 0.0, 0.0);
+        device.advance_state();
+        // This wide first interval legitimately contains the event. Reject
+        // the trial and land on the breakpoint instead.
+        evaluate(&mut device, end, end);
+        evaluate(&mut device, edge, edge);
+        device.advance_state();
+        assert_eq!(device.variable("ticks"), Some(1.0));
+        let saved = device.checkpoint_state().unwrap();
+        let decoded = VerilogADeviceCheckpoint::from_words(
+            saved.instance_name.clone(),
+            saved.model_name.clone(),
+            saved.source_digest.clone(),
+            saved.shape_identity.clone(),
+            &saved.to_words(),
+        )
+        .unwrap();
+        let mut resumed = model.device("A", &[1, 0]);
+        resumed.validate_checkpoint_state(&decoded).unwrap();
+        resumed.apply_validated_checkpoint_state(&decoded);
+        for mut current in [device, resumed] {
+            // Subtracting the width from end recovers a value below edge,
+            // even zero for the longer interval.
+            assert!(end - (end - edge) < edge);
+            for _ in 0..2 {
+                evaluate(&mut current, end, end - edge);
+            }
+            current.advance_state();
+            assert_eq!(current.variable("ticks"), Some(1.0));
+        }
+
+        let mut first = model.device("A", &[1, 0]);
+        evaluate(&mut first, 0.0, 0.0);
+        first.advance_state();
+        evaluate(&mut first, end, end);
+        first.advance_state();
+        assert_eq!(first.variable("ticks"), Some(1.0));
+    }
 }
 
 #[test]

@@ -2013,6 +2013,7 @@ impl<'a> Vm<'a> {
                     enable,
                     self.context.time,
                     self.context.timestep(),
+                    self.context.timer_accepted_time,
                 );
                 if let Some(next_event) = next_event {
                     self.context.request_timer_event(next_event);

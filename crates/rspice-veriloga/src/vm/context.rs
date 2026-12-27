@@ -594,6 +594,9 @@ pub struct VmContext {
     pub zi_filters: Vec<crate::zfilter::ZiFilter>,
     /// Earliest absolute timer event requested during the latest evaluation.
     pub(crate) timer_event_bound: f64,
+    /// Exact open endpoint of the next timer interval. Recovered from the
+    /// accepted checkpoint time, never advanced by a speculative evaluation.
+    pub(crate) timer_accepted_time: f64,
     /// Whether this evaluation defers the analog events it finds
     /// ([`EVENT_DEFER`]), whether it found one ([`EVENT_DEFERRED`]), and
     /// whether it reads the operators already solved at this point ([`EVENT_SAMPLE`]).
@@ -692,6 +695,7 @@ impl Clone for VmContext {
             multiplicity,
             zi_filters,
             timer_event_bound,
+            timer_accepted_time,
             event_deferral,
             event_pass,
             event_lane_after,
@@ -758,6 +762,7 @@ impl Clone for VmContext {
             multiplicity: multiplicity.clone(),
             zi_filters: zi_filters.clone(),
             timer_event_bound: timer_event_bound.clone(),
+            timer_accepted_time: timer_accepted_time.clone(),
             event_deferral: event_deferral.clone(),
             event_pass: event_pass.clone(),
             event_lane_after: event_lane_after.clone(),
@@ -827,6 +832,7 @@ impl Clone for VmContext {
             multiplicity,
             zi_filters,
             timer_event_bound,
+            timer_accepted_time,
             event_deferral,
             event_pass,
             event_lane_after,
@@ -901,6 +907,7 @@ impl Clone for VmContext {
         self.multiplicity.clone_from(multiplicity);
         self.zi_filters.clone_from(zi_filters);
         self.timer_event_bound.clone_from(timer_event_bound);
+        self.timer_accepted_time.clone_from(timer_accepted_time);
         self.event_deferral.clone_from(event_deferral);
         self.event_pass.clone_from(event_pass);
         self.event_lane_after.clone_from(event_lane_after);
@@ -1036,6 +1043,7 @@ impl Default for VmContext {
             multiplicity: 1.0,
             zi_filters: Vec::new(),
             timer_event_bound: f64::INFINITY,
+            timer_accepted_time: 0.0,
             event_deferral: 0,
             event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
@@ -1353,6 +1361,7 @@ impl VmContext {
             multiplicity: 1.0,
             zi_filters: Vec::new(),
             timer_event_bound: f64::INFINITY,
+            timer_accepted_time: 0.0,
             event_deferral: 0,
             event_pass: EventPass::Ordinary,
             event_lane_after: Vec::new(),
@@ -1858,6 +1867,7 @@ impl VmContext {
         self.event_newton_retry = None;
         let arrival = self.delay_step_arrives();
         self.accepted_event_step = (lane_stepped || arrival).then_some(time);
+        self.timer_accepted_time = time;
         self.apply_event_integrals();
         for index in 0..self.state_candidate_valid.len() {
             match self.state_candidate_valid[index] {
@@ -2371,6 +2381,7 @@ impl VmContext {
         self.analysis_initial_step = false;
         self.analysis_final_step = false;
         self.timer_event_bound = checkpoint.timer_event_bound.unwrap_or(f64::INFINITY);
+        self.timer_accepted_time = checkpoint.time;
         self.accepted_event_step = checkpoint.accepted_event_step;
         self.event_newton_retry = None;
         self.event_lane_after.clear();
@@ -2452,6 +2463,7 @@ impl VmContext {
         self.analysis_initial_step = false;
         self.analysis_final_step = false;
         self.timer_event_bound = f64::INFINITY;
+        self.timer_accepted_time = 0.0;
         self.accepted_event_step = None;
         self.event_newton_retry = None;
         self.event_lane_after.clear();
@@ -2957,6 +2969,7 @@ impl VmContext {
         lanes(self) == lanes(image)
             && self.state_initialized == image.state_initialized
             && self.accepted_event_step == image.accepted_event_step
+            && self.timer_accepted_time == image.timer_accepted_time
             && self.temperature.to_bits() == image.temperature.to_bits()
             && self.multiplicity.to_bits() == image.multiplicity.to_bits()
             && self.integration.active

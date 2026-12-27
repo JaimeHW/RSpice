@@ -459,6 +459,27 @@ pub fn evaluate_generated_last_crossing(
     Ok(candidate)
 }
 
+/// Evaluate a timer when only the trial endpoint and step width are known.
+/// Callers retaining the accepted time should use [`evaluate_generated_timer_since`].
+pub fn evaluate_generated_timer(
+    start_time: Value,
+    period: Value,
+    time_tol: Value,
+    enable: Value,
+    current_time: Value,
+    timestep: Value,
+) -> (bool, Option<Value>) {
+    evaluate_generated_timer_since(
+        start_time,
+        period,
+        time_tol,
+        enable,
+        current_time,
+        timestep,
+        0.0,
+    )
+}
+
 /// Evaluate a timer from its current arguments and the accepted lower endpoint.
 /// Request the exact nominal breakpoint, which is inside every permitted
 /// time_tol. Coalescing early would require a separate consumed occurrence
@@ -467,13 +488,14 @@ pub fn evaluate_generated_last_crossing(
 /// The interval is open on the accepted side and closed on the trial side.
 /// Newton retries and restarts can therefore reconstruct the same occurrence
 /// without mutating or checkpointing a second copy of the schedule.
-pub fn evaluate_generated_timer(
+pub fn evaluate_generated_timer_since(
     start_time: Value,
     period: Value,
     time_tol: Value,
     enable: Value,
     current_time: Value,
     timestep: Value,
+    accepted_time: Value,
 ) -> (bool, Option<Value>) {
     if !start_time.is_finite()
         || !period.is_finite()
@@ -509,10 +531,17 @@ pub fn evaluate_generated_timer(
     // one-ULP step. Never let it span adjacent periodic occurrences.
     let endpoint = |time: Value| {
         let roundoff = 16.0 * Value::EPSILON * time.abs();
-        time + if period > 0.0 {
-            roundoff.min(0.25 * period)
+        if period <= 0.0 {
+            return time + roundoff;
+        }
+        let cap = 0.25 * period;
+        let upper = time + roundoff.min(cap);
+        // Rounding up can otherwise consume the next distinct occurrence
+        // where the spacing between representable times doubles.
+        if upper - time > cap {
+            upper.next_down()
         } else {
-            roundoff
+            upper
         }
     };
     let horizon = endpoint(current_time);
@@ -521,9 +550,12 @@ pub fn evaluate_generated_timer(
     }
     let (event, next) = if period > 0.0 {
         let mut cycle = ((horizon - start_time) / period).floor();
-        // A nearly integral quotient can round up across the breakpoint.
+        // Either arithmetic direction can round across a breakpoint. Compare
+        // in the same order used to advertise the nominal time to the solver.
         if start_time + cycle * period > horizon {
             cycle -= 1.0;
+        } else if start_time + (cycle + 1.0) * period <= horizon {
+            cycle += 1.0;
         }
         let next = start_time + (cycle + 1.0) * period;
         (
@@ -534,17 +566,25 @@ pub fn evaluate_generated_timer(
         // Verilog-AMS 2.4 section 5.10.3.3 specifies one shot for period <= 0.
         (start_time, None)
     };
-    // The ABI carries dt = round(now - accepted), not accepted itself.
-    // A long step can lose many ulps of a small accepted time. Bound the
-    // open endpoint by the half-ulp of dt that rounding could have lost.
-    // A full first step (dt == now) still starts at exactly zero.
-    let mut accepted = current_time - timestep;
-    if accepted > 0.0 && accepted < timestep {
-        accepted += 0.5 * (timestep - timestep.next_down());
-    }
+    // A wide interval can lose the lower endpoint completely on subtraction.
+    // Use its saved value for both ways a solver constructs a step (t+h or
+    // end-t). Standalone evaluations may supply a different interval.
+    let lower =
+        if current_time - accepted_time == timestep || accepted_time + timestep == current_time {
+            accepted_time
+        } else {
+            // Width-only callers can lose many ulps of a small accepted
+            // time. Bound the open endpoint by half a timestep ulp. A
+            // full first step (dt == now) still starts at exactly zero.
+            let mut inferred = current_time - timestep;
+            if inferred > 0.0 && inferred < timestep {
+                inferred += 0.5 * (timestep - timestep.next_down());
+            }
+            inferred
+        };
     let fired = event >= 0.0
         && event <= horizon
-        && (event > endpoint(accepted) || (current_time == 0.0 && event == 0.0));
+        && (event > endpoint(lower) || (current_time == 0.0 && event == 0.0));
     (fired, next)
 }
 
@@ -613,6 +653,27 @@ mod tests {
         assert_eq!(timer(1.0, 0.25, 1.0, 1.7, 0.1), (false, Some(1.75)));
         assert_eq!(timer(1.8, -1.0, 1.0, 1.75, 0.05), (false, Some(1.8)));
         assert_eq!(timer(1.8, -1.0, 1.0, 1.8, 0.05), (true, None));
+    }
+
+    #[test]
+    fn timer_fires_on_each_of_its_own_distinct_breakpoints_at_large_offsets() {
+        for (start, period) in [
+            (10.0, 2.2e-15),
+            (1.0 - 32.0 * f64::EPSILON, 1.01 * f64::EPSILON),
+        ] {
+            let mut previous = 0.0;
+            for k in 0..100 {
+                let now = start + period * f64::from(k);
+                let next = start + period * f64::from(k + 1);
+                assert!(previous < now && now < next);
+                assert_eq!(
+                    evaluate_generated_timer(start, period, 0.0, 1.0, now, now - previous),
+                    (true, Some(next)),
+                    "timer breakpoint {k}"
+                );
+                previous = now;
+            }
+        }
     }
 
     #[test]

@@ -192,8 +192,8 @@ impl std::str::FromStr for LimexpMode {
 pub use event_control::{
     CrossingAccepted, CrossingDecision, CrossingRule, GeneratedCheckpointLaneDescriptor,
     GeneratedCheckpointLaneType, GeneratedCrossState, GeneratedEventControlError, decide_crossing,
-    evaluate_generated_last_crossing, evaluate_generated_timer, generated_crossing_time_between,
-    validate_generated_cross_state,
+    evaluate_generated_last_crossing, evaluate_generated_timer, evaluate_generated_timer_since,
+    generated_crossing_time_between, validate_generated_cross_state,
 };
 
 pub type Value = f64;

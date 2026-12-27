@@ -52,7 +52,9 @@ use std::sync::OnceLock;
 /// Version 21 rounds dynamic indices once and adds a remainder quotient call.
 /// Version 22 separates authored rates from compact terminal histories.
 /// Version 23 carries independent resistive and reactive Jacobian dependencies.
-const STORED_IMAGE_FORMAT: u32 = 23;
+/// Version 24 publishes resettable integral inputs and passes the accepted
+/// timer endpoint through the evaluation context.
+const STORED_IMAGE_FORMAT: u32 = 24;
 
 /// A compiled native image another process can install.
 ///

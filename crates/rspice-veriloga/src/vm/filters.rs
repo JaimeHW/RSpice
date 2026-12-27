@@ -20,7 +20,7 @@ pub use rspice_veriloga_runtime::transport_delay::{
 
 /// Evaluate a Verilog-A timer and return both its event level (1 or 0) and the
 /// next absolute event time that the transient stepper must not skip, by the
-/// rules of [`rspice_veriloga_runtime::evaluate_generated_timer`].
+/// rules of [`rspice_veriloga_runtime::evaluate_generated_timer_since`].
 pub(crate) fn timer_event_evaluation(
     start_time: f64,
     period: f64,
@@ -28,14 +28,16 @@ pub(crate) fn timer_event_evaluation(
     enable: f64,
     current_time: f64,
     timestep: f64,
+    accepted_time: f64,
 ) -> (f64, Option<f64>) {
-    let (fired, next_event) = rspice_veriloga_runtime::evaluate_generated_timer(
+    let (fired, next_event) = rspice_veriloga_runtime::evaluate_generated_timer_since(
         start_time,
         period,
         time_tol,
         enable,
         current_time,
         timestep,
+        accepted_time,
     );
     (if fired { 1.0 } else { 0.0 }, next_event)
 }
@@ -53,20 +55,20 @@ mod tests {
     #[test]
     fn one_shot_timer_fires_once_and_requests_its_timepoint() {
         assert_eq!(
-            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
             (0.0, Some(1.0))
         );
         assert_eq!(
-            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0),
             (1.0, None)
         );
         assert_eq!(
-            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0),
             (1.0, None),
             "repeated Newton evaluations must see the same event"
         );
         assert_eq!(
-            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 1.1, 0.1),
+            timer_event_evaluation(1.0, 0.0, 0.0, 1.0, 1.1, 0.1, 1.0),
             (0.0, None),
             "an accepted event must not fire again at the next step"
         );
@@ -75,11 +77,11 @@ mod tests {
     #[test]
     fn periodic_timer_reports_each_next_breakpoint() {
         assert_eq!(
-            timer_event_evaluation(1.0, 0.5, 0.0, 1.0, 1.0, 1.0),
+            timer_event_evaluation(1.0, 0.5, 0.0, 1.0, 1.0, 1.0, 0.0),
             (1.0, Some(1.5))
         );
         assert_eq!(
-            timer_event_evaluation(1.0, 0.5, 0.0, 1.0, 1.5, 0.5),
+            timer_event_evaluation(1.0, 0.5, 0.0, 1.0, 1.5, 0.5, 1.0),
             (1.0, Some(2.0))
         );
     }
@@ -87,15 +89,15 @@ mod tests {
     #[test]
     fn disabled_and_invalid_timers_do_not_fire_or_schedule() {
         assert_eq!(
-            timer_event_evaluation(1.0, 0.5, 0.0, 0.0, 0.0, 0.0),
+            timer_event_evaluation(1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0),
             (0.0, None)
         );
         assert_eq!(
-            timer_event_evaluation(1.0, -0.5, 0.0, 1.0, 0.0, 0.0),
+            timer_event_evaluation(1.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0),
             (0.0, Some(1.0))
         );
         assert_eq!(
-            timer_event_evaluation(1.0, f64::NAN, 0.0, 1.0, 0.0, 0.0),
+            timer_event_evaluation(1.0, f64::NAN, 0.0, 1.0, 0.0, 0.0, 0.0),
             (0.0, None)
         );
     }
