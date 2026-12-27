@@ -23,7 +23,7 @@ use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
 use crate::derivative_rules::{
-    Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
+    Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
 };
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
@@ -854,6 +854,36 @@ impl<'a> NativeLoweringLimits<'a> {
         })
     }
 
+    fn arithmetic(kind: &HirExprKind) -> Option<Arithmetic<ExprId>> {
+        Some(match kind {
+            HirExprKind::Binary { op, left, right } => match op.as_str() {
+                "Add" => Arithmetic::Add(*left, *right),
+                "Sub" => Arithmetic::Sub(*left, *right),
+                "Mul" => Arithmetic::Mul(*left, *right),
+                _ => return None,
+            },
+            HirExprKind::Call { name, args } if args.len() == 2 && name == "min" => {
+                Arithmetic::Extreme(Relation::Less, args[0], args[1])
+            }
+            HirExprKind::Call { name, args } if args.len() == 2 && name == "max" => {
+                Arithmetic::Extreme(Relation::Greater, args[0], args[1])
+            }
+            HirExprKind::Number { value: 0.0, .. } => Arithmetic::Zero,
+            _ => return None,
+        })
+    }
+
+    fn same_read(a: Option<&HirExprKind>, b: Option<&HirExprKind>) -> bool {
+        matches!(
+            a,
+            Some(
+                HirExprKind::Identifier { .. }
+                    | HirExprKind::BranchAccess { .. }
+                    | HirExprKind::NamedBranchAccess { .. }
+            )
+        ) && a == b
+    }
+
     // Only use final definitions while lowering equations, never while
     // lowering earlier assignment statements. Key by the resolved slot so
     // a snapshot cannot accidentally use a later assignment to its name.
@@ -1022,51 +1052,12 @@ impl<'a> NativeLoweringLimits<'a> {
                         previous(*else_expr),
                     )
                 }
-                Some(HirExprKind::Call { name, args })
-                    if matches!(name.as_str(), "min" | "max") && args.len() == 2 =>
-                {
-                    let op = if name == "min" {
-                        Relation::Less
-                    } else {
-                        Relation::Greater
-                    };
-                    Selection::extreme(id, op, args[0], args[1], snapshot)
-                }
-                Some(HirExprKind::Binary { op, left, right }) if op == "Mul" => Selection::product(
+                Some(k) if let Some(op) = Self::arithmetic(k) => Selection::arithmetic(
                     id,
-                    *left,
-                    *right,
-                    |id| match kind(id) {
-                        Some(HirExprKind::Binary { op, left, right })
-                            if matches!(op.as_str(), "Add" | "Sub")
-                                && matches!(
-                                    kind(*right),
-                                    Some(HirExprKind::Number { value: 0.0, .. })
-                                ) =>
-                        {
-                            snapshot(*left)
-                        }
-                        Some(HirExprKind::Binary { op, left, right })
-                            if op == "Add"
-                                && matches!(
-                                    kind(*left),
-                                    Some(HirExprKind::Number { value: 0.0, .. })
-                                ) =>
-                        {
-                            snapshot(*right)
-                        }
-                        _ => snapshot(id),
-                    },
-                    |id| match kind(id)? {
-                        HirExprKind::Call { name, args } if args.len() == 2 && name == "min" => {
-                            Some((Relation::Less, args[0], args[1]))
-                        }
-                        HirExprKind::Call { name, args } if args.len() == 2 && name == "max" => {
-                            Some((Relation::Greater, args[0], args[1]))
-                        }
-                        _ => None,
-                    },
-                    |id| matches!(kind(id), Some(HirExprKind::Number { value: 0.0, .. })),
+                    op,
+                    |id| Self::arithmetic(kind(id)?),
+                    previous,
+                    |a, b| Self::same_read(kind(a), kind(b)),
                 ),
                 Some(kind @ HirExprKind::Binary { left, right, .. }) => {
                     Self::comparison(kind, snapshot).map_or_else(
@@ -5284,17 +5275,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     HirExprKind::Binary { op, left, right } if op == "Add" => Some((*left, *right)),
                     _ => None,
                 };
-                let same = |a, b| {
-                    let (Ok(a), Ok(b)) = (self.expression(a), self.expression(b)) else {
-                        return false;
-                    };
-                    matches!(
-                        a.kind,
-                        HirExprKind::Identifier { .. }
-                            | HirExprKind::BranchAccess { .. }
-                            | HirExprKind::NamedBranchAccess { .. }
-                    ) && a.kind == b.kind
-                };
+                let kind = |id| self.expression(id).ok().map(|e| &e.kind);
+                let same = |a, b| NativeLoweringLimits::same_read(kind(a), kind(b));
                 Flat::difference(*left, *right, sum, same, visit)
             }
             HirExprKind::Binary { op, left, right }

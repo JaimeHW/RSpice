@@ -112,7 +112,7 @@ impl<T: Copy> Guard<T> {
                     let (expr, invert) = Self::read(id, &inspect)?;
                     skip ^= invert;
                     match expr {
-                        GuardExpr::Branch(c, y, n) if matches!(inspect(y), Some(GuardExpr::Literal(v)) if v==skip) => {
+                        GuardExpr::Branch(c, y, n) if matches!(inspect(y), Some(GuardExpr::Literal(v)) if v == skip) => {
                             (Self::boolean(c, &inspect)?, Some(n))
                         }
                         GuardExpr::Compare(g) => (g, None),
@@ -154,6 +154,15 @@ pub(crate) enum Condition<T> {
     Test(T),
 }
 
+/// Arithmetic whose operands may need to be captured before a local write.
+pub(crate) enum Arithmetic<T> {
+    Add(T, T),
+    Sub(T, T),
+    Mul(T, T),
+    Extreme(Relation, T, T),
+    Zero,
+}
+
 /// A reaching definition. Capture the retained arm of a guarded write at
 /// that write, even when lowering split an if/else into two assignments.
 #[derive(Debug, Clone, Copy)]
@@ -163,6 +172,12 @@ pub(crate) enum Selection<T> {
     Branch(T, Condition<T>, Condition<T>, Condition<T>),
     ShortCircuit(T, Guard<T>, Guard<T>, bool, T, T),
     Product(T, T, [Option<(T, T)>; 2]),
+    RepeatedAddend {
+        residual: T,
+        repeated: T,
+        clamp: Option<(T, T)>,
+    },
+    Zero,
     Composed(T, Option<T>),
     Extreme(Relation, T, T),
     Indexed(Member<T>, T, Option<T>),
@@ -185,40 +200,36 @@ impl<T: Copy + Eq> Selection<T> {
         }
     }
 
-    /// Retain the operands of t = min(t, limit) before t changes. A
-    /// direct call remains a simple value usable in a later assignment.
-    pub(crate) fn extreme(
+    /// Capture operands at the assignment, including the strict zero arm
+    /// of a nested max(local,0). A prior Extreme already contains the old
+    /// operands and must never be rebound through the current locals.
+    pub(crate) fn arithmetic(
         expr: T,
-        op: Relation,
-        left: T,
-        right: T,
-        snapshot: impl Fn(T) -> T,
+        op: Arithmetic<T>,
+        read: impl Fn(T) -> Option<Arithmetic<T>>,
+        previous: impl Fn(T) -> Option<Self>,
+        same: impl Fn(T, T) -> bool,
     ) -> Self {
-        let (a, b) = (snapshot(left), snapshot(right));
-        if a == left && b == right {
-            Self::Value(expr)
-        } else {
-            Self::Extreme(op, a, b)
-        }
-    }
-
-    pub(crate) fn product(
-        expr: T,
-        left: T,
-        right: T,
-        snapshot: impl Fn(T) -> T,
-        extreme: impl Fn(T) -> Option<(Relation, T, T)>,
-        zero: impl Fn(T) -> bool,
-    ) -> Self {
-        // A nested max(local,0) can cease to be replayable immediately
-        // after this write. Capture its strict zero arm now, before a
-        // later write to the local. Never rebind an older copied RHS.
-        let clamp = |operand| {
-            let (op, x, y) = extreme(operand)?;
-            let (a, b) = (snapshot(x), snapshot(y));
-            if (x, y) == (a, b) {
-                return None;
+        use Arithmetic::*;
+        let snapshot = |id| previous(id).and_then(Self::value).unwrap_or(id);
+        let zero = |id| matches!(read(id), Some(Zero));
+        let capture = |id| match read(id) {
+            Some(Add(a, b) | Sub(a, b)) if zero(b) => snapshot(a),
+            Some(Add(a, b)) if zero(a) => snapshot(b),
+            _ => snapshot(id),
+        };
+        let extreme = |id| {
+            if let Some(Self::Extreme(op, a, b)) = previous(id) {
+                return Some((op, a, b));
             }
+            let Extreme(op, x, y) = read(id)? else {
+                return None;
+            };
+            let (a, b) = (capture(x), capture(y));
+            ((x, y) != (a, b)).then_some((op, a, b))
+        };
+        let clamp = |id| {
+            let (op, a, b) = extreme(id)?;
             let (v, z) = if zero(a) {
                 (b, a)
             } else if zero(b) {
@@ -232,12 +243,65 @@ impl<T: Copy + Eq> Selection<T> {
                 (z, v)
             })
         };
-        let clamps = [clamp(left), clamp(right)];
-        let (a, b) = (snapshot(left), snapshot(right));
-        if (a, b) == (left, right) && clamps == [None, None] {
-            Self::Value(expr)
-        } else {
-            Self::Product(a, b, clamps)
+        let cancelled = |id| match read(id) {
+            Some(Sub(a, b)) if same(a, b) => Some(previous(a).is_some()),
+            _ if matches!(previous(id), Some(Self::Zero)) => Some(true),
+            _ => None,
+        };
+        match op {
+            Zero => Self::Value(expr),
+            Extreme(op, x, y) => {
+                let (a, b) = (snapshot(x), snapshot(y));
+                if (a, b) == (x, y) {
+                    Self::Value(expr)
+                } else {
+                    Self::Extreme(op, a, b)
+                }
+            }
+            Mul(left, right) => {
+                let clamps = [clamp(left), clamp(right)];
+                let (a, b) = (capture(left), capture(right));
+                if (a, b) == (left, right) && clamps == [None, None] {
+                    Self::Value(expr)
+                } else {
+                    Self::Product(a, b, clamps)
+                }
+            }
+            Sub(a, b) if same(a, b) && previous(a).is_some() => Self::Zero,
+            Sub(left, right)
+                if let Some(Add(a, b)) = read(left)
+                    && let Some(x) = repeated_addend(a, b, right, &same) =>
+            {
+                let (residual, repeated) = (snapshot(x), snapshot(right));
+                let clamp = clamp(x);
+                if (residual, repeated) == (x, right)
+                    && clamp.is_none()
+                    && previous(right).is_none()
+                {
+                    Self::Value(expr)
+                } else {
+                    Self::RepeatedAddend {
+                        residual,
+                        repeated,
+                        clamp,
+                    }
+                }
+            }
+            Add(a, b)
+                if let Some((x, mutable)) = cancelled(a)
+                    .map(|m| (b, m))
+                    .or_else(|| cancelled(b).map(|m| (a, m))) =>
+            {
+                if let Some((op, l, r)) = extreme(x) {
+                    Self::Extreme(op, l, r)
+                } else if mutable {
+                    Self::Composed(snapshot(x), None)
+                } else {
+                    // Keep a replayable expression available to later writes.
+                    Self::composed(expr, a, Some(b), snapshot)
+                }
+            }
+            Add(a, b) | Sub(a, b) => Self::composed(expr, a, Some(b), snapshot),
         }
     }
 
@@ -351,6 +415,23 @@ impl<T: Copy + Eq> Selection<T> {
                 };
                 proof.either(same)
             }
+            Self::Zero => Flat::Always,
+            Self::RepeatedAddend {
+                residual,
+                repeated,
+                clamp,
+            } => {
+                let proof =
+                    Flat::subtraction(residual, repeated, true, |v| operand(v, axis, budget))?;
+                if let Some((x, y)) = clamp
+                    && stable(x, budget)?
+                    && stable(y, budget)?
+                {
+                    proof.either(Flat::Less(x, y))
+                } else {
+                    proof
+                }
+            }
             Self::Product(a, b, clamps) => {
                 let mut proof = Flat::try_product(a, b, axis, |v, dir| operand(v, dir, budget))?;
                 for (x, y) in clamps.into_iter().flatten() {
@@ -391,6 +472,16 @@ impl<T: Copy + Eq> Selection<T> {
                 ))
             }
         })
+    }
+}
+
+fn repeated_addend<T: Copy>(a: T, b: T, repeated: T, same: impl Fn(T, T) -> bool) -> Option<T> {
+    if same(b, repeated) {
+        Some(a)
+    } else if same(a, repeated) {
+        Some(b)
+    } else {
+        None
     }
 }
 
@@ -446,7 +537,7 @@ impl<T> Flat<T> {
         right: T,
         sum: Option<(T, T)>,
         same: impl Fn(T, T) -> bool,
-        mut visit: impl FnMut(T) -> Result<Self, E>,
+        visit: impl FnMut(T) -> Result<Self, E>,
     ) -> Result<Self, E>
     where
         T: Copy,
@@ -454,19 +545,28 @@ impl<T> Flat<T> {
         if same(left, right) {
             return Ok(Self::Always);
         }
-        let residual = match sum {
-            Some((a, b)) if same(b, right) => Some(a),
-            Some((a, b)) if same(a, right) => Some(b),
-            _ => None,
-        };
-        let a = visit(residual.unwrap_or(left))?;
+        let residual = sum.and_then(|(a, b)| repeated_addend(a, b, right, same));
+        Self::subtraction(residual.unwrap_or(left), right, residual.is_some(), visit)
+    }
+
+    fn subtraction<E>(
+        left: T,
+        right: T,
+        repeated: bool,
+        mut visit: impl FnMut(T) -> Result<Self, E>,
+    ) -> Result<Self, E>
+    where
+        T: Copy,
+    {
+        let a = visit(left)?;
         if matches!(a, Self::Never) {
             return Ok(a);
         }
         let b = visit(right)?;
-        Ok(a.both(match residual {
-            Some(x) => b.either(Self::Zero(x)),
-            None => b,
+        Ok(a.both(if repeated {
+            b.either(Self::Zero(left))
+        } else {
+            b
         }))
     }
 

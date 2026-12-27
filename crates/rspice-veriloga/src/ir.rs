@@ -2362,7 +2362,7 @@ impl DeviceIR {
 pub mod autodiff {
     use super::*;
     use crate::derivative_rules::{
-        Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
+        Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
     };
     use crate::ir::arena::{rewrite, visit};
     use std::collections::{BTreeSet, HashMap, HashSet};
@@ -3409,6 +3409,35 @@ pub mod autodiff {
         })
     }
 
+    fn arithmetic(arena: &ExprArena, id: NodeId) -> Option<Arithmetic<NodeId>> {
+        Some(match *arena.node(id) {
+            Node::Binary(BinaryOp::Add, a, b) => Arithmetic::Add(a, b),
+            Node::Binary(BinaryOp::Sub, a, b) => Arithmetic::Sub(a, b),
+            Node::Binary(BinaryOp::Mul, a, b) => Arithmetic::Mul(a, b),
+            Node::Call {
+                func: IrFunction::Min,
+                a: Some(a),
+                b: Some(b),
+                ..
+            } => Arithmetic::Extreme(Relation::Less, a, b),
+            Node::Call {
+                func: IrFunction::Max,
+                a: Some(a),
+                b: Some(b),
+                ..
+            } => Arithmetic::Extreme(Relation::Greater, a, b),
+            Node::Const(0.0) => Arithmetic::Zero,
+            _ => return None,
+        })
+    }
+
+    fn same_read(arena: &ExprArena, a: NodeId, b: NodeId) -> bool {
+        matches!(
+            arena.node(a),
+            Node::Voltage(..) | Node::BranchCurrent(_) | Node::Var(_)
+        ) && arena.node(a) == arena.node(b)
+    }
+
     /// Bind the untaken arm and subscript at the time of the assignment.
     /// Dynamic writes with an unknown index invalidate all candidate slots.
     fn record_selection(
@@ -3497,52 +3526,12 @@ pub mod autodiff {
                     reaching(arena, reads, no),
                 )
             }
-            Node::Call {
-                func: func @ (IrFunction::Min | IrFunction::Max),
-                a: Some(l),
-                b: Some(r),
-                ..
-            } => {
-                let op = if matches!(func, IrFunction::Min) {
-                    Relation::Less
-                } else {
-                    Relation::Greater
-                };
-                Selection::extreme(expr, op, l, r, |id| snapshot(arena, reads, id))
-            }
-            Node::Binary(BinaryOp::Mul, l, r) => Selection::product(
+            _ if let Some(op) = arithmetic(arena, expr) => Selection::arithmetic(
                 expr,
-                l,
-                r,
-                |id| match *arena.node(id) {
-                    Node::Binary(BinaryOp::Add | BinaryOp::Sub, a, b)
-                        if matches!(arena.node(b), Node::Const(0.0)) =>
-                    {
-                        capture(a)
-                    }
-                    Node::Binary(BinaryOp::Add, a, b)
-                        if matches!(arena.node(a), Node::Const(0.0)) =>
-                    {
-                        capture(b)
-                    }
-                    _ => capture(id),
-                },
-                |id| match *arena.node(id) {
-                    Node::Call {
-                        func: IrFunction::Min,
-                        a: Some(l),
-                        b: Some(r),
-                        ..
-                    } => Some((Relation::Less, l, r)),
-                    Node::Call {
-                        func: IrFunction::Max,
-                        a: Some(l),
-                        b: Some(r),
-                        ..
-                    } => Some((Relation::Greater, l, r)),
-                    _ => None,
-                },
-                |id| matches!(arena.node(id), Node::Const(0.0)),
+                op,
+                |id| arithmetic(arena, id),
+                |id| reaching(arena, reads, id),
+                |a, b| same_read(arena, a, b),
             ),
             Node::Binary(_, l, r) => comparison(arena, expr, capture).map_or_else(
                 || Selection::composed(expr, l, Some(r), capture),
@@ -5285,12 +5274,7 @@ pub mod autodiff {
                     Node::Binary(BinaryOp::Add, a, b) => Some((a, b)),
                     _ => None,
                 };
-                let same = |a, b| {
-                    matches!(
-                        arena.node(a),
-                        Node::Voltage(..) | Node::BranchCurrent(_) | Node::Var(_)
-                    ) && arena.node(a) == arena.node(b)
-                };
+                let same = |a, b| same_read(arena, a, b);
                 let Ok(proof) = Flat::difference(left, right, sum, same, |v| {
                     Ok::<_, std::convert::Infallible>(visit(v))
                 });
