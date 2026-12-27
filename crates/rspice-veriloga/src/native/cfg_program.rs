@@ -695,11 +695,14 @@ impl Lowerer<'_> {
         definition: &[Option<usize>],
         mut block: usize,
     ) -> Option<usize> {
+        if layout.in_loop[block] {
+            return None;
+        }
         let mut target = None;
         let mut pending = Vec::new();
         while !dominates(&layout.idom, block, layout.exit) {
             let parent = layout.idom[block]?;
-            if parent == block || layout.in_loop[block] || layout.in_loop[parent] {
+            if parent == block {
                 return None;
             }
             if let CfgTerminator::Branch { condition, .. } = self.function.blocks[parent].terminator
@@ -802,6 +805,21 @@ impl Lowerer<'_> {
                 };
                 let target = if let Some(arm) = gate {
                     if arm == index {
+                        continue;
+                    }
+                    // A fixed arm may start at a loop header. A history write
+                    // after the loop must never move into the loop. Preserve
+                    // the existing proof that its inputs are independent of
+                    // loop-carried values, then leave the write at its site.
+                    if layout.in_loop[arm] {
+                        let parent = layout.idom[arm].expect("a fixed arm has a branch parent");
+                        self.speculation_cone(
+                            layout,
+                            &definition,
+                            instruction.result,
+                            parent,
+                            &mut merges,
+                        )?;
                         continue;
                     }
                     arm

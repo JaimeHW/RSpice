@@ -2757,8 +2757,6 @@ endmodule
 
     #[test]
     fn fixed_integrator_guards_protect_invalid_operands_in_both_plans() {
-        use crate::device::VerilogADevice;
-
         for body in [
             "I(p)<+ (on ? idtmod(V(p),0.25,m) : 0);",
             "I(p)<+ (!on ? 0 : idt(sqrt(V(p)),0));",
@@ -2773,33 +2771,77 @@ endmodule
              y=idtmod(x,0.25,m); end else y=0; I(p)<+y;",
             "if(on && rev>0) y=idtmod(V(p),0.25,m); else y=0; I(p)<+y;",
         ] {
-            for tail in ["", r#"I(q)<+$limit(V(q),"pnjlim",0.026,0.65);"#] {
-                let (model, artifact) = compile(&format!(
-                    "module gated(p,q); inout p,q; electrical p,q; real x,y;
-                     parameter integer on=0,rev=1; parameter real m=0;
+            check_fixed_integrator_guard(body, "", true);
+        }
+    }
+
+    #[test]
+    fn unrelated_writes_do_not_enable_disabled_integrators() {
+        let counter = "parameter integer n=3; integer i;";
+        let array = "parameter integer idx=0; real a[0:1];";
+        for (declarations, body) in [
+            (
+                counter,
+                "x=0; if(on) begin for(i=0;i<n;i=i+1) x=x+V(p);
+             y=idtmod(V(p),0.25,m); end else y=0; I(p)<+x+y;",
+            ),
+            (
+                counter,
+                "x=0; if(on) begin for(i=0;i<n;i=i+1) x=x+V(p);
+             y=idtmod(x,0.25,m); end else y=0; I(p)<+y;",
+            ),
+            (
+                array,
+                "if(on) begin a[idx]=V(p); y=idtmod(a[idx],0.25,m); end else y=0; I(p)<+y;",
+            ),
+            (
+                array,
+                "a[idx]=0; if(on) a[idx]=idtmod(V(p),0.25,m); I(p)<+a[idx];",
+            ),
+            (
+                "",
+                r#"if(on) begin $strobe("hello"); y=idtmod(V(p),0.25,m); end else y=0; I(p)<+y;"#,
+            ),
+            (
+                "",
+                "if(on) begin if(rev) y=idtmod(V(p),0.25,m); else y=0; end else y=0; I(p)<+y;",
+            ),
+        ] {
+            check_fixed_integrator_guard(body, declarations, false);
+        }
+    }
+
+    fn check_fixed_integrator_guard(body: &str, declarations: &str, require_cfg: bool) {
+        use crate::device::VerilogADevice;
+
+        for tail in ["", r#"I(q)<+$limit(V(q),"pnjlim",0.026,0.65);"#] {
+            let (model, artifact) = compile(&format!(
+                "module gated(p,q); inout p,q; electrical p,q; real x,y;
+                     parameter integer on=0,rev=1; parameter real m=0; {declarations}
                      analog begin {body} {tail} end endmodule"
-                ));
-                let (_, refusal) = build_default_model_plan_reported(&model, &artifact).unwrap();
+            ));
+            let (_, refusal) = build_default_model_plan_reported(&model, &artifact).unwrap();
+            if require_cfg || !tail.is_empty() {
                 assert_eq!(refusal.is_some(), !tail.is_empty(), "{body}: {refusal:?}");
-                for on in [false, true] {
-                    let mut device = VerilogADevice::try_new_with_canonical_ir(
-                        "GATE",
-                        model.clone(),
-                        &artifact,
-                        &[1, 2],
-                    )
-                    .unwrap();
-                    assert!(device.is_using_native());
-                    assert!(device.set_parameter("on", f64::from(on)));
-                    device.try_begin_analysis(1).unwrap();
-                    let result = device.try_small_signal_model(&[-1., 0.]);
-                    assert_eq!(
-                        result.is_err(),
-                        on,
-                        "{body} {tail}, on={on}: {:?}",
-                        result.err()
-                    );
-                }
+            }
+            for on in [false, true] {
+                let mut device = VerilogADevice::try_new_with_canonical_ir(
+                    "GATE",
+                    model.clone(),
+                    &artifact,
+                    &[1, 2],
+                )
+                .unwrap();
+                assert!(device.is_using_native());
+                assert!(device.set_parameter("on", f64::from(on)));
+                device.try_begin_analysis(1).unwrap();
+                let result = device.try_small_signal_model(&[-1., 0.]);
+                assert_eq!(
+                    result.is_err(),
+                    on,
+                    "{body} {tail}, on={on}: {:?}",
+                    result.err()
+                );
             }
         }
     }

@@ -2993,7 +2993,7 @@ impl NativeProgram {
         &self.ops
     }
 
-    pub(super) fn mark_fixed_guard_reads(&mut self, fixed: &std::collections::HashSet<usize>) {
+    pub(super) fn mark_fixed_guard_reads(&mut self, fixed: &std::collections::BTreeSet<usize>) {
         if !self.ops.iter().any(|op| {
             matches!(
                 op,

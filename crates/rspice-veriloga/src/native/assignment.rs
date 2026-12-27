@@ -7,7 +7,7 @@
 #![cfg_attr(not(feature = "native"), allow(dead_code))]
 
 use super::expr::{NativeOp, NativeProgram};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 pub(crate) const MAX_ASSIGNMENT_CHUNK_OPERATIONS: usize = 12 * 1024;
 
 #[derive(Debug)]
@@ -33,22 +33,30 @@ pub(crate) enum NativeAssignment {
 /// The postfix assignment stream flattens procedural branches to reads of
 /// synthetic guard snapshots. Prove each reaching write in the final phase,
 /// including both arms of selects. A name alone can never certify a value.
-/// Indexed writes, loops and tasks end the proof conservatively.
+/// Only overlapping writes invalidate a proof. A task journals effects
+/// without writing variable slots. A loop can run zero or more times, so
+/// we forget its possible targets without learning any facts in the loop.
 pub(super) fn mark_fixed_guards(
     assignments: &mut [NativeAssignment],
     names: &[smol_str::SmolStr],
     event_state: &[usize],
 ) {
-    let mut fixed = HashSet::new();
+    let mut fixed = BTreeSet::new();
     for assignment in assignments {
+        if !fixed.is_empty() {
+            forget_written_guards(assignment, &mut fixed);
+            match assignment {
+                NativeAssignment::Direct { program, .. } => program.mark_fixed_guard_reads(&fixed),
+                NativeAssignment::Indexed { index, value, .. } => {
+                    index.mark_fixed_guard_reads(&fixed);
+                    value.mark_fixed_guard_reads(&fixed);
+                }
+                _ => {}
+            }
+        }
         let NativeAssignment::Direct { var_index, program } = assignment else {
-            fixed.clear();
             continue;
         };
-        fixed.remove(var_index);
-        if !fixed.is_empty() {
-            program.mark_fixed_guard_reads(&fixed);
-        }
         if names
             .get(*var_index)
             .is_some_and(|name| crate::derivative_rules::guard_snapshot(name))
@@ -60,6 +68,37 @@ pub(super) fn mark_fixed_guards(
         {
             fixed.insert(*var_index);
         }
+    }
+}
+
+/// Walk each loop body once, independent of the trip count. Look up only
+/// proven slots in an indexed write's range, even for a large model array.
+fn forget_written_guards(assignment: &NativeAssignment, fixed: &mut BTreeSet<usize>) {
+    let mut nested = Vec::new();
+    let mut writes = std::slice::from_ref(assignment);
+    loop {
+        for write in writes {
+            if fixed.is_empty() {
+                return;
+            }
+            match write {
+                NativeAssignment::Direct { var_index, .. } => {
+                    fixed.remove(var_index);
+                }
+                NativeAssignment::Indexed { base, len, .. } => {
+                    let range = *base..base.saturating_add(*len);
+                    while let Some(slot) = fixed.range(range.clone()).next().copied() {
+                        fixed.remove(&slot);
+                    }
+                }
+                NativeAssignment::Loop { body, .. } => nested.push(body.as_slice()),
+                NativeAssignment::Task(_) => {}
+            }
+        }
+        let Some(body) = nested.pop() else {
+            return;
+        };
+        writes = body;
     }
 }
 
@@ -246,6 +285,32 @@ mod tests {
             );
             assert_eq!(program.ops()[1], LoadVariable(1));
         }
+    }
+
+    #[test]
+    fn possible_loop_writes_remove_only_overlapping_guard_proofs() {
+        let constant =
+            || NativeProgram::from_ops_for_test(vec![NativeOp::Const(0.)], 1, vec![], vec![]);
+        let assignment = NativeAssignment::Loop {
+            condition: constant(),
+            body: vec![
+                constant_assignment(1),
+                NativeAssignment::Indexed {
+                    base: 3,
+                    len: 2,
+                    lower: 0,
+                    index: constant(),
+                    value: constant(),
+                },
+                NativeAssignment::Loop {
+                    condition: constant(),
+                    body: vec![constant_assignment(7)],
+                },
+            ],
+        };
+        let mut fixed = std::collections::BTreeSet::from([0, 1, 2, 3, 4, 5, 7]);
+        super::forget_written_guards(&assignment, &mut fixed);
+        assert_eq!(fixed, std::collections::BTreeSet::from([0, 2, 5]));
     }
 
     #[test]
