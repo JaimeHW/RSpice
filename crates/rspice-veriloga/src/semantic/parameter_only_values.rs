@@ -138,6 +138,9 @@ impl SemanticAnalyzer {
             self.current_time_scale,
         )?;
         let folded = match (target_type, number) {
+            (ValueType::Integer, NumericLiteralValue::Integer(integer)) => {
+                f64::from(integer as i32)
+            }
             (ValueType::Integer, NumericLiteralValue::Real(real)) => {
                 f64::from(real_to_integer(real).ok()?)
             }

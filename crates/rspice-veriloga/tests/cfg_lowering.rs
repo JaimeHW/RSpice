@@ -964,7 +964,7 @@ module typed_filter(p);
     electrical p;
     parameter real r = 1.5, gain = 0.25, tap = 2.5;
     parameter integer taps[2:0] = '{tap, -1.5, 4'hf + 4'h1};
-    integer pos, neg, trunc_pos, trunc_neg, three, flag, wide;
+    integer pos, neg, trunc_pos, trunc_neg, three, flag, wide, word, mask;
     real promoted, chain, converted, adjustable, narrow;
     analog begin
         pos = r;
@@ -979,9 +979,11 @@ module typed_filter(p);
         adjustable = gain;
         wide = 4'hf + 4'h1;
         narrow = 4'hf + 4'h1;
+        word = 32'hffffffff;
+        mask = ~4'hf;
         I(p) <+ adjustable * laplace_nd(V(p), taps,
             '{pos, neg, trunc_pos, trunc_neg, converted, three / 2,
-              -flag, promoted / 2, chain / 2, narrow, wide});
+              -flag, promoted / 2, chain / 2, narrow, wide, word, mask / 2});
     end
 endmodule
 "#,
@@ -1006,7 +1008,7 @@ endmodule
     assert_eq!(numerator, &[3., -2., 16.]);
     assert_eq!(
         denominator,
-        &[2., -2., 1., -1., 2., 1., -1., 0.5, 1.5, 0., 16.]
+        &[2., -2., 1., -1., 2., 1., -1., 0.5, 1.5, 0., 16., -1., -8.]
     );
     let specialization = |name: &str| {
         artifact

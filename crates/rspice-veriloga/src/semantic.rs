@@ -3055,7 +3055,7 @@ impl SemanticAnalyzer {
                 self.lower_typed_expression(default, value_type, &mut analyzed, &mut statements);
             self.lowering_declaration_constant = false;
             let (expression, expr_type) =
-                self.coerce_assignment_expression(expression?, value_type)?;
+                self.coerce_storage_assignment(expression?, value_type)?;
             // Prologue statements run before the analog block and have no
             // structured counterpart at all: the body starts at the `analog`
             // keyword. They are still stamped, because a site names an
@@ -3143,7 +3143,7 @@ impl SemanticAnalyzer {
                     &mut analyzed,
                     &mut declaration_statements,
                 )?;
-                let (expression, expr_type) = self.coerce_assignment_expression(
+                let (expression, expr_type) = self.coerce_storage_assignment(
                     expression,
                     analyzed.variables[var_index].value_type,
                 )?;
@@ -4141,7 +4141,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<()> {
         let value_type = module.variables[var_index].value_type;
         let written = self.lower_typed_expression(init, value_type, module, sink)?;
-        let (written, expr_type) = self.coerce_assignment_expression(written, value_type)?;
+        let (written, expr_type) = self.coerce_storage_assignment(written, value_type)?;
         let assignment = AnalyzedAssignment {
             occurrence_source: None,
             target: module.variables[var_index].name.clone(),
@@ -7516,6 +7516,45 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Procedural integer storage keeps the low 32 bits of an integral RHS.
+    /// Arithmetic already runs in that lane, but a literal (including a
+    /// folded wide constant or a selected arm) can still carry a wider value.
+    /// Keep the separate checked conversion for real RHSs and leave constant
+    /// declaration validation to the parameter routines.
+    fn coerce_storage_assignment(
+        &self,
+        expression: Expression,
+        target_type: ValueType,
+    ) -> CompileResult<(Expression, ValueType)> {
+        let (mut value, source_type) =
+            self.coerce_assignment_expression(expression, target_type)?;
+        if target_type == ValueType::Integer
+            && source_type == ValueType::Integer
+            && matches!(value, Expression::Number(_) | Expression::Conditional(_))
+            && wide_integer_value(&value)
+        {
+            let mut pending = vec![&mut value];
+            while let Some(node) = pending.pop() {
+                match node {
+                    Expression::Number(number) => {
+                        if let Some(integer) = Self::integer_literal_value(number)
+                            && i32::try_from(integer).is_err()
+                        {
+                            *node =
+                                exact_integer_expression(i64::from(integer as i32), number.span);
+                        }
+                    }
+                    Expression::Conditional(choice) => {
+                        pending.push(&mut choice.then_expr);
+                        pending.push(&mut choice.else_expr);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok((value, source_type))
+    }
+
     /// A substituted expression has no storage slot to retain its declared
     /// type. Preserve real promotion after resolving arithmetic in the RHS,
     /// so `real x = 3/2` stores 1, but a subsequent `x/2` yields 0.5.
@@ -7524,7 +7563,7 @@ impl SemanticAnalyzer {
         expression: Expression,
         target_type: ValueType,
     ) -> CompileResult<Expression> {
-        let (value, source_type) = self.coerce_assignment_expression(expression, target_type)?;
+        let (value, source_type) = self.coerce_storage_assignment(expression, target_type)?;
         if target_type == ValueType::Real
             && !matches!(source_type, ValueType::Real | ValueType::NatureAccess)
         {
@@ -7656,8 +7695,7 @@ impl SemanticAnalyzer {
             .transpose()?;
         let assigned = held_string.as_ref().unwrap_or(&assign.value);
         let expression = self.lower_typed_expression(assigned, target_type, module, sink)?;
-        let (expression, value_type) =
-            self.coerce_assignment_expression(expression, target_type)?;
+        let (expression, value_type) = self.coerce_storage_assignment(expression, target_type)?;
 
         if let Some(sym) = self.symbols.lookup(&symbol_name)
             && held_string.is_none()

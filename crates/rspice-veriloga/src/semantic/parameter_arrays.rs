@@ -401,7 +401,7 @@ impl SemanticAnalyzer {
             let var_index = layout.base + offset;
             let target = module.variables[var_index].value_type;
             let expression = self.lower_typed_expression(element, target, module, statements)?;
-            let (expression, expr_type) = self.coerce_assignment_expression(expression, target)?;
+            let (expression, expr_type) = self.coerce_storage_assignment(expression, target)?;
             let site = self.next_analog_site();
             let assignment = AnalyzedAssignment {
                 occurrence_source: None,

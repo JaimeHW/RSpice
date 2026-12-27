@@ -474,6 +474,48 @@ fn live_unsigned_words_wrap_before_conversion_and_compare_by_magnitude() {
 }
 
 #[test]
+fn procedural_integer_storage_keeps_signed_words_after_operand_sizing() {
+    for (rhs, expected) in [
+        ("8'hff", 255.),
+        ("8'shff", -1.),
+        ("32'hffffffff", -1.),
+        ("32'shffffffff", -1.),
+        ("33'h1ffffffff", -1.),
+        ("33'sh100000002", 2.),
+        ("33'h100000000 + 33'h2", 2.),
+        ("32'h80000000", -2147483648.),
+        ("~4'hf", -16.),
+        ("4'h1 - 4'hf", -14.),
+        ("(4'h1 - 4'hf) / 4'h2", 2147483641.),
+        ("1.5", 2.),
+        ("-1.5", -2.),
+    ] {
+        let f = model("integer h;", &format!("h={rhs}; I(p)<+(h+1)*V(u);"));
+        check(
+            &mut f.device("X", &[1, 2]),
+            1.,
+            expected + 1.,
+            expected + 1.,
+        );
+    }
+    let selected = model(
+        "integer h;",
+        "h=V(u)>0 ? 33'h1ffffffff : 33'h100000002; I(p)<+h;",
+    );
+    let mut device = selected.device("X", &[1, 2]);
+    check(&mut device, 1., -1., 0.);
+    check(&mut device, -1., 2., 0.);
+    let real = model("real h;", "h=32'hffffffff; I(p)<+h;");
+    check(&mut real.device("X", &[1, 2]), 1., 4294967295., 0.);
+    let checked = model("integer h;", "h=V(u); I(p)<+h;");
+    let mut device = checked.device("X", &[1, 2]);
+    for value in [2147483647.5, -2147483648.5] {
+        device.update_voltages(&[value, 0.]);
+        assert!(device.try_evaluate().is_err());
+    }
+}
+
+#[test]
 fn mixed_signs_recover_unsigned_32_bit_results_at_real_conversion() {
     let f = model("integer i; real y;", "i=V(u); y=i+8'd1; I(p)<+y;");
     let mut device = f.device("X", &[1, 2]);
