@@ -6190,8 +6190,14 @@ impl VerilogADevice {
             .validate_acceptance(self.delay_inputs.is_some())
     }
 
+    /// Whether this instance still needs declaration or analog initialization.
+    /// Restoring accepted state also completes this phase.
+    pub fn initialization_pending(&self) -> bool {
+        self.facts.has_initialization && !self.context.analysis_initialized
+    }
+
     fn validate_initialization_ready(&self) -> Result<(), VmError> {
-        if self.facts.has_initialization && !self.context.analysis_initialized {
+        if self.initialization_pending() {
             return Err(VmError::InvalidNumericResult(
                 "analog initialization has not completed".into(),
             ));

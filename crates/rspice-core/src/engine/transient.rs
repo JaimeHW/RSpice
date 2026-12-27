@@ -5028,13 +5028,23 @@ impl Engine {
                 None,
             );
         }
+        // A freshly elaborated instance has no accepted state to capture.
+        // Resume supplies initialized state after preflight without rerunning
+        // initializers. Check every live instance.
         #[cfg(feature = "veriloga")]
-        if let Err(message) = circuit.runtime_veriloga_checkpoint_states() {
-            push(
-                TransientCheckpointBlockerSource::ExtensionState,
-                message,
-                None,
-            );
+        for device in circuit.veriloga_devices.iter() {
+            if !device.initialization_pending()
+                && let Err(error) = device.checkpoint_state()
+            {
+                push(
+                    TransientCheckpointBlockerSource::ExtensionState,
+                    format!(
+                        "Verilog-A device '{}' checkpoint capture failed: {error}",
+                        device.name
+                    ),
+                    Some(&device.name),
+                );
+            }
         }
 
         // What a checkpoint taken after any accepted step would carry. The

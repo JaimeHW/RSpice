@@ -51,6 +51,51 @@ rload out 0 1k
 .end
 ";
 
+#[cfg(feature = "veriloga")]
+#[test]
+fn checkpoint_preflight_and_resume_leave_analog_initialization_to_the_original_run() {
+    let fixture = crate::veriloga_source_fixture::Fixture::new("checkpoint_initializer");
+    let module = fixture.write(
+        "initialized.va",
+        r#"module initialized(out);
+    inout out; electrical out;
+    real count=1;
+    analog initial begin count=count+2; $display("init"); end
+    analog begin
+        @(timer(1n,1n)) count=count+1;
+        V(out)<+count;
+    end
+endmodule"#,
+    );
+    let deck = format!(
+        "* initialized timer\n.va \"{}\" initialized\nX1 out initialized\nR1 out 0 1k\n.end\n",
+        module.display().to_string().replace('\\', "/")
+    );
+    let output = Arc::new(rspice_core::config::HdlOutputCollector::new());
+    let mut config = SimulationConfig::default();
+    config.hdl.output = Some(output.clone());
+    let capability = Engine::new(config.clone())
+        .preflight_transient_checkpoint_with_abort(
+            &Netlist::parse(&deck).unwrap(),
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert!(capability.is_resumable(), "{:?}", capability.blockers());
+    assert!(output.take().is_empty());
+    let full = assert_scheduled_deck_resumes_exactly(
+        "initialized timer",
+        &deck,
+        2.25e-9,
+        1e-9,
+        7e-12,
+        config,
+    );
+    assert_eq!(full.voltages[out_index(&full)].last(), Some(&5.0));
+    let calls = output.take();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].text.trim(), "init");
+}
+
 #[test]
 fn colored_noise_checkpoint_extension_preserves_the_complete_sample_path() {
     let grid: Vec<_> = (0..=129).map(|index| f64::from(index) * 0.3e-9).collect();
