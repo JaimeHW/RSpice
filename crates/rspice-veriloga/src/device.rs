@@ -4155,13 +4155,6 @@ impl VerilogADevice {
         facts
             .runtime_layout(&model)
             .allocate(&mut context, &model)?;
-        if !context.delay_buffers.is_empty()
-            && (!context.zi_filters.is_empty() || !context.transition_filters.is_empty())
-        {
-            facts
-                .in_place_steps(&model)
-                .configure_sampled_delays(&mut context.delay_buffers);
-        }
 
         #[cfg(feature = "native")]
         let native_model = match canonical_artifact {
@@ -6070,6 +6063,7 @@ impl VerilogADevice {
             return Ok(());
         }
         if !self.facts.has_initialization {
+            self.configure_sampled_delays();
             self.context.analysis_initialized = true;
             return Ok(());
         }
@@ -6098,6 +6092,7 @@ impl VerilogADevice {
             )?;
             context.commit_initialization()?;
             context.time = previous.time;
+            self.configure_sampled_delays();
             self.try_refresh_static_conditions()
         })();
         if let Err(error) = result {
@@ -7976,6 +7971,7 @@ impl VerilogADevice {
     pub fn apply_validated_checkpoint_state(&mut self, checkpoint: &VerilogADeviceCheckpoint) {
         self.context
             .restore_accepted_checkpoint(&checkpoint.accepted);
+        self.configure_sampled_delays();
         self.ddt_intervals = checkpoint.ddt_history.intervals;
         self.context.gear_derivatives.clear();
         for (((third, rotation), &slot), site) in self

@@ -376,6 +376,12 @@ impl DelayBuffer {
         self.sampled_input = true;
     }
 
+    /// Rebind the hold proof after a change of instance parameters. A
+    /// positive transition duration restores ordinary interpolation.
+    pub fn configure_sampled_input(&mut self, sampled: bool) {
+        self.sampled_input = sampled;
+    }
+
     pub fn begin_event_probe(&mut self, outgoing: bool) -> DelayProposal {
         let saved = DelayProposal(self.candidate.take(), self.event_probe);
         self.event_probe = EventProbe {

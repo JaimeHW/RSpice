@@ -682,7 +682,6 @@ impl Default for ParameterContext {
     }
     out.push_str(&extensions.new_initializers);
     out.push_str("        };\n");
-    out.push_str(&extensions.after_new);
     for (index, parameter) in artifact.mir.parameters.iter().enumerate() {
         if parameter.elaboration_given == Some(true) {
             writeln!(out, "        instance.param_given[{index}] = true;")
@@ -699,6 +698,7 @@ impl Default for ParameterContext {
     if has_equation_abstols {
         out.push_str("        instance.equation_abstols = Self::resolve_equation_abstols(&instance.params)?;\n");
     }
+    out.push_str(&extensions.after_new);
     out.push_str("        Ok(instance)\n");
     out.push_str("    }\n\n");
     // Capture and restore use the same field order. Zero-width operators

@@ -625,6 +625,57 @@ fn a_timer_assignment_cannot_reopen_or_cancel_the_solved_crossings() {
 }
 
 #[test]
+fn sampled_delays_follow_instance_transition_times_on_restart() {
+    let model = DeviceFixture::compile(
+        "`default_transition 0
+         module sample_parameters(p,n); inout p,n; electrical p,n;
+         parameter real tr=0;
+         integer level=0;
+         real h,held_edge,d,t;
+         analog begin
+            @(timer(0.5)) level=1;
+            h=zi_nd(V(p,n),'{1},'{1},1,tr*0.5);
+            held_edge=transition(level,0.5,tr,tr);
+            d=absdelay(h,0.125);
+            t=absdelay(held_edge,0.125);
+            I(p,n)<+d+t;
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    for tr in [0.0, 0.5, 0.0] {
+        device.try_set_parameter("tr", tr).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        device.try_begin_analysis(2).unwrap();
+        let mut previous = 0.0;
+        for time in [0.0, 0.5, 0.75, 1.0, 1.125, 1.25] {
+            device.set_time(time);
+            device.set_timestep(time - previous);
+            device.update_voltages(&[if time < 1.0 { 0.0 } else { 1.0 }]);
+            device.try_evaluate().unwrap();
+            let (d, t) = if time <= 1.125 {
+                (0.0, 0.0)
+            } else if tr == 0.0 {
+                (1.0, 1.0)
+            } else {
+                (0.5, 0.25)
+            };
+            assert_close(device.variable("d").unwrap(), d, "parameterized zi");
+            assert_close(device.variable("t").unwrap(), t, "parameterized transition");
+            device.try_advance_state().unwrap();
+            if time == 0.75 {
+                let saved = device.checkpoint_state().unwrap();
+                device = model.device("A", &[1, 0]);
+                device.try_set_parameter("tr", tr).unwrap();
+                device.try_resolve_parameter_defaults().unwrap();
+                device.validate_checkpoint_state(&saved).unwrap();
+                device.apply_validated_checkpoint_state(&saved);
+            }
+            previous = time;
+        }
+    }
+}
+
+#[test]
 fn transport_of_an_instant_sample_holds_until_its_arrival() {
     let model = DeviceFixture::compile(
         "`default_transition 0

@@ -9,7 +9,7 @@ use crate::canonical_ir::cfg::{CfgLaplaceTransfer, CfgZiPolynomial};
 use crate::laplace::{StateSpaceFilter, laplace_roots_to_polynomial};
 use crate::rust_backend::expr::format_f64;
 use crate::zfilter::{ZiPolynomialLayout, ZiRuntimeLayout};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub(super) struct LaplaceSite {
@@ -26,6 +26,7 @@ pub(super) struct FilterPlan {
     pub(super) zi: Vec<(ExprId, ZiRuntimeLayout)>,
     pub(super) delay: Vec<(ExprId, bool)>,
     sampled_delays: Vec<usize>,
+    parameterized_samples: Vec<(usize, BTreeSet<usize>)>,
     pub(super) slew: Vec<ExprId>,
     transition: Vec<Option<f64>>,
     history_fields: HashMap<ExprId, &'static str>,
@@ -192,20 +193,74 @@ impl FilterPlan {
     /// sample time. Track the same distinction as the runtime landing
     /// analysis. A ramp or a continuous summand still needs interpolation.
     fn find_sampled_delays(&mut self, function: &CfgFunction, default_transition: f64) {
+        use crate::canonical_ir::cfg::{CfgBinaryOp as Binary, CfgUnaryOp as Unary};
         use CfgValueKind as Kind;
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Clone, PartialEq, Eq)]
         enum Hold {
             Fixed,
-            Sampled,
+            // Every contributing filter must have zero transition time.
+            Sampled(BTreeSet<usize>),
             Unknown,
         }
         use Hold::*;
+        impl Hold {
+            fn join(self, other: Self) -> Self {
+                match (self, other) {
+                    (Unknown, _) | (_, Unknown) => Unknown,
+                    (Fixed, v) | (v, Fixed) => v,
+                    (Sampled(mut a), Sampled(b)) => {
+                        a.extend(b);
+                        Sampled(a)
+                    }
+                }
+            }
+        }
         let mut hold = vec![Unknown; function.values.len()];
         let choices = super::frequency_scale::choices(function);
-        let mut sampled = vec![true; self.delay.len()];
-        let zero = |id| matches!(function.value(id).kind, Kind::RealConstant(0.0));
+        let mut sampled = vec![Sampled(BTreeSet::new()); self.delay.len()];
+        // Walk only timing operands. Both arms must prove zero, including
+        // the default-time selector inserted around transition arguments.
+        let zero = |root| {
+            let mut parameters = BTreeSet::new();
+            let mut pending = vec![root];
+            let mut seen = BTreeSet::new();
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                match function.value(id).kind {
+                    Kind::RealConstant(0.0) => {}
+                    Kind::Parameter(parameter) => {
+                        parameters.insert(usize::from(parameter));
+                    }
+                    Kind::BlockParameter if let Some(&(_, yes, no)) = choices.get(&id) => {
+                        pending.extend([yes, no]);
+                    }
+                    Kind::Unary {
+                        op: Unary::Neg | Unary::Abs,
+                        input,
+                    } => pending.push(input),
+                    Kind::Binary {
+                        op: Binary::Mul,
+                        left,
+                        right,
+                    } => {
+                        let constant = |id| matches!(function.value(id).kind, Kind::RealConstant(v) if v.is_finite());
+                        if constant(left) {
+                            pending.push(right);
+                        } else if constant(right) {
+                            pending.push(left);
+                        } else {
+                            return Unknown;
+                        }
+                    }
+                    _ => return Unknown,
+                }
+            }
+            Sampled(parameters)
+        };
         for value in &function.values {
-            let mode = |id| hold[usize::from(id)];
+            let mode = |id| hold[usize::from(id)].clone();
             let output = match value.kind {
                 Kind::RealConstant(_)
                 | Kind::BooleanConstant(_)
@@ -223,27 +278,22 @@ impl FilterPlan {
                     direct_assignment: false,
                     transition,
                     ..
-                } if zero(transition) => Sampled,
+                } => zero(transition),
                 Kind::Transition {
                     input,
                     timing: [delay, rise, fall],
                     ..
-                } if default_transition == 0.0
-                    && zero(rise)
-                    && zero(fall)
-                    && mode(delay) == Fixed
-                    && mode(input) != Unknown =>
-                {
-                    Sampled
+                } if default_transition == 0.0 && mode(delay) == Fixed => {
+                    mode(input).join(zero(rise)).join(zero(fall))
                 }
                 Kind::Unary { input, .. } => mode(input),
-                Kind::Binary { left, right, .. } => mode(left).max(mode(right)),
+                Kind::Binary { left, right, .. } => mode(left).join(mode(right)),
                 // Joining sampled levels preserves their hold only when
                 // the selector itself cannot move between samples.
                 Kind::BlockParameter
                     if let Some(&(condition, yes, no)) = choices.get(&value.id) =>
                 {
-                    mode(condition).max(mode(yes)).max(mode(no))
+                    mode(condition).join(mode(yes)).join(mode(no))
                 }
                 Kind::AbsDelay {
                     operator,
@@ -251,18 +301,28 @@ impl FilterPlan {
                     max_delay,
                     ..
                 } => {
-                    sampled[self.slots[&operator]] &= max_delay.is_none() && mode(input) == Sampled;
+                    let slot = self.slots[&operator];
+                    sampled[slot] = match mode(input) {
+                        source @ Sampled(_) if max_delay.is_none() => {
+                            sampled[slot].clone().join(source)
+                        }
+                        _ => Unknown,
+                    };
                     Unknown
                 }
                 _ => Unknown,
             };
             hold[usize::from(value.id)] = output;
         }
-        self.sampled_delays = sampled
-            .into_iter()
-            .enumerate()
-            .filter_map(|(slot, held)| held.then_some(slot))
-            .collect();
+        for (slot, held) in sampled.into_iter().enumerate() {
+            if let Sampled(parameters) = held {
+                if parameters.is_empty() {
+                    self.sampled_delays.push(slot);
+                } else {
+                    self.parameterized_samples.push((slot, parameters));
+                }
+            }
+        }
     }
 
     pub(super) fn active(&self) -> bool {
@@ -425,6 +485,27 @@ impl FilterPlan {
         }
         ext.new_initializers.push_str(",\n");
         ext.set_parameter_hook.push_str("self.histories.reset();\n");
+        if !self.parameterized_samples.is_empty() {
+            ext.after_new
+                .push_str("        instance.bind_sampled_delays();\n");
+            ext.set_parameter_hook
+                .push_str("self.bind_sampled_delays();\n");
+            ext.impl_methods
+                .push_str("    fn bind_sampled_delays(&mut self) {\n");
+            for (slot, parameters) in &self.parameterized_samples {
+                let test = parameters
+                    .iter()
+                    .map(|p| format!("self.params.values[{p}] == 0.0"))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                writeln!(
+                    ext.impl_methods,
+                    "        self.histories.delay[{slot}].configure_sampled_input({test});"
+                )
+                .unwrap();
+            }
+            ext.impl_methods.push_str("    }\n");
+        }
         ext.set_multiplicity_hook
             .push_str("self.histories.reset();\n");
         ext.validate_advance_state

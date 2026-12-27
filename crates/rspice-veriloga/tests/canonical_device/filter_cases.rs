@@ -87,6 +87,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         "parameter integer enabled=1, positive=1;"
     } else if matches!(name, "selected_taps" | "selected_laplace") {
         "parameter integer row=1; parameter real taps[2:1][0:1]='{'{2,0.5},'{3,0.25}}; parameter real den[1:0]='{1,-0.5};"
+    } else if name == "timed_sample" {
+        "parameter real tr=0;"
     } else {
         ""
     };
@@ -138,6 +140,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
         (
             "sampled_choice",
             "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(aux>0.5 ? 3.0 : 1.0,0.125);",
+        ),
+        (
+            "timed_sample",
+            "aux=zi_nd(V(x),'{1},'{1},1,tr*0.5); I(y)<+absdelay(aux,0.125);",
         ),
         (
             "selected_delay",

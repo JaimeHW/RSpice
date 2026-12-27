@@ -33,6 +33,11 @@ impl GeneratedDelay {
         self.buffer.set_sampled_input();
     }
 
+    /// Rebind the input waveform after resolving generated model parameters.
+    pub fn configure_sampled_input(&mut self, sampled: bool) {
+        self.buffer.configure_sampled_input(sampled);
+    }
+
     // Older continuous histories may have discarded a sampled input's
     // left limits. Never interpret them as a sampled checkpoint.
     fn tag(&self) -> f64 {

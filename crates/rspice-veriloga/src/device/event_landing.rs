@@ -36,6 +36,26 @@ pub(super) struct InPlaceSteps {
 }
 
 impl VerilogADevice {
+    /// Bind only once the instance's parameter defaults and overrides are
+    /// final. An accepted checkpoint skips analysis initialization.
+    pub(super) fn configure_sampled_delays(&mut self) {
+        if self.context.delay_buffers.is_empty()
+            || (self.context.zi_filters.is_empty() && self.context.transition_filters.is_empty())
+        {
+            return;
+        }
+        let bound;
+        let steps = if self.model.parameters.is_empty() {
+            self.facts.in_place_steps(&self.model)
+        } else {
+            bound = InPlaceSteps::scan(&self.model, Some(&self.context)).0;
+            &bound
+        };
+        for (slot, buffer) in self.context.delay_buffers.iter_mut().enumerate() {
+            buffer.configure_sampled_input(steps.sampled_inputs.get(&slot) == Some(&true));
+        }
+    }
+
     /// Whether the solve of the point at `landing` can hold a change of the
     /// analog events due by it, so that the interval ending there is not
     /// smooth. Asked at an accepted point, about the next landing.
@@ -225,6 +245,7 @@ enum Rule {
 
 struct Scan<'m> {
     model: &'m CompiledModel,
+    bound: Option<&'m super::VmContext>,
     /// `None` until an assignment gives the variable a value.
     variables: Vec<Option<Value>>,
     changed: bool,
@@ -233,15 +254,11 @@ struct Scan<'m> {
 }
 
 impl InPlaceSteps {
-    pub(super) fn configure_sampled_delays(&self, buffers: &mut [crate::vm::DelayBuffer]) {
-        for (&slot, &sampled) in &self.sampled_inputs {
-            if sampled && let Some(buffer) = buffers.get_mut(slot) {
-                buffer.set_sampled_input();
-            }
-        }
+    pub(super) fn of(model: &CompiledModel) -> (Self, Box<[usize]>) {
+        Self::scan(model, None)
     }
 
-    pub(super) fn of(model: &CompiledModel) -> (Self, Box<[usize]>) {
+    fn scan(model: &CompiledModel, bound: Option<&super::VmContext>) -> (Self, Box<[usize]>) {
         let mut variables = vec![None; model.num_variables.max(model.variable_names.len())];
         for &slot in &model.event_state_variables {
             if let Some(variable) = variables.get_mut(slot) {
@@ -250,6 +267,7 @@ impl InPlaceSteps {
         }
         let mut scan = Scan {
             model,
+            bound,
             variables,
             changed: true,
             found: Self::default(),
@@ -429,6 +447,12 @@ impl Scan<'_> {
         use Instruction::*;
         let (operands, rule) = match instruction {
             PushConst(value) => return Some(Value::constant(*value)),
+            PushParam(index) if let Some(ctx) = self.bound => {
+                return Some(Value::constant(*ctx.parameters.get(*index)?));
+            }
+            PushParamGiven(index) if let Some(ctx) = self.bound => {
+                return Some(Value::constant(f64::from(ctx.is_param_given(*index))));
+            }
             PushVariable(slot) => return Some(self.variable(*slot)),
             LoadLocal(local) => return path.locals.get(*local).copied(),
             // Fixed for the trial: parameters and the host's own values.
@@ -679,6 +703,9 @@ fn zero(path: &mut Path, operands: usize) -> Option<Value> {
 fn folded(instruction: &Instruction, operands: &[Value]) -> Option<f64> {
     let truth = |value: bool| Some(f64::from(u8::from(value)));
     match (instruction, operands) {
+        (Instruction::Neg, [value]) => Some(-value.known?),
+        (Instruction::Abs, [value]) => Some(value.known?.abs()),
+        (Instruction::Mul, [a, b]) => Some(a.known? * b.known?).filter(|v| v.is_finite()),
         (Instruction::Not, [value]) => truth(value.known? == 0.0),
         (Instruction::And, [a, b]) => {
             if a.known == Some(0.0) || b.known == Some(0.0) {
