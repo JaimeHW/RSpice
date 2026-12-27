@@ -1102,9 +1102,9 @@ pub fn eval_op_v1(
         &[]
     };
     let operands = [operand0, operand1, operand2, operand3, operand4];
-    let result = if is_stateful_opcode(opcode) {
-        let token = frame.session_token;
-        let generation = frame.session_generation;
+    let token = frame.session_token;
+    let generation = frame.session_generation;
+    let result = if uses_runtime_session(opcode, aux0, token, generation) {
         ACTIVE_RUNTIME_SESSION.with(|active| {
             let mut active = active.borrow_mut();
             let active = active
@@ -1303,6 +1303,16 @@ fn is_stateful_opcode(opcode: i32) -> bool {
         opcode,
         400..=429 | 432 | 440..=449 | 460..=466 | 470..=471 | 480..=485
     )
+}
+
+/// Comparisons and primal readbacks are pure outside a model evaluation.
+/// Inside one, route them through the same tape as the integration sites
+/// so a replay seed cannot change a bias-time choice. Checked tangents
+/// (340, 1) always return their current value.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn uses_runtime_session(opcode: i32, aux0: i32, token: u32, generation: u32) -> bool {
+    is_stateful_opcode(opcode)
+        || ((opcode == 253 || (opcode == 340 && aux0 == 0)) && (token != 0 || generation != 0))
 }
 
 /// Wasm32 addresses fit in u32, but the exclusive end of the last page
@@ -2636,6 +2646,20 @@ mod tests {
     }
 
     #[test]
+    fn browser_dispatch_freezes_comparisons_and_readbacks_only_in_a_model_session() {
+        for (opcode, aux) in [(253, 1), (340, 0)] {
+            assert!(!uses_runtime_session(opcode, aux, 0, 0));
+            assert!(uses_runtime_session(opcode, aux, 1, 1));
+            // A partial session must go through the ordinary session checks.
+            assert!(uses_runtime_session(opcode, aux, 0, 1));
+            assert!(uses_runtime_session(opcode, aux, 1, 0));
+        }
+        assert!(!uses_runtime_session(340, 1, 1, 1));
+        assert!(!uses_runtime_session(250, 0, 1, 1));
+        assert!(uses_runtime_session(482, 0, 0, 0));
+    }
+
+    #[test]
     fn tangent_product_helpers_validate_layout_and_keep_the_ordinary_arithmetic() {
         use crate::jit::expr::CompareOp;
         use crate::small_signal::{Replay, Seed};
@@ -2671,6 +2695,20 @@ mod tests {
                 ),
                 Ok(0.),
             );
+            for (aux, expected) in [(0, 1.), (1, magnitude)] {
+                assert_eq!(
+                    evaluate_helper_with_session(
+                        340,
+                        aux,
+                        0,
+                        0,
+                        [1., magnitude, 0., 0., 0.],
+                        &[],
+                        Some(&mut session),
+                    ),
+                    Ok(expected),
+                );
+            }
             replay.finish(session.context.small_signal_tape.as_deref_mut().unwrap());
         }
     }
