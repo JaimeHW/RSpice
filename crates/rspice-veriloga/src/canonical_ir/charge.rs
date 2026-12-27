@@ -323,6 +323,34 @@ fn resolve_charge(
     merges: usize,
     first_order_complete: &mut bool,
 ) -> Option<Charge> {
+    // A nonlinear rate can appear repeatedly in a DAG, e.g. x=x*(1+x).
+    // Revisit neither an unsupported projection nor a subtree which carries
+    // no charge. Keep these outcomes distinct: an enclosing addition can
+    // retain a linear sibling even after the first-order proof has failed.
+    resolve_cached(
+        function,
+        reaches,
+        residual,
+        merges,
+        first_order_complete,
+        &mut HashMap::new(),
+    )
+}
+
+#[derive(Clone, Copy)]
+enum EmptyProjection {
+    Unsupported,
+    NoCharge,
+}
+
+fn resolve_cached(
+    function: &CfgFunction,
+    reaches: &[bool],
+    residual: ValueId,
+    merges: usize,
+    first_order_complete: &mut bool,
+    empty: &mut HashMap<(ValueId, usize), EmptyProjection>,
+) -> Option<Charge> {
     if !reaches.get(usize::from(residual)).copied().unwrap_or(false) {
         return Some(Charge::Nothing);
     }
@@ -331,8 +359,33 @@ fn resolve_charge(
         return None;
     }
 
-    let charge = resolve_charge_kind(function, reaches, residual, merges, first_order_complete);
-    *first_order_complete &= charge.is_some();
+    // The merge depth determines how far a loop-carried value can expand.
+    // The completeness flag only ever clears during this one residual walk.
+    let key = (residual, merges);
+    if let Some(result) = empty.get(&key) {
+        return match result {
+            EmptyProjection::Unsupported => None,
+            EmptyProjection::NoCharge => Some(Charge::Nothing),
+        };
+    }
+    let charge = resolve_charge_kind(
+        function,
+        reaches,
+        residual,
+        merges,
+        first_order_complete,
+        empty,
+    );
+    match charge {
+        None => {
+            *first_order_complete = false;
+            empty.insert(key, EmptyProjection::Unsupported);
+        }
+        Some(Charge::Nothing) => {
+            empty.insert(key, EmptyProjection::NoCharge);
+        }
+        Some(_) => {}
+    }
     charge
 }
 
@@ -342,6 +395,7 @@ fn resolve_charge_kind(
     residual: ValueId,
     merges: usize,
     first_order_complete: &mut bool,
+    empty: &mut HashMap<(ValueId, usize), EmptyProjection>,
 ) -> Option<Charge> {
     match &function.value(residual).kind {
         CfgValueKind::Ddt { input, .. } => {
@@ -360,9 +414,15 @@ fn resolve_charge_kind(
             // An unrecovered operand must invalidate split eligibility even
             // when the existing reactive projection retains the other term.
             let charged_left =
-                resolve_charge(function, reaches, left, merges, first_order_complete);
-            let charged_right =
-                resolve_charge(function, reaches, right, merges, first_order_complete);
+                resolve_cached(function, reaches, left, merges, first_order_complete, empty);
+            let charged_right = resolve_cached(
+                function,
+                reaches,
+                right,
+                merges,
+                first_order_complete,
+                empty,
+            );
             let stores =
                 |charge: &Option<Charge>| matches!(charge, Some(charge) if !charge.is_nothing());
             match (op, stores(&charged_left), stores(&charged_right)) {
@@ -431,7 +491,14 @@ fn resolve_charge_kind(
             input,
         } => {
             let (op, input) = (*op, *input);
-            match resolve_charge(function, reaches, input, merges, first_order_complete)? {
+            match resolve_cached(
+                function,
+                reaches,
+                input,
+                merges,
+                first_order_complete,
+                empty,
+            )? {
                 Charge::Nothing => Some(Charge::Nothing),
                 charge => Some(Charge::Op {
                     anchor: residual,
@@ -456,12 +523,13 @@ fn resolve_charge_kind(
             let mut stores = false;
             for (source, slot) in edges_into(function, block) {
                 let argument = *edge_arguments(function, source, slot).get(position)?;
-                let arm = resolve_charge(
+                let arm = resolve_cached(
                     function,
                     reaches,
                     argument,
                     merges + 1,
                     first_order_complete,
+                    empty,
                 )?;
                 stores |= !matches!(arm, Charge::Nothing);
                 arms.push(arm);
