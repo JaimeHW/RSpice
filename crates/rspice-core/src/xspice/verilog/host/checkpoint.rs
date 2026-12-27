@@ -2658,6 +2658,76 @@ endmodule"#;
     }
 
     #[test]
+    fn systemverilog_startup_and_bit_subscriptions_survive_checkpoint() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+module tb;
+  logic constant,observed,changed;
+  logic [7:0] data;
+  logic save;
+  always_comb constant=1;
+  always_comb save=data[4];
+  always @(posedge constant) changed=1;
+  initial begin observed=constant; data=8'h10; end
+endmodule"#;
+        let compiler = rspice_veriloga::VerilogACompiler::default();
+        let unit = compiler
+            .prepare_testbench_roots(
+                &[("tb.sv".into(), SOURCE.into())],
+                rspice_veriloga::ast::SourceLanguage::Verilog2005,
+                None,
+            )
+            .unwrap();
+        let plan = unit.compile(Some("tb")).unwrap().digital;
+        for staged in [false, true] {
+            let make = || {
+                let mut host = DigitalHost::new(
+                    &plan,
+                    TimeResolution::new(-9).unwrap(),
+                    SchedulerLimits::default(),
+                );
+                host.set_staged_start(staged);
+                host
+            };
+            let values = |h: &DigitalHost| {
+                ["constant", "observed", "changed", "save"]
+                    .map(|n| h.read(signal(h, n)).unwrap().spelling())
+                    .concat()
+            };
+            let mut original = make();
+            original.start().unwrap();
+            original.advance_to(0).unwrap();
+            assert_eq!(values(&original), "1x11");
+            let saved = transport(&image(&original));
+            let mut restored = make();
+            restored
+                .restore_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            assert_eq!(image(&restored), saved);
+            let mut bad = serde_json::to_value(&saved).unwrap();
+            let index = original.slots.iter().position(|s|matches!(&s.status, ProcessStatus::AwaitingEvent(t) if t.first().is_some_and(|x|x.bits.is_some()))).unwrap();
+            let selection =
+                &mut bad["threads"][index]["status"]["Event"]["base"]["Event"][0]["bits"];
+            assert_eq!(selection, &json!([4, 5]));
+            *selection = json!([3, 4]);
+            let bad = serde_json::from_value(bad).unwrap();
+            assert!(
+                restored
+                    .restore_checkpoint(&bad, HostCheckpointLimits::default())
+                    .is_err()
+            );
+            assert_eq!(image(&restored), saved);
+            for h in [&mut original, &mut restored] {
+                force(h, "data", 8, 0x18, 1);
+                assert_eq!(values(h), "1x11");
+                force(h, "data", 8, 0x08, 2);
+                assert_eq!(values(h), "1x10");
+                assert_eq!(h.next_tick(), None);
+            }
+            assert_eq!(image(&restored), image(&original));
+        }
+    }
+
+    #[test]
     fn host_checkpoint_rejects_orphaned_frames_wakeups_and_subscriptions_atomically() {
         let mut receiver = prepared();
         let before = image(&receiver);

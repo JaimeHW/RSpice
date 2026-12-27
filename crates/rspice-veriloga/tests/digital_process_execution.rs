@@ -35,6 +35,8 @@ mod checkpoint;
 mod overrides;
 #[path = "digital_process_execution/routines.rs"]
 mod routines;
+#[path = "digital_process_execution/systemverilog.rs"]
+mod systemverilog;
 
 // ===========================================================================
 // Harness
@@ -782,6 +784,10 @@ impl Harness {
             .compile_canonical_ir_module(source, module)
             .expect("fixture must lower to canonical IR")
             .digital;
+        Self::from_plan(plan)
+    }
+
+    fn from_plan(plan: CanonicalDigitalPlan) -> Self {
         // IEEE 1364-2005 section 4.2.2: a `reg` that nothing has written holds
         // `x`. Starting the store anywhere else would let a test pass because
         // of an initial value the language does not promise.

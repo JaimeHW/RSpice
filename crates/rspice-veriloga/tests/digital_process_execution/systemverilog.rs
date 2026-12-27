@@ -1,0 +1,305 @@
+//! IEEE 1800-2017 sections 9.2.2.2 and 9.2.2.3.
+
+use super::*;
+use rspice_veriloga::ast::SourceLanguage;
+use rspice_veriloga::canonical_ir::digital::DigitalSensitivityTerm;
+use rspice_veriloga::canonical_ir::digital_eval::checkpoint::*;
+
+fn fixture(body: &str) -> Harness {
+    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    let unit = compiler
+        .prepare_testbench_roots(
+            &[("dut.sv".into(), format!("module dut; {body} endmodule"))],
+            SourceLanguage::Verilog2005,
+            None,
+        )
+        .unwrap();
+    Harness::from_plan(unit.compile(Some("dut")).unwrap().digital)
+}
+
+fn event(stop: &DigitalSuspension) -> &[DigitalSensitivityTerm] {
+    let DigitalWaitRequest::Event(terms) = stop.wait() else {
+        panic!("expected an event wait")
+    };
+    terms
+}
+
+#[test]
+fn constant_body_runs_once_then_parks_and_remains_parked_after_transport() {
+    let mut h = fixture("logic a, b; always_comb a=1; always @* b=1;");
+    let stop = expect_suspended(h.start(0));
+    let legacy = expect_suspended(h.start(1));
+    assert_eq!((h.get("a"), h.get("b")), ("1".into(), "x".into()));
+    assert!(event(&stop).is_empty() && event(&legacy).is_empty());
+    let wait = DigitalWaitCheckpoint::capture(&h.plan, stop.wait());
+    let bytes = serde_json::to_vec(&wait).unwrap();
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    assert_eq!(
+        reader
+            .restore_wait(&serde_json::from_slice(&bytes).unwrap())
+            .unwrap(),
+        *stop.wait()
+    );
+    reader
+        .restore_thread_resume(
+            &DigitalResumeCheckpoint::capture(stop.resume_state()),
+            false,
+        )
+        .unwrap();
+}
+
+#[test]
+fn writes_are_excluded_even_before_the_first_assignment() {
+    let mut h = fixture("logic a,b,c; always_comb begin c=b; b=a; end");
+    h.set("a", "1");
+    let first = expect_suspended(h.run());
+    assert_eq!(h.get("b"), "1");
+    assert_eq!(h.get("c"), "x");
+    assert_eq!(
+        event(&first),
+        [DigitalSensitivityTerm::whole(h.signal("a"), None)]
+    );
+    h.set("a", "0");
+    let second = expect_suspended(h.resume(0, first.resume_state()));
+    assert_eq!(event(&first), event(&second));
+    assert_eq!(h.get("b"), "0");
+    assert_eq!(h.get("c"), "1");
+}
+
+#[test]
+fn latch_evaluates_initial_enable_then_holds_until_enabled_again() {
+    let mut h = fixture("logic d,en,q; always_latch if (en) q=d;");
+    h.set("en", "1");
+    h.set("d", "0");
+    let open = expect_suspended(h.run());
+    assert_eq!(h.get("q"), "0");
+    assert_eq!(event(&open).len(), 2);
+    h.set("en", "0");
+    let closed = expect_suspended(h.resume(0, open.resume_state()));
+    h.set("d", "1");
+    let held = expect_suspended(h.resume(0, closed.resume_state()));
+    assert_eq!(h.get("q"), "0");
+    h.set("en", "1");
+    expect_suspended(h.resume(0, held.resume_state()));
+    assert_eq!(h.get("q"), "1");
+}
+
+#[test]
+fn nested_function_nonlocal_reads_include_indices_and_exclude_private_storage() {
+    for lifetime in ["", "automatic"] {
+        let mut h = fixture(&format!(
+            r#"
+        logic [64:0] bus;
+        logic [3:0] mask;
+        logic [1:0] idx;
+        logic d,y;
+        function {lifetime} inner(input logic arg);
+            logic tmp;
+            begin tmp = arg & mask[idx]; inner = tmp; end
+        endfunction
+        function {lifetime} outer(input logic arg);
+            outer = inner(arg) ^ bus[33];
+        endfunction
+        always_comb begin : work
+            logic local_value;
+            local_value = outer(d);
+            y = local_value;
+        end
+        "#
+        ));
+        h.set("d", "1");
+        h.set("mask", "0100");
+        h.set("idx", "10");
+        h.set("bus", &"0".repeat(65));
+        let stop = expect_suspended(h.run());
+        assert_eq!(h.get("y"), "1");
+        let terms = event(&stop);
+        assert_eq!(terms.len(), 4, "{lifetime} {terms:?}");
+        for name in ["idx", "mask", "d"] {
+            assert!(terms.contains(&DigitalSensitivityTerm::whole(h.signal(name), None)));
+        }
+        assert!(terms.contains(&DigitalSensitivityTerm {
+            signal: h.signal("bus"),
+            edge: None,
+            bits: Some((33, 34))
+        }));
+        h.set("idx", "00");
+        expect_suspended(h.resume(0, stop.resume_state()));
+        assert_eq!(h.get("y"), "0");
+    }
+}
+
+#[test]
+fn static_reads_and_writes_are_subtracted_in_storage_order() {
+    for (range, write) in [("7:0", "5:2"), ("0:7", "2:5")] {
+        let mut h = fixture(&format!(
+            "logic [{range}] a,b; always_comb begin b=a; a[{write}]=0; end"
+        ));
+        let stop = expect_suspended(h.run());
+        let bits = event(&stop)
+            .iter()
+            .map(|t| {
+                assert_eq!(t.signal, h.signal("a"));
+                t.bits
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(bits, [Some((0, 2)), Some((6, 8))]);
+    }
+}
+
+#[test]
+fn part_selects_filter_both_four_state_planes_across_word_boundaries() {
+    for width in [1u32, 31, 32, 33, 64, 65, 129] {
+        let low = if width == 1 { 0 } else { width / 3 };
+        let high = width.saturating_sub(2).max(low);
+        for (range, read) in [
+            (format!("{}:0", width - 1), format!("{high}:{low}")),
+            (
+                format!("0:{}", width - 1),
+                format!("{}:{}", width - 1 - high, width - 1 - low),
+            ),
+            (
+                format!("{}:0", width - 1),
+                format!("{low} +: {}", high - low + 1),
+            ),
+        ] {
+            let mut h = fixture(&format!(
+                "logic [{range}] a; logic [{}:0] b; always_comb b=a[{read}];",
+                high - low
+            ));
+            let stop = expect_suspended(h.run());
+            let terms = event(&stop);
+            assert_eq!(terms.len(), 1);
+            for initial in [FourStateBit::Zero, FourStateBit::Unknown] {
+                let old = FourStateValue::splat(width, initial);
+                for bit in 0..width {
+                    let mut new = old.clone();
+                    new.set_bit(bit, FourStateBit::HighImpedance);
+                    assert_eq!(
+                        any_term_is_satisfied(terms, h.signal("a"), &old, &new),
+                        (low..=high).contains(&bit),
+                        "a[{range}] read {read}, changed {bit}, {terms:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn constant_and_dynamic_array_indices_subscribe_to_their_longest_static_prefix() {
+    for (index, n) in [("1", 1), ("idx", 4)] {
+        let mut h = fixture(&format!(
+            "logic [7:0] mem[0:2]; logic [1:0] idx;
+            logic y; always_comb y=mem[{index}][3];"
+        ));
+        let stop = expect_suspended(h.run());
+        let terms = event(&stop);
+        assert_eq!(terms.len(), n, "{index} {terms:?}");
+        if index == "1" {
+            assert_eq!(terms[0].signal, h.signal("mem[1]"));
+            assert_eq!(terms[0].bits, Some((3, 4)));
+        } else {
+            assert!(terms.contains(&DigitalSensitivityTerm::whole(h.signal("idx"), None)));
+            for i in 0..3 {
+                assert!(terms.contains(&DigitalSensitivityTerm::whole(
+                    h.signal(&format!("mem[{i}]")),
+                    None
+                )));
+            }
+        }
+    }
+}
+
+#[test]
+fn dynamic_second_index_reads_just_the_statically_selected_row() {
+    let mut h = fixture(
+        "logic mem[1:2][7:6]; logic [2:0] col; logic y;
+        always_comb y=mem[2][col];",
+    );
+    let stop = expect_suspended(h.run());
+    let terms = event(&stop);
+    assert_eq!(terms.len(), 3, "{terms:?}");
+    for name in ["col", "mem[2][6]", "mem[2][7]"] {
+        assert!(terms.contains(&DigitalSensitivityTerm::whole(h.signal(name), None)));
+    }
+}
+
+#[test]
+fn a_linked_function_contributes_its_real_reads_after_relocation() {
+    use rspice_veriloga::NoPipelineControl;
+    use rspice_veriloga::canonical_ir::digital_link::{DigitalLinkInstance, link_digital_plans};
+    let compiler = VerilogACompiler::default();
+    let unit = compiler.prepare_testbench_roots(&[
+        ("cell.sv".into(), "module leaf; logic [15:0] sel; function logic f(input logic d); f=sel[9]^d; endfunction endmodule".into()),
+        ("caller.sv".into(), "module tb; logic y, d; always_comb y=leaf.f(d); endmodule".into())
+    ], SourceLanguage::Verilog2005,None).unwrap();
+    let leaf = unit.compile(Some("leaf")).unwrap().digital;
+    let tb = unit.compile(Some("tb")).unwrap().digital;
+    let linked = link_digital_plans(
+        &[
+            DigitalLinkInstance {
+                name: "tb",
+                plan: &tb,
+                ports: &[],
+            },
+            DigitalLinkInstance {
+                name: "leaf",
+                plan: &leaf,
+                ports: &[],
+            },
+        ],
+        &[],
+        &NoPipelineControl,
+    )
+    .unwrap();
+    let mut h = Harness::from_plan(linked.plan);
+    h.set("leaf.sel", "0000001000000000");
+    h.set("tb.d", "0");
+    let stop = expect_suspended(h.run());
+    assert_eq!(h.get("tb.y"), "1");
+    let terms = event(&stop);
+    assert_eq!(terms.len(), 2, "{terms:?}");
+    assert!(terms.contains(&DigitalSensitivityTerm::whole(h.signal("tb.d"), None)));
+    assert!(terms.contains(&DigitalSensitivityTerm {
+        signal: h.signal("leaf.sel"),
+        edge: None,
+        bits: Some((9, 10))
+    }));
+}
+
+#[test]
+fn decoded_plan_rejects_bogus_subscriptions_and_checkpoint_bounds() {
+    let mut h = fixture("logic [7:0] bus; logic q; always_comb q=bus[5];");
+    let stop = expect_suspended(h.run());
+    for range in [(5, 5), (0, 9), (9, 3)] {
+        let mut wrong = event(&stop).to_vec();
+        wrong[0].bits = Some(range);
+        let image = DigitalWaitCheckpoint::capture(&h.plan, &DigitalWaitRequest::Event(wrong));
+        let mut reader =
+            DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+        assert!(reader.restore_wait(&image).is_err());
+    }
+    // A forged wait and its matching metadata could agree with each
+    // other. The read in the executable body must still be decisive.
+    use rspice_veriloga::canonical_ir::cfg::{CfgTerminator, DigitalWait};
+    let process = &mut h.plan.processes[0];
+    process.static_sensitivity.as_mut().unwrap().terms[0].bits = Some((4, 5));
+    for block in &mut process.function.blocks {
+        if let CfgTerminator::Wait {
+            wait: DigitalWait::Event(terms),
+            ..
+        } = &mut block.terminator
+        {
+            terms[0].bits = Some((4, 5));
+        }
+    }
+    assert!(
+        h.plan
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|d| d.message.contains("implicit sensitivity"))
+    );
+}

@@ -300,6 +300,77 @@ endmodule"#;
 }
 
 #[test]
+fn sv_processes_settle_register_swaps_and_chained_updates_before_sampling() {
+    let dir = common::test_dir("SV procedure ordering");
+    fs::write(
+        dir.join("tb.sv"),
+        r#"`timescale 1ns/1ps
+module tb;
+  logic clk,rst,d,a,b,delayed,toggle;
+  logic [3:0] bus;
+  logic gate,constant,q;
+  logic en;
+  function logic enable(input logic v);
+    enable = bus[2] && v;
+  endfunction
+  always_comb constant=1;
+  always_comb gate=enable(d);
+  always_latch if (en) q=gate;
+  always_ff @(posedge clk or posedge rst)
+    if (rst) begin a<=0; b<=1; end
+    else begin a<=b; b<=a; end
+  always_ff @(posedge a or posedge rst)
+    if (rst) delayed<=0; else delayed<=a;
+  always_ff @(posedge clk)
+    toggle<=d;
+  task sample;
+    $display("%b%b%b%b%b%b%b",constant,gate,q,a,b,delayed,toggle);
+  endtask
+  initial begin
+    clk=0; rst=0; d=0; en=1; bus=0;
+    #1 sample;
+    #1 rst=1; clk=1;
+    #1 sample;
+    #1 rst=0; clk=0; d=1; bus=4;
+    #1 sample;
+    #1 clk=1;
+    #1 sample;
+    #1 en=0;
+    #1 d=0; clk=0;
+    #1 sample;
+    #1 clk=1'bx;
+    #1 sample;
+    #1 d=1; clk=1;
+    #1 sample;
+    #1 rst=1;
+    #1 sample;
+    #1 rst=0;
+    #1 sample;
+  end
+endmodule"#,
+    )
+    .unwrap();
+    let out = invoke(&dir, &["--isolated", "--top", "tb", "tb.sv"], 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // Each sample occurs a tick after the last drive. The toggle samples
+    // both 0 -> X and X -> 1. A reset release by itself clocks nothing.
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        [
+            "100xxxx", // constant and transparent latch at startup
+            "1000100", // simultaneous clock and reset
+            "1110100", // mask changed inside the called function
+            "1111011", // swap, then a second NBA round on the rise of a
+            "1011011", // closed latch
+            "1010110", // 0 -> X
+            "1111011", // X -> 1
+            "1110101", // asynchronous reset
+            "1110101",
+        ]
+    );
+}
+
+#[test]
 fn sv_pwm_visits_every_count_and_gate_value_at_each_duty() {
     let dir = common::test_dir("SV PWM trajectories");
     for (width, duties) in [
@@ -346,26 +417,31 @@ module tb;
   end
 endmodule"#
         );
-        fs::write(dir.join("pwm.sv"), source).unwrap();
-        let out = invoke(&dir, &["--isolated", "--top", "tb", "pwm.sv"], 0);
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        let mut samples = stdout.lines();
-        assert_eq!(samples.next(), Some("0 0"), "reset with maximum duty");
-        // Sample after the NBA. A one-clock shift preserves the duty total
-        // but fails this absolute sequence, including the wrap to zero.
-        let period = 1 << width;
-        for duty in duties {
-            for edge in 1..=period {
-                let count = edge % period;
-                let expected = format!("{count} {}", u8::from(count < *duty));
-                assert_eq!(
-                    samples.next(),
-                    Some(expected.as_str()),
-                    "width {width}, duty {duty}, edge {edge}"
-                );
+        let specialized = source
+            .replace("always @(", "always_ff @(")
+            .replace("always @*", "always_comb");
+        for variant in [source, specialized] {
+            fs::write(dir.join("pwm.sv"), variant).unwrap();
+            let out = invoke(&dir, &["--isolated", "--top", "tb", "pwm.sv"], 0);
+            let stdout = String::from_utf8(out.stdout).unwrap();
+            let mut samples = stdout.lines();
+            assert_eq!(samples.next(), Some("0 0"), "reset with maximum duty");
+            // Sample after the NBA. A one-clock shift preserves the duty total
+            // but fails this absolute sequence, including the wrap to zero.
+            let period = 1 << width;
+            for duty in duties {
+                for edge in 1..=period {
+                    let count = edge % period;
+                    let expected = format!("{count} {}", u8::from(count < *duty));
+                    assert_eq!(
+                        samples.next(),
+                        Some(expected.as_str()),
+                        "width {width}, duty {duty}, edge {edge}"
+                    );
+                }
             }
+            assert_eq!(samples.next(), None);
         }
-        assert_eq!(samples.next(), None);
     }
 }
 
