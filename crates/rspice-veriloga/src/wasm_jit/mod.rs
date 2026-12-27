@@ -4506,6 +4506,35 @@ endmodule
     }
 
     #[test]
+    fn wasm_tangent_products_reach_the_active_measurement_tape() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        use crate::small_signal::{Cut, Replay, Seed};
+
+        let source = "module product(p); inout p; electrical p; real x;
+            analog begin x=V(p)+ddt(V(p)); I(p)<+ddx(x*x,V(p)); end endmodule";
+        for postfix in [false, true] {
+            let mut h = FusedKernelHarness::for_source_with_plan(source, "product", postfix);
+            h.reset();
+            let jacobian = h.jacobian_export(0, 0);
+            let ctx = h.store.data_mut().context_mut();
+            ctx.analysis_type = 1;
+            ctx.small_signal_tape = Some(Replay::default().begin(Seed::Zero));
+            h.call_assignments();
+            h.call_prelude();
+            assert_eq!(h.call(&jacobian), 0);
+            let tape = h.store.data().context().small_signal_tape.as_ref().unwrap();
+            assert!(
+                tape.cuts
+                    .iter()
+                    .any(|(cut, _)| matches!(cut, Cut::Product(_)))
+            );
+            // Both affine inputs have a unit direct derivative. The zero
+            // run still owns the static term of 2*(1+s)^2.
+            assert_eq!(h.read_f64(FRAME_RESULT_OFFSET as usize), 2.);
+        }
+    }
+
+    #[test]
     fn wasm_bounded_ddx_preserves_parameter_overrides() {
         use super::abi::FRAME_RESULT_OFFSET;
         let source = include_str!("../../tests/fixtures/bounded_derivative_loop.va");

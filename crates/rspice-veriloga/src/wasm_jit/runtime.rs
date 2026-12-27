@@ -2637,6 +2637,9 @@ mod tests {
 
     #[test]
     fn tangent_product_helpers_validate_layout_and_keep_the_ordinary_arithmetic() {
+        use crate::jit::expr::CompareOp;
+        use crate::small_signal::{Replay, Seed};
+
         let mut session = WasmJitRuntimeSession::new(VmContext::default());
         let mut evaluate = |n, values: &[f64]| {
             evaluate_slice_helper_with_session(252, n, 0, 0, values, &mut session)
@@ -2650,6 +2653,26 @@ mod tests {
             evaluate(6, &[1.; 6]),
             Err(HelperError::InvalidOperandLayout)
         );
+
+        // The replay suppresses a direction. It must not switch the two
+        // reciprocal scales chosen for the physical tangent.
+        let mut replay = Replay::default();
+        for (seed, magnitude) in [(Seed::Zero, 1.), (Seed::Isolated, 0.)] {
+            session.context.small_signal_tape = Some(replay.begin(seed));
+            assert_eq!(
+                evaluate_helper_with_session(
+                    253,
+                    CompareOp::Lt as i32,
+                    0,
+                    0,
+                    [magnitude, f64::MIN_POSITIVE, 0., 0., 0.],
+                    &[],
+                    Some(&mut session),
+                ),
+                Ok(0.),
+            );
+            replay.finish(session.context.small_signal_tape.as_deref_mut().unwrap());
+        }
     }
 
     #[test]
