@@ -689,6 +689,8 @@ pub struct SemanticAnalyzer {
     /// to erase. The bottom frame is the module's analog block; each nested
     /// construct pushes a frame and pops it into an [`AnalyzedRegion`].
     region_stack: Vec<Vec<AnalyzedRegion>>,
+    /// Named block declarations discovered while lowering the analog body.
+    block_initializers: Vec<AnalyzedAssignment>,
     /// Stack of identifier substitution frames (innermost last). Used for
     /// hoisted block locals, unrolled loop variables, and inlined function
     /// locals.
@@ -877,6 +879,7 @@ impl SemanticAnalyzer {
             ordered_functions: Default::default(),
             guard_stack: Vec::new(),
             region_stack: vec![Vec::new()],
+            block_initializers: Vec::new(),
             subst_stack: Vec::new(),
             function_side_effects: Vec::new(),
             inout_writes: Vec::new(),
@@ -1825,6 +1828,7 @@ impl SemanticAnalyzer {
         self.event_reads.clear();
         self.task_vars.clear();
         self.task_resets.clear();
+        self.block_initializers.clear();
         self.monitors = monitors::Monitors::default();
         self.has_output_strings = false;
         self.parameter_only_values.clear();
@@ -3136,7 +3140,7 @@ impl SemanticAnalyzer {
             }
         }
 
-        let declaration_body = self.close_region();
+        let mut declaration_body = self.close_region();
         self.in_analog_initial = false;
         if !declaration_statements.is_empty() {
             Self::record_initial_state_variables(
@@ -3144,17 +3148,6 @@ impl SemanticAnalyzer {
                 &mut analyzed,
                 module_variable_count,
             );
-            statements.push(AnalyzedStatement::Initialization {
-                phase: AnalogEvaluationPhase::Declarations,
-                site: declaration_site,
-                body: declaration_statements,
-                span: module.span,
-            });
-            self.record_region(AnalyzedRegion::Initialization {
-                phase: AnalogEvaluationPhase::Declarations,
-                body: declaration_body,
-                span: module.span,
-            });
         }
 
         // `analog final` parses into its own block and has no consumer: no
@@ -3257,6 +3250,37 @@ impl SemanticAnalyzer {
         self.finish_implicit_integrators(&mut analyzed);
         analyzed.statements = statements;
         analyzed.body = self.take_body();
+        if !self.block_initializers.is_empty() {
+            let start = declaration_statements.len();
+            for assignment in self.block_initializers.drain(..) {
+                declaration_body.push(AnalyzedRegion::Assignment(assignment.clone()));
+                declaration_statements.push(AnalyzedStatement::Assignment(assignment));
+            }
+            Self::record_transactional_variables(
+                &declaration_statements[start..],
+                &mut analyzed,
+                false,
+            );
+        }
+        if !declaration_statements.is_empty() {
+            analyzed.statements.insert(
+                0,
+                AnalyzedStatement::Initialization {
+                    phase: AnalogEvaluationPhase::Declarations,
+                    site: declaration_site,
+                    body: declaration_statements,
+                    span: module.span,
+                },
+            );
+            analyzed.body.insert(
+                0,
+                AnalyzedRegion::Initialization {
+                    phase: AnalogEvaluationPhase::Declarations,
+                    body: declaration_body,
+                    span: module.span,
+                },
+            );
+        }
         Self::prepend_task_resets(&mut analyzed, std::mem::take(&mut self.task_resets));
         analyzed.analog_site_count = self.next_analog_site;
 
@@ -4010,6 +4034,47 @@ impl SemanticAnalyzer {
         result
     }
 
+    fn initialize_block_local(
+        &mut self,
+        init: &Expression,
+        var_index: usize,
+        span: Span,
+        mutable_local: bool,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<()> {
+        let value_type = module.variables[var_index].value_type;
+        let written = self.lower_typed_expression(init, value_type, module, sink)?;
+        let (written, expr_type) = self.coerce_assignment_expression(written, value_type)?;
+        let mut assignment = AnalyzedAssignment {
+            occurrence_source: None,
+            target: module.variables[var_index].name.clone(),
+            var_index,
+            index: None,
+            expression: written,
+            site: self.next_analog_site(),
+            expression_guard: AnalogSiteGuard::None,
+            expr_type,
+            span,
+            unfiltered_initial_step_guard: None,
+        };
+        // LRM 5.3.2. Re-entering a named analog block leaves static
+        // storage untouched. Preserve per-call function initializers and
+        // the extension for initializers that read a changing signal.
+        if mutable_local && self.varying_operand(&assignment.expression).is_none() {
+            self.block_initializers.push(assignment);
+        } else {
+            assignment.expression_guard = self.active_site_guard();
+            let guarded =
+                self.apply_guard(assignment.expression.clone(), Self::number_expr(0.0, span));
+            assignment.expr_type = self.infer_type(&guarded)?;
+            self.record_region(AnalyzedRegion::Assignment(assignment.clone()));
+            assignment.expression = guarded;
+            sink.push(AnalyzedStatement::Assignment(assignment));
+        }
+        Ok(())
+    }
+
     fn analyze_statement(
         &mut self,
         stmt: &AnalogStatement,
@@ -4085,6 +4150,20 @@ impl SemanticAnalyzer {
 
                 // Hoist block-local variables to module scope under unique
                 // names; expressions are rewritten through the subst frame.
+                let mut written_locals = HashSet::new();
+                if block.name.is_some()
+                    && self.inline_stack.is_empty()
+                    && !self.in_analog_initial
+                    && block
+                        .variables
+                        .iter()
+                        .flat_map(|decl| &decl.items)
+                        .any(|item| item.init.is_some())
+                {
+                    // Read-only constants may be materialized in the block
+                    // without allocating per-instance state.
+                    source_warnings::written_names(&block.statements, &mut written_locals);
+                }
                 for var_decl in &block.variables {
                     let value_type = match var_decl.var_type {
                         VarType::Real => ValueType::Real,
@@ -4149,41 +4228,21 @@ impl SemanticAnalyzer {
                                         .into_iter()
                                         .chain((0..zeros).map(|offset| (offset, &zero)))
                                     {
-                                        let target =
-                                            module.variables[layout.base + offset].name.clone();
-                                        let value = self.lower_typed_expression(
-                                            expression, value_type, module, sink,
+                                        self.initialize_block_local(
+                                            expression,
+                                            layout.base + offset,
+                                            item.span,
+                                            written_locals.contains(&item.name),
+                                            module,
+                                            sink,
                                         )?;
-                                        let (value, _) =
-                                            self.coerce_assignment_expression(value, value_type)?;
-                                        let expression_guard = self.active_site_guard();
-                                        let guarded = self.apply_guard(
-                                            value.clone(),
-                                            Self::number_expr(0.0, item.span),
-                                        );
-                                        let site = self.next_analog_site();
-                                        let assignment = AnalyzedAssignment {
-                                            occurrence_source: None,
-                                            target,
-                                            var_index: layout.base + offset,
-                                            index: None,
-                                            expression: guarded,
-                                            site,
-                                            expression_guard,
-                                            expr_type: value_type,
-                                            span: item.span,
-                                            unfiltered_initial_step_guard: None,
-                                        };
-                                        let mut structured = assignment.clone();
-                                        structured.expression = value;
-                                        self.record_region(AnalyzedRegion::Assignment(structured));
-                                        sink.push(AnalyzedStatement::Assignment(assignment));
                                     }
                                 }
                             }
                             continue;
                         }
 
+                        let var_index = module.variables.len();
                         module.variables.push(AnalyzedVariable {
                             name: hoisted.clone(),
                             var_type: var_decl.var_type,
@@ -4209,55 +4268,14 @@ impl SemanticAnalyzer {
                         );
 
                         if let Some(init) = &item.init {
-                            let written =
-                                self.lower_typed_expression(init, value_type, module, sink)?;
-                            let (written, _) =
-                                self.coerce_assignment_expression(written, value_type)?;
-                            let expression_guard = self.active_site_guard();
-                            let expression = self
-                                .apply_guard(written.clone(), Self::number_expr(0.0, item.span));
-                            let expr_type = self.infer_type(&expression)?;
-                            let var_index = module
-                                .variables
-                                .iter()
-                                .position(|v| v.name == hoisted)
-                                .expect("just registered");
-                            // Recorded in both copies under one site: a named
-                            // block's local initializer is a step of the block
-                            // like any other, so the structured body runs it and
-                            // the correspondence pairs it with the flat sink's
-                            // copy rather than leaving the region tree short an
-                            // assignment the executed list has.
-                            let site = self.next_analog_site();
-                            // Both copies carry the sink's own post-guard
-                            // `expr_type` because one site is one assignment,
-                            // and a second inference over the pre-guard
-                            // expression would let the two halves of that pair
-                            // disagree about its type.
-                            self.record_region(AnalyzedRegion::Assignment(AnalyzedAssignment {
-                                occurrence_source: None,
-                                target: hoisted.clone(),
+                            self.initialize_block_local(
+                                init,
                                 var_index,
-                                index: None,
-                                expression: written,
-                                site,
-                                expression_guard,
-                                expr_type,
-                                span: item.span,
-                                unfiltered_initial_step_guard: None,
-                            }));
-                            sink.push(AnalyzedStatement::Assignment(AnalyzedAssignment {
-                                occurrence_source: None,
-                                target: hoisted.clone(),
-                                var_index,
-                                index: None,
-                                expression,
-                                site,
-                                expression_guard,
-                                expr_type,
-                                span: item.span,
-                                unfiltered_initial_step_guard: None,
-                            }));
+                                item.span,
+                                written_locals.contains(&item.name),
+                                module,
+                                sink,
+                            )?;
                         }
                     }
                 }

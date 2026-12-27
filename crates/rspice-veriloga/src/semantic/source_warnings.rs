@@ -85,7 +85,7 @@ pub(super) fn each_statement(
 /// The names `statements` may write: assignment targets, loop variables,
 /// and every name passed to a call, which an output argument or a task such
 /// as `$fscanf` can write.
-fn written_names(statements: &[AnalogStatement], written: &mut HashSet<SmolStr>) {
+pub(super) fn written_names(statements: &[AnalogStatement], written: &mut HashSet<SmolStr>) {
     let passed = |expression: &Expression, written: &mut HashSet<SmolStr>| {
         visit_expression(expression, &mut |expression| match expression {
             Expression::Call(call) => written.extend(call.args.iter().filter_map(named)),

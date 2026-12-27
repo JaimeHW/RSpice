@@ -1402,6 +1402,43 @@ endmodule
 }
 
 #[test]
+fn a_reentered_named_analog_block_keeps_its_initialized_storage() {
+    let source = Source::new(
+        r#"`timescale 1ps/1ps
+module storage(p,q);
+ inout p,q; electrical p,q;
+ parameter real seed=2.25;
+ real sample=0;
+ integer seen=0;
+ analog @(timer(125p,250p)) begin : holder
+   real c=seed;
+   integer n=3;
+   real bank[0:1]='{1,5};
+   c=c+1;
+   n=n+1;
+   bank[1]=bank[1]+1;
+   sample=c+10*n+100*bank[1];
+ end
+ always @(sample) seen=seen+1;
+ analog V(p)<+sample;
+ analog V(q)<+seen;
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* static block locals\nX1 p q storage seed=3.5\nRp p 0 1k\nRq q 0 1k\n.va \"{}\" storage\n.end\n",
+        source.path()
+    ))
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 1e-9, 70e-12).unwrap();
+    for i in 1..=4 {
+        let time = (i as f64 - 0.2) * 250e-12;
+        let sample = 533.5 + 111.0 * i as f64;
+        assert!((voltage(&result, "p", time) - sample).abs() < 1e-8);
+        assert!((voltage(&result, "q", time) - i as f64).abs() < 1e-8);
+    }
+}
+
+#[test]
 fn inout_copy_out_follows_assignments_in_each_nested_activation() {
     let source = Source::new(
         r#"`timescale 1ps/1ps
