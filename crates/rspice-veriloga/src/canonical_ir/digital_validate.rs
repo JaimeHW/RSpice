@@ -239,21 +239,22 @@ impl CanonicalDigitalPlan {
         if self.is_empty() {
             return Ok([0; 32]);
         }
-        // Stream the canonical field order into the hash without allocating a
-        // second serialized copy of a potentially large elaborated design.
-        struct DigestWriter(blake3::Hasher);
-        impl std::io::Write for DigestWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.update(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut writer = DigestWriter(blake3::Hasher::new_derive_key(
-            "RSpice canonical digital plan",
-        ));
+        // JSON emits punctuation, keys and literals in separate writes. Batch
+        // those writes for BLAKE3 without retaining a second copy of the plan.
+        // A zero-capacity BufWriter passes through without a heap allocation.
+        let capacity = if self.signals.len() <= 2 && self.processes.len() <= 1 {
+            0
+        } else {
+            16 * 1024
+        };
+        self.hash_fields(capacity)
+    }
+
+    fn hash_fields(&self, capacity: usize) -> Result<[u8; 32], Vec<IrDiagnostic>> {
+        let mut writer = std::io::BufWriter::with_capacity(
+            capacity,
+            blake3::Hasher::new_derive_key("RSpice canonical digital plan"),
+        );
         serde_json::to_writer(
             &mut writer,
             &(
@@ -287,6 +288,10 @@ impl CanonicalDigitalPlan {
             ),
         )
         .map_err(|detail| error(format!("cannot hash digital plan: {detail}")))?;
+        // Flush the final partial block before appending the real constants.
+        let mut hasher = writer
+            .into_inner()
+            .map_err(|detail| error(format!("cannot hash digital plan: {detail}")))?;
         // JSON maps all non-finite floats to null. Preserve the exact real
         // constant bits as well, including NaN payloads and signed zero.
         for function in self
@@ -320,12 +325,12 @@ impl CanonicalDigitalPlan {
             for function in process_functions(function) {
                 for value in &function.values {
                     if let CfgValueKind::RealConstant(number) = value.kind {
-                        writer.0.update(&number.to_bits().to_le_bytes());
+                        hasher.update(&number.to_bits().to_le_bytes());
                     }
                 }
             }
         }
-        Ok(*writer.0.finalize().as_bytes())
+        Ok(*hasher.finalize().as_bytes())
     }
 
     fn validate_structure(&self) -> IrValidationResult {
@@ -2729,4 +2734,53 @@ pub(super) fn event_flow(
         return Err("event expression control flow must be acyclic and return a value".into());
     }
     Ok(definition)
+}
+
+#[cfg(test)]
+#[test]
+fn buffered_plan_identity_preserves_origins_and_real_bits() {
+    for count in [1, 64] {
+        let mut source = "module tb;\n".to_owned();
+        for index in 0..count {
+            source.push_str(&format!("real r{index}; initial r{index} = 1.25;\n"));
+        }
+        source.push_str("endmodule\n");
+        let mut plan = crate::VerilogACompiler::new(crate::CompilerOptions::default())
+            .compile_canonical_ir(&source)
+            .unwrap()
+            .digital;
+        assert_eq!(plan.processes.len(), count);
+        let original = plan.content_identity;
+        assert_eq!(original, plan.hash_fields(0).unwrap());
+        assert_eq!(original, plan.hash_fields(16 * 1024).unwrap());
+
+        plan = plan
+            .locate_sources(|_| {
+                Some(DigitalSourceLine {
+                    file: "moved/tb.v".into(),
+                    line: 7,
+                })
+            })
+            .unwrap();
+        assert_ne!(original, plan.content_identity);
+        assert_eq!(plan.content_identity, plan.hash_fields(0).unwrap());
+        assert_eq!(plan.content_identity, plan.hash_fields(16 * 1024).unwrap());
+
+        // Both NaNs serialize as JSON null. Only the exact real suffix differs.
+        let mut hashes = Vec::new();
+        for payload in [1, 2] {
+            let value = plan.processes[0]
+                .function
+                .values
+                .iter_mut()
+                .find(|value| matches!(value.kind, CfgValueKind::RealConstant(_)))
+                .unwrap();
+            value.kind =
+                CfgValueKind::RealConstant(f64::from_bits(0x7ff8_0000_0000_0000 | payload));
+            let hash = plan.hash_fields(0).unwrap();
+            assert_eq!(hash, plan.hash_fields(16 * 1024).unwrap());
+            hashes.push(hash);
+        }
+        assert_ne!(hashes[0], hashes[1]);
+    }
 }
