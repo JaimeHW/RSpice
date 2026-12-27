@@ -806,7 +806,12 @@ impl Engine {
             } else {
                 std::sync::Arc::clone(&entry.model)
             };
-        let defaults = Bsim3v3Geometry::default();
+        let mut defaults = Bsim3v3Geometry::default();
+        // b3set.c defaults NRD/NRS to one square only for ACM=0.
+        if effective_model.acm_mod != 0 {
+            defaults.drain_squares = 0.0;
+            defaults.source_squares = 0.0;
+        }
         let (model_length_default, model_width_default) =
             if equation_set == crate::device::Bsim3v3EquationSet::XyceV322 {
                 (
