@@ -126,6 +126,77 @@ fn a_removal_costing_only_retained_runs_still_stages_and_commits() {
     );
 }
 
+/// The outputs, specifications and tolerances that name an analysis let go
+/// of it in the step that removes it, and one Undo brings all of it back. An
+/// output chosen for it alone stays, unsaved: it never widens to the others.
+#[test]
+fn a_removed_analysis_is_named_by_nothing_and_one_undo_brings_it_all_back() {
+    use super::super::lifecycle::remove_analysis_instance;
+    use crate::simulation::plan::AnalysisKind;
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+
+    let mut harness = SimulateTestHost::harness();
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    let test = plan.id();
+    let ac = plan.insert(AnalysisKind::Ac).expect("AC inserts").0;
+    let output = SavedOutput::new("gain", "V(out)", SavedOutputCompatibility::only(ac))
+        .expect("a valid output");
+    harness
+        .model
+        .workspace
+        .content
+        .ensure_active_plan_data(test)
+        .saved_outputs
+        .push(output.clone());
+
+    remove_analysis_instance(&mut harness.cx(), ac);
+    let outputs = |model: &rspice_app_state::workbench::app_state::model::Model| {
+        model
+            .workspace
+            .content
+            .plan_data(test)
+            .expect("the test's own data")
+            .saved_outputs
+            .clone()
+    };
+    let left = outputs(&harness.model);
+    assert_eq!(
+        left[0].compatible_analyses,
+        SavedOutputCompatibility::Chosen {
+            analyses: Vec::new()
+        }
+    );
+    assert!(!left[0].save);
+    assert!(
+        harness
+            .model
+            .workspace
+            .content
+            .naming_absent_analyses(&harness.model.sim_setup)
+            .is_empty()
+    );
+
+    harness
+        .model
+        .undo_simulation_setup()
+        .expect("the removal is a step")
+        .expect("the step is undone");
+    assert_eq!(outputs(&harness.model), [output]);
+    assert!(
+        harness
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("stable plan")
+            .instance(ac)
+            .is_some()
+    );
+}
+
 /// A removal with nothing behind it still goes on the click that asked.
 #[test]
 fn an_analysis_with_no_dependents_and_no_results_is_removed_at_once() {

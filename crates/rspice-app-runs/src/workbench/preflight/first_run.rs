@@ -258,8 +258,19 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<Result<(String,
     if candidate.revision() == plan.revision() {
         return Some(Ok((words, false)));
     }
-    let step = model.setup_snapshot(SetupParts::ANALYSES);
+    let step = model.setup_snapshot(SetupParts::ANALYSES.and(SetupParts::PLAN_DATA));
     *model.sim_setup.stable_analysis_plan_mut().ok()? = candidate;
+    for changed in model
+        .workspace
+        .content
+        .forget_absent_analyses(&model.sim_setup)
+    {
+        model.record(
+            crate::diagnostics::LogSeverity::Warning,
+            crate::diagnostics::LogSource::Plan,
+            changed,
+        );
+    }
     model.record_setup_change("first analysis", step);
     Some(Ok((words, true)))
 }

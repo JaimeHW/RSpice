@@ -536,13 +536,26 @@ fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanc
     // inside it: the plan speaks in instance ids and is right to, and the names
     // that make a refusal readable are only resolvable out here, against the
     // plan a refused transaction left standing.
-    let step = cx.model.setup_snapshot(SetupParts::ANALYSES);
+    let test = cx.model.active_plan_revision().map(|(test, _)| test);
+    let named = test
+        .and_then(|test| cx.model.workspace.content.plan_data(test))
+        .is_some_and(|data| !data.naming_analyses(|named| named == id).is_empty());
+    let step = cx.model.setup_snapshot(if named {
+        SetupParts::ANALYSES.and(SetupParts::PLAN_DATA)
+    } else {
+        SetupParts::ANALYSES
+    });
     let result = match cx.model.sim_setup.stable_analysis_plan_mut() {
         Ok(plan) => plan
             .remove(id, prior_run_ids)
             .map_err(RemovalFailure::Refused),
         Err(error) => Err(RemovalFailure::Unavailable(error)),
     };
+    // The outputs, specifications and tolerances that name the analysis let
+    // go of it in the same step.
+    if let (Ok(_), Some(test), true) = (&result, test, named) {
+        cx.model.workspace.content.forget_analysis(test, id);
+    }
     cx.model
         .record_setup_change(SimulationPage::Analyses.label(), step);
     match result {
