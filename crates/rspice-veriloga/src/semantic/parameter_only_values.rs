@@ -16,6 +16,7 @@
 //! forgets it.
 
 use super::*;
+use crate::array_index::{UnpackedArrayLayout, checked_rounded_i64};
 use crate::canonical_ir::digital_lower;
 use crate::numeric_literal::NumericLiteralValue;
 use std::sync::Arc;
@@ -23,6 +24,24 @@ use std::sync::Arc;
 pub(super) struct StoredValue {
     literal: Expression,
     sources: Vec<Arc<Expression>>,
+}
+
+pub(super) struct ArrayValues {
+    shape: UnpackedArrayLayout,
+    element_type: ValueType,
+    elements: Vec<Expression>,
+}
+
+fn stored_literal(value: f64, kind: ValueType, span: Span) -> Option<Expression> {
+    Some(match kind {
+        ValueType::Integer => exact_integer_expression(value as i64, span),
+        ValueType::Real => Expression::Number(NumberLit {
+            value,
+            raw: SmolStr::new(format!("{value:e}")),
+            span,
+        }),
+        _ => return None,
+    })
 }
 
 impl SemanticAnalyzer {
@@ -43,17 +62,8 @@ impl SemanticAnalyzer {
             && self.assignment_events.event_depth == 0
             && !self.in_analog_initial;
         let stored = unconditional.then(|| {
-            let (sources, folded) = self.parameter_only_value(value, target_type)?;
-            let span = value.span();
-            let literal = match target_type {
-                ValueType::Integer => exact_integer_expression(folded as i64, span),
-                ValueType::Real => Expression::Number(NumberLit {
-                    value: folded,
-                    raw: SmolStr::new(format!("{folded:e}")),
-                    span,
-                }),
-                _ => return None,
-            };
+            let (sources, folded) = self.parameter_only_value(value, target_type, 0)?;
+            let literal = stored_literal(folded, target_type, value.span())?;
             Some(StoredValue { literal, sources })
         });
         if let Some(stored) = stored.flatten() {
@@ -70,7 +80,7 @@ impl SemanticAnalyzer {
         expression: &Expression,
         target_type: ValueType,
     ) -> Option<f64> {
-        let (sources, folded) = self.parameter_only_value(expression, target_type)?;
+        let (sources, folded) = self.parameter_only_value(expression, target_type, 0)?;
         self.physical_selectors
             .borrow_mut()
             .extend(sources.into_iter().map(Arc::unwrap_or_clone));
@@ -84,6 +94,7 @@ impl SemanticAnalyzer {
         &self,
         expression: &Expression,
         target_type: ValueType,
+        depth: usize,
     ) -> Option<(Vec<Arc<Expression>>, f64)> {
         let mut expression = expression.clone();
         let mut sources = Vec::new();
@@ -91,6 +102,46 @@ impl SemanticAnalyzer {
         let mut has_references = false;
         let mut pending = vec![&mut expression];
         while let Some(node) = pending.pop() {
+            let selection = match &*node {
+                Expression::ArrayAccess(read)
+                    if !read.normalized
+                        && read.packed.is_none()
+                        && self.parameter_arrays.contains(&read.array) =>
+                {
+                    Some((&read.array, vec![read.index.as_ref()]))
+                }
+                Expression::Digital(DigitalExpr::ArraySelect(read))
+                    if self.parameter_arrays.contains(&read.name) =>
+                {
+                    let rank = self.arrays.get(&read.name)?.declared_dimensions.len();
+                    let (indices, None) = read.split(rank)? else {
+                        return None;
+                    };
+                    Some((&read.name, indices))
+                }
+                _ => None,
+            };
+            if let Some((name, indices)) = selection {
+                // Only nested index/default substitutions recurse. Use
+                // the same depth guard as other analog expression inlining.
+                if self.lookup_substitution(name).is_some() || depth >= Self::MAX_INLINE_DEPTH {
+                    return None;
+                }
+                // Both the address and the selected initializer can depend
+                // on scalar parameters. Preserve both for specialization.
+                let mut coordinates = Vec::with_capacity(indices.len());
+                for index in indices {
+                    let (dependencies, value) =
+                        self.parameter_only_value(index, ValueType::Real, depth + 1)?;
+                    sources.extend(dependencies);
+                    coordinates.push(checked_rounded_i64(value).ok()?);
+                }
+                let (element, kind) = self.constant_array_element(name, &coordinates)?;
+                let (dependencies, value) = self.parameter_only_value(&element, kind, depth + 1)?;
+                sources.extend(dependencies);
+                *node = stored_literal(value, kind, node.span())?;
+                continue;
+            }
             if let Expression::Identifier(identifier) = node {
                 if self.lookup_substitution(&identifier.name).is_some() {
                     return None;
@@ -153,5 +204,50 @@ impl SemanticAnalyzer {
             sources.push(Arc::new(bound));
         }
         Some((sources, folded))
+    }
+
+    /// Unpacked coordinates use increasing physical slots while initializer
+    /// elements follow declaration order. The axis reversal is its own inverse.
+    fn constant_array_element(
+        &self,
+        name: &SmolStr,
+        coordinates: &[i64],
+    ) -> Option<(Expression, ValueType)> {
+        use std::collections::hash_map::Entry;
+        let mut arrays = self.parameter_only_arrays.borrow_mut();
+        let array = match arrays.entry(name.clone()) {
+            Entry::Occupied(value) => value.into_mut(),
+            Entry::Vacant(slot) => {
+                let declaration = self
+                    .digital_selector_constants
+                    .definitions
+                    .iter()
+                    .find(|d| d.name == *name)?;
+                let layout = &self.arrays.get(name)?.declared_dimensions;
+                let shape = UnpackedArrayLayout::new(layout, max_array_elements()).ok()?;
+                let elements = crate::array_values::initializer_elements(
+                    declaration.default.as_ref()?,
+                    &shape,
+                    |count| self.array_pattern_count(count),
+                )
+                .ok()?
+                .into_iter()
+                .cloned()
+                .collect();
+                let element_type = match declaration.param_type {
+                    ParamType::Integer => ValueType::Integer,
+                    ParamType::Real => ValueType::Real,
+                    _ => return None,
+                };
+                slot.insert(ArrayValues {
+                    shape,
+                    elements,
+                    element_type,
+                })
+            }
+        };
+        let offset = array.shape.slot(coordinates, 0).ok()?;
+        let ordinal = array.shape.declaration_slot(offset)?;
+        Some((array.elements.get(ordinal)?.clone(), array.element_type))
     }
 }

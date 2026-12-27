@@ -764,6 +764,8 @@ pub struct SemanticAnalyzer {
     loop_contributions: Option<loop_contributions::LoopContributions>,
     /// Typed values of scalar variables fixed by parameters at this point.
     parameter_only_values: HashMap<SmolStr, parameter_only_values::StoredValue>,
+    /// Materialized declaration order for indexed constant reads, on demand.
+    parameter_only_arrays: std::cell::RefCell<HashMap<SmolStr, parameter_only_values::ArrayValues>>,
     /// Whether the identifier being lowered is a whole argument of a system
     /// function, which may name a net (`$port_connected(p)`) rather than
     /// read a value.
@@ -917,6 +919,7 @@ impl SemanticAnalyzer {
             runtime_loop_depth: 0,
             loop_contributions: None,
             parameter_only_values: HashMap::new(),
+            parameter_only_arrays: Default::default(),
             name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
             varying_guard: None,
@@ -1848,6 +1851,7 @@ impl SemanticAnalyzer {
         self.monitors = monitors::Monitors::default();
         self.has_output_strings = false;
         self.parameter_only_values.clear();
+        self.parameter_only_arrays.get_mut().clear();
         self.instance_string_slot = None;
         if module.reserved_identifiers.contains("$simparam$str") {
             let mut slot = SmolStr::new_static("$rspice$instance");

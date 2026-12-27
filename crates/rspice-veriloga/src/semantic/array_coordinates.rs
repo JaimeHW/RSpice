@@ -287,7 +287,7 @@ impl SemanticAnalyzer {
             .collect())
     }
 
-    fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
+    pub(super) fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
         let expression = constant_dependencies::bound_expression(self, expression)?;
         match crate::canonical_ir::digital_lower::elaboration_constant(
             &expression,

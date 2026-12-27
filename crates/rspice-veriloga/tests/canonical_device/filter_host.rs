@@ -580,6 +580,7 @@ fn compare_runtime() {
     compare!(znd);
     compare!(zchain);
     compare!(selected_taps);
+    compare!(selected_laplace);
 }
 
 fn main() {

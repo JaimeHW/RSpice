@@ -12,6 +12,77 @@ fn compiler() -> VerilogACompiler {
 }
 
 #[test]
+fn laplace_parameter_subscripts_preserve_type_order_and_source_dependencies() {
+    let compiler = compiler();
+    let source = r#"
+module selected(p);
+    inout p; electrical p;
+    parameter integer pick = 2;
+    parameter real scale = 3, other = 9;
+    parameter real taps[3:2] = '{other,2*scale};
+    parameter integer codes[1:0] = '{1.5,-1.5};
+    localparam real grid[1:0][3:4] = '{'{4,8},'{2,16}};
+    real held;
+    analog begin
+        held = taps[pick];
+        I(p) <+ laplace_nd(V(p), '{held + codes[1]/2 + grid[0][4]}, '{1,1});
+    end
+endmodule"#;
+    let original = compiler.compile_runtime(source, None).unwrap();
+    let specialize = |name: &str, value| {
+        compiler.specialize_mixed_runtime_typed(
+            &original.canonical_ir,
+            &[(name, value)],
+            &NoPipelineControl,
+        )
+    };
+    for (report, expected) in [
+        (original.clone(), 23.),
+        (
+            specialize("scale", ScalarParameterValue::Real(4.)).unwrap(),
+            25.,
+        ),
+        (
+            specialize("pick", ScalarParameterValue::Integer(3)).unwrap(),
+            26.,
+        ),
+        (
+            specialize("taps", ScalarParameterValue::RealArray(vec![40., 50.])).unwrap(),
+            67.,
+        ),
+    ] {
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "selected",
+            report.model,
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap(), [expected]);
+    }
+    let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+        "selected",
+        original.model.clone(),
+        &original.canonical_ir,
+        &[1],
+    )
+    .unwrap();
+    assert!(device.try_set_parameter("pick", 3.).is_err());
+    assert!(device.try_set_parameter("scale", 5.).is_err());
+    assert!(device.try_set_parameter("other", 11.).unwrap());
+    assert!(specialize("pick", ScalarParameterValue::Integer(4)).is_err());
+    for invalid in ["grid[1][5]", "grid[-1][3]", "taps[V(p)]"] {
+        assert!(
+            compiler
+                .compile_runtime(&source.replace("grid[0][4]", invalid), None)
+                .is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
 fn sampled_filter_reads_parameter_vectors_and_coordinates_at_analysis_start() {
     let compiler = compiler();
     let source = r#"
