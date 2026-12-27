@@ -224,6 +224,27 @@ fn sampled_filters() {
 
 fn delayed_samples() {
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    for (enabled, positive, bias, slope) in [
+        (1., 1., 1., 2.),
+        (1., 0., 0., -1.),
+        (0., 1., 4., 0.),
+        (0., 0., 4., 0.),
+    ] {
+        let mut d = selected_delay::Instance::new(&[1, 2]);
+        d.set_parameter("enabled", enabled).unwrap();
+        d.set_parameter("positive", positive).unwrap();
+        d.finalize_parameters().unwrap();
+        let mut previous = 0.;
+        for (time, x) in [(0., 0.), (0.75, 0.75), (1., 1.), (1.125, 1.), (1.25, 1.)] {
+            let dt = time - previous;
+            let (y, g, ..) = sample!(d, x, time, dt, be(dt), false);
+            assert_eq!(y, if time > 1.125 { bias + slope } else { bias });
+            assert_eq!(g, if time == 0. { slope } else { 0. });
+            d.validate_advance_state().unwrap();
+            d.apply_validated_advance_state();
+            previous = time;
+        }
+    }
     let mut d = sampled_delay::Instance::new(&[1, 2]);
     let mut previous = 0.;
     for (time, x, expected) in [
@@ -551,6 +572,7 @@ fn compare_runtime() {
     compare!(pair);
     compare!(fixed);
     compare!(sampled_delay);
+    compare!(selected_delay);
     compare!(ramp_delay);
     compare!(continuous_mix);
     compare!(limited);

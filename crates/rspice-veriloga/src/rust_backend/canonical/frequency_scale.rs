@@ -52,7 +52,7 @@ impl Part {
 /// themselves contain diamonds. Leave loop-carried parameters opaque.
 type Choices = HashMap<ValueId, (ValueId, ValueId, ValueId)>;
 
-fn choices(function: &CfgFunction) -> Choices {
+pub(super) fn choices(function: &CfgFunction) -> Choices {
     let mut choices = Choices::new();
     if function.blocks.len() == 1 {
         return choices;

@@ -14,6 +14,7 @@ fn runtime_reference(name: &str, source: &str) -> String {
             | "znd"
             | "zchain"
             | "sampled_delay"
+            | "selected_delay"
             | "ramp_delay"
             | "continuous_mix"
     ) {
@@ -80,6 +81,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         "parameter real beta=1;"
     } else if name == "delayed_step" {
         "parameter real tt=0.02;"
+    } else if name == "selected_delay" {
+        "parameter integer enabled=1, positive=1;"
     } else {
         ""
     };
@@ -119,6 +122,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
         (
             "sampled_delay",
             "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(2*aux+1,0.125);",
+        ),
+        (
+            "selected_delay",
+            "aux=zi_nd(V(x),'{1},'{1},1,0); if(enabled) aux=positive?2*aux+1:-aux; else aux=4; I(y)<+absdelay(aux,0.125);",
         ),
         (
             "ramp_delay",

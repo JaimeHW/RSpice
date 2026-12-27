@@ -201,6 +201,7 @@ impl FilterPlan {
         }
         use Hold::*;
         let mut hold = vec![Unknown; function.values.len()];
+        let choices = super::frequency_scale::choices(function);
         let mut sampled = vec![true; self.delay.len()];
         let zero = |id| matches!(function.value(id).kind, Kind::RealConstant(0.0));
         for value in &function.values {
@@ -237,6 +238,14 @@ impl FilterPlan {
                 }
                 Kind::Unary { input, .. } => mode(input),
                 Kind::Binary { left, right, .. } => mode(left).max(mode(right)),
+                // Joining sampled levels preserves their hold only when
+                // the selector itself cannot move between samples.
+                Kind::BlockParameter
+                    if let Some(&(condition, yes, no)) = choices.get(&value.id)
+                        && mode(condition) == Fixed =>
+                {
+                    mode(yes).max(mode(no))
+                }
                 Kind::AbsDelay {
                     operator,
                     input,
