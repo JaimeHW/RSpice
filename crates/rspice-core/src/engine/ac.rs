@@ -19,6 +19,74 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+/// Each worker prepares the same held bias. Share its measured drives across
+/// the sweep, but measure the final point separately for final_step("ac").
+#[cfg(feature = "veriloga")]
+type AcDrives = Vec<(String, rspice_veriloga::small_signal::AcStimulus)>;
+
+#[cfg(feature = "veriloga")]
+fn ac_drivers(
+    circuit: &CircuitData,
+) -> impl Iterator<Item = &rspice_veriloga::device::VerilogADevice> {
+    circuit
+        .veriloga_devices()
+        .iter()
+        .chain(
+            circuit
+                .mixed_signal_hosts
+                .iter()
+                .map(|host| host.analog_device()),
+        )
+        .filter(|device| device.has_ac_stimulus())
+}
+
+#[cfg(feature = "veriloga")]
+fn measure_ac_drives(circuit: &CircuitData, bias: &[Value]) -> Result<AcDrives, String> {
+    ac_drivers(circuit)
+        .map(|device| {
+            // The prepared analysis point holds the discrete inputs and step flags.
+            // Probe a copy so the stimulus cannot publish tasks or change the bias.
+            let mut measured = device.clone();
+            let stimulus = measured.try_ac_stimulus(bias).map_err(|error| {
+                format!(
+                    "Verilog-A device '{}' could not measure its ac_stim: {error}",
+                    device.name
+                )
+            })?;
+            Ok((device.name.to_string(), stimulus))
+        })
+        .collect()
+}
+
+#[cfg(feature = "veriloga")]
+fn ac_drive_rhs(
+    drives: &AcDrives,
+    freq: Value,
+    size: usize,
+) -> Result<Vec<Complex64>, SimulationError> {
+    let mut rhs = vec![Complex64::new(0.0, 0.0); size];
+    for (name, stimulus) in drives {
+        let injections = stimulus.injections_at(freq).map_err(|error| {
+            SimulationError::Circuit(format!(
+                "Verilog-A device '{name}' could not drive its ac_stim: {error}"
+            ))
+        })?;
+        for injection in injections {
+            for (node, gain) in [
+                (injection.node_pos, injection.gain),
+                (injection.node_neg, -injection.gain),
+            ] {
+                if node != 0 {
+                    *rhs.get_mut(node - 1).ok_or_else(|| SimulationError::Circuit(format!(
+                        "Verilog-A device '{name}' ac_stim injection lies outside the solved system"
+                    )))? += gain;
+                }
+            }
+        }
+    }
+    Ok(rhs)
+}
+
 /// An AC sweep and the `device:param` values of its bias point.
 type AcSweepWithBias = (Vec<AcResult>, Vec<(String, Value)>);
 
@@ -3330,7 +3398,9 @@ impl Engine {
         let unlisted_labels: Arc<[bool]> = unlisted_labels.into();
         // Whether a Verilog-A `ac_stim` drives this sweep beside the sources.
         #[cfg(feature = "veriloga")]
-        let stimulated = circuit.veriloga_devices().has_ac_stimulus();
+        let drives = ac_drivers(&circuit)
+            .next()
+            .map(|_| [std::sync::OnceLock::new(), std::sync::OnceLock::new()]);
         // Closure to solve at a single frequency. Takes the circuit as a
         // parameter so the parallel path below can hand each worker its own
         // clone (device-evaluation caches are Cell-based and not Sync).
@@ -3342,13 +3412,12 @@ impl Engine {
             linearization.prepare_frequency(circuit, ac_matrix, freq, final_step, abort)?;
             let omega = 2.0 * PI * freq;
             #[cfg(feature = "veriloga")]
-            let stimulus = if stimulated {
-                let mut stimulus = vec![Complex64::new(0.0, 0.0); size];
-                circuit
-                    .veriloga_devices()
-                    .add_ac_stimulus(&linearization.bias, freq, &mut stimulus)
-                    .map_err(SimulationError::Circuit)?;
-                Some(stimulus)
+            let stimulus = if let Some(drives) = &drives {
+                let measured = drives[usize::from(final_step)]
+                    .get_or_init(|| measure_ac_drives(circuit, &linearization.bias))
+                    .as_ref()
+                    .map_err(|error| SimulationError::Circuit(error.clone()))?;
+                Some(ac_drive_rhs(measured, freq, size)?)
             } else {
                 None
             };

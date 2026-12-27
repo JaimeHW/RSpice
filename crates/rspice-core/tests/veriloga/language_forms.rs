@@ -680,6 +680,44 @@ endmodule
 }
 
 #[test]
+fn mixed_ac_stimuli_add_to_runtime_and_external_sources_at_the_held_bias() {
+    let analog = Model::new(
+        r#"module plain(y); inout y; electrical y;
+        analog I(y)<+ac_stim("ac", 1m); endmodule"#,
+    );
+    let mixed = Model::new(
+        r#"`timescale 1ns/1ps
+        module mixed(a,y,z); inout a,y,z; electrical a,y,z;
+        parameter real mag=1m;
+        integer d; initial d=0;
+        real extra;
+        analog begin
+            @(initial_step("ac")) extra=0;
+            @(final_step("ac")) extra=mag;
+            I(y)<+V(a)*ac_stim("ac",mag) + V(a)*1m;
+            V(z)<+ac_stim("ac",2,1.5707963267948966);
+            I(y)<+ac_stim("ac",extra);
+        end endmodule"#,
+    );
+    let deck = netlist(
+        &mixed,
+        &format!(
+            ".va \"{}\" plain\nVa a 0 dc 2 ac 1\nX1 y plain\nX2 a y z mixed mag=2m\nRy y 0 1k\nRz z 0 1k\n",
+            analog.deck_path()
+        ),
+    );
+    let frequencies = [1.0, 10.0, 1e3, 2e3, 3e3, 4e3, 5e3, 1e5, 1e6];
+    let y = ac(&deck, &frequencies, "y");
+    for (i, value) in y.iter().enumerate() {
+        let expected = if i + 1 == y.len() { -8.0 } else { -6.0 };
+        assert!((*value - expected).norm() < 1e-12, "{i}: {value}");
+    }
+    for z in ac(&deck, &frequencies, "z") {
+        assert!((z - Complex64::new(0., 2.)).norm() < 1e-12, "{z}");
+    }
+}
+
+#[test]
 fn a_noise_label_never_adds_a_phasor_to_an_external_ac_drive() {
     let frequencies = [1., 10.];
     for label in [

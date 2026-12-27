@@ -38,8 +38,8 @@ pub use rspice_veriloga::{
 
 pub(crate) mod framed;
 
+use crate::Value;
 use crate::device::StampError;
-use crate::{Complex64, Value};
 
 /// The analog backend this build runs runtime-compiled Verilog-A on.
 pub(crate) fn runtime_analog_backend() -> crate::backends::AnalogBackend {
@@ -263,9 +263,6 @@ struct Instances {
     noise: rspice_veriloga::small_signal::SmallSignalCache<
         Option<rspice_veriloga::small_signal::SmallSignalNoise>,
     >,
-    stimulus: rspice_veriloga::small_signal::SmallSignalCache<
-        Option<rspice_veriloga::small_signal::AcStimulus>,
-    >,
     /// The analysis point every instance was last set to, until the next
     /// edit.
     point: Option<AnalysisPoint>,
@@ -438,7 +435,6 @@ impl Clone for Instances {
             devices,
             small_signal,
             noise,
-            stimulus,
             point,
             // A copy is evaluated on its own.
             evaluated: _,
@@ -449,7 +445,6 @@ impl Clone for Instances {
             devices: devices.clone(),
             small_signal: small_signal.clone(),
             noise: noise.clone(),
-            stimulus: stimulus.clone(),
             point: *point,
             evaluated: LastEvaluation::default(),
             fixed: FixedStamps::default(),
@@ -462,7 +457,6 @@ impl Clone for Instances {
             devices,
             small_signal,
             noise,
-            stimulus,
             point,
             evaluated: _,
             fixed: _,
@@ -471,7 +465,6 @@ impl Clone for Instances {
         self.devices.clone_from(devices);
         self.small_signal.clone_from(small_signal);
         self.noise.clone_from(noise);
-        self.stimulus.clone_from(stimulus);
         self.point = *point;
         self.evaluated.stands = false;
         // The variables are the source's now, not those the evaluations of
@@ -526,7 +519,6 @@ impl Instances {
     fn evaluating(&mut self) -> &mut [VerilogADevice] {
         self.small_signal.forget();
         self.noise.forget();
-        self.stimulus.forget();
         self.point = None;
         self.evaluated.stands = false;
         &mut self.devices
@@ -1283,71 +1275,6 @@ impl VerilogADevices {
                     })
                     .collect()
             })
-    }
-
-    /// Whether any instance drives an `ac_stim`.
-    pub(crate) fn has_ac_stimulus(&self) -> bool {
-        self.devices.iter().any(VerilogADevice::has_ac_stimulus)
-    }
-
-    /// Add each instance's `ac_stim` injections at `frequency_hz` to `rhs`.
-    ///
-    /// Measured once per operating point, like the noise processes, so every
-    /// frequency after the first only scales and adds.
-    pub(crate) fn add_ac_stimulus(
-        &self,
-        operating_point: &[Value],
-        frequency_hz: f64,
-        rhs: &mut [Complex64],
-    ) -> Result<(), String> {
-        let failed = |device: &VerilogADevice, error: &dyn std::fmt::Display| {
-            format!(
-                "Verilog-A device '{}' could not drive its ac_stim: {error}",
-                device.name
-            )
-        };
-        let stimuli = self
-            .devices
-            .stimulus
-            .get_or_measure(1, 0, 0.0, operating_point, || {
-                self.devices
-                    .iter()
-                    .map(|device| {
-                        if !device.has_ac_stimulus() {
-                            return Ok(None);
-                        }
-                        let mut measured = device.clone();
-                        measured
-                            .try_set_analysis_type(1)
-                            .and_then(|()| measured.try_ac_stimulus(operating_point))
-                            .map(Some)
-                            .map_err(|error| failed(device, &error))
-                    })
-                    .collect()
-            })?;
-        for (device, stimulus) in self.devices.iter().zip(stimuli.iter()) {
-            let Some(stimulus) = stimulus else {
-                continue;
-            };
-            let injections = stimulus
-                .injections_at(frequency_hz)
-                .map_err(|error| failed(device, &error))?;
-            for injection in injections {
-                for (node, gain) in [
-                    (injection.node_pos, injection.gain),
-                    (injection.node_neg, -injection.gain),
-                ] {
-                    if node == 0 {
-                        continue;
-                    }
-                    let entry = rhs.get_mut(node - 1).ok_or_else(|| {
-                        failed(device, &"its injection lies outside the solved system")
-                    })?;
-                    *entry += gain;
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Each instance's noise processes at `operating_point`, as `measure`
