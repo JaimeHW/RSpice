@@ -138,7 +138,7 @@ struct RawInputs {
     #[arg(value_name = "SOURCE|+ARG")]
     sources: Vec<PathBuf>,
 
-    /// Insert sources from a list at this position, one relative path per line
+    /// Insert sources here, one path or -f LIST per line, relative to each list
     #[arg(short = 'f', long = "file-list", value_name = "LIST")]
     lists: Vec<PathBuf>,
 }
