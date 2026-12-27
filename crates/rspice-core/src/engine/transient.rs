@@ -5161,10 +5161,12 @@ impl Engine {
         let at_integration_endpoint = accepted_time >= integration_stop_time
             || integration_stop_time - accepted_time
                 <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE;
-        let integration_continuation = if at_integration_endpoint {
-            None
+        // The interrupted event step belongs to the live proposal. A stop-time
+        // checkpoint restarts at order one and must discard both together.
+        let (integration_continuation, event_restart) = if at_integration_endpoint {
+            (None, None)
         } else {
-            integration_continuation
+            (integration_continuation, event_restart)
         };
         let accepted_junction_history =
             Self::capture_accepted_junction_transient_history_checkpoint(

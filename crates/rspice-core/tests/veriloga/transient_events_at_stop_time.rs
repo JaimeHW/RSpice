@@ -189,6 +189,62 @@ fn an_event_at_the_stop_time_is_processed_there() {
 
 #[cfg(feature = "veriloga")]
 #[test]
+fn a_scheduled_checkpoint_at_the_last_timer_restarts_without_replaying_it() {
+    use rspice_core::engine::{
+        TransientCheckpoint, TransientCheckpointEncoding, TransientStartupMode,
+    };
+    let scratch = Scratch::new("timer_checkpoint");
+    let module = scratch.write(
+        "timer.vams",
+        "`timescale 1ns/1ps\nmodule ticks(p); inout p; electrical p; integer n=0;
+         always @(timer(1n,1n)) n=n+1;
+         analog V(p)<+n;
+         endmodule",
+    );
+    let netlist = Netlist::parse(&format!(
+        "* scheduled timer checkpoint\n.va \"{}\" ticks\nX1 p ticks\nRp p 0 1k\n.end\n",
+        module.display().to_string().replace('\\', "/")
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let step = 7e-12;
+    for stops in [&[1e-9][..], &[1e-9, 1.01e-9][..]] {
+        let stop = *stops.last().unwrap();
+        let (full, saved) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &netlist,
+                stop,
+                step,
+                TransientStartupMode::OperatingPoint,
+                stops,
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+        assert_eq!(saved.len(), stops.len());
+        for (entry, &time) in saved.iter().zip(stops) {
+            let bytes = entry
+                .checkpoint
+                .to_bytes(TransientCheckpointEncoding::Packed)
+                .unwrap();
+            let checkpoint = TransientCheckpoint::from_bytes(&bytes).unwrap();
+            assert_eq!(checkpoint.time, time);
+            let end = if time == stop { 2.1e-9 } else { stop };
+            let (resumed, _) = engine
+                .run_tran_resume_with_abort(&netlist, &checkpoint, end, step, &rspice_core::NoAbort)
+                .unwrap();
+            if time == stop {
+                assert_eq!(resumed.voltages[0].last(), Some(&2.0));
+            } else {
+                let start = full.time.partition_point(|t| *t < time);
+                assert_eq!(resumed.time, full.time[start..]);
+                assert_eq!(resumed.voltages[0], full.voltages[0][start..]);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "veriloga")]
+#[test]
 fn every_step_point_of_the_p06b_deck_reaches_the_stop_time() {
     let scratch = Scratch::new("p06b_step");
     let module = scratch.write("cnt.vams", &counter(3));
