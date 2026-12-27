@@ -1346,8 +1346,8 @@ fn disconnect_terminals(context: &mut VmContext, terminals: &[usize]) -> Result<
 pub struct VerilogADevice {
     /// Compiler-proven eligibility for externally weighted F/Q integration.
     one_step_dae_split_safe: bool,
-    /// A ddt tangent flows through an assignment, outside direct charge extraction.
-    has_assigned_ddt: bool,
+    /// An assignment carries ddt or several ddt tangents share an entry.
+    needs_reactive_replay: bool,
     /// Device instance name
     pub name: SmolStr,
     /// Compiled model, shared between clones. Newton line-search snapshots
@@ -1456,7 +1456,7 @@ impl Clone for VerilogADevice {
     fn clone(&self) -> Self {
         let Self {
             one_step_dae_split_safe,
-            has_assigned_ddt,
+            needs_reactive_replay,
             name,
             model,
             #[cfg(not(any(
@@ -1497,7 +1497,7 @@ impl Clone for VerilogADevice {
         } = self;
         Self {
             one_step_dae_split_safe: one_step_dae_split_safe.clone(),
-            has_assigned_ddt: *has_assigned_ddt,
+            needs_reactive_replay: *needs_reactive_replay,
             name: name.clone(),
             model: model.clone(),
             #[cfg(not(any(
@@ -1541,7 +1541,7 @@ impl Clone for VerilogADevice {
     fn clone_from(&mut self, source: &Self) {
         let Self {
             one_step_dae_split_safe,
-            has_assigned_ddt,
+            needs_reactive_replay,
             name,
             model,
             #[cfg(not(any(
@@ -1582,7 +1582,7 @@ impl Clone for VerilogADevice {
         } = source;
         self.one_step_dae_split_safe
             .clone_from(one_step_dae_split_safe);
-        self.has_assigned_ddt = *has_assigned_ddt;
+        self.needs_reactive_replay = *needs_reactive_replay;
         self.name.clone_from(name);
         share(&mut self.model, model);
         #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
@@ -4208,7 +4208,7 @@ impl VerilogADevice {
             noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe,
-            has_assigned_ddt: false,
+            needs_reactive_replay: false,
             facts,
             delay_inputs: None,
             #[cfg(feature = "native")]
@@ -6212,6 +6212,7 @@ impl VerilogADevice {
 
         let mut slots = Vec::new();
         Self::for_each_bytecode_program(&self.model, true, &mut |program, assigned| {
+            let mut seen_derivative = false;
             for instruction in &program.instructions {
                 // `DdtDerivativeState` addresses the same record as its
                 // primal site, so the dedup below keeps one entry for both.
@@ -6220,12 +6221,13 @@ impl VerilogADevice {
                 }
                 // The row integration rewrite can move a guarded assignment's
                 // operator to its stamp and leave a marker at the original site.
-                self.has_assigned_ddt |= assigned
-                    && matches!(
-                        instruction,
-                        Instruction::DdtDerivativeState(_)
-                            | Instruction::RowIntegratedDdtDerivative
-                    );
+                if matches!(
+                    instruction,
+                    Instruction::DdtDerivativeState(_) | Instruction::RowIntegratedDdtDerivative
+                ) {
+                    self.needs_reactive_replay |= assigned || seen_derivative;
+                    seen_derivative = true;
+                }
             }
         });
 
@@ -8991,12 +8993,12 @@ impl VerilogADevice {
         circuit_voltages: &[f64],
         matrix: &mut Vec<(usize, usize, f64)>,
     ) -> Result<(), VmError> {
-        // The direct dQ/dx entries cover only a proven charge split with no
-        // derivatives carried through assignments. A nonlinear use such as
-        // sin(ddt(V(p))) has no Q, but its linearization still has an s term.
+        // Separate the calls when a sum of charges can lose a small term to
+        // cancellation, or a derivative flows through an assignment. A nonlinear
+        // use such as sin(ddt(V(p))) has no Q but still has a linear s term.
         // Measure the entire row once, including any direct terms. This API
         // also serves callers outside AC analysis and models without a proof.
-        if self.has_assigned_ddt
+        if self.needs_reactive_replay
             || (!self.one_step_dae_split_safe && !self.dynamic_charge_slots.is_empty())
         {
             return self.measure_small_signal(circuit_voltages, |layout, base, run, _| {
@@ -15717,7 +15719,7 @@ endmodule
             noise_mode: crate::vm::VerilogAEvaluationMode::SmallSignal,
             negative_noise_reports: NegativeNoiseReports::default(),
             one_step_dae_split_safe: false,
-            has_assigned_ddt: false,
+            needs_reactive_replay: false,
             prev_discontinuity: false,
             dynamic_charge_slots: std::sync::Arc::default(),
             dynamic_charge_third_back: Vec::new(),

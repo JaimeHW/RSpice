@@ -175,11 +175,8 @@ impl Cut {
 pub(crate) enum Seed {
     /// Every cut returns zero: the static linearization.
     Zero,
-    /// Every cut with the transfer of `class` returns `scale` times its input;
-    /// every other cut returns zero.
-    Class { class: Cut, scale: f64 },
-    /// Scaled inputs of the ddt cuts in the zero-seed run, zero elsewhere.
-    Reactive(Box<[f64]>),
+    /// Scaled zero-run inputs of one transfer class, zero elsewhere.
+    Class(Box<[f64]>),
     /// The cut evaluated `index`-th returns `value`; every other returns zero.
     Call { index: usize, value: f64 },
 }
@@ -332,13 +329,12 @@ impl SmallSignalTape {
         self.cuts.push((cut, input));
         match self.seed {
             Seed::Zero => 0.0,
-            Seed::Reactive(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
-            Seed::Class { class, scale } if class.same_transfer(cut) => scale * input,
+            Seed::Class(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
             Seed::Call {
                 index: seeded,
                 value,
             } if seeded == index => value,
-            Seed::Class { .. } | Seed::Call { .. } => 0.0,
+            Seed::Call { .. } => 0.0,
         }
     }
 
@@ -878,64 +874,94 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// A feed into a nested operator has to survive addition to its input
-    /// *before* an outer gain can amplify it. Losing it here also makes the
-    /// flatness test incorrectly discard the entire higher-order response.
-    /// Give the first probe a quarter of the binary64 exponent range, with
-    /// headroom for products of seeds on nested paths. All scales are exact
-    /// powers of two. Back off on overflow without adding runs to the usual
-    /// single-class measurement.
-    fn seed_scales(&self) -> impl Iterator<Item = f64> + Clone + use<> {
-        const WIDE: f64 = f64::from_bits((1023 + 256) << 52);
-        const NARROW: f64 = f64::from_bits((1023 + 64) << 52);
-        let largest = self
-            .entries
+    fn moves_input(&self, base: &Self) -> bool {
+        self.tape
+            .cuts
             .iter()
-            .copied()
-            .chain(self.tape.cuts.iter().map(|&(_, input)| input))
-            .map(f64::abs)
-            .fold(1.0, f64::max)
-            .min(f64::MAX / NARROW);
-        const FRACTION: u32 = f64::MANTISSA_DIGITS - 1;
-        let magnitude = f64::from_bits(largest.to_bits() >> FRACTION << FRACTION);
-        let wide = (magnitude * WIDE).min(f64::from_bits(2046 << 52));
-        let fallback = magnitude * NARROW;
-        std::iter::once(wide)
-            .chain((fallback > WIDE && fallback < wide).then_some(fallback))
-            .chain((wide > WIDE).then_some(WIDE))
-            .chain((fallback > NARROW && fallback < WIDE).then_some(fallback))
-            .chain([NARROW, 1.0])
+            .zip(&base.tape.cuts)
+            .any(|(after, before)| after.1 != before.1)
     }
 }
 
 impl SmallSignalDynamics {
-    /// Extract the direct coefficient of s in the compiled linearization.
-    /// Use the zero-run inputs, so a nested ddt cannot feed another ddt
-    /// and add an s^2 term. Other transfers stay cut. Multiplying a ddt
-    /// by a bias-dependent gain contributes only the frozen gain times
-    /// the charge tangent, never the derivative of gain times charge.
+    // A path can disappear inside a unit feedthrough before a later gain
+    // makes it significant. Probe near the top of binary64 with eight bits
+    // of headroom. The class returns scaled *zero-run* inputs, so the scale
+    // never compounds, even for deeply nested operators.
+    const WIDE: f64 = f64::from_bits((1023 + 1016) << 52);
+
+    /// Extract the direct coefficient of s. A nested ddt cannot feed a
+    /// second ddt here, so this does not include an s^2 term.
     pub(crate) fn reactive(
         base: &Run,
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
     ) -> Result<Vec<(usize, f64)>, VmError> {
+        Ok(Self::probe_class(&mut run, base, Cut::Derivative(0))?.0)
+    }
+
+    /// Measure the direct terms of one transfer class and whether it feeds
+    /// another operator. The common case takes a single compiled replay.
+    fn probe_class(
+        run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
+        base: &Run,
+        class: Cut,
+    ) -> Result<(Vec<(usize, f64)>, bool), VmError> {
         let cuts = &base.tape.cuts;
-        if !cuts
-            .iter()
-            .any(|(cut, input)| matches!(cut, Cut::Derivative(_)) && *input != 0.0)
-        {
-            return Ok(Vec::new());
+        let driven = |&(cut, input): &(Cut, f64)| cut.same_transfer(class) && input != 0.0;
+        if !cuts.iter().any(driven) {
+            return Ok((Vec::new(), false));
         }
-        let (seeded, scale) = Self::seeded_run(&mut run, base, base.seed_scales(), |scale| {
-            Seed::Reactive(
-                cuts.iter()
-                    .map(|&(cut, input)| match cut {
-                        Cut::Derivative(_) => input * scale,
-                        _ => 0.0,
-                    })
-                    .collect(),
+        let inputs: Box<[_]> = cuts
+            .iter()
+            .map(|&(cut, input)| {
+                if cut.same_transfer(class) {
+                    input * Self::WIDE
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        if inputs.iter().all(|input| input.is_finite())
+            && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
+        {
+            let terms = Self::differences(&base.entries, &probe.entries, Self::WIDE);
+            let nested = probe.moves_input(base);
+            if !terms.is_empty() || nested {
+                return Ok((terms, nested));
+            }
+        }
+
+        // A large response must not constrain the probe of an unrelated
+        // smaller one. Isolate calls on overflow or cancellation and combine
+        // their contributions before rounding the coefficient of each entry.
+        let mut nested = false;
+        let mut weights = Vec::new();
+        for (index, cut) in cuts.iter().enumerate() {
+            if !driven(cut) {
+                continue;
+            }
+            let (probe, scale) = Self::probe_call(run, base, index)?;
+            nested |= probe.moves_input(base);
+            for (entry, gain) in Self::differences(&base.entries, &probe.entries, scale) {
+                weights.push((entry, gain, cut.1));
+            }
+        }
+        weights.sort_unstable_by_key(|weight| weight.0);
+        let mut terms = Vec::new();
+        for group in weights.chunk_by(|a, b| a.0 == b.0) {
+            let value = rspice_veriloga_runtime::arithmetic::sum_products(
+                group.iter().map(|&(_, gain, input)| (gain, input)),
             )
-        })?;
-        Ok(Self::differences(&base.entries, &seeded.entries, scale))
+            .map_err(|error| {
+                VmError::InvalidNumericResult(format!(
+                    "small-signal operator coefficient is not representable: {error:?}"
+                ))
+            })?;
+            if value != 0.0 {
+                terms.push((group[0].0, value));
+            }
+        }
+        Ok((terms, nested))
     }
 
     /// Measure the dynamic part from the zero-seed run `base`, calling `run`
@@ -959,47 +985,15 @@ impl SmallSignalDynamics {
         // Flat until a seeded run shows a cut's input moving.
         let mut flat = Vec::with_capacity(classes.len());
         let mut nested = false;
-        let scales = base.seed_scales();
         for &class in &classes {
-            let (seeded, scale) = Self::seeded_run(&mut run, base, scales.clone(), |scale| {
-                Seed::Class { class, scale }
-            })?;
-            if seeded
-                .tape
-                .cuts
-                .iter()
-                .zip(cuts)
-                .any(|(&(_, after), &(_, before))| after.to_bits() != before.to_bits())
-            {
+            let (terms, moves_input) = Self::probe_class(&mut run, base, class)?;
+            if moves_input {
                 nested = true;
                 break;
             }
-            let mut terms = Self::differences(&base.entries, &seeded.entries, scale);
             let reached = cuts
                 .iter()
                 .any(|&(cut, input)| cut.same_transfer(class) && input != 0.0);
-            // A common seed can disappear inside a large feedthrough before
-            // two contributions cancel. Probe each driven cut independently
-            // in that case, so an outer gain cannot limit an inner probe.
-            if reached && terms.is_empty() {
-                for (index, &(cut, input)) in cuts.iter().enumerate() {
-                    if input == 0.0 || !cut.same_transfer(class) {
-                        continue;
-                    }
-                    let (probe, scale) =
-                        Self::probe_call(&mut run, base, index, scales.clone(), true)?;
-                    if probe.tape.cuts.iter().zip(cuts).any(|(a, b)| a.1 != b.1) {
-                        nested = true;
-                        break;
-                    }
-                    for (entry, gain) in Self::differences(&base.entries, &probe.entries, scale) {
-                        terms.push((entry, gain * input));
-                    }
-                }
-                if nested {
-                    break;
-                }
-            }
             flat.push(FlatClass {
                 transfer: transfer(class)?,
                 reached,
@@ -1070,71 +1064,17 @@ impl SmallSignalDynamics {
         Some(finish(entries, Vec::new()))
     }
 
-    /// A call probe drives exactly one cut, so the scale cannot compound
-    /// across nested operators. When the ordinary probe disappears, start
-    /// at the top of binary64 and back off on overflow. Keep the usual
-    /// one-pass path for a visible response.
+    /// A call probe drives one output independently of its input. Back off
+    /// only this call on overflow, all the way to the unscaled unit action.
     fn probe_call(
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
         base: &Run,
         index: usize,
-        scales: impl Iterator<Item = f64> + Clone,
-        unresolved: bool,
     ) -> Result<(Run, f64), VmError> {
-        let seed = |value| Seed::Call { index, value };
-        if !unresolved {
-            let (probe, scale) = Self::seeded_run(run, base, scales.clone(), seed)?;
-            if probe.entries != base.entries
-                || probe
-                    .tape
-                    .cuts
-                    .iter()
-                    .zip(&base.tape.cuts)
-                    .any(|(a, b)| a.1 != b.1)
-            {
-                return Ok((probe, scale));
-            }
-        }
-        let wide = (5_u64..=16)
-            .rev()
-            .map(|i| f64::from_bits((1023 + (64 * i).min(1023)) << 52));
-        Self::seeded_run(run, base, wide.chain(scales), seed)
-    }
-
-    /// One seeded run, checked against the zero-seed run's structure; an
-    /// overflow retries the run at the next smaller scale.
-    fn seeded_run(
-        run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
-        base: &Run,
-        scales: impl Iterator<Item = f64>,
-        seed: impl Fn(f64) -> Seed,
-    ) -> Result<(Run, f64), VmError> {
-        let mut scales = scales.peekable();
-        while let Some(scale) = scales.next() {
-            let seeded = match run(seed(scale)) {
-                // Some backends reject an overflow before publishing the
-                // tape. Retry those in the same way as a non-finite entry.
-                Err(VmError::InvalidNumericResult(_)) if scales.peek().is_some() => continue,
-                result => result?,
-            };
-            if seeded.tape.cuts.len() != base.tape.cuts.len()
-                || seeded.entries.len() != base.entries.len()
-                || seeded
-                    .tape
-                    .cuts
-                    .iter()
-                    .zip(&base.tape.cuts)
-                    .any(|(&(after, _), &(before, _))| !after.same_transfer(before))
-            {
-                return Err(VmError::InvalidRuntimeConfiguration(
-                    "the model evaluated different operators when only their outputs changed"
-                        .into(),
-                ));
-            }
-            let finite = seeded.entries.iter().all(|value| value.is_finite())
-                && seeded.tape.cuts.iter().all(|(_, input)| input.is_finite());
-            if finite {
-                return Ok((seeded, scale));
+        for exponent in [1016_u64, 960, 768, 512, 256, 64, 0] {
+            let value = f64::from_bits((1023 + exponent) << 52);
+            if let Some(probe) = Self::probe(run, base, Seed::Call { index, value })? {
+                return Ok((probe, value));
             }
         }
         Err(VmError::InvalidNumericResult(
@@ -1142,12 +1082,49 @@ impl SmallSignalDynamics {
         ))
     }
 
+    /// Return None on numerical overflow. Structural errors are final.
+    fn probe(
+        run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
+        base: &Run,
+        seed: Seed,
+    ) -> Result<Option<Run>, VmError> {
+        let seeded = match run(seed) {
+            Err(VmError::InvalidNumericResult(_)) => return Ok(None),
+            result => result?,
+        };
+        if seeded.tape.cuts.len() != base.tape.cuts.len()
+            || seeded.entries.len() != base.entries.len()
+            || seeded
+                .tape
+                .cuts
+                .iter()
+                .zip(&base.tape.cuts)
+                .any(|(&(after, _), &(before, _))| !after.same_transfer(before))
+        {
+            return Err(VmError::InvalidRuntimeConfiguration(
+                "the model evaluated different operators when only their outputs changed".into(),
+            ));
+        }
+        let finite = seeded.entries.iter().all(|value| value.is_finite())
+            && seeded.tape.cuts.iter().all(|(_, input)| input.is_finite());
+        Ok(finite.then_some(seeded))
+    }
+
+    fn difference(before: f64, after: f64, scale: f64) -> f64 {
+        let change = after - before;
+        if change.is_finite() {
+            change / scale
+        } else {
+            after / scale - before / scale
+        }
+    }
+
     fn differences(base: &[f64], seeded: &[f64], scale: f64) -> Vec<(usize, f64)> {
         base.iter()
             .zip(seeded)
             .enumerate()
-            .filter(|(_, (before, after))| before.to_bits() != after.to_bits())
-            .map(|(entry, (before, after))| (entry, (after - before) / scale))
+            .filter(|(_, (before, after))| before != after)
+            .map(|(entry, (&before, &after))| (entry, Self::difference(before, after, scale)))
             .filter(|(_, value)| *value != 0.0)
             .collect()
     }
@@ -1839,14 +1816,12 @@ impl Calls {
         let inputs = cuts.iter().map(|&(_, input)| input).collect::<Vec<_>>();
         let mut feeds = vec![Vec::new(); cuts.len()];
         let mut entries = Vec::new();
-        let scales = base.seed_scales();
         for index in 0..cuts.len() {
-            let (seeded, scale) =
-                SmallSignalDynamics::probe_call(&mut run, base, index, scales.clone(), false)?;
+            let (seeded, scale) = SmallSignalDynamics::probe_call(&mut run, base, index)?;
             for (later, (&(_, after), &(_, before))) in
                 seeded.tape.cuts.iter().zip(cuts).enumerate()
             {
-                if after.to_bits() == before.to_bits() {
+                if after == before {
                     continue;
                 }
                 if later <= index {
@@ -1854,7 +1829,7 @@ impl Calls {
                         "a small-signal operator input depends on a later operator output".into(),
                     ));
                 }
-                feeds[later].push((index, (after - before) / scale));
+                feeds[later].push((index, SmallSignalDynamics::difference(before, after, scale)));
             }
             for (entry, value) in
                 SmallSignalDynamics::differences(&base.entries, &seeded.entries, scale)

@@ -525,6 +525,50 @@ fn a_reactive_term_survives_cancellation_inside_the_transfer() {
 }
 
 #[test]
+fn other_driven_cuts_cannot_hide_a_canceled_feedthrough() {
+    let frequency = 1.0 / TAU;
+    for other in ["ddt(V(b))", "1e200*ddt(V(b))", "1e-200*ddt(1e200*V(b))"] {
+        for (expression, expected) in [
+            ("1e290*(V(a)+1e-290*x)-1e290*V(a)", Complex64::i()),
+            (
+                "1e200*(ddt(V(a)+1e-200*x)-ddt(V(a)))",
+                Complex64::new(-1., 0.),
+            ),
+        ] {
+            let body = format!("x=ddt(V(a)); I(a)<+{expression}+{other};");
+            let fixture = Fixture::two_terminal(&body);
+            let admittance = &fixture.measured(&[frequency])[0];
+            let gain = admittance.get(&(0, 0)).copied().unwrap_or_default();
+            assert!((gain - expected).norm() < 1e-12, "{body} returned {gain}");
+            let mut c = 0.;
+            fixture
+                .device()
+                .try_stamp_reactive(fixture.bias, |r, col, v| {
+                    if (r, col) == (0, 0) {
+                        c += v;
+                    }
+                })
+                .unwrap();
+            assert!((c - expected.im).abs() < 1e-12, "{body} returned C={c}");
+        }
+    }
+}
+
+#[test]
+fn opposing_charge_gains_retain_a_smaller_capacitance_in_both_apis() {
+    let fixture = Fixture::two_terminal("I(a,b)<+1e18*ddt(V(a,b))+ddt(V(a,b))-1e18*ddt(V(a,b));");
+    let mut c = Admittance::new();
+    fixture
+        .device()
+        .try_stamp_reactive(fixture.bias, |r, col, value| {
+            *c.entry((r, col)).or_default() += Complex64::new(0., value);
+        })
+        .unwrap();
+    assert_eq!(c, branch_admittance(Complex64::i()));
+    assert_eq!(fixture.measured(&[1. / TAU])[0], c);
+}
+
+#[test]
 fn overflowing_probe_retries_a_representable_transfer() {
     let body = "I(a,b)<+1e280*ddt(V(a,b));";
     let y = Fixture::two_terminal(body).measured(&[1.0]);
