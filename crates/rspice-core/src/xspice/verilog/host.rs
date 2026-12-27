@@ -520,6 +520,14 @@ struct ProcessSlot {
     analog_queued: bool,
 }
 
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+struct SingleWakes {
+    dispatched: u64,
+    #[cfg(digital_kernels)]
+    copies: u64,
+}
+
 impl ProcessSlot {
     /// A process's own thread, queued to start at its entry block.
     fn start(process: usize) -> Self {
@@ -677,9 +685,9 @@ pub struct DigitalHost {
     /// Start processes, and wake a change's waiters, in reverse declaration
     /// order: the racy-test classifier's schedule.
     reverse_active: bool,
-    /// Disable the single-change path with None and count its wakes otherwise.
+    /// Disable the fast paths with None and count their wakes otherwise.
     #[cfg(test)]
-    single_wakes: Option<u64>,
+    single_wakes: Option<SingleWakes>,
     /// Start time zero in Icarus Verilog's three steps; see
     /// [`Self::prepare_start`]. Set for a discrete testbench.
     staged_start: bool,
@@ -927,7 +935,7 @@ impl DigitalHost {
             effects: HdlEffects::new(&plan),
             reverse_active: false,
             #[cfg(test)]
-            single_wakes: Some(0),
+            single_wakes: Some(SingleWakes::default()),
             staged_start: false,
             deferred_start: Vec::new(),
             holds_monitor_region: false,
@@ -2378,11 +2386,47 @@ impl DigitalHost {
         let Some(process) = self.plan.processes.get(self.slots[index].process) else {
             return Ok(());
         };
-        // The resume state goes in **by value**: its argument list is the one
-        // the previous suspension built, and handing it over is what lets the
-        // same allocation carry the next suspension's arguments back out.
         self.store
             .queue_activation(process.kind == DigitalProcessKind::ContinuousAssign);
+        // A compiled whole-wire copy always suspends at the same empty frame.
+        // Keep it in the slot and still perform the drive, capture handling
+        // and sensitivity registration in the ordinary Active wave.
+        #[cfg(digital_kernels)]
+        {
+            #[cfg(test)]
+            let enabled = self.single_wakes.is_some();
+            #[cfg(not(test))]
+            let enabled = true;
+            if enabled
+                && process.kind == DigitalProcessKind::ContinuousAssign
+                && self.slots[index].parent.is_none()
+                && let Some(state) = &self.slots[index].resume
+                && let Ok(program) = &self.program
+                && let Some(terms) = program
+                    .try_resume_copy(
+                        &self.plan,
+                        process,
+                        state,
+                        &mut self.store,
+                        &mut self.kernels,
+                    )
+                    .map_err(|error| evaluation_error(self.describe(index), error))?
+            {
+                #[cfg(test)]
+                {
+                    self.single_wakes.as_mut().unwrap().copies += 1;
+                }
+                self.finish_activation(index, tick)?;
+                return self.wait_on_event(
+                    index,
+                    tick,
+                    DigitalProcessKind::ContinuousAssign,
+                    DigitalEventCount::one(),
+                    terms,
+                );
+            }
+        }
+        // Hand the previous suspension's argument allocation to the next one.
         let mut resume = self.slots[index].resume.take();
         let mut fork_frame = None;
         if let Some(parent) = self.slots[index].parent {
@@ -2455,46 +2499,8 @@ impl DigitalHost {
         };
         let outcome = outcome.map_err(|error| evaluation_error(self.describe(index), error))?;
 
-        self.store
-            .current_sequence()
-            .ok_or(DigitalRunError::EventSequenceOverflow)?;
         let process_kind = process.kind;
-        self.check_evaluation_failures()?;
-        self.expression_updates
-            .extend(self.store.take_expression_captures());
-        for capture in self.store.take_event_captures() {
-            for term in &capture.terms {
-                if self.event_waiters[usize::from(term.signal)].insert(capture.sequence) {
-                    self.store.watch(term.signal);
-                }
-            }
-            self.event_updates.insert(capture.sequence, capture);
-        }
-
-        // Capture requests were emitted at their statement, and retain that
-        // order even if the process has completed or now suspends elsewhere.
-        for update in self.store.take_delayed_updates() {
-            let Some(DigitalWaitRequest::Delay(delay)) = update.wait else {
-                unreachable!("timed capture")
-            };
-            let due =
-                tick.checked_add(delay)
-                    .ok_or_else(|| DigitalRunError::DelayPastTimeRange {
-                        what: format!("process {}", self.describe(index)),
-                        tick,
-                        delay,
-                    })?;
-            if !self.delayed_updates.contains_key(&due) {
-                let at = self.instant_of(due);
-                self.scheduler.schedule_id_at(
-                    at,
-                    SchedulerRegion::Active,
-                    self.nba_target,
-                    EventValue::Digital(DigitalValue::default()),
-                )?;
-            }
-            self.delayed_updates.entry(due).or_default().push(update);
-        }
+        self.finish_activation(index, tick)?;
 
         match outcome {
             // A forked child that ends, by its branch's end or by a halt.
@@ -2584,49 +2590,7 @@ impl DigitalHost {
                         Ok(())
                     }
                     DigitalWaitRequest::Event(terms) => {
-                        #[cfg(test)]
-                        for term in &terms {
-                            super::mixed::trace::record(tick, || {
-                                let process = &self.plan.processes[self.slots[index].process];
-                                let signal = &self.plan.signals[usize::from(term.signal)];
-                                let origin = process
-                                    .static_sensitivity
-                                    .as_ref()
-                                    .filter(|s| s.terms == terms)
-                                    .map(|s| &s.origin);
-                                let reason = match origin {
-                                    Some(DigitalSensitivityOrigin::Explicit) => "explicit",
-                                    Some(DigitalSensitivityOrigin::Implicit) => "wildcard",
-                                    Some(DigitalSensitivityOrigin::AlwaysComb) => "always_comb",
-                                    Some(DigitalSensitivityOrigin::AlwaysLatch) => "always_latch",
-                                    Some(DigitalSensitivityOrigin::AlwaysFf) => "always_ff",
-                                    None => "procedural wait",
-                                };
-                                format!(
-                                    "Active dependency={} reason={reason} edge={:?} process={index} source={:?} declaration={:?}",
-                                    signal.name, term.edge, process.origin, signal.span
-                                )
-                            });
-                        }
-                        self.slots[index].remaining_events = remaining;
-                        // Every procedural event control starts waiting when
-                        // execution reaches it, including the back edge of an
-                        // always block. Its preceding blocking writes cannot
-                        // wake it again. NBA writes happen after this barrier
-                        // and can trigger the re-armed process normally.
-                        // Continuous assignments are active drivers: their own
-                        // net updates must still propagate through feedback.
-                        let barrier = if process_kind == DigitalProcessKind::ContinuousAssign {
-                            0
-                        } else {
-                            self.store
-                                .current_sequence()
-                                .ok_or(DigitalRunError::EventSequenceOverflow)?
-                        };
-                        self.slots[index].wait_after_sequence = barrier;
-                        self.subscribe(index, &terms);
-                        self.slots[index].status = ProcessStatus::AwaitingEvent(terms);
-                        Ok(())
+                        self.wait_on_event(index, tick, process_kind, remaining, terms)
                     }
                     DigitalWaitRequest::Delay(delay) => {
                         if delay == 0 {
@@ -2652,6 +2616,105 @@ impl DigitalHost {
                 }
             }
         }
+    }
+
+    fn finish_activation(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {
+        self.store
+            .current_sequence()
+            .ok_or(DigitalRunError::EventSequenceOverflow)?;
+        self.check_evaluation_failures()?;
+        if !self.store.has_activation_captures() {
+            return Ok(());
+        }
+        self.expression_updates
+            .extend(self.store.take_expression_captures());
+        for capture in self.store.take_event_captures() {
+            for term in &capture.terms {
+                if self.event_waiters[usize::from(term.signal)].insert(capture.sequence) {
+                    self.store.watch(term.signal);
+                }
+            }
+            self.event_updates.insert(capture.sequence, capture);
+        }
+
+        // Capture requests were emitted at their statement, and retain that
+        // order even if the process has completed or now suspends elsewhere.
+        for update in self.store.take_delayed_updates() {
+            let Some(DigitalWaitRequest::Delay(delay)) = update.wait else {
+                unreachable!("timed capture")
+            };
+            let due =
+                tick.checked_add(delay)
+                    .ok_or_else(|| DigitalRunError::DelayPastTimeRange {
+                        what: format!("process {}", self.describe(index)),
+                        tick,
+                        delay,
+                    })?;
+            if !self.delayed_updates.contains_key(&due) {
+                let at = self.instant_of(due);
+                self.scheduler.schedule_id_at(
+                    at,
+                    SchedulerRegion::Active,
+                    self.nba_target,
+                    EventValue::Digital(DigitalValue::default()),
+                )?;
+            }
+            self.delayed_updates.entry(due).or_default().push(update);
+        }
+        Ok(())
+    }
+
+    fn wait_on_event(
+        &mut self,
+        index: usize,
+        _tick: u64,
+        process_kind: DigitalProcessKind,
+        remaining: DigitalEventCount,
+        terms: Vec<DigitalSensitivityTerm>,
+    ) -> Result<(), DigitalRunError> {
+        #[cfg(test)]
+        for term in &terms {
+            super::mixed::trace::record(_tick, || {
+                let process = &self.plan.processes[self.slots[index].process];
+                let signal = &self.plan.signals[usize::from(term.signal)];
+                let origin = process
+                    .static_sensitivity
+                    .as_ref()
+                    .filter(|s| s.terms == terms)
+                    .map(|s| &s.origin);
+                let reason = match origin {
+                    Some(DigitalSensitivityOrigin::Explicit) => "explicit",
+                    Some(DigitalSensitivityOrigin::Implicit) => "wildcard",
+                    Some(DigitalSensitivityOrigin::AlwaysComb) => "always_comb",
+                    Some(DigitalSensitivityOrigin::AlwaysLatch) => "always_latch",
+                    Some(DigitalSensitivityOrigin::AlwaysFf) => "always_ff",
+                    None => "procedural wait",
+                };
+                format!(
+                    "Active dependency={} reason={reason} edge={:?} process={index} source={:?} declaration={:?}",
+                    signal.name, term.edge, process.origin, signal.span
+                )
+            });
+        }
+        self.slots[index].remaining_events = remaining;
+        // Every procedural event control starts waiting when
+        // execution reaches it, including the back edge of an
+        // always block. Its preceding blocking writes cannot
+        // wake it again. NBA writes happen after this barrier
+        // and can trigger the re-armed process normally.
+        // Continuous assignments are active drivers: their own
+        // net updates must still propagate through feedback.
+        let barrier = if process_kind == DigitalProcessKind::ContinuousAssign {
+            0
+        } else {
+            self.store
+                .current_sequence()
+                .ok_or(DigitalRunError::EventSequenceOverflow)?
+        };
+        self.slots[index].wait_after_sequence = barrier;
+        self.subscribe(index, &terms);
+        self.slots[index].status = ProcessStatus::AwaitingEvent(terms);
+        Ok(())
     }
 
     /// Wake every process a value change satisfies.
@@ -2722,7 +2785,7 @@ impl DigitalHost {
         {
             #[cfg(test)]
             {
-                *self.single_wakes.as_mut().unwrap() += 1;
+                self.single_wakes.as_mut().unwrap().dispatched += 1;
             }
             self.release_subscription(index, |_, list| list.clear());
             self.store.unwatch(signal, 1);

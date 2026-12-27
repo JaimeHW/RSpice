@@ -651,6 +651,12 @@ impl DigitalSignalStore {
         self.sequence.unwrap_or(u64::MAX)
     }
 
+    pub(super) fn has_activation_captures(&self) -> bool {
+        !self.expression_captures.is_empty()
+            || !self.event_captures.is_empty()
+            || !self.delayed.is_empty()
+    }
+
     pub(crate) fn take_event_captures(&mut self) -> Vec<EventCapture> {
         std::mem::take(&mut self.event_captures)
     }

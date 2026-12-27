@@ -118,6 +118,41 @@ pub(crate) struct CopyLoop {
     pub(crate) resume: BlockId,
 }
 
+impl CopyLoop {
+    fn accepts(self, state: &DigitalResumeState) -> bool {
+        state.block() == self.resume
+            && state.arguments().is_empty()
+            && state.slots().is_empty()
+            && state.callers().is_empty()
+            && state.routine().is_none()
+            && state.unwinding().is_none()
+            && state.analog_instruction().is_none()
+    }
+
+    // Drive at every wake, even for unchanged X/Z or a forced/delayed net.
+    // Resolution, delay and observation still belong to the host.
+    fn drive(
+        self,
+        plan: &CanonicalDigitalPlan,
+        environment: &mut dyn DigitalEnvironment,
+        scratch: &mut DigitalKernelScratch,
+    ) -> Result<Vec<DigitalSensitivityTerm>, DigitalEvalError> {
+        let src = operands::declared_signal(plan, self.source)?;
+        let value = read_signal(&*environment, src)?;
+        environment.drive_signal(DigitalDrive {
+            driver: self.driver,
+            target: DigitalWriteTarget {
+                signal: self.driver.signal,
+                select: DigitalWriteSelect::Whole,
+            },
+            value,
+        });
+        let mut terms = std::mem::take(&mut scratch.terms);
+        terms.push(DigitalSensitivityTerm::whole(self.source, None));
+        Ok(terms)
+    }
+}
+
 /// One compiled function: its code, its storage plan, and the immutable
 /// parameter blocks its helper calls point at.
 pub(crate) struct Kernel {
@@ -937,6 +972,43 @@ impl DigitalProgram {
         )
     }
 
+    /// An unbounded host activation can borrow a copy loop's empty resume
+    /// frame. On success it keeps that frame and waits on the returned terms.
+    /// None leaves everything untouched for the ordinary resume path.
+    #[doc(hidden)]
+    pub fn try_resume_copy(
+        &self,
+        plan: &CanonicalDigitalPlan,
+        process: &CfgDigitalProcess,
+        state: &DigitalResumeState,
+        environment: &mut dyn DigitalEnvironment,
+        scratch: &mut DigitalKernelScratch,
+    ) -> Result<Option<Vec<DigitalSensitivityTerm>>, DigitalEvalError> {
+        if cfg!(feature = "digital-oracle") || process.kind != DigitalProcessKind::ContinuousAssign
+        {
+            return Ok(None);
+        }
+        #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
+        if self.interpreted() {
+            return Ok(None);
+        }
+        let Some(copy) = self
+            .kernels
+            .get(usize::from(process.id))
+            .and_then(|k| k.copy_loop)
+        else {
+            return Ok(None);
+        };
+        if !copy.accepts(state) {
+            return Ok(None);
+        }
+        validate_resume(plan, process, state)?;
+        if plan.content_identity != self.identity {
+            return Err(DigitalEvalError::ResumePlanMismatch);
+        }
+        copy.drive(plan, environment, scratch).map(Some)
+    }
+
     /// Whether this program keeps the interpreter: a browser whose
     /// WebAssembly JIT did not qualify installs no module.
     #[cfg(all(feature = "wasm-jit", target_arch = "wasm32"))]
@@ -1032,26 +1104,9 @@ impl DigitalProgram {
             && process.kind == DigitalProcessKind::ContinuousAssign
             && step_limit.is_none()
             && let Start::Resume(ref state) = start
-            && state.block() == copy.resume
-            && state.arguments().is_empty()
-            && state.slots().is_empty()
-            && state.callers().is_empty()
-            && state.routine().is_none()
-            && state.unwinding().is_none()
-            && state.analog_instruction().is_none()
+            && copy.accepts(state)
         {
-            let src = operands::declared_signal(plan, copy.source)?;
-            let value = read_signal(&*environment, src)?;
-            environment.drive_signal(DigitalDrive {
-                driver: copy.driver,
-                target: DigitalWriteTarget {
-                    signal: copy.driver.signal,
-                    select: DigitalWriteSelect::Whole,
-                },
-                value,
-            });
-            let mut terms = std::mem::take(&mut scratch.terms);
-            terms.push(DigitalSensitivityTerm::whole(copy.source, None));
+            let terms = copy.drive(plan, environment, scratch)?;
             let Start::Resume(state) = start else {
                 unreachable!()
             };

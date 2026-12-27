@@ -52,7 +52,13 @@ fn single_change_dispatch_keeps_forces_waves_and_event_limits() {
             generic.scheduler.slot_delta_cycles()
         );
     }
-    assert!(fast.single_wakes.unwrap() > 0);
+    assert!(fast.single_wakes.unwrap().dispatched > 0);
+    #[cfg(all(
+        digital_kernels,
+        not(feature = "digital-oracle"),
+        not(target_arch = "wasm32")
+    ))]
+    assert!(fast.single_wakes.unwrap().copies > 0);
     let seen = fast.signal("child.seen").unwrap();
     assert_eq!(fast.read(seen).unwrap().to_u64(), Some(3));
 
@@ -82,7 +88,49 @@ fn single_change_dispatch_keeps_forces_waves_and_event_limits() {
         assert_eq!(d.events_executed, 4);
         d
     };
-    assert_eq!(limit(Some(0)), limit(None));
+    assert_eq!(limit(Some(SingleWakes::default())), limit(None));
+}
+
+#[test]
+fn copy_wakes_preserve_wide_forces_delays_and_checkpoint_state() {
+    let mut fast = host(
+        "module tb;
+           logic [67:0] src;
+           wire [67:0] pin, delayed;
+           assign pin = src;
+           assign #2 delayed = src;
+           initial begin
+             src = '0;
+             #3 src = 'z;
+             #6 src = 68'h5a55a55a55a55a55a;
+             #3 src = 'x;
+             #3 src = 'z;
+           end
+           initial begin #2 force pin = '1; #5 release pin; end
+         endmodule",
+    );
+    let mut generic = fast.clone();
+    generic.single_wakes = None;
+    fast.start().unwrap();
+    generic.start().unwrap();
+    for tick in 1..=17 {
+        fast.advance_to(tick).unwrap();
+        generic.advance_to(tick).unwrap();
+        assert_eq!(
+            fast.checkpoint(Default::default()).unwrap(),
+            generic.checkpoint(Default::default()).unwrap(),
+            "tick {tick}"
+        );
+    }
+    #[cfg(all(
+        digital_kernels,
+        not(feature = "digital-oracle"),
+        not(target_arch = "wasm32")
+    ))]
+    assert!(fast.single_wakes.unwrap().copies >= 4);
+    let value = |name| fast.read(fast.signal(name).unwrap()).unwrap();
+    assert_eq!(value("pin"), value("src"));
+    assert_eq!(value("delayed"), value("src"));
 }
 
 #[test]

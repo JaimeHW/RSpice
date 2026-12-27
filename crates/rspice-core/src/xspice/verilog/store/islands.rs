@@ -198,6 +198,9 @@ impl DigitalSignalStore {
     /// Resolve every island `signal` belongs to and publish its nets; returns
     /// `false`, doing nothing, for a signal in no island.
     pub(super) fn settle_islands(&mut self, signal: DigitalSignalId, depth: u32) -> bool {
+        if self.strengths.islands.by_signal.is_empty() {
+            return false;
+        }
         let tables = Arc::clone(&self.strengths);
         let Some(owned) = tables.islands.by_signal.get(&signal) else {
             return false;
