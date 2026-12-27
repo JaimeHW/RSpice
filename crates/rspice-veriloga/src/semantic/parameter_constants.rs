@@ -468,8 +468,21 @@ impl SemanticAnalyzer {
                     // the formal. An integer input can widen a packed sum.
                     if self.user_function_for_call(call).is_none() {
                         let target = shape.real.then_some(REAL);
-                        for arg in &mut call.args {
-                            pending.push((arg, target, None));
+                        for (index, arg) in call.args.iter_mut().enumerate() {
+                            // A brace list in a coefficient position is an
+                            // unpacked vector, even without the apostrophe.
+                            // Only the individual coefficients convert to real.
+                            let coefficient = matches!(index, 1 | 2)
+                                && matches!(arg, Expression::ArrayLiteral(_))
+                                && filter_vector_roles(&call.name.to_ascii_lowercase()).is_some();
+                            match (coefficient, arg) {
+                                (true, Expression::ArrayLiteral(vector)) => {
+                                    filter_operands(&mut vector.elements, &mut |child, target| {
+                                        pending.push((child, target, None))
+                                    });
+                                }
+                                (_, value) => pending.push((value, target, None)),
+                            }
                         }
                     }
                 }
@@ -541,6 +554,22 @@ impl SemanticAnalyzer {
         };
         *operand = Self::number_expr(value, operand.span());
         true
+    }
+}
+
+/// A replication count keeps its integer type even in a real vector.
+fn filter_operands<'a>(
+    elements: &'a mut [ArrayLiteralElement],
+    visit: &mut impl FnMut(&'a mut Expression, Option<Shape>),
+) {
+    for element in elements {
+        match element {
+            ArrayLiteralElement::Value(value) => visit(value, Some(REAL)),
+            ArrayLiteralElement::Replication(replication) => {
+                visit(&mut replication.count, None);
+                filter_operands(&mut replication.elements, visit);
+            }
+        }
     }
 }
 

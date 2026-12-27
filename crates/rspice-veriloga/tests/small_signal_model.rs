@@ -747,6 +747,19 @@ fn each_operator_meets_its_closed_form() {
             Box::new(move |f| rational(&[1.0, 0.5], &[1.0, 0.25, 0.01], jw(f))),
         ),
         (
+            // A filter vector stays unpacked with either brace spelling,
+            // but its eight-bit coefficient wraps before conversion to real.
+            "I(a,b) <+ laplace_nd(V(a,b), {8'd1{8'd255+8'd2}}, '{1,0.25});",
+            Box::new(move |f| rational(&[1.0], &[1.0, 0.25], jw(f))),
+        ),
+        (
+            "I(a,b) <+ zi_nd(V(a,b), '{8'd255+8'd2}, {1,-0.25}, 0.125);",
+            Box::new(move |f| {
+                let z_inverse = Complex64::from_polar(1.0, -TAU * f * 0.125);
+                rational(&[1.0], &[1.0, -0.25], z_inverse)
+            }),
+        ),
+        (
             "I(a,b) <+ laplace_np(V(a,b), '{1.0, 0.5}, '{-4.0, 0.0});",
             // n(s)/(1 - s/p), the pole normalized at DC.
             Box::new(move |f| rational(&[1.0, 0.5], &[1.0, 0.25], jw(f))),

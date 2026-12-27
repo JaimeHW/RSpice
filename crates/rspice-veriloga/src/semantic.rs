@@ -10838,12 +10838,8 @@ impl SemanticAnalyzer {
     /// silently promoted to a one-element vector.
     fn validate_filter_vector_operands(&self, call: &CallExpr) -> CompileResult<()> {
         let normalized = call.name.to_ascii_lowercase();
-        let roles = match normalized.as_str() {
-            "laplace_zp" | "zi_zp" => ("zeros", "poles", true),
-            "laplace_zd" | "zi_zd" => ("zeros", "denominator", true),
-            "laplace_np" | "zi_np" => ("numerator", "poles", false),
-            "laplace_nd" | "zi_nd" => ("numerator", "denominator", false),
-            _ => return Ok(()),
+        let Some(roles) = filter_vector_roles(&normalized) else {
+            return Ok(());
         };
 
         for (index, role, allow_null) in [(1, roles.0, roles.2), (2, roles.1, false)] {
@@ -10887,13 +10883,8 @@ impl SemanticAnalyzer {
     }
 
     fn materialize_filter_call_replication(&self, call: &CallExpr) -> CompileResult<CallExpr> {
-        let normalized = call.name.to_ascii_lowercase();
-        let roles = match normalized.as_str() {
-            "laplace_zp" | "zi_zp" => ("zeros", "poles"),
-            "laplace_zd" | "zi_zd" => ("zeros", "denominator"),
-            "laplace_np" | "zi_np" => ("numerator", "poles"),
-            "laplace_nd" | "zi_nd" => ("numerator", "denominator"),
-            _ => return Ok(call.clone()),
+        let Some(roles) = filter_vector_roles(&call.name.to_ascii_lowercase()) else {
+            return Ok(call.clone());
         };
 
         let mut materialized = call.clone();
@@ -14447,6 +14438,18 @@ fn analog_event_function_value_message(name: &str) -> String {
          event function, allowed only in an event expression @(...), and it has no value; \
          write @({name}(...)) before the statement the event runs"
     )
+}
+
+/// Coefficient argument roles and whether a null first vector denotes no zeros.
+/// The caller supplies the normalized built-in name.
+pub(crate) fn filter_vector_roles(normalized: &str) -> Option<(&'static str, &'static str, bool)> {
+    Some(match normalized {
+        "laplace_zp" | "zi_zp" => ("zeros", "poles", true),
+        "laplace_zd" | "zi_zd" => ("zeros", "denominator", true),
+        "laplace_np" | "zi_np" => ("numerator", "poles", false),
+        "laplace_nd" | "zi_nd" => ("numerator", "denominator", false),
+        _ => return None,
+    })
 }
 
 fn is_zi_operator_name(name: &str) -> bool {

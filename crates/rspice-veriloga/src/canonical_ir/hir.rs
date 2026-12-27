@@ -2400,12 +2400,8 @@ impl HirModel {
         args: &[ExprId],
     ) {
         let normalized = name.to_ascii_lowercase();
-        let roles = match normalized.as_str() {
-            "laplace_zp" | "zi_zp" => ("zeros", "poles", true),
-            "laplace_zd" | "zi_zd" => ("zeros", "denominator", true),
-            "laplace_np" | "zi_np" => ("numerator", "poles", false),
-            "laplace_nd" | "zi_nd" => ("numerator", "denominator", false),
-            _ => return,
+        let Some(roles) = crate::semantic::filter_vector_roles(&normalized) else {
+            return;
         };
 
         for (index, role, allow_null) in [(1, roles.0, roles.2), (2, roles.1, false)] {
