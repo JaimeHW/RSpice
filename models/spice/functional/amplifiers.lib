@@ -67,7 +67,7 @@ IQ VP VN {IQ} LOAD
 * referred to the input at any bias. IABC sits 0.65 V above V-, rising 10 mV
 * per mA beyond that, and takes no current below it. The output is a current
 * loaded by ROUT and COUT. It stops where OUT comes within HEADROOM of the
-* supply pin it drives toward.
+* supply pin it drives toward, and stays off beyond.
 .subckt RSPICE_FN_OTA INP INN IABC VP VN OUT
 + VLIN=51.7m VOS=0 IB=0 IOS=0 RIN=1T CIN=2p EN=7n ENK=0 IN=0 INK=0 ROUT=10Meg
 + COUT=5p HEADROOM=1 IQ=1m
@@ -84,7 +84,7 @@ RIB NIB 0 1 NOISY=0
 A1 INN NP 0 0 0 0 NTH 0 OTA G={1/VLIN} IOUT=1 ISINK=-1 VHIGH=1e9 VLOW=-1e9
 + EN={EN} ENK={ENK} IN={IN} INK={INK}
 RTH NTH 0 1 NOISY=0
-B2 0 NO I=V(NTH)*V(NIB)*min(if(V(NTH)>0,V(NHI)-V(OUT),V(OUT)-V(NLO))/20m,1)
+B2 0 NO I=V(NTH)*V(NIB)*min(uramp(if(V(NTH)>0,V(NHI)-V(OUT),V(OUT)-V(NLO)))/20m,1)
 VSNS NO OUT 0
 ROUT OUT 0 {ROUT} NOISY=0
 COUT OUT 0 {COUT}

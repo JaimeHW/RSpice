@@ -761,6 +761,24 @@ fn ota_output_stops_its_headroom_inside_the_supply_pins() {
 }
 
 #[test]
+fn ota_output_held_past_its_headroom_only_drives_away_from_that_supply_pin() {
+    // At a supply pin, a volt past the headroom, nothing is left of the
+    // current toward that pin but what ROUT takes; the current away from it
+    // is the whole one.
+    let full = 100e-6 * (0.2_f64 / 51.7e-3).tanh();
+    for (input, held, driven) in [
+        (0.2, 5.0, 0.0),
+        (-0.2, 5.0, -full),
+        (0.2, -5.0, full),
+        (-0.2, -5.0, 0.0),
+    ] {
+        let deck = ota_deck(input, "", &format!("VO out 0 {held}"));
+        let current = op_currents(&deck, &["vo"])[0];
+        assert_close("I(OUT)", current, driven - held / 10e6, 1e-11);
+    }
+}
+
+#[test]
 fn ota_bias_input_sits_above_v_minus_and_its_current_returns_there() {
     // 0.65 V plus 100 uA across 10 Ohm.
     let deck = ota_deck(0.2, "", "VO out 0 0");
