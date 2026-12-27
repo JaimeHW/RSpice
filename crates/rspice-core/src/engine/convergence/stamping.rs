@@ -98,7 +98,7 @@ impl Engine {
     }
 
     /// Complete a partially assembled operating-point system in correction
-    /// coordinates. VBIC, and generated Verilog-A devices where
+    /// coordinates. Behavioral sources, VBIC, and generated Verilog-A devices where
     /// [`Self::generated_rows_are_physical`] says so, contribute their
     /// physical currents after the other devices' companions have been
     /// converted, avoiding large J*x-I sources.
@@ -113,8 +113,10 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let solution = probe.solution;
         let analysis = probe.analysis;
+        let time = probe.time;
         self.try_stamp_operating_point_devices(circuit, matrix, rhs, probe, static_probe, true)?;
         matrix.correction_rhs_into(rhs, solution, correction_rhs)?;
+        circuit.stamp_behavioral_system::<true>(matrix, correction_rhs, solution, time)?;
         circuit.stamp_promoted_vbic_correction(matrix, correction_rhs, solution);
         if self.generated_rows_are_physical(circuit) {
             circuit
@@ -170,7 +172,7 @@ impl Engine {
         rhs: &mut [Value],
         probe: OperatingPointProbe<'_>,
         static_probe: bool,
-        defer_vbic: bool,
+        defer_physical: bool,
     ) -> Result<(), SimulationError> {
         let OperatingPointProbe {
             solution,
@@ -206,7 +208,7 @@ impl Engine {
             circuit.update_jfet_static_linearizations(solution);
         }
         circuit.stamp_generic_switches_with_solution(matrix, rhs, solution, time);
-        if defer_vbic {
+        if defer_physical {
             circuit.try_stamp_nonlinear_deferred_vbic(matrix, rhs, solution, static_probe)
         } else if static_probe {
             circuit.try_stamp_static_probe_nonlinear(matrix, rhs, solution)
@@ -214,15 +216,22 @@ impl Engine {
             circuit.try_stamp_nonlinear(matrix, rhs, solution)
         }
         .map_err(SimulationError::from)?;
-        if defer_vbic && self.generated_rows_are_physical(circuit) {
-            // The generated rows join the correction once it is formed.
-            circuit.stamp_behavioral_sources(matrix, rhs, solution, time)
-        } else if static_probe {
-            circuit.stamp_behavioral_static_probe(matrix, rhs, solution, time, analysis)
-        } else {
-            circuit.stamp_behavioral(matrix, rhs, solution, time, analysis)
+        if !defer_physical {
+            circuit.stamp_behavioral_sources(matrix, rhs, solution, time)?;
         }
-        .map_err(SimulationError::from)?;
+        if !defer_physical || !self.generated_rows_are_physical(circuit) {
+            circuit.stamp_generated_veriloga_companions(
+                matrix,
+                rhs,
+                solution,
+                analysis,
+                if static_probe {
+                    crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe
+                } else {
+                    crate::device::veriloga_builtins::GeneratedEvaluationMode::NewtonLimited
+                },
+            )?;
+        }
         if circuit.has_independent_xspice_evaluation() {
             circuit.evaluate_xspice_operating_point_load(time, solution, analysis);
             circuit

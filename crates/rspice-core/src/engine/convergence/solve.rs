@@ -283,14 +283,18 @@ impl Engine {
     }
 
     /// Whether the operating-point Newton solves for corrections against
-    /// directly assembled physical currents: promoted VBICs always do, and
-    /// generated Verilog-A devices where
-    /// [`Self::generated_rows_are_physical`] says so.
+    /// directly assembled physical currents. A behavioral expression can
+    /// have a small value and a large slope: for example, at V(in) = 1,
+    /// `1e9*(V(in)-1)+1n` carries 1 nA that forming `J*x-I` erases.
+    /// Choose the coordinates from the topology, so the iteration, its
+    /// startup constraints and its residual probe always agree.
     pub(in crate::engine) fn requires_operating_point_correction_form(
         &self,
         circuit: &CircuitData,
     ) -> bool {
-        Self::requires_vbic_correction_form(circuit) || self.generated_rows_are_physical(circuit)
+        Self::requires_vbic_correction_form(circuit)
+            || self.generated_rows_are_physical(circuit)
+            || circuit.behavioral_sources.has_solution_dependent_sources()
     }
 
     pub(in crate::engine::convergence) fn solve_direct_dc_correction(

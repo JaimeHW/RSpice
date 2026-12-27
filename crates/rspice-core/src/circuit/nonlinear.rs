@@ -2260,8 +2260,18 @@ impl CircuitData {
         solution: &[Value],
         time: Value,
     ) -> Result<(), StampError> {
+        self.stamp_behavioral_system::<false>(matrix, rhs, solution, time)
+    }
+
+    pub(crate) fn stamp_behavioral_system<const CORRECTION: bool>(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+    ) -> Result<(), StampError> {
         self.behavioral_sources
-            .stamp_all_with_scratch(
+            .stamp_system::<CORRECTION>(
                 matrix,
                 rhs,
                 solution,
@@ -2359,10 +2369,21 @@ impl CircuitData {
         rhs: &mut [Value],
         solution: &[Value],
         time: Value,
+        analysis: crate::xspice::AnalysisType,
+        evaluation_mode: crate::device::veriloga_builtins::GeneratedEvaluationMode,
+    ) -> Result<(), StampError> {
+        self.stamp_behavioral_sources(matrix, rhs, solution, time)?;
+        self.stamp_generated_veriloga_companions(matrix, rhs, solution, analysis, evaluation_mode)
+    }
+
+    pub(crate) fn stamp_generated_veriloga_companions(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
         _analysis: crate::xspice::AnalysisType,
         _evaluation_mode: crate::device::veriloga_builtins::GeneratedEvaluationMode,
     ) -> Result<(), StampError> {
-        self.stamp_behavioral_sources(matrix, rhs, solution, time)?;
         #[cfg(feature = "veriloga-builtins-base")]
         {
             let num_nodes = self.num_nodes;
@@ -2371,6 +2392,8 @@ impl CircuitData {
                 .stamp_all_with_mode(matrix, rhs, solution, num_nodes, request)
                 .map_err(generated_veriloga_stamp_error)?;
         }
+        #[cfg(not(feature = "veriloga-builtins-base"))]
+        let _ = (matrix, rhs, solution);
         Ok(())
     }
 

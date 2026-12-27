@@ -519,6 +519,27 @@ c1 n 0 40u ic=1
 }
 
 #[test]
+fn a_behavioral_ramp_keeps_its_offset_with_a_delay_line() {
+    // Attaching the matched line changes the transient assembly. Its drive
+    // is still exactly one volt and the load still sees the nA ramp.
+    for line in ["", "T1 in 0 far 0 Z0=50 TD=1n\nRL far 0 50"] {
+        let deck = Netlist::parse(&format!(
+            "small current\nV1 in 0 1\nB1 out 0 I={{1e9*(V(in)-1)+1n*(1+time*1e8)}}\n\
+             R1 out 0 1G\n{line}\n.end",
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 1e-8, 1e-9).unwrap();
+        let out = result.try_voltage_waveform_named("out").unwrap();
+        for (&time, &value) in result.time.iter().zip(out) {
+            assert!(
+                (value + 1. + time * 1e8).abs() < 1e-6,
+                "{line} {time} {value}"
+            );
+        }
+    }
+}
+
+#[test]
 fn transient_records_behavioral_current_source_waveforms() {
     let deck = "\
 * behavioral current source branch current

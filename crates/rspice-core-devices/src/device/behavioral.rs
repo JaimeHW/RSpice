@@ -1232,6 +1232,17 @@ impl BehavioralVoltageSource {
         num_nodes: usize,
         time: Value,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.stamp_voltage::<false>(matrix, rhs, solution, num_nodes, time)
+    }
+
+    fn stamp_voltage<const CORRECTION: bool>(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        num_nodes: usize,
+        time: Value,
+    ) -> Result<(), BehavioralEvaluationError> {
         let v_affine = self.linearize_expression(solution, time)?;
         self.record_stamp(solution, time);
         let br = num_nodes + self.branch_ordinal;
@@ -1341,7 +1352,36 @@ impl BehavioralVoltageSource {
                 format!("RHS row {} is outside the MNA system", br - 1),
             )
         })?;
-        *rhs_slot = v_affine;
+        if CORRECTION {
+            // The entire source was deferred until after b - A*x. Include
+            // both its voltage constraint and its branch current in KCL.
+            let at = |node: usize| {
+                node.checked_sub(1)
+                    .and_then(|row| solution.get(row).copied())
+                    .unwrap_or_default()
+            };
+            *rhs_slot += self.linearized_value - (at(np) - at(nn));
+            if !rhs_slot.is_finite() {
+                return Err(self.nonfinite_error("branch residual", time, *rhs_slot));
+            }
+            if np != nn {
+                let current = at(br);
+                for (node, term) in [(np, -current), (nn, current)] {
+                    let Some(row) = node.checked_sub(1) else {
+                        continue;
+                    };
+                    let slot = rhs.get_mut(row).ok_or_else(|| {
+                        self.stamp_error(time, format!("RHS row {row} is outside the MNA system"))
+                    })?;
+                    *slot += term;
+                    if !slot.is_finite() {
+                        return Err(self.nonfinite_error("branch current residual", time, *slot));
+                    }
+                }
+            }
+        } else {
+            *rhs_slot = v_affine;
+        }
         Ok(())
     }
 }
@@ -2801,10 +2841,10 @@ impl BehavioralCurrentSource {
         solution: &[Value],
         time: Value,
     ) -> Result<(), BehavioralEvaluationError> {
-        self.stamp_with_correction(matrix, rhs, solution, time, &mut [], [usize::MAX; 2])
+        self.stamp_current::<false>(matrix, rhs, solution, time, &mut [], [usize::MAX; 2])
     }
 
-    fn stamp_with_correction(
+    fn stamp_current<const CORRECTION: bool>(
         &mut self,
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
@@ -2813,7 +2853,12 @@ impl BehavioralCurrentSource {
         errors: &mut [Value],
         slots: [usize; 2],
     ) -> Result<(), BehavioralEvaluationError> {
-        let i_affine = self.linearize_expression(solution, time)?;
+        let affine = self.linearize_expression(solution, time)?;
+        let current = if CORRECTION {
+            self.linearized_value
+        } else {
+            affine
+        };
         self.record_stamp(solution, time);
         let np = self.node_pos;
         let nn = self.node_neg;
@@ -2898,8 +2943,8 @@ impl BehavioralCurrentSource {
             return Ok(());
         }
         for (side, node, term, label) in [
-            (0, np, -i_affine, "positive-node RHS stamp"),
-            (1, nn, i_affine, "negative-node RHS stamp"),
+            (0, np, -current, "positive-node RHS stamp"),
+            (1, nn, current, "negative-node RHS stamp"),
         ] {
             let Some(row) = node.checked_sub(1) else {
                 continue;
@@ -3369,13 +3414,30 @@ impl BehavioralSources {
         time: Value,
         scratch: &mut BehavioralRhs,
     ) -> Result<(), BehavioralEvaluationError> {
+        self.stamp_system::<false>(matrix, rhs, solution, num_nodes, time, scratch)
+    }
+
+    /// With `CORRECTION`, add each source's physical `-F(x)` to the
+    /// correction of the rest of the system. The same Jacobian and
+    /// compensated current sums serve both coordinate systems.
+    #[doc(hidden)]
+    pub fn stamp_system<const CORRECTION: bool>(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        num_nodes: usize,
+        time: Value,
+        scratch: &mut BehavioralRhs,
+    ) -> Result<(), BehavioralEvaluationError> {
         for vs in &mut self.voltage_sources {
-            vs.stamp(matrix, rhs, solution, num_nodes, time)?;
+            vs.stamp_voltage::<CORRECTION>(matrix, rhs, solution, num_nodes, time)?;
         }
+        let own_rows = [usize::MAX; 2];
         let currents = &mut self.current_sources;
         if currents.len() < 2 {
             if let Some(cs) = currents.first_mut() {
-                cs.stamp(matrix, rhs, solution, time)?;
+                cs.stamp_current::<CORRECTION>(matrix, rhs, solution, time, &mut [], own_rows)?;
             }
             return Ok(());
         }
@@ -3390,7 +3452,7 @@ impl BehavioralSources {
         }
         if incidence.shared.is_empty() {
             for cs in currents {
-                cs.stamp(matrix, rhs, solution, time)?;
+                cs.stamp_current::<CORRECTION>(matrix, rhs, solution, time, &mut [], own_rows)?;
             }
             return Ok(());
         }
@@ -3398,7 +3460,7 @@ impl BehavioralSources {
         errors.clear();
         errors.resize(incidence.shared.len(), 0.);
         for (cs, &slots) in currents.iter_mut().zip(&incidence.slots) {
-            cs.stamp_with_correction(matrix, rhs, solution, time, errors, slots)?;
+            cs.stamp_current::<CORRECTION>(matrix, rhs, solution, time, errors, slots)?;
         }
         for (&row, &error) in incidence.shared.iter().zip(errors.iter()) {
             rhs[row] += error;

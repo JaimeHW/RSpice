@@ -5,6 +5,38 @@ use rspice_core::netlist::Netlist;
 use rspice_core::resource::ResourceLimits;
 
 #[test]
+fn behavioral_offsets_survive_large_node_and_branch_slopes() {
+    // Both controls are exactly one. The 1 nA and 1 nV offsets are below
+    // one ulp of the affine companions. I(B2) also enters another equation.
+    let deck = Netlist::parse(
+        "held controls\nV1 in 0 1\nI1 0 ctl 1\nVS ctl 0 0\n\
+         B1 out 0 I={1e9*(V(in)-1)+1n}\nR1 out 0 1G\nItrim 0 out 0\n\
+         B2 tap 0 V={1e9*(I(VS)-1)+1n}\nR2 tap 0 1\nB3 mirror 0 V={1e9*I(B2)}\n\
+         .nodeset V(out)=0.125\n.options reltol=1e-7 abstol=1e-15 vntol=1e-12\n.end",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&deck).unwrap();
+    for node in ["out", "mirror"] {
+        let voltage = op.try_voltage_named(node).unwrap();
+        assert!((voltage + 1.).abs() < 1e-10, "{node} = {voltage}");
+    }
+    let sweep = engine
+        .run_dc_sweep(&deck, "Itrim", 0., 1e-9, 5e-10)
+        .unwrap();
+    assert_eq!(sweep.len(), 3);
+    for (trim, point) in sweep {
+        let out = point.try_voltage_named("out").unwrap();
+        assert!((out - (trim * 1e9 - 1.)).abs() < 1e-10, "{trim}: {out}");
+    }
+    let tran = engine.run_tran(&deck, 1e-8, 1e-9).unwrap();
+    for node in ["out", "mirror"] {
+        let values = tran.try_voltage_waveform_named(node).unwrap();
+        assert!(values.iter().all(|v| (v + 1.).abs() < 1e-10), "{node}");
+    }
+}
+
+#[test]
 fn tied_current_terminals_cannot_erase_other_sources_in_dc_or_transient() {
     use rspice_core::engine::{SimulationConfig, SpiceDialect};
     for dialect in [

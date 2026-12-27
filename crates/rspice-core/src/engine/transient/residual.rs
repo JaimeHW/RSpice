@@ -138,15 +138,13 @@ impl Engine {
     }
 
     /// Whether the transient Newton solves for corrections against directly
-    /// assembled physical currents. Promoted BJTs always do, and so does a
-    /// centered linear capacitor, and so do generated Verilog-A devices where
-    /// [`Self::generated_rows_are_physical`] says so.
+    /// assembled physical currents. The operating-point families keep their
+    /// physical loads, and centered linear capacitors join them.
     pub(super) fn requires_transient_correction_form(
         &self,
         circuit: &crate::circuit::CircuitData,
     ) -> bool {
-        Self::requires_vbic_correction_form(circuit)
-            || self.generated_rows_are_physical(circuit)
+        self.requires_operating_point_correction_form(circuit)
             || circuit
                 .capacitors
                 .stamps
@@ -159,45 +157,30 @@ impl Engine {
                 })
     }
 
-    /// Add the generated Verilog-A rows to a transient Newton correction from
-    /// the devices' physical residuals, once the rest of the correction has
+    /// Add the deferred static rows to a transient Newton correction from
+    /// their physical residuals, once the rest of the correction has
     /// been formed. OneStep order 2 halves the static DAE these stamps carry,
     /// as the companion assembly halves its whole nonlinear pass.
-    fn stamp_generated_veriloga_correction(
-        circuit: &mut crate::circuit::CircuitData,
+    fn stamp_static_correction(
         matrix: &mut crate::solver::StaticMatrix,
         correction: &mut [Value],
-        solution: &[Value],
-        evaluation_mode: crate::device::veriloga_builtins::GeneratedEvaluationMode,
         xyce_one_step_order2: bool,
+        stamp: impl FnOnce(
+            &mut crate::solver::StaticMatrix,
+            &mut [Value],
+        ) -> Result<(), SimulationError>,
     ) -> Result<(), SimulationError> {
         if !xyce_one_step_order2 {
-            return circuit
-                .stamp_generated_veriloga_physical(
-                    matrix,
-                    correction,
-                    solution,
-                    crate::xspice::AnalysisType::Transient,
-                    evaluation_mode,
-                )
-                .map_err(SimulationError::from);
+            return stamp(matrix, correction);
         }
         let before_values = matrix.values_mut().to_vec();
-        let mut generated = vec![0.0; correction.len()];
-        circuit
-            .stamp_generated_veriloga_physical(
-                matrix,
-                &mut generated,
-                solution,
-                crate::xspice::AnalysisType::Transient,
-                evaluation_mode,
-            )
-            .map_err(SimulationError::from)?;
+        let mut deferred = vec![0.0; correction.len()];
+        stamp(matrix, &mut deferred)?;
         for (value, before) in matrix.values_mut().iter_mut().zip(before_values) {
             *value = before + 0.5 * (*value - before);
         }
-        for (value, generated) in correction.iter_mut().zip(generated) {
-            *value += 0.5 * generated;
+        for (value, term) in correction.iter_mut().zip(deferred) {
+            *value += 0.5 * term;
         }
         Ok(())
     }
@@ -365,6 +348,8 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let defer_promoted = correction_rhs.is_some();
         let generated_physical = defer_promoted && self.generated_rows_are_physical(circuit);
+        let behavioral_physical =
+            defer_promoted && circuit.behavioral_sources.has_solution_dependent_sources();
         let num_nodes = circuit.num_nodes();
         matrix.clear_values();
         rhs.fill(0.0);
@@ -381,7 +366,7 @@ impl Engine {
             |br_ordinal| num_nodes + br_ordinal,
             ctx.source_time_side,
         );
-        let current_tails = circuit.current_sources.transient_rhs_with_tails(
+        let mut current_tails = circuit.current_sources.transient_rhs_with_tails(
             rhs,
             time,
             ctx.source_time_side,
@@ -690,22 +675,17 @@ impl Engine {
                     .stamp_nonlinear(matrix, rhs, solution)
                     .map_err(SimulationError::from)?;
             }
-            if generated_physical {
-                // The generated rows join the correction once it is formed.
-                circuit
-                    .stamp_behavioral_sources(matrix, rhs, solution, time)
-                    .map_err(SimulationError::from)?;
-            } else {
-                circuit
-                    .stamp_behavioral_with_generated_mode(
-                        matrix,
-                        rhs,
-                        solution,
-                        time,
-                        crate::xspice::AnalysisType::Transient,
-                        evaluation_mode,
-                    )
-                    .map_err(SimulationError::from)?;
+            if !behavioral_physical {
+                circuit.stamp_behavioral_sources(matrix, rhs, solution, time)?;
+            }
+            if !generated_physical {
+                circuit.stamp_generated_veriloga_companions(
+                    matrix,
+                    rhs,
+                    solution,
+                    crate::xspice::AnalysisType::Transient,
+                    evaluation_mode,
+                )?;
             }
             if let Some((before_values, before_rhs)) = static_nonlinear_snapshot {
                 for (value, before) in matrix.values_mut().iter_mut().zip(before_values) {
@@ -732,12 +712,19 @@ impl Engine {
             }
         }
 
-        for (row, tail) in current_tails {
-            rhs[row] += if ctx.xyce_one_step_order2 {
-                0.5 * tail
-            } else {
-                tail
-            };
+        // Keep each independent current sum's low part until the behavioral
+        // currents on that row have had a chance to cancel its high part.
+        let mut finish_currents = |rows: &mut [Value]| {
+            for (row, tail) in current_tails.by_ref() {
+                rows[row] += if ctx.xyce_one_step_order2 {
+                    0.5 * tail
+                } else {
+                    tail
+                };
+            }
+        };
+        if !behavioral_physical {
+            finish_currents(rhs);
         }
 
         if circuit.has_xspice_devices() {
@@ -817,15 +804,29 @@ impl Engine {
                 |index| ctx.bjt_history.trial(index, time),
                 ctx.xyce_one_step_order2,
             )?;
-            if generated_physical {
-                Self::stamp_generated_veriloga_correction(
-                    circuit,
+            if generated_physical || behavioral_physical {
+                Self::stamp_static_correction(
                     matrix,
                     correction,
-                    solution,
-                    evaluation_mode,
                     ctx.xyce_one_step_order2,
+                    |matrix, rows| {
+                        if behavioral_physical {
+                            circuit
+                                .stamp_behavioral_system::<true>(matrix, rows, solution, time)?;
+                        }
+                        if generated_physical {
+                            circuit.stamp_generated_veriloga_physical(
+                                matrix,
+                                rows,
+                                solution,
+                                crate::xspice::AnalysisType::Transient,
+                                evaluation_mode,
+                            )?;
+                        }
+                        Ok(())
+                    },
                 )?;
+                finish_currents(correction);
             }
         }
         circuit
@@ -893,6 +894,7 @@ impl Engine {
         // takes them physically.
         let vbic_correction = Self::requires_vbic_correction_form(circuit);
         let generated_physical = self.generated_rows_are_physical(circuit);
+        let behavioral_physical = circuit.behavioral_sources.has_solution_dependent_sources();
         matrix.with_probe_values(|probe, probe_rhs| {
             Self::stamp_nodal_gmin(circuit, probe, baseline_diag_gmin.max(0.0));
             circuit.stamp_transient_linear_direct(probe, probe_rhs);
@@ -902,7 +904,7 @@ impl Engine {
                 |br_ordinal| num_nodes + br_ordinal,
                 side,
             );
-            let current_tails = circuit.current_sources.transient_rhs_with_tails(
+            let mut current_tails = circuit.current_sources.transient_rhs_with_tails(
                 probe_rhs, time, side, !circuit.behavioral_sources.current_sources.is_empty(),
             );
             circuit.stamp_transient_injections(probe_rhs, time);
@@ -912,10 +914,18 @@ impl Engine {
                 circuit
                     .try_stamp_static_dae_nonlinear(probe, probe_rhs, solution, vbic_correction)
                     .map_err(SimulationError::from)?;
-                if generated_physical {
-                    circuit
-                        .stamp_behavioral_sources(probe, probe_rhs, solution, time)
-                        .map_err(SimulationError::from)?;
+                if behavioral_physical {
+                    if !generated_physical {
+                        circuit.stamp_generated_veriloga_companions(
+                            probe,
+                            probe_rhs,
+                            solution,
+                            crate::xspice::AnalysisType::Transient,
+                            crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticDaeProbe,
+                        )?;
+                    }
+                } else if generated_physical {
+                    circuit.stamp_behavioral_sources(probe, probe_rhs, solution, time)?;
                 } else {
                     circuit
                         .stamp_behavioral_static_dae_probe(
@@ -932,8 +942,10 @@ impl Engine {
                     .stamp_behavioral_sources(probe, probe_rhs, solution, time)
                     .map_err(SimulationError::from)?;
             }
-            for (row, tail) in current_tails {
-                probe_rhs[row] += tail;
+            if !behavioral_physical {
+                for (row, tail) in current_tails.by_ref() {
+                    probe_rhs[row] += tail;
+                }
             }
             if circuit.has_xspice_devices() {
                 // OneStep's order-2 history term applies to the complete
@@ -943,13 +955,19 @@ impl Engine {
                 // event-driven models at the breakpoint.
                 circuit.stamp_xspice_static_residual(solution, probe_rhs);
             }
-            let mut residual = if vbic_correction || generated_physical {
+            let mut residual = if vbic_correction || generated_physical || behavioral_physical {
                 let mut correction = Vec::with_capacity(probe_rhs.len());
                 probe
                     .correction_rhs_into(probe_rhs, solution, &mut correction)
                     .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-                // The probe matrix has been read; only the promoted rows'
-                // right-hand side remains.
+                // Use the same physical sources as the Newton load. The
+                // matrix has already been read, so their slopes are discarded.
+                if behavioral_physical {
+                    circuit.stamp_behavioral_system::<true>(probe, &mut correction, solution, time)?;
+                    for (row, tail) in current_tails {
+                        correction[row] += tail;
+                    }
+                }
                 if vbic_correction {
                     circuit.stamp_promoted_vbic_correction_rhs(&mut correction, solution);
                 }
