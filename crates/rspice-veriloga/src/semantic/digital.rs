@@ -229,6 +229,7 @@ pub struct AnalyzedPackedParameter {
 /// each question in the domain that asked it.
 #[derive(Debug, Clone, Default)]
 pub struct DigitalConstants {
+    pub(crate) objects: super::bits::ObjectTypes,
     pub(crate) given: super::parameter_given::GivenParameters,
     /// Scalar declarations retained for typed digital constant evaluation.
     pub(crate) definitions: Vec<ParameterDecl>,
@@ -261,6 +262,7 @@ pub(crate) type ConstantFunctions = std::sync::Arc<Vec<DigitalRoutine>>;
 impl DigitalConstants {
     pub(crate) fn from_module(module: &Module) -> Self {
         Self {
+            objects: super::bits::ObjectTypes::of(module),
             definitions: module
                 .parameters
                 .iter()
@@ -879,6 +881,24 @@ pub(super) const WIDE_DISCRETE_READ_CODE: &str = "VA-SEM-WIDE-DISCRETE-READ";
 /// Diagnostic code for an `input` port driven inside its module and coerced
 /// to `inout` (IEEE 1364-2005 section 12.3.8).
 pub(super) const COERCED_INPUT_PORT_CODE: &str = "VA-SEM-COERCED-INPUT-PORT";
+
+impl SystemFunction {
+    /// Arity applies even when an operand is inspected only for its type.
+    pub(crate) fn digital_pure_arity(&self) -> Option<usize> {
+        match self.name.as_str() {
+            crate::ast::BITS_TYPE => Some(self.args.len()),
+            crate::ast::PACKED_ROW_INDEX
+            | "$bits"
+            | "$signed"
+            | "$unsigned"
+            | "$rtoi"
+            | "$itor"
+            | "$clog2" => Some(1),
+            name => crate::canonical_ir::digital_value::DigitalMathFunction::from_name(name)
+                .map(|function| function.arity()),
+        }
+    }
+}
 
 impl SemanticAnalyzer {
     /// Resolve and validate the module's discrete-domain content.
@@ -2214,6 +2234,7 @@ impl SemanticAnalyzer {
     /// parameter would fold a name this module never wrote.
     fn digital_constants(&self, module: &Module) -> DigitalConstants {
         let mut constants = DigitalConstants {
+            objects: super::bits::ObjectTypes::of(module),
             standalone_verilog: module.language == SourceLanguage::Verilog2005,
             given: super::parameter_given::GivenParameters::new(module),
             functions: DigitalConstants::functions_of(module),
@@ -4260,17 +4281,7 @@ impl SemanticAnalyzer {
     ) {
         use crate::canonical_ir::digital::{DigitalArgumentUse, DigitalSystemCallKind};
         let name = call.name.as_str();
-        let pure_arity = match name {
-            crate::ast::PACKED_ROW_INDEX
-            | "$signed"
-            | "$unsigned"
-            | "$rtoi"
-            | "$itor"
-            | "$clog2" => Some(1),
-            _ => crate::canonical_ir::digital_value::DigitalMathFunction::from_name(name)
-                .map(|function| function.arity()),
-        };
-        if let Some(arity) = pure_arity {
+        if let Some(arity) = call.digital_pure_arity() {
             if task {
                 self.record_error_at(
                     SemanticErrorKind::InvalidExpression(format!(
@@ -4289,7 +4300,16 @@ impl SemanticAnalyzer {
                 );
             }
             for argument in &call.args {
-                self.check_digital_expression(argument, signals, index);
+                // A fixed subarray is a valid type argument even where an
+                // ordinary expression would require a single element.
+                if name == "$bits"
+                    && let Expression::ArrayAccess(access) = argument
+                    && self.unpacked_rank(&access.array, signals, index) > 1
+                {
+                    self.check_digital_expression(&access.index, signals, index);
+                } else {
+                    self.check_digital_expression(argument, signals, index);
+                }
             }
             return;
         }

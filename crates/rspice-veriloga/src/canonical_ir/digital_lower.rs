@@ -88,6 +88,7 @@
 //! two sets of drivers a resolver can tell apart, rather than one body lowered
 //! twice.
 
+mod bits;
 mod checks;
 mod connection_shapes;
 mod constant_functions;
@@ -207,9 +208,10 @@ pub(crate) fn parameter_assignments(
     declarations: &[&crate::ast::ParameterDecl],
     given: &crate::semantic::parameter_given::GivenParameters,
     functions: &crate::semantic::ConstantFunctions,
+    objects: crate::semantic::bits::ObjectTypes,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Vec<ParameterAssignment>, Vec<DigitalLoweringDiagnostic>> {
-    constants::parameter_assignments(declarations, given, functions, time_scale)
+    constants::parameter_assignments(declarations, given, functions, objects, time_scale)
 }
 
 /// Whether a diagnostic is the author's to fix or the compiler's.
@@ -7307,7 +7309,7 @@ impl ProcessLowerer<'_> {
     /// behaviour with one number.
     fn constant(&self, expression: &Expression) -> Option<i64> {
         let mut reads = BTreeSet::new();
-        collect_expression_reads(expression, &mut reads);
+        collect_reads(expression, &mut reads, false);
         if reads
             .iter()
             .any(|name| self.lookup_local(name).is_some() || self.index.contains_key(name.as_str()))
@@ -7423,12 +7425,17 @@ fn collect_lvalue_index_reads(target: &DigitalLValue, reads: &mut BTreeSet<Strin
 }
 
 fn collect_expression_reads(expression: &Expression, reads: &mut BTreeSet<String>) {
+    collect_reads(expression, reads, true)
+}
+
+fn collect_reads(expression: &Expression, reads: &mut BTreeSet<String>, include_types: bool) {
     let mut pending = vec![expression];
     while let Some(expression) = pending.pop() {
         match expression {
             Expression::Identifier(identifier) => {
                 reads.insert(identifier.name.to_string());
             }
+            Expression::SystemFunction(function) if !include_types && function.name == "$bits" => {}
             Expression::SystemFunction(function) => pending.extend(&function.args),
             Expression::Call(call) => pending.extend(&call.args),
             Expression::ArrayAccess(access) => {

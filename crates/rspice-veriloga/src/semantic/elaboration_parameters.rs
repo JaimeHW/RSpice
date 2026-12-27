@@ -265,6 +265,7 @@ impl ParameterHierarchy {
             &declarations,
             &parameter_given::GivenParameters::new(source),
             &crate::semantic::DigitalConstants::functions_of(source),
+            crate::semantic::bits::ObjectTypes::of(source),
             source.time_scale,
         )
         .map_err(|errors| {

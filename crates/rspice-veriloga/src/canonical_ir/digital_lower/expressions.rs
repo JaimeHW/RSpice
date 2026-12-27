@@ -84,7 +84,7 @@ impl Shapes {
             return;
         }
         let mut reads = BTreeSet::new();
-        collect_expression_reads(expression, &mut reads);
+        collect_reads(expression, &mut reads, false);
         let value = if reads.iter().any(|name| {
             lowerer.lookup_local(name).is_some() || lowerer.index.contains_key(name.as_str())
         }) {
@@ -101,7 +101,7 @@ impl Shapes {
         self.constants.insert(key(expression), value);
     }
 
-    fn constant(&self, expression: &Expression) -> Option<i64> {
+    pub(super) fn constant(&self, expression: &Expression) -> Option<i64> {
         self.constants[&key(expression)]
     }
 
@@ -111,7 +111,7 @@ impl Shapes {
     }
 
     /// An indexed part-select's width: a positive bounded constant.
-    fn indexed_width(&self, width: &Expression) -> Option<u32> {
+    pub(super) fn indexed_width(&self, width: &Expression) -> Option<u32> {
         self.constant(width)
             .and_then(|width| u32::try_from(width).ok())
             .filter(|width| (1..=crate::semantic::MAX_DIGITAL_VECTOR_WIDTH).contains(width))
@@ -276,6 +276,11 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
             continue;
         }
         match expression {
+            Expression::SystemFunction(call) if call.name == crate::ast::BITS_TYPE => {
+                for bound in &call.args {
+                    result.prepare_constant(lowerer, bound);
+                }
+            }
             Expression::ArrayLiteral(value) => result.prepare_elements(lowerer, &value.elements),
             Expression::Digital(DigitalExpr::PartSelect(value)) => {
                 result.prepare_constant(lowerer, &value.msb);
@@ -299,6 +304,13 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
         }
         let get = |expression: &Expression| result[&key(expression)];
         if let Some(shape) = operator_shape(expression, get) {
+            result.values.insert(key(expression), shape);
+            continue;
+        }
+        if lowerer.constant_expression
+            && !lowerer.constants.layouts.is_empty()
+            && let Some(shape) = bits::declared_shape(lowerer, expression)
+        {
             result.values.insert(key(expression), shape);
             continue;
         }
@@ -469,10 +481,8 @@ fn system_function_shape(
                 real: false,
             }
         }
-        // IEEE 1800-2017 section 20.7: an array query returns an integer.
-        // Of them this compiler reads `$size`, and only of a nettype
-        // resolution function's driver array (section 6.6.7).
-        "$rtoi" | "$clog2" | "$size" => integer(true),
+        // The static `$bits` query and driver array `$size` return integers.
+        "$rtoi" | "$clog2" | "$size" | "$bits" | crate::ast::BITS_TYPE => integer(true),
         "$itor" => real,
         crate::analog_tasks::CDS_GET_ANALOG_VALUE => real,
         name if DigitalMathFunction::from_name(name).is_some() => real,
@@ -1130,6 +1140,11 @@ pub(super) fn lower_prepared(
                 for argument in call.args.iter().rev() {
                     pending.push(Work::Expression(block, argument, mode));
                 }
+            }
+            Expression::SystemFunction(call)
+                if matches!(call.name.as_str(), "$bits" | crate::ast::BITS_TYPE) =>
+            {
+                values.push(bits::lower(lowerer, shapes, call));
             }
             // `$size(drivers)` and `drivers.size()`, inside a nettype's
             // resolution function: how many drivers the net being resolved

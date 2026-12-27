@@ -358,3 +358,131 @@ fn integral_casts_only_keep_known_ones_and_leave_the_source_intact() {
         }
     }
 }
+
+#[test]
+fn bits_builtin_types_and_expressions_are_self_determined() {
+    let mut h = fixture(
+        "localparam W=7;
+         logic signed [W-1:0] x;
+         logic [128:0] y;
+         logic [31:0] atoms, vectors, arithmetic, nested, selects;
+         initial begin
+             atoms=$bits(bit)+$bits(logic)+$bits(reg)+$bits(byte unsigned)
+                 +$bits(shortint)+$bits(int)+$bits(integer)+$bits(longint)+$bits(time);
+             vectors=$bits(logic signed [0:W-1][3:0])+$bits(bit [128:0]);
+             arithmetic=$bits(x+y)+$bits(x<<y)+$bits(y==x);
+             nested=$bits(byte'(x))+$bits($bits(x))+$bits({y,x});
+             selects=$bits(y[7:1])+$bits(x[0])+$bits(y[5+:33]);
+         end",
+    );
+    expect_finished(h.run());
+    for (name, width) in [
+        ("atoms", 219),
+        ("vectors", 157),
+        ("arithmetic", 137),
+        ("nested", 176),
+        ("selects", 41),
+    ] {
+        assert_eq!(h.get(name), format!("{width:032b}"), "{name}");
+    }
+}
+
+#[test]
+fn bits_static_object_queries_do_not_evaluate_arguments_or_read_storage() {
+    let mut h = fixture(
+        "logic [6:0] bus;
+         logic [7:0] mem [3][4:1];
+         integer index; logic [31:0] q;
+         always_comb q=$bits(bus)+$bits(mem)+$bits(mem[index])+$bits(mem[0][index]);",
+    );
+    let stop = expect_suspended(h.run());
+    assert_eq!(h.get("q"), format!("{:032b}", 7 + 96 + 32 + 8));
+    assert!(event(&stop).is_empty());
+}
+
+#[test]
+fn bits_can_size_objects_and_control_generate_loops() {
+    let mut h = fixture(
+        "localparam W=7; logic [W-1:0] bus; logic [W-1:0] mem [3];
+         localparam N=$bits(mem);
+         logic [N-1:0] q;
+         logic [$bits(bus)-1:0] mask;
+         genvar k;
+         generate for (k=0; k<$bits(bus); k=k+1) begin : lanes
+             initial mask[k]=1'b1;
+         end endgenerate
+         initial q='1;",
+    );
+    assert_eq!(h.plan.processes.len(), 8);
+    for i in 0..8 {
+        expect_finished(h.start(i));
+    }
+    assert_eq!(h.get("q"), "1".repeat(21));
+    assert_eq!(h.get("mask"), "1".repeat(7));
+}
+
+#[test]
+fn bits_specializes_input_types_and_does_not_execute_functions() {
+    let compiler = VerilogACompiler::default();
+    let source = "module leaf #(parameter W=4)(input logic [W-1:0] data);
+        localparam N=$bits(data + 1'b1);
+        logic called; logic [31:0] result;
+        function automatic [5:0] observe(input logic x);
+            begin called=1; observe=x; end
+        endfunction
+        initial begin called=0; result=N+$bits(observe(data[0])); end
+        endmodule
+        module dut; logic [64:0] x; logic [6:0] y;
+            leaf #(.W(65)) a(.data(x)); leaf #(.W(7)) b(.data(y));
+        endmodule";
+    let unit = compiler
+        .prepare_testbench_roots(
+            &[("dut.sv".into(), source.into())],
+            SourceLanguage::Verilog2005,
+            None,
+        )
+        .unwrap();
+    let mut h = Harness::from_plan(unit.compile(Some("dut")).unwrap().digital);
+    for i in 0..h.plan.processes.len() {
+        if h.plan.processes[i].kind == DigitalProcessKind::Initial {
+            expect_finished(h.start(i));
+        }
+    }
+    for (path, expected) in [("a", 71), ("b", 13)] {
+        assert_eq!(h.get(&format!("{path}.result")), format!("{expected:032b}"));
+        assert_eq!(h.get(&format!("{path}.called")), "0");
+    }
+}
+
+#[test]
+fn bits_rejects_unknown_objects_and_invalid_widths_even_in_unevaluated_operands() {
+    let compiler = VerilogACompiler::default();
+    for value in [
+        "missing",
+        "missing(1)",
+        "0'(1)",
+        "i'(1)",
+        "8'(1.5)",
+        "logic [i:0]",
+        "bit [131072:0]",
+        "$bits(logic [i:0])",
+        "$signed()",
+        "f(1,2)",
+        "$missing(1)",
+        "i[1.5]",
+        "i[2.5+:2]",
+    ] {
+        let source = format!(
+            "module dut; integer i; function logic f(input x); f=x; endfunction
+             localparam N=$bits({value}); logic [31:0] q; initial q=N; endmodule"
+        );
+        let result = compiler
+            .prepare_testbench_roots(
+                &[("dut.sv".into(), source)],
+                SourceLanguage::Verilog2005,
+                None,
+            )
+            .and_then(|unit| unit.compile(Some("dut")));
+        assert!(result.is_err(), "accepted `$bits({value})`");
+    }
+}

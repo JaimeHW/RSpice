@@ -588,6 +588,7 @@ mod inline_noise;
 mod source_warnings;
 pub use analog_events::AnalogEventBinding;
 mod array_coordinates;
+pub(crate) mod bits;
 mod block_parameters;
 mod bounded_loop;
 mod branch_equations;
@@ -14239,7 +14240,12 @@ impl SemanticAnalyzer {
                 }
             });
             let mut undeclared = Vec::new();
-            visit_expression(default, &mut |expression| {
+            crate::ast::visit_expression_while(default, &mut |expression| {
+                // The digital type environment checks object names in a
+                // `$bits` operand, including nested arithmetic and casts.
+                if matches!(expression, Expression::SystemFunction(f) if f.name == "$bits") {
+                    return false;
+                }
                 if let Expression::Identifier(identifier) = expression
                     && !named_arguments.contains(&identifier.span)
                     && !indices.contains_key(&identifier.name)
@@ -14247,6 +14253,7 @@ impl SemanticAnalyzer {
                 {
                     undeclared.push((identifier.name.clone(), identifier.span));
                 }
+                true
             });
             for (name, span) in undeclared {
                 self.record_unresolved_name(SemanticErrorKind::UndeclaredSymbol { name }, span);

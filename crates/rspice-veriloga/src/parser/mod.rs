@@ -10,6 +10,7 @@ use crate::numeric_literal::parse_numeric_literal;
 use crate::source::Span;
 use smol_str::SmolStr;
 
+mod bits;
 mod config;
 mod digital;
 mod digital_routines;
@@ -964,6 +965,9 @@ impl<'a> Parser<'a> {
 
         if module.language == SourceLanguage::SystemVerilog {
             module.identifier_uses = self.identifier_uses(first_token);
+            module.queries_bits = self.tokens[first_token..self.pos].iter().any(|token| {
+                token.kind == TokenKind::SystemIdentifier && token.text.as_deref() == Some("$bits")
+            });
         }
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
         port_mappings::lower(&mut module, mappings)?;
@@ -4421,6 +4425,9 @@ impl<'a> Parser<'a> {
             TokenKind::SystemIdentifier if !self.is_root_reference() => {
                 let name: SmolStr = self.current().text.clone().unwrap_or_default().into();
                 self.advance();
+                if name == "$bits" {
+                    return self.parse_bits(start);
+                }
 
                 let args = if self.check(TokenKind::LParen) {
                     self.parse_arg_list()?

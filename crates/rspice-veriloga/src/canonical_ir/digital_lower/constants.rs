@@ -9,6 +9,7 @@ use std::collections::HashSet;
 /// source expressions and never depend on the executable value representation.
 #[derive(Default)]
 pub(super) struct ResolvedConstants {
+    pub layouts: HashMap<SmolStr, bits::Layout>,
     pub bits: HashMap<SmolStr, (FourStateValue, bool)>,
     pub bounds: HashMap<SmolStr, VectorBounds>,
     integers: HashMap<SmolStr, i64>,
@@ -99,7 +100,7 @@ fn scalar_impl(
     context: Context,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
     let mut reads = BTreeSet::new();
-    collect_expression_reads(expression, &mut reads);
+    collect_reads(expression, &mut reads, false);
     if reads.iter().any(|name| {
         name != "inf"
             && !resolved.bits.contains_key(name.as_str())
@@ -426,6 +427,7 @@ fn definitions(source: &DigitalConstants) -> HashMap<&str, &ParameterDecl> {
 
 fn seeded(source: &DigitalConstants) -> ResolvedConstants {
     ResolvedConstants {
+        layouts: HashMap::new(),
         bits: HashMap::new(),
         bounds: HashMap::new(),
         integers: source.integers.clone(),
@@ -453,12 +455,39 @@ fn resolve_names(
         .map(|name| (name, false))
         .collect();
     while let Some((name, ready)) = pending.pop() {
-        let Some(declaration) = definitions.get(name.as_str()).copied() else {
-            continue;
-        };
         if finished.contains(&name) {
             continue;
         }
+        let Some(declaration) = definitions.get(name.as_str()).copied() else {
+            let Some(object) = source.objects.get(&name) else {
+                continue;
+            };
+            if ready {
+                let layout = object.layout(resolved, time_scale).ok_or_else(|| {
+                    vec![DigitalLoweringDiagnostic::refusal(
+                        format!("`$bits` requires constant bounded dimensions for `{name}`"),
+                        object.span.into(),
+                    )]
+                })?;
+                resolved.layouts.insert(name.as_str().into(), layout);
+                active.remove(&name);
+                finished.insert(name);
+            } else {
+                if !active.insert(name.clone()) {
+                    return Err(vec![DigitalLoweringDiagnostic::refusal(
+                        format!("The dimensions of `{name}` depend on themselves through `$bits`"),
+                        object.span.into(),
+                    )]);
+                }
+                pending.push((name, true));
+                let mut dependencies = BTreeSet::new();
+                for bound in object.bounds() {
+                    constant_reads(bound, &source.functions, &mut dependencies);
+                }
+                pending.extend(dependencies.into_iter().rev().map(|name| (name, false)));
+            }
+            continue;
+        };
         let declaration = source.given.declaration(declaration).map_err(|message| {
             vec![DigitalLoweringDiagnostic::refusal(
                 message,
@@ -502,6 +531,7 @@ pub(super) fn parameter_assignments(
     declarations: &[&ParameterDecl],
     given: &crate::semantic::parameter_given::GivenParameters,
     functions: &crate::semantic::ConstantFunctions,
+    objects: crate::semantic::bits::ObjectTypes,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Vec<ParameterAssignment>, Vec<DigitalLoweringDiagnostic>> {
     let prepared = declarations
@@ -522,11 +552,14 @@ pub(super) fn parameter_assignments(
     };
     let mut unavailable = HashSet::new();
     let source = DigitalConstants {
+        objects,
         definitions: declarations.iter().map(|value| (*value).clone()).collect(),
         given: given.clone(),
         functions: functions.clone(),
         ..Default::default()
     };
+    let mut by_name = None;
+    let mut finished = HashSet::new();
     let mut result = Vec::with_capacity(declarations.len());
     for declaration in declarations {
         let mut reads = BTreeSet::new();
@@ -538,6 +571,20 @@ pub(super) fn parameter_assignments(
             constant_reads(&range.lsb, functions, &mut reads);
         }
         let packed = declaration.packed_range.is_some() || declaration.signedness.is_some();
+        if reads.iter().any(|name| source.objects.get(name).is_some()) {
+            resolve_names(
+                &source,
+                by_name.get_or_insert_with(|| definitions(&source)),
+                time_scale,
+                reads
+                    .iter()
+                    .filter(|name| source.objects.get(name).is_some())
+                    .cloned()
+                    .collect(),
+                &mut resolved,
+                &mut finished,
+            )?;
+        }
         let can_resolve = declaration.dimensions.is_empty()
             && declaration.param_type != ParamType::String
             && !reads.iter().any(|name| unavailable.contains(name.as_str()));
@@ -552,6 +599,7 @@ pub(super) fn parameter_assignments(
                 span: declaration.span,
             });
             let complete = resolve(&source, time_scale, &[], &[], &[], [&root])?;
+            resolved.layouts.extend(complete.layouts);
             resolved.bits.extend(complete.bits);
             resolved.bounds.extend(complete.bounds);
             resolved.integers.extend(complete.integers);

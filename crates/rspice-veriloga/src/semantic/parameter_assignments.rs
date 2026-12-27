@@ -2,6 +2,11 @@
 use super::*;
 use crate::canonical_ir::digital_lower::ParameterAssignment;
 
+fn is_bits_query(expr: &Expression) -> bool {
+    matches!(expr, Expression::SystemFunction(call)
+        if matches!(call.name.as_str(), "$bits" | crate::ast::BITS_TYPE))
+}
+
 pub(super) struct ParameterAssignments {
     values: HashMap<SmolStr, ParameterAssignment>,
     fixed_inputs: HashSet<SmolStr>,
@@ -37,11 +42,13 @@ impl ParameterAssignments {
         for parameter in &declarations {
             if let Some(default) = &parameter.default {
                 visit_expression(default, &mut |expr| {
-                    if let Some(name) = Self::selected_parameter(expr)
-                        && by_name
-                            .get_or_insert_with(build_index)
-                            .get(name)
-                            .is_some_and(|p| p.dimensions.is_empty())
+                    if is_bits_query(expr)
+                        || Self::selected_parameter(expr).is_some_and(|name| {
+                            by_name
+                                .get_or_insert_with(build_index)
+                                .get(name)
+                                .is_some_and(|p| p.dimensions.is_empty())
+                        })
                     {
                         selected_defaults
                             .entry(parameter.name.clone())
@@ -68,6 +75,7 @@ impl ParameterAssignments {
             &declarations,
             &given,
             &DigitalConstants::functions_of(module),
+            crate::semantic::bits::ObjectTypes::of(module),
             module.time_scale,
         )
         .map_err(|errors| {
@@ -130,9 +138,10 @@ impl ParameterAssignments {
         if !selected_defaults.is_empty() {
             let mut source = None;
             let scalar_select = |value: &Expression| {
-                Self::selected_parameter(value)
-                    .and_then(|name| by_name.get(name))
-                    .is_some_and(|p| p.dimensions.is_empty())
+                is_bits_query(value)
+                    || Self::selected_parameter(value)
+                        .and_then(|name| by_name.get(name))
+                        .is_some_and(|p| p.dimensions.is_empty())
             };
             for parameter in declarations {
                 let Some(default) = selected_defaults.get_mut(&parameter.name) else {

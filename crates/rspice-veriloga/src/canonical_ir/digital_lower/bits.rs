@@ -1,0 +1,222 @@
+//! SystemVerilog fixed-size `$bits` queries. Elaboration resolves object
+//! dimensions, while operators use the same self-determined shape as a
+//! process expression. No operand is evaluated or added to sensitivity.
+use super::expressions::{Shape, Shapes};
+use super::*;
+use crate::ast::{BITS_TYPE, DigitalExpr, SystemFunction};
+use crate::numeric_literal::NumericLiteralValue::Integer;
+use crate::semantic::bits::Object;
+
+pub(super) struct Layout {
+    element: Shape,
+    dimensions: Vec<u32>,
+}
+
+fn extent(left: i64, right: i64) -> Option<u32> {
+    u32::try_from(left.abs_diff(right)).ok()?.checked_add(1)
+}
+
+impl Object {
+    pub(super) fn bounds(&self) -> impl Iterator<Item = &Expression> {
+        self.packed
+            .iter()
+            .flat_map(|range| [&range.msb, &range.lsb])
+            .chain(self.unpacked.iter().flat_map(|d| [&d.start, &d.end]))
+    }
+
+    pub(super) fn layout(
+        &self,
+        resolved: &ResolvedConstants,
+        time_scale: crate::time_scale::ModuleTimeScale,
+    ) -> Option<Layout> {
+        let bound = |expr| match constants::scalar(expr, resolved, time_scale)? {
+            Integer(n) => Some(n),
+            _ => None,
+        };
+        let mut width = self.width;
+        for range in &self.packed {
+            width = width.checked_mul(extent(bound(&range.msb)?, bound(&range.lsb)?)?)?;
+            if width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+                return None;
+            }
+        }
+        let mut dimensions = Vec::with_capacity(self.unpacked.len());
+        for dimension in &self.unpacked {
+            let end = bound(&dimension.end)?;
+            dimensions.push(if dimension.by_size {
+                u32::try_from(end).ok().filter(|n| *n > 0)?
+            } else {
+                extent(bound(&dimension.start)?, end)?
+            });
+        }
+        Some(Layout {
+            element: Shape {
+                width,
+                signed: self.signed,
+                real: self.real,
+            },
+            dimensions,
+        })
+    }
+}
+
+fn object(expression: &Expression) -> Option<(&str, usize)> {
+    match expression {
+        Expression::Identifier(id) => Some((&id.name, 0)),
+        Expression::ArrayAccess(a) => Some((&a.array, 1)),
+        Expression::Digital(DigitalExpr::ArraySelect(a)) => {
+            Some((&a.name, 2 + a.additional_indices.len()))
+        }
+        _ => None,
+    }
+}
+
+/// Constant evaluation has no signal storage. Only supply an object's type,
+/// never a value that could be mistaken for a parameter.
+pub(super) fn declared_shape(
+    lowerer: &ProcessLowerer<'_>,
+    expression: &Expression,
+) -> Option<Shape> {
+    let (name, consumed) = object(expression)?;
+    let layout = lowerer.constants.layouts.get(name)?;
+    (consumed <= layout.dimensions.len() && lowerer.lookup_local(name).is_none())
+        .then_some(layout.element)
+}
+
+// Shape inference uses a one-bit placeholder on a malformed operand. An
+// unevaluated query must still reject that operand, especially in a parameter
+// default where ordinary procedural name checks cannot run.
+fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expression) -> bool {
+    use crate::ast::IntegralCastTarget;
+    let known = |name: &str| {
+        lowerer.lookup_local(name).is_some()
+            || lowerer.index.contains_key(name)
+            || lowerer.constants.contains(name)
+            || lowerer.constants.layouts.contains_key(name)
+            || lowerer.analog_variables.contains_key(name)
+    };
+    let mut valid = true;
+    crate::ast::visit_expression_while(operand, &mut |value| {
+        valid &= match value {
+            Expression::Identifier(id) => known(&id.name),
+            Expression::ArrayAccess(access) => {
+                known(&access.array) && !shapes.get(&access.index).real
+            }
+            Expression::Digital(DigitalExpr::IntegralCast(c)) => match &c.target {
+                IntegralCastTarget::Width(w) => {
+                    !shapes.get(w).real
+                        && shapes.indexed_width(w).is_some()
+                        && !shapes.get(&c.operand).real
+                }
+                IntegralCastTarget::Signing(_) => !shapes.get(&c.operand).real,
+                _ => true,
+            },
+            Expression::Digital(DigitalExpr::IndexedPartSelect(s)) => {
+                known(&s.name)
+                    && !shapes.get(&s.base).real
+                    && !shapes.get(&s.width).real
+                    && shapes.indexed_width(&s.width).is_some()
+            }
+            Expression::Digital(DigitalExpr::PartSelect(s)) => {
+                known(&s.name)
+                    && shapes
+                        .constant(&s.msb)
+                        .zip(shapes.constant(&s.lsb))
+                        .and_then(|(hi, lo)| ProcessLowerer::bounded_part_width(hi, lo))
+                        .is_some()
+            }
+            Expression::Digital(node) => node.base_name().is_none_or(|name| known(name)),
+            Expression::Call(call) => {
+                lowerer
+                    .user_function(call)
+                    .is_some_and(|sig| sig.params.len() == call.args.len())
+                    || super::super::digital_value::DigitalMathFunction::from_ams_name(&call.name)
+                        .is_some_and(|function| function.arity() == call.args.len())
+            }
+            Expression::SystemFunction(call) => {
+                use super::super::digital::{DigitalSystemCallKind, DigitalTimeQuery};
+                let argc = call.args.len();
+                if call.name == BITS_TYPE {
+                    type_width(shapes, call).is_some()
+                } else if let Some(arity) = call.digital_pure_arity() {
+                    argc == arity
+                        && (!matches!(call.name.as_str(), "$signed" | "$unsigned")
+                            || !shapes.get(&call.args[0]).real)
+                } else if matches!(call.name.as_str(), "$realtobits" | "$bitstoreal" | "$size") {
+                    argc == 1
+                } else if DigitalTimeQuery::from_name(&call.name).is_some() {
+                    argc == 0
+                } else {
+                    DigitalSystemCallKind::from_name(&call.name).is_some_and(|kind| {
+                        let (min, max) = kind.arity();
+                        kind.is_function() && argc >= min && max.is_none_or(|n| argc <= n)
+                    })
+                }
+            }
+            _ => true,
+        };
+        valid
+    });
+    valid
+}
+
+fn type_width(shapes: &Shapes, call: &SystemFunction) -> Option<u32> {
+    let mut width = 1u32;
+    for pair in call.args.chunks_exact(2) {
+        if shapes.get(&pair[0]).real || shapes.get(&pair[1]).real {
+            return None;
+        }
+        width = width.checked_mul(extent(
+            shapes.constant(&pair[0])?,
+            shapes.constant(&pair[1])?,
+        )?)?;
+    }
+    (width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH).then_some(width)
+}
+
+fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -> Option<u32> {
+    if call.name == BITS_TYPE {
+        return type_width(shapes, call);
+    }
+    let [operand] = call.args.as_slice() else {
+        return None;
+    };
+    if !valid_operand(lowerer, shapes, operand) {
+        return None;
+    }
+    let shape = shapes.get(operand);
+    let mut width = if shape.real { 64 } else { shape.width };
+    if let Some((name, consumed)) = object(operand) {
+        if consumed == 0
+            && let Some(array) = lowerer.digital_array(name)
+        {
+            width = width.checked_mul(array.len)?;
+        } else if let Some(dimensions) = lowerer.array_dimensions(name) {
+            for &(left, right) in dimensions.iter().skip(consumed) {
+                width = width.checked_mul(extent(left, right)?)?;
+            }
+        } else if lowerer.lookup_local(name).is_none()
+            && let Some(layout) = lowerer.constants.layouts.get(name)
+        {
+            for &length in layout.dimensions.iter().skip(consumed) {
+                width = width.checked_mul(length)?;
+            }
+        }
+    }
+    (width > 0 && width <= i32::MAX as u32).then_some(width)
+}
+
+pub(super) fn lower(
+    lowerer: &mut ProcessLowerer<'_>,
+    shapes: &Shapes,
+    call: &SystemFunction,
+) -> ValueId {
+    let Some(width) = count(lowerer, shapes, call) else {
+        lowerer.error("`$bits` needs a fixed-size object, expression or integral type with bounded constant dimensions", call.span);
+        return lowerer.unknown(32);
+    };
+    lowerer.builder.push_leaf(
+        CfgValueType::FourState { width: 32 },
+        CfgValueKind::FourStateConstant(FourStateValue::from_u64(32, u64::from(width))),
+    )
+}
