@@ -197,6 +197,7 @@ pub struct SmallSignalTape {
     shared_drives: usize,
     entry_start: usize,
     summed_drives: bool,
+    parallel_charges: bool,
     /// The first failure a cut met. A helper cannot return an error, so it
     /// records one here and returns zero; the run reports it.
     pub(crate) error: Option<VmError>,
@@ -233,6 +234,7 @@ impl SmallSignalTape {
             shared_drives: 0,
             entry_start: 0,
             summed_drives: false,
+            parallel_charges: false,
             error: None,
             origins: Vec::new(),
             circular_blocker: None,
@@ -348,6 +350,18 @@ impl SmallSignalTape {
             self.shared_drives = count;
         }
         self.entry_start = self.cuts.len();
+    }
+
+    /// The native assignment pass can evaluate all the columns of a
+    /// charge bank at once. Recognize independent additions from the
+    /// model's Jacobians, regardless of where a backend put their actions.
+    pub(crate) fn finish_matrix(&mut self, plain_charges: impl FnOnce() -> bool) {
+        self.parallel_charges = self.summed_drives
+            && plain_charges()
+            && self
+                .cuts
+                .iter()
+                .all(|(cut, _)| matches!(cut, Cut::Derivative(_)));
     }
 
     /// Record a cut and return its seeded output.
@@ -1020,6 +1034,36 @@ impl SmallSignalDynamics {
         let driven = |&(cut, input): &(Cut, f64)| cut.same_transfer(class) && input != 0.0;
         if !cuts.iter().any(driven) {
             return Ok((Vec::new(), false));
+        }
+        if base.tape.parallel_charges {
+            let seed = |absolute: bool| {
+                Seed::Class(
+                    cuts.iter()
+                        .map(|&(_, x)| if absolute { x.abs() } else { x })
+                        .collect(),
+                )
+            };
+            if let Some(first) = Self::probe(run, base, seed(false))?
+                && !first.moves_input(base)
+            {
+                // Opposite terminal polarities can put both signs on the
+                // tape. An absolute probe distinguishes different columns
+                // from cancellation within one matrix entry.
+                let positive = cuts.iter().any(|&(_, x)| x > 0.);
+                let negative = cuts.iter().any(|&(_, x)| x < 0.);
+                if !positive
+                    || !negative
+                    || Self::probe(run, base, seed(true))?.is_some_and(|abs| {
+                        first
+                            .entries
+                            .iter()
+                            .zip(abs.entries)
+                            .all(|(&value, total)| value.abs() == total.abs())
+                    })
+                {
+                    return Ok((Self::differences(&base.entries, &first.entries, 1.), false));
+                }
+            }
         }
         if !base.tape.summed_drives || cuts.iter().filter(|cut| driven(cut)).nth(2).is_none() {
             let inputs: Box<[_]> = cuts

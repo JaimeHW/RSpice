@@ -37,6 +37,7 @@ pub(super) struct ModelFacts {
     in_place_steps: OnceLock<(InPlaceSteps, Box<[usize]>)>,
     pub(super) point_tasks: OnceLock<bool>,
     plain_evaluation: OnceLock<bool>,
+    parallel_charges: OnceLock<bool>,
     linear_equations: OnceLock<Option<super::LinearEquations>>,
     #[cfg(not(any(feature = "native", all(feature = "wasm-jit", target_arch = "wasm32"))))]
     pub(super) jacobian_dependencies: OnceLock<super::linear::JacobianDependencies>,
@@ -63,6 +64,7 @@ impl ModelFacts {
             in_place_steps: OnceLock::new(),
             point_tasks: OnceLock::new(),
             plain_evaluation: OnceLock::new(),
+            parallel_charges: OnceLock::new(),
             linear_equations: OnceLock::new(),
             #[cfg(not(any(
                 feature = "native",
@@ -92,6 +94,67 @@ impl ModelFacts {
         *self
             .native_layout
             .get_or_init(|| super::compiled_model_layout_identity(model))
+    }
+
+    /// Whether every AC entry consists only of additions of independent
+    /// charge slopes. A model may instead have its own nonlinear path.
+    pub(super) fn parallel_charges(&self, model: &CompiledModel) -> bool {
+        use Instruction::*;
+        *self.parallel_charges.get_or_init(|| {
+            // Only direct charge aliases may reach a Jacobian through a load.
+            let assignments = model.assignment_steps.iter().all(|step| {
+                let AssignmentStep::Assign(a) = step else {
+                    return false;
+                };
+                let ops = &a.program.instructions;
+                match ops.last() {
+                    Some(DdtState(_)) => true,
+                    Some(DdtDerivativeState(_)) => Self::plain_charge_sum(ops),
+                    _ => false,
+                }
+            });
+            assignments
+                && model.stamp_programs.iter().all(|stamp| {
+                    stamp
+                        .jacobian_programs
+                        .iter()
+                        .all(|j| Self::plain_charge_sum(&j.program.instructions))
+                })
+        })
+    }
+
+    /// Only addition may combine slopes. Walk back over each charge's
+    /// candidate and tangent by arity, rejecting nested actions and jumps.
+    fn plain_charge_sum(program: &[crate::codegen::Instruction]) -> bool {
+        use crate::codegen::Instruction::*;
+        let mut operands = 0;
+        for op in program.iter().rev() {
+            if operands == 0 {
+                match op {
+                    Add | PushVariable(_) | PushConst(0.) => continue,
+                    DdtDerivativeState(_) => operands = 2,
+                    _ => return false,
+                }
+            } else {
+                let arity = match op {
+                    PushVoltage(..)
+                    | PushCurrent(..)
+                    | PushBranchCurrent(_)
+                    | PushInternalVoltage(_)
+                    | PushTemperature
+                    | PushVt
+                    | PushTime => 0,
+                    DdtState(_) => 1,
+                    SumProductsDiv(n) if *n <= program.len() / 2 => 2 * n + 1,
+                    _ => match super::pure_parameter_arity(op) {
+                        Some(n) => n,
+                        None => return false,
+                    },
+                };
+                operands = operands - 1 + arity;
+            }
+        }
+        operands == 0
     }
 
     /// The slot of the variable called `name`.

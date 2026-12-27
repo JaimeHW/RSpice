@@ -9339,6 +9339,9 @@ impl VerilogADevice {
                 }
             }
         }
+        if let Some(tape) = vm.context.small_signal_tape.as_deref_mut() {
+            tape.finish_matrix(|| device.facts.parallel_charges(model));
+        }
         Ok(entries)
     }
 
