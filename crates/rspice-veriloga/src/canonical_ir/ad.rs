@@ -2710,7 +2710,24 @@ pub fn differentiate(
     function: &CfgFunction,
     lanes: &[AdSeed],
 ) -> Result<AdFunction, CfgValidationError> {
-    match differentiate_with_control(function, lanes, &NoPipelineControl) {
+    differentiate_with_probe(function, lanes, None)
+}
+
+/// The JIT can reserve a private variable input for measuring dynamic
+/// transfers independently of a much larger direct contribution. It affects
+/// the physical seeds only, never the primal graph or a literal unit gain.
+pub(crate) fn differentiate_with_probe(
+    function: &CfgFunction,
+    lanes: &[AdSeed],
+    probe: Option<u32>,
+) -> Result<AdFunction, CfgValidationError> {
+    match differentiate_with_control_for_optional_roots(
+        function,
+        lanes,
+        None,
+        probe,
+        &NoPipelineControl,
+    ) {
         Ok(function) => Ok(function),
         Err(DifferentiationError::Validation(error)) => Err(error),
         Err(DifferentiationError::Cancelled(error)) => {
@@ -2741,12 +2758,13 @@ pub(crate) enum DifferentiationError {
     Cancelled(PipelineCancelled),
 }
 
+#[cfg(feature = "rust-codegen")]
 pub(crate) fn differentiate_with_control(
     function: &CfgFunction,
     lanes: &[AdSeed],
     control: &dyn PipelineControl,
 ) -> Result<AdFunction, DifferentiationError> {
-    differentiate_with_control_for_optional_roots(function, lanes, None, control)
+    differentiate_with_control_for_optional_roots(function, lanes, None, None, control)
 }
 
 /// Differentiate a generated stamp while expanding second-order `ddx` work
@@ -2761,13 +2779,14 @@ pub(crate) fn differentiate_with_control_for_roots(
     roots: &[ValueId],
     control: &dyn PipelineControl,
 ) -> Result<AdFunction, DifferentiationError> {
-    differentiate_with_control_for_optional_roots(function, lanes, Some(roots), control)
+    differentiate_with_control_for_optional_roots(function, lanes, Some(roots), None, control)
 }
 
 fn differentiate_with_control_for_optional_roots(
     function: &CfgFunction,
     lanes: &[AdSeed],
     roots: Option<&[ValueId]>,
+    probe: Option<u32>,
     control: &dyn PipelineControl,
 ) -> Result<AdFunction, DifferentiationError> {
     // Refuse a discrete-domain value up front rather than letting one fall
@@ -2799,8 +2818,11 @@ fn differentiate_with_control_for_optional_roots(
     let needed = roots
         .filter(|_| resolved.values.len() >= 256)
         .map(|roots| derivative_ancestors(&resolved, roots));
-    let mut builder = AdBuilder::new(&resolved, lanes, &live, needed.as_deref(), control)
+    let mut builder = AdBuilder::new(&resolved, lanes, &live, needed.as_deref(), probe, control)
         .map_err(DifferentiationError::Cancelled)?;
+    // Any solver seed instructions have to dominate the first trip
+    // through a loop as well as every branch.
+    let seed_instructions = std::mem::take(&mut builder.emitted);
     // Only generated Rust stamps consume the roots-specific entry point.
     builder.lazy_select = roots.is_some();
     builder
@@ -2810,6 +2832,11 @@ fn differentiate_with_control_for_optional_roots(
         .rewrite_blocks(control)
         .map_err(DifferentiationError::Cancelled)?;
 
+    if !seed_instructions.is_empty() {
+        builder.blocks[usize::from(function.entry)]
+            .instructions
+            .splice(0..0, seed_instructions);
+    }
     let differentiated = CfgFunction {
         entry: function.entry,
         blocks: builder.blocks,
@@ -2885,6 +2912,7 @@ impl<'a> AdBuilder<'a> {
         lanes: &[AdSeed],
         live: &LaneLiveness,
         needed: Option<&[bool]>,
+        probe: Option<u32>,
         control: &dyn PipelineControl,
     ) -> Result<Self, PipelineCancelled> {
         let mut values = source.values.clone();
@@ -2934,7 +2962,14 @@ impl<'a> AdBuilder<'a> {
         // The seeds. A node potential's derivative is one in its own lane, and
         // liveness gives it exactly that lane, so the packed form is a one-wide
         // value holding 1.0.
-        for (ordinal, (value, _)) in seed_lanes(source, lanes).into_iter().enumerate() {
+        // ddx readbacks were resolved on the physical graph. Scale only
+        // the independent solver seeds, sharing one value per lane shape.
+        let scale = probe.map(|slot| {
+            let flag = builder.new_value(CfgValueType::Real, CfgValueKind::EventState(slot));
+            builder.push_binary(CfgBinaryOp::Sub, builder.one, flag)
+        });
+        let mut scaled = HashMap::new();
+        for (ordinal, (value, lane)) in seed_lanes(source, lanes).into_iter().enumerate() {
             if ordinal.is_multiple_of(1024) {
                 check_cancelled(control)?;
             }
@@ -2942,7 +2977,17 @@ impl<'a> AdBuilder<'a> {
                 // This seed reaches no requested derivative.
                 continue;
             };
-            let seed = builder.splat(1.0, shape);
+            let mut seed = builder.splat(1.0, shape);
+            if let Some(scale) = scale
+                && matches!(
+                    lanes[lane],
+                    AdSeed::NodePotential(_) | AdSeed::BranchUnknownFlow(_)
+                )
+            {
+                seed = *scaled
+                    .entry(shape)
+                    .or_insert_with(|| builder.scale(seed, scale));
+            }
             builder.derivatives[usize::from(value)] = Some(seed);
         }
 

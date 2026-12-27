@@ -9373,9 +9373,13 @@ impl VerilogADevice {
 
         let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
-        let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
+        let probe_slot = crate::ir::cut_probe_slot(&self.model.variable_names);
+        let mut run = |device: &mut Self, seed, isolate: bool| -> Result<Run, VmError> {
             device.context.variables.clone_from(&variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
+            if let Some(slot) = probe_slot {
+                device.context.variables[slot] = f64::from(isolate);
+            }
             device.context.small_signal_tape = Some(replay.begin(seed));
             let entries = Self::run_small_signal_entries(device, &structural_values);
             let mut tape = *device
@@ -9388,18 +9392,38 @@ impl VerilogADevice {
             if let Some(error) = tape.error {
                 return Err(error);
             }
-            Ok(Run { entries, tape })
+            Ok(Run {
+                entries,
+                tape,
+                probe_origin: None,
+            })
         };
         let measured = (|| {
             if capture {
-                run(self, Seed::Readback)?;
+                run(self, Seed::Readback, false)?;
             }
-            let base = run(self, Seed::Zero)?;
+            let mut base = run(self, Seed::Zero, false)?;
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();
-            measure(&layout, &base, &mut |seed| run(&mut *self, seed), &|cut| {
-                Transfer::freeze(cut, &laplace, &zi)
-            })
+            if probe_slot.is_some() && !base.tape.cuts.is_empty() {
+                // Use the same excitation for both ends of the difference.
+                // The physical zero-cut run still supplies G and the true
+                // direct inputs to each operator.
+                let origin = run(self, Seed::Zero, true)?;
+                origin.check_layout(&base)?;
+                if !origin.is_finite() {
+                    return Err(VmError::InvalidNumericResult(
+                        "non-finite isolated AC reference".into(),
+                    ));
+                }
+                base.probe_origin = Some(Box::new(origin));
+            }
+            measure(
+                &layout,
+                &base,
+                &mut |seed| run(&mut *self, seed, true),
+                &|cut| Transfer::freeze(cut, &laplace, &zi),
+            )
         })();
         self.context.small_signal_tape = None;
         self.context.variables.clone_from(&operating_point);
@@ -13257,7 +13281,11 @@ impl VerilogADevice {
                     )));
                 }
             }
-            Ok(Run { entries, tape })
+            Ok(Run {
+                entries,
+                tape,
+                probe_origin: None,
+            })
         };
         let measured = (|| {
             if capture {

@@ -1128,9 +1128,38 @@ pub(crate) struct SmallSignalDynamics(Dynamics);
 pub(crate) struct Run {
     pub(crate) entries: Vec<f64>,
     pub(crate) tape: SmallSignalTape,
+    /// Baseline with physical directions off, when a direct term could
+    /// mask a dynamic one even at the largest finite probe.
+    pub(crate) probe_origin: Option<Box<Run>>,
 }
 
 impl Run {
+    fn origin(&self) -> &Self {
+        self.probe_origin.as_deref().unwrap_or(self)
+    }
+
+    pub(crate) fn is_finite(&self) -> bool {
+        self.entries.iter().all(|value| value.is_finite())
+            && self.tape.cuts.iter().all(|(_, input)| input.is_finite())
+    }
+
+    pub(crate) fn check_layout(&self, base: &Self) -> Result<(), VmError> {
+        if self.tape.cuts.len() != base.tape.cuts.len()
+            || self.entries.len() != base.entries.len()
+            || self
+                .tape
+                .cuts
+                .iter()
+                .zip(&base.tape.cuts)
+                .any(|(&(after, _), &(before, _))| !after.same_transfer(before))
+        {
+            return Err(VmError::InvalidRuntimeConfiguration(
+                "the model evaluated different operators when only their outputs changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     // Dividing a small coefficient by a large probe now could round it
     // away before the rest of the frequency response is applied.
     fn needs_wide_gain(&self, base: &Self, scale: f64) -> bool {
@@ -1184,6 +1213,7 @@ impl SmallSignalDynamics {
         sweep: bool,
     ) -> Result<(EntryTerms, bool), VmError> {
         let cuts = &base.tape.cuts;
+        let origin = base.origin();
         let driven = |&(cut, input): &(Cut, f64)| cut.same_transfer(class) && input != 0.0;
         if !cuts.iter().any(driven) {
             return Ok((Vec::new(), false));
@@ -1197,7 +1227,7 @@ impl SmallSignalDynamics {
                 )
             };
             if let Some(first) = Self::probe(run, base, seed(false))?
-                && !first.moves_input(base)
+                && !first.moves_input(origin)
             {
                 // Opposite terminal polarities can put both signs on the
                 // tape. An absolute probe distinguishes different columns
@@ -1215,7 +1245,7 @@ impl SmallSignalDynamics {
                     })
                 {
                     return Ok((
-                        Self::deltas(&base.entries, &first.entries, 1.).collect(),
+                        Self::deltas(&origin.entries, &first.entries, 1.).collect(),
                         false,
                     ));
                 }
@@ -1235,8 +1265,8 @@ impl SmallSignalDynamics {
             if inputs.iter().all(|input| input.is_finite())
                 && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
             {
-                let mut keep_calls = probe.moves_input(base);
-                let terms: EntryTerms = Self::deltas(&base.entries, &probe.entries, Self::WIDE)
+                let mut keep_calls = probe.moves_input(origin);
+                let terms: EntryTerms = Self::deltas(&origin.entries, &probe.entries, Self::WIDE)
                     .filter(|&(_, value)| {
                         keep_calls |= sweep && value.abs() < f64::MIN_POSITIVE;
                         value != 0.
@@ -1258,11 +1288,11 @@ impl SmallSignalDynamics {
                 continue;
             }
             let (probe, scale) = Self::probe_call(run, base, index, sweep)?;
-            if sweep && (scale < 1. || probe.needs_wide_gain(base, scale)) {
+            if sweep && (scale < 1. || probe.needs_wide_gain(origin, scale)) {
                 return Ok((Vec::new(), true));
             }
-            nested |= probe.moves_input(base);
-            for (entry, gain) in Self::deltas(&base.entries, &probe.entries, scale) {
+            nested |= probe.moves_input(origin);
+            for (entry, gain) in Self::deltas(&origin.entries, &probe.entries, scale) {
                 weights.push((entry, gain, cut.1));
             }
         }
@@ -1434,22 +1464,8 @@ impl SmallSignalDynamics {
             Err(VmError::InvalidNumericResult(_)) => return Ok(None),
             result => result?,
         };
-        if seeded.tape.cuts.len() != base.tape.cuts.len()
-            || seeded.entries.len() != base.entries.len()
-            || seeded
-                .tape
-                .cuts
-                .iter()
-                .zip(&base.tape.cuts)
-                .any(|(&(after, _), &(before, _))| !after.same_transfer(before))
-        {
-            return Err(VmError::InvalidRuntimeConfiguration(
-                "the model evaluated different operators when only their outputs changed".into(),
-            ));
-        }
-        let finite = seeded.entries.iter().all(|value| value.is_finite())
-            && seeded.tape.cuts.iter().all(|(_, input)| input.is_finite());
-        Ok(finite.then_some(seeded))
+        seeded.check_layout(base)?;
+        Ok(seeded.is_finite().then_some(seeded))
     }
 
     fn difference(before: f64, after: f64, scale: f64) -> f64 {
@@ -2146,6 +2162,7 @@ impl Calls {
         mut probe_factors: Option<&mut Vec<f64>>,
     ) -> Result<Self, VmError> {
         let cuts = &base.tape.cuts;
+        let origin = base.origin();
         let mut classes: Vec<Cut> = Vec::new();
         for &(cut, _) in cuts {
             if !classes.iter().any(|class| class.same_transfer(cut)) {
@@ -2173,7 +2190,7 @@ impl Calls {
             let (seeded, mut scale) =
                 SmallSignalDynamics::probe_call(&mut run, base, index, probe_factors.is_some())?;
             if let Some(factors) = probe_factors.as_mut()
-                && (scale < 1. || seeded.needs_wide_gain(base, scale))
+                && (scale < 1. || seeded.needs_wide_gain(origin, scale))
             {
                 // Keep the measured differences on all outgoing edges and
                 // undo their common scale just once at this call's output.
@@ -2182,7 +2199,7 @@ impl Calls {
                 scale = 1.;
             }
             for (later, (&(_, after), &(_, before))) in
-                seeded.tape.cuts.iter().zip(cuts).enumerate()
+                seeded.tape.cuts.iter().zip(&origin.tape.cuts).enumerate()
             {
                 if after == before {
                     continue;
@@ -2194,8 +2211,9 @@ impl Calls {
                 }
                 feeds[later].push((index, SmallSignalDynamics::difference(before, after, scale)));
             }
-            for (entry, value) in SmallSignalDynamics::deltas(&base.entries, &seeded.entries, scale)
-                .filter(|(_, v)| *v != 0.)
+            for (entry, value) in
+                SmallSignalDynamics::deltas(&origin.entries, &seeded.entries, scale)
+                    .filter(|(_, v)| *v != 0.)
             {
                 entries.push((entry, index, value));
             }

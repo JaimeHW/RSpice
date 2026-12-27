@@ -76,6 +76,8 @@ pub struct CompiledModel {
     /// An authored derivative readback may depend on the DC gain of
     /// a delay or filter, even after symbolic differentiation removes it.
     pub has_ddx: bool,
+    /// A dynamic operator can feed a readback whose derivative is requested.
+    pub has_dynamic_ddx: bool,
     /// Number of terminals
     pub num_terminals: usize,
     /// Terminal names

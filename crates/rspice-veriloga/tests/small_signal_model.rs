@@ -573,6 +573,121 @@ fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
 }
 
 #[test]
+fn a_large_direct_slope_cannot_erase_the_other_quadrature() {
+    let frequency = 1e180 / TAU;
+    for body in [
+        "I(a,b)<+1e200*V(a,b)+1e-180*ddt(V(a,b));",
+        "x=ddt(V(a,b)); y=1e200*V(a,b)+1e-180*x; I(a,b)<+y;",
+        "I(a,b)<+1e200*V(a,b); I(a,b)<+1e-180*ddt(V(a,b));",
+        "I(a,b)<+1e-180*ddt(V(a,b)); I(a,b)<+1e200*V(a,b);",
+    ] {
+        let fixture = Fixture::two_terminal(body);
+        let mut device = fixture.device();
+        for _ in 0..2 {
+            let model = device.try_small_signal_model(fixture.bias).unwrap();
+            let mut actual = Admittance::new();
+            model
+                .stamp(frequency, |row, col, re, im| {
+                    *actual.entry((row, col)).or_default() += Complex64::new(re, im);
+                })
+                .unwrap();
+            for (key, sign) in branch_admittance(Complex64::new(1., 0.)) {
+                let y = actual[&key];
+                assert_eq!(y.re, 1e200 * sign.re);
+                assert!((y.im - sign.re).abs() < 1e-13, "{body} {key:?} {y:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn isolated_ac_probes_preserve_physical_ddx_readbacks_and_product_rules() {
+    for (body, omega, real, imag) in [
+        (
+            "I(a,b)<+1e150*V(a,b)+1e-100*ddt(V(a,b))*1e-100;",
+            1e200,
+            1e150,
+            1.,
+        ),
+        (
+            "I(a,b)<+V(a,b)+1e-130*ddt(V(a,b))*1e-130*1e-110;",
+            1e180,
+            1.,
+            1e-190,
+        ),
+        (
+            "I(a,b)<+1e50*V(a,b)*exp(1e-170*ddt(V(a,b))*1e-170);",
+            1e290,
+            1e50,
+            0.75,
+        ),
+        (
+            "x=V(a,b)*V(a,b); y=ddx(x,V(a,b)); I(a,b)<+1e200*V(a,b)+1e-180*y*ddt(V(a,b));",
+            1e180,
+            1e200,
+            1.5,
+        ),
+        (
+            "x=V(a,b); y=ddx(x*x,V(a,b)); x=ddt(V(a,b)); I(a,b)<+1e200*V(a,b)+1e-180*y*x;",
+            1e180,
+            1e200,
+            1.5,
+        ),
+        (
+            "x=2*V(a,b); y=x*x; I(a,b)<+1e200*V(a,b)+ddx(y,V(a,b))*ddt(V(a,b))*1e-180;",
+            1e180,
+            1e200,
+            6.,
+        ),
+        (
+            "I(a,b)<+1e200*V(a,b)+ddx(V(a,b)*V(a,b),V(a,b))*ddt(V(a,b))*1e-180;",
+            1e180,
+            1e200,
+            1.5,
+        ),
+    ] {
+        let actual = Fixture::two_terminal(body).measured(&[omega / TAU]);
+        for (key, sign) in branch_admittance(Complex64::new(1., 0.)) {
+            let gain = actual[0][&key];
+            assert!(
+                (gain.re / real - sign.re).abs() < 1e-12
+                    && (gain.im / imag - sign.re).abs() < 1e-12,
+                "{body} {key:?} {gain:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_direct_operator_input_cannot_mask_an_extreme_feed() {
+    for (body, omega) in [
+        (
+            "I(a,b)<+ddt(1e-150*ddt(V(a,b))*1e-210+V(a,b))-ddt(V(a,b));",
+            1e180,
+        ),
+        (
+            "I(a,b)<+ddt(1e-150*ddt(V(a,b))*1e-210+V(a,b))-ddt(V(a,b))+ddx(V(a),V(a));",
+            1e180,
+        ),
+        (
+            "I(a,b)<+idt(1e-150*idt(V(a,b),0)*1e-210+V(a,b),0)-idt(V(a,b),0);",
+            1e-180,
+        ),
+    ] {
+        let fixture = Fixture::two_terminal(body);
+        let f = omega / TAU;
+        let actual = fixture.measured(&[f]);
+        assert_close(
+            body,
+            f,
+            &actual[0],
+            &branch_admittance(Complex64::new(-1., 0.)),
+            1e-13,
+        );
+    }
+}
+
+#[test]
 fn checked_filter_partials_use_dc_gain_in_coefficients_and_selectors() {
     for (expression, gain) in [
         ("ddx(absdelay(V(a,b),0.5),V(a,b))", 1.),

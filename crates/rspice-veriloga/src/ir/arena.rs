@@ -834,6 +834,24 @@ pub struct ExprArena {
     call_args: Vec<Vec<NodeId>>,
 }
 
+impl Node {
+    pub(super) fn is_ac_cut(&self) -> bool {
+        matches!(
+            self,
+            Node::Ddt(_)
+                | Node::Idt(..)
+                | Node::IdtMod { .. }
+                | Node::Heavy(
+                    HeavyKind::AbsDelay
+                        | HeavyKind::LaplaceND
+                        | HeavyKind::LaplaceZP
+                        | HeavyKind::ZiFilter,
+                    _
+                )
+        )
+    }
+}
+
 impl ExprArena {
     /// An empty arena.
     pub fn new() -> Self {
@@ -1054,6 +1072,10 @@ impl ExprArena {
 
     pub(crate) fn has_ddx(&self) -> bool {
         !self.ddx_axes.is_empty()
+    }
+
+    pub(super) fn has_ac_cut(&self) -> bool {
+        self.chunks.iter().flatten().any(Node::is_ac_cut)
     }
 
     /// Whether the primal forest needs a limiter displacement direction.

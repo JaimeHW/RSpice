@@ -6,6 +6,19 @@
 
 pub mod arena;
 
+/// One private variable, zero in the ordinary evaluation image. A replay
+/// can turn off the voltage and branch-current directions while keeping
+/// every primal value (and hence every local slope) at the operating point.
+/// The embedded space cannot appear in a Verilog identifier.
+pub(crate) const CUT_PROBE: &str = " $rspice$cut_probe";
+
+pub(crate) fn cut_probe_slot(names: &[SmolStr]) -> Option<usize> {
+    names
+        .len()
+        .checked_sub(1)
+        .filter(|&i| names[i] == CUT_PROBE)
+}
+
 use crate::ast::BinaryOp;
 use crate::branch_identity::BranchIdentity;
 use crate::error::CompileResult;
@@ -252,6 +265,8 @@ pub struct DeviceIR {
     pub exprs: ExprArena,
     /// Recorded before AD resolves the readbacks and dead nodes are pruned.
     pub has_ddx: bool,
+    /// A dynamic operator can feed a readback whose derivative is requested.
+    pub has_dynamic_ddx: bool,
     /// Terminal/port definitions
     pub terminals: Vec<Terminal>,
     /// Internal node definitions (not in port list)
@@ -725,6 +740,7 @@ impl DeviceIR {
             name: module.name.clone(),
             exprs: ExprArena::new(),
             has_ddx: false,
+            has_dynamic_ddx: false,
             terminals: Vec::new(),
             internal_nodes: Vec::new(),
             parameters: Vec::new(),
@@ -1219,11 +1235,12 @@ impl DeviceIR {
         }
         autodiff::collect_ddx_operand_names(&ir.exprs, &ir.assignments, &mut shadow_roots);
         let span = crate::metrics::FineSpan::new("ir.shadow_assignments");
-        let mut shadows = autodiff::build_shadow_assignments(
+        let mut shadows = autodiff::build_equation_shadows(
             &mut ir,
             num_nodes,
             num_branches,
             &converted_contribs,
+            &equation_of,
             control,
         )?;
         span.finish(&format!(
@@ -1482,6 +1499,15 @@ impl DeviceIR {
         crate::metrics::report_fine_span("ir.equation_reactive", reactive_elapsed, &detail);
         crate::metrics::report_fine_span("ir.equation_noise_gains", noise_gain_elapsed, &detail);
 
+        // Keep this slot last. No user variable or derivative shadow can
+        // alias the switch, and reading the binding is constant-time.
+        if shadows.physical_seed.is_some() {
+            ir.variables.push(VarDef {
+                name: CUT_PROBE.into(),
+                is_state: false,
+                evaluation_input: None,
+            });
+        }
         Ok(ir)
     }
 
@@ -2364,6 +2390,7 @@ impl DeviceIR {
 
 /// Automatic differentiation for Jacobian generation
 pub mod autodiff {
+    mod probes;
     use super::*;
     use crate::derivative_rules::{
         Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, SHADOW_MARKER, Selection,
@@ -2440,6 +2467,7 @@ pub mod autodiff {
     /// assignment.
     #[derive(Debug, Default)]
     pub struct ShadowContext {
+        pub(super) physical_seed: Option<NodeId>,
         /// Dependency axes per voltage-dependent variable. For arrays, the
         /// array name and every element name share one mask: a runtime
         /// index may select any slot.
@@ -3708,6 +3736,39 @@ pub mod autodiff {
         contributions: &[NodeId],
         control: &dyn PipelineControl,
     ) -> CompileResult<ShadowContext> {
+        build_equation_shadows(ir, num_nodes, num_branches, contributions, &[], control)
+    }
+
+    pub(super) fn build_equation_shadows(
+        ir: &mut DeviceIR,
+        num_nodes: usize,
+        num_branches: usize,
+        contributions: &[NodeId],
+        equation_of: &[usize],
+        control: &dyn PipelineControl,
+    ) -> CompileResult<ShadowContext> {
+        let families: HashMap<_, _> = ir
+            .arrays
+            .iter()
+            .flat_map(|array| {
+                std::iter::once((array.name.clone(), array.name.clone())).chain(
+                    ir.variables[array.base..array.base + array.len]
+                        .iter()
+                        .map(|var| (var.name.clone(), array.name.clone())),
+                )
+            })
+            .collect();
+        let (mixed, dynamic_ddx) = probes::classify(
+            ir,
+            contributions,
+            equation_of,
+            &families,
+            num_nodes,
+            control,
+        )?;
+        ir.has_dynamic_ddx = dynamic_ddx;
+        // Only the complete device builder supplies the final probe slot.
+        let isolate = !equation_of.is_empty() && mixed && !dynamic_ddx;
         let DeviceIR {
             exprs,
             assignments,
@@ -3730,16 +3791,6 @@ pub mod autodiff {
         );
         span.finish(&format!("passes={axis_passes} shadowed={}", deps.len()));
         let span = crate::metrics::FineSpan::new("ir.shadow_liveness");
-        let families: HashMap<_, _> = arrays
-            .iter()
-            .flat_map(|array| {
-                std::iter::once((array.name.clone(), array.name.clone())).chain(
-                    variables[array.base..array.base + array.len]
-                        .iter()
-                        .map(|var| (var.name.clone(), array.name.clone())),
-                )
-            })
-            .collect();
         let mut demand = ShadowDemand {
             arena: exprs,
             variables,
@@ -3765,8 +3816,17 @@ pub mod autodiff {
             orders.values().copied().max().unwrap_or(0),
             second_axes.count_ones()
         ));
+        let physical_seed = isolate.then(|| {
+            let slot = exprs.intern(super::CUT_PROBE);
+            let probe = exprs.push(Node::Var(slot));
+            let one = exprs.push(Node::Const(1.));
+            exprs.push(Node::Binary(BinaryOp::Sub, one, probe))
+        });
         if orders.is_empty() {
-            return Ok(ShadowContext::default());
+            return Ok(ShadowContext {
+                physical_seed,
+                ..Default::default()
+            });
         }
 
         let span = crate::metrics::FineSpan::new("ir.shadow_layout");
@@ -3786,6 +3846,7 @@ pub mod autodiff {
             })
             .collect();
         let mut ctx = ShadowContext {
+            physical_seed,
             num_nodes,
             ..ShadowContext::default()
         };
@@ -3867,6 +3928,7 @@ pub mod autodiff {
         // Original scalars begin with no current-iterate dependence. Higher
         // derivative slots and aliased array members keep their full layout.
         let mut reads = ShadowContext {
+            physical_seed,
             num_nodes,
             array_shadow_base: ctx.array_shadow_base.clone(),
             ..Default::default()
@@ -4719,7 +4781,7 @@ pub mod autodiff {
             let axis = arena.ddx_axis(axis);
             let inner = resolve_ddx(arena, expr, shadows);
             let differentiate = |arena: &mut ExprArena, wrt: &DerivativeWrt| {
-                let partial = differentiate_with_shadows(arena, inner, wrt, shadows);
+                let partial = differentiate_seeded(arena, inner, wrt, shadows, None);
                 // If the operand is locally constant along the requested
                 // direction, the partial stays zero under further AD. A
                 // different direction can still be singular in an outer
@@ -5132,8 +5194,18 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
     ) -> NodeId {
+        differentiate_seeded(arena, expr, wrt, shadows, shadows.physical_seed)
+    }
+
+    fn differentiate_seeded(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        wrt: &DerivativeWrt,
+        shadows: &ShadowContext,
+        physical_seed: Option<NodeId>,
+    ) -> NodeId {
         let primal_len = arena.len();
-        let derivative = differentiate_raw(arena, expr, wrt, shadows, None);
+        let derivative = differentiate_raw(arena, expr, wrt, shadows, None, physical_seed);
         simplify_from(arena, derivative, Some(primal_len))
     }
 
@@ -5154,6 +5226,7 @@ pub mod autodiff {
             &DerivativeWrt::Voltage(0),
             &ShadowContext::empty(),
             Some(derivatives),
+            None,
         );
         simplify_from(arena, derivative, Some(primal_len))
     }
@@ -5475,6 +5548,7 @@ pub mod autodiff {
         wrt: &DerivativeWrt,
         shadows: &ShadowContext,
         variable_derivatives: Option<&HashMap<crate::ir::arena::NameId, NodeId>>,
+        physical_seed: Option<NodeId>,
     ) -> NodeId {
         let primal_len = arena.len();
         macro_rules! constant {
@@ -5489,7 +5563,14 @@ pub mod autodiff {
         }
         macro_rules! differentiate {
             ($child:expr) => {
-                differentiate_raw(arena, $child, wrt, shadows, variable_derivatives)
+                differentiate_raw(
+                    arena,
+                    $child,
+                    wrt,
+                    shadows,
+                    variable_derivatives,
+                    physical_seed,
+                )
             };
         }
 
@@ -5501,7 +5582,12 @@ pub mod autodiff {
                 let pos = unpack_index(pos);
                 let neg = unpack_index(neg);
                 if let DerivativeWrt::Voltage(v) = wrt {
-                    constant!(f64::from(i8::from(*v == pos) - i8::from(*v == neg)))
+                    let sign = i8::from(*v == pos) - i8::from(*v == neg);
+                    match (sign, physical_seed) {
+                        (1, Some(seed)) => seed,
+                        (-1, Some(seed)) => arena.push(Node::Unary(IrUnaryOp::Neg, seed)),
+                        _ => constant!(f64::from(sign)),
+                    }
                 } else {
                     constant!(0.0)
                 }
@@ -5557,7 +5643,9 @@ pub mod autodiff {
             Node::BranchCurrent(ordinal) => {
                 let ordinal = unpack_index(ordinal);
                 match wrt {
-                    DerivativeWrt::BranchCurrent(k) if *k == ordinal => constant!(1.0),
+                    DerivativeWrt::BranchCurrent(k) if *k == ordinal => {
+                        physical_seed.unwrap_or_else(|| constant!(1.0))
+                    }
                     _ => constant!(0.0),
                 }
             }

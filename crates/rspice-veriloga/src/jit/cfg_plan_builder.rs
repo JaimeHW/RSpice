@@ -223,7 +223,7 @@ use crate::canonical_ir::state::{CanonicalStateOperator, CanonicalStateSite};
 use crate::canonical_ir::{
     AdSeed, CanonicalIrArtifact, CfgBinaryOp, CfgBlock, CfgFunction, CfgInstruction,
     CfgStateAllocation, CfgTerminator, CfgValue, CfgValueKind, CfgValueType, MirModel, ValueId,
-    differentiate,
+    ad::differentiate_with_probe,
 };
 use crate::codegen::state_renumbering::StateSlotMapping;
 use crate::codegen::{ColumnAxis, CompiledModel};
@@ -1102,7 +1102,18 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         })?;
 
     let (seeds, correction_lane) = derivative_seeds(&cfg, &artifact.mir);
-    let mut differentiated = differentiate(&cfg.function, &seeds)
+    let probe = crate::ir::cut_probe_slot(&model.variable_names);
+    let probe_input = probe
+        .map(|_| {
+            u32::try_from(model.event_state_variables.len()).map_err(|_| {
+                refuse(
+                    CfgPlanRefusal::Differentiate,
+                    "too many variable inputs for a probe binding".into(),
+                )
+            })
+        })
+        .transpose()?;
+    let mut differentiated = differentiate_with_probe(&cfg.function, &seeds, probe_input)
         .map_err(|error| refuse(CfgPlanRefusal::Differentiate, format!("{error:?}")))?;
     // Every read-out before anything lowers: taking one appends an instruction,
     // so a function captured earlier would not contain the later ones.
@@ -1126,7 +1137,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
     // The CFG numbers event-controlled state in HIR declaration order; the
     // runtime numbers every variable the model has. Names are what the two
     // spaces share.
-    let event_state_variables: Vec<Option<usize>> = artifact
+    let mut event_state_variables: Vec<Option<usize>> = artifact
         .hir
         .variables
         .iter()
@@ -1157,6 +1168,17 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
             CfgPlanRefusal::ShippedPlan,
             "canonical candidate slots disagree with the runtime state layout".into(),
         ));
+    }
+    // Append one read-only variable binding, not a checkpointed event
+    // state. It must follow all of the real event inputs.
+    if let Some(index) = probe_input {
+        if index as usize != event_state_variables.len() {
+            return Err(refuse(
+                CfgPlanRefusal::ShippedPlan,
+                "the probe input would alias an event variable".into(),
+            ));
+        }
+        event_state_variables.push(probe);
     }
     let bindings = CfgRuntimeBindings::from_mir(
         module.as_str(),

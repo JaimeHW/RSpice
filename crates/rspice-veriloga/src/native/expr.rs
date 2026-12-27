@@ -671,6 +671,7 @@ pub(crate) struct NativeLoweringLimits<'a> {
     parameter_count: usize,
     variable_count: usize,
     variable_names: &'a [SmolStr],
+    cut_probe: Option<usize>,
     identifier_index: Option<&'a NativeIdentifierIndex>,
     selections: Option<&'a HashMap<usize, EquationSelection>>,
     branch_unknown_count: usize,
@@ -722,6 +723,7 @@ impl<'a> NativeLoweringLimits<'a> {
             parameter_count,
             variable_count,
             variable_names: &[],
+            cut_probe: None,
             identifier_index: None,
             selections: None,
             branch_unknown_count,
@@ -782,6 +784,7 @@ impl<'a> NativeLoweringLimits<'a> {
         .with_zi_filter_count(model.zi_filters.len());
         limits.lookup_tables = &model.lookup_tables;
         limits.names_derivative_columns = true;
+        limits.cut_probe = crate::ir::cut_probe_slot(&model.variable_names);
         limits
     }
 
@@ -4248,6 +4251,20 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
     }
 
+    fn lower_physical_seed(&mut self, sign: f64) -> JitResult<()> {
+        if sign != 0.
+            && let Some(slot) = self.limits.cut_probe
+        {
+            self.push(NativeOp::LoadVariable(slot))?;
+            self.append_unary(NativeOp::SubFromConst(1.))?;
+            if sign < 0. {
+                self.append_unary(NativeOp::Neg)?;
+            }
+            return Ok(());
+        }
+        self.push(NativeOp::Const(sign))
+    }
+
     fn lower_branch_access_derivative(
         &mut self,
         access: &AccessKind,
@@ -4272,7 +4289,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     0.0
                 }
             };
-            return self.push(NativeOp::Const(derivative));
+            return self.lower_physical_seed(derivative);
         }
         let pos = self.branch_endpoint(pos)?;
         let neg = neg
@@ -4283,7 +4300,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             CanonicalDerivativeAxis::Node(node) => branch_voltage_derivative(pos, neg, node),
             CanonicalDerivativeAxis::Branch(_) | CanonicalDerivativeAxis::LimiterCorrection => 0.0,
         };
-        self.push(NativeOp::Const(derivative))
+        self.lower_physical_seed(derivative)
     }
 
     fn lower_named_branch_access_derivative(
@@ -4311,7 +4328,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                     0.0
                 }
             };
-            return self.push(NativeOp::Const(derivative));
+            return self.lower_physical_seed(derivative);
         }
         let branch = self
             .mir
@@ -4325,7 +4342,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             }
             CanonicalDerivativeAxis::Branch(_) | CanonicalDerivativeAxis::LimiterCorrection => 0.0,
         };
-        self.push(NativeOp::Const(derivative))
+        self.lower_physical_seed(derivative)
     }
 
     fn lower_unary_derivative(

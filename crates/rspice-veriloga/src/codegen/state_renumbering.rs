@@ -1162,6 +1162,7 @@ pub(crate) fn for_each_program_mut(
         limexp: _,
         requires_nodeset_phase: _,
         has_ddx: _,
+        has_dynamic_ddx: _,
         num_terminals: _,
         terminal_names: _,
         parameters,

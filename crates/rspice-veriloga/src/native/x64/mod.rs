@@ -6663,6 +6663,7 @@ endmodule
             limexp: crate::LimexpMode::Legacy,
             requires_nodeset_phase: false,
             has_ddx: false,
+            has_dynamic_ddx: false,
             num_terminals: 0,
             terminal_names: Vec::new(),
             parameters: Vec::new(),
