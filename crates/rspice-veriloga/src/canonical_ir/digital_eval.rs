@@ -2587,6 +2587,32 @@ pub(crate) fn default_scalar(value_type: CfgValueType) -> DigitalScalar {
     }
 }
 
+/// Automatic storage is fresh on every activation, including recursive
+/// calls. Skip domain lookups entirely for ordinary four-state frames.
+pub(crate) fn initial_slots(routine: &super::digital::DigitalRoutine) -> Vec<DigitalScalar> {
+    if routine.two_state_slots.is_empty() {
+        return routine
+            .frame_slots
+            .iter()
+            .copied()
+            .map(default_scalar)
+            .collect();
+    }
+    routine
+        .frame_slots
+        .iter()
+        .enumerate()
+        .map(|(index, &slot)| {
+            if let CfgValueType::FourState { width } = slot
+                && routine.slot_is_two_state(index as u32)
+            {
+                return DigitalScalar::FourState(FourStateValue::zero(width));
+            }
+            default_scalar(slot)
+        })
+        .collect()
+}
+
 /// A suspended task's event expressions and its continuation share the
 /// declaring module's time unit, even when another module called the task.
 fn frame_function<'a>(
@@ -2630,11 +2656,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         self.function = &routine.function;
         self.routine = Some(id);
         self.time_scale = routine.time_scale;
-        self.slots = routine
-            .frame_slots
-            .iter()
-            .map(|slot| default_scalar(*slot))
-            .collect();
+        self.slots = initial_slots(routine);
         self.scratch.table.enter(routine.function.values.len());
         let mut inputs = inputs.into_iter();
         for param in routine.inputs() {
@@ -3701,7 +3723,8 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 let Some(slot) = operands::frame_slot(&self.ops(), *slot, *index)? else {
                     return Ok(DigitalScalar::Effect);
                 };
-                let value = self.scalar(*value)?.into_owned();
+                let mut value = self.scalar(*value)?.into_owned();
+                operands::convert_slot(self.plan, self.routine, slot, &mut value);
                 if self.frames.is_empty() {
                     self.environment.write_fork_slot(slot, &value)?;
                 }

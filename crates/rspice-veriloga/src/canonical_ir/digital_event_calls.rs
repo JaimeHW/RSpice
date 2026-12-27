@@ -171,6 +171,10 @@ fn isolate(routine: &mut DigitalRoutine) -> Result<(), String> {
             return Err("static event function has inconsistent storage".into());
         };
         let slot = routine.frame_slots.len() as u32;
+        if param.two_state || !routine.two_state_slots.is_empty() {
+            routine.two_state_slots.resize(slot as usize, false);
+            routine.two_state_slots.push(param.two_state);
+        }
         routine.frame_slots.push(param.value_type);
         param.storage = Slot(slot);
         slots.insert(signal, slot);

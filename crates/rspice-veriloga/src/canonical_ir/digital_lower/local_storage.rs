@@ -108,6 +108,8 @@ impl ProcessLowerer<'_> {
                 name: storage_name.into(),
                 kind: if declaration.real {
                     DigitalSignalKind::Real(DigitalRealResolution::Single)
+                } else if declaration.two_state {
+                    DigitalSignalKind::TwoState
                 } else {
                     DigitalSignalKind::FourState
                 },

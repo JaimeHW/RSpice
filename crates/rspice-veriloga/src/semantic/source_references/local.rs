@@ -231,6 +231,11 @@ impl Resolver {
                         DigitalRoutineValueKind::Reg => {
                             (DigitalVariableKind::Reg, ty.signedness, ty.range.clone())
                         }
+                        DigitalRoutineValueKind::Integral(integral) => (
+                            DigitalVariableKind::Integral(integral),
+                            ty.signedness,
+                            ty.range.clone(),
+                        ),
                         DigitalRoutineValueKind::Integer => (
                             DigitalVariableKind::Integer,
                             Signedness::Signed,

@@ -221,7 +221,7 @@ impl SemanticAnalyzer {
                 Some(super::digital::VectorBounds { msb: 63, lsb: 0 }),
                 64,
             ),
-            DigitalRoutineValueKind::Reg => {
+            DigitalRoutineValueKind::Reg | DigitalRoutineValueKind::Integral(_) => {
                 let range = self.resolve_vector_range(ty.range.as_ref(), "reg");
                 (
                     ProcessLocalKind::Reg,

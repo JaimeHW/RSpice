@@ -206,7 +206,10 @@ impl Parser<'_> {
             && self.current().text.as_deref() == Some("automatic")
             && !self.peek_is(TokenKind::Semicolon)
             && !self.peek_is(TokenKind::LParen);
-        if automatic {
+        if automatic
+            || (self.current().kind == TokenKind::SvReserved
+                && self.current().text.as_deref() == Some("static"))
+        {
             self.advance();
         }
         let kind = if is_task {
@@ -241,7 +244,7 @@ impl Parser<'_> {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
                     self.parse_routine_argument_declaration(&mut arguments)?;
                 }
-                kind if kind == TokenKind::Reg || self.sv_logic() => {
+                _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
@@ -315,21 +318,11 @@ impl Parser<'_> {
     /// A function's result: `[signed] [range]`, `integer`, `real`,
     /// `realtime` or `time` (IEEE 1364-2005 section 10.4.1).
     fn parse_function_result_type(&mut self) -> Result<DigitalRoutineType, ParseError> {
-        if let Some(ty) = self.parse_keyword_value_type() {
-            return Ok(ty);
-        }
-        // IEEE 1800's `function reg [7:0] f`, which both reference
-        // simulators accept in a `.v` source.
-        if self.sv_logic() || self.check(TokenKind::Reg) {
-            self.advance();
-        }
-        let signedness = self.parse_signedness();
-        let range = self.parse_optional_vector_range()?;
-        Ok(DigitalRoutineType {
-            kind: DigitalRoutineValueKind::Reg,
-            signedness,
-            range,
-        })
+        self.parse_routine_argument_type()
+    }
+
+    pub(super) fn packed_variable_declaration(&self) -> bool {
+        self.check(TokenKind::Reg) || self.sv_integral().is_some() || self.sv_var()
     }
 
     /// `integer`, `real`, `realtime` or `time` as a routine value type.
@@ -354,12 +347,19 @@ impl Parser<'_> {
     /// An argument's type after its direction: `[reg] [signed] [range]` or a
     /// keyword type.
     fn parse_routine_argument_type(&mut self) -> Result<DigitalRoutineType, ParseError> {
+        let span = self.current_span();
+        if let Some(ty) = self.take_sv_variable_type() {
+            let (signedness, range) = self.sv_integral_shape(ty, span)?;
+            return Ok(DigitalRoutineType {
+                kind: DigitalRoutineValueKind::Integral(ty),
+                signedness,
+                range,
+            });
+        }
         if let Some(ty) = self.parse_keyword_value_type() {
             return Ok(ty);
         }
-        if self.sv_logic() || self.check(TokenKind::Reg) {
-            self.advance();
-        }
+        self.match_token(TokenKind::Reg);
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
         Ok(DigitalRoutineType {
@@ -417,8 +417,7 @@ impl Parser<'_> {
                 self.advance();
                 current = Some((direction, self.parse_routine_argument_type()?));
             } else if current.is_none()
-                || self.check(TokenKind::Reg)
-                || self.sv_logic()
+                || self.packed_variable_declaration()
                 || (self.language == SourceLanguage::SystemVerilog
                     && matches!(
                         self.current().kind,
@@ -533,9 +532,9 @@ impl Parser<'_> {
                     | TokenKind::Reg
                     | TokenKind::Parameter
                     | TokenKind::Localparam
-            ) || self.sv_logic()
+            ) || self.packed_variable_declaration()
                 || self.keyword_declaration_follows();
-            if declaration && name.is_none() {
+            if declaration && name.is_none() && self.language != SourceLanguage::SystemVerilog {
                 // IEEE 1364-2005 section 9.8.2 (syntax 9-14): only a named
                 // block declares; IEEE 1800 relaxed this.
                 return Err(ParseError::new(
@@ -552,7 +551,7 @@ impl Parser<'_> {
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                     variables.push(self.parse_variable_decl()?);
                 }
-                kind if kind == TokenKind::Reg || self.sv_logic() => {
+                _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
                 _ if self.keyword_declaration_follows() => {
@@ -735,16 +734,18 @@ fn type_arguments(
     for declaration in digital_variables.iter_mut() {
         let kind = match declaration.kind {
             DigitalVariableKind::Reg => DigitalRoutineValueKind::Reg,
+            DigitalVariableKind::Integral(ty) => DigitalRoutineValueKind::Integral(ty),
             DigitalVariableKind::Integer => DigitalRoutineValueKind::Integer,
             DigitalVariableKind::Real => DigitalRoutineValueKind::Real,
             _ => continue,
         };
         // `time` arrives as `reg [63:0]` whose range is the keyword itself
         // (see `time_range`); it types like `integer`, not like `reg`.
-        let time = declaration
-            .range
-            .as_ref()
-            .is_some_and(|range| range.span == range.msb.span());
+        let time = kind == DigitalRoutineValueKind::Reg
+            && declaration
+                .range
+                .as_ref()
+                .is_some_and(|range| range.span == range.msb.span());
         let reg_range =
             (kind == DigitalRoutineValueKind::Reg && !time).then_some(declaration.range.as_ref());
         declaration.items.retain(|item| {

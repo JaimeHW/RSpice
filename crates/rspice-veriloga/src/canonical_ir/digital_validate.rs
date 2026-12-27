@@ -1622,6 +1622,7 @@ impl CanonicalDigitalPlan {
                     !routine.automatic
                         && self.signal(signal).is_some_and(|signal| {
                             signal.procedurally_assignable
+                                && signal.kind.is_two_state() == param.two_state
                                 && match param.value_type {
                                     CfgValueType::Real => signal.kind.is_real(),
                                     CfgValueType::FourState { width } => {
@@ -1633,6 +1634,7 @@ impl CanonicalDigitalPlan {
                 }
                 DigitalRoutineStorage::Slot(slot) => {
                     routine.automatic
+                        && routine.slot_is_two_state(slot) == param.two_state
                         && routine.frame_slots.get(slot as usize) == Some(&param.value_type)
                 }
             };
@@ -1642,6 +1644,18 @@ impl CanonicalDigitalPlan {
                     routine.name, param.name
                 )));
             }
+        }
+        if !routine.two_state_slots.is_empty()
+            && (routine.two_state_slots.len() != routine.frame_slots.len()
+                || routine
+                    .two_state_slots
+                    .iter()
+                    .zip(&routine.frame_slots)
+                    .any(|(&two, ty)| two && !matches!(ty, CfgValueType::FourState { .. })))
+        {
+            return Err(error(
+                "invalid two-state domain for automatic routine storage",
+            ));
         }
         if routine
             .frame_slots

@@ -3131,6 +3131,7 @@ struct ProcessLocal {
     slot: Option<u32>,
     frame_array: Option<Box<local_arrays::RoutineArray>>,
     array: Option<(VectorBounds, super::digital::DigitalArrayRef)>,
+    two_state: bool,
     integer: bool,
     packed: bool,
     /// Whether the variable holds a real rather than four-state bits.
@@ -3445,8 +3446,13 @@ impl ProcessLowerer<'_> {
     }
 
     fn two_state_name(&self, name: &str) -> bool {
-        self.resolved_signal(name)
-            .is_some_and(|id| self.signals[usize::from(id)].kind.is_two_state())
+        match self.lookup_local(name) {
+            Some(local) => self.locals[usize::from(local)].two_state,
+            None => self
+                .index
+                .get(name)
+                .is_some_and(|&id| self.signals[usize::from(id)].kind.is_two_state()),
+        }
     }
 
     fn convert_two_state(&mut self, block: BlockId, input: ValueId) -> ValueId {
@@ -3522,11 +3528,11 @@ impl ProcessLowerer<'_> {
         &mut self,
         block: BlockId,
         name: Option<SmolStr>,
-        bounds: VectorBounds,
-        signed: bool,
+        shape: routines::RoutineShape,
         span: Span,
         initial: Option<ValueId>,
     ) -> DigitalLocalId {
+        let bounds = shape.bounds;
         let id = DigitalLocalId::from(self.locals.len());
         let width = bounds.width();
         self.locals.push(ProcessLocal {
@@ -3535,12 +3541,13 @@ impl ProcessLowerer<'_> {
             slot: None,
             frame_array: None,
             array: None,
-            integer: false,
-            packed: true,
+            two_state: shape.two_state,
+            integer: shape.integer,
+            packed: shape.packed,
             real: false,
             width,
             bounds,
-            signed,
+            signed: shape.signed,
             span,
         });
         let variable = CfgVariable::DigitalLocal(id);
@@ -3552,7 +3559,11 @@ impl ProcessLowerer<'_> {
                 CfgValueType::FourState { width },
                 CfgValueKind::FourStateConstant(FourStateValue::splat(
                     width,
-                    FourStateBit::Unknown,
+                    if shape.two_state {
+                        FourStateBit::Zero
+                    } else {
+                        FourStateBit::Unknown
+                    },
                 )),
             ),
         };
@@ -3588,6 +3599,7 @@ impl ProcessLowerer<'_> {
             slot: None,
             frame_array: None,
             array: None,
+            two_state: false,
             integer: false,
             packed: false,
             real: true,
@@ -3715,6 +3727,11 @@ impl ProcessLowerer<'_> {
         }
         let width = self.local_width(id);
         let value = self.resize(block, value, width, false);
+        let value = if self.locals[usize::from(id)].two_state {
+            self.convert_two_state(block, value)
+        } else {
+            value
+        };
         self.builder
             .write_variable(CfgVariable::DigitalLocal(id), block, value);
     }
@@ -3794,6 +3811,9 @@ impl ProcessLowerer<'_> {
                 self.block_path.extend(block.name.clone());
                 let first = self.locals.len();
                 self.declare_block_locals(entry, block);
+                if self.process.is_some() {
+                    self.initialize_block_locals(entry, block);
+                }
                 if block.name.is_some() {
                     self.name_block_locals(first);
                 }
@@ -3861,7 +3881,6 @@ impl ProcessLowerer<'_> {
     /// value. RSpice's local-initializer extension then evaluates declaration
     /// assignments in source order, interleaving numeric and packed declarations.
     fn declare_block_locals(&mut self, block: BlockId, inner: &crate::ast::DigitalBlock) {
-        let mut initializers = Vec::new();
         let names: BTreeSet<_> =
             inner
                 .variables
@@ -3882,9 +3901,6 @@ impl ProcessLowerer<'_> {
                     let local =
                         self.declare_real_local(block, Some(item.name.clone()), item.span, None);
                     self.declare_local_array(block, local, &item.dimensions, &names);
-                    if let Some(init) = &item.init {
-                        initializers.push((item.span.start, local, init));
-                    }
                 }
                 continue;
             }
@@ -3913,16 +3929,12 @@ impl ProcessLowerer<'_> {
                 let local = self.declare_local(
                     block,
                     Some(item.name.clone()),
-                    INTEGER_BOUNDS,
-                    true,
+                    routines::RoutineShape::bits(INTEGER_BOUNDS, true, false),
                     item.span,
                     None,
                 );
                 self.locals[usize::from(local)].integer = true;
                 self.declare_local_array(block, local, &item.dimensions, &names);
-                if let Some(init) = &item.init {
-                    initializers.push((item.span.start, local, init));
-                }
             }
         }
 
@@ -3946,24 +3958,68 @@ impl ProcessLowerer<'_> {
                 let local = self.declare_local(
                     block,
                     Some(item.name.clone()),
-                    bounds,
-                    signed,
+                    routines::RoutineShape::bits(bounds, signed, declaration.kind.is_two_state()),
                     item.span,
                     None,
                 );
                 self.locals[usize::from(local)].packed = declaration.range.is_some();
                 self.declare_local_array(block, local, &item.dimensions, &names);
-                if let Some(init) = &item.init {
-                    initializers.push((item.span.start, local, init));
-                }
             }
         }
+    }
+
+    /// A routine has to install its slots (including arguments) or shared
+    /// storage before evaluating any declaration assignments.
+    fn initialize_block_locals(&mut self, block: BlockId, inner: &crate::ast::DigitalBlock) {
+        let mut initializers: Vec<_> = inner
+            .variables
+            .iter()
+            .flat_map(|d| &d.items)
+            .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?)))
+            .chain(
+                inner
+                    .digital_variables
+                    .iter()
+                    .flat_map(|d| &d.items)
+                    .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?))),
+            )
+            .collect();
         // These offsets belong to the same preprocessed source stream. Keep
         // the authored order even though the AST separates declaration kinds.
         initializers.sort_by_key(|(offset, _, _)| *offset);
-        for (_, local, init) in initializers {
-            if self.locals[usize::from(local)].frame_array.is_some() {
+        for (_, name, init) in initializers {
+            let Some(local) = self.lookup_local(name) else {
+                continue;
+            };
+            let declaration = &self.locals[usize::from(local)];
+            if declaration.frame_array.is_some()
+                || (self.process.is_none() && declaration.array.is_some())
+            {
                 self.error("an array in a routine needs element assignments instead of a declaration initializer", init.span());
+                continue;
+            }
+            if let Some(signal) = declaration.shared
+                && self.process.is_none()
+            {
+                let storage = &mut self.signals[usize::from(signal)];
+                match constants::static_initializer(
+                    &storage.name,
+                    storage.width,
+                    init,
+                    declaration.span,
+                    self.constants,
+                    self.time_scale,
+                ) {
+                    Ok(mut value) => {
+                        if storage.kind.is_two_state()
+                            && let super::digital::DigitalInitialValue::FourState(bits) = &mut value
+                        {
+                            bits.coerce_two_state();
+                        }
+                        storage.initial_value = Some(value);
+                    }
+                    Err(errors) => self.diagnostics.extend(errors),
+                }
                 continue;
             }
             if self.locals[usize::from(local)].array.is_some() {
@@ -3998,6 +4054,9 @@ impl ProcessLowerer<'_> {
                     return block;
                 };
                 self.scopes.push(scope);
+                if self.process.is_none() {
+                    self.initialize_block_locals(block, inner);
+                }
                 let named = inner.name.as_ref().map(|name| {
                     let scope = self.enter_scope(name, DigitalScopeKind::Block);
                     let forks = inner.statements.iter().any(local_storage::contains_fork);
@@ -4142,11 +4201,14 @@ impl ProcessLowerer<'_> {
                 let counter = self.declare_local(
                     block,
                     None,
-                    VectorBounds {
-                        msb: i64::from(width) - 1,
-                        lsb: 0,
-                    },
-                    false,
+                    routines::RoutineShape::bits(
+                        VectorBounds {
+                            msb: i64::from(width) - 1,
+                            lsb: 0,
+                        },
+                        false,
+                        false,
+                    ),
                     statement.span,
                     Some(count),
                 );

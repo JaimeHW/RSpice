@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct RoutineShape {
     pub real: bool,
+    pub two_state: bool,
     pub integer: bool,
     /// Whether the declaration has a range (a `reg` without one is scalar).
     pub packed: bool,
@@ -27,6 +28,17 @@ pub(super) struct RoutineShape {
 }
 
 impl RoutineShape {
+    pub(super) fn bits(bounds: VectorBounds, signed: bool, two_state: bool) -> Self {
+        Self {
+            real: false,
+            two_state,
+            integer: false,
+            packed: true,
+            bounds,
+            signed,
+        }
+    }
+
     pub fn width(self) -> u32 {
         if self.real { 0 } else { self.bounds.width() }
     }
@@ -66,6 +78,7 @@ fn shape(
     Some(match ty.kind {
         DigitalRoutineValueKind::Real => RoutineShape {
             real: true,
+            two_state: false,
             integer: false,
             packed: false,
             bounds: VectorBounds::SCALAR,
@@ -73,6 +86,7 @@ fn shape(
         },
         DigitalRoutineValueKind::Integer => RoutineShape {
             real: false,
+            two_state: false,
             integer: true,
             packed: true,
             bounds: INTEGER_BOUNDS,
@@ -81,12 +95,13 @@ fn shape(
         // Section 3.9: `time` is an unsigned 64-bit variable.
         DigitalRoutineValueKind::Time => RoutineShape {
             real: false,
+            two_state: false,
             integer: false,
             packed: true,
             bounds: VectorBounds { msb: 63, lsb: 0 },
             signed: false,
         },
-        DigitalRoutineValueKind::Reg => {
+        DigitalRoutineValueKind::Reg | DigitalRoutineValueKind::Integral(_) => {
             let bounds = match &ty.range {
                 None => VectorBounds::SCALAR,
                 Some(range) => {
@@ -107,6 +122,7 @@ fn shape(
             };
             RoutineShape {
                 real: false,
+                two_state: matches!(ty.kind, DigitalRoutineValueKind::Integral(t) if t.is_two_state()),
                 integer: false,
                 packed: ty.range.is_some(),
                 bounds,
@@ -392,7 +408,14 @@ pub(super) fn push_stand_ins(
             }
         };
         let mut frame_slots = Vec::new();
+        let mut two_state_slots = Vec::new();
         let mut slot = |shape: RoutineShape| {
+            extend_domains(
+                &mut two_state_slots,
+                frame_slots.len(),
+                frame_slots.len() + 1,
+                shape.two_state,
+            );
             frame_slots.push(shape.value_type());
             DigitalRoutineStorage::Slot(frame_slots.len() as u32 - 1)
         };
@@ -405,6 +428,7 @@ pub(super) fn push_stand_ins(
                 storage: slot(shape),
                 value_type: shape.value_type(),
                 signed: shape.signed,
+                two_state: shape.two_state,
             })
             .collect();
         let result = signature.result.map(|shape| DigitalRoutineParam {
@@ -413,6 +437,7 @@ pub(super) fn push_stand_ins(
             storage: slot(shape),
             value_type: shape.value_type(),
             signed: shape.signed,
+            two_state: shape.two_state,
         });
         routines.push(DigitalRoutine {
             id: signature.id,
@@ -423,6 +448,7 @@ pub(super) fn push_stand_ins(
             params,
             result,
             frame_slots,
+            two_state_slots,
             scope,
             time_scale,
             span: span.into(),
@@ -434,6 +460,13 @@ pub(super) fn push_stand_ins(
         });
     }
     external
+}
+
+fn extend_domains(domains: &mut Vec<bool>, start: usize, end: usize, two_state: bool) {
+    if two_state || !domains.is_empty() {
+        domains.resize(start, false);
+        domains.resize(end, two_state);
+    }
 }
 
 /// The signal a static routine variable lives in.
@@ -456,6 +489,8 @@ fn static_signal(
         name: storage_name.into(),
         kind: if shape.real {
             DigitalSignalKind::Real(DigitalRealResolution::Single)
+        } else if shape.two_state {
+            DigitalSignalKind::TwoState
         } else {
             DigitalSignalKind::FourState
         },
@@ -593,6 +628,7 @@ pub(super) fn lower_routine(
     // Every named variable of the body, at any depth, moves to the routine's
     // storage before any statement is lowered.
     let mut frame_slots = Vec::new();
+    let mut two_state_slots = Vec::new();
     let path = format!("{prefix}{}", routine.name);
     // An item a hierarchical reference names keeps the storage the reference
     // gave it; the routine's outermost declaration of the name is the item.
@@ -607,6 +643,7 @@ pub(super) fn lower_routine(
         }
         let shape = RoutineShape {
             real: local.real,
+            two_state: local.two_state,
             integer: local.integer,
             packed: local.packed,
             bounds: local.bounds,
@@ -626,6 +663,12 @@ pub(super) fn lower_routine(
                 continue;
             };
             lowerer.locals[id].slot = Some(frame_slots.len() as u32);
+            extend_domains(
+                &mut two_state_slots,
+                frame_slots.len(),
+                end,
+                shape.two_state,
+            );
             frame_slots.resize(end, shape.value_type());
         } else if local.frame_array.is_some() {
             let array = lowerer.locals[id]
@@ -643,6 +686,7 @@ pub(super) fn lower_routine(
                     let storage = &lowerer.signals[usize::from(signal)];
                     if storage.width != shape.width()
                         || storage.kind.is_real() != shape.real
+                        || storage.kind.is_two_state() != shape.two_state
                         || storage.signed != shape.signed
                     {
                         lowerer.invariant(
@@ -673,6 +717,7 @@ pub(super) fn lower_routine(
             storage: storage(&lowerer, local),
             value_type: shape.value_type(),
             signed: shape.signed,
+            two_state: shape.two_state,
         })
         .collect();
     let result = result.map(|(name, local, shape)| DigitalRoutineParam {
@@ -681,6 +726,7 @@ pub(super) fn lower_routine(
         storage: storage(&lowerer, local),
         value_type: shape.value_type(),
         signed: shape.signed,
+        two_state: shape.two_state,
     });
 
     lowerer.calls.threads.routine = Some(super::disable::RoutineExit {
@@ -688,6 +734,7 @@ pub(super) fn lower_routine(
         function: routine.is_function(),
         exit: None,
     });
+    lowerer.initialize_block_locals(entry, &variables);
     let exit = lowerer.statement(entry, &routine.body);
     // A task that disables itself returns from here, as its end does.
     match lowerer
@@ -744,6 +791,7 @@ pub(super) fn lower_routine(
         params,
         result,
         frame_slots,
+        two_state_slots,
         scope: routine_scope,
         time_scale,
         span: routine.span.into(),
@@ -821,6 +869,9 @@ impl ProcessLowerer<'_> {
             return block;
         };
         self.scopes.push(scope);
+        if self.process.is_none() {
+            self.initialize_block_locals(block, fork);
+        }
         let named = fork.name.as_ref().map(|name| {
             let scope = self.enter_scope(name, DigitalScopeKind::Block);
             (scope.is_some(), self.open_unwind(scope, name, true))
@@ -911,14 +962,7 @@ impl ProcessLowerer<'_> {
         let local = if shape.real {
             self.declare_real_local(block, Some(name.clone()), span, None)
         } else {
-            self.declare_local(
-                block,
-                Some(name.clone()),
-                shape.bounds,
-                shape.signed,
-                span,
-                None,
-            )
+            self.declare_local(block, Some(name.clone()), shape, span, None)
         };
         let declared = &mut self.locals[usize::from(local)];
         declared.integer = shape.integer;

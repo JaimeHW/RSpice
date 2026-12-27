@@ -1136,6 +1136,23 @@ pub(crate) fn concat<O: DigitalOperands + ?Sized>(
 // Routine storage
 // ============================================================================
 
+/// Apply a frame slot's assignment conversion before publishing to a fork.
+#[inline]
+pub(crate) fn convert_slot(
+    plan: &CanonicalDigitalPlan,
+    routine: Option<DigitalRoutineId>,
+    slot: u32,
+    value: &mut DigitalScalar,
+) {
+    if let DigitalScalar::FourState(bits) = value
+        && routine
+            .and_then(|id| plan.routine(id))
+            .is_some_and(|r| r.slot_is_two_state(slot))
+    {
+        bits.coerce_two_state();
+    }
+}
+
 /// Write a routine variable's storage (IEEE 1364-2005 section 10.2.2): an
 /// automatic routine's frame slot, or a static one's signal.
 pub(crate) fn store_routine_param<E: DigitalEnvironment + ?Sized>(
@@ -1148,8 +1165,15 @@ pub(crate) fn store_routine_param<E: DigitalEnvironment + ?Sized>(
 ) -> Result<(), DigitalEvalError> {
     use super::super::digital::DigitalRoutineStorage;
     match (param.storage, value) {
-        (DigitalRoutineStorage::Slot(slot), value) => match slots.get_mut(slot as usize) {
-            Some(stored) => *stored = value,
+        (DigitalRoutineStorage::Slot(slot), mut value) => match slots.get_mut(slot as usize) {
+            Some(stored) => {
+                if param.two_state
+                    && let DigitalScalar::FourState(bits) = &mut value
+                {
+                    bits.coerce_two_state();
+                }
+                *stored = value;
+            }
             None => {
                 return Err(DigitalEvalError::InvalidRoutineCall {
                     routine: id,

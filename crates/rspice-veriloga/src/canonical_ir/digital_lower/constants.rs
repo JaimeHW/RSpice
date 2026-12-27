@@ -898,14 +898,34 @@ pub(super) fn initializer(
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Option<super::super::digital::DigitalInitialValue>, Vec<DigitalLoweringDiagnostic>> {
-    use super::super::digital::DigitalInitialValue;
     let Some(expression) = &signal.initializer else {
         return Ok(None);
     };
+    static_initializer(
+        &signal.name,
+        signal.width,
+        expression,
+        signal.span,
+        constants,
+        time_scale,
+    )
+    .map(Some)
+}
+
+pub(super) fn static_initializer(
+    name: &str,
+    width: u32,
+    expression: &Expression,
+    span: Span,
+    constants: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+) -> Result<super::super::digital::DigitalInitialValue, Vec<DigitalLoweringDiagnostic>> {
+    use super::super::digital::DigitalInitialValue;
+    let real = width == 0;
     let refuse = |detail: String| {
         vec![DigitalLoweringDiagnostic::refusal(
-            format!("The initial value of `{}` {detail}", signal.name),
-            signal.span.into(),
+            format!("The initial value of `{name}` {detail}"),
+            span.into(),
         )]
     };
     let functions = constant_functions::lower(&[expression], constants, time_scale)?;
@@ -942,10 +962,10 @@ pub(super) fn initializer(
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
-    let value = if signal.class.is_real() {
+    let value = if real {
         lowerer.real_expression(entry, expression)
     } else {
-        fixed_assignment(&mut lowerer, entry, expression, signal.width)
+        fixed_assignment(&mut lowerer, entry, expression, width)
     };
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
     if !lowerer.diagnostics.is_empty() {
@@ -960,26 +980,21 @@ pub(super) fn initializer(
                                          RSpice, please report it with this file"
             ))
         })?;
-    let value =
-        evaluate_constant_expression(function, outputs[0], signal.span.into(), functions.routines)
-            .map_err(|error| refuse(format!("cannot be computed: {error}")))?;
-    Ok(Some(match value {
-        DigitalScalar::FourState(value) if !signal.class.is_real() => {
-            DigitalInitialValue::FourState(value)
+    let value = evaluate_constant_expression(function, outputs[0], span.into(), functions.routines)
+        .map_err(|error| refuse(format!("cannot be computed: {error}")))?;
+    Ok(match value {
+        DigitalScalar::FourState(value) if !real => DigitalInitialValue::FourState(value),
+        DigitalScalar::Integer(value) if !real => {
+            DigitalInitialValue::FourState(FourStateValue::from_integer(width, i128::from(value)))
         }
-        DigitalScalar::Integer(value) if !signal.class.is_real() => DigitalInitialValue::FourState(
-            FourStateValue::from_integer(signal.width, i128::from(value)),
-        ),
-        DigitalScalar::Real(value) if signal.class.is_real() && value.is_finite() => {
-            DigitalInitialValue::Real(value)
-        }
+        DigitalScalar::Real(value) if real && value.is_finite() => DigitalInitialValue::Real(value),
         _ => {
             return Err(refuse(
                 "must be a finite number for a real variable, or a constant integer for a vector"
                     .into(),
             ));
         }
-    }))
+    })
 }
 
 // Implicit sensitivity excludes declaration initializers and event expressions.

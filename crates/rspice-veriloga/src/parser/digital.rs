@@ -1759,9 +1759,9 @@ impl Parser<'_> {
                     | TokenKind::Reg
                     | TokenKind::Parameter
                     | TokenKind::Localparam
-            ) || self.sv_logic()
+            ) || self.packed_variable_declaration()
                 || self.keyword_declaration_follows();
-            if declaration && name.is_none() {
+            if declaration && name.is_none() && self.language != SourceLanguage::SystemVerilog {
                 // IEEE 1364-2005 section 9.8.1 (syntax 9-13): only a named
                 // block declares; IEEE 1800 relaxed this.
                 return Err(ParseError::new(
@@ -1778,7 +1778,7 @@ impl Parser<'_> {
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                     variables.push(self.parse_variable_decl()?);
                 }
-                kind if kind == TokenKind::Reg || self.sv_logic() => {
+                _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
                 _ if self.keyword_declaration_follows() => {

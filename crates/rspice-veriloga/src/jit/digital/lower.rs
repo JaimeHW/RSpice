@@ -1897,7 +1897,8 @@ impl<'p> Lowering<'p> {
                 let Some(slot) = operands::frame_slot(&cx.ops(), slot, index)? else {
                     return Ok(DigitalScalar::Effect);
                 };
-                let value = cx.ops().operand(value)?.into_owned();
+                let mut value = cx.ops().operand(value)?.into_owned();
+                operands::convert_slot(cx.plan, cx.routine, slot, &mut value);
                 if cx.depth == 0 {
                     cx.environment.write_fork_slot(slot, &value)?;
                 }

@@ -3588,6 +3588,7 @@ pub struct DigitalRoutineType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigitalRoutineValueKind {
     Reg,
+    Integral(SvIntegralType),
     Integer,
     Real,
     Time,

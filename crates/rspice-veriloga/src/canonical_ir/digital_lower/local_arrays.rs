@@ -275,6 +275,8 @@ impl ProcessLowerer<'_> {
                     .expect("local array element"),
                 kind: if declaration.real {
                     DigitalSignalKind::Real(DigitalRealResolution::Single)
+                } else if declaration.two_state {
+                    DigitalSignalKind::TwoState
                 } else {
                     DigitalSignalKind::FourState
                 },
@@ -409,14 +411,19 @@ impl ProcessLowerer<'_> {
                 width: self.local_width(id),
             }
         };
-        self.builder.push(
+        let read = self.builder.push(
             block,
             ty,
             CfgValueKind::FrameSlotRead {
                 slot,
                 index: Some(index),
             },
-        )
+        );
+        if self.locals[usize::from(id)].two_state {
+            self.convert_two_state(block, read)
+        } else {
+            read
+        }
     }
 
     /// Return true when this write names an automatic array. Capture the

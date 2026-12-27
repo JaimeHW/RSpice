@@ -35,7 +35,7 @@ use crate::canonical_ir::digital_eval::operands::{
 use crate::canonical_ir::digital_eval::{
     ABORT_POLL_INTERVAL, DigitalCallerFrame, DigitalDisable, DigitalEnvironment, DigitalEvalError,
     DigitalEventProgram, DigitalFork, DigitalProcessOutcome, DigitalResumeState, DigitalScalar,
-    DigitalSuspension, DigitalWaitRequest, PROGRESS_CHECK_INTERVAL, default_scalar,
+    DigitalSuspension, DigitalWaitRequest, PROGRESS_CHECK_INTERVAL, initial_slots,
     observer_step_limit, validate_process_membership, validate_resume,
 };
 use crate::canonical_ir::digital_evaluator::{DigitalEvaluation, DigitalSite};
@@ -749,11 +749,7 @@ impl<'r> KernelContext<'r> {
         inputs: Vec<DigitalScalar>,
     ) -> Result<(Frame<'r>, u32), DigitalEvalError> {
         let routine = routine_of(self.plan, id)?;
-        let slots = routine
-            .frame_slots
-            .iter()
-            .map(|slot| default_scalar(*slot))
-            .collect();
+        let slots = initial_slots(routine);
         let caller = self.switch_to(Some(id), slots)?;
         let mut inputs = inputs.into_iter();
         for param in routine.inputs() {

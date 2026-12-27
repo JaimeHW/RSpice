@@ -601,16 +601,25 @@ impl<'a> DigitalCheckpointReader<'a> {
         routine: Option<DigitalRoutineId>,
         slots: &[DigitalScalarCheckpoint],
     ) -> Result<Vec<DigitalScalar>> {
-        let types = match routine {
-            Some(routine) => self
-                .plan
-                .routine(routine)
-                .ok_or_else(|| invalid("unknown routine"))?
-                .frame_slots
-                .clone(),
-            None => Vec::new(),
+        let Some(id) = routine else {
+            return self.typed_all(slots, std::iter::empty());
         };
-        self.typed_all(slots, types.into_iter())
+        let routine = self
+            .plan
+            .routine(id)
+            .ok_or_else(|| invalid("unknown routine"))?;
+        let values = self.typed_all(slots, routine.frame_slots.iter().copied())?;
+        if routine
+            .two_state_slots
+            .iter()
+            .zip(&values)
+            .any(|(&two, value)| {
+                two && matches!(value, DigitalScalar::FourState(bits) if bits.has_unknown())
+            })
+        {
+            return Err(invalid("two-state routine slot contains X or Z"));
+        }
+        Ok(values)
     }
 
     /// Check the source wait site for a registered base event. The host owns

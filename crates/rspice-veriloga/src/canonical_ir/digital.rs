@@ -2726,6 +2726,9 @@ pub struct DigitalRoutineParam {
     /// The value type the argument holds: four-state of its width, or real.
     pub value_type: super::cfg::CfgValueType,
     pub signed: bool,
+    /// A two-state formal converts on copy-in and retains its return domain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub two_state: bool,
 }
 
 impl DigitalRoutineParam {
@@ -2763,9 +2766,12 @@ pub struct DigitalRoutine {
     pub params: Vec<DigitalRoutineParam>,
     /// A function's result variable, named by the function (section 10.4.2).
     pub result: Option<DigitalRoutineParam>,
-    /// The value types of an automatic activation's frame slots; each starts
-    /// at its type's default (`x` bits, or 0.0).
+    /// Storage representation of each automatic local.
     pub frame_slots: Vec<super::cfg::CfgValueType>,
+    /// Empty for ordinary four-state/real frames. Otherwise one flag per
+    /// slot, including every element of a two-state unpacked array.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub two_state_slots: Vec<bool>,
     /// The scope `%m` names inside the routine and `disable` targets.
     pub scope: DigitalScopeId,
     pub time_scale: crate::time_scale::ModuleTimeScale,
@@ -2773,6 +2779,13 @@ pub struct DigitalRoutine {
 }
 
 impl DigitalRoutine {
+    pub fn slot_is_two_state(&self, slot: u32) -> bool {
+        self.two_state_slots
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// The arguments copied back when a task completes, in declaration order.
     pub fn outputs(&self) -> impl Iterator<Item = &DigitalRoutineParam> {
         self.params.iter().filter(|param| param.is_output())
