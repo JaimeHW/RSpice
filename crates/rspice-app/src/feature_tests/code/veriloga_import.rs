@@ -267,6 +267,112 @@ fn imported_sv_cell_doubles_a_voltage_through_run_and_reopen() {
     assert_eq!(kept(&e.reopened(), output), value);
 }
 
+/// Neither the identity nor the language of a cell follows the first root.
+/// In particular, "logic" is an ordinary identifier in the Verilog top.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ordered_import_runs_both_top_languages_after_reopen() {
+    use crate::feature_tests::engineer::{Engineer, pin};
+    use crate::workbench::app::veriloga_design_tests::open_in_design;
+    use rspice_simulation::project_veriloga::build_profile::{
+        VerilogABuildProfile, VerilogAUnitRoot,
+    };
+
+    let mut e = Engineer::new_project("editions");
+    let sheet = e
+        .replay
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    let mut selections = Vec::new();
+    for (first, helper, top, source, module, view, y, node) in [
+        (
+            "ip/pre.v",
+            "module pre(output wire d); assign d=1; endmodule\n",
+            "rtl/svenabled.sv",
+            "module svenabled(output logic q); wire d; pre u(d); always_comb q=d; endmodule\n",
+            "svenabled",
+            "systemverilog",
+            240,
+            "out1",
+        ),
+        (
+            "pkg/defs.sv",
+            "package defs; localparam int N=1; endpackage\n",
+            "rtl/vclassic.v",
+            "module vclassic(output wire q); reg logic; initial logic=1; assign q=logic; endmodule\n",
+            "vclassic",
+            "verilog",
+            460,
+            "out2",
+        ),
+    ] {
+        let mut profile = VerilogABuildProfile::starter(module);
+        profile.unit_roots = [first, top]
+            .map(|path| VerilogAUnitRoot {
+                path: path.into(),
+                language: None,
+            })
+            .to_vec();
+        let app = &mut e.replay.app;
+        app.execute_command_key(SourceCommand::ImportVerilogA.key());
+        source_editing::complete_veriloga_files_pick(
+            &mut app.source_editing_parts(),
+            &[
+                (top, source),
+                (first, helper),
+                ("veriloga-build.toml", &profile.to_toml().unwrap()),
+            ],
+            None,
+        );
+        assert_eq!(form(app).file_name, top);
+        assert_eq!(form(app).chosen, [module]);
+        let selected = app.commit_veriloga_import().unwrap();
+        super::veriloga_design::wait_for_compile(&themed_context(), app);
+        assert_eq!(selected.view, view);
+        selections.push((selected, top));
+        e.top_sheet();
+        let block = e.place(module, module, (320, y), &[]);
+        assert_eq!(block.len(), 1);
+        e.label(pin(&block, "q"), node);
+        let load = e.place("resistor", "Resistor", (640, y), &[("Resistance, Ω", "1k")]);
+        e.connect(&load, &[node, "0"]);
+    }
+    e.transient("100p", "2n");
+    e.replay.app = e.reopened();
+    let app = &mut e.replay.app;
+    for (view, top) in selections {
+        open_in_design(&mut app.state, &view);
+        let model = &app.state.model;
+        let editor = source_editing::selected_veriloga_editor_snapshot_in(
+            model,
+            &app.state.code.source_editing,
+        )
+        .unwrap();
+        assert_eq!(editor.active_path(), top);
+        let cell = model
+            .library_manager
+            .get_library(&view.library)
+            .unwrap()
+            .get_cell(&view.cell)
+            .unwrap();
+        let metadata = &cell.get_view(&view.view).unwrap().metadata;
+        assert_eq!(metadata["veriloga.source"], top);
+    }
+    open_in_design(&mut app.state, &sheet);
+    e.run();
+    for node in ["out1", "out2"] {
+        let volts = e.measure(&format!("avg(V({node}), 1n, 1.5n)"));
+        assert!(
+            (volts - 3.3 * 1000.0 / 1020.0).abs() < 1e-6,
+            "{node}: {volts}"
+        );
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn systemverilog_doubler_import() {
@@ -360,6 +466,143 @@ fn systemverilog_doubler_import() {
     assert!(candidate.ready, "{}", candidate.unavailable_reason);
     drop(reopened);
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The profile orders the sources. The selected declaration owns the symbol,
+/// even though its extension alone would select a different language.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ordered_sv_import_keeps_its_owner_parameter_and_header_widths_after_a_move() {
+    use crate::feature_tests::engineer::{Engineer, Scratch, pin};
+    use crate::workbench::app::veriloga_design_tests::open_in_design;
+    use rspice_app_state::state::{ViewType, library_cell_placement_candidates};
+    use rspice_simulation::project_veriloga::build_profile::{
+        RootLanguage, VerilogABuildProfile, VerilogAUnitRoot, resolve_veriloga_build_profile,
+    };
+    use std::fs;
+
+    const TOP: &str = "rtl/top.v";
+    // 48 + 3 truncates to 19 at five bits only. The other header must give
+    // the all-ones mask exactly three bits for it to equal seven.
+    let files = [
+        (
+            "pkg/types.sv",
+            "`timescale 1ns/1ps\npackage config_pkg; localparam int BASE=48; endpackage\n",
+        ),
+        ("ip/config.svh", "`define CHILD_WIDTH 5\n"),
+        (
+            "ip/child.v",
+            "`include \"config.svh\"\nmodule matchcode #(parameter integer code=0)(output wire y);\n\
+             wire [`CHILD_WIDTH-1:0] actual=code;\nassign y=(actual==19);\nendmodule\n",
+        ),
+        ("rtl/config.svh", "`define TOP_WIDTH 3\n"),
+        (
+            TOP,
+            "`include \"config.svh\"\nmodule detector #(parameter integer trim=0)(output wire q);\n\
+             import config_pkg::*;\nlogic [`TOP_WIDTH-1:0] mask;\nwire correct;\n\
+             matchcode #(.code(BASE+trim)) child(correct);\ninitial mask='1;\n\
+             assign q=correct && mask==7;\nendmodule\n",
+        ),
+    ];
+    let mut profile = VerilogABuildProfile::starter("detector");
+    profile.unit_roots = ["pkg/types.sv", "ip/child.v", TOP]
+        .map(|path| VerilogAUnitRoot {
+            path: path.into(),
+            language: (path == TOP).then_some(RootLanguage::SystemVerilog),
+        })
+        .to_vec();
+    let manifest = profile.to_toml().unwrap();
+    let picked = Scratch::new("veriloga-build.toml", &manifest);
+    let tree = picked.0.parent().unwrap();
+    for (path, source) in files {
+        let file = tree.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, source).unwrap();
+    }
+    let mut e = Engineer::new_project("ordered");
+    let app = &mut e.replay.app;
+    app.execute_command_key(SourceCommand::ImportVerilogA.key());
+    source_editing::complete_veriloga_files_pick(
+        &mut app.source_editing_parts(),
+        &[("veriloga-build.toml", &manifest)],
+        Some(tree),
+    );
+    assert_eq!(form(app).file_name, TOP);
+    assert_eq!(form(app).chosen, ["detector"]);
+    drop(picked);
+    let view = app.commit_veriloga_import().unwrap();
+    super::veriloga_design::wait_for_compile(&themed_context(), app);
+    let sheet = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference();
+    let check = |app: &mut RSpiceApp| {
+        open_in_design(&mut app.state, &view);
+        let model = &app.state.model;
+        let editor = source_editing::selected_veriloga_editor_snapshot_in(
+            model,
+            &app.state.code.source_editing,
+        )
+        .unwrap();
+        assert_eq!(editor.active_path(), TOP);
+        let bundle = model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(view.clone()))
+            .unwrap();
+        assert_eq!(bundle.root().logical_path(), TOP);
+        assert_eq!(
+            resolve_veriloga_build_profile(bundle).unwrap().profile,
+            profile
+        );
+        for (path, source) in files {
+            assert_eq!(bundle.file_content(path), Some(source), "{path}");
+        }
+        assert_eq!(view.view, ViewType::SystemVerilog.display_name());
+        let candidate = library_cell_placement_candidates(&model.library_manager, &model.workspace)
+            .into_iter()
+            .find(|entry| entry.cell == view.cell && entry.view == view.view)
+            .expect("the selected declaration is on the shelf");
+        assert!(candidate.ready, "{}", candidate.unavailable_reason);
+        open_in_design(&mut app.state, &sheet);
+    };
+    check(app);
+    e.top_sheet();
+    let part = e.place("detector", "detector", (320, 240), &[("trim", "3")]);
+    assert_eq!(part.len(), 1);
+    e.label(pin(&part, "q"), "out");
+    let load = e.place(
+        "resistor",
+        "Resistor",
+        (640, 240),
+        &[("Resistance, Ω", "1k")],
+    );
+    e.connect(&load, &["out", "0"]);
+    e.transient("100p", "2n");
+    e.run();
+    let output = "avg(V(out), 1n, 1.5n)";
+    let volts = e.measure(output);
+    assert!((volts - 3.3 * 1000.0 / 1020.0).abs() < 1e-6, "{volts}");
+
+    let project = Scratch::new("anchor", "");
+    let parent = project.0.parent().unwrap();
+    let before = parent.join("before");
+    let after = parent.join("after");
+    fs::create_dir(&before).unwrap();
+    let file = "ordered.rspiceproj";
+    assert!(e.replay.app.state.save_project_to_path(&before.join(file)));
+    e.replay.app = RSpiceApp::test_instance();
+    fs::rename(&before, &after).unwrap();
+    assert!(e.replay.app.state.load_project_from_path(&after.join(file)));
+    check(&mut e.replay.app);
+    e.run();
+    // A new measurement cannot come from the result saved before the move.
+    let moved = e.measure("avg(V(out), 1.1n, 1.4n)");
+    assert!((moved - volts).abs() < 1e-6, "{moved}");
+    drop(e);
 }
 
 /// A folder of its own under the system's temporary directory, holding

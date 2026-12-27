@@ -1446,9 +1446,14 @@ mod tests {
         let editor = &mut h.state.source_editing.veriloga;
         let mut duplicate = picks.clone();
         duplicate.push(picked("IP", "Defs.svh", "collision"));
-        assert!(import_dropped_veriloga_sources(&h.model, editor, duplicate).is_err());
+        assert!(import_dropped_veriloga_sources(&h.model, editor, duplicate.clone()).is_err());
         assert!(editor.import_form.is_none() && editor.import_queue.is_empty());
         import_dropped_veriloga_sources(&h.model, editor, picks).unwrap();
+        // The same collision during a valid preview must leave the selected
+        // module and both accepted headers intact for publication below.
+        let error = import_dropped_veriloga_sources(&h.model, editor, duplicate).unwrap_err();
+        assert!(error.contains("collide"), "{error}");
+        assert!(editor.import_queue.is_empty());
         let form = editor.import_form.as_ref().unwrap();
         assert_eq!(form.chosen, ["chip"], "{:?}", form.closure);
         assert_eq!(form.file_name, "rtl/top.v");
