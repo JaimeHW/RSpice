@@ -892,6 +892,24 @@ pub struct SolutionDependentCapacitorState {
     pub dqdx_prev: Vec<(usize, Value)>,
 }
 
+/// Integrate a capacitance or its control derivative over a voltage change.
+/// If the endpoints span more than a finite voltage, integrate to and from
+/// zero separately. Both changes have the same sign in that case.
+#[inline]
+fn add_scaled_voltage_change(
+    origin: Value,
+    slope: Value,
+    voltage: Value,
+    previous: Value,
+) -> Value {
+    let delta = voltage - previous;
+    if delta.is_finite() {
+        slope.mul_add(delta, origin)
+    } else {
+        slope.mul_add(voltage, (-slope).mul_add(previous, origin))
+    }
+}
+
 impl SolutionDependentCapacitorState {
     /// Preserve small changes before adding a charge origin. Xyce integrates
     /// C(x,t)*dV for solution-controlled C, but uses Q=C(t)*V for prescribed C.
@@ -902,11 +920,16 @@ impl SolutionDependentCapacitorState {
         previous_voltage: Value,
         solution_dependent: bool,
     ) -> Value {
-        let delta_v = voltage - previous_voltage;
-        if solution_dependent {
-            0.5 * (self.c_prev + capacitance) * delta_v
+        if solution_dependent || self.c_prev == capacitance {
+            let slope = self.c_prev.midpoint(capacitance);
+            add_scaled_voltage_change(0.0, slope, voltage, previous_voltage)
         } else {
-            capacitance * delta_v + (capacitance - self.c_prev) * previous_voltage
+            // C*dV and V*dC can nearly cancel, or both overflow even with
+            // finite endpoint charges. Subtract the rounded old product in
+            // the fused operation, then correct for its discarded low bits.
+            let previous = self.c_prev * previous_voltage;
+            let error = (-self.c_prev).mul_add(previous_voltage, previous);
+            capacitance.mul_add(voltage, -previous) + error
         }
     }
 }
@@ -1671,9 +1694,9 @@ impl Capacitors {
                     .collect();
             }
 
-            let delta_v = v_new - self.v_prev[index];
+            let half_delta_v = v_new.midpoint(-self.v_prev[index]);
             let terminal_derivative = if solution_dependent {
-                0.5 * (state.c_prev + capacitance)
+                state.c_prev.midpoint(capacitance)
             } else {
                 capacitance
             };
@@ -1682,7 +1705,7 @@ impl Capacitors {
             let dqd_x = linearization
                 .partials
                 .iter()
-                .map(|&(column, dcdx)| (column, 0.5 * delta_v * dcdx));
+                .map(|&(column, dcdx)| (column, half_delta_v * dcdx));
 
             // Differentiate charge increments before adding the arbitrary
             // charge origin. Retain the preceding increment independently for
@@ -1864,7 +1887,6 @@ impl Capacitors {
                     .map(|(column, partial)| (*column, *partial * self.v_prev[index]))
                     .collect();
             }
-            let delta_v = v_new - self.v_prev[index];
             let charge_increment =
                 state.charge_increment(capacitance, v_new, self.v_prev[index], solution_dependent);
             let charge = if solution_dependent {
@@ -1872,11 +1894,13 @@ impl Capacitors {
             } else {
                 capacitance * v_new
             };
+            let integrate =
+                |origin, slope| add_scaled_voltage_change(origin, slope, v_new, self.v_prev[index]);
             let mut dqd_x = Vec::with_capacity(linearization.partials.len());
             for (column, dcdx) in &linearization.partials {
                 let old_dcdx = solution_partial(&state.dcdx_prev, *column);
                 let old_dqdx = solution_partial(&state.dqdx_prev, *column);
-                dqd_x.push((*column, old_dqdx + 0.5 * (old_dcdx + *dcdx) * delta_v));
+                dqd_x.push((*column, integrate(old_dqdx, old_dcdx.midpoint(*dcdx))));
             }
             for (column, old_dqdx) in &state.dqdx_prev {
                 if !linearization
@@ -1885,7 +1909,7 @@ impl Capacitors {
                     .any(|(current_column, _)| current_column == column)
                 {
                     let old_dcdx = solution_partial(&state.dcdx_prev, *column);
-                    dqd_x.push((*column, *old_dqdx + 0.5 * old_dcdx * delta_v));
+                    dqd_x.push((*column, integrate(*old_dqdx, 0.5 * old_dcdx)));
                 }
             }
             let current = coeff.capacitor_current(
@@ -2662,6 +2686,55 @@ mod capacitor_state_tests {
             assert_eq!(state.q_prev_prev, state.q_prev);
             assert_eq!(state.charge_increment_prev, 0.0);
         }
+    }
+
+    #[test]
+    fn prescribed_charge_survives_opposing_changes_of_capacitance_and_voltage() {
+        let increment = |c0, v0, c1, v1| {
+            SolutionDependentCapacitorState {
+                c_prev: c0,
+                ..Default::default()
+            }
+            .charge_increment(c1, v1, v0, false)
+        };
+        let tiny = 2.0_f64.powi(-60);
+        assert_eq!(increment(tiny, 1.0, 1.0, 2.0 * tiny), tiny);
+        let eps = Value::EPSILON;
+        assert_eq!(increment(1.0, 1.0, 1.0 + eps, 1.0 - eps), -eps * eps);
+        assert_close(increment(1e-300, 1e100, 1e300, 1e-300), 1.0);
+        assert_eq!(increment(0.25, -1e308, 0.25, 1e308), 5e307);
+    }
+
+    #[test]
+    fn a_finite_capacitance_and_control_derivative_survive_averaging() {
+        let expression = SolutionDependentCapacitor::new("C1".into(), "1e308*(1+V(p))").unwrap();
+        let mut caps = Capacitors::new();
+        caps.add_with_value_expression("C1".into(), 1, 0, 1.0, expression);
+        caps.bind_value_expression_references(|_| Some(1), |_| None)
+            .unwrap();
+        let solution = [0.0];
+        caps.initialize_solution_dependent_from_dc(&solution, 0.0);
+        let coeff = CompanionCoefficients::backward_euler();
+        let mut matrix = StaticMatrix::from_triplets(1, 1, &[(0, 0, 0.0)]).unwrap();
+        let mut rhs = [0.0];
+        caps.stamp_solution_dependent_transient_companion(
+            &mut matrix,
+            &mut rhs,
+            &solution,
+            SolutionDependentCompanionStep {
+                time: 2.0,
+                dt: 2.0,
+                coeff: &coeff,
+                num_nodes: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(matrix.values_mut(), &[5e307]);
+        assert_eq!(rhs, [0.0]);
+        caps.update_solution_dependent_state_with_coefficients(&solution, 2.0, 2.0, &coeff, 1);
+        let state = caps.value_expression_states[0].as_ref().unwrap();
+        assert_eq!(state.charge_increment_prev, 0.0);
+        assert_eq!(state.dqdx_prev, [(0, 0.0)]);
     }
 
     #[test]
