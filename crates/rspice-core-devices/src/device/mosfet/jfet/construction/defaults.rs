@@ -10,8 +10,9 @@ impl Jfet {
             gate,
             source,
             external_drain: drain,
+            external_gate: gate,
             external_source: source,
-            external_lead_conductances: [0.0; 2],
+            external_lead_conductances: [0.0; 3],
             params: JfetParams::default(),
             m: 1.0,
             area: 1.0,
@@ -77,8 +78,9 @@ impl Jfet {
             gate,
             source,
             external_drain: drain,
+            external_gate: gate,
             external_source: source,
-            external_lead_conductances: [0.0; 2],
+            external_lead_conductances: [0.0; 3],
             params: JfetParams::default(),
             m: 1.0,
             area: 1.0,
@@ -265,6 +267,7 @@ impl Jfet {
         self.params.hfet_deltad = 4.5e-9;
         self.params.hfet_rdi = 0.0;
         self.params.hfet_rsi = 0.0;
+        self.params.hfet_rg = 0.0;
         self.params.hfet_epsi = 12.244 * 8.85418e-12;
         self.params.hfet_js1s = 1.0;
         self.params.hfet_js2s = 1.15e6;
@@ -360,6 +363,7 @@ impl Jfet {
         self.params.hfet_epsi = 12.244 * 8.85418e-12;
         self.params.hfet_rdi = 0.0;
         self.params.hfet_rsi = 0.0;
+        self.params.hfet_rg = 0.0;
         self.params.is = 0.0;
         self.params.n = 1.0;
         self.params.hfet_ggr = 40.0;

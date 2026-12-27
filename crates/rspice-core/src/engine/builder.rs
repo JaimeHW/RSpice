@@ -10901,13 +10901,13 @@ impl Engine {
                     jfet = jfet.with_instance_params(instance_params);
                     validate_fet_scale(&jfet, instance_params)?;
                     jfet.set_analysis_temperature(self.config.temperature);
-                    let [(rd, td), (rs, ts)] = jfet.mesfet_series_terms().ok_or_else(|| {
+                    let [rd, rs, rg] = jfet.mesfet_series_terms().ok_or_else(|| {
                         SimulationError::Circuit(format!(
-                            "Instance '{}' has invalid temperature-adjusted MESA resistance or channel parameters (RTC1/RTC2, TMU, TETA0, TLAMBDA)",
+                            "Instance '{}' has invalid MESFET resistance or thermal parameters (RG, RTC1/RTC2, TMU, TETA0, TLAMBDA)",
                             element.name
                         ))
                     })?;
-                    jfet.set_noise_absolute_temperature(ts.or(explicit_temp_k));
+                    jfet.set_noise_absolute_temperature(rs.1.or(explicit_temp_k));
                     jfet.set_model_order(model_order);
 
                     // jfetnoi.c heats the thermal sources by the instance
@@ -10926,44 +10926,43 @@ impl Engine {
                     // instance area/multiplicity. Explicit resistors therefore
                     // use the reciprocal equivalent, R / scale.
                     let resistance_scale = jfet_extrinsic_resistance_scale(&jfet);
-                    let rd = scaled_extrinsic_resistance(rd, resistance_scale);
-                    let rs = scaled_extrinsic_resistance(rs, resistance_scale);
-
-                    if rd > 0.0 {
-                        let dint_name = format!("{}.__dint", element.name);
-                        let dint = circuit.get_or_create_node(&dint_name);
-                        let rd_name = format!("{}.__rd", element.name);
-                        circuit.resistors.add_device_series(
-                            &element.name,
-                            rd_name,
-                            drain,
-                            dint,
-                            rd,
-                        );
+                    let offset = jfet.noise_dtemp;
+                    let mut series =
+                        |suffix: &str, node, (nominal, temp): (Value, Option<Value>)| {
+                            if nominal == 0.0 {
+                                return Ok(None);
+                            }
+                            let r = scaled_extrinsic_resistance(nominal, resistance_scale);
+                            if !r.is_finite() || !r.recip().is_finite() {
+                                return Err(SimulationError::Circuit(format!(
+                                    "Instance '{}' requires a finite positive scaled R{suffix} and conductance",
+                                    element.name
+                                )));
+                            }
+                            let internal = circuit
+                                .get_or_create_node(&format!("{}.__{suffix}int", element.name));
+                            circuit.resistors.add_device_series(
+                                &element.name,
+                                format!("{}.__r{suffix}", element.name),
+                                node,
+                                internal,
+                                r,
+                            );
+                            if let Some(temp_k) = temp.or(explicit_temp_k) {
+                                circuit.set_last_resistor_absolute_noise_temperature(temp_k);
+                            } else if offset != 0.0 {
+                                circuit.set_last_resistor_noise_temperature_offset(offset);
+                            }
+                            Ok(Some((internal, r)))
+                        };
+                    if let Some((dint, rd)) = series("d", drain, rd)? {
                         jfet.externalize_drain_resistance(dint, rd);
-                        if let Some(temp_k) = td.or(explicit_temp_k) {
-                            circuit.set_last_resistor_absolute_noise_temperature(temp_k);
-                        } else if jfet.noise_dtemp != 0.0 {
-                            circuit.set_last_resistor_noise_temperature_offset(jfet.noise_dtemp);
-                        }
                     }
-                    if rs > 0.0 {
-                        let sint_name = format!("{}.__sint", element.name);
-                        let sint = circuit.get_or_create_node(&sint_name);
-                        let rs_name = format!("{}.__rs", element.name);
-                        circuit.resistors.add_device_series(
-                            &element.name,
-                            rs_name,
-                            source,
-                            sint,
-                            rs,
-                        );
+                    if let Some((sint, rs)) = series("s", source, rs)? {
                         jfet.externalize_source_resistance(sint, rs);
-                        if let Some(temp_k) = jfet.noise_absolute_temperature() {
-                            circuit.set_last_resistor_absolute_noise_temperature(temp_k);
-                        } else if jfet.noise_dtemp != 0.0 {
-                            circuit.set_last_resistor_noise_temperature_offset(jfet.noise_dtemp);
-                        }
+                    }
+                    if let Some((gint, rg)) = series("g", gate, rg)? {
+                        jfet.externalize_gate_resistance(gint, rg);
                     }
 
                     circuit.jfets.push(jfet);

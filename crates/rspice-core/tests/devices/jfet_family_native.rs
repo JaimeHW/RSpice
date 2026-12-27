@@ -157,6 +157,49 @@ fn mesa_resistors_follow_their_local_junction_temperatures() {
 }
 
 #[test]
+fn mesa_and_hfet_gate_leads_match_explicit_resistors_and_terminal_currents() {
+    // ngspice 46: the MESA lead heats by 40 K, then both models divide
+    // the gate resistance by the parallel device count.
+    for (level, model, bias, lead, gate_current) in [
+        (3, "NMF", 0.35, 700, 6.24304895e-5),
+        (5, "NHFET", 0.6, 500, 5.05242182e-6),
+    ] {
+        let net = |gate, resistor: &str, rg| {
+            Netlist::parse(&format!(
+                "* Gate lead\n.options temp=67 tnom=27\nVd d 0 1\nVg g 0 {bias} AC 1\n{resistor}\n\
+                 Z1 d {gate} 0 H L=1u W=10u M=2\n.model H {model}(level={level} vto=.13 rg={rg} rtc1=.01)\n.end"
+            )).unwrap()
+        };
+        let internal = net("g", "", 1000);
+        let direct = net("x", &format!("Rlead g x {lead}"), 0);
+        let external = engine().build_circuit(&net("g", "", 0)).unwrap();
+        assert_eq!(
+            engine().build_circuit(&internal).unwrap().num_nodes(),
+            external.num_nodes() + 1
+        );
+        for (got, want) in zfet_terminals(&internal)
+            .into_iter()
+            .zip(zfet_terminals(&direct))
+        {
+            assert!(
+                (got - want).abs() < want.abs() * 1e-7,
+                "{level}: {got} vs {want}"
+            );
+        }
+        let (op, _) = engine().run_dc_op_with_report(&internal).unwrap();
+        let ig = op.try_dc_observable_named("Z1:ig").unwrap();
+        assert!(
+            (ig + op.branch_current_named("Vg").unwrap()).abs() < 1e-10,
+            "{ig}"
+        );
+        assert!(
+            (ig - gate_current).abs() < gate_current * 1e-4,
+            "{level}: {ig}"
+        );
+    }
+}
+
+#[test]
 fn mesa_noise_honors_absolute_source_and_drain_temperatures() {
     let net = Netlist::parse(
         "* MESA noise\nVdd vdd 0 1\nRd vdd d 470 noiseless\nVg g 0 .3 AC 1\n\

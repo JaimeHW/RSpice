@@ -380,6 +380,8 @@ pub struct JfetParams {
     pub hfet_m1d: Value,
     /// HFET/MESFET leakage ideality coefficient `M2D`.
     pub hfet_m2d: Value,
+    /// MESA/HFET1 gate lead resistance `RG`.
+    pub hfet_rg: Value,
     /// HFET/MESFET source gate resistance `RGS`.
     pub hfet_rgs: Value,
     /// HFET/MESFET drain gate resistance `RGD`.
@@ -595,13 +597,21 @@ impl Jfet {
         self.external_lead_conductances[0] = 1.0 / rd;
     }
 
+    /// Gate lead counterpart of [`externalize_drain_resistance`](Self::externalize_drain_resistance).
+    #[doc(hidden)]
+    pub fn externalize_gate_resistance(&mut self, internal_gate: NodeId, rg: Value) {
+        self.gate = internal_gate;
+        self.params.hfet_rg = 0.0;
+        self.external_lead_conductances[1] = 1.0 / rg;
+    }
+
     /// The source-side counterpart of
     /// [`externalize_drain_resistance`](Self::externalize_drain_resistance).
     #[doc(hidden)]
     pub fn externalize_source_resistance(&mut self, internal_source: NodeId, rs: Value) {
         self.source = internal_source;
         self.params.rs = 0.0;
-        self.external_lead_conductances[1] = 1.0 / rs;
+        self.external_lead_conductances[2] = 1.0 / rs;
     }
 
     #[doc(hidden)]
@@ -751,12 +761,14 @@ pub struct Jfet {
     pub source: NodeId,
     /// Original external drain node before model RD externalization.
     pub(crate) external_drain: NodeId,
+    /// Original external gate node before model RG externalization.
+    pub(crate) external_gate: NodeId,
     /// Original external source node before model RS externalization.
     pub(crate) external_source: NodeId,
-    /// Builder-owned RD/RS conductances, zero when the lead is intrinsic.
+    /// Builder-owned RD/RG/RS conductances, zero when the lead is intrinsic.
     /// Kept after the model resistance is externalized so reports use the
     /// actual solved lead current without searching resistor storage.
-    pub(crate) external_lead_conductances: [Value; 2],
+    pub(crate) external_lead_conductances: [Value; 3],
     /// Model parameters
     pub params: JfetParams,
     /// Device multiplier

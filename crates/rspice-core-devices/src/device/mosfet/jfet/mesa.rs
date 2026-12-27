@@ -37,13 +37,16 @@ impl Jfet {
         r * (1.0 + dt * (tc1 + dt * tc2))
     }
 
-    /// External RD and RS with optional absolute noise temperatures (TD, TS).
+    /// External RD, RS and RG with optional absolute noise temperatures.
     /// At setup, validate the internal resistance and transport terms too.
     #[doc(hidden)]
-    pub fn mesfet_series_terms(&self) -> Option<[(Value, Option<Value>); 2]> {
+    pub fn mesfet_series_terms(&self) -> Option<[(Value, Option<Value>); 3]> {
         let p = &self.params;
+        if !p.hfet_rg.is_finite() || p.hfet_rg < 0.0 {
+            return None;
+        }
         if p.channel_model != JfetChannelModel::Hfet1 || !matches!(p.hfet_level, 2..=4) {
-            return Some([(p.rd, None), (p.rs, None)]);
+            return Some([(p.rd, None), (p.rs, None), (p.hfet_rg, None)]);
         }
         let (_, ts, td) = self.resolved_temperatures(self.analysis_temperature());
         let channel = self.mesa_channel(ts, td);
@@ -66,6 +69,7 @@ impl Jfet {
         Some([
             (scale(p.rd, p.hfet_rdi, td)?, self.instance_td),
             (scale(p.rs, p.hfet_rsi, ts)?, self.instance_ts),
+            (scale(p.hfet_rg, 0.0, ts)?, self.instance_ts),
         ])
     }
 

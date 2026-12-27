@@ -249,10 +249,16 @@ impl Jfet {
                 self.external_lead_conductances[0],
             ),
             (
+                1,
+                self.external_gate,
+                self.gate,
+                self.external_lead_conductances[1],
+            ),
+            (
                 2,
                 self.external_source,
                 self.source,
-                self.external_lead_conductances[1],
+                self.external_lead_conductances[2],
             ),
         ] {
             if conductance == 0.0 {

@@ -82,6 +82,7 @@ impl Default for JfetParams {
             hfet_m2s: 6.9,
             hfet_m1d: 1.32,
             hfet_m2d: 6.9,
+            hfet_rg: 0.0,
             hfet_rgs: 90.0,
             hfet_rgd: 90.0,
             hfet_ggr: 40.0,
