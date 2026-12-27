@@ -98,6 +98,39 @@ fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
 }
 
 #[test]
+fn a_balanced_wheatstone_bridge_can_span_multiple_links() {
+    // Both taps sit at 4/9 of the rail. Their Thevenin resistances are
+    // 4/9 and 8/9 ohm, so the bridge sees 4/3 ohm in parallel with it.
+    for (parallel, fraction, branches) in [("", 2. / 5., 4), ("R7 x y 2", 2. / 7., 5)] {
+        let deck = Netlist::parse(&format!(
+            "bridge\nV1 in 0 1\nE1 rail 0 in 0 100Meg\n\
+             R1 rail x 1\nR2 x 0 1\nR3 rail y 2\nR4 y 0 2\n\
+             RA x a 2\nRB a 0 2\nRC y b 4\nRD b 0 4\n\
+             R5 x mid 1\nR6 mid y 1\n{parallel}\nI1 y x 1n\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        // Only the bridge paths need current rows, not the divider arms.
+        assert_eq!(
+            engine.build_circuit(&deck).unwrap().num_branches(),
+            branches
+        );
+        let op = engine.run_dc_op(&deck).unwrap();
+        let trace = engine.run_tran(&deck, 1e-7, 1e-8).unwrap();
+        for name in ["R5", "R6"] {
+            let dc = op.try_dc_observable_named(&format!("I({name})")).unwrap();
+            let currents = trace.try_branch_current_waveform_named(name).unwrap();
+            for &value in std::iter::once(&dc).chain(currents) {
+                assert!(
+                    (value - fraction * 1e-9).abs() < 1e-13,
+                    "{parallel} {name} {value}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn local_current_laws_supply_a_real_dc_return_even_when_metered() {
     for link in [
         "G1 rail z rail z 1",

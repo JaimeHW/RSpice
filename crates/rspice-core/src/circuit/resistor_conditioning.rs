@@ -554,11 +554,17 @@ impl CircuitData {
                 path[owner] = 0;
             }
         }
+        let mut taps = Vec::new();
         let mut join = |p, n| {
             let a = root(&mut path, p);
             let b = root(&mut path, n);
             if a != 0 && b != 0 {
                 path[a.max(b)] = a.min(b);
+            } else if a != b {
+                let (tap, node) = if a == 0 { (p, b) } else { (n, a) };
+                if contacts[tap] & (OTHER_RETURN | CURRENT_LOAD) == (OTHER_RETURN | CURRENT_LOAD) {
+                    taps.push((node, tap));
+                }
             }
         };
         for (i, r) in self.resistors.stamps.iter().enumerate() {
@@ -583,6 +589,15 @@ impl CircuitData {
         }
         for link in local {
             join(link.p, link.n);
+        }
+        // A bridge can span several links. Its interior touches two
+        // distinct loaded taps, unlike an unrelated divider or side arm.
+        let mut first = rustc_hash::FxHashMap::default();
+        for (node, tap) in taps {
+            let owner = root(&mut path, node);
+            if *first.entry(owner).or_insert(tap) != tap {
+                contacts[owner] |= LOAD_PATH;
+            }
         }
         for node in 1..path.len() {
             let owner = root(&mut path, node);
@@ -1036,11 +1051,12 @@ impl CircuitData {
                 group[p].max(group[n])
             }
         };
-        let driven = |flags: u16| flags & (GENERATED | FREE_LOAD) == (GENERATED | FREE_LOAD);
-        let split = contacts
-            .iter()
-            .enumerate()
-            .any(|(node, flags)| flags & OTHER_RETURN != 0 && driven(contacts[group[node]]));
+        let split = contacts.iter().enumerate().any(|(node, flags)| {
+            let owner = contacts[group[node]];
+            flags & OTHER_RETURN != 0
+                && owner & GENERATED != 0
+                && (owner & FREE_LOAD != 0 || flags & CURRENT_LOAD != 0)
+        });
         if split {
             self.mark_load_paths(&mut contacts, switches, local, abort)?;
         }
@@ -1057,10 +1073,12 @@ impl CircuitData {
             // A bridge between two loaded taps can have almost zero
             // differential voltage even when both taps have returns.
             let bridge = contacts[p] & contacts[n] & CURRENT_LOAD != 0;
-            if bridge
-                || (driven(contacts[id])
-                    && (!split || (contacts[p] | contacts[n]) & LOAD_PATH != 0))
-            {
+            let path = if split {
+                (contacts[p] | contacts[n]) & LOAD_PATH != 0
+            } else {
+                contacts[id] & FREE_LOAD != 0
+            };
+            if bridge || path {
                 load.min(generated_budget)
             } else {
                 load
