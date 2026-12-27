@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn physical_event_preserves_a_small_current_and_its_time_partial() {
+    let circuit = build(
+        "opposing ramps\nI1 0 x PWL(0 0 1 100)\nB2 0 x I={1f*time}\n\
+         B1 x 0 I={100*time}\nR1 x 0 1e15\n.end",
+    );
+    let options = options();
+    let mut sampler =
+        PreparedEventCircuit::for_finite_voltages(&circuit, 1e-20, &options, &NoAbort).unwrap();
+    for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
+        let sample = sampler
+            .sample(0.5, side, &[0.], &[], &options, &NoAbort)
+            .unwrap();
+        close(sample.f.values[0], -0.5e-15, 0.);
+        close(sample.f_time[0], -1e-15, 0.);
+    }
+}
+
+#[test]
 fn prescribed_behavioral_voltage_and_current_supply_physical_rates_and_kcl() {
     let circuit = build(
         "behavioral physical equations\nBV n 0 V={1+time^2}\nRN n 0 1k\nCN n 0 2u\nBI n 0 I={.002*time}\nBD 0 m I={.003*time^2}\nRM m 0 2k\n.end\n",

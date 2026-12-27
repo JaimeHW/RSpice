@@ -156,11 +156,11 @@ impl PreparedEventCircuit<'_> {
                 for (row, sign) in [(p, 1.0), (n, -1.0)] {
                     sample.f.stamp_rhs(row, sign * forcing);
                     if row != 0 {
-                        sample.f_time[row - 1] = sum([
-                            (sample.f_time[row - 1], 1.0),
-                            (forcing_rate, -sign),
-                        ]
-                        .into_iter())?;
+                        sample.f_time[row - 1] = sample.f.add_time_partial(
+                            row - 1,
+                            sample.f_time[row - 1],
+                            -sign * forcing_rate,
+                        )?;
                     }
                 }
             }
@@ -185,7 +185,9 @@ impl PreparedEventCircuit<'_> {
                     sample.f.stamp_rhs(row, -state[row - 1]);
                 }
                 sample.q_time[row - 1] =
-                    sum([(sample.q_time[row - 1], 1.0), (q_time, -1.0)].into_iter())?;
+                    sample
+                        .q
+                        .add_time_partial(row - 1, sample.q_time[row - 1], -q_time)?;
                 sample.q.stamp(row, p, -c);
                 sample.q.stamp(row, n, c);
                 sample.q.stamp_rhs(
@@ -196,8 +198,11 @@ impl PreparedEventCircuit<'_> {
                 branch(&mut sample.q, state, p, n, c);
                 for (row, sign) in [(p, 1.0), (n, -1.0)] {
                     if row != 0 {
-                        sample.q_time[row - 1] =
-                            sum([(sample.q_time[row - 1], 1.0), (q_time, sign)].into_iter())?;
+                        sample.q_time[row - 1] = sample.q.add_time_partial(
+                            row - 1,
+                            sample.q_time[row - 1],
+                            sign * q_time,
+                        )?;
                     }
                 }
             }
@@ -275,7 +280,9 @@ impl PreparedEventCircuit<'_> {
                 sample.f.stamp_rhs(row, -sign * value);
                 if row != 0 {
                     sample.f_time[row - 1] =
-                        sum([(sample.f_time[row - 1], 1.0), (slope, sign)].into_iter())?;
+                        sample
+                            .f
+                            .add_time_partial(row - 1, sample.f_time[row - 1], sign * slope)?;
                 }
             }
         }
@@ -303,9 +310,10 @@ impl PreparedEventCircuit<'_> {
                 if row != 0 {
                     // Preserve numeric-domain failures for Newton backtracking.
                     // Stamp/index/quota faults still remain independently visible.
-                    sample.f_time[row - 1] =
-                        sum([(sample.f_time[row - 1], 1.0), (slope, sign)].into_iter())
-                            .unwrap_or(Value::NAN);
+                    sample.f_time[row - 1] = sample
+                        .f
+                        .add_time_partial(row - 1, sample.f_time[row - 1], sign * slope)
+                        .unwrap_or(Value::NAN);
                 }
             }
         }
@@ -415,7 +423,9 @@ fn stamp_delayed_current(
         }
         if row != 0 {
             sample.f_time[row - 1] =
-                sum([(sample.f_time[row - 1], 1.0), (delayed.rate, sign)].into_iter())?;
+                sample
+                    .f
+                    .add_time_partial(row - 1, sample.f_time[row - 1], delayed.rate * sign)?;
         }
     }
     Ok(())

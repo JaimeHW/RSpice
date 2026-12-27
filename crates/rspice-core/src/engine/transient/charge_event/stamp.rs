@@ -5,6 +5,8 @@ pub(in crate::engine::transient) struct EventStamp {
     pub(super) rows: Vec<Vec<(usize, Value)>>,
     pub(super) values: Vec<Value>,
     pub(super) scales: Vec<Value>,
+    // Low parts of each physical value and its explicit time partial.
+    remainders: Vec<[Value; 2]>,
     terms: usize,
     limit: usize,
     fault: Option<StampFault>,
@@ -22,6 +24,7 @@ impl EventStamp {
             rows: vec![Vec::new(); size],
             values: vec![0.0; size],
             scales: vec![0.0; size],
+            remainders: vec![[0.; 2]; size],
             terms: 0,
             limit: options
                 .limits
@@ -30,6 +33,31 @@ impl EventStamp {
                 / 256,
             fault: None,
         }
+    }
+
+    // The event sampler may read a row to stamp another device (CCVS).
+    // Keep its high part current after every addition, but retain the low
+    // part for a later cancelling source or storage contribution.
+    fn accumulate(mut high: Value, low: &mut Value, term: Value) -> Result<Value> {
+        crate::numerics::compensated_add(&mut high, low, term);
+        if *low != 0. {
+            let carry = std::mem::take(low);
+            crate::numerics::compensated_add(&mut high, low, carry);
+        }
+        if high.is_finite() && low.is_finite() {
+            Ok(high)
+        } else {
+            Err(error("nonfinite equation sum"))
+        }
+    }
+
+    pub(super) fn add_time_partial(
+        &mut self,
+        row: usize,
+        previous: Value,
+        term: Value,
+    ) -> Result<Value> {
+        Self::accumulate(previous, &mut self.remainders[row][1], term)
     }
 
     fn validate(&self, size: usize) -> Result<()> {
@@ -91,7 +119,11 @@ impl MatrixStamper for EventStamp {
             self.fault = Some(StampFault::Nonfinite);
             return;
         }
-        match sum([(self.values[row - 1], 1.0), (value, -1.0)].into_iter()) {
+        match Self::accumulate(
+            self.values[row - 1],
+            &mut self.remainders[row - 1][0],
+            -value,
+        ) {
             Ok(total) => self.values[row - 1] = total,
             Err(_) => self.fault = Some(StampFault::Nonfinite),
         }

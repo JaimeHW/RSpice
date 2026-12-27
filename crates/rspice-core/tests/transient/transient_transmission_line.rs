@@ -3,6 +3,27 @@ use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect, TransientCheck
 use rspice_core::netlist::Netlist;
 
 #[test]
+fn matched_line_events_preserve_small_currents_in_both_source_orders() {
+    // A line arrival projects the entire circuit at the event. The
+    // independent and behavioral 100 A cancel, leaving only the ramp.
+    for pair in [
+        "B1 out 0 I=100\nB2 0 out I={1f*(1+time*1e8)}",
+        "B2 0 out I={1f*(1+time*1e8)}\nB1 out 0 I=100",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "line events\nV1 in 0 1\nT1 in 0 far 0 Z0=50 TD=1n\nRL far 0 50\n\
+             I1 0 out 100\n{pair}\nR1 out 0 1e15\n.options gmin=0 abstol=1e-18\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 1e-8, 1e-9).unwrap();
+        let voltage = result.try_voltage_waveform_named("out").unwrap();
+        for (&t, &v) in result.time.iter().zip(voltage) {
+            assert!((v - (1. + t * 1e8)).abs() < 1e-9, "{pair} {t} {v}");
+        }
+    }
+}
+
+#[test]
 fn finite_behavioral_current_controls_drive_the_analytic_delayed_rl_wave() {
     use rspice_core::engine::{TransientCheckpointEncoding, TransientStartupMode};
     let omega = std::f64::consts::TAU * 1e9;
