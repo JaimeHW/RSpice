@@ -459,7 +459,12 @@ impl Bsim3v3Model {
             mtype,
             mob_mod,
             cap_mod,
-            acm_mod,
+            // Xyce 7.10 MOSFET_B3 ignores ACM. Validate the authored
+            // selector above, then use its normal junction geometry.
+            acm_mod: match equation_set {
+                Bsim3v3EquationSet::XyceV322 => 0,
+                Bsim3v3EquationSet::NgspiceV330 => acm_mod,
+            },
             acm_mod_value: val(p, "ACM", 0.0),
             noi_mod,
             nqs_mod,

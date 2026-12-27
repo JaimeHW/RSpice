@@ -1171,20 +1171,24 @@ fn inverter_ac_response_with_capmod0_and_1_runs_natively() {
 
 #[test]
 fn bsim3_acm_selects_the_default_diffusion_squares() {
-    let gain = |acm, squares| {
+    let measure = |engine: &Engine, acm, squares| {
         let net = Netlist::parse(&format!(
             "* AC lead resistance\n.options temp=87\nVd d 0 1\nVg g 0 1.1 AC 1\nVb b 0 -.15\n\
              M1 d g 0 b mx W=10u L=1u {squares}\n\
              .model mx NMOS(level=49 TOX=8n TNOM=27 VTH0=.45 ACM={acm} RSH=20)\n.end"
         ))
         .unwrap();
-        engine().run_ac(&net, &[1e9]).unwrap()[0].currents[0].re
+        engine.run_ac(&net, &[1e9]).unwrap()[0].currents[0].re
     };
     // ngspice 46, b3set.c. A spurious lead isolates ACM=1's large junction charge.
+    let gain = |acm, squares| measure(&engine(), acm, squares);
     assert!((gain(1, "") + 4.49402e-4).abs() < 1e-9);
     assert_eq!(gain(1, ""), gain(1, "NRD=0 NRS=0"));
     assert!(gain(1, "NRD=1 NRS=1").abs() < 1e-6);
     assert_eq!(gain(0, ""), gain(0, "NRD=1 NRS=1"));
+    let xyce = engine_with_dialect(SpiceDialect::Xyce);
+    assert_eq!(measure(&xyce, 1, ""), measure(&xyce, 0, "NRD=1 NRS=1"));
+    assert!((measure(&xyce, 1, "") + 4.41805e-4).abs() < 1e-9);
 }
 
 #[test]
