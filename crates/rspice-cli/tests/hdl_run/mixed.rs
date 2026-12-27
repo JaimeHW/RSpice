@@ -1,7 +1,7 @@
 //! SystemVerilog pin directions, edge effects and resistively loaded outputs.
 use super::{Command, Path, Value, common, fs};
 
-fn cli(dir: &Path, args: &[&str], out: &str) -> Value {
+fn cli(dir: &Path, args: &[&str], out: &str) -> (Value, String) {
     let result = Command::new(env!("CARGO_BIN_EXE_rspice"))
         .current_dir(dir)
         .args(["--isolated", "--quiet"])
@@ -10,10 +10,17 @@ fn cli(dir: &Path, args: &[&str], out: &str) -> Value {
         .output()
         .unwrap();
     common::passed(&result);
-    common::read_json(&dir.join(out))
+    (
+        common::read_json(&dir.join(out)),
+        String::from_utf8(result.stdout).unwrap(),
+    )
 }
 
 fn run(dir: &Path, args: &[&str], out: &str) -> Value {
+    run_logged(dir, args, out).0
+}
+
+fn run_logged(dir: &Path, args: &[&str], out: &str) -> (Value, String) {
     let mut options = vec!["run", "test.cir", "--no-store", "-f", "json"];
     options.extend_from_slice(args);
     cli(dir, &options, out)
@@ -105,7 +112,7 @@ fn typed_dff_pin_directions_and_loaded_waveform() {
             ),
         )
         .unwrap();
-        let interface = cli(&dir, &["compile-va", "dff.sv"], "interface.json");
+        let (interface, _) = cli(&dir, &["compile-va", "dff.sv"], "interface.json");
         let ports = interface["ports"].as_array().unwrap();
         assert_eq!(ports.len(), 3);
         for (port, (name, direction)) in
@@ -245,4 +252,76 @@ Rdst dst 0 1k
         events(&doc, "RISE", &[low, (10000, "one")]);
         events(&doc, "FALL", &[low, (15000, "one")]);
     }
+}
+
+#[test]
+fn one_reported_tick_keeps_both_physical_edges_and_the_timer_across_resume() {
+    let dir = common::test_dir("coarse_grid");
+    fs::write(
+        dir.join("sample.sv"),
+        r#"`timescale 1ns/1ns
+module sampler(input logic adc, output bit q, prior, late, timer);
+    initial #1 begin
+        timer=1;
+        $display("timer %0d %g %b", $time, $abstime*1e12, q);
+    end
+    always_ff @(posedge adc or negedge adc) if ($abstime > 0.0) begin
+        prior <= q;
+        q <= adc;
+        $display("active %0d %g %b%b%b", $time, $abstime*1e12, adc, q, timer);
+    end
+    always @(q) if ($abstime > 0.0) begin
+        late <= q;
+        $display("after %0d %g %b%b%b", $time, $abstime*1e12, adc, q, late);
+    end
+    always @(late) if ($abstime > 0.0)
+        $display("round2 %0d %g %b%b%b", $time, $abstime*1e12, adc, q, late);
+endmodule
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("test.cir"),
+        r#"* Check A/D timing
+.hdl "sample.sv"
+.param vcc=1.8
+Vstim adc 0 PWL(0 0 600p 0 700p 1.8 800p 1.8 900p 0)
+X1 adc q prior late timer sampler
+Rlate late 0 1k
+Rload q 0 1k
+Rpre prior 0 1k
+Rtimer timer 0 1k
+.tran 10p 2n
+.end
+"#,
+    )
+    .unwrap();
+    // Both crossings round to tick 1. Each executes two NBA rounds before
+    // the next physical instant, while the #1 timer stays queued for 1 ns.
+    let (first, early) = run_logged(
+        &dir,
+        &["--tran-stop", "750p", "--checkpoint", "mid.chk"],
+        "first.json",
+    );
+    assert_eq!(
+        early,
+        "active 1 650 100\nafter 1 650 110\nround2 1 650 111\n"
+    );
+    let (last, late) = run_logged(&dir, &["--resume", "mid.chk"], "last.json");
+    assert_eq!(
+        late,
+        "active 1 850 010\nafter 1 850 001\nround2 1 850 000\ntimer 1 1000 0\n"
+    );
+    let rise = &[(0, "zero"), (650, "one")];
+    let fall = &[(750, "one"), (850, "zero")];
+    events(&first, "ADC", rise);
+    events(&last, "ADC", fall);
+    for name in ["Q", "LATE"] {
+        loaded(&first, name, 0.0, rise, 750);
+        loaded(&last, name, 0.0, fall, 2000);
+    }
+    loaded(&first, "PRIOR", 0.0, &[(0, "zero")], 750);
+    loaded(&last, "PRIOR", 0.0, &[(750, "zero"), (850, "one")], 2000);
+    loaded(&first, "TIMER", 0.0, &[(0, "zero")], 750);
+    loaded(&last, "TIMER", 0.0, &[(750, "zero"), (1000, "one")], 2000);
 }

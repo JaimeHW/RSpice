@@ -1445,8 +1445,19 @@ struct MixedState {
     accepted_drive_edge: Option<drive_edges::DriveEdge>,
 }
 
+/// Simultaneous converter decisions publish as one bank. If an independent
+/// crossing shares the instant with feedback, its nearest tick wins over
+/// the endpoint floor, just as an already published later tick does.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ConverterTiming {
+    Quiet,
+    Feedback,
+    Independent,
+}
+
 #[derive(Clone)]
 struct ActiveTrial {
+    converter_timing: ConverterTiming,
     observation_refinement: Option<f64>,
     start_digital: bool,
     /// Whether the discrete half moved something the analog equations read,
@@ -4158,6 +4169,7 @@ impl MixedSignalHost {
             )
         });
         self.trial = Some(ActiveTrial {
+            converter_timing: ConverterTiming::Quiet,
             observation_refinement: None,
             start_digital,
             digital_feedback: false,
@@ -4974,6 +4986,7 @@ impl MixedSignalHost {
                         trial.vectors.adc_decisions[index] = Some(bit);
                         trial.vectors.transition_times[index] = Some(located.time);
                         trial.vectors.adc_moved[index] = true;
+                        trial.converter_timing = ConverterTiming::Independent;
                     }
                     continue;
                 }
@@ -5000,9 +5013,9 @@ impl MixedSignalHost {
             // and for one across an ideal switch's change of state, which
             // steps the analog solution at the endpoint itself: see
             // `ActiveTrial::analog_step`.
-            let carried = digital_feedback
+            let feedback = digital_feedback || scratch.ledger.carries(time_seconds, index);
+            let carried = feedback
                 || analog_step
-                || scratch.ledger.carries(time_seconds, index)
                 || (self.state.started
                     && crossing_below_resolution(
                         self.state.accepted_adc_voltages[index],
@@ -5102,6 +5115,11 @@ impl MixedSignalHost {
                 trial.vectors.adc_decisions[index] = Some(bit);
                 trial.vectors.transition_times[index] = Some(crossing);
                 trial.vectors.adc_moved[index] = true;
+                trial.converter_timing = trial.converter_timing.max(if feedback {
+                    ConverterTiming::Feedback
+                } else {
+                    ConverterTiming::Independent
+                });
             }
         }
         let events_published = self.publish_local_analog_events(circuit_voltages)?;

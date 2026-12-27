@@ -210,6 +210,9 @@ impl StandaloneExecution {
 }
 
 #[cfg(test)]
+mod typed_timing;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

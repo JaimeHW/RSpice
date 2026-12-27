@@ -1036,6 +1036,7 @@ fn settle_lanes(
                 participant.as_deref(),
             );
             moved |= named(host, settled)?;
+            cursor.note_converter_decisions(host);
             if let Some((lower, at)) = host.landed_converter_time() {
                 landing = Some((lower, landing.map_or(at, |(_, previous)| previous.max(at))));
             }

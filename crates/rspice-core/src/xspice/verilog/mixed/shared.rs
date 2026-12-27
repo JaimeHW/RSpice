@@ -1374,6 +1374,7 @@ impl MixedDigitalCoordinator {
         self.views_synced_at_open.0 = self.views_synced.0;
         let rollback = self.digital.clone();
         let cursor = SharedTrialCursor {
+            converter_timing: ConverterTiming::Quiet,
             observers: self.accepted_observers.clone(),
             observation_probes: self.accepted_observation_probes.clone(),
             observation_time: self.accepted_time,
@@ -1412,6 +1413,7 @@ impl MixedDigitalCoordinator {
 #[derive(Clone)]
 #[doc(hidden)]
 pub struct SharedTrialCursor {
+    converter_timing: ConverterTiming,
     observers: Vec<AbsDeltaState>,
     observation_probes: Vec<Option<f64>>,
     observation_time: Option<f64>,
@@ -1704,6 +1706,21 @@ impl DigitalActiveParticipant for CircuitAnalogParticipant<'_, '_> {
 }
 
 impl SharedTrialCursor {
+    /// Collect the cause alongside each instance's physical landing. This is
+    /// part of the existing root pass, so publication needs no second scan.
+    pub(crate) fn note_converter_decisions(&mut self, host: &MixedSignalHost) {
+        if let Some(trial) = &host.trial {
+            self.converter_timing = self.converter_timing.max(trial.converter_timing);
+        }
+    }
+
+    fn converter_tick(&self, resolution: TimeResolution) -> Result<u64, DigitalRunError> {
+        match self.converter_timing {
+            ConverterTiming::Feedback => Ok(self.tick),
+            _ => hdl_tick(self.time, |at| at.nearest_tick(resolution)),
+        }
+    }
+
     /// Whether this trial opened on a tick the shared queue already had work
     /// due at.
     ///
@@ -1841,6 +1858,7 @@ impl MixedDigitalCoordinator {
             let tick = hdl_tick(wake, |at| at.foreign_event_tick(lattice, rule))?
                 .max(cursor.tick)
                 .max(cursor.published_tick);
+            let before = coordinator.digital.external_writes();
             let advanced = settle_endpoint(
                 &mut coordinator.digital,
                 &mut coordinator.spare,
@@ -1850,14 +1868,19 @@ impl MixedDigitalCoordinator {
                 &mut participant,
             );
             advanced.map_err(|error| coordinator.execution_error(error))?;
+            // An idle endpoint probe cannot constrain a later feedback
+            // decision. A foreign model's actual publication can.
+            if coordinator.digital.external_writes() != before {
+                cursor.published_tick = tick;
+            }
         }
         Ok(())
     }
 
     /// Publish newly detected converter inputs through the analog causal lane.
-    /// Immediate threshold consequences are reported on the tick nearest the
-    /// candidate (Verilog-AMS LRM 2.4 section 7.3.6.1), never before one the
-    /// trial has already run. Delayed converter outputs remain queued events.
+    /// Independent crossings use the nearest tick (Verilog-AMS LRM 2.4
+    /// section 7.3.6.1). Feedback uses the endpoint floor. Neither precedes
+    /// an earlier publication. Delayed converter outputs remain queued events.
     #[doc(hidden)]
     pub fn publish_converter_inputs_with(
         &mut self,
@@ -1874,7 +1897,7 @@ impl MixedDigitalCoordinator {
             // all earlier physical events have executed or requested refinement.
             return Ok(());
         }
-        let tick = hdl_tick(cursor.time, |at| at.nearest_tick(self.resolution))?;
+        let tick = cursor.converter_tick(self.resolution)?;
         cursor.published_tick = cursor.published_tick.max(tick);
         let mut participant = CircuitAnalogParticipant {
             hosts,

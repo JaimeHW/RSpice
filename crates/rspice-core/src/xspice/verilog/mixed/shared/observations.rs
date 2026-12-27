@@ -338,7 +338,13 @@ impl MixedDigitalCoordinator {
             }
             let external_due =
                 external_time == Some(time) || (external_endpoint && time == cursor.time);
-            if external_due {
+            let converter_due = external_endpoint
+                && time == cursor.time
+                && cursor.converter_timing != ConverterTiming::Quiet;
+            if converter_due {
+                publication_tick = publication_tick.max(cursor.converter_tick(self.resolution)?);
+            }
+            if external_due && (!converter_due || external_time == Some(time)) {
                 // The dialect's tick for the event, after coincidence
                 // (`Instant::foreign_event_tick`). `time` is the event's own
                 // key here, or the endpoint for an analog input's wake.
