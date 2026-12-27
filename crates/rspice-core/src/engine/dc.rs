@@ -3361,6 +3361,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn changing_a_prepared_bias_retries_links_that_fail_physical_kcl() {
+        // The low-voltage build has no reason to allocate current rows.
+        // Moving the source after that build makes the drops sub-ulp.
+        let deck = Netlist::parse(
+            "prepared bias\nV1 rail 0 1\nV2 in 0 1\nR1 rail x 1\nR2 x y 1\nR3 y z 1\n\
+             B1 z 0 I=1n*V(in)\nB2 z 0 I=100\nI1 0 z 100\n.end",
+        )
+        .unwrap();
+        let timings = std::sync::Arc::new(crate::config::PhaseTimings::default());
+        let engine = Engine::new(crate::engine::SimulationConfig {
+            phase_timings: Some(timings.clone()),
+            ..Default::default()
+        });
+        let mut prepared = PreparedDcCircuit::build(&engine, &deck, &NoAbort).unwrap();
+        assert_eq!(prepared.0.num_branches(), 2);
+        prepared.0.voltage_sources.dc_values[0] = 1e8;
+        let (op, _) = prepared.solve(&engine, &deck, &NoAbort).unwrap();
+        assert_eq!(timings.take().operating_points, 2);
+        assert!((op.branch_current_named("V1").unwrap() + 1e-9).abs() < 1e-13);
+        for name in ["I(R1)", "I(R2)", "I(R3)"] {
+            assert!(
+                (op.try_dc_observable_named(name).unwrap() - 1e-9).abs() < 1e-13,
+                "{name}"
+            );
+        }
+    }
+
     /// QSPICE, LTspice and Xyce hold each `.IC` node through the operating
     /// point. Xyce pins it (AugmentLinSys_IC): 7.10 prints V(m) = 0.3 for the
     /// divider. QSPICE, which the default dialect follows, ties it through

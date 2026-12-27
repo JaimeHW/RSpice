@@ -16,6 +16,15 @@ use crate::{NodeId, SimulationError, Value};
 // of resistance scale and does not rely on a rounded-matrix residual.
 const RELATIVE_CURRENT_ERROR: Value = 1e-6;
 
+// Contacts of a passive component between held terminals.
+const GENERATED: u8 = 1;
+const CURRENT_LOAD: u8 = 2;
+const OTHER_RETURN: u8 = 4;
+const SEEN_LOAD: u8 = 8;
+const FREE_LOAD: u8 = 16;
+const HELD: u8 = 32;
+const LOAD_PATH: u8 = 64;
+
 fn at_risk(strong: Value, weak: Value) -> bool {
     strong * (Value::EPSILON / RELATIVE_CURRENT_ERROR) > weak
 }
@@ -236,12 +245,22 @@ impl CircuitData {
 
     /// Voltage sources tie their terminals into supernodes. Those held
     /// to ground have representative zero and stop weak-load propagation.
-    fn voltage_groups(&self) -> Vec<usize> {
+    fn voltage_groups(&self, contacts: &mut [u8]) -> Vec<usize> {
         let size = self.num_nodes() + 1;
         let mut parents: Vec<usize> = (0..size).collect();
         let mut join = |p: NodeId, n: NodeId| {
             if p < size && n < size {
                 let (p, n) = (root(&mut parents, p), root(&mut parents, n));
+                // Carry a generated voltage through a series meter before
+                // joining grounded supernodes, which can have unrelated drives.
+                if !contacts.is_empty() {
+                    if p == 0 || n == 0 {
+                        contacts[p.max(n)] |= HELD;
+                        return;
+                    }
+                    let flags = contacts[p.max(n)];
+                    contacts[p.min(n)] |= flags & (GENERATED | HELD);
+                }
                 // The smaller root wins, so ground roots its own set.
                 parents[p.max(n)] = p.min(n);
             }
@@ -258,6 +277,16 @@ impl CircuitData {
         }
         for source in &self.behavioral_sources.voltage_sources {
             join(source.node_pos, source.node_neg);
+        }
+        if !contacts.is_empty() {
+            // Every parent precedes its children. Collapse it last.
+            for node in (1..size).rev() {
+                let flags = contacts[root(&mut parents, node)];
+                contacts[node] |= flags & GENERATED;
+                if flags & HELD != 0 {
+                    parents[node] = 0;
+                }
+            }
         }
         parents
     }
@@ -294,7 +323,7 @@ impl CircuitData {
             return Ok(links);
         }
 
-        let mut group = self.voltage_groups();
+        let mut group = self.voltage_groups(&mut []);
         let mut weakest = vec![Value::INFINITY; group.len()];
         let mut connect = |p: usize, n: usize, load: Value| {
             if p == n {
@@ -350,6 +379,160 @@ impl CircuitData {
             }
         }
         Ok(links)
+    }
+
+    fn has_generated_drive(&self) -> bool {
+        !self.vcvs.is_empty()
+            || !self.ccvs.is_empty()
+            || !self.behavioral_sources.voltage_sources.is_empty()
+    }
+
+    // In a current-fed group a controlled voltage can move every node
+    // together without changing a load. A current entering another node can
+    // do the same through a return resistance. Neither common mode is
+    // bounded by the independent voltages. Do not sample a behavioral
+    // program or guess its gain before a transient freezes the layout.
+    fn generated_load_contacts(
+        &self,
+        excitation: Excitation<'_>,
+        local: &[LocalConductance],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<u8>, SimulationError> {
+        let currents = self.current_sources.node_pos.len()
+            + self.cccs.node_pos.len()
+            + self.vccs.len()
+            + self.behavioral_sources.current_sources.len()
+            - local.len();
+        let loads = currents + self.diodes.devices.len();
+        if !matches!(excitation, Excitation::Dc { .. })
+            || loads == 0
+            || (!self.has_generated_drive() && (currents == 0 || loads < 2))
+            || !self
+                .resistors
+                .stamps
+                .iter()
+                .any(|s| s.pp.row != 0 && s.nn.row != 0 && s.pp.row != s.nn.row)
+        {
+            return Ok(Vec::new());
+        }
+        let mut contacts = vec![0; self.num_nodes() + 1];
+        for (kind, positives, negatives) in [
+            (GENERATED, &self.vcvs.node_pos, &self.vcvs.node_neg),
+            (GENERATED, &self.ccvs.node_pos, &self.ccvs.node_neg),
+            (
+                CURRENT_LOAD,
+                &self.current_sources.node_pos,
+                &self.current_sources.node_neg,
+            ),
+            (CURRENT_LOAD, &self.cccs.node_pos, &self.cccs.node_neg),
+        ] {
+            for (i, (&p, &n)) in positives.iter().zip(negatives).enumerate() {
+                if i.is_multiple_of(4096) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if p != n {
+                    contacts[p] |= kind;
+                    contacts[n] |= kind;
+                }
+            }
+        }
+        for source in &self.behavioral_sources.voltage_sources {
+            contacts[source.node_pos] |= GENERATED;
+            contacts[source.node_neg] |= GENERATED;
+        }
+        // Locally controlled conductances are passive paths, not
+        // independent current injections.
+        let g = &self.vccs;
+        let mut local = local.iter().peekable();
+        for (i, (p, n)) in g
+            .node_pos
+            .iter()
+            .copied()
+            .zip(g.node_neg.iter().copied())
+            .chain(
+                self.behavioral_sources
+                    .current_sources
+                    .iter()
+                    .map(|s| (s.node_pos, s.node_neg)),
+            )
+            .enumerate()
+        {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if local.next_if(|link| link.index == i).is_none() && p != n {
+                contacts[p] |= CURRENT_LOAD;
+                contacts[n] |= CURRENT_LOAD;
+            }
+        }
+        // A reverse-biased junction may draw only its leakage. It is
+        // not a guaranteed return at the driven terminal.
+        for d in &self.diodes.devices {
+            contacts[d.node_anode] |= CURRENT_LOAD;
+            contacts[d.node_cathode] |= CURRENT_LOAD;
+        }
+        contacts[0] = OTHER_RETURN;
+        Ok(contacts)
+    }
+
+    // A loaded path can share a divider tap with another, well-driven
+    // network. Stop at the tap, so a small current on one side does not
+    // give every resistor on the other side a branch equation.
+    fn mark_load_paths(
+        &self,
+        contacts: &mut [u8],
+        switches: &[SwitchLink],
+        local: &[LocalConductance],
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let mut path = self.voltage_groups(&mut []);
+        for (node, &flags) in contacts.iter().enumerate() {
+            if flags & OTHER_RETURN != 0 {
+                let owner = root(&mut path, node);
+                path[owner] = 0;
+            }
+        }
+        let mut join = |p, n| {
+            let a = root(&mut path, p);
+            let b = root(&mut path, n);
+            if a != 0 && b != 0 {
+                path[a.max(b)] = a.min(b);
+            }
+        };
+        for (i, r) in self.resistors.stamps.iter().enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            join(r.pp.row, r.nn.row);
+        }
+        for (p, n) in [
+            (
+                &self.resistor_branches.node_pos,
+                &self.resistor_branches.node_neg,
+            ),
+            (&self.inductors.node_pos, &self.inductors.node_neg),
+        ] {
+            for (&p, &n) in p.iter().zip(n) {
+                join(p, n);
+            }
+        }
+        for sw in switches {
+            join(sw.p, sw.n);
+        }
+        for link in local {
+            join(link.p, link.n);
+        }
+        for node in 1..path.len() {
+            let owner = root(&mut path, node);
+            if owner != 0 && contacts[node] & CURRENT_LOAD != 0 {
+                contacts[owner] |= LOAD_PATH;
+            }
+        }
+        for node in 1..path.len() {
+            let flag = contacts[path[node]] & LOAD_PATH;
+            contacts[node] |= flag;
+        }
+        Ok(())
     }
 
     fn has_controlled_loads(&self) -> bool {
@@ -634,20 +817,28 @@ impl CircuitData {
 
         let mut weakest = Vec::new();
         self.weak_current_loads(excitation, local, max, &mut min, &mut weakest, abort)?;
-        if !at_risk(max, min) {
+        let mut contacts = self.generated_load_contacts(excitation, local, abort)?;
+        if contacts.is_empty() && !at_risk(max, min) {
             return Ok(());
         }
         // Elimination carries a weak load through series branches even
         // when each intermediate link is itself well conditioned. Group
         // the passive paths between held nodes. A held voltage supplies
         // its own current, so risks on opposite sides are independent.
-        let mut group = self.voltage_groups();
+        let mut group = self.voltage_groups(&mut contacts);
         weakest.resize(group.len(), Value::INFINITY);
-        let mut join = |p: usize, n: usize| {
+        let mut join = |p: usize, n: usize, resistive: bool| {
             let a = root(&mut group, p);
             let b = root(&mut group, n);
             if a != 0 && b != 0 {
                 group[a.max(b)] = a.min(b);
+            } else if !contacts.is_empty() && a != b {
+                let (held, free) = if a == 0 { (p, n) } else { (n, p) };
+                if contacts[held] & GENERATED != 0 {
+                    contacts[free] |= GENERATED;
+                } else if resistive {
+                    contacts[free] |= OTHER_RETURN;
+                }
             }
         };
         for (i, stamp) in r.stamps.iter().enumerate() {
@@ -657,7 +848,7 @@ impl CircuitData {
             let (p, n) = (stamp.pp.row, stamp.nn.row);
             let g = conductances[i].abs();
             if p != n && g != 0. && g.is_finite() {
-                join(p, n);
+                join(p, n, true);
                 weakest[p] = weakest[p].min(g);
                 weakest[n] = weakest[n].min(g);
             }
@@ -668,20 +859,20 @@ impl CircuitData {
         for (i, &resistance) in branch_resistances.iter().enumerate() {
             let (p, n) = (branches.node_pos[i], branches.node_neg[i]);
             if p != n && resistance.is_finite() {
-                join(p, n);
+                join(p, n, true);
                 let g = resistance.abs().recip();
                 weakest[p] = weakest[p].min(g);
                 weakest[n] = weakest[n].min(g);
             }
         }
         for (&p, &n) in self.inductors.node_pos.iter().zip(&self.inductors.node_neg) {
-            join(p, n);
+            join(p, n, false);
         }
         for sw in switches {
-            join(sw.p, sw.n);
+            join(sw.p, sw.n, false);
         }
         for &LocalConductance { p, n, g, .. } in local {
-            join(p, n);
+            join(p, n, true);
             weakest[p] = weakest[p].min(g.abs());
             weakest[n] = weakest[n].min(g.abs());
         }
@@ -695,6 +886,24 @@ impl CircuitData {
                 weakest[owner] = weakest[owner].min(weakest[node]);
                 if shunt > 0. && self.has_global_shunt_at(node - 1) {
                     weakest[owner] = weakest[owner].min(shunt);
+                    if !contacts.is_empty() {
+                        contacts[node] |= OTHER_RETURN;
+                    }
+                }
+                if !contacts.is_empty() {
+                    let local = contacts[node];
+                    contacts[owner] |= local & GENERATED;
+                    if local & CURRENT_LOAD != 0 {
+                        // Only distinct injection nodes can supply a
+                        // common mode to one another.
+                        if contacts[owner] & SEEN_LOAD != 0 {
+                            contacts[owner] |= GENERATED;
+                        }
+                        contacts[owner] |= SEEN_LOAD;
+                        if local & OTHER_RETURN == 0 {
+                            contacts[owner] |= FREE_LOAD;
+                        }
+                    }
                 }
             }
         }
@@ -706,6 +915,26 @@ impl CircuitData {
                 0
             } else {
                 group[p].max(group[n])
+            }
+        };
+        let driven = |flags: u8| flags & (GENERATED | FREE_LOAD) == (GENERATED | FREE_LOAD);
+        let split = contacts
+            .iter()
+            .enumerate()
+            .any(|(node, flags)| flags & OTHER_RETURN != 0 && driven(contacts[group[node]]));
+        if split {
+            self.mark_load_paths(&mut contacts, switches, local, abort)?;
+        }
+        let load_at = |p: usize, n: usize, load: Value| {
+            let id = owner(p, n);
+            if !contacts.is_empty()
+                && id != 0
+                && driven(contacts[id])
+                && (!split || (contacts[p] | contacts[n]) & LOAD_PATH != 0)
+            {
+                0.
+            } else {
+                load
             }
         };
         weakest[0] = Value::INFINITY;
@@ -733,8 +962,10 @@ impl CircuitData {
             if i.is_multiple_of(1024) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let id = owner(stamp.pp.row, stamp.nn.row);
-            if at_risk(conductances[i].abs(), weakest[id]) && self.can_promote_link(i) {
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            if at_risk(conductances[i].abs(), load_at(p, n, weakest[owner(p, n)]))
+                && self.can_promote_link(i)
+            {
                 promote.push(i);
             }
         }
@@ -744,13 +975,16 @@ impl CircuitData {
                 Some(&(source, next)) if source == i => next,
                 _ => weakest[id],
             };
-            if sw.strong.is_finite() && at_risk(sw.strong, load) {
+            if sw.strong.is_finite() && at_risk(sw.strong, load_at(sw.p, sw.n, load)) {
                 promote.push(r.len() + i);
             }
         }
         let first_source = r.len() + switches.len();
         for (i, link) in local.iter().enumerate() {
-            if at_risk(link.g.abs(), weakest[owner(link.p, link.n)]) {
+            if at_risk(
+                link.g.abs(),
+                load_at(link.p, link.n, weakest[owner(link.p, link.n)]),
+            ) {
                 promote.push(first_source + i);
             }
         }
@@ -793,7 +1027,8 @@ impl CircuitData {
                 || (self.voltage_sources.is_empty()
                     && self.resistor_branches.is_empty()
                     && !self.has_global_shunt()
-                    && !self.has_controlled_loads())
+                    && !self.has_controlled_loads()
+                    && !self.has_generated_drive())
             {
                 return Ok(());
             }

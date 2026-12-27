@@ -104,10 +104,8 @@ impl CircuitData {
         max_unknowns: usize,
         abort: &dyn AbortSignal,
     ) -> Result<Option<DcLinkGroups>, SimulationError> {
-        let generated_drive = !self.vcvs.is_empty()
-            || !self.ccvs.is_empty()
-            || !self.behavioral_sources.voltage_sources.is_empty();
-        if !(self.has_controlled_loads() || (generated_drive && !self.current_sources.is_empty()))
+        if !(self.has_controlled_loads()
+            || (self.has_generated_drive() && !self.current_sources.is_empty()))
             || self.resistors.is_empty()
             || self.hidden_state_count() != 0
         {
@@ -177,7 +175,7 @@ impl DcLinkGroups {
             crate::numerics::compensated_add(sum, correction, i);
             *scale += i.abs();
         };
-        let mut add = |p: usize, n: usize, current: Value| {
+        let mut add = |p: usize, n: usize, current: Value, source: bool| {
             if p == n {
                 return;
             }
@@ -188,13 +186,50 @@ impl DcLinkGroups {
                         accumulate(&mut sums[group], i);
                     }
                     if let Some(nodes) = &mut nodes {
-                        accumulate(&mut nodes[node], i);
+                        let balance = &mut nodes[node];
+                        accumulate(balance, i);
+                        if source {
+                            balance.2 = (balance.0 + balance.1).abs();
+                        }
                     }
                 }
             }
         };
         let voltage = |node: usize| if node == 0 { 0. } else { x[node - 1] };
         let branch = |ordinal: usize| x[c.num_nodes() + ordinal - 1];
+        // Accumulate the current sources first. A node's relative scale
+        // starts with their net load: two opposing 100 A sources cannot
+        // justify losing the entire 1 nA that its link has to carry.
+        let i = &c.current_sources;
+        for (k, &amps) in i.dc_values.iter().enumerate() {
+            add(i.node_pos[k], i.node_neg[k], amps, true);
+        }
+        let g = &c.vccs;
+        for (k, &gm) in g.transconductances.iter().enumerate() {
+            add(
+                g.node_pos[k],
+                g.node_neg[k],
+                gm * (voltage(g.ctrl_pos[k]) - voltage(g.ctrl_neg[k])),
+                true,
+            );
+        }
+        let f = &c.cccs;
+        for (k, &gain) in f.gains.iter().enumerate() {
+            add(
+                f.node_pos[k],
+                f.node_neg[k],
+                gain * branch(f.ctrl_branch[k]),
+                true,
+            );
+        }
+        for source in &c.behavioral_sources.current_sources {
+            let amps = source
+                .clone()
+                .evaluate(x, 0.)
+                .map_err(|e| SimulationError::Circuit(e.to_string()))?;
+            add(source.node_pos, source.node_neg, amps, true);
+        }
+        let mut add = |p, n, current| add(p, n, current, false);
         let r = &c.resistors;
         for (i, s) in r.stamps.iter().enumerate() {
             let (p, n) = (s.pp.row, s.nn.row);
@@ -224,39 +259,12 @@ impl DcLinkGroups {
                 diode.stamped_conduction_current(voltage(p) - voltage(n)),
             );
         }
-        let i = &c.current_sources;
-        for (k, &amps) in i.dc_values.iter().enumerate() {
-            add(i.node_pos[k], i.node_neg[k], amps);
-        }
-        let g = &c.vccs;
-        for (k, &gm) in g.transconductances.iter().enumerate() {
-            add(
-                g.node_pos[k],
-                g.node_neg[k],
-                gm * (voltage(g.ctrl_pos[k]) - voltage(g.ctrl_neg[k])),
-            );
-        }
-        let f = &c.cccs;
-        for (k, &gain) in f.gains.iter().enumerate() {
-            add(
-                f.node_pos[k],
-                f.node_neg[k],
-                gain * branch(f.ctrl_branch[k]),
-            );
-        }
         for source in &c.behavioral_sources.voltage_sources {
             add(
                 source.node_pos,
                 source.node_neg,
                 branch(source.branch_ordinal),
             );
-        }
-        for source in &c.behavioral_sources.current_sources {
-            let amps = source
-                .clone()
-                .evaluate(x, 0.)
-                .map_err(|e| SimulationError::Circuit(e.to_string()))?;
-            add(source.node_pos, source.node_neg, amps);
         }
         if c.has_global_shunt() {
             for n in 1..=c.num_nodes() {

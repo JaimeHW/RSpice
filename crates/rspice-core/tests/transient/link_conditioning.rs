@@ -612,33 +612,120 @@ fn dependent_loads_preserve_current_balance_across_a_strong_link() {
 
 #[test]
 fn a_generated_common_mode_cannot_hide_behavioral_current_across_a_chain() {
+    // A reverse-biased junction is not a guaranteed passive return.
+    let divider = "R6 in sense 1k\nR7 sense 0 1k\nE1 rail 0 sense 0 200Meg";
     for sign in [-1., 1.] {
-        let deck = Netlist::parse(&format!(
-            "* amplified common mode\nV1 in 0 {sign}\nE1 rail 0 in 0 100Meg\n\
+        let reverse = if sign > 0. { "0 z" } else { "z 0" };
+        let clamp = format!("{divider}\nD1 {reverse} dm\n.model dm D(Is=1e-20)\n.options gmin=0");
+        for driver in ["E1 rail 0 in 0 100Meg", divider, clamp.as_str()] {
+            let deck = Netlist::parse(&format!(
+                "* amplified common mode\nV1 in 0 {sign}\n{driver}\n\
              R1 rail x 1\nR2 x y 1\nR3 y z 1\nB1 z 0 I=1n*V(in)\n\
              V2 other 0 5\nR4 other foo 1\nR5 foo 0 1\n.op\n.end"
+            ))
+            .unwrap();
+            let timings = std::sync::Arc::new(rspice_core::config::PhaseTimings::default());
+            let engine = Engine::new(rspice_core::engine::SimulationConfig {
+                phase_timings: Some(timings.clone()),
+                ..Default::default()
+            });
+            let op = engine.run_dc_op(&deck).unwrap();
+            assert_eq!(timings.take().operating_points, 1);
+            let delivered = op.branch_current_named("E1").unwrap();
+            assert!(
+                (delivered + sign * 1e-9).abs() < 1e-13,
+                "group KCL failed, I(E1)={delivered:e}"
+            );
+            for name in ["R1", "R2", "R3"] {
+                assert!(
+                    (op.try_dc_observable_named(&format!("I({name})")).unwrap() + delivered).abs()
+                        < 1e-13,
+                    "{name}"
+                );
+            }
+            assert!(op.branch_current_named("R4").is_none());
+        }
+    }
+}
+
+#[test]
+fn ordinary_voltage_dividers_and_unrelated_current_loads_keep_nodal_resistors() {
+    let deck = Netlist::parse(
+        "groups\nV1 in 0 1\nE1 rail 0 in 0 1\nR1 rail p 1k\nR2 p 0 1k\nI1 p 0 1n\n\
+         R3 in q 1k\nI2 q 0 1n\n.end",
+    )
+    .unwrap();
+    assert_eq!(
+        Engine::default()
+            .build_circuit(&deck)
+            .unwrap()
+            .num_branches(),
+        2
+    );
+}
+
+#[test]
+fn a_driven_voltage_gain_preserves_link_currents_through_a_ramp() {
+    // There is no high DC bias or AC magnitude in these decks. The
+    // waveforms alone must qualify the links before the transient starts.
+    for drive in ["V1 in 0 PWL(0 0 1u 1)", "V1 0 in PWL(0 0 1u -1)"] {
+        for gain in [
+            "E1 rail 0 0 in -100Meg",
+            "E1 high 0 in 0 100Meg\nVM high rail 0",
+            "B2 rail 0 V=100Meg*V(in)",
+            "B2 rail 0 V={100Meg*V(in)^2}",
+            "B2 rail 0 V={1e14*time}",
+            "RD1 in d 1k\nRD2 d 0 1k\nE1 rail 0 d 0 200Meg",
+            "E1 rail 0 in 0 100Meg\nD1 0 z dm\n.model dm D(Is=1e-20)\n.options gmin=0",
+            "G1 0 rail in 0 100Meg\nRg rail 0 1",
+        ] {
+            let deck = Netlist::parse(&format!(
+                "generated ramp\n{drive}\n{gain}\nR1 rail x 1\nR2 x z 1\nB1 z 0 I=1n*V(in)\n.end"
+            ))
+            .unwrap();
+            let run = Engine::default().run_tran(&deck, 1e-6, 50e-9).unwrap();
+            for link in ["R1", "R2"] {
+                let current = run.try_branch_current_waveform_named(link).unwrap();
+                for (&t, &value) in run.time.iter().zip(current) {
+                    assert!(
+                        (value - 1e-3 * t).abs() < 1e-13,
+                        "{drive} {gain} {link} {t} {value}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_grounded_divider_still_supplies_a_weak_load_at_the_end_of_a_chain() {
+    for source in [
+        "E1 rail 0 in 0 100Meg",
+        "G1 0 rail in 0 100Meg\nR0 rail 0 1",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "loaded tap\nV1 in 0 PWL(0 0 1u 1)\n{source}\n\
+             R1 rail x 1\nR2 x y 1\nR3 y z 1\nR4 x 0 1\nB1 z 0 I=1n*V(in)\n\
+             R5 x a 1k\nR6 a b 1k\nR7 b 0 1k\n.end"
         ))
         .unwrap();
-        let timings = std::sync::Arc::new(rspice_core::config::PhaseTimings::default());
-        let engine = Engine::new(rspice_core::engine::SimulationConfig {
-            phase_timings: Some(timings.clone()),
-            ..Default::default()
-        });
-        let op = engine.run_dc_op(&deck).unwrap();
-        assert_eq!(timings.take().operating_points, 2);
-        let delivered = op.branch_current_named("E1").unwrap();
-        assert!(
-            (delivered + sign * 1e-9).abs() < 1e-13,
-            "group KCL failed, I(E1)={delivered:e}"
+        let engine = Engine::default();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        // The ordinary divider arms do not need branch rows.
+        assert_eq!(
+            circuit.num_branches(),
+            if source.starts_with('E') { 4 } else { 3 }
         );
-        for name in ["R1", "R2", "R3"] {
-            assert!(
-                (op.try_dc_observable_named(&format!("I({name})")).unwrap() + delivered).abs()
-                    < 1e-13,
-                "{name}"
-            );
+        let trace = engine.run_tran(&deck, 1e-6, 50e-9).unwrap();
+        for link in ["R2", "R3"] {
+            let current = trace.try_branch_current_waveform_named(link).unwrap();
+            for (&t, &value) in trace.time.iter().zip(current) {
+                assert!(
+                    (value - 1e-3 * t).abs() < 1e-13,
+                    "{source} {link} {t} {value}"
+                );
+            }
         }
-        assert!(op.branch_current_named("R4").is_none());
     }
 }
 
@@ -662,8 +749,31 @@ fn a_circulating_load_is_visible_even_when_the_group_draws_no_current() {
 }
 
 #[test]
+fn opposing_sources_do_not_hide_circulating_link_current() {
+    for pair in ["B2 z x I=100\nI1 x z 100", "I1 z x 100\nB2 x z I=100"] {
+        let deck = Netlist::parse(&format!(
+            "net load\nV1 in 0 1\nRD1 in d 1k\nRD2 d 0 1k\nE1 rail 0 d 0 200Meg\n\
+             R1 rail x 1\nR2 x y 1\nR3 y z 1\nB1 z x I=1n*V(in)\n{pair}\n\
+             D1 0 z dm\n.model dm D(Is=1e-20)\n.options gmin=0\n.end"
+        ))
+        .unwrap();
+        let point = Engine::default().run_dc_op(&deck).unwrap();
+        assert!(point.branch_current_named("E1").unwrap().abs() < 1e-13);
+        for link in ["I(R2)", "I(R3)"] {
+            let current = point.try_dc_observable_named(link).unwrap();
+            assert!((current - 1e-9).abs() < 1e-13, "{pair} {link} {current}");
+        }
+    }
+}
+
+#[test]
 fn dc_reconditioning_keeps_the_sweep_layout_and_both_current_controls() {
-    for driver in ["E1 rail 0 in 0 100Meg", "B2 rail 0 V=100Meg*V(in)"] {
+    for driver in [
+        "E1 rail 0 in 0 100Meg",
+        "B2 rail 0 V=100Meg*V(in)",
+        "E1 rail 0 d 0 200Meg\nRD1 in d 1k\nRD2 d 0 1k\nD1 0 z dm\n.model dm D(Is=1e-20)\n.options gmin=0",
+        "B2 rail 0 V=200Meg*V(d)\nRD1 in d 1k\nRD2 d 0 1k\nD1 0 z dm\n.model dm D(Is=1e-20)\n.options gmin=0",
+    ] {
         let source = driver.split_whitespace().next().unwrap();
         let deck = Netlist::parse(&format!(
             "* late generated common mode\nV1 in 0 0\n{driver}\n\
