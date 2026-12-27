@@ -8,14 +8,15 @@
 use std::path::{Path, PathBuf};
 
 use crate::simulation::controller::test_execution::{
-    run_generated_batch_within, run_manual_batch_at_within,
+    run_batch_session, run_generated_batch_within, run_manual_batch_at_within,
 };
 use crate::simulation::controller::test_host::RunTestHost;
+use crate::simulation::controller::{PreflightVerdict, SimulationController};
 use crate::simulation::plan::connect_rules::ConnectRuleColumn;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
 use crate::state::{
     Cell, CellViewRef, ComponentType, Library, Point, ProjectSourceBundle, ProjectSourceOwner,
-    SimulationRun, View, ViewType,
+    SimulationRun, SimulationRunIntent, View, ViewType,
 };
 use rspice_app_state::workbench::app_state::model::{
     InstanceRule, apply_compiled_interface, compile_project_bundle_receipt,
@@ -29,6 +30,7 @@ mod c02;
 mod c04;
 mod c06;
 mod c12;
+mod sv_pwm;
 
 /// A corpus file, by its path under `tests/mixed-corpus`.
 fn corpus(relative: &str) -> PathBuf {
@@ -126,6 +128,22 @@ impl Drawing {
     /// project source, compiled, with the interface and the symbol Compile
     /// gives it.
     fn source_view(&mut self, cell: &str, view_type: ViewType, file: &str) -> CellViewRef {
+        let root = Path::new(file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a file name");
+        self.compile_view(cell, view_type, root, &corpus_text(file), &[])
+    }
+
+    fn compile_view(
+        &mut self,
+        cell: &str,
+        view_type: ViewType,
+        root: &str,
+        source: &str,
+        headers: &[(&str, &str)],
+    ) -> CellViewRef {
+        use crate::state::{ProjectSourceDependency, ProjectSourceFile};
         let reference = CellViewRef::new(self.library, cell, view_type.display_name());
         let mut view = View::new(view_type.display_name(), view_type);
         view.metadata
@@ -138,16 +156,16 @@ impl Drawing {
             .get_library_mut(self.library)
             .expect("the library")
             .add_cell(library_cell);
-        let root = Path::new(file)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .expect("a file name");
         let bundle = ProjectSourceBundle::try_new(
             ProjectSourceOwner::cell_view(reference.clone()),
             root,
-            corpus_text(file),
-            [],
-            [],
+            source,
+            headers
+                .iter()
+                .map(|&(path, contents)| ProjectSourceFile::try_new(path, contents).unwrap()),
+            headers
+                .iter()
+                .map(|&(path, _)| ProjectSourceDependency::try_new(root, path).unwrap()),
         )
         .expect("a cell-view source");
         let project = model.workspace.content.project.id();
@@ -807,11 +825,8 @@ fn held_at(run: &SimulationRun, name: &str, time: f64) -> f64 {
         .unwrap_or_else(|| panic!("no {name} in the run"));
     let index = wave
         .x
-        .samples(..)
-        .enumerate()
-        .filter(|(_, t)| *t <= time)
-        .last()
-        .map(|(index, _)| index)
+        .partition_point(|t| t <= time)
+        .checked_sub(1)
         .expect("a sample at or before the time");
     wave.y.sample(index).expect("a sample at the index")
 }
@@ -848,6 +863,89 @@ fn deck_route(relative: &str, tran: (&str, &str)) -> SimulationRun {
 /// Run a project through the controller, as Run does.
 fn design_route(state: RunTestHost) -> SimulationRun {
     run_generated_batch_within(state, SimulationRunLifecycle::Completed, RUN_LIMIT)
+}
+
+/// See the engine's actual converter bindings and any refusals before
+/// dispatch. A prepared deck can still be refused by the engine.
+fn check_deck(state: &mut RunTestHost) -> (SimulationController, PreflightVerdict) {
+    state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    state.sync_active_schematic_to_workspace();
+    let checks = state.run_active_design_checks().unwrap();
+    assert!(!checks.has_errors(), "{checks:?}");
+    let mut controller = SimulationController::new();
+    controller.start_preflight(state).unwrap();
+    let deadline = std::time::Instant::now() + RUN_LIMIT;
+    loop {
+        if let Some(outcome) = controller.poll_preflight(state) {
+            assert!(outcome.current && outcome.inputs_stand);
+            return (controller, outcome.verdict);
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Every conductor meets a converter of its own in the correct direction.
+/// Both drawings label each pin with its own name.
+fn run_with_bridges(state: &mut RunTestHost, inputs: &[&str], outputs: &[&str]) -> SimulationRun {
+    let (controller, verdict) = check_deck(state);
+    let PreflightVerdict::Checked {
+        refusals,
+        converters,
+        ..
+    } = verdict
+    else {
+        panic!("{verdict:?}");
+    };
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let [set] = converters.as_slice() else {
+        panic!("{converters:?}")
+    };
+    assert_eq!(set.converters.len(), inputs.len() + outputs.len());
+    for (ports, module) in [(inputs, "a2d"), (outputs, "d2a")] {
+        for pin in ports {
+            let net = pin.replace('[', "#").replace(']', "");
+            assert!(
+                set.converters.iter().any(|c| {
+                    c.module == module
+                        && c.boundary.eq_ignore_ascii_case(&net)
+                        && c.port
+                            .as_deref()
+                            .and_then(|p| p.rsplit('.').next())
+                            .is_some_and(|p| p.eq_ignore_ascii_case(pin))
+                }),
+                "missing {pin} {module}: {set:?}"
+            );
+        }
+    }
+    run_batch_session(
+        state,
+        controller,
+        SimulationRunLifecycle::Completed,
+        RUN_LIMIT,
+    )
+}
+
+/// Exercise Save *after* publication, so retained evidence can never stand
+/// in for a fresh job when the reopened project runs.
+fn run_reopen_rerun(
+    mut state: RunTestHost,
+    name: &str,
+    inputs: &[&str],
+    outputs: &[&str],
+    verify: impl Fn(&SimulationRun),
+) {
+    let original = run_with_bridges(&mut state, inputs, outputs);
+    verify(&original);
+    let mut reopened = save_and_reopen(&state, name);
+    drop(state);
+    let fresh = run_with_bridges(&mut reopened, inputs, outputs);
+    assert!(original.job_id.is_some() && fresh.job_id.is_some());
+    assert_ne!(original.job_id, fresh.job_id);
+    assert_ne!(original.run_id, fresh.run_id);
+    assert_ne!(original.dataset_id, fresh.dataset_id);
+    verify(&fresh);
+    assert_eq!(digest(&original), digest(&fresh));
 }
 
 /// How long one exit run may take before it is taken to have hung: a whole

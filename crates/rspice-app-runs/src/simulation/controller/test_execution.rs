@@ -400,7 +400,7 @@ fn run_batch(
 
 /// Run the batch `controller` prepared to its end on `state`, whichever
 /// host it is, and check what it retained.
-fn run_batch_session(
+pub(crate) fn run_batch_session(
     state: &mut impl RunHost,
     mut controller: SimulationController,
     expected_lifecycle: SimulationRunLifecycle,
