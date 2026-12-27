@@ -1,4 +1,4 @@
-//! Two packed dimensions are contiguous, with the rightmost dimension
+//! Packed dimensions are contiguous, with the rightmost dimension
 //! varying fastest. Rewrite a row to an unsigned indexed part-select on
 //! one flat vector. This preserves one driver, one event identity and the
 //! existing four-state arithmetic, including X/Z rows and dynamic writes.
@@ -7,9 +7,36 @@ use super::*;
 use crate::semantic::{DigitalConstants, MAX_DIGITAL_VECTOR_WIDTH, VectorBounds};
 
 #[derive(Clone, Copy)]
+struct Axis {
+    range: VectorBounds,
+    stride: u32,
+}
+
+#[derive(Clone)]
 pub(super) struct Shape {
-    pub(super) rows: VectorBounds,
-    pub(super) columns: VectorBounds,
+    axes: std::sync::Arc<[Axis]>,
+    unpacked: usize,
+    two_state: bool,
+}
+
+impl Shape {
+    pub(super) fn pair(rows: VectorBounds, columns: VectorBounds) -> Self {
+        Self {
+            axes: [
+                Axis {
+                    range: rows,
+                    stride: columns.width(),
+                },
+                Axis {
+                    range: columns,
+                    stride: 1,
+                },
+            ]
+            .into(),
+            unpacked: 0,
+            two_state: false,
+        }
+    }
 }
 
 fn integer(value: i64, span: Span) -> Expression {
@@ -32,7 +59,7 @@ fn binary(op: BinaryOp, left: Expression, right: Expression, span: Span) -> Expr
 fn error(span: Span, found: &str) -> ParseError {
     ParseError::new(
         ParseErrorKind::UnsupportedConstruct {
-            context: "two-dimensional packed data".into(),
+            context: "multidimensional packed data".into(),
             found: found.into(),
         },
         span,
@@ -73,42 +100,52 @@ pub(super) fn flatten(
     let nets = module
         .digital_nets
         .iter_mut()
-        .map(|decl| (&decl.items, &mut decl.range));
+        .map(|decl| (&decl.items, &mut decl.range, false));
     let vars = module
         .digital_variables
         .iter_mut()
-        .map(|decl| (&decl.items, &mut decl.range));
-    for (items, range) in nets.chain(vars) {
+        .map(|decl| (&decl.items, &mut decl.range, decl.kind.is_two_state()));
+    for (items, range, two_state) in nets.chain(vars) {
         let Some(inner) = items.first().and_then(|item| packed.get(&item.name)) else {
             continue;
         };
         let Some(outer) = range else {
-            return Err(error(inner.span, "missing outer packed range"));
+            return Err(error(inner[0].span, "missing outer packed range"));
         };
-        let shape = Shape {
-            rows: bounds(outer)?,
-            columns: bounds(inner)?,
-        };
-        let Some(width) = shape
-            .rows
-            .width()
-            .checked_mul(shape.columns.width())
-            .filter(|n| *n <= MAX_DIGITAL_VECTOR_WIDTH)
-        else {
-            return Err(error(
-                outer.span,
-                "packed dimensions exceed the vector width limit",
-            ));
-        };
+        let mut axes = Vec::with_capacity(inner.len() + 1);
+        let mut width = 1u32;
+        for dim in inner.iter().rev().chain(std::iter::once(&*outer)) {
+            let range = bounds(dim)?;
+            axes.push(Axis {
+                range,
+                stride: width,
+            });
+            width = width
+                .checked_mul(range.width())
+                .filter(|&w| w <= MAX_DIGITAL_VECTOR_WIDTH)
+                .ok_or_else(|| {
+                    error(dim.span, "packed dimensions exceed the vector width limit")
+                })?;
+        }
+        axes.reverse();
+        let axes: std::sync::Arc<[Axis]> = axes.into();
         outer.msb = integer(i64::from(width) - 1, outer.span);
         outer.lsb = integer(0, outer.span);
         for item in items {
-            shapes.insert(item.name.clone(), shape);
+            shapes.insert(
+                item.name.clone(),
+                Shape {
+                    axes: axes.clone(),
+                    unpacked: item.dimensions.len(),
+                    two_state,
+                },
+            );
         }
     }
     Ok(shapes)
 }
 
+#[derive(Clone, Copy)]
 enum Selection<'a> {
     Row(&'a Expression),
     Part(&'a Expression, &'a Expression),
@@ -116,7 +153,64 @@ enum Selection<'a> {
     Column(&'a ArraySelectExpr),
 }
 
+impl Selection<'_> {
+    fn depth(self) -> usize {
+        match self {
+            Self::Row(_) | Self::Part(_, _) => 1,
+            Self::Column(s) => 2 + s.additional_indices.len(),
+            Self::Indexed(s) => 1 + s.indices.len(),
+        }
+    }
+    fn single(self) -> bool {
+        matches!(self, Self::Row(_))
+            || matches!(self,Self::Column(s) if matches!(s.select,PackedSelect::Bit(_)))
+    }
+}
+
 impl Unroller<'_> {
+    /// A selected subarray still has its declared inner axes. The flattened
+    /// storage expression would lose these and present a normalized vector.
+    pub(super) fn flatten_query(&self, function: &mut SystemFunction) {
+        if ArrayQuery::from_name(&function.name).is_none() {
+            return;
+        }
+        let Some(operand) = function.args.first_mut() else {
+            return;
+        };
+        let (name, depth) = match &*operand {
+            Expression::ArrayAccess(a) => (&a.array, 1),
+            Expression::Digital(DigitalExpr::ArraySelect(a))
+                if matches!(a.select, PackedSelect::Bit(_)) =>
+            {
+                (&a.name, 2 + a.additional_indices.len())
+            }
+            _ => return,
+        };
+        let Some(shape) = self.packed.get(name) else {
+            return;
+        };
+        if depth <= shape.unpacked {
+            return;
+        }
+        let Some(rest) = shape.axes.get(depth - shape.unpacked..) else {
+            return;
+        };
+        let span = operand.span();
+        // Keep the actual expression for name, rank and selector checks;
+        // an unevaluated query must still diagnose an undeclared subscript.
+        let mut args = Vec::with_capacity(1 + 2 * rest.len());
+        args.push(std::mem::replace(operand, integer(0, span)));
+        args.extend(
+            rest.iter()
+                .flat_map(|axis| [integer(axis.range.msb, span), integer(axis.range.lsb, span)]),
+        );
+        *operand = Expression::SystemFunction(SystemFunction {
+            name: PACKED_SUBARRAY.into(),
+            args,
+            span,
+        });
+    }
+
     pub(super) fn flatten_read(&self, expression: &mut Expression) {
         let span = expression.span();
         let (name, selection) = match expression {
@@ -133,7 +227,21 @@ impl Unroller<'_> {
             _ => return,
         };
         if let Some(target) = self.flatten_selection(name, selection, span) {
-            *expression = Parser::lvalue_as_expression(&target);
+            let shape = &self.packed[name];
+            let bit = shape.two_state
+                && selection.single()
+                && selection.depth() == shape.unpacked + shape.axes.len();
+            let read = Parser::lvalue_as_expression(&target);
+            *expression = if bit {
+                Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
+                    target: IntegralCastTarget::Integral(SvIntegralType::Bit),
+                    signing: None,
+                    operand: Box::new(read),
+                    span,
+                }))
+            } else {
+                read
+            };
         }
     }
 
@@ -158,6 +266,9 @@ impl Unroller<'_> {
         span: Span,
     ) -> Option<DigitalLValue> {
         let shape = self.packed.get(name)?;
+        if selection.depth() <= shape.unpacked && selection.single() {
+            return None;
+        }
         let bound = |value: &Expression| bound(value, &self.constants, self.time_scale);
         match shape.selection(name, selection, span, bound) {
             Ok(value) => Some(value),
@@ -191,6 +302,50 @@ fn check_direction(
     Ok(())
 }
 
+// A dynamic index must be checked in the coordinate system where it
+// was written. Clipping the final flat vector would allow an invalid
+// inner coordinate to select a bit of the next row.
+impl Axis {
+    fn displacement(self, index: &Expression, span: Span) -> Expression {
+        let range = self.range;
+        let coordinate = Expression::SystemFunction(SystemFunction {
+            name: PACKED_AXIS_INDEX.into(),
+            args: vec![
+                index.clone(),
+                integer(range.msb, span),
+                integer(range.lsb, span),
+            ],
+            span,
+        });
+        let normalized = if range.msb >= range.lsb {
+            coordinate
+        } else {
+            binary(
+                BinaryOp::Sub,
+                integer(i64::from(range.width() - 1), span),
+                coordinate,
+                span,
+            )
+        };
+        if self.stride == 1 {
+            normalized
+        } else {
+            binary(
+                BinaryOp::Mul,
+                normalized,
+                integer(i64::from(self.stride), span),
+                span,
+            )
+        }
+    }
+}
+
+enum Tail<'a> {
+    One(&'a Expression),
+    Part(&'a Expression, &'a Expression),
+    Indexed(&'a IndexedPartSelectExpr),
+}
+
 impl Shape {
     fn selection(
         &self,
@@ -199,103 +354,160 @@ impl Shape {
         span: Span,
         bound: impl Fn(&Expression) -> Result<i64, ParseError>,
     ) -> Result<DigitalLValue, ParseError> {
-        let stride = i64::from(self.columns.width());
-        let descending = self.rows.msb >= self.rows.lsb;
-        let (index, offset, width) = match selection {
-            Selection::Row(index) => (index, 0, stride),
-            Selection::Part(msb, lsb) => {
-                let first = bound(msb)?;
-                let last = bound(lsb)?;
-                check_direction(name, self.rows, first, last, span)?;
-                let count = first.abs_diff(last);
-                if count >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
-                    return Err(error(span, "row selection exceeds the vector width limit"));
+        let mut coordinates = Vec::new();
+        let tail = match selection {
+            Selection::Row(x) => Tail::One(x),
+            Selection::Part(a, b) => Tail::Part(a, b),
+            Selection::Column(s) => {
+                coordinates.push(s.index.as_ref());
+                coordinates.extend(s.additional_indices.iter());
+                match &s.select {
+                    PackedSelect::Bit(bit) => Tail::One(bit),
+                    PackedSelect::Part { msb, lsb } => Tail::Part(msb, lsb),
                 }
-                (lsb, 0, (count as i64 + 1) * stride)
             }
-            Selection::Indexed(select) if select.indices.is_empty() => {
-                let n = bound(&select.width)?;
-                if !(1..=i64::from(MAX_DIGITAL_VECTOR_WIDTH)).contains(&n) {
-                    return Err(error(span, "invalid number of rows in indexed part-select"));
-                }
-                let offset = if select.ascending == descending {
-                    0
-                } else {
-                    (1 - n) * stride
-                };
-                (&*select.base, offset, n * stride)
-            }
-            Selection::Column(select) if select.additional_indices.is_empty() => {
-                let (first, last) = match &select.select {
-                    PackedSelect::Bit(bit) => {
-                        let bit = bound(bit)?;
-                        (bit, bit)
-                    }
-                    PackedSelect::Part { msb, lsb } => (bound(msb)?, bound(lsb)?),
-                };
-                check_direction(name, self.columns, first, last, span)?;
-                if !self.columns.contains(first) || !self.columns.contains(last) {
-                    return Err(error(
-                        span,
-                        "column selection must lie within the declared range",
-                    ));
-                }
-                (
-                    &*select.index,
-                    self.columns.position_of(last),
-                    first.abs_diff(last) as i64 + 1,
-                )
-            }
-            _ => {
-                return Err(error(
-                    span,
-                    "expected a row, row slice, or constant column in one row",
-                ));
+            Selection::Indexed(s) => {
+                coordinates.extend(s.indices.iter());
+                Tail::Indexed(s)
             }
         };
-        if width > i64::from(MAX_DIGITAL_VECTOR_WIDTH) {
-            return Err(error(span, "row selection exceeds the vector width limit"));
-        }
-        // Static selectors stay constants for the net-driver planner.
-        // A dynamic index must retain its original arithmetic context
-        // and signedness, before the stride calculation gets a wider one.
-        if let Ok(index) = bound(index) {
-            let row = if descending {
-                i128::from(index) - i128::from(self.rows.lsb)
+        let Some(packed) = coordinates.get(self.unpacked..) else {
+            return Err(error(
+                span,
+                "a packed slice must follow all unpacked coordinates",
+            ));
+        };
+        let Some(&axis) = self.axes.get(packed.len()) else {
+            return Err(error(span, "too many packed coordinates"));
+        };
+        let indices = coordinates[..self.unpacked]
+            .iter()
+            .map(|x| (*x).clone())
+            .collect::<Vec<_>>();
+        let range = axis.range;
+        let stride = i64::from(axis.stride);
+        let (last, count, ascending) = match tail {
+            Tail::One(index) => (index, 1, true),
+            Tail::Part(a, b) => {
+                let (left, right) = (bound(a)?, bound(b)?);
+                check_direction(name, range, left, right, span)?;
+                let diff = left.abs_diff(right);
+                if diff >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
+                    return Err(error(span, "slice exceeds the vector width limit"));
+                }
+                (b, diff as i64 + 1, left >= right)
+            }
+            Tail::Indexed(s) => (s.base.as_ref(), bound(&s.width)?, s.ascending),
+        };
+        let width = count
+            .checked_mul(stride)
+            .filter(|n| (1..=i64::from(MAX_DIGITAL_VECTOR_WIDTH)).contains(n))
+            .ok_or_else(|| error(span, "invalid width of a packed slice"))?;
+        let mut fixed = 0i64;
+        let mut terms = Vec::new();
+        for (&coordinate, &dim) in packed.iter().zip(self.axes.iter()) {
+            if let Ok(n) = bound(coordinate)
+                && dim.range.contains(n)
+            {
+                fixed += dim.range.position_of(n) * i64::from(dim.stride);
             } else {
-                i128::from(self.rows.lsb) - i128::from(index)
+                terms.push(dim.displacement(coordinate, span));
+            }
+        }
+        // Keep the generated tree logarithmic for high-rank arrays. A long
+        // left-associated sum would make subsequent AST walks recursive in rank.
+        let mut dynamic = if terms.is_empty() {
+            None
+        } else {
+            fn sum(
+                terms: &mut impl Iterator<Item = Expression>,
+                count: usize,
+                span: Span,
+            ) -> Expression {
+                if count == 1 {
+                    return terms.next().unwrap();
+                }
+                let left = sum(terms, count / 2, span);
+                let right = sum(terms, count - count / 2, span);
+                binary(BinaryOp::Add, left, right, span)
+            }
+            let count = terms.len();
+            Some(sum(&mut terms.into_iter(), count, span))
+        };
+        let mut member = None;
+        let descending = range.msb >= range.lsb;
+        let adjustment = if ascending == descending {
+            0
+        } else {
+            stride - width
+        };
+        let known = bound(last).ok();
+        let offset = known
+            .and_then(|start| range.position_of(start).checked_mul(stride))
+            .and_then(|position| position.checked_add(adjustment));
+        let extent = i64::from(range.width()) * stride;
+        if let Some(offset) = offset.filter(|&p| p >= 0 && p <= extent - width) {
+            fixed += offset;
+        } else if count == 1 {
+            let displacement = axis.displacement(last, span);
+            dynamic = Some(match dynamic {
+                Some(old) => binary(BinaryOp::Add, old, displacement, span),
+                None => displacement,
+            });
+        } else {
+            if dynamic.is_some() {
+                return Err(error(
+                    span,
+                    "a potentially clipped slice inside a dynamic packed row",
+                ));
+            }
+            // A varying inner slice is clipped to this contiguous subarray.
+            // Its base remains signed so negative indices can overlap bit zero.
+            if !packed.is_empty() {
+                member = Some(Box::new(IndexedPartMember {
+                    bounds: (extent - 1, 0),
+                    offset: fixed as u32,
+                    coerce: false,
+                }));
+                fixed = 0;
+            }
+            let index = Expression::SystemFunction(SystemFunction {
+                name: PACKED_ROW_INDEX.into(),
+                args: vec![last.clone()],
+                span,
+            });
+            let origin = integer(range.lsb, span);
+            let row = if descending {
+                binary(BinaryOp::Sub, index, origin, span)
+            } else {
+                binary(BinaryOp::Sub, origin, index, span)
             };
-            let base = row * i128::from(stride) + i128::from(offset);
-            // Saturate a wholly out-of-range select, keeping partial ones
-            // intact so each individual bit follows the usual X/Z rules.
-            let limit = i128::from(MAX_DIGITAL_VECTOR_WIDTH);
-            let base = base.clamp(-limit, limit) as i64;
+            dynamic = Some(if stride == 1 {
+                row
+            } else {
+                binary(BinaryOp::Mul, row, integer(stride, span), span)
+            });
+            fixed += adjustment;
+        }
+
+        // Static selectors remain constants for the net-driver planner.
+        if dynamic.is_none() && indices.is_empty() {
             return Ok(DigitalLValue::PartSelect {
                 name: name.clone(),
-                msb: Box::new(integer(base + width - 1, span)),
-                lsb: Box::new(integer(base, span)),
+                msb: Box::new(integer(fixed + width - 1, span)),
+                lsb: Box::new(integer(fixed, span)),
                 span,
             });
         }
-        let origin = integer(self.rows.lsb, span);
-        let index = Expression::SystemFunction(SystemFunction {
-            name: PACKED_ROW_INDEX.into(),
-            args: vec![index.clone()],
-            span,
-        });
-        let row = if descending {
-            binary(BinaryOp::Sub, index, origin, span)
-        } else {
-            binary(BinaryOp::Sub, origin, index, span)
+        let base = match dynamic {
+            Some(expr) if fixed != 0 => binary(BinaryOp::Add, expr, integer(fixed, span), span),
+            Some(expr) => expr,
+            None => integer(fixed, span),
         };
-        let mut base = binary(BinaryOp::Mul, row, integer(stride, span), span);
-        if offset != 0 {
-            base = binary(BinaryOp::Add, base, integer(offset, span), span)
-        }
         Ok(DigitalLValue::IndexedPartSelect(IndexedPartSelectExpr {
-            member: None,
+            member,
             name: name.clone(),
-            indices: Vec::new(),
+            indices,
             base: Box::new(base),
             width: Box::new(integer(width, span)),
             ascending: true,

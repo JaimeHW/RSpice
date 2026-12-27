@@ -19,9 +19,10 @@ fn bounds(
     }
     let mut dims = Dimensions::default();
     if let Expression::SystemFunction(ty) = operand
-        && ty.name == BITS_TYPE
+        && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
     {
-        for pair in ty.args.chunks_exact(2) {
+        let skip = usize::from(ty.name == crate::ast::PACKED_SUBARRAY);
+        for pair in ty.args.get(skip..)?.chunks_exact(2) {
             dims.ranges.push(VectorBounds {
                 msb: shapes.constant(&pair[0])?,
                 lsb: shapes.constant(&pair[1])?,

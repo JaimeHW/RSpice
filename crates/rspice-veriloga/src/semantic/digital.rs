@@ -893,10 +893,11 @@ impl SystemFunction {
     /// Arity applies even when an operand is inspected only for its type.
     pub(crate) fn digital_pure_arity(&self) -> Option<usize> {
         match self.name.as_str() {
-            crate::ast::BITS_TYPE => Some(self.args.len()),
+            crate::ast::BITS_TYPE | crate::ast::PACKED_SUBARRAY => Some(self.args.len()),
             "$countbits" => Some(self.args.len().max(2)),
             "$onehot" | "$onehot0" | "$isunknown" | "$countones" => Some(1),
             name if crate::ast::ArrayQuery::from_name(name).is_some() => Some(self.args.len()),
+            crate::ast::PACKED_AXIS_INDEX => Some(3),
             crate::ast::PACKED_ROW_INDEX
             | "$bits"
             | "$signed"

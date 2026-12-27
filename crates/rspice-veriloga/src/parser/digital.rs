@@ -352,32 +352,41 @@ impl Parser<'_> {
         }))
     }
 
-    // Icarus also accepts two packed dimensions on module-scope nets
-    // and regs in standalone 1364 mode. Preserve the AMS grammar.
+    // Keep the existing two-dimensional standalone Verilog extension.
+    // SystemVerilog allows more axes, and mixing packed and unpacked data.
     fn parse_inner_packed_range(
         &mut self,
         module: Option<&Module>,
-    ) -> Result<Option<VectorRange>, ParseError> {
+    ) -> Result<Vec<VectorRange>, ParseError> {
+        let mut ranges = Vec::new();
         if self.language == SourceLanguage::VerilogAms || module.is_none_or(|m| m.name.is_empty()) {
-            return Ok(None);
+            return Ok(ranges);
         }
-        self.parse_optional_vector_range()
+        while let Some(axis) = self.parse_optional_vector_range()? {
+            ranges.push(axis);
+            if self.language != SourceLanguage::SystemVerilog {
+                break;
+            }
+        }
+        Ok(ranges)
     }
 
     fn record_packed_range(
         module: &mut Module,
-        inner: Option<VectorRange>,
+        inner: Vec<VectorRange>,
         items: &[DigitalDeclItem],
     ) -> Result<(), ParseError> {
-        if let Some(inner) = inner {
+        if !inner.is_empty() {
             for item in items {
-                if !item.dimensions.is_empty()
+                if (module.language != SourceLanguage::SystemVerilog && !item.dimensions.is_empty())
                     || module.ports.iter().any(|port| port.name == item.name)
                 {
                     return Err(ParseError::new(
                         ParseErrorKind::UnsupportedConstruct {
-                            context: "two-dimensional packed data".into(),
-                            found: "combined unpacked dimensions or a port declaration".into(),
+                            context: "multidimensional packed data".into(),
+                            found:
+                                "combined unpacked dimensions in Verilog mode or a port declaration"
+                                    .into(),
                         },
                         item.span,
                     ));

@@ -583,7 +583,7 @@ pub(crate) fn rewrite_aggregate_accesses(
     if !rows.is_empty() {
         resolver.packed = rows
             .into_iter()
-            .map(|(name, (rows, columns))| (name, packed::Shape { rows, columns }))
+            .map(|(name, (rows, columns))| (name, packed::Shape::pair(rows, columns)))
             .collect();
         resolver.time_scale = module.time_scale;
         resolver.constants = module_constants(module);
@@ -1310,6 +1310,9 @@ impl Unroller<'_> {
                 }
                 if let Some(access) = self.aggregates {
                     access.query(function);
+                }
+                if !self.packed.is_empty() {
+                    self.flatten_query(function);
                 }
                 for argument in &mut function.args {
                     self.substitute(argument);

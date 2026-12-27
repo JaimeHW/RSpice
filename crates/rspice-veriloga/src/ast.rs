@@ -544,9 +544,9 @@ pub struct Module {
     pub(crate) escaped_cell_names: std::collections::BTreeSet<SmolStr>,
     /// Non-ANSI empty header positions accept only omitted connections.
     pub(crate) empty_ports: Vec<SmolStr>,
-    /// Inner packed ranges of module-scope two-dimensional digital
+    /// Inner packed ranges of module-scope multidimensional digital
     /// declarations. The outer range remains on the net or reg.
-    pub(crate) packed_rows: std::collections::HashMap<SmolStr, VectorRange>,
+    pub(crate) packed_rows: std::collections::HashMap<SmolStr, Vec<VectorRange>>,
     /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
     /// Named assignment patterns must be resolved against a destination
@@ -948,6 +948,13 @@ pub(crate) fn is_reference_symbol(name: &str) -> bool {
 /// system-function token. Evaluate the row index at its natural width, then
 /// extend before converting rows to bit addresses.
 pub(crate) const PACKED_ROW_INDEX: &str = "$rspice packed row index";
+
+/// Bound one packed coordinate before forming a flat storage position.
+/// The generated name cannot be written as a system-function token.
+pub(crate) const PACKED_AXIS_INDEX: &str = "$rspice packed axis index";
+
+/// An unevaluated object followed by its remaining packed dimension pairs.
+pub(crate) const PACKED_SUBARRAY: &str = "$rspice packed subarray";
 
 /// Packed type bounds of a `$bits` query, paired in declaration order.
 pub(crate) const BITS_TYPE: &str = "$rspice bits type";

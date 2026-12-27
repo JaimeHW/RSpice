@@ -4,6 +4,8 @@
 mod arguments;
 #[path = "sv_expression_typing/packages.rs"]
 mod packages;
+#[path = "sv_expression_typing/packed_dimensions.rs"]
+mod packed_dimensions;
 #[path = "sv_expression_typing/queries.rs"]
 mod queries;
 #[path = "sv_expression_typing/records.rs"]

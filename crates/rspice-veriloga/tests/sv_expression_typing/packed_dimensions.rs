@@ -1,0 +1,147 @@
+//! Exercise declared axis order directly, independently of storage flattening.
+use super::*;
+
+#[test]
+fn specialization_recomputes_each_stride_and_declared_axis() {
+    let source = r#"module leaf #(parameter int W=2) ();
+        logic [1:0][2:3][W-1:0] words;
+        logic [3:0] checks;
+        initial begin
+            words='0; words[1][3]='1;
+            checks={$bits(words)==4*W,$size(words,3)==W,
+                $bits(words[1])==2*W,$right(words[1])==3};
+        end
+    endmodule
+    module m; leaf #(.W(5)) u(); endmodule"#;
+    assert_eq!(
+        execute(source, ["u.words", "u.checks"]),
+        ["00000111110000000000", "1111"]
+    );
+}
+
+#[test]
+fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
+    for statement in [
+        "initial data[0][3:2]='1;",
+        "initial data[0][2][0:1]='1;",
+        "initial data[0][2][1][1]=0;",
+        "initial data[0][2][0+:0]='1;",
+        "initial data[0][2][0+:2147483647]='1;",
+        "initial data=$left(data[missing]);",
+        "initial data=$bits(data[missing]);",
+        "logic [1:0][7:0][2147483647:0] huge;",
+    ] {
+        let source = format!("module m; logic [1:0][2:3][7:0] data; {statement} endmodule");
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{statement}");
+    }
+}
+
+#[test]
+fn signed_axes_keep_direction_shape_and_cross_word_slices() {
+    let source = r#"module m #(parameter int WIDTH=9);
+        logic [1:0][2:4][-3:-1][WIDTH-1:0] matrix;
+        localparam BITS=$bits(matrix[1][3]);
+        logic [17:0] fixed, up, down;
+        logic [7:0] facts;
+        integer plane, row, col;
+        initial begin
+            plane=1; row=3; col=-3;
+            matrix='0;
+            matrix[1][3][-3:-2]=18'b1xz001001_1100101z0;
+            fixed=matrix[1][3][-3:-2];
+            up=matrix[1][3][col+:2];
+            down=matrix[1][3][-2-:2];
+            matrix[plane][row][col][8]^=1;
+            facts={
+              $bits(matrix)==162,BITS==27,$dimensions(matrix[1])==3,
+              $left(matrix[plane])==2,$right(matrix[1],1)==4,
+              $left(matrix[1][3])==-3,$increment(matrix[1][3])==-1,
+              $size(matrix[plane][row][col])==WIDTH
+            };
+        end
+    endmodule"#;
+    let [fixed, up, down, facts, matrix] =
+        execute(source, ["fixed", "up", "down", "facts", "matrix"]);
+    assert_eq!(fixed, "1xz0010011100101z0");
+    assert_eq!(up, fixed);
+    assert_eq!(down, fixed);
+    assert_eq!(facts, "11111111");
+    // The selected rows occupy bit positions 134 through 117.
+    assert_eq!(
+        matrix,
+        format!("{}0xz0010011100101z0{}", "0".repeat(27), "0".repeat(117))
+    );
+}
+
+#[test]
+fn invalid_signed_coordinates_never_alias_a_neighboring_row() {
+    let source = r#"module m;
+        logic [0:1][-1:1][1:0] v;
+        bit [0:1][-1:1][1:0] b;
+        logic signed [2:0] row;
+        integer calls;
+        logic [3:0] results;
+        function automatic int plane(); calls=calls+1; return 0; endfunction
+        initial begin
+            v='0; b='1; calls=0; results=0;
+            row=1; v[plane()][row][0]^=1;
+            results[3]=v[plane()][row][0];
+            row=2; v[plane()][row][1]=1;
+            results[2]=v[0][row][1];
+            row='x; v[plane()][row]=2'b11;
+            results[1]=v[1][row][0];
+            results[0]=b[1][row][0];
+        end
+    endmodule"#;
+    let [v, results, calls] = execute(source, ["v", "results", "calls"]);
+    assert_eq!(v, "000001000000");
+    assert_eq!(results, "1xx0");
+    assert_eq!(calls, format!("{:032b}", 4));
+}
+
+#[test]
+fn packed_rows_coexist_with_multiple_unpacked_dimensions() {
+    let source = r#"module m;
+        logic [0:2][7:4] mem[1:0][2:3];
+        int i,j,r,c;
+        logic [11:0] first, other;
+        logic [3:0] word;
+        logic [4:0] facts;
+        initial begin
+            i=1; j=2; r=1; c=4;
+            mem[1][2]='0; mem[0][3]='1;
+            mem[i][j][r]=4'b01zx;
+            mem[i][j][r][c]=1;
+            first=mem[1][2]; other=mem[0][3]; word=mem[i][j][r];
+            facts={$unpacked_dimensions(mem)==2,$dimensions(mem)==4,
+                $bits(mem)==48,$left(mem,3)==0,$right(mem[i][j][r])==4};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["first", "other", "word", "facts"]),
+        ["000001z10000", "111111111111", "01z1", "11111"]
+    );
+}
+
+#[test]
+fn a_slice_crossing_an_inner_bound_keeps_its_bit_alignment() {
+    let source = r#"module m;
+        logic [1:0][0:3][6:0] data;
+        int j;
+        logic [3:0] low, high;
+        initial begin
+            data='0;
+            j=-1; data[1][2][j+:4]=4'b1011;
+            low=data[1][2][j+:4];
+            j=8; data[1][2][j-:4]=4'b1110;
+            high=data[1][2][j-:4];
+        end
+    endmodule"#;
+    let [data, low, high] = execute(source, ["data", "low", "high"]);
+    assert_eq!(low, "101x");
+    assert_eq!(high, "xx10");
+    assert_eq!(data, format!("{}1000101{}", "0".repeat(14), "0".repeat(35)));
+}

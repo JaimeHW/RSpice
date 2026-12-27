@@ -299,8 +299,14 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
             continue;
         }
         match expression {
-            Expression::SystemFunction(call) if call.name == crate::ast::BITS_TYPE => {
-                for bound in &call.args {
+            Expression::SystemFunction(call)
+                if matches!(
+                    call.name.as_str(),
+                    crate::ast::BITS_TYPE | crate::ast::PACKED_SUBARRAY
+                ) =>
+            {
+                let skip = usize::from(call.name == crate::ast::PACKED_SUBARRAY);
+                for bound in call.args.iter().skip(skip) {
                     result.prepare_constant(lowerer, bound);
                 }
             }
@@ -489,6 +495,11 @@ fn system_function_shape(
         real: true,
     };
     Some(match function.name.as_str() {
+        crate::ast::PACKED_AXIS_INDEX => Shape {
+            width: 64,
+            signed: false,
+            real: false,
+        },
         crate::ast::PACKED_ROW_INDEX => {
             let operand = argument(function.args.first()?);
             // Reserve the sign and subtraction carry, then enough bits
@@ -510,7 +521,12 @@ fn system_function_shape(
             }
         }
         // The static `$bits` query and driver array `$size` return integers.
-        "$rtoi" | "$clog2" | "$size" | "$bits" | crate::ast::BITS_TYPE => integer(true),
+        "$rtoi"
+        | "$clog2"
+        | "$size"
+        | "$bits"
+        | crate::ast::BITS_TYPE
+        | crate::ast::PACKED_SUBARRAY => integer(true),
         name if ArrayQuery::from_name(name).is_some() => integer(true),
         "$countones" | "$countbits" => integer(true),
         "$isunknown" | "$onehot" | "$onehot0" => Shape {
@@ -1336,6 +1352,35 @@ pub(super) fn lower_prepared(
                     );
                 } else {
                     values.push(lowerer.unknown(REAL_BIT_PATTERN_WIDTH));
+                }
+            }
+            Expression::SystemFunction(function)
+                if function.name == crate::ast::PACKED_AXIS_INDEX =>
+            {
+                // Keep the index self-determined. Reject an unknown or invalid
+                // coordinate before multiplying by this axis's stride.
+                if let [
+                    argument,
+                    Expression::Number(left),
+                    Expression::Number(right),
+                ] = function.args.as_slice()
+                    && let (Ok(left), Ok(right)) =
+                        (left.raw.parse::<i64>(), right.raw.parse::<i64>())
+                    && !shapes.get(argument).real
+                {
+                    pending.push(Work::ArrayOffset(
+                        block,
+                        vec![(left, right)],
+                        vec![shapes.get(argument).signed],
+                    ));
+                    pending.push(Work::Expression(
+                        block,
+                        argument,
+                        Mode::Bits(Context::SELF_DETERMINED),
+                    ));
+                } else {
+                    lowerer.error("a packed coordinate must be integral", function.span);
+                    values.push(lowerer.unknown(64));
                 }
             }
             Expression::SystemFunction(function)

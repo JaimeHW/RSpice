@@ -69,7 +69,7 @@ impl ObjectTypes {
                     if let (Some(outer), Some(inner)) =
                         (outer, original.packed_rows.get(&item.name))
                     {
-                        rows.insert(&item.name, [outer, inner]);
+                        rows.insert(&item.name, (outer, inner));
                     }
                 }
             }
@@ -82,7 +82,10 @@ impl ObjectTypes {
                        real,
                        span| {
             let packed = match rows.get(name) {
-                Some([outer, inner]) => vec![(*outer).clone(), (*inner).clone()],
+                Some((outer, inner)) => std::iter::once(*outer)
+                    .chain(inner.iter())
+                    .cloned()
+                    .collect(),
                 None => range.into_iter().cloned().collect(),
             };
             types.insert(
