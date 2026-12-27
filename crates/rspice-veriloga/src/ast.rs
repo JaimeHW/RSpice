@@ -3300,6 +3300,10 @@ pub enum DigitalProcessKind {
     Always,
     /// `initial`: runs once (IEEE 1364-2005 section 9.9.1).
     Initial,
+    /// SystemVerilog specialized procedures (IEEE 1800-2017 section 9.2.2).
+    AlwaysFf,
+    AlwaysComb,
+    AlwaysLatch,
 }
 
 impl DigitalProcessKind {
@@ -3307,6 +3311,9 @@ impl DigitalProcessKind {
         match self {
             Self::Always => "always",
             Self::Initial => "initial",
+            Self::AlwaysFf => "always_ff",
+            Self::AlwaysComb => "always_comb",
+            Self::AlwaysLatch => "always_latch",
         }
     }
 }

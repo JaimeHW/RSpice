@@ -1,0 +1,290 @@
+//! SystemVerilog specialized procedure controls and storage ownership.
+
+use rspice_veriloga::ast::SourceLanguage::Verilog2005;
+use rspice_veriloga::canonical_ir::digital::{CanonicalDigitalPlan, DigitalSensitivityOrigin};
+use rspice_veriloga::{CompileError, CompilerOptions, VerilogACompiler};
+
+fn compile(body: &str) -> Result<CanonicalDigitalPlan, CompileError> {
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..CompilerOptions::default()
+    });
+    let unit = compiler.prepare_testbench_roots(
+        &[("device.sv".into(), body.into())],
+        Verilog2005,
+        None,
+    )?;
+    Ok(unit.compile(Some("top"))?.digital)
+}
+
+fn top(body: &str) -> Result<CanonicalDigitalPlan, CompileError> {
+    compile(&format!(
+        "module top; logic clk, rst, d, q; {body} endmodule"
+    ))
+}
+
+fn conflict(body: &str) {
+    let error = top(body).unwrap_err().to_string();
+    assert!(
+        error.contains("conflicting writers") && error.contains("always_"),
+        "{body}: {error}"
+    );
+}
+
+#[test]
+fn ff_reuses_one_static_edge_wait_including_async_reset() {
+    let source = "`define FF always_ff\nmodule top; logic clk, rst, d, q;
+        `FF @(posedge clk or negedge rst) if (!rst) q <= 0; else q <= d;
+        endmodule";
+    let mut plan = compile(source).unwrap();
+    let control = plan.processes[0].static_sensitivity.as_mut().unwrap();
+    assert_eq!(control.origin, DigitalSensitivityOrigin::AlwaysFf);
+    assert_eq!(control.terms.len(), 2);
+    control.terms[1].edge = None;
+    assert!(
+        plan.validate()
+            .unwrap_err()
+            .iter()
+            .any(|e| e.message.contains("always_ff"))
+    );
+    top("always_ff @(negedge clk) q <= #1 d;").unwrap();
+    top("always_ff @(posedge clk) begin q = d; q <= ~q; end").unwrap();
+}
+
+#[test]
+fn ff_rejects_unsupported_control_forms_and_hidden_second_suspensions() {
+    for stmt in [
+        "q <= d;",
+        "@(*) q <= d;",
+        "@(clk) q <= d;",
+        "@(posedge (clk & rst)) q <= d;",
+        "@(posedge clk) if (rst) @(negedge clk) q <= d;",
+        "@(posedge clk) q = #1 d;",
+        "@(posedge clk) q <= @(posedge rst) d;",
+        "@(posedge clk) fork q <= d; join",
+        "@(posedge clk) wait (d) q <= d;",
+        "@(posedge clk) t;",
+    ] {
+        let body = format!("task t; #1 q <= d; endtask always_ff {stmt}");
+        let error = top(&body).unwrap_err().to_string();
+        assert!(error.contains("always_ff"), "{stmt}: {error}");
+    }
+}
+
+#[test]
+fn ff_detects_other_writers_and_preserves_ordinary_procedures() {
+    top("initial q = 1; always @(posedge clk) q <= d;").unwrap();
+    for second in [
+        "initial q = 0;",
+        "always @(clk) if (0) q = 1;",
+        "always_ff @(negedge clk) q <= ~d;",
+        "initial {q,rst} = 0;",
+        "initial force q = 0;",
+        "task t; q = d; endtask initial t;",
+        "always_comb q = d;",
+        "always_latch if (rst) q = d;",
+    ] {
+        conflict(&format!("always_ff @(posedge clk) q <= d; {second}"));
+    }
+}
+
+#[test]
+fn static_declaration_init_precedes_procedures_but_initial_is_a_second_writer() {
+    let plan = top("logic saved = 1; always_ff @(posedge clk) saved <= d;").unwrap();
+    assert_eq!(plan.processes.len(), 1);
+    assert!(
+        plan.signals
+            .iter()
+            .any(|s| s.name == "saved" && s.initial_value.is_some())
+    );
+    conflict("logic saved; initial saved = 1; always_ff @(posedge clk) saved <= d;");
+    assert!(top("logic saved = 1; assign saved = d;").is_err());
+}
+
+#[test]
+fn conflicting_procedures_report_both_source_spans() {
+    let source =
+        "module top; logic clk, q;\n always_ff @(posedge clk) q <= 1;\n initial q=0;\n endmodule";
+    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    let unit = compiler
+        .prepare_testbench_roots(&[("device.sv".into(), source.into())], Verilog2005, None)
+        .unwrap();
+    let CompileError::Multiple(errors) = unit.compile(Some("top")).unwrap_err() else {
+        panic!("expected a diagnostic at each writer");
+    };
+    assert_eq!(errors.len(), 2);
+    for (error, start, line) in [(&errors[0], "always_ff", 2), (&errors[1], "initial", 3)] {
+        let CompileError::Semantic(error) = error else {
+            panic!("expected a source diagnostic at {start}: {error}");
+        };
+        let offset = error.span.start as usize;
+        assert!(unit.source()[offset..].starts_with(start));
+        assert_eq!(unit.origin(offset).unwrap().1, line);
+    }
+}
+
+#[test]
+fn disjoint_static_prefixes_are_independent_even_when_the_range_is_reversed() {
+    for (decl, a, b) in [
+        ("logic [7:0] r;", "r[7:4]", "r[3:0]"),
+        ("logic [0:7] r;", "r[0:3]", "r[4:7]"),
+        ("logic [2:9] r;", "r[3 +: 2]", "r[8 -: 2]"),
+        ("logic [7:0] r; localparam N=1;", "r[N+1]", "r[3]"),
+        ("logic [3:0] r [7:4];", "r[4]", "r[5]"),
+        ("logic [3:0] r [7:4];", "r[5][0]", "r[5][1]"),
+        ("logic r [1:0][1:0];", "r[1][0]", "r[1][1]"),
+        ("logic r [1:0][1:0];", "r[0][rst]", "r[1][d]"),
+    ] {
+        let writes = |b: &str| {
+            format!("{decl} always_ff @(posedge clk) {a} <= d; always_ff @(negedge clk) {b} <= d;")
+        };
+        top(&writes(b)).unwrap_or_else(|e| panic!("{a}, {b}: {e}"));
+        conflict(&writes(a));
+    }
+}
+
+#[test]
+fn dynamic_selects_and_system_tasks_reserve_their_complete_prefix() {
+    for (decl, statement) in [
+        ("logic [3:0] r;", "r[rst] = d;"),
+        ("logic [3:0] r;", "r[rst +: 2] = d;"),
+        ("logic [3:0] r [1:0];", "r[rst][3] = d;"),
+        ("logic [3:0] r [1:0];", "$readmemh(\"test.mem\",r);"),
+        ("integer r;", "rst = $random(r);"),
+    ] {
+        conflict(&format!(
+            "{decl} always_ff @(posedge clk) r[0] <= d; initial {statement}"
+        ));
+    }
+}
+
+#[test]
+fn only_provably_disabled_memory_loading_avoids_a_host_write() {
+    let device = |file: &str, guard: &str, stmt: &str| {
+        format!(
+            r#"
+        module top #(parameter INIT_F="{file}");
+            logic clk, we;
+            logic [7:0] memory [0:255];
+            initial if ({guard}) begin {stmt} end
+            always_ff @(posedge clk) if (we) memory[1] <= 0;
+        endmodule
+    "#
+        )
+    };
+    let load = "$readmemh(INIT_F, memory);";
+    compile(&device("", "INIT_F != 0", load)).unwrap();
+    for (file, guard, stmt) in [
+        ("data.hex", "INIT_F != 0", load),
+        ("data.hex", "we", load),
+        ("data.hex", "1", "fork $readmemh(INIT_F, memory); join"),
+        ("", "INIT_F != 0", "memory[1] = 0;"),
+        ("", "INIT_F != 0", "$readmemh(INIT_F, memory); memory[1]=0;"),
+    ] {
+        let source = device(file, guard, stmt);
+        let message = compile(&source).unwrap_err().to_string();
+        assert!(
+            message.contains("conflicting writers"),
+            "{source}: {message}"
+        );
+    }
+}
+
+#[test]
+fn ownership_follows_called_writes_but_not_private_function_storage() {
+    let pure = "function f; input a; begin f=~a; end endfunction
+        always_ff @(posedge clk) q <= f(d); always_ff @(posedge clk) rst <= f(q);";
+    top(pure).unwrap();
+    let helpers = "function f; input a; begin q=a; f=a; end endfunction
+        function g; input a; begin g=f(a); end endfunction";
+    for body in [
+        "always_ff @(posedge clk) d <= g(rst); initial q=0;",
+        "always_ff @(posedge clk) q <= d; initial rst=g(d);",
+        "always_ff @(posedge clk) d <= g(rst); always_ff @(negedge clk) rst <= f(d);",
+    ] {
+        conflict(&format!("{helpers} {body}"));
+    }
+    conflict(
+        "task t; output a; begin a=d; end endtask
+        always_ff @(posedge clk) q <= d; initial t(q);",
+    );
+}
+
+#[test]
+fn hierarchy_and_generate_are_checked_after_elaboration() {
+    let src = "module cell_ff; logic clk,q; always_ff @(posedge clk) q<=1; endmodule
+        module top; cell_ff a(); cell_ff b(); endmodule";
+    compile(src).unwrap();
+    let error = compile(&src.replace("b();", "b(); initial b.q=0;"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("conflicting writers") && error.contains("b.q"),
+        "{error}"
+    );
+    top("logic [3:0] r; genvar i;
+        for (i=0; i<4; i=i+1) begin: g always_ff @(posedge clk) r[i] <= d; end")
+    .unwrap();
+    conflict(
+        "genvar i;
+        for (i=0; i<4; i=i+1) begin: g always_ff @(posedge clk) q <= d; end",
+    );
+}
+
+#[test]
+fn external_signal_writes_are_rechecked_when_testbench_roots_link() {
+    use rspice_veriloga::NoPipelineControl;
+    use rspice_veriloga::canonical_ir::digital::DigitalSourceLine;
+    use rspice_veriloga::canonical_ir::digital_link::{DigitalLinkInstance, link_digital_plans};
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    for statement in ["dut.q=0;", "dut.t;"] {
+        let source = format!(
+            "module dut; logic clk,q; always_ff @(posedge clk) q<=1; task t; q=0; endtask endmodule
+        module tb; initial {statement} endmodule"
+        );
+        let unit = compiler
+            .prepare_testbench_roots(&[("device.sv".into(), source)], Verilog2005, None)
+            .unwrap();
+        let located = |name| {
+            unit.compile(Some(name))
+                .unwrap()
+                .digital
+                .locate_sources(|span| {
+                    let (path, line) = unit.origin(span.start as usize)?;
+                    Some(DigitalSourceLine {
+                        file: path.to_string_lossy().as_ref().into(),
+                        line: line as u32,
+                    })
+                })
+                .unwrap()
+        };
+        let dut = located("dut");
+        let tb = located("tb");
+        let instances = [
+            DigitalLinkInstance {
+                name: "tb",
+                plan: &tb,
+                ports: &[],
+            },
+            DigitalLinkInstance {
+                name: "dut",
+                plan: &dut,
+                ports: &[],
+            },
+        ];
+        let errors = link_digital_plans(&instances, &[], &NoPipelineControl)
+            .err()
+            .expect("cross-root writer");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("conflicting writers")
+                    && e.message.contains("device.sv:1")
+                    && e.message.contains("device.sv:2")),
+            "{errors:?}"
+        );
+    }
+}

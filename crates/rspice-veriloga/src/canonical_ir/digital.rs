@@ -391,6 +391,11 @@ pub enum DigitalSensitivityOrigin {
     /// The author wrote `@*` or `@(*)` and the terms were computed from the
     /// guarded statement's read set, per IEEE 1364-2005 section 9.7.5.
     Implicit,
+    /// A SystemVerilog specialized procedure. Retain its ownership contract
+    /// across artifact decoding, hierarchy flattening and cross-root linking.
+    AlwaysFf,
+    AlwaysComb,
+    AlwaysLatch,
 }
 
 /// How a real net combines the contributions of its drivers.
@@ -941,11 +946,9 @@ pub struct CfgDigitalProcess {
     pub function: CfgFunction,
     /// The list the process suspends on every pass, when it has one.
     ///
-    /// Present only when the process opens with an event control, which is the
-    /// one shape from which a *static* list is meaningful. A process that
-    /// suspends somewhere other than its top has no single list and reports
-    /// `None` — it is not that its sensitivity is unknown, it is that the
-    /// question does not have one answer.
+    /// An opening event control, or the fixed wait after each evaluation
+    /// of a continuous assignment, `always_comb` or `always_latch`. A process
+    /// with different suspension sites may have no single static list.
     pub static_sensitivity: Option<DigitalStaticSensitivity>,
     pub span: SourceSpanRef,
     /// Where the process was written, once a source map has resolved the

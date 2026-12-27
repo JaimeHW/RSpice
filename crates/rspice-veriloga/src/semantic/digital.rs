@@ -2673,12 +2673,67 @@ impl SemanticAnalyzer {
     // Processes
     // ------------------------------------------------------------------
 
+    // The supported always_ff form can reuse the digital host's static
+    // edge wait, including asynchronous reset terms in the same control.
+    // Deferred events and timing hidden in routines are also checked on
+    // the linked control flow, where all callees are known.
+    fn check_specialized_process(&mut self, process: &DigitalProcess) {
+        let body = match process.kind {
+            DigitalProcessKind::Always | DigitalProcessKind::Initial => return,
+            DigitalProcessKind::AlwaysComb | DigitalProcessKind::AlwaysLatch => &process.body,
+            DigitalProcessKind::AlwaysFf => {
+                let DigitalStatement::Timing(DigitalTiming {
+                    control: TimingControl::Event(event),
+                    statement,
+                    ..
+                }) = &process.body
+                else {
+                    self.record_error_at(
+                        SemanticErrorKind::UnsupportedFeature(
+                            "`always_ff` requires one leading event control such as `@(posedge clk)`"
+                                .to_string(),
+                        ),
+                        process.span,
+                    );
+                    return;
+                };
+                if event.repeat.is_some()
+                    || !matches!(&event.sensitivity, Sensitivity::Explicit(terms)
+                        if !terms.is_empty() && terms.iter().all(|term|
+                            term.edge.is_some() && matches!(term.signal, Expression::Identifier(_))))
+                {
+                    self.record_error_at(
+                        SemanticErrorKind::UnsupportedFeature(
+                            "`always_ff` supports explicit posedge or negedge terms on named signals"
+                                .to_string(),
+                        ),
+                        event.span,
+                    );
+                }
+                let Some(body) = statement.as_deref() else {
+                    return;
+                };
+                body
+            }
+        };
+        if self.digital_statement_suspends(body) {
+            self.record_error_at(
+                SemanticErrorKind::InvalidExpression(format!(
+                    "`{}` body cannot contain a blocking timing control or suspending task",
+                    process.kind.keyword()
+                )),
+                body.span(),
+            );
+        }
+    }
+
     fn analyze_digital_process(
         &mut self,
         process: &DigitalProcess,
         signals: &[AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
     ) -> AnalyzedDigitalProcess {
+        self.check_specialized_process(process);
         // IEEE 1364-2005 section 9.9.2: an `always` process restarts the
         // instant it finishes. One with no timing control anywhere in its body
         // never yields, so simulation time cannot advance past it.

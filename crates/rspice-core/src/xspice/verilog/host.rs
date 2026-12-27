@@ -92,8 +92,8 @@ use rspice_veriloga::canonical_ir::VectorBounds;
 use rspice_veriloga::canonical_ir::cfg::DigitalDisableTarget;
 use rspice_veriloga::canonical_ir::digital::DigitalSystemCallId;
 use rspice_veriloga::canonical_ir::digital::{
-    CanonicalDigitalPlan, DigitalProcessKind, DigitalSchedulingRegion, DigitalSensitivityTerm,
-    DigitalSignal,
+    CanonicalDigitalPlan, DigitalProcessKind, DigitalSchedulingRegion, DigitalSensitivityOrigin,
+    DigitalSensitivityTerm, DigitalSignal,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
     DigitalDeferredUpdate, DigitalDrive, DigitalEnvironment, DigitalEvalError, DigitalEvalScratch,
@@ -1401,6 +1401,24 @@ impl DigitalHost {
         if self.reverse_active {
             order.reverse();
         }
+        // IEEE 1800-2017 9.2.2.2: the guaranteed activation of a
+        // combinational or latch procedure follows the starts of initial
+        // and ordinary always blocks. In both startup modes an edge
+        // listener can therefore observe the very first output transition.
+        let mut implicit = Vec::new();
+        order.retain(|&index| {
+            let process = &self.plan.processes[self.slots[index].process];
+            let late = process.static_sensitivity.as_ref().is_some_and(|list| {
+                matches!(
+                    list.origin,
+                    DigitalSensitivityOrigin::AlwaysComb | DigitalSensitivityOrigin::AlwaysLatch
+                )
+            });
+            if late {
+                implicit.push(index);
+            }
+            !late
+        });
         // Time zero starts in three steps, as Icarus Verilog starts it (IEEE
         // 1364-2005 section 11.4 leaves the order open, and this is the order
         // the oracle's gold files record). Every `always` that opens with a
@@ -1420,7 +1438,7 @@ impl DigitalHost {
         // first settle through the analog trial, and its time-zero analog
         // sample barrier is built on a single start.
         if !self.staged_start {
-            for index in order {
+            for index in order.into_iter().chain(implicit) {
                 self.queue(index, 0)?;
             }
             return Ok(());
@@ -1450,6 +1468,7 @@ impl DigitalHost {
         self.deferred_start = order
             .into_iter()
             .filter(|&index| !parks(self, index) && !assigns(self, index))
+            .chain(implicit)
             .collect();
         Ok(())
     }
@@ -2491,8 +2510,11 @@ impl DigitalHost {
                                     .filter(|s| s.terms == terms)
                                     .map(|s| &s.origin);
                                 let reason = match origin {
-                                    Some(rspice_veriloga::canonical_ir::digital::DigitalSensitivityOrigin::Explicit) => "explicit",
-                                    Some(rspice_veriloga::canonical_ir::digital::DigitalSensitivityOrigin::Implicit) => "wildcard",
+                                    Some(DigitalSensitivityOrigin::Explicit) => "explicit",
+                                    Some(DigitalSensitivityOrigin::Implicit) => "wildcard",
+                                    Some(DigitalSensitivityOrigin::AlwaysComb) => "always_comb",
+                                    Some(DigitalSensitivityOrigin::AlwaysLatch) => "always_latch",
+                                    Some(DigitalSensitivityOrigin::AlwaysFf) => "always_ff",
                                     None => "procedural wait",
                                 };
                                 format!(

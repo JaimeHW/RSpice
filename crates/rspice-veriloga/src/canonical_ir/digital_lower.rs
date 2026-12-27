@@ -289,12 +289,16 @@ impl DigitalLoweringDiagnostic {
         }
     }
 
-    /// Adopt a diagnostic raised by a pass that only checks its own output.
-    fn from_invariant(diagnostic: IrDiagnostic) -> Self {
-        Self {
-            class: DigitalLoweringClass::Invariant,
-            diagnostic,
-        }
+    fn from_plan(diagnostic: IrDiagnostic) -> Self {
+        // Scheduling checks can find author errors only visible after
+        // flattening, such as two writers of the same storage.
+        let class = match diagnostic.phase {
+            CompilerPhase::Scheduling => {
+                DigitalLoweringClass::Refusal(DigitalRefusalKind::InvalidContribution)
+            }
+            _ => DigitalLoweringClass::Invariant,
+        };
+        Self { class, diagnostic }
     }
 }
 
@@ -1926,13 +1930,10 @@ fn lower_with_analog_variables(
         },
     }
     .seal()
-    // Structural validation of the plan this pass just built, reached only
-    // after every construct in it was accepted: an author cannot write their
-    // way to one of these.
     .map_err(|diagnostics| {
         diagnostics
             .into_iter()
-            .map(DigitalLoweringDiagnostic::from_invariant)
+            .map(DigitalLoweringDiagnostic::from_plan)
             .collect()
     })
 }
@@ -2948,7 +2949,9 @@ fn lower_process(
         }
     }
     let kind = match process.kind {
-        AstKind::Always => DigitalProcessKind::Always,
+        AstKind::Always | AstKind::AlwaysFf | AstKind::AlwaysComb | AstKind::AlwaysLatch => {
+            DigitalProcessKind::Always
+        }
         AstKind::Initial => DigitalProcessKind::Initial,
     };
 
@@ -2981,7 +2984,21 @@ fn lower_process(
     // IEEE 1364-2005 sections 9.9.1 and 9.9.2, as a difference in the graph
     // rather than a flag: `always` loops back to its own entry, `initial`
     // returns. Nothing else has to be told which kind it is looking at.
-    let terminator = if kind.restarts() {
+    let implicit = match process.kind {
+        AstKind::AlwaysComb => Some(DigitalSensitivityOrigin::AlwaysComb),
+        AstKind::AlwaysLatch => Some(DigitalSensitivityOrigin::AlwaysLatch),
+        _ => None,
+    };
+    let terminator = if implicit.is_some() {
+        // SystemVerilog 9.2.2.2/3: run the body once before suspending. An
+        // empty list parks forever. Resolve the terms after all functions
+        // are lowered, and again once hierarchical calls have been linked.
+        CfgTerminator::Wait {
+            wait: DigitalWait::Event(Vec::new()),
+            resume: body,
+            resume_args: Vec::new(),
+        }
+    } else if kind.restarts() {
         CfgTerminator::Jump {
             target: body,
             args: Vec::new(),
@@ -3014,26 +3031,44 @@ fn lower_process(
     // computing it a second time. The metadata and the terminator then cannot
     // disagree, which is the failure a separately-derived copy invites — and
     // an `@*` list would otherwise be derived twice and reported twice.
-    let static_sensitivity = match (&process.body, &function.block(body).terminator) {
-        (
-            DigitalStatement::Timing(timing),
-            CfgTerminator::Wait {
-                wait: DigitalWait::Event(terms),
-                ..
-            },
-        ) => match &timing.control {
-            TimingControl::Event(event) => Some(DigitalStaticSensitivity {
-                terms: terms.clone(),
-                origin: match event.sensitivity {
-                    crate::ast::Sensitivity::Implicit => DigitalSensitivityOrigin::Implicit,
-                    crate::ast::Sensitivity::Explicit(_) => DigitalSensitivityOrigin::Explicit,
+    let static_sensitivity = if let Some(origin) = implicit {
+        Some(DigitalStaticSensitivity {
+            terms: Vec::new(),
+            origin,
+        })
+    } else {
+        match (&process.body, &function.block(body).terminator) {
+            (
+                DigitalStatement::Timing(timing),
+                CfgTerminator::Wait {
+                    wait: DigitalWait::Event(terms),
+                    ..
                 },
-            }),
-            TimingControl::Delay(_) => None,
-        },
-        _ => None,
+            ) => match &timing.control {
+                TimingControl::Event(event) => Some(DigitalStaticSensitivity {
+                    terms: terms.clone(),
+                    origin: match event.sensitivity {
+                        crate::ast::Sensitivity::Explicit(_)
+                            if process.kind == AstKind::AlwaysFf =>
+                        {
+                            DigitalSensitivityOrigin::AlwaysFf
+                        }
+                        crate::ast::Sensitivity::Implicit => DigitalSensitivityOrigin::Implicit,
+                        crate::ast::Sensitivity::Explicit(_) => DigitalSensitivityOrigin::Explicit,
+                    },
+                }),
+                TimingControl::Delay(_) => None,
+            },
+            _ => None,
+        }
     };
 
+    if process.kind == AstKind::AlwaysFf && static_sensitivity.is_none() {
+        return Err(vec![DigitalLoweringDiagnostic::refusal(
+            "`always_ff` requires a statically resolved edge control",
+            process.span.into(),
+        )]);
+    }
     Ok(CfgDigitalProcess {
         id,
         kind,

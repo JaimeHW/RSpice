@@ -172,6 +172,7 @@ fn check_fixed_write(
 
 impl CanonicalDigitalPlan {
     pub(super) fn seal(mut self) -> Result<Self, Vec<IrDiagnostic>> {
+        super::digital_sensitivity::populate(&mut self).map_err(error)?;
         self.validate_structure()?;
         self.content_identity = self.compute_identity()?;
         Ok(self)
@@ -226,6 +227,7 @@ impl CanonicalDigitalPlan {
     /// The runtime may then compare the stored identity at constant cost.
     pub fn validate(&self) -> IrValidationResult {
         self.validate_structure()?;
+        super::digital_sensitivity::validate(self).map_err(error)?;
         self.validate_delays()?;
         if self.content_identity != self.compute_identity()? {
             return Err(error("digital plan content identity is stale"));
@@ -1583,6 +1585,7 @@ impl CanonicalDigitalPlan {
         if written_drivers.len() != self.drivers.len() {
             return Err(error("digital driver has no corresponding write"));
         }
+        super::digital_ownership::validate(self)?;
         self.validate_system_calls()
     }
 
@@ -2523,7 +2526,9 @@ fn check_expressions(
 
 /// Embedded expression functions have one level of independent SSA scope.
 /// Nested embedded functions are rejected before walking their contents.
-fn process_functions(function: &super::CfgFunction) -> impl Iterator<Item = &super::CfgFunction> {
+pub(super) fn process_functions(
+    function: &super::CfgFunction,
+) -> impl Iterator<Item = &super::CfgFunction> {
     std::iter::once(function).chain(
         function
             .values

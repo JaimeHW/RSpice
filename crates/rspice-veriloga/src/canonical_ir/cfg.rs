@@ -2599,8 +2599,8 @@ pub struct CfgStateSite(pub ExprId, pub CanonicalStateOperator);
 pub enum DigitalWait {
     /// `@(...)`: resume when any listed event occurs.
     ///
-    /// An empty list would be a process that can never resume; the lowering
-    /// refuses one rather than emitting it.
+    /// An empty implicit list parks the process indefinitely. It can
+    /// still be checkpointed or disabled by a containing scope.
     Event(Vec<DigitalSensitivityTerm>),
     /// Value changes or edges on computed results, rather than their inputs.
     Expressions(Vec<super::digital::DigitalEventExpression>),

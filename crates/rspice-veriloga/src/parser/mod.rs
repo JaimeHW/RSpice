@@ -1251,8 +1251,15 @@ impl<'a> Parser<'a> {
                 let assignments = self.parse_continuous_assign()?;
                 module.continuous_assigns.extend(assignments);
             }
-            TokenKind::Always => {
-                let process = self.parse_digital_process(DigitalProcessKind::Always)?;
+            TokenKind::Always | TokenKind::SvReserved => {
+                let kind = match (self.current().kind, self.current().text.as_deref()) {
+                    (TokenKind::Always, _) => DigitalProcessKind::Always,
+                    (_, Some("always_ff")) => DigitalProcessKind::AlwaysFf,
+                    (_, Some("always_comb")) => DigitalProcessKind::AlwaysComb,
+                    (_, Some("always_latch")) => DigitalProcessKind::AlwaysLatch,
+                    _ => return Err(self.unsupported_current("module item")),
+                };
+                let process = self.parse_digital_process(kind)?;
                 self.parameter_scopes.finish(module);
                 module.digital_processes.push(process);
             }
