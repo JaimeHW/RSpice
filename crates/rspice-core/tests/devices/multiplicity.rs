@@ -570,6 +570,47 @@ fn model_backed_core_windings_match_parallel_ac_copies() {
 }
 
 #[test]
+fn native_junction_devices_reject_invalid_instance_scaling_and_temperature() {
+    for (instance, card) in [
+        ("D1 d 0 dm", "dm D"),
+        ("Q1 d g 0 qb", "qb NPN"),
+        ("J1 d g 0 jf", "jf NJF"),
+        ("Z1 d g 0 zf", "zf NMF(LEVEL=5)"),
+    ] {
+        let build = |params: &str| {
+            let deck = format!(
+                "junction validation\nVd d 0 .55\nVg g 0 .5\n{instance} {params}\n.model {card}\n.end\n"
+            );
+            Engine::default().build_circuit(&Netlist::parse(&deck).unwrap())
+        };
+        for param in [
+            "M=0",
+            "MULT=-1",
+            "M=1e400",
+            "AREA=0",
+            "AREA=-1",
+            "AREA=1e200 M=1e200",
+            "AREA=1e-200 M=1e-200",
+            "TEMP=-273.15",
+            "TEMP=1e400",
+            "DTEMP=-350",
+        ] {
+            let error = build(param)
+                .err()
+                .unwrap_or_else(|| panic!("{instance} accepted {param}"));
+            assert!(error.to_string().contains(&instance[..2]), "{error}");
+        }
+        if instance.starts_with(['J', 'Z']) {
+            for param in ["W=0", "L=-1u", "NF=1e400"] {
+                assert!(build(param).is_err(), "{instance} accepted {param}");
+            }
+        }
+        // TEMP wins even when the unused offset alone would give a negative kelvin value.
+        build("TEMP=27 DTEMP=-350 M=2").unwrap();
+    }
+}
+
+#[test]
 fn magnetic_winding_refuses_invalid_multiplicity() {
     for copies in ["0", "-1", "1e308"] {
         let deck =

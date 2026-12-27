@@ -1354,6 +1354,67 @@ pub(super) fn warn_ignored_instance_param(element_name: &str, name: &str) {
     }
 }
 
+/// Device temperature in kelvin, an explicit TEMP if present, and the
+/// offset to use on parasitic resistors when TEMP is absent.
+pub(super) fn junction_temperature(
+    family: &str,
+    name: &str,
+    params: &[(String, f64)],
+    ambient: f64,
+    offsets: &[&str],
+) -> Result<(f64, Option<f64>, f64), SimulationError> {
+    let explicit = instance_param(params, &["TEMP"]).map(crate::constants::celsius_to_kelvin);
+    let offset = instance_param(params, offsets).unwrap_or(0.0);
+    let kelvin = explicit.unwrap_or(ambient + offset);
+    if !kelvin.is_finite() || kelvin <= 0.0 {
+        return Err(SimulationError::Circuit(format!(
+            "{family} '{name}' absolute instance temperature must be finite and positive, got {kelvin} K"
+        )));
+    }
+    Ok((kelvin, explicit, offset))
+}
+
+/// Native Q/J/Z constructors ignore invalid values. Reject them before
+/// constructing parasitic branches or inheriting the unit scale.
+pub(super) fn validate_junction_scale(
+    instance: &str,
+    params: &[(String, f64)],
+    geometry: &[&str],
+) -> Result<(), SimulationError> {
+    for (name, value) in params {
+        let multiplier = name.eq_ignore_ascii_case("M") || name.eq_ignore_ascii_case("MULT");
+        if multiplier && *value == 0.0 {
+            return Err(SimulationError::Circuit(format!(
+                "Instance '{instance}' cannot be disabled by {name}=0 (multiplicity must be positive)"
+            )));
+        }
+        if (multiplier
+            || name.eq_ignore_ascii_case("AREA")
+            || geometry.iter().any(|p| name.eq_ignore_ascii_case(p)))
+            && (!value.is_finite() || *value <= 0.0)
+        {
+            return Err(SimulationError::Circuit(format!(
+                "Instance '{instance}' requires {name}={value} to be finite and positive"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_effective_area(
+    name: &str,
+    area: f64,
+    multiplier: f64,
+) -> Result<(), SimulationError> {
+    let scale = area * multiplier;
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(SimulationError::Circuit(format!(
+            "Instance '{name}' requires AREA*M to be finite and positive, got {scale}"
+        )));
+    }
+    Ok(())
+}
+
 pub(super) fn validate_bjt_instance_controls(
     element_name: &str,
     vbic: bool,

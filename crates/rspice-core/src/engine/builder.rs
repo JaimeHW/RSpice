@@ -8917,10 +8917,13 @@ impl Engine {
                     // (or .options tnom) anchors the legacy SPICE scaling.
                     let tnom_k =
                         crate::constants::celsius_to_kelvin(netlist.options.tnom.unwrap_or(27.0));
-                    let explicit_temp_k = instance_param(instance_params, &["TEMP"])
-                        .map(crate::constants::celsius_to_kelvin);
-                    let dtemp = instance_param(instance_params, &["DTEMP"]).unwrap_or(0.0);
-                    let temp_k = explicit_temp_k.unwrap_or(self.config.temperature + dtemp);
+                    let (temp_k, explicit_temp_k, dtemp) = junction_temperature(
+                        "Diode",
+                        &element.name,
+                        instance_params,
+                        self.config.temperature,
+                        &["DTEMP"],
+                    )?;
 
                     // Look up model and apply parameters
                     let (rs_given, cj0_given, sidewall_cj0_given);
@@ -9107,6 +9110,7 @@ impl Engine {
                             element.name, sidewall_perimeter
                         )));
                     }
+                    validate_effective_area(&element.name, area, mult)?;
                     diode.apply_instance_scaling(area, mult);
                     if let Some(series) = instance_param(instance_params, &["N"]) {
                         diode.set_series_devices(series);
@@ -9442,12 +9446,21 @@ impl Engine {
                         self.config.spice_dialect,
                         instance_params,
                     )?;
+                    validate_junction_scale(&element.name, instance_params, &[])?;
+                    junction_temperature(
+                        "BJT",
+                        &element.name,
+                        instance_params,
+                        self.config.temperature,
+                        &["DTEMP", "TRISE", "DTA"],
+                    )?;
                     warn_unknown_instance_params(
                         &element.name,
                         instance_params,
                         BJT_INSTANCE_PARAMS,
                     );
                     bjt = rebuilt(bjt, |bjt| bjt.with_instance_params(instance_params));
+                    validate_effective_area(&element.name, bjt.area, bjt.m)?;
                     bjt.set_xyce_compatibility(self.config.spice_dialect == SpiceDialect::Xyce);
                     bjt.set_ngspice_compatibility(
                         self.config.spice_dialect == SpiceDialect::Ngspice,
@@ -10235,21 +10248,13 @@ impl Engine {
                         )));
                     }
 
-                    let explicit_temp_k = instance_param(instance_params, &["TEMP"])
-                        .map(crate::constants::celsius_to_kelvin);
-                    let temp_k = if let Some(temp_k) = explicit_temp_k {
-                        temp_k
-                    } else if let Some(dt) = instance_param(instance_params, &["DTEMP"]) {
-                        self.config.temperature + dt
-                    } else {
-                        self.config.temperature
-                    };
-                    if !temp_k.is_finite() || temp_k <= 0.0 {
-                        return Err(SimulationError::Circuit(format!(
-                            "MOSFET '{}' absolute instance temperature must be finite and positive, got {temp_k} K",
-                            element.name
-                        )));
-                    }
+                    let (temp_k, explicit_temp_k, _) = junction_temperature(
+                        "MOSFET",
+                        &element.name,
+                        instance_params,
+                        self.config.temperature,
+                        &["DTEMP"],
+                    )?;
                     mosfet.set_temperature(temp_k, tnom_k);
                     if level == 1 {
                         validate_resolved_level1_mos(&mosfet, model)?;
@@ -10484,27 +10489,21 @@ impl Engine {
                         jfet.params.tnom = netlist.options.tnom.unwrap_or(27.0) + 273.15;
                         jfet = jfet.with_model_params(&card.params);
                     }
-                    let explicit_temp_k = instance_param(instance_params, &["TEMP"])
-                        .map(crate::constants::celsius_to_kelvin);
-                    let temp_k = if let Some(temp_k) = explicit_temp_k {
-                        temp_k
-                    } else if let Some(dtemp) = instance_param(instance_params, &["DTEMP"]) {
-                        self.config.temperature + dtemp
-                    } else {
-                        self.config.temperature
-                    };
-                    if !temp_k.is_finite() || temp_k <= 0.0 {
-                        return Err(SimulationError::Circuit(format!(
-                            "JFET '{}' absolute instance temperature must be finite and positive, got {temp_k} K",
-                            element.name
-                        )));
-                    }
+                    validate_junction_scale(&element.name, instance_params, &["W", "L", "NF"])?;
+                    let (_, explicit_temp_k, _) = junction_temperature(
+                        "JFET",
+                        &element.name,
+                        instance_params,
+                        self.config.temperature,
+                        &["DTEMP"],
+                    )?;
                     warn_unknown_instance_params(
                         &element.name,
                         instance_params,
                         FET_INSTANCE_PARAMS,
                     );
                     jfet = jfet.with_instance_params(instance_params);
+                    validate_effective_area(&element.name, jfet.area, jfet.m)?;
                     jfet.set_noise_absolute_temperature(explicit_temp_k);
                     jfet.set_analysis_temperature(self.config.temperature);
                     jfet.set_model_order(model_order);
@@ -10860,27 +10859,21 @@ impl Engine {
                     if let Some(params_map) = params_map.as_ref() {
                         jfet = jfet.with_model_params(params_map);
                     }
-                    let explicit_temp_k = instance_param(instance_params, &["TEMP"])
-                        .map(crate::constants::celsius_to_kelvin);
-                    let temp_k = if let Some(temp_k) = explicit_temp_k {
-                        temp_k
-                    } else if let Some(dtemp) = instance_param(instance_params, &["DTEMP"]) {
-                        self.config.temperature + dtemp
-                    } else {
-                        self.config.temperature
-                    };
-                    if !temp_k.is_finite() || temp_k <= 0.0 {
-                        return Err(SimulationError::Circuit(format!(
-                            "MESFET '{}' absolute instance temperature must be finite and positive, got {temp_k} K",
-                            element.name
-                        )));
-                    }
+                    validate_junction_scale(&element.name, instance_params, &["W", "L", "NF"])?;
+                    let (_, explicit_temp_k, _) = junction_temperature(
+                        "MESFET",
+                        &element.name,
+                        instance_params,
+                        self.config.temperature,
+                        &["DTEMP"],
+                    )?;
                     warn_unknown_instance_params(
                         &element.name,
                         instance_params,
                         FET_INSTANCE_PARAMS,
                     );
                     jfet = jfet.with_instance_params(instance_params);
+                    validate_effective_area(&element.name, jfet.area, jfet.m)?;
                     jfet.set_noise_absolute_temperature(explicit_temp_k);
                     jfet.set_analysis_temperature(self.config.temperature);
                     jfet.set_model_order(model_order);
