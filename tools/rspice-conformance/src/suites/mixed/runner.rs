@@ -122,18 +122,32 @@ pub struct DesignReport {
 
 pub fn selected_designs(designs: &[String]) -> Result<Vec<Design>, String> {
     let mut selected = Vec::new();
+    let mut matched = vec![false; designs.len()];
+    let mut ids = BTreeSet::new();
     for dir in discover(&super::corpus_root())? {
         let design = Design::load(&dir)?;
-        if designs.is_empty()
-            || designs.iter().any(|name| {
-                name.eq_ignore_ascii_case(design.id()) || name.eq_ignore_ascii_case(&design.slug)
-            })
-        {
+        let mut include = designs.is_empty();
+        for (name, found) in designs.iter().zip(&mut matched) {
+            if name.eq_ignore_ascii_case(design.id()) || name.eq_ignore_ascii_case(&design.slug) {
+                if *found {
+                    return Err(format!("ambiguous design {name}"));
+                }
+                if include {
+                    return Err(format!("design {} selected twice", design.id()));
+                }
+                include = true;
+                *found = true;
+            }
+        }
+        if include {
+            if !ids.insert(design.id().to_ascii_lowercase()) {
+                return Err(format!("duplicate design ID {}", design.id()));
+            }
             selected.push(design);
         }
     }
-    if selected.is_empty() && !designs.is_empty() {
-        return Err(format!("no design matches {designs:?}"));
+    if let Some(index) = matched.iter().position(|found| !found) {
+        return Err(format!("no design matches {:?}", designs[index]));
     }
     Ok(selected)
 }
@@ -192,6 +206,60 @@ fn shard_assignment(weights: &[u64], count: usize) -> Vec<usize> {
     assignment
 }
 
+/// Resolve every requested design and filter before sharding or touching
+/// output files. Otherwise one matching design can hide a miss in another.
+fn selection(options: &RunOptions) -> Result<Vec<Design>, String> {
+    let mut designs = Vec::new();
+    let mut weights = Vec::new();
+    for design in selected_designs(&options.designs)? {
+        let cells = selected_cells(options, &design);
+        if cells.is_empty() {
+            if options.designs.is_empty() {
+                continue;
+            }
+            return Err(format!(
+                "{}: no cells match variant {:?}, analysis {:?}, extended={}",
+                design.id(),
+                options.variant,
+                options.analysis,
+                options.extended
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for (variant, analysis, _) in &cells {
+            if !seen.insert((variant, analysis)) {
+                return Err(format!(
+                    "duplicate cell {} {variant} {analysis}",
+                    design.id()
+                ));
+            }
+        }
+        weights.push(cells.iter().map(|cell| cell.2).sum());
+        designs.push(design);
+    }
+    if designs.is_empty() {
+        return Err(format!(
+            "no cells match variant {:?}, analysis {:?}, extended={}",
+            options.variant, options.analysis, options.extended
+        ));
+    }
+    if let Some((shard, count)) = options.shard {
+        if shard == 0 || shard > count || count > designs.len() {
+            return Err(format!(
+                "invalid or empty shard {shard}/{count} for {} selected designs",
+                designs.len()
+            ));
+        }
+        designs = designs
+            .into_iter()
+            .zip(shard_assignment(&weights, count))
+            .filter(|(_, assigned)| assigned + 1 == shard)
+            .map(|(design, _)| design)
+            .collect();
+    }
+    Ok(designs)
+}
+
 /// One selected cell: its design (an index into the selection) and budget.
 #[derive(Debug, Clone)]
 struct Task {
@@ -209,25 +277,8 @@ struct Task {
 /// recorded as soon as its last cell finishes, from its cells in declared
 /// order.
 pub fn run(options: &RunOptions) -> Result<Vec<DesignReport>, String> {
+    let designs = selection(options)?;
     fs::create_dir_all(&options.work).map_err(|error| error.to_string())?;
-    let mut designs = selected_designs(&options.designs)?;
-    if let Some((shard, count)) = options.shard {
-        let weights: Vec<u64> = designs
-            .iter()
-            .map(|design| {
-                selected_cells(options, design)
-                    .iter()
-                    .map(|cell| cell.2)
-                    .sum()
-            })
-            .collect();
-        designs = designs
-            .into_iter()
-            .zip(shard_assignment(&weights, count))
-            .filter(|(_, assigned)| assigned + 1 == shard)
-            .map(|(design, _)| design)
-            .collect();
-    }
     let mut reports: Vec<Option<DesignReport>> = Vec::with_capacity(designs.len());
     let mut tasks = Vec::new();
     let mut pending = vec![0usize; designs.len()];
@@ -252,12 +303,6 @@ pub fn run(options: &RunOptions) -> Result<Vec<DesignReport>, String> {
                 analysis,
                 timeout_s,
             });
-        }
-    }
-    // A design none of whose cells is selected is held (or re-rendered) now.
-    for (index, design) in designs.iter().enumerate() {
-        if reports[index].is_none() && pending[index] == 0 {
-            reports[index] = Some(finish(options, design, Vec::new())?);
         }
     }
     let previous = options
@@ -1585,6 +1630,40 @@ pub fn ledger_counts(rows: &[Row]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_selection_must_execute_every_requested_design() {
+        let options = RunOptions {
+            designs: vec!["C8".into()],
+            variant: Some("sv".into()),
+            analysis: Some("tran".into()),
+            ..Default::default()
+        };
+        let selected = selection(&options).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].id(), "C8");
+        let cells = selected_cells(&options, &selected[0]);
+        assert_eq!(cells.len(), 1);
+        assert_eq!((&*cells[0].0, &*cells[0].1), ("sv", "tran"));
+
+        let mut missing = options.clone();
+        missing.variant = Some("missing-sv".into());
+        assert!(selection(&missing).unwrap_err().contains("missing-sv"));
+        missing.designs.clear();
+        assert!(selection(&missing).unwrap_err().contains("no cells"));
+        for (name, reason) in [
+            ("bogus", "no design matches"),
+            ("c08-ladder", "selected twice"),
+            ("C7", "C7: no cells"),
+        ] {
+            let mut partial = options.clone();
+            partial.designs.push(name.into());
+            assert!(selection(&partial).unwrap_err().contains(reason));
+        }
+        let mut empty_shard = options;
+        empty_shard.shard = Some((2, 2));
+        assert!(selection(&empty_shard).unwrap_err().contains("empty shard"));
+    }
 
     #[test]
     fn a_pole_zero_deck_lends_the_response_its_ac_range() {
