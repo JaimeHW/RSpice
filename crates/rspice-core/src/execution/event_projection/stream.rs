@@ -369,6 +369,11 @@ pub fn event_vcd_stream<S: EventSource>(
         })
         .collect();
     header.assign_canonical_identifiers();
+    header.words = digital_buses
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bus)| bus.vcd_word(index))
+        .collect();
     Ok(EventVcdStream {
         header,
         plans,
@@ -378,6 +383,32 @@ pub fn event_vcd_stream<S: EventSource>(
 }
 
 impl<S: EventSource> EventVcdStream<S> {
+    /// Annotate the original scalar plans without copying projected points.
+    pub fn with_expanded_buses(
+        mut self,
+        buses: &[DigitalBusDeclaration],
+    ) -> Result<Self, EventProjectionError> {
+        let members = resolve_digital_bus_table(
+            buses,
+            self.header
+                .signals
+                .iter()
+                .filter(|signal| signal.kind == VcdSignalKind::Logic)
+                .map(|signal| signal.variables[0].name.as_str()),
+        )?;
+        for (bus, positions) in buses.iter().zip(members) {
+            if let Some(mut word) = bus.vcd_word(0) {
+                word.expanded = true;
+                word.signals = positions;
+                self.header.words.push(word);
+            }
+        }
+        self.header
+            .add_member_aliases()
+            .map_err(|error| EventProjectionError::Packed(error.to_string()))?;
+        Ok(self)
+    }
+
     /// The dump's declarations, with no changes.
     pub fn header(&self) -> &VcdDocument {
         &self.header

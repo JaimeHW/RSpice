@@ -191,8 +191,7 @@ pub(super) fn select_with_buses(
                 notes.push(note);
             }
         }
-        let mut keep = keep.into_iter();
-        document.signals.retain(|_| keep.next().unwrap_or(false));
+        document.retain_signals(&keep);
     }
     clipping::clip(document, start, stop)?;
     Ok(notes)
@@ -244,6 +243,16 @@ pub(super) fn signal_selection(
         want
     };
     if signal_references(signal, column, shared_scope).any(|reference| equal(&reference, want)) {
+        return Selection::Whole;
+    }
+    // Packed member aliases use VCD escaped identifiers. Accept their
+    // authored field spelling too, keeping the normal ambiguity checks.
+    if signal.variables.iter().skip(1).any(|variable| {
+        variable
+            .name
+            .strip_prefix('\\')
+            .is_some_and(|name| equal(&name.replace(" [", "["), want))
+    }) {
         return Selection::Whole;
     }
     bus_selection(signal, column, want, shared_scope, equal)

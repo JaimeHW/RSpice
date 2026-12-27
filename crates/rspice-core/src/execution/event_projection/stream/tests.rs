@@ -89,6 +89,136 @@ fn both(
 use DigitalState::{One, Unknown, Zero};
 
 #[test]
+fn numeric_coding_alone_changes_only_the_vcd_header() {
+    use crate::engine::WordCoding;
+    let traces = [
+        digital("a", None, &[(0.0, One), (2e-9, Zero)]),
+        digital("b", None, &[(0.0, Zero), (1e-9, One)]),
+    ];
+    let mut buses = [bus("data", -2, -1, &["a", "b"])];
+    let (held, streamed) = both(&traces, &[], &buses);
+    let plain = held.unwrap();
+    assert_eq!(plain, streamed.unwrap());
+    assert!(!plain.contains("rspice.word"));
+    buses[0].coding = WordCoding::TwosComplement;
+    let (held, streamed) = both(&traces, &[], &buses);
+    let text = held.unwrap();
+    assert_eq!(text, streamed.unwrap());
+    assert_eq!(
+        text.split_once("$timescale").unwrap().1,
+        plain.split_once("$timescale").unwrap().1
+    );
+    let parse = |text: &str| {
+        crate::io::vcd::parse_vcd_bytes_with_limits(text.as_bytes(), Default::default())
+    };
+    let parsed = parse(&text).unwrap();
+    let read = vcd_event_histories(&parsed).unwrap();
+    let data = &read.digital_buses[0];
+    assert_eq!(data.coding, WordCoding::TwosComplement);
+    assert_eq!((data.msb, data.lsb), (-2, -1));
+    assert!(data.layout.is_none());
+    let duplicate = format!("$comment {} $end\n{text}", parsed.words[0].comment());
+    assert!(parse(&duplicate).is_err());
+    let external = parse(&text.replace("rspice.word.v1", "other.word.v1")).unwrap();
+    assert!(external.words.is_empty());
+    assert_eq!(external.comments.len(), 1);
+}
+
+#[test]
+fn packed_fields_and_enum_encodings_follow_identifiers_when_rewritten_or_expanded() {
+    use crate::engine::WordCoding;
+    use crate::engine::packed_word::{PackedField, PackedKind, PackedLabel, PackedWordLayout};
+    let layout = PackedWordLayout {
+        kind: PackedKind::Union,
+        fields: vec![
+            PackedField {
+                parent: None,
+                name: "flags".into(),
+                offset: 0,
+                range: Some((3, 4)),
+                signed: true,
+                kind: PackedKind::Bits,
+            },
+            PackedField {
+                parent: None,
+                name: "status".into(),
+                offset: 0,
+                range: Some((1, 0)),
+                signed: false,
+                kind: PackedKind::Enumeration(0),
+            },
+        ],
+        enumerations: vec![vec![PackedLabel {
+            name: "A$end".into(),
+            bits: "1x".into(),
+        }]],
+    };
+    let bits = [
+        digital("lo", None, &[(0.0, One), (1e-9, Zero)]),
+        digital("hi", None, &[(0.0, Unknown), (1e-9, One)]),
+    ];
+    let buses = [bus("x.q", 2, 1, &["hi", "lo"])
+        .with_coding(WordCoding::Unsigned)
+        .with_layout(Some(layout.into()))];
+    let parse = |bytes: &[u8]| {
+        crate::io::vcd::parse_vcd_bytes_with_limits(
+            bytes,
+            crate::resource::ResourceLimits::default(),
+        )
+    };
+    let (held, streamed) = both(&bits, &[], &buses);
+    let text = held.unwrap();
+    assert_eq!(text, streamed.unwrap());
+    assert_eq!(text.matches("rspice.word.v1").count(), 1);
+    assert!(!text.contains("A$end"));
+    let document = parse(text.as_bytes()).unwrap();
+    assert_eq!(document.signals.len(), 1);
+    let imported = vcd_event_histories(&document).unwrap();
+    let q = &imported.digital_buses[0];
+    assert_eq!(q.layout, buses[0].layout);
+    assert_eq!(q.coding, WordCoding::Unsigned);
+    assert_eq!(q.members, ["x.q[2]", "x.q[1]"]);
+    for (from, to) in [
+        ("\"1x\"", "\"1q\""),
+        ("\"offset\":0", "\"offset\":1"),
+        ("\"ids\":[\"!\"]", "\"ids\":[\"?\"]"),
+        ("\"range\":[2,1]", "\"range\":[1,2]"),
+    ] {
+        let invalid = text.replace(from, to);
+        assert_ne!(invalid, text);
+        assert!(parse(invalid.as_bytes()).is_err());
+    }
+    let source = HeldEvents {
+        digital: &bits,
+        real: &[],
+    };
+    let stream = event_vcd_stream("events", &bits, &[], &[], source)
+        .unwrap()
+        .with_expanded_buses(&buses)
+        .unwrap();
+    let mut bytes = Vec::new();
+    write_vcd_streamed(
+        &mut bytes,
+        stream.header(),
+        stream
+            .changes()
+            .map(|change| change.map_err(Failure::Projection)),
+    )
+    .unwrap();
+    let mut expanded = parse(&bytes).unwrap();
+    assert_eq!(expanded.signals.len(), 2);
+    assert_eq!(expanded.signals[1].variables[1].name, "\\x.q.flags [3]");
+    assert_eq!(expanded.signals[0].variables[2].name, "\\x.q.status [0]");
+    let imported = vcd_event_histories(&expanded).unwrap();
+    assert_eq!(imported.digital_buses[0].members, ["hi", "lo"]);
+    assert_eq!(imported.digital_buses[0].layout, q.layout);
+    assert_eq!(imported.digital_traces, bits);
+    expanded.retain_signals(&[false, true]);
+    assert!(expanded.words.is_empty());
+    assert_eq!(expanded.signals.len(), 1);
+}
+
+#[test]
 fn case_distinct_hdl_vectors_keep_their_own_bits_through_vcd_and_raw_export() {
     let bits = [
         digital("X1.data[1]", None, &[(0.0, Zero)]),

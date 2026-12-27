@@ -147,14 +147,22 @@ pub(crate) fn event_stream<S: EventSource>(
     digital_traces: &[DigitalTrace],
     real_traces: &[RealTrace],
     digital_buses: &[DigitalBusDeclaration],
+    expand_buses: bool,
 ) -> Result<EventVcdStream<S>, CliError> {
     event_vcd_stream(
         EVENT_SCOPE,
         digital_traces,
         real_traces,
-        digital_buses,
+        if expand_buses { &[] } else { digital_buses },
         source,
     )
+    .and_then(|stream| {
+        if expand_buses {
+            stream.with_expanded_buses(digital_buses)
+        } else {
+            Ok(stream)
+        }
+    })
     .map_err(|error| projection_error(path, &error))
 }
 
@@ -397,16 +405,29 @@ fn expand_vector_variables(
     document: &mut VcdDocument,
     mut buses: Option<&mut Vec<selection::ExpandedBus>>,
 ) -> Result<(), CliError> {
+    // A flat table only uses the primary bit names. Expanding all the
+    // overlapping field aliases would cost memory and add no columns.
+    if buses.is_none() {
+        document.words.clear();
+    }
+    document
+        .validate_words()
+        .map_err(|error| conversion_error(path, error))?;
     if !document
         .signals
         .iter()
         .any(|signal| signal.kind == VcdSignalKind::Logic && signal.width > 1)
+        && document.words.iter().all(|word| word.expanded)
     {
         return Ok(());
     }
 
     let mut expanded: Vec<VcdSignal> = Vec::new();
+    let mut positions = Vec::new();
     for mut signal in std::mem::take(&mut document.signals) {
+        if !document.words.is_empty() {
+            positions.push(expanded.len());
+        }
         if signal.kind != VcdSignalKind::Logic || signal.width <= 1 {
             expanded.push(signal);
             continue;
@@ -422,6 +443,28 @@ fn expand_vector_variables(
         }
     }
     document.signals = expanded;
+    let mut existing = Vec::new();
+    for mut word in std::mem::take(&mut document.words) {
+        if word.expanded {
+            for index in &mut word.signals {
+                *index = positions[*index];
+            }
+            existing.push(word);
+        } else {
+            let index = word.signals[0];
+            let end = positions
+                .get(index + 1)
+                .copied()
+                .unwrap_or(document.signals.len());
+            word.signals = (positions[index]..end).collect();
+            word.expanded = true;
+            document.words.push(word);
+        }
+    }
+    document
+        .add_member_aliases()
+        .map_err(|error| conversion_error(path, error))?;
+    document.words.extend(existing);
     Ok(())
 }
 
@@ -604,9 +647,20 @@ fn traces_document(
     } else {
         &traces.digital_buses
     };
-    let document = event_document(path, &traces.digital_traces, &traces.real_traces, declared)?;
+    let mut document = event_document(path, &traces.digital_traces, &traces.real_traces, declared)?;
     let expanded_buses = if expand_buses {
-        selection::trace_buses(path, &document, &traces.digital_buses)?
+        let groups = selection::trace_buses(path, &document, &traces.digital_buses)?;
+        for (bus, group) in traces.digital_buses.iter().zip(&groups) {
+            if let Some(mut word) = bus.vcd_word(0) {
+                word.expanded = true;
+                word.signals = group.members.clone();
+                document.words.push(word);
+            }
+        }
+        document
+            .add_member_aliases()
+            .map_err(|error| conversion_error(path, error))?;
+        groups
     } else {
         Vec::new()
     };
@@ -1177,6 +1231,48 @@ mod tests {
             kind: VcdSignalKind::Logic,
             changes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn expanded_packed_aliases_select_the_original_bits_and_rebase_complete_words() {
+        use rspice_core::engine::WordCoding;
+        use rspice_core::engine::packed_word::{PackedField, PackedKind, PackedWordLayout};
+        use rspice_core::io::vcd::VcdWord;
+
+        let mut document = VcdDocument::new(VcdTimescale::ALL[11]);
+        document.signals = vec![vector("other [4:2]", 3), vector("packet [1:0]", 2)];
+        let layout = PackedWordLayout {
+            kind: PackedKind::Struct,
+            fields: vec![PackedField {
+                parent: None,
+                name: "part".into(),
+                offset: 0,
+                range: Some((-2, -1)),
+                signed: true,
+                kind: PackedKind::Bits,
+            }],
+            enumerations: Vec::new(),
+        };
+        document.words.push(VcdWord {
+            name: "packet".into(),
+            range: (1, 0),
+            coding: WordCoding::Unsigned,
+            layout: Some(layout.into()),
+            expanded: false,
+            signals: vec![1],
+        });
+        let mut groups = Vec::new();
+        expand_vector_variables(Path::new("words.vcd"), &mut document, Some(&mut groups)).unwrap();
+        assert_eq!(document.words[0].signals, [3, 4]);
+        assert_eq!(document.signals[3].variables[1].name, "\\packet.part [-2]");
+        selection::select_with_buses(&mut document, &groups, &["packet".into()], None, None)
+            .unwrap();
+        assert_eq!(document.words[0].signals, [0, 1]);
+        selection::select_with_buses(&mut document, &[], &["packet.part[-1]".into()], None, None)
+            .unwrap();
+        assert!(document.words.is_empty());
+        assert_eq!(document.signals.len(), 1);
+        assert_eq!(document.signals[0].variables[0].name, "packet[0]");
     }
 
     #[test]

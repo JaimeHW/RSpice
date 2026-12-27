@@ -1493,6 +1493,7 @@ impl HdlEffects {
         );
         let lines = std::mem::take(&mut self.dump.header);
         let mut used_names = None;
+        let mut annotated = BTreeSet::new();
         for line in &lines {
             match line {
                 HeaderLine::Scope { kind, name } => {
@@ -1510,6 +1511,22 @@ impl HdlEffects {
                         "$var {kind} {width} {} {name}{range} $end\n",
                         crate::io::vcd::canonical_identifier(var),
                     ));
+                    let item = &self.dump.vars[var];
+                    if item.parameter.is_none()
+                        && let Some(signal) = plan.signals.get(item.signal as usize)
+                        && (signal.sv_word || signal.sv_layout.is_some())
+                        && annotated.insert(var)
+                    {
+                        let word = crate::io::vcd::VcdWord {
+                            name: name.clone(),
+                            range: item.range.unwrap_or((0, 0)),
+                            coding: crate::xspice::verilog::BoundaryBus::coding_for(signal),
+                            layout: signal.sv_layout.clone(),
+                            expanded: false,
+                            signals: vec![var],
+                        };
+                        header.push_str(&format!("$comment {} $end\n", word.comment()));
+                    }
                     if let Some(code) = self.dump.state_identifier(plan, var) {
                         let used = used_names.get_or_insert_with(|| {
                             lines

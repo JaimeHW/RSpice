@@ -7,6 +7,48 @@
 
 use super::*;
 
+#[test]
+fn sv_dumpvars_keeps_typed_words_without_duplicating_their_timelines() {
+    let source = r#"module tb;
+        typedef enum logic [1:0] {IDLE, RUN, LOST=2'b1x} state_t;
+        typedef struct packed { state_t state; logic signed [0:1] step; } packet_t;
+        packet_t q;
+        initial begin
+            $dumpfile("packet.vcd");
+            $dumpvars(0, tb);
+            q.state=IDLE; q.step=-1;
+            #2 q.state=RUN;
+            #1 $finish;
+        end
+    endmodule"#;
+    let directory = run_directory("packed-dump");
+    let report = testbench(
+        &[("tb.sv", source)],
+        &HdlTestbenchOptions {
+            run_directory: Some(directory.clone()),
+            write_files: false,
+            ..Default::default()
+        },
+    );
+    let text = written(&report, "packet.vcd");
+    let dump = crate::io::vcd::parse_vcd_bytes_with_limits(
+        text.as_bytes(),
+        crate::resource::ResourceLimits::default(),
+    )
+    .unwrap_or_else(|error| panic!("{error}:\n{text}"));
+    assert_eq!(dump.words.len(), 1);
+    let word = &dump.words[0];
+    assert_eq!(word.name, "q");
+    let layout = word.layout.as_ref().unwrap();
+    assert_eq!(layout.fields[0].offset, 2);
+    assert!(layout.fields[1].signed);
+    assert_eq!(layout.enumerations[0][2].bits, "1x");
+    let q = &dump.signals[word.signals[0]];
+    assert_eq!(q.width, 4);
+    assert_eq!(q.changes.len(), 2);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// A fresh run directory of this test's own.
 pub(super) fn run_directory(name: &str) -> std::path::PathBuf {
     let directory =

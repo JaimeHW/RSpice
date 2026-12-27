@@ -70,6 +70,9 @@ use crate::resource::{
     ResourceKind, ResourceLimitError, ResourceLimits, ResourceReadError, read_bytes_limited,
 };
 
+mod word;
+pub use word::VcdWord;
+
 /// The `$version` string RSpice stamps on the documents it produces.
 pub const VCD_WRITER_VERSION: &str = concat!("RSpice ", env!("CARGO_PKG_VERSION"), " VCD writer");
 
@@ -436,6 +439,8 @@ pub struct VcdDocument {
     pub version: String,
     /// `$comment` blocks, in file order.
     pub comments: Vec<String>,
+    /// RSpice packed declarations, encoded as versioned header comments.
+    pub words: Vec<VcdWord>,
     /// The duration of one tick.
     pub timescale: VcdTimescale,
     /// Signals, in declaration order.
@@ -456,6 +461,7 @@ impl VcdDocument {
             date: String::new(),
             version: VCD_WRITER_VERSION.to_string(),
             comments: Vec::new(),
+            words: Vec::new(),
             timescale,
             signals: Vec::new(),
             dump_off: Vec::new(),
@@ -851,14 +857,18 @@ fn parse_vcd_text(text: &str, limits: ResourceLimits) -> Result<VcdDocument, Vcd
         ));
     }
 
-    Ok(VcdDocument {
+    let words = word::take_words(&mut state, &mut comments, limits)?;
+    let document = VcdDocument {
         date,
         version,
         comments,
+        words,
         timescale,
         signals: state.signals,
         dump_off,
-    })
+    };
+    document.validate_words()?;
+    Ok(document)
 }
 
 fn declare_variable(
@@ -1144,6 +1154,9 @@ fn write_header(writer: &mut impl Write, document: &VcdDocument) -> Result<Vec<S
     for comment in &document.comments {
         write_block(&mut writer, "comment", comment)?;
     }
+    for word in &document.words {
+        write_block(&mut writer, "comment", &word.comment())?;
+    }
     write_block(&mut writer, "timescale", &document.timescale.to_string())?;
 
     let mut identifiers: Vec<String> = Vec::new();
@@ -1339,6 +1352,7 @@ fn signal_label(signal: &VcdSignal) -> String {
 }
 
 fn validate_writable(document: &VcdDocument) -> Result<(), VcdError> {
+    document.validate_words()?;
     for text in [&document.date, &document.version]
         .into_iter()
         .chain(document.comments.iter())

@@ -34,7 +34,7 @@ use crate::execution::event_bus::{
 };
 use crate::io::vcd::{
     VCD_WRITER_VERSION, VcdBit, VcdChange, VcdDocument, VcdMagnitude, VcdSignal, VcdSignalKind,
-    VcdTimeUnit, VcdTimescale, VcdValue, VcdVariable, is_writable_scope_name,
+    VcdTimeUnit, VcdTimescale, VcdValue, VcdVariable, VcdWord, is_writable_scope_name,
     is_writable_variable_name,
 };
 use crate::xspice::{DigitalState, DigitalStrength, DigitalValue};
@@ -58,6 +58,10 @@ const REAL_VARIABLE_WIDTH: u32 = 64;
 /// An event history that cannot be written as VCD.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum EventProjectionError {
+    /// Packed type metadata refers to the wrong bits.
+    #[error("invalid VCD packed declaration: {0}")]
+    Packed(String),
+
     /// The scope name would not survive the `$scope` grammar.
     #[error("'{scope}' cannot name a VCD scope")]
     Scope {
@@ -382,7 +386,9 @@ pub fn event_vcd_document_as_declared(
     let mut pending: Vec<PendingSignal> = Vec::new();
     let mut claimed = BTreeSet::new();
     for (bus, members) in digital_buses.iter().zip(resolved) {
-        pending.push(bus_signal(bus, digital_traces, &members)?);
+        let mut signal = bus_signal(bus, digital_traces, &members)?;
+        signal.bus = Some(pending.len());
+        pending.push(signal);
         claimed.extend(members);
     }
     for (index, trace) in digital_traces.iter().enumerate() {
@@ -401,6 +407,7 @@ pub fn event_vcd_document_as_declared(
             )?;
         }
         pending.push(PendingSignal {
+            bus: None,
             declared: trace.node_name.clone(),
             name: checked_node_name(&trace.node_name)?,
             kind: VcdSignalKind::Logic,
@@ -429,6 +436,7 @@ pub fn event_vcd_document_as_declared(
             )?;
         }
         pending.push(PendingSignal {
+            bus: None,
             declared: trace.node_name.clone(),
             name: checked_node_name(&trace.node_name)?,
             kind: VcdSignalKind::Real,
@@ -458,6 +466,13 @@ pub fn event_vcd_document_as_declared(
     let period = u128::from(timescale.femtoseconds());
     let mut document = VcdDocument::new(timescale);
     document.version = VCD_WRITER_VERSION.to_string();
+    if !digital_buses.is_empty() {
+        for (index, signal) in pending.iter().enumerate() {
+            if let Some(bus) = signal.bus {
+                document.words.extend(digital_buses[bus].vcd_word(index));
+            }
+        }
+    }
     document.signals = pending
         .into_iter()
         .map(|signal| VcdSignal {
@@ -483,8 +498,26 @@ pub fn event_vcd_document_as_declared(
     Ok(document)
 }
 
+impl DigitalBusDeclaration {
+    /// Metadata for a VCD variable at the given position in the document.
+    pub fn vcd_word(&self, index: usize) -> Option<VcdWord> {
+        if self.coding.is_unstated() && self.layout.is_none() {
+            return None;
+        }
+        Some(VcdWord {
+            name: self.name.clone(),
+            range: (self.msb, self.lsb),
+            coding: self.coding,
+            layout: self.layout.clone(),
+            expanded: false,
+            signals: vec![index],
+        })
+    }
+}
+
 /// One trace, converted but not yet placed on a tick grid.
 struct PendingSignal {
+    bus: Option<usize>,
     /// The bus or node name an `order` names it by.
     declared: String,
     name: String,
@@ -571,6 +604,7 @@ fn bus_signal(
     }
 
     Ok(PendingSignal {
+        bus: None,
         declared: bus.name.clone(),
         name,
         kind: VcdSignalKind::Logic,
@@ -648,6 +682,15 @@ pub fn vcd_event_histories(
                 tick,
             })
     };
+    document
+        .validate_words()
+        .map_err(|error| EventProjectionError::Packed(error.to_string()))?;
+    let packed: std::collections::HashMap<_, _> = document
+        .words
+        .iter()
+        .filter(|word| !word.expanded)
+        .map(|word| (word.signals[0], word))
+        .collect();
     let shared = shared_scope_depth(&document.signals);
     let mut histories = VcdEventHistories {
         scope: document
@@ -661,7 +704,7 @@ pub fn vcd_event_histories(
     };
     let mut seen: BTreeSet<String> = BTreeSet::new();
 
-    for signal in &document.signals {
+    for (index, signal) in document.signals.iter().enumerate() {
         let Some(variable) = signal.variables.first() else {
             continue;
         };
@@ -688,7 +731,7 @@ pub fn vcd_event_histories(
                     points,
                 });
             }
-            VcdSignalKind::Logic if signal.width == 1 => {
+            VcdSignalKind::Logic if signal.width == 1 && !packed.contains_key(&index) => {
                 let mut points = Vec::with_capacity(signal.changes.len());
                 for change in &signal.changes {
                     // The width check inside `logic_bits` fixes the count at
@@ -764,7 +807,7 @@ pub fn vcd_event_histories(
                     claim_node(&mut seen, &member.node_name)?;
                 }
                 histories.declared.push(base.to_owned());
-                histories.digital_buses.push(DigitalBusDeclaration::new(
+                let mut bus = DigitalBusDeclaration::new(
                     base,
                     msb,
                     lsb,
@@ -773,12 +816,43 @@ pub fn vcd_event_histories(
                         .map(|member| member.node_name.clone())
                         .collect(),
                     DigitalBusSource::Import,
-                )?);
+                )?;
+                if let Some(word) = packed.get(&index) {
+                    bus.coding = word.coding;
+                    bus.layout = word.layout.clone();
+                }
+                histories.digital_buses.push(bus);
                 histories.digital_traces.extend(members);
             }
         }
     }
 
+    for word in document.words.iter().filter(|word| word.expanded) {
+        let first = &document.signals[word.signals[0]].variables[0];
+        let name = trailing_scoped_name(
+            &VcdVariable {
+                name: word.name.clone(),
+                scope: first.scope.clone(),
+            },
+            shared,
+        );
+        let members = word
+            .signals
+            .iter()
+            .map(|&index| trailing_scoped_name(&document.signals[index].variables[0], shared))
+            .collect();
+        histories.digital_buses.push(
+            DigitalBusDeclaration::new(
+                name,
+                word.range.0,
+                word.range.1,
+                members,
+                DigitalBusSource::Import,
+            )?
+            .with_coding(word.coding)
+            .with_layout(word.layout.clone()),
+        );
+    }
     validate_digital_bus_table(
         &histories.digital_buses,
         histories
@@ -1939,6 +2013,7 @@ mod bus_tests {
             date: String::new(),
             version: VCD_WRITER_VERSION.to_string(),
             comments: Vec::new(),
+            words: Vec::new(),
             timescale: VcdTimescale {
                 magnitude: VcdMagnitude::One,
                 unit: VcdTimeUnit::Nanoseconds,
@@ -1977,6 +2052,7 @@ mod bus_tests {
             date: String::new(),
             version: VCD_WRITER_VERSION.to_string(),
             comments: Vec::new(),
+            words: Vec::new(),
             timescale: VcdTimescale {
                 magnitude: VcdMagnitude::One,
                 unit: VcdTimeUnit::Nanoseconds,

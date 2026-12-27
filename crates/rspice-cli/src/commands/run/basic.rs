@@ -1837,14 +1837,8 @@ fn finish_transient_products(
                     run_events()?,
                     &result.digital_traces,
                     &result.real_traces,
-                    // `--expand-buses` asks for the members as
-                    // scalars and no vector, which is what an
-                    // empty table means to the projection.
-                    if ctx.args.expand_buses {
-                        &[]
-                    } else {
-                        &result.digital_buses
-                    },
+                    &result.digital_buses,
+                    ctx.args.expand_buses,
                 )?))
             }
             OutputFormat::Raw | OutputFormat::RawAscii | OutputFormat::Csv | OutputFormat::Tsv => {

@@ -710,6 +710,7 @@ fn write_vcd(
         &shell.digital_traces,
         &shell.real_traces,
         &shell.digital_buses,
+        false,
     )?;
     let output = args.output.as_path();
     crate::commands::publish::artifact(output, |writer| {
