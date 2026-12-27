@@ -12458,7 +12458,6 @@ impl Engine {
         // references or freezing any topology, matrix layout or stamp tokens.
         let switch_row_base = circuit.num_nodes();
         let conductive_links = circuit.condition_resistors(
-            &flat_elements,
             match request {
                 Some(BranchRequest::DcSweep(name, points)) => Some((name, points)),
                 _ => None,

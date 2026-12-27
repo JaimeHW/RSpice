@@ -98,6 +98,54 @@ fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
 }
 
 #[test]
+fn a_ramp_can_supply_a_weak_capacitor_through_one_link() {
+    // There is no DC voltage to reveal the cancellation. The ramp
+    // delivers 1 nA, including when the capacitor names an initial charge.
+    for link in ["R1 rail z 1", "G1 rail z rail z 1", "B1 rail z I=V(rail,z)"] {
+        for initial in ["", " IC=0"] {
+            let deck = Netlist::parse(&format!(
+                "direct ramp\nV1 rail 0 PWL(0 0 1u 100Meg)\n{link}\nC1 z 0 1e-23{initial}\n.end"
+            ))
+            .unwrap();
+            let trace = Engine::default().run_tran(&deck, 0.5e-6, 20e-9).unwrap();
+            let end = |name| {
+                *trace
+                    .try_branch_current_waveform_named(name)
+                    .unwrap()
+                    .last()
+                    .unwrap()
+            };
+            assert!((end("V1") + 1e-9).abs() < 1e-13);
+            assert!((end(&link[..2]) - 1e-9).abs() < 1e-13, "{link}{initial}");
+        }
+    }
+}
+
+#[test]
+fn passive_voltage_bounds_stop_at_their_own_supply() {
+    for supply in [
+        "V1 low 0 0",
+        "V1 low 0 1",
+        "V1 in 0 PWL(0 0 1u 1)\nE1 low 0 in 0 .5",
+        "V1 in 0 0\nE1 low 0 in 0 100Meg",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "partitioned loads\n{supply}\nR1 low x 1k\nR2 x y 1k\nC1 x 0 1p\nC2 y 0 1p\n\
+             VH high 0 PWL(0 0 1u 100Meg)\nRH high z 1\nCH z 0 1e-23\n.end"
+        ))
+        .unwrap();
+        let circuit = Engine::default().build_circuit(&deck).unwrap();
+        assert!(circuit.get_branch_by_name("RH").is_some());
+        for link in ["R1", "R2"] {
+            assert!(
+                circuit.get_branch_by_name(link).is_none(),
+                "{supply} {link}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_balanced_wheatstone_bridge_can_span_multiple_links() {
     // Both taps sit at 4/9 of the rail. Their Thevenin resistances are
     // 4/9 and 8/9 ohm, so the bridge sees 4/3 ohm in parallel with it.
