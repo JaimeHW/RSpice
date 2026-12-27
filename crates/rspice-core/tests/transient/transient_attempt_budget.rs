@@ -223,6 +223,37 @@ fn ngspice_and_best_dialects_integrate_trapezoidally_by_default() {
 }
 
 #[test]
+fn trapgear_detects_ringing_in_a_small_branch_current() {
+    use rspice_core::{NoAbort, engine::TransientStartupMode};
+
+    // The voltages decay monotonically after a fast startup. A zero-volt
+    // ammeter sees a much smaller oscillation than a microampere. Its
+    // derivative must be judged in amps for the hybrid to damp that mode.
+    let netlist = Netlist::parse(
+        "overdamped discharge\nLx x 0 1 IC=-10m\nR0 x 0 10k\nVtap x z 0\n\
+         Cz z 0 1e-17\n.options method=trapgear\n.end",
+    )
+    .unwrap();
+    let trace = Engine::default()
+        .run_tran_with_startup_mode_and_abort(
+            &netlist,
+            50e-6,
+            50e-9,
+            TransientStartupMode::Uic,
+            &NoAbort,
+        )
+        .unwrap();
+    // RC is 0.1 ps. After the fast mode dies C dV/dt follows the
+    // 100 us L/R decay from 100 V.
+    let tap = trace.try_branch_current_waveform_named("Vtap").unwrap();
+    assert_eq!(trace.time.last(), Some(&50e-6));
+    for (&t, &current) in trace.time.iter().zip(tap).rev().take(10) {
+        let expected = -1e-11 * (-t / 100e-6).exp();
+        assert!((current - expected).abs() < 1e-12, "{t}: {current:e}");
+    }
+}
+
+#[test]
 fn xyce_breakpoint_restart_keeps_a_landing_step_below_a_tenth_of_the_interrupted_one() {
     // Xyce's completeStep leaves the step that landed on a breakpoint as it
     // was (N_TIA_OneStep.C:2242), and the restart takes the smaller of that

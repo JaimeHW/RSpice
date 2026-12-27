@@ -776,6 +776,18 @@ impl TrapGearController {
     /// Update the controller with new solution values
     /// Returns true if oscillation was detected
     pub fn update(&mut self, solution: &[Value], _dt: Value) -> bool {
+        self.update_with_branch_currents(solution, 0..0, TRAPGEAR_SIGN_CHANGE_FLOOR)
+    }
+
+    /// The engine's MNA vector contains currents between the node voltages
+    /// and any hidden states. Use the ampere tolerance only in those rows.
+    #[doc(hidden)]
+    pub fn update_with_branch_currents(
+        &mut self,
+        solution: &[Value],
+        branches: std::ops::Range<usize>,
+        current_abstol: Value,
+    ) -> bool {
         // Initialize on first call
         if self.prev_values.len() != solution.len() {
             self.prev_values = solution.to_vec();
@@ -788,6 +800,15 @@ impl TrapGearController {
         let mut oscillation_detected = false;
         let mut max_sign_changes = 0;
         let mut any_sign_change = false;
+        let floor = |i, previous: Value| {
+            if branches.contains(&i) {
+                // A large DC current can round by several ulps even when
+                // nothing is oscillating.
+                current_abstol.max(previous.abs() * (8. * Value::EPSILON))
+            } else {
+                TRAPGEAR_SIGN_CHANGE_FLOOR
+            }
+        };
 
         for (i, &curr) in solution.iter().enumerate() {
             let prev = self.prev_values[i];
@@ -798,9 +819,7 @@ impl TrapGearController {
             if !self.prev_sign_valid[i] {
                 self.sign_change_count[i] = 0;
                 self.prev_sign_valid[i] = true;
-            } else if curr_sign != self.prev_signs[i]
-                && derivative.abs() > TRAPGEAR_SIGN_CHANGE_FLOOR
-            {
+            } else if curr_sign != self.prev_signs[i] && derivative.abs() > floor(i, prev) {
                 self.sign_change_count[i] += 1;
                 any_sign_change = true;
             } else {
@@ -887,6 +906,24 @@ impl Default for TrapGearController {
 #[cfg(test)]
 mod trapgear_controller_tests {
     use super::*;
+
+    #[test]
+    fn branch_oscillations_respect_current_tolerance_and_roundoff() {
+        let detects = |lane: usize, bias: Value, abstol| {
+            let mut detector = TrapGearController::new();
+            for delta in [0., 1e-8, 0., 1e-8, 0.] {
+                let mut sample = [0.; 3];
+                sample[lane] = bias + delta;
+                detector.update_with_branch_currents(&sample, 1..2, abstol);
+            }
+            detector.current_method() == IntegrationMethod::Gear2
+        };
+        assert!(detects(1, 0., 1e-12));
+        assert!(!detects(1, 0., 1e-7));
+        assert!(!detects(1, 1e8, 1e-12));
+        assert!(!detects(0, 0., 1e-12));
+        assert!(!detects(2, 0., 1e-12));
+    }
 
     #[test]
     fn snapshot_round_trip_preserves_active_detector_phase_exactly() {

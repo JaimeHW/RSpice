@@ -13989,7 +13989,11 @@ impl Engine {
                         if hit_breakpoint {
                             trapgear.restart_from(&new_solution);
                         } else {
-                            trapgear.update(&new_solution, dt);
+                            trapgear.update_with_branch_currents(
+                                &new_solution,
+                                num_nodes..num_nodes + circuit.num_branches(),
+                                self.current_abstol(),
+                            );
                         }
                     }
                     lte_estimator.record(&new_solution, dt);
@@ -14857,7 +14861,11 @@ impl Engine {
                 if hit_breakpoint {
                     trapgear.restart_from(&new_solution);
                 } else {
-                    trapgear.update(&new_solution, dt);
+                    trapgear.update_with_branch_currents(
+                        &new_solution,
+                        num_nodes..num_nodes + circuit.num_branches(),
+                        self.current_abstol(),
+                    );
                 }
             }
             if lte_estimator.uses_accepted_solution_reference() {
