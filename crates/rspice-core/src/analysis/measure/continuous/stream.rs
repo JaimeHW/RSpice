@@ -656,7 +656,7 @@ impl EventScan {
         ) else {
             return;
         };
-        let event_axis = previous[0] + crossing.fraction * (current[0] - previous[0]);
+        let event_axis = interpolate_extended_real(previous[0], current[0], crossing.fraction);
         if !point_event_axis_in_window(event_axis, self.bounds.0, self.bounds.1, minval) {
             return;
         }

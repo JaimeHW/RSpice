@@ -4749,7 +4749,8 @@ impl LiveCondition {
         ) else {
             return Ok(LiveConditionUpdate::default());
         };
-        let event_axis = previous_axis + crossing.fraction * (axis_value - previous_axis);
+        let event_axis =
+            super::measure::interpolate_extended_real(previous_axis, axis_value, crossing.fraction);
         if !super::measure::point_event_axis_in_window(event_axis, lower, upper, self.minval)
             || exclusive_lower.is_some_and(|lower| event_axis <= lower)
         {
@@ -13616,6 +13617,35 @@ mod tests {
                     "{result:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn opposite_large_voltages_give_finite_crossings_slopes_and_window_extrema() {
+        let netlist = Netlist::parse(
+            "DC measurements\nV1 out 0 0\n.dc V1 -2 2 4\n\
+             .meas dc cross_x WHEN V(out)=0 RISE=1\n\
+             .meas dc live EQN cross_x\n\
+             .meas dc slope_x DERIV V(out) AT=0\n\
+             .meas dc top MAX V(out) FROM=-1 TO=1\n\
+             .meas dc bottom MIN V(out) FROM=-1 TO=1\n\
+             .meas dc delay_x TRIG V(out) VAL=0 RISE=1 TARG V(out) VAL=5e307 RISE=1\n.end\n",
+        )
+        .unwrap();
+        let sweep = [-2., 2.].map(|x| {
+            let mut point = SimulationResult::new(1, 0);
+            point.node_voltages = vec![0., x * 5e307];
+            point.node_names = vec!["0".into(), "out".into()];
+            (x, point)
+        });
+        let results = evaluate_dc_measurements(&netlist, &sweep);
+        assert_eq!(results.len(), 6);
+        for (result, expected) in results.iter().zip([0., 0., 5e307, 5e307, -5e307, 1.]) {
+            assert!(
+                (result.value.unwrap() - expected).abs()
+                    <= 1e-14_f64 * f64::max(1., expected.abs()),
+                "{result:?}"
+            );
         }
     }
 

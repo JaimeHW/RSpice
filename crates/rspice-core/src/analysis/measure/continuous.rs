@@ -330,8 +330,11 @@ fn visit_condition_events(
         ) else {
             continue;
         };
-        let event_axis =
-            data.axis[segment] + crossing.fraction * (data.axis[segment + 1] - data.axis[segment]);
+        let event_axis = interpolate_extended_real(
+            data.axis[segment],
+            data.axis[segment + 1],
+            crossing.fraction,
+        );
         if !point_event_axis_in_window(event_axis, bounds.0, bounds.1, window.minval) {
             continue;
         }

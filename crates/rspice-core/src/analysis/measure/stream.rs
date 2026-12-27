@@ -1937,7 +1937,7 @@ impl ExtremaState {
                     x < bound && bound < x0
                 };
                 if inside {
-                    *end = Some((bound, y0 + (y - y0) * (bound - x0) / (x - x0)));
+                    *end = Some((bound, interpolate_sample(x0, y0, x, y, bound)));
                 }
             }
         }
@@ -2040,7 +2040,7 @@ impl WhenState {
             && let Some(crossing) =
                 measure_condition_crossing(left0, left, right0, right, self.minval)
         {
-            let axis = x0 + crossing.fraction * (x - x0);
+            let axis = interpolate_extended_real(x0, x, crossing.fraction);
             if point_event_axis_in_window(axis, self.lower, self.upper, self.minval) {
                 self.event(
                     WhenEvent {
@@ -2407,7 +2407,7 @@ impl AkimaStream {
     fn data_slope(&self, index: usize) -> Value {
         let (x0, y0) = self.row(index);
         let (x1, y1) = self.row(index + 1);
-        (y1 - y0) / (x1 - x0)
+        accepted_row_secant_slope(x0, y0, x1, y1)
     }
 
     #[inline]

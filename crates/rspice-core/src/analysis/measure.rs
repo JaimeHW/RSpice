@@ -968,8 +968,12 @@ impl AkimaInterpolator {
         let size = axis.len();
         let mut slopes = vec![0.0; size + 3];
         for index in 0..size.saturating_sub(1) {
-            slopes[index + 2] =
-                (signal[index + 1] - signal[index]) / (axis[index + 1] - axis[index]);
+            slopes[index + 2] = accepted_row_secant_slope(
+                axis[index],
+                signal[index],
+                axis[index + 1],
+                signal[index + 1],
+            );
         }
         (slopes[1], slopes[0]) = akima_end_slopes(slopes[2], slopes[3]);
         (slopes[size + 1], slopes[size + 2]) = akima_end_slopes(slopes[size], slopes[size - 1]);
@@ -2023,7 +2027,7 @@ impl MeasureEngine {
                 } else {
                     x[1] < bound && bound < x[0]
                 };
-                inside.then(|| (bound, y[0] + (y[1] - y[0]) * (bound - x[0]) / (x[1] - x[0])))
+                inside.then(|| (bound, interpolate_sample(x[0], y[0], x[1], y[1], bound)))
             });
             ends.extend(end);
         }
@@ -2613,18 +2617,9 @@ impl WindowedIntegral {
             if x == x1 {
                 return y1;
             }
-            let fraction = ScaledValue::new(x)
-                .plus(ScaledValue::new(-x0))
-                .divide(ScaledValue::new(x1).plus(ScaledValue::new(-x0)))
-                .binary64();
-            interpolate_extended_real(y0, y1, fraction)
+            interpolate_sample(x0, y0, x1, y1, x)
         };
-        self.add(
-            mode,
-            at(start),
-            at(end),
-            ScaledValue::new(end).plus(ScaledValue::new(-start)),
-        );
+        self.add(mode, at(start), at(end), scaled_difference(end, start));
         true
     }
 }
@@ -3122,10 +3117,13 @@ impl LegacyFracClauseTracker {
                         self.found = Some(axis);
                     }
                 } else {
-                    self.found = Some(
-                        (next_axis - axis) * ((self.output_target - value) / (next_value - value))
-                            + axis,
-                    );
+                    self.found = Some(interpolate_sample(
+                        value,
+                        axis,
+                        next_value,
+                        next_axis,
+                        self.output_target,
+                    ));
                 }
                 self.target_changed = false;
                 self.result_index = index;
@@ -3344,17 +3342,10 @@ impl DelayConditionTracker {
             return None;
         }
 
-        let delta_axis = axis - previous_axis;
-        let dependent_slope = (value - previous_value) / delta_axis;
-        let target_slope = (target - previous_target) / delta_axis;
-        let dependent_intercept = value - dependent_slope * axis;
-        let target_intercept = target - target_slope * axis;
-        let event_axis =
-            if dependent_slope == target_slope && target_intercept == dependent_intercept {
-                axis
-            } else {
-                (target_intercept - dependent_intercept) / (dependent_slope - target_slope)
-            };
+        // Solve for the intersection on this interval. Forming global
+        // intercepts loses a small time offset or overflows at a large bias.
+        let fraction = crossing_fraction(previous_value, value, previous_target, target);
+        let event_axis = interpolate_extended_real(previous_axis, axis, fraction);
         if !delay_td_accepts_modern_event(event_axis, td, self.minval) {
             return None;
         }
@@ -3431,10 +3422,13 @@ impl DelayConditionTracker {
                 // found in this branch.
                 return None;
             }
-            let event = Some(
-                (axis - previous_axis) * ((target - previous_value) / (value - previous_value))
-                    + previous_axis,
-            );
+            let event = Some(interpolate_sample(
+                previous_value,
+                previous_axis,
+                value,
+                axis,
+                target,
+            ));
             if self.occurrence_explicit && self.number < 0 {
                 self.legacy_negative_search_open = false;
             }
@@ -3728,7 +3722,7 @@ fn first_measure_condition_event(
     Ok(select_measure_condition_occurrence(
         candidates.filter_map(|(segment, crossing)| {
             let event_axis =
-                axis[segment] + crossing.fraction * (axis[segment + 1] - axis[segment]);
+                interpolate_extended_real(axis[segment], axis[segment + 1], crossing.fraction);
             point_event_axis_in_window(event_axis, lower, upper, minval).then_some((
                 segment,
                 crossing.fraction,
@@ -3911,18 +3905,7 @@ pub(crate) fn measure_condition_crossing(
         MeasureConditionDirection::Indeterminate
     };
 
-    let denominator = current_difference - previous_difference;
-    let fraction = if denominator == 0.0 {
-        if previous_difference == 0.0 && current_difference == 0.0 {
-            // Parallel, identical moving operands are equal at the current
-            // accepted point in Xyce.
-            1.0
-        } else {
-            -previous_difference / denominator
-        }
-    } else {
-        -previous_difference / denominator
-    };
+    let fraction = crossing_fraction(left_previous, left_current, right_previous, right_current);
     // Xyce preserves the raw interpolated instant. In particular, a prior
     // NaN followed by current-point MINVAL equality produces a NaN instant
     // that passes its negative-form window checks and participates in RFC
@@ -3932,6 +3915,25 @@ pub(crate) fn measure_condition_crossing(
         current_within_minval: current_equal,
         direction,
     })
+}
+
+/// Keep the scale until the division if either the separation of two
+/// signals or the change in separation exceeds binary64 range.
+fn crossing_fraction(left0: Value, left1: Value, right0: Value, right1: Value) -> Value {
+    let a = left0 - right0;
+    let b = left1 - right1;
+    if a == 0.0 && b == 0.0 {
+        // Parallel, identical moving operands are equal at the current point.
+        return 1.0;
+    }
+    let delta = b - a;
+    if delta.is_finite() || ![left0, left1, right0, right1].iter().all(|x| x.is_finite()) {
+        return -a / delta;
+    }
+    let minus_a = scaled_difference(right0, left0);
+    minus_a
+        .divide(scaled_difference(left1, right1).plus(minus_a))
+        .binary64()
 }
 
 /// The two samples whose step is a `WHEN left=right` or `TRIG left=right`
@@ -3988,7 +3990,27 @@ pub(crate) fn accepted_row_secant_slope(
     current_axis: Value,
     current_signal: Value,
 ) -> Value {
-    (current_signal - previous_signal) / (current_axis - previous_axis)
+    difference_ratio(current_signal, previous_signal, current_axis, previous_axis)
+}
+
+fn difference_ratio(a: Value, b: Value, c: Value, d: Value) -> Value {
+    let dy = a - b;
+    let dx = c - d;
+    if (dx.is_finite() && dy.is_finite()) || ![a, b, c, d].iter().all(|x| x.is_finite()) {
+        return dy / dx;
+    }
+    scaled_difference(a, b)
+        .divide(scaled_difference(c, d))
+        .binary64()
+}
+
+fn scaled_difference(a: Value, b: Value) -> ScaledValue {
+    ScaledValue::new(a).plus(ScaledValue::new(-b))
+}
+
+fn interpolate_sample(x0: Value, y0: Value, x1: Value, y1: Value, x: Value) -> Value {
+    let fraction = difference_ratio(x, x0, x1, x0);
+    interpolate_extended_real(y0, y1, fraction)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -4032,11 +4054,10 @@ pub(crate) fn accepted_row_at_match(
         return None;
     }
 
-    let width = current_axis - previous_axis;
-    if width == 0.0 || !width.is_finite() {
+    if current_axis == previous_axis {
         return None;
     }
-    let fraction = (target - previous_axis) / width;
+    let fraction = difference_ratio(target, previous_axis, current_axis, previous_axis);
     if !fraction.is_finite() {
         return None;
     }
@@ -4254,6 +4275,19 @@ mod tests {
             goal: None,
             tolerance: None,
         }
+    }
+
+    #[test]
+    fn finite_axis_brackets_need_not_have_representable_widths() {
+        let peak = 1e308;
+        assert_eq!(accepted_row_secant_slope(-peak, peak, peak, -peak), -1.);
+        assert_eq!(
+            accepted_row_at_match(Some(-peak), peak, 0., 1e-12),
+            Some(AcceptedRowAtMatch::PreviousSegment { fraction: 0.5 })
+        );
+        let root = measure_condition_crossing(-peak, peak, peak, -peak, 1e-12).unwrap();
+        assert_eq!(root.fraction, 0.5);
+        assert_eq!(interpolate_extended_real(-peak, peak, root.fraction), 0.);
     }
 
     #[test]
