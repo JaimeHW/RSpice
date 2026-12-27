@@ -674,10 +674,7 @@ fn build_settings_save_is_refused_on_a_read_only_project() {
     draft(&mut app).checks.convergence = false;
 
     let refusal = save(&mut app).expect_err("read-only refuses");
-    assert_eq!(
-        refusal,
-        messages().text(MessageId::SourceProjectReadOnly)
-    );
+    assert_eq!(refusal, messages().text(MessageId::SourceProjectReadOnly));
     let after = source_editing::selected_veriloga_source_in(&app.state.model).unwrap();
     assert_eq!(
         after.bundle().closure_digest(),
