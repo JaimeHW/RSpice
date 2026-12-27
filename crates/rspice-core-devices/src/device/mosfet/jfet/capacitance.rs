@@ -445,23 +445,10 @@ impl Jfet {
         let eta = p.eta.abs().max(1e-9);
         let etavth = (eta * vt).max(1e-12);
 
-        let tdiff = temp_k - p.tnom.max(1.0);
-        let use_hfet2_temp = p.hfet_level == 6;
-        let mu = if use_hfet2_temp {
-            p.hfet_mu - p.hfet_kmu * tdiff
-        } else {
-            p.hfet_mu
-        }
-        .max(1e-12);
+        let (_, mu, nmax, vto) = self.hfet_channel_terms(temp_k);
         let vs = p.hfet_vs.max(1e-12);
         let di = p.hfet_di.max(1e-12);
         let deltad = p.hfet_deltad.max(0.0);
-        let nmax = if use_hfet2_temp {
-            p.hfet_nmax - p.hfet_knmax * tdiff
-        } else {
-            p.hfet_nmax
-        }
-        .max(1e-12);
         let nominal_nmax = p.hfet_nmax.max(1e-12);
         let gamma = p.hfet_gamma.max(1e-9);
         let sigma0 = p.sigma0.max(0.0);
@@ -472,11 +459,6 @@ impl Jfet {
         let rt = rsi + rdi;
 
         let nominal_vto = pol * p.vto;
-        let vto = if use_hfet2_temp {
-            nominal_vto - p.hfet_kvto * tdiff
-        } else {
-            nominal_vto
-        };
         let n0 = epsi * eta * vt / (2.0 * q_electron * (di + deltad).max(1e-30));
         let gchi0 = q_electron * w * mu / l;
         let imax = (q_electron * nmax * vs * w).max(1e-30);

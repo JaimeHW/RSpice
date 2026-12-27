@@ -15,6 +15,57 @@ fn engine() -> Engine {
     Engine::new(SimulationConfig::default())
 }
 
+// ngspice 46 OP and independent 1 GHz AC runs. The gate susceptance also
+// checks the charge law when the channel current is temperature adjusted.
+fn assert_hfet1_channel(sign: f64, options: &str, params: &str, expected: [f64; 3]) {
+    let family = if sign > 0.0 { "NHFET" } else { "PHFET" };
+    let net = Netlist::parse(&format!(
+        "* HFET1\n{options}\nVd d 0 {sign}\nVg g 0 {} AC 1\nZ1 d g 0 H L=1u W=10u\n\
+         .model H {family}(level=5 vto={} mu=.385 lambda=.17 {params})\n.end",
+        sign * 0.3,
+        sign * 0.13,
+    ))
+    .unwrap();
+    let op = engine().run_dc_op(&net).unwrap();
+    let ac = &engine().run_ac(&net, &[1e9]).unwrap()[0];
+    let current = |name| {
+        ac.currents[ac
+            .branch_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+            .unwrap()]
+    };
+    let actual = [
+        op.branch_current_named("vd").unwrap(),
+        current("vd").re,
+        current("vg").im,
+    ];
+    for (got, want) in actual.into_iter().zip(expected) {
+        assert!(
+            (got - want).abs() < want.abs() * 1e-5,
+            "{family} {params}: {got} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn hfet1_channel_and_charge_use_the_temperature_coefficients() {
+    let options = ".options temp=127 tnom=67";
+    let params = "kvto=1m kmu=1m klambda=1m";
+    assert_hfet1_channel(
+        1.0,
+        options,
+        params,
+        [-3.26997043e-4, -1.83619422e-3, -9.52827548e-5],
+    );
+    assert_hfet1_channel(
+        -1.0,
+        options,
+        params,
+        [2.72946637e-4, -1.40590942e-3, -9.49644256e-5],
+    );
+}
+
 #[test]
 fn hfet_coupled_gate_shot_noise_uses_the_dc_gate_current() {
     // Both branches conduct forward. The noiseless 1-ohm gate drive refers

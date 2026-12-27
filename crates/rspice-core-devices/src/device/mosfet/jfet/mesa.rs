@@ -638,6 +638,24 @@ impl Jfet {
         self.calculate_hfet1_core(vgs, vds, temp)
     }
 
+    /// Current and charge use the same HFET temperature corrections. Both
+    /// levels scale lambda, mobility and threshold. Only HFET2 has KNMAX.
+    pub(super) fn hfet_channel_terms(&self, temp_k: Value) -> (Value, Value, Value, Value) {
+        let p = &self.params;
+        let delta = temp_k - p.tnom.max(1.0);
+        let nmax = if p.hfet_level == 6 {
+            p.hfet_nmax - p.hfet_knmax * delta
+        } else {
+            p.hfet_nmax
+        };
+        (
+            p.lambda + p.hfet_klambda * delta,
+            (p.hfet_mu - p.hfet_kmu * delta).max(1e-12),
+            nmax.max(1e-12),
+            self.jfet_type.polarity() * p.vto - p.hfet_kvto * delta,
+        )
+    }
+
     /// HFET1 channel evaluation, optionally with the GATEMOD=1 thermal
     /// gate model (hfetload.c hfeta, `gatemod != 0` sections). The gate
     /// branch values are returned in the internal (polarity-folded)
@@ -672,30 +690,12 @@ impl Jfet {
         let eta = p.eta.abs().max(1e-9);
         let etavth = (eta * vt).max(1e-12);
 
-        let tdiff = temp_k - p.tnom.max(1.0);
-        let use_hfet2_temp = p.hfet_level == 6;
-        let lambda = if use_hfet2_temp {
-            p.lambda + p.hfet_klambda * tdiff
-        } else {
-            p.lambda
-        };
-        let mu = if use_hfet2_temp {
-            p.hfet_mu - p.hfet_kmu * tdiff
-        } else {
-            p.hfet_mu
-        }
-        .max(1e-12);
+        let (lambda, mu, nmax, vto) = self.hfet_channel_terms(temp_k);
         let vs = p.hfet_vs.max(1e-12);
         let l = self.length.max(1e-12);
         let w = self.width.max(1e-12);
         let di = p.hfet_di.max(1e-12);
         let deltad = p.hfet_deltad.max(0.0);
-        let nmax = if use_hfet2_temp {
-            p.hfet_nmax - p.hfet_knmax * tdiff
-        } else {
-            p.hfet_nmax
-        }
-        .max(1e-12);
         let gamma = p.hfet_gamma.max(1e-9);
         let m = p.hfet_m.max(1e-9);
         let sigma0 = p.sigma0.max(0.0);
@@ -704,12 +704,6 @@ impl Jfet {
         let rsi = p.hfet_rsi.max(0.0);
         let rdi = p.hfet_rdi.max(0.0);
         let rt = rsi + rdi;
-
-        let vto = if use_hfet2_temp {
-            pol * p.vto - p.hfet_kvto * tdiff
-        } else {
-            pol * p.vto
-        };
 
         let n0 = p.hfet_epsi.max(1e-30) * eta * vt / (2.0 * q_electron * (di + deltad).max(1e-30));
         let gchi0 = q_electron * w * mu / l;
