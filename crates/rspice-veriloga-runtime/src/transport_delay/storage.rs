@@ -139,7 +139,7 @@ impl DelayBuffer {
     /// A staged candidate is preserved but is never included in a checkpoint.
     pub fn try_clone(&self) -> Result<Self, TryReserveError> {
         Ok(Self {
-            outgoing_arrivals: self.outgoing_arrivals,
+            event_probe: self.event_probe,
             bounded_constant: self.bounded_constant,
             trajectory: self.trajectory.clone(),
             samples: copy_records(&self.samples)?.into(),

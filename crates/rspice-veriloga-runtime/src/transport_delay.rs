@@ -138,7 +138,13 @@ struct DelayCandidate {
 
 /// Temporary trial state displaced by a speculative event pass. The pass
 /// can read, but never commits, the same accepted samples.
-pub struct DelayProposal(Option<DelayCandidate>, bool);
+pub struct DelayProposal(Option<DelayCandidate>, EventProbe);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct EventProbe {
+    outgoing_arrivals: bool,
+    incoming_value: Option<f64>,
+}
 
 /// A transport-delay candidate's exact local interpolation action.
 ///
@@ -225,8 +231,8 @@ pub struct DelayBuffer {
     trajectory: Option<DelayTrajectory>,
     /// Per-run proof from the bound instance. Never inferred from samples.
     bounded_constant: Option<f64>,
-    /// Only set on a disposable copy evaluating the right side of an edge.
-    outgoing_arrivals: bool,
+    /// Set only while a disposable event image borrows the sample history.
+    event_probe: EventProbe,
     samples: VecDeque<(f64, f64)>,
     left_limits: VecDeque<(f64, f64)>,
     event_orders: VecDeque<(f64, u32)>,
@@ -255,7 +261,7 @@ impl DelayBuffer {
         Self {
             trajectory: None,
             bounded_constant: None,
-            outgoing_arrivals: false,
+            event_probe: EventProbe::default(),
             samples: VecDeque::with_capacity(capacity.min(MAX_DELAY_HISTORY_SAMPLES)),
             left_limits: VecDeque::new(),
             event_orders: VecDeque::new(),
@@ -351,21 +357,31 @@ impl DelayBuffer {
         delay: f64,
         max_delay: Option<f64>,
     ) -> Result<DelayEvaluation, String> {
-        self.eval_candidate(time, value, delay, max_delay, !self.outgoing_arrivals)
+        self.eval_candidate(
+            time,
+            value,
+            delay,
+            max_delay,
+            !self.event_probe.outgoing_arrivals,
+        )
     }
 
     pub fn begin_event_probe(&mut self, outgoing: bool) -> DelayProposal {
-        DelayProposal(
-            self.candidate.take(),
-            std::mem::replace(&mut self.outgoing_arrivals, outgoing),
-        )
+        let saved = DelayProposal(self.candidate.take(), self.event_probe);
+        self.event_probe = EventProbe {
+            outgoing_arrivals: outgoing,
+            incoming_value: saved
+                .0
+                .map(|sample| sample.left_limit.unwrap_or(sample.value)),
+        };
+        saved
     }
 
     /// Restore even on failed evaluation. The only result retained by the
     /// caller on success is the input level at the right of this edge.
     pub fn end_event_probe(&mut self, saved: DelayProposal) -> Option<f64> {
         let right = self.candidate_value();
-        (self.candidate, self.outgoing_arrivals) = (saved.0, saved.1);
+        (self.candidate, self.event_probe) = (saved.0, saved.1);
         right
     }
 
@@ -411,7 +427,26 @@ impl DelayBuffer {
                 mixed_input_delay_numerator: 0.0,
                 mixed_input_delay_denominator: 1.0,
             },
-            None => self.candidate_evaluation(time, value, effective_delay, delay_scale)?,
+            None => {
+                // Interpolation into the incoming interval ends at its left
+                // limit. The new value remains the outgoing sample and is
+                // visible immediately only for zero delay.
+                let held = self
+                    .event_probe
+                    .incoming_value
+                    .filter(|_| effective_delay > 0.0);
+                let mut evaluated = self.candidate_evaluation(
+                    time,
+                    held.unwrap_or(value),
+                    effective_delay,
+                    delay_scale,
+                )?;
+                if held.is_some() {
+                    evaluated.input_coefficient = 0.0;
+                    evaluated.mixed_input_delay_numerator = 0.0;
+                }
+                evaluated
+            }
         };
         self.candidate = Some(DelayCandidate {
             clock_consistent: self
@@ -1574,7 +1609,7 @@ impl DelayBuffer {
         Ok(Self {
             trajectory: None,
             bounded_constant: None,
-            outgoing_arrivals: false,
+            event_probe: EventProbe::default(),
             samples: checkpoint.samples.into(),
             left_limits: checkpoint.left_limits.into(),
             event_orders: checkpoint.event_orders.into(),

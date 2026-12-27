@@ -630,6 +630,7 @@ mod parameter_defaults;
 pub(crate) mod parameter_given;
 mod parameter_only_values;
 mod resettable_integral;
+pub(crate) use resettable_integral::is_integral_origin;
 mod retained_inputs;
 pub(crate) const EVENT_CONTINUATION: &str = "$rspice$event_continuation";
 pub(crate) mod source_references;

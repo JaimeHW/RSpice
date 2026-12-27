@@ -233,6 +233,43 @@ fn failed_deferred_stamp_publishes_nothing_and_can_be_retried() {
 }
 
 #[test]
+fn retrying_a_timer_rewraps_the_landed_phase_without_reintegrating() {
+    let mut device = compile_device(
+        "D",
+        "module phase_sample(p,n); inout p,n; electrical p,n;
+         integer fired; real phase,held;
+         analog begin
+            @(timer(1.0)) fired=1;
+            phase=idtmod(1.25*(1-fired),0.0,fired ? V(p,n) : 1.0);
+            @(timer(1.0)) held=phase;
+            I(p,n)<+held;
+         end endmodule",
+    );
+    device.set_analysis_type(2);
+    stamp_once(&mut device, &[1.0]);
+    device.advance_state();
+    let mut restored = device.clone();
+    device.set_time(1.0);
+    device.set_timestep(1.0);
+    // The incoming integral is 1.25. Its new modulus belongs to this
+    // iteration, and an invalid modulus must invalidate the whole trial.
+    stamp_once(&mut device, &[0.75]);
+    assert_eq!(device.variable_after_events("held"), Some(0.5));
+    assert!(device.try_stamp(&[0.0], |_, _, _| {}, |_, _| {}).is_err());
+    assert!(device.validate_advance_state().is_err());
+    stamp_once(&mut device, &[0.375]);
+    assert_eq!(device.variable_after_events("held"), Some(0.125));
+    device.advance_state();
+    let checkpoint = device.checkpoint_state().unwrap();
+    restored.validate_checkpoint_state(&checkpoint).unwrap();
+    restored.apply_validated_checkpoint_state(&checkpoint);
+    restored.set_time(1.125);
+    restored.set_timestep(0.125);
+    restored.update_voltages(&[0.5]);
+    assert_eq!(restored.try_evaluate().unwrap()[0], 0.125);
+}
+
+#[test]
 fn solver_hints_do_not_create_a_physical_event_step() {
     let mut device = compile_device(
         "D",

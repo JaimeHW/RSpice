@@ -122,11 +122,12 @@ pub(crate) fn execute_zi_state(
     let input = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
     let filter_id = layout.filter_id;
+    let observe = !context.evaluation_mode.dynamic_operators_enabled() || context.samples_landing();
     let filter = context
         .zi_filters
         .get_mut(filter_id)
         .ok_or(VmError::InvalidInstruction("missing zi filter"))?;
-    if !context.evaluation_mode.dynamic_operators_enabled() {
+    if observe {
         return observe_zi_state(filter, layout, operands, context.time, false);
     }
     if !filter.definition_is_frozen() {
@@ -175,11 +176,12 @@ pub(crate) fn execute_zi_state_derivative(
     let derivative = operands[operands.len() - 2];
     let transition = operands[operands.len() - 1];
     let filter_id = layout.filter_id;
+    let observe = !context.evaluation_mode.dynamic_operators_enabled() || context.samples_landing();
     let filter = context
         .zi_filters
         .get_mut(filter_id)
         .ok_or(VmError::InvalidInstruction("missing zi filter"))?;
-    if !context.evaluation_mode.dynamic_operators_enabled() && context.small_signal_tape.is_none() {
+    if observe && context.small_signal_tape.is_none() {
         return observe_zi_state(filter, layout, operands, context.time, true);
     }
     if !filter.definition_is_frozen() {
@@ -799,6 +801,12 @@ impl<'a> Vm<'a> {
                 if self.context.state_values.len() <= *idx {
                     self.context.allocate_states(*idx + 1);
                 }
+                if self.context.samples_landing()
+                    && self.context.state_candidate_valid[*idx] == INTEGRATION_CANDIDATE_VALID
+                {
+                    self.stack.push(self.context.state_derivatives[*idx]);
+                    return Ok(());
+                }
                 if !self.context.integration_coefficients().active && !current_value.is_finite() {
                     // A static solve stamps nothing for a `ddt`: a charge that
                     // is not finite there does not fail the trial and leaves
@@ -864,6 +872,24 @@ impl<'a> Vm<'a> {
                         output
                     };
                     self.stack.push(output);
+                    return Ok(());
+                }
+                if self.context.samples_landing()
+                    && self.context.state_candidate_valid.get(*idx)
+                        == Some(&INTEGRATION_CANDIDATE_VALID)
+                {
+                    let integral = self.context.state_values[*idx];
+                    let held = if wrapped {
+                        super::context::sample_idtmod(
+                            self.context.idtmod_origins.get(idx),
+                            integral,
+                            modulus,
+                            offset,
+                        )?
+                    } else {
+                        integral
+                    };
+                    self.stack.push(held);
                     return Ok(());
                 }
                 let static_dae = !self.context.evaluation_mode.dynamic_operators_enabled();
@@ -1010,6 +1036,7 @@ impl<'a> Vm<'a> {
                     return Ok(());
                 }
                 if !self.context.evaluation_mode.dynamic_operators_enabled()
+                    || self.context.samples_landing()
                     || (matches!(self.context.analysis_type, 1 | 3)
                         && !self.context.analysis_phase.is_equilibrium())
                 {
@@ -1140,6 +1167,22 @@ impl<'a> Vm<'a> {
                     return Err(VmError::InvalidInstruction(
                         "integral derivative requires its current primal candidate",
                     ));
+                }
+                if self.context.samples_landing() {
+                    let origin = self
+                        .context
+                        .idtmod_origins
+                        .get(idx)
+                        .and_then(|s| s.candidate.as_ref());
+                    self.stack.push(crate::small_signal::circular_modulus_term(
+                        wrapped,
+                        origin,
+                        self.context.state_values[*idx],
+                        modulus,
+                        offset,
+                        modulus_derivative,
+                    )?);
+                    return Ok(());
                 }
                 let coefficients = self.context.state_integration_coefficients().into();
                 let result = if wrapped {
@@ -1685,7 +1728,12 @@ impl<'a> Vm<'a> {
                         .resize_with(*filter_id + 1, Default::default);
                 }
                 let analysis_type = self.context.analysis_type;
+                let sample = self.context.samples_landing();
                 let filter = &mut self.context.slew_filters[*filter_id];
+                if sample && let Some(value) = filter.event_sample(time) {
+                    self.stack.push(value);
+                    return Ok(());
+                }
                 let result = if !self.context.evaluation_mode.dynamic_operators_enabled()
                     && matches!(analysis_type, 0..=4)
                 {
@@ -1734,6 +1782,12 @@ impl<'a> Vm<'a> {
                     .slew_filters
                     .get(*filter_id)
                     .ok_or(VmError::InvalidInstruction("missing slew filter"))?;
+                if self.context.samples_landing()
+                    && filter.event_sample(self.context.time).is_some()
+                {
+                    self.stack.push(0.0);
+                    return Ok(());
+                }
                 if self.context.small_signal_tape.is_some() {
                     let gain = filter.small_signal_input_gain();
                     self.stack.push(gain * input_derivative);
@@ -1967,7 +2021,8 @@ impl<'a> Vm<'a> {
                     return Ok(());
                 }
                 let coefficients = self.context.state_integration_coefficients();
-                let dynamic = self.context.evaluation_mode.dynamic_operators_enabled();
+                let dynamic = self.context.evaluation_mode.dynamic_operators_enabled()
+                    && !self.context.samples_landing();
                 let filter = self
                     .context
                     .laplace_filters
@@ -2019,7 +2074,9 @@ impl<'a> Vm<'a> {
                     .laplace_filters
                     .get(*filter_id)
                     .ok_or(VmError::InvalidInstruction("missing laplace filter"))?;
-                let result = if !self.context.evaluation_mode.dynamic_operators_enabled() {
+                let result = if !self.context.evaluation_mode.dynamic_operators_enabled()
+                    || self.context.samples_landing()
+                {
                     filter
                         .static_dae_input_action(input_derivative)
                         .map_err(|error| {

@@ -44,6 +44,8 @@ struct EventSlots {
     continuation: Vec<usize>,
     /// Compact accepted-state slots owned by ordinary procedural entry inputs.
     inputs: Vec<usize>,
+    /// The subset that anchors an `idt` while its reset is active.
+    integral_origins: Vec<usize>,
     /// Compiler-owned AD descendants of immutable procedural entry inputs.
     input_derivatives: Vec<usize>,
     /// Event-owned AD descendants reset only when a new numerical pass begins.
@@ -56,6 +58,23 @@ struct EventSlots {
 pub struct IdtModState {
     pub(crate) accepted: IdtModOrigin,
     pub(crate) candidate: Option<IdtModOrigin>,
+}
+
+/// A changed modulus or offset can move the output immediately. Rewrap
+/// the solved integral without advancing or mutating its circular origin.
+pub(crate) fn sample_idtmod(
+    state: Option<&IdtModState>,
+    value: f64,
+    modulus: f64,
+    offset: f64,
+) -> Result<f64, VmError> {
+    state
+        .and_then(|state| state.candidate.as_ref())
+        .ok_or(VmError::InvalidInstruction(
+            "missing circular-integrator candidate origin",
+        ))?
+        .wrapped_value(value, modulus, offset)
+        .map_err(|error| VmError::InvalidNumericResult(error.into()))
 }
 
 pub(crate) const INTEGRATION_CANDIDATE_NONE: u8 = 0;
@@ -566,7 +585,8 @@ pub struct VmContext {
     /// Earliest absolute timer event requested during the latest evaluation.
     pub(crate) timer_event_bound: f64,
     /// Whether this evaluation defers the analog events it finds
-    /// ([`EVENT_DEFER`]) and whether it found one ([`EVENT_DEFERRED`]).
+    /// ([`EVENT_DEFER`]), whether it found one ([`EVENT_DEFERRED`]), and
+    /// whether it reads the operators already solved at this point ([`EVENT_SAMPLE`]).
     /// Speculative: every evaluation sets it afresh; see
     /// [`Self::gate_analog_event`].
     pub(crate) event_deferral: u8,
@@ -893,6 +913,10 @@ pub(crate) fn gate_analog_event(deferral: &mut u8, fired: f64) -> f64 {
 pub(crate) const EVENT_DEFER: u8 = 1;
 /// [`VmContext::event_deferral`]: this evaluation deferred an event.
 pub(crate) const EVENT_DEFERRED: u8 = 2;
+/// A zero-duration pass through a transient event. Procedural writes and
+/// feedthrough take effect, but no operator can integrate that new input
+/// backwards over the interval that just landed.
+pub(crate) const EVENT_SAMPLE: u8 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EventPass {
@@ -1462,6 +1486,20 @@ impl VmContext {
         self.event_slots.input_derivatives = indices.to_vec();
         self.event_slots.state_derivatives = event_derivatives.to_vec();
         Ok(())
+    }
+
+    pub(crate) fn configure_integral_origins(&mut self, names: &[smol_str::SmolStr]) {
+        let slots = &mut *self.event_slots;
+        slots.integral_origins = slots
+            .inputs
+            .iter()
+            .copied()
+            .filter(|&slot| {
+                names
+                    .get(slots.state[slot])
+                    .is_some_and(|name| crate::semantic::is_integral_origin(name))
+            })
+            .collect();
     }
 
     /// Start pre-simulation execution from accepted procedural state, discarding
@@ -2490,6 +2528,11 @@ impl VmContext {
         self.clear_timer_event_bound();
     }
 
+    #[inline]
+    pub(crate) fn samples_landing(&self) -> bool {
+        self.event_deferral & EVENT_SAMPLE != 0
+    }
+
     pub(crate) fn begin_stateful_evaluation_with_tasks(&mut self, record_tasks: bool) {
         if !self.evaluation_mode.dynamic_operators_enabled() {
             self.begin_stateful_observation();
@@ -2499,6 +2542,24 @@ impl VmContext {
         }
         self.evaluation_state_inputs
             .clone_from(&self.accepted_event_variables);
+        let transient_step =
+            self.analysis_type == 2 && self.timestep > 0.0 && self.periodic_frame.is_none();
+        let sample = transient_step
+            && !matches!(
+                self.event_pass,
+                EventPass::Ordinary | EventPass::ActivePreview
+            );
+        if sample {
+            // At release the held initial condition belongs to this landing.
+            // Ordinary procedural inputs still replay from their original values.
+            for &slot in &self.event_slots.integral_origins {
+                self.evaluation_state_inputs[slot] = self
+                    .event_lane_after
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(self.variables[self.event_slots.state[slot]]);
+            }
+        }
         self.event_lane_after.clear();
         self.event_lane_stepped = false;
         let continuing = matches!(
@@ -2510,13 +2571,9 @@ impl VmContext {
                 self.evaluation_state_inputs[slot] = 1.0;
             }
         }
-        self.event_deferral = if matches!(
-            self.event_pass,
-            EventPass::Ordinary | EventPass::ActivePreview
-        ) && self.analysis_type == 2
-            && self.timestep > 0.0
-            && self.periodic_frame.is_none()
-        {
+        self.event_deferral = if sample {
+            EVENT_SAMPLE
+        } else if transient_step {
             EVENT_DEFER
         } else {
             0
@@ -2543,8 +2600,10 @@ impl VmContext {
         for &index in &self.event_slots.state_derivatives {
             self.variables.write_evaluated(index, 0.0);
         }
-        for origin in self.idtmod_origins.values_mut() {
-            origin.candidate = None;
+        if !sample {
+            for origin in self.idtmod_origins.values_mut() {
+                origin.candidate = None;
+            }
         }
         if self.evaluation_mode.limiting_enabled() {
             self.limiter_active = 0;
@@ -2591,6 +2650,9 @@ impl VmContext {
             .iter_mut()
             .zip(&mut self.state_older_candidate)
         {
+            if sample && *status == INTEGRATION_CANDIDATE_VALID {
+                continue;
+            }
             if matches!(
                 *status,
                 INTEGRATION_CANDIDATE_VALID | INTEGRATION_CANDIDATE_FAILED
@@ -2610,17 +2672,19 @@ impl VmContext {
         for filter in &mut self.transition_filters {
             filter.begin_evaluation();
         }
-        for filter in &mut self.slew_filters {
-            filter.begin_evaluation();
-        }
         for detector in &mut self.cross_detectors {
             detector.begin_evaluation();
         }
-        for filter in &mut self.laplace_filters {
-            filter.begin_evaluation();
-        }
-        for filter in &mut self.zi_filters {
-            filter.begin_evaluation();
+        if !sample {
+            for filter in &mut self.slew_filters {
+                filter.begin_evaluation();
+            }
+            for filter in &mut self.laplace_filters {
+                filter.begin_evaluation();
+            }
+            for filter in &mut self.zi_filters {
+                filter.begin_evaluation();
+            }
         }
         self.clear_timer_event_bound();
     }
@@ -2919,6 +2983,7 @@ impl VmContext {
     }
 
     pub(crate) fn preview_explicit_events(&mut self, active: bool) {
+        self.event_deferral &= !EVENT_SAMPLE;
         self.event_pass = if active {
             EventPass::ActivePreview
         } else {

@@ -503,6 +503,104 @@ endmodule
     );
 }
 
+/// Both timers fire at 400 ns. The second sees the new level and the
+/// operator state reached by integrating the old level up to that instant.
+/// Only the direct term of the high-pass filter sees the input jump.
+#[test]
+fn timer_sampling_keeps_the_incoming_operator_state() {
+    let model = Model::new(
+        r#"module sampling(sum,phase,diff,low,high,ramp,lag,held,now);
+    inout sum,phase,diff,low,high,ramp,lag,held,now;
+    electrical sum,phase,diff,low,high,ramp,lag,held,now;
+    integer level;
+    real a,b,c,d,e,f,g,h,va,vb,vc,vd,ve,vf,vg,vh,seen;
+    analog begin
+        @(initial_step) level=0;
+        @(timer(400n)) level=1;
+        a=idt(1e6*(1-level),0);
+        b=idtmod(1e6*level,0,1);
+        c=ddt(level)*1e-6;
+        d=laplace_nd(level,{1},{1,1e-6});
+        e=laplace_nd(level,{0,1e-6},{1,1e-6});
+        f=slew(level,1e6);
+        g=absdelay(level,100p);
+        h=zi_nd(level,{1},{1},400n,0);
+        @(timer(400n)) begin
+            va=a; vb=b; vc=c; vd=d; ve=e; vf=f; vg=g; vh=h; seen=level;
+            $discontinuity(-1);
+        end
+        V(sum)<+va; V(phase)<+vb; V(diff)<+vc; V(low)<+vd; V(high)<+ve;
+        V(ramp)<+vf; V(lag)<+vg; V(held)<+vh; V(now)<+seen;
+    end
+endmodule"#,
+    );
+    let deck = netlist(
+        &model,
+        "X1 sum phase diff low high ramp lag held now sampling\n",
+    );
+    let result = Engine::default().run_tran(&deck, 2e-6, 100e-9).unwrap();
+    for (node, expected) in [
+        ("sum", 0.4),
+        ("phase", 0.0),
+        ("diff", 0.0),
+        ("low", 0.0),
+        ("high", 1.0),
+        ("ramp", 0.0),
+        ("lag", 0.0),
+        ("held", 0.0),
+        ("now", 1.0),
+    ] {
+        let index = result
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(node))
+            .unwrap();
+        assert_close(
+            *result.voltages[index].last().unwrap(),
+            expected,
+            1e-9,
+            node,
+        );
+    }
+}
+
+/// One integrator runs exactly while the other is held. Releasing either
+/// must include none of the incoming interval, even in a same-time sample.
+#[test]
+fn timer_release_starts_the_integral_at_the_release_edge() {
+    let model = Model::new(
+        r#"module resetting(p,q,s);
+    inout p,q,s; electrical p,q,s;
+    integer reset;
+    real up,down,held;
+    analog begin
+        @(initial_step) reset=0;
+        @(timer(400n)) reset=1;
+        @(timer(800n)) reset=0;
+        up=idt(1e6,2.0,reset);
+        down=idt(-1e6,0.5,!reset);
+        @(timer(800n)) held=up;
+        V(p)<+up; V(q)<+down; V(s)<+held;
+    end
+endmodule"#,
+    );
+    let deck = netlist(&model, "X1 p q s resetting\n");
+    let result = Engine::default().run_tran(&deck, 2e-6, 100e-9).unwrap();
+    let at = |node: &str, time: f64| {
+        let index = result
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(node))
+            .unwrap();
+        value_at(&result.time, &result.voltages[index], time)
+    };
+    assert_close(at("p", 400e-9), 2.4, 1e-9, "first ramp");
+    assert_close(at("p", 800e-9), 2.0, 1e-9, "held");
+    assert_close(at("q", 800e-9), 0.1, 1e-9, "falling ramp");
+    assert_close(at("p", 2e-6), 3.2, 1e-9, "restarted ramp");
+    assert_close(at("s", 2e-6), 2.0, 1e-9, "sampled release");
+}
+
 #[test]
 fn inverse_hyperbolic_gain_matches_dc_slope() {
     for (op, sign) in [("asinh", 1.0), ("acosh", -1.0)] {

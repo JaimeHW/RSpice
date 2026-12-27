@@ -4057,6 +4057,7 @@ impl VerilogADevice {
             &model.evaluation_input_derivatives,
             &model.event_state_derivatives,
         )?;
+        context.configure_integral_origins(&model.variable_names);
         if model
             .switch_branch_variables
             .windows(2)

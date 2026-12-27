@@ -24,6 +24,24 @@
 
 use super::*;
 
+/// Internal variable holding the integral through the last asserted point.
+/// At an event that releases the reset, that point is the event's left limit.
+const IDT_ORIGIN: &str = "$rspice$idt_start$";
+
+pub(crate) fn is_integral_origin(name: &str) -> bool {
+    let Some((prefix, slot)) = name.rsplit_once(IDT_ORIGIN) else {
+        return false;
+    };
+    // Elaboration gives a child variable a unique prefix. An ordinary
+    // user variable can contain the same dollars in the middle of its name.
+    slot.parse::<usize>().is_ok()
+        && (prefix.is_empty()
+            || prefix
+                .strip_prefix("__rspice_h")
+                .and_then(|id| id.strip_suffix('_'))
+                .is_some_and(|id| id.parse::<usize>().is_ok()))
+}
+
 impl SemanticAnalyzer {
     /// Whether `call` is the built-in `idt` with an initial condition and an
     /// assert that can change while the instance runs. An assert fixed for
@@ -49,16 +67,16 @@ impl SemanticAnalyzer {
         self.validate_builtin_call_arity(call)?;
         self.validate_null_arguments(call)?;
         let span = call.span;
-        let mut hidden = |role: &str| -> CompileResult<SmolStr> {
+        let mut hidden = |prefix: &str| -> CompileResult<SmolStr> {
             self.local_counter += 1;
-            let name: SmolStr = format!("$rspice$idt_{role}${}", self.local_counter).into();
+            let name: SmolStr = format!("{prefix}{}", self.local_counter).into();
             self.register_function_temp(module, name.clone(), VarType::Real, span)?;
             Ok(name)
         };
-        let initial = hidden("initial")?;
-        let reset = hidden("reset")?;
-        let total = hidden("total")?;
-        let start = hidden("start")?;
+        let initial = hidden("$rspice$idt_initial$")?;
+        let reset = hidden("$rspice$idt_reset$")?;
+        let total = hidden("$rspice$idt_total$")?;
+        let start = hidden(IDT_ORIGIN)?;
         let read = |name: &SmolStr| {
             Expression::Identifier(Identifier {
                 name: name.clone(),

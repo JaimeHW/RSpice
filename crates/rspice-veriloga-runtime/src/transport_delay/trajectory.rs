@@ -123,7 +123,7 @@ impl DelayBuffer {
     /// landing solves that value until the outgoing interval.
     pub(super) fn moving_limit(&self, path: &DelayTrajectory, time: f64) -> Option<f64> {
         let (i, j) = self.moving_arrivals(path, time)?;
-        if (i < j) != self.outgoing_arrivals {
+        if (i < j) != self.event_probe.outgoing_arrivals {
             Some(self.left_limits[i.min(j)].1)
         } else {
             let t = self.left_limits[i.max(j) - 1].0;

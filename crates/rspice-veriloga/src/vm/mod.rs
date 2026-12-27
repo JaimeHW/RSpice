@@ -31,7 +31,7 @@ pub use context::{
     terminal_pair_current_index, terminal_pair_current_len,
 };
 #[cfg(feature = "native")]
-pub(crate) use context::{GearDerivatives, gate_analog_event};
+pub(crate) use context::{EVENT_SAMPLE, GearDerivatives, gate_analog_event, sample_idtmod};
 #[cfg(feature = "native")]
 pub(crate) use context::{INTEGRATION_CANDIDATE_IDLE, INTEGRATION_CANDIDATE_NONE};
 #[cfg(feature = "native")]

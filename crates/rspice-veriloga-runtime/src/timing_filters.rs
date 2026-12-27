@@ -881,6 +881,12 @@ impl SlewFilter {
             .is_some_and(|iterate| iterate.on_line())
     }
 
+    /// A simultaneous event has no time in which to move a finite-rate
+    /// output, even when the incoming ramp has caught its target.
+    pub fn event_sample(&self, time: f64) -> Option<f64> {
+        (self.candidate_valid && self.candidate.prev_time == time).then_some(self.candidate.output)
+    }
+
     /// Hold the settled rate-limited trajectory while preserving the
     /// algebraic input path of a segment that has caught up to its target.
     pub fn static_dae_with_input_coefficient(

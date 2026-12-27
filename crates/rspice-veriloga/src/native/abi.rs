@@ -2113,7 +2113,7 @@ pub unsafe extern "C" fn rspice_laplace_step_native(
     let filters =
         unsafe { std::slice::from_raw_parts_mut(ctx.laplace_filters, ctx.laplace_filters_len) };
     let coefficients = state_integration_coefficients(ctx);
-    let result = if ctx.static_dae_probe != 0 {
+    let result = if ctx.static_dae_probe != 0 || samples_landing(ctx) {
         filters[filter_id].static_dae_output(input)
     } else if ctx.analysis_type == 2 && coefficients.active {
         filters[filter_id].step_with_integration(input, coefficients)
@@ -2196,7 +2196,7 @@ pub unsafe extern "C" fn rspice_laplace_derivative_native(
     // The bool beside each message is the producer's own classification, kept
     // beside the rendered text so the native route lands in the same kind as
     // the interpreter's `LaplaceStateDerivative` arm.
-    let result = if ctx.static_dae_probe != 0 {
+    let result = if ctx.static_dae_probe != 0 || samples_landing(ctx) {
         filter
             .static_dae_input_action(input_derivative)
             .map_err(|error| (error.is_iterate_dependent(), error.to_string()))
@@ -2301,7 +2301,7 @@ pub unsafe extern "C" fn rspice_zi_step_native(
 
     let operands = unsafe { std::slice::from_raw_parts(operands, operand_count) };
     let filters = unsafe { std::slice::from_raw_parts_mut(ctx.zi_filters, ctx.zi_filters_len) };
-    if ctx.static_dae_probe != 0 {
+    if ctx.static_dae_probe != 0 || samples_landing(ctx) {
         return match crate::vm::observe_zi_state(
             &filters[filter_id],
             layout,
@@ -2420,7 +2420,7 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
     }
     let operands = unsafe { std::slice::from_raw_parts(operands, operand_count) };
     let filters = unsafe { std::slice::from_raw_parts_mut(ctx.zi_filters, ctx.zi_filters_len) };
-    if ctx.static_dae_probe != 0 && ctx.small_signal_tape.is_null() {
+    if (ctx.static_dae_probe != 0 || samples_landing(ctx)) && ctx.small_signal_tape.is_null() {
         return match crate::vm::observe_zi_state(
             &filters[filter_id],
             layout,
@@ -2602,6 +2602,12 @@ pub unsafe extern "C" fn rspice_ddt_state_native(
         );
     }
     let value = unsafe { *operands };
+    if samples_landing(ctx)
+        && unsafe { *ctx.state_candidate_valid.add(state_id) }
+            == crate::vm::INTEGRATION_CANDIDATE_VALID
+    {
+        return unsafe { *ctx.state_derivatives.add(state_id) };
+    }
     if ctx.static_dae_probe != 0
         || (matches!(ctx.analysis_type, 1 | 3) && !ctx.analysis_phase.is_equilibrium())
     {
@@ -2720,6 +2726,7 @@ unsafe fn ddt_derivative_along(
         );
     }
     if ctx.static_dae_probe != 0
+        || samples_landing(ctx)
         || (matches!(ctx.analysis_type, 1 | 3) && !ctx.analysis_phase.is_equilibrium())
     {
         return 0.0;
@@ -2812,6 +2819,22 @@ unsafe fn rspice_integral_state_native(
         );
     }
     let operands = unsafe { std::slice::from_raw_parts(operands, if wrapped { 4 } else { 2 }) };
+    if samples_landing(ctx)
+        && unsafe { *ctx.state_candidate_valid.add(state_id) }
+            == crate::vm::INTEGRATION_CANDIDATE_VALID
+    {
+        let value = unsafe { *ctx.state_values.add(state_id) };
+        if !wrapped {
+            return value;
+        }
+        let state = unsafe { ctx.idtmod_origins.as_ref() }.and_then(|m| m.get(&state_id));
+        return crate::vm::sample_idtmod(state, value, operands[2], operands[3]).unwrap_or_else(
+            |error| {
+                ctx.record_vm_error(&error, format!("native idtmod sample {state_id}: {error}"));
+                0.0
+            },
+        );
+    }
     let input = operands[0];
     let initial_condition = operands[1];
     use rspice_veriloga_runtime::{
@@ -3067,6 +3090,29 @@ unsafe fn rspice_integral_derivative_native(
     }
     let initialized = unsafe { *ctx.state_initialized.add(state_id) != 0 };
     let coefficients = state_integration_coefficients(ctx).into();
+    if samples_landing(ctx) {
+        if !wrapped {
+            return 0.0;
+        }
+        let origin = unsafe { ctx.idtmod_origins.as_ref() }
+            .and_then(|m| m.get(&state_id))
+            .and_then(|state| state.candidate.as_ref());
+        return crate::small_signal::circular_modulus_term(
+            true,
+            origin,
+            unsafe { *ctx.state_values.add(state_id) },
+            operands[1],
+            operands[2],
+            operands[5],
+        )
+        .unwrap_or_else(|error| {
+            ctx.record_vm_error(
+                &error,
+                format!("native idtmod sample derivative {state_id}: {error}"),
+            );
+            0.0
+        });
+    }
     let result = if wrapped {
         let Some(origin) = (unsafe { ctx.idtmod_origins.as_ref() })
             .and_then(|origins| origins.get(&state_id))
@@ -3506,6 +3552,11 @@ pub unsafe extern "C" fn rspice_slew_state_native(
     }
 
     let filters = unsafe { std::slice::from_raw_parts_mut(ctx.slew_filters, ctx.slew_filters_len) };
+    if samples_landing(ctx)
+        && let Some(output) = filters[filter_id].event_sample(ctx.time)
+    {
+        return output;
+    }
     if ctx.static_dae_probe != 0 && matches!(ctx.analysis_type, 0..=4) {
         return match filters[filter_id].static_dae_with_input_coefficient(input, ctx.time) {
             Ok(evaluation) => evaluation.output,
@@ -3588,6 +3639,12 @@ pub unsafe extern "C" fn rspice_slew_derivative_native(
     if unsafe { small_signal_tape(ctx.small_signal_tape) }.is_some() {
         let filters = unsafe { std::slice::from_raw_parts(ctx.slew_filters, ctx.slew_filters_len) };
         return filters[filter_id].small_signal_input_gain() * operands[1];
+    }
+    if samples_landing(ctx) {
+        let filter = unsafe { &*ctx.slew_filters.add(filter_id) };
+        if filter.event_sample(ctx.time).is_some() {
+            return 0.0;
+        }
     }
     if ctx.static_dae_probe != 0 && matches!(ctx.analysis_type, 0..=4) {
         let filters = unsafe { std::slice::from_raw_parts(ctx.slew_filters, ctx.slew_filters_len) };
@@ -4059,6 +4116,14 @@ pub unsafe extern "C" fn rspice_above_state_native(
             0.0
         }
     }
+}
+
+/// The same per-evaluation flags as the VM, borrowed only during this call.
+#[inline]
+fn samples_landing(ctx: &EvalContext) -> bool {
+    // SAFETY: the dispatcher lends this evaluation's deferral byte, or
+    // leaves the pointer null on paths that cannot deliver events.
+    unsafe { ctx.event_deferral.as_ref() }.is_some_and(|flags| flags & crate::vm::EVENT_SAMPLE != 0)
 }
 
 /// Defer an event a native helper fired when the evaluation defers events
