@@ -11,6 +11,9 @@ use crate::workbench::app_state::AppState;
 use crate::workbench::app_state::session::serialization::{
     PartOfSession, SessionPart, WithoutRuns,
 };
+use crate::workbench::session::project_transactions::{
+    apply_workspace_pruned, void_veriloga_evidence,
+};
 use rspice_app_design::workbench::app::actions::workspace::symbol_document::revert_active_symbol_with;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_project::workbench::workflows::file_workflow;
@@ -27,7 +30,7 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::{
 };
 use rspice_app_services::workbench::lifecycle::recovery::{self, RecoveryCandidate};
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
-use rspice_app_state::state::{CellViewRef, LibraryManager, ViewType};
+use rspice_app_state::state::{CellViewRef, ViewType};
 
 impl LifecycleSource for AppState {
     fn lifecycle_view(&self) -> LifecycleView<'_> {
@@ -222,11 +225,12 @@ fn revert_document_in_place(
     // Where the open stimulus stands, read before the revert replaces the
     // library it is in.
     let stimulus_place = state.design.stimulus_place(&state.model);
+    let renamed = id == ProjectDocumentId::ProjectConfiguration && return_to_saved_names(state)?;
     let follow_up = project_lifecycle::revert_document_model(&mut state.lifecycle_parts(), id)?;
     match follow_up {
         RevertFollowUp::None => {}
-        RevertFollowUp::ProjectStructure(libraries) => {
-            restore_project_structure_preserving_documents(state, libraries);
+        RevertFollowUp::ProjectStructure(baseline) => {
+            restore_project_structure(state, &baseline, renamed)?;
         }
         RevertFollowUp::CellView(baseline, reference) => {
             revert_cell_view(state, &baseline, &reference)?;
@@ -434,20 +438,58 @@ pub(crate) fn restore_checkpoint_in_place(
     Ok(())
 }
 
-fn restore_project_structure_preserving_documents(state: &mut AppState, baseline: LibraryManager) {
-    for reference in project_lifecycle::replace_project_structure(&mut state.model, baseline) {
+/// Give every library and cell the saved project holds under another name
+/// that name back, with the edits made in it since and everything that names
+/// it. Whether there was anything to give back.
+fn return_to_saved_names(state: &mut AppState) -> Result<bool, ProjectLifecycleError> {
+    let steps = state.model.steps_to_saved_names();
+    for step in &steps {
+        let pruned = state
+            .model
+            .take_step_to_saved_names(step)
+            .map_err(ProjectLifecycleError::InvalidState)?;
+        if let Some(pruned) = pruned {
+            apply_workspace_pruned(state, pruned);
+        }
+    }
+    Ok(!steps.is_empty())
+}
+
+/// Put the saved project's libraries and cells in place of the open ones,
+/// each cell with its documents. The project's edit history goes when that
+/// changed any cell: its steps describe the libraries that were replaced.
+fn restore_project_structure(
+    state: &mut AppState,
+    baseline: &ProjectSnapshot,
+    renamed: bool,
+) -> Result<(), ProjectLifecycleError> {
+    let replaced = project_lifecycle::replace_project_structure(&mut state.model, baseline)?;
+    for reference in &replaced.removed {
         state.prune_workspace_after_view_deleted(
             &reference.library,
             &reference.cell,
             &reference.view,
         );
     }
-    let removed = project_lifecycle::retain_project_view_sources(&mut state.model);
-    state.code.source_editing.veriloga.compiles.forget(&removed);
+    let sources = project_lifecycle::restore_structure_sources(
+        &mut state.model,
+        baseline,
+        &replaced.restored,
+    )?;
+    void_veriloga_evidence(state, &sources);
+    if !replaced.restored.is_empty() {
+        // The drawing in front places the cells that came back.
+        state.sync_active_schematic_to_workspace();
+        state.restore_active_schematic_from_workspace();
+    }
+    if renamed || !replaced.removed.is_empty() || !replaced.restored.is_empty() {
+        state.model.clear_project_design_history();
+    }
     state
         .model
         .workspace
         .ensure_library_model(&mut state.model.library_manager);
+    Ok(())
 }
 
 impl AppState {

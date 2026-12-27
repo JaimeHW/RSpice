@@ -49,6 +49,7 @@ mod recovery_frames;
 mod renamed_outside;
 #[cfg(not(target_arch = "wasm32"))]
 mod results_save;
+mod revert_structure;
 #[cfg(not(target_arch = "wasm32"))]
 mod run_results;
 mod steps;

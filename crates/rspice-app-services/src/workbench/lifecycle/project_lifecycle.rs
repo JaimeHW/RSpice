@@ -2031,6 +2031,11 @@ fn adopt_successful_save(
     if !preserve_edits {
         state.model.unsaved_pin_renames.clear();
     }
+    // The names the save wrote are the ones Revert to saved gives back.
+    state
+        .model
+        .unsaved_library_operations
+        .saved_at(candidate.file.workspace.project.revision());
     #[cfg(not(target_arch = "wasm32"))]
     let native_receipt = binding.native_receipt(&candidate.file.workspace.project.id().to_string());
     #[cfg(target_arch = "wasm32")]
@@ -2305,10 +2310,10 @@ pub fn validate_revert_review(
 pub enum RevertFollowUp {
     /// Nothing above the model holds the reverted document.
     None,
-    /// The accepted configuration's libraries replace the project structure;
-    /// [`replace_project_structure`] and [`retain_project_view_sources`] do the
+    /// The accepted project's libraries and cells replace the open ones;
+    /// [`replace_project_structure`] and [`restore_structure_sources`] do the
     /// model's part around the views it prunes.
-    ProjectStructure(crate::state::LibraryManager),
+    ProjectStructure(Box<ProjectSnapshot>),
     /// One cell view goes back to the accepted one; [`revert_cell_view`] does
     /// the model's part.
     CellView(Box<ProjectSnapshot>, CellViewRef),
@@ -2332,9 +2337,9 @@ pub fn revert_document_model(
                 .model
                 .workspace
                 .content
-                .restore_configuration_from(baseline.file.workspace)
+                .restore_configuration_from(baseline.file.workspace.clone())
                 .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?;
-            RevertFollowUp::ProjectStructure(baseline.file.libraries)
+            RevertFollowUp::ProjectStructure(Box::new(baseline))
         }
         ProjectDocumentId::CellView(reference) => {
             RevertFollowUp::CellView(Box::new(baseline), reference)
@@ -2682,38 +2687,104 @@ pub fn revert_cell_view_sources(
         .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))
 }
 
-/// Replace the project's library structure with the accepted one, keeping
-/// each retained view's document content, and return the views it removed:
-/// the workspace still names them until they are pruned.
-pub fn replace_project_structure(
-    model: &mut Model,
-    baseline: crate::state::LibraryManager,
-) -> Vec<CellViewRef> {
-    let previous_references = library_view_references(&model.library_manager);
-    model.library_manager = baseline.with_document_content_from(&model.library_manager);
-    retire_prepared_runs(model);
-    previous_references
-        .into_iter()
-        .filter(|reference| {
-            model
-                .library_manager
-                .get_library(&reference.library)
-                .and_then(|library| library.get_cell(&reference.cell))
-                .and_then(|cell| cell.get_view(&reference.view))
-                .is_none()
-        })
-        .collect()
+/// The views of the cells a structure revert took out and brought back.
+pub struct ReplacedStructure {
+    /// Views of the cells only the open project had. The workspace still
+    /// names them until they are pruned.
+    pub removed: Vec<CellViewRef>,
+    /// Views of the cells only the accepted project had. Their sources
+    /// follow once the removed views are pruned, by
+    /// [`restore_structure_sources`].
+    pub restored: Vec<CellViewRef>,
 }
 
-/// Keep only the source bundles of views the project still holds, and return
-/// the bundles dropped.
-pub fn retain_project_view_sources(model: &mut Model) -> Vec<crate::state::ProjectSourceId> {
+/// Put the accepted project's libraries and cells in place of the open ones.
+///
+/// A cell both hold keeps its documents as they are open. One only the
+/// accepted project holds comes back with its views, drawings and sheets, and
+/// the drawings placing it read it again. One only the open project holds
+/// goes with its sheets.
+pub fn replace_project_structure(
+    model: &mut Model,
+    baseline: &ProjectSnapshot,
+) -> Result<ReplacedStructure, ProjectLifecycleError> {
+    let accepted = &baseline.file.libraries;
+    let removed = views_of_cells_not_in(&model.library_manager, accepted);
+    let restored = views_of_cells_not_in(accepted, &model.library_manager);
+    model.library_manager = accepted.with_document_content_from(&model.library_manager);
+    retire_prepared_runs(model);
+    for reference in &removed {
+        model
+            .workspace
+            .content
+            .design_management
+            .remove_sheet_catalog_for_view(&reference.key())
+            .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?;
+    }
+    for reference in &restored {
+        revert_cell_view(model, baseline, reference)?;
+    }
+    let mut cells = restored
+        .iter()
+        .map(|reference| (reference.library.clone(), reference.cell.clone()))
+        .collect::<Vec<_>>();
+    cells.sort();
+    cells.dedup();
+    model.restore_placements_from(&baseline.file.workspace, &cells);
+    Ok(ReplacedStructure { removed, restored })
+}
+
+/// Drop the sources of views the project no longer holds, bring back those of
+/// the `restored` ones and those only renamed since, and return every source
+/// that went or came back.
+pub fn restore_structure_sources(
+    model: &mut Model,
+    baseline: &ProjectSnapshot,
+    restored: &[CellViewRef],
+) -> Result<Vec<crate::state::ProjectSourceId>, ProjectLifecycleError> {
     let retained = library_view_references(&model.library_manager);
-    model
+    let mut changed = model
         .workspace
         .content
         .project_sources
-        .retain_cell_view_bundles_for(retained)
+        .retain_cell_view_bundles_for(retained);
+    for reference in restored {
+        if revert_cell_view_sources(model, baseline, reference)? {
+            let owner = crate::state::ProjectSourceOwner::cell_view(reference.clone());
+            changed.extend(
+                model
+                    .workspace
+                    .content
+                    .project_sources
+                    .bundle_for_owner(&owner)
+                    .map(crate::state::ProjectSourceBundle::id),
+            );
+        }
+    }
+    changed.extend(
+        model
+            .workspace
+            .content
+            .project_sources
+            .restore_unedited_from(&baseline.file.workspace.project_sources)
+            .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?,
+    );
+    Ok(changed)
+}
+
+/// Every view `libraries` holds in a cell that `other` does not hold.
+fn views_of_cells_not_in(
+    libraries: &crate::state::LibraryManager,
+    other: &crate::state::LibraryManager,
+) -> Vec<CellViewRef> {
+    library_view_references(libraries)
+        .into_iter()
+        .filter(|reference| {
+            other
+                .get_library(&reference.library)
+                .is_none_or(|library| library.get_cell(&reference.cell).is_none())
+        })
+        .collect()
 }
 
 fn library_view_references(libraries: &crate::state::LibraryManager) -> Vec<CellViewRef> {

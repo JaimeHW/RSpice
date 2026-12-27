@@ -22,12 +22,14 @@ mod copies;
 mod libraries;
 mod project_root;
 mod properties;
+mod saved_names;
 
 pub(in crate::workbench::app_state::model) use cells::{
     first_schematic_reference_in, reference_exists_in,
 };
 pub use copies::HierarchyCopy;
 pub(crate) use libraries::{conflicting_library_name, require_no_configuration_roots};
+pub use saved_names::{SavedNameStep, UnsavedLibraryOperations};
 
 use super::Model;
 use crate::state::workspace::{
@@ -245,6 +247,10 @@ impl Model {
         self.workspace.content.project_metadata_dirty = true;
         self.design_execution_epoch = self.design_execution_epoch.wrapping_add(1);
         self.netlist_artifacts.current_generation_input_digest = None;
+        self.unsaved_library_operations.taken(
+            start.operation().clone(),
+            self.workspace.content.project.revision(),
+        );
         self.record_library_operation(*start);
     }
 }

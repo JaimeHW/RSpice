@@ -29,7 +29,7 @@ use super::with_cx;
 /// master's drawing placing another, three drawings open in tabs, a
 /// configuration rooted on the master and a Verilog-A source it owns, and a
 /// library of its own that nothing else uses.
-fn app_with_parts() -> RSpiceApp {
+pub(super) fn app_with_parts() -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     let state = &mut app.state;
 
@@ -362,7 +362,7 @@ fn one_step(mut app: RSpiceApp, description: &str, operation: impl FnOnce(&mut R
 
 /// Carry out a confirmed deletion review and what it raised, as the dialog
 /// walk does.
-fn delete(app: &mut RSpiceApp) {
+pub(super) fn delete(app: &mut RSpiceApp) {
     with_cx(app, ProjectFeature::process_pending_library_deletions);
     app.after_contribution();
 }

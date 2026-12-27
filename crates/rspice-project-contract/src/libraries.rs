@@ -4,7 +4,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStru
 use std::collections::{BTreeMap, HashMap};
 
 use rspice_design::library::{Cell, Library, LibraryCatalog, View};
-use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::stamped::Stamped;
 
 mod bootstrap;
@@ -362,45 +361,32 @@ impl ProjectLibraries {
         self.catalog.sanitize_views_for_persistence();
     }
 
-    /// Copy this library/cell structure while retaining matching view documents
-    /// from the supplied content, so project setup does not publish view drafts.
+    /// This catalog's libraries and cells, holding the views `content` has in
+    /// every cell the two share: a project setup put back leaves the
+    /// documents of its cells as they are open. A cell only this catalog has
+    /// keeps its own views, and one only `content` has is left out.
     pub fn with_document_content_from(&self, content: &Self) -> Self {
         let mut merged = self.clone();
-        let cells = merged
-            .libraries_by_key()
-            .flat_map(|(library_key, library)| {
-                library
-                    .cells
-                    .keys()
-                    .map(move |cell_key| (library_key.to_owned(), cell_key.to_owned()))
-            })
-            .collect::<Vec<_>>();
-        for (library, cell) in cells {
-            if let Some(mut library) = merged.edit_library(&library) {
-                library.clear_views(&cell);
-            }
-        }
-        let references = content
-            .libraries_by_key()
-            .flat_map(|(library_key, library)| {
-                library.cells.iter().flat_map(move |(cell_key, cell)| {
-                    cell.views
-                        .keys()
-                        .map(move |view_key| CellViewRef::new(library_key, cell_key, view_key))
+        for (library_key, library) in content.libraries_by_key() {
+            let shared = library
+                .cells
+                .iter()
+                .filter(|(cell_key, _)| {
+                    self.get_library(library_key)
+                        .is_some_and(|library| library.get_cell(cell_key).is_some())
                 })
-            })
-            .collect::<Vec<_>>();
-        for reference in references {
-            let Some(view) = content
-                .get_library(&reference.library)
-                .and_then(|library| library.get_cell(&reference.cell))
-                .and_then(|cell| cell.get_view(&reference.view))
-                .cloned()
+                .collect::<Vec<_>>();
+            let Some(mut edit) = (!shared.is_empty())
+                .then(|| merged.edit_library(library_key))
+                .flatten()
             else {
                 continue;
             };
-            if let Some(mut library) = merged.edit_library(&reference.library) {
-                library.add_view(&reference.cell, view);
+            for (cell_key, cell) in shared {
+                edit.clear_views(cell_key);
+                for view in cell.views.values() {
+                    edit.add_view(cell_key, view.clone());
+                }
             }
         }
         merged

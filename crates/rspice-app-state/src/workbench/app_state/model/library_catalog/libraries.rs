@@ -268,7 +268,10 @@ impl Model {
         Ok(())
     }
 
-    fn prune_workspace_after_library_deleted(&mut self, library: &str) -> WorkspacePruned {
+    pub(super) fn prune_workspace_after_library_deleted(
+        &mut self,
+        library: &str,
+    ) -> WorkspacePruned {
         let prompt = self.sync_active_schematic_to_workspace();
         let active_removed = self.workspace.content.active_view.library == library;
         let prefix = format!("{library}/");

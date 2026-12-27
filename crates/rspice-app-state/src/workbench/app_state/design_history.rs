@@ -44,6 +44,7 @@ pub use hierarchy_extraction::validate_hierarchy_target_unreferenced;
 #[cfg(any(test, feature = "test-support"))]
 pub use library_operation::DRAWINGS_TAKEN;
 pub use library_operation::LibraryOperationStart;
+pub(in crate::workbench::app_state) use library_operation::reversal;
 pub use renumber::RenumberExtent;
 pub use simulation_setup::{
     SetupParts, SetupSnapshot, TestChoosing, TestFollower, TestFollowers, TestFollowersMemo,
@@ -583,8 +584,12 @@ impl Model {
         publish_model_definition_candidate(self, candidate, commit, description)
     }
 
+    /// Forget the project's steps, and the library operations that lead back
+    /// to the saved project: another project, or the saved one, takes the
+    /// open one's place.
     pub fn clear_project_design_history(&mut self) {
         self.project_design_history = ProjectDesignHistory::default();
+        self.unsaved_library_operations.clear();
     }
 
     /// Push one freshly committed transaction, stamped into the global order
@@ -1054,9 +1059,20 @@ impl Model {
         // document like any other, so the sweep and the compensation it returns
         // describe the same design.
         self.workspace.save_active_schematic(&self.schematic);
-        let stranded = placements_of_masters(self, &removed);
+        let stranded = placements_of_masters(&self.workspace.content, &removed);
         self.prune_workspace_after_history_removed_cells(&removed);
         stranded
+    }
+
+    /// Put back, on each placement of one of `masters` that the drawings of
+    /// `saved` hold as well, the identity it has there: a master deleted
+    /// since took it from every placement, and the master is back.
+    pub fn restore_placements_from(
+        &mut self,
+        saved: &rspice_project::ProjectWorkspace,
+        masters: &[(String, String)],
+    ) {
+        self.restore_stranded_placements(placements_of_masters(saved, masters));
     }
 
     /// Put back the master identities the opposite direction's repair cleared.
@@ -1753,15 +1769,19 @@ fn restore_placement_binding(schematic: &mut SchematicState, placement: &Strande
     schematic.restore_placement_binding(placement.object, &placement.binding);
 }
 
-/// Every placement of one of `masters` in the workspace, with the identity it
-/// currently carries — the exact set the sweep for those masters will clear.
-fn placements_of_masters(state: &Model, masters: &[(String, String)]) -> Vec<StrandedPlacement> {
+/// Every placement of one of `masters` in the drawings of `content`, with the
+/// identity it carries there. In the open project that is the exact set the
+/// sweep for those masters will clear.
+fn placements_of_masters(
+    content: &rspice_project::ProjectWorkspace,
+    masters: &[(String, String)],
+) -> Vec<StrandedPlacement> {
     let masters = masters
         .iter()
         .map(|(library, cell)| (library.as_str(), cell.as_str()))
         .collect::<HashSet<_>>();
     let mut stranded = Vec::new();
-    for (document, schematic) in &state.workspace.content.schematic_buffers {
+    for (document, schematic) in &content.schematic_buffers {
         for component in &schematic.document().components {
             if component.kind != ComponentType::CellInstance {
                 continue;

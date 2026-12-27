@@ -53,6 +53,13 @@ pub struct LibraryOperationStart {
     choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
 }
 
+impl LibraryOperationStart {
+    /// The operation about to run.
+    pub(crate) fn operation(&self) -> &ProjectLibraryMutation {
+        &self.operation
+    }
+}
+
 /// One library operation, as one step.
 #[derive(Debug, Clone)]
 pub struct LibraryOperationRecord {
@@ -285,6 +292,11 @@ impl LibraryOperationRecord {
             (&self.before, &self.tabs_after, &self.tabs_before)
         };
         crossing.commit(state, making, tabs_leaving, tabs_making, effects);
+        state.unsaved_library_operations.crossed(
+            self.operation.clone(),
+            forward,
+            state.workspace.content.project.revision(),
+        );
         let (left, tabs_left) = if forward {
             (&mut self.before, &mut self.tabs_before)
         } else {
@@ -1027,7 +1039,9 @@ fn same_source(left: Option<&ProjectSourceBundle>, right: Option<&ProjectSourceB
 }
 
 /// The operation that takes `operation` back.
-fn reversal(operation: &ProjectLibraryMutation) -> ProjectLibraryMutation {
+pub(in crate::workbench::app_state) fn reversal(
+    operation: &ProjectLibraryMutation,
+) -> ProjectLibraryMutation {
     use ProjectLibraryMutation as Operation;
     match operation.clone() {
         Operation::CreateLibrary { library } => Operation::DeleteLibrary { library },

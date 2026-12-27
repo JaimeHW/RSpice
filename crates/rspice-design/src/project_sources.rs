@@ -1426,6 +1426,33 @@ impl ProjectSourceRegistry {
         Ok(true)
     }
 
+    /// Take the source of `saved` for each one that differs from it in nothing
+    /// but the revisions counted since: renaming a cell and back counts two
+    /// and edits no text. An edited source stays as it is. Returns the
+    /// sources replaced.
+    pub fn restore_unedited_from(
+        &mut self,
+        saved: &Self,
+    ) -> Result<Vec<ProjectSourceId>, ProjectSourceError> {
+        let unedited = saved
+            .bundles
+            .iter()
+            .filter(|saved| {
+                self.get_bundle(saved.id()).is_some_and(|current| {
+                    let authored = saved.authored_content();
+                    let mut counted = current.authored_content();
+                    let differs = counted != authored;
+                    counted.revision = authored.revision;
+                    differs && counted == authored
+                })
+            })
+            .map(|bundle| (bundle.id(), Some(bundle.clone())))
+            .collect::<Vec<_>>();
+        let replaced = unedited.iter().map(|(id, _)| *id).collect();
+        self.restore_bundles(unedited)?;
+        Ok(replaced)
+    }
+
     /// Synchronize only the singleton project-wide source. Cell-view bundles
     /// are separate lifecycle documents and are preserved exactly.
     pub fn synchronize_project_wide_bundles_from(

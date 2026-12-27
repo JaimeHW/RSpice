@@ -48,7 +48,8 @@ pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
 pub use generated_instance::{GeneratedInstanceLocation, GeneratedNetLocation};
 pub use in_place_layout::InPlaceLayout;
 pub use library_catalog::{
-    HierarchyCopy, LibraryRemoval, PreparedLibraryOperation, WorkspacePruned,
+    HierarchyCopy, LibraryRemoval, PreparedLibraryOperation, SavedNameStep,
+    UnsavedLibraryOperations, WorkspacePruned,
 };
 pub use library_files::{
     CellViewStatus, FileRevision, FileSession, FileStamp, FolderPreview, LibraryFile,
@@ -193,6 +194,10 @@ pub struct Model {
     /// back. Runtime only: a save, or another project replacing this one,
     /// forgets them.
     pub unsaved_pin_renames: rspice_design::symbol::edit::UnsavedPinRenames,
+    /// The library operations taken since the project was last saved, which
+    /// Revert to saved walks back to give each cell its saved name. Runtime
+    /// only, as the pin renames are.
+    pub unsaved_library_operations: UnsavedLibraryOperations,
     /// The symbol edited in place and the sheet it is edited on, while the
     /// edit lasts: what a saved layout holds in its place. Runtime only.
     pub symbol_in_place_layout: Option<InPlaceLayout>,
