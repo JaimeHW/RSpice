@@ -246,31 +246,6 @@ impl Jfet {
         }
     }
 
-    pub(super) fn mesa_level2_small_signal_forward(
-        &self,
-        vgs: Value,
-        vds: Value,
-        temp_k: Value,
-        vto: Value,
-        lambda: Value,
-    ) -> (Value, Value, Value) {
-        self.mesa_level2_linearization_forward(vgs, vds, temp_k, vto, lambda)
-            .dc_terms()
-    }
-
-    pub(super) fn mesa_level2_ac_conductances_forward(
-        &self,
-        vgs: Value,
-        vds: Value,
-        temp_k: Value,
-        vto: Value,
-        ac_lambda: Value,
-    ) -> (Value, Value) {
-        let dc_lambda = self.mesa_ac_lambda(temp_k, None);
-        self.mesa_level2_linearization_forward(vgs, vds, temp_k, vto, dc_lambda)
-            .ac_conductances(ac_lambda)
-    }
-
     pub(super) fn mesa_level3_ids(
         &self,
         vgs: Value,
@@ -468,94 +443,49 @@ impl Jfet {
         vgs: Value,
         vds: Value,
         temp: Value,
-        level: i32,
         force_inverse: bool,
+        frequency_hz: Option<Value>,
     ) -> (Value, Value, Value) {
-        if level == 2 && !force_inverse {
-            let pol = self.jfet_type.polarity();
-            let vgs_int = pol * vgs;
-            let vds_int = pol * vds;
-            if vds_int >= 0.0 {
-                let temp_k = if temp.is_finite() && temp > 0.0 {
-                    temp
-                } else {
-                    self.params.tnom.max(1.0)
-                };
-                let vto = pol * self.params.vto;
-                let lambda = self.mesa_ac_lambda(temp_k, None);
-                let (ids_int, gm, gds) =
-                    self.mesa_level2_small_signal_forward(vgs_int, vds_int, temp_k, vto, lambda);
-                return (pol * ids_int, gm, gds);
-            }
-        }
-
-        let ids = self.mesa_ids_external(vgs, vds, temp, level, force_inverse, None);
-
-        let dvgs = (1e-8_f64).max(1e-6 * (1.0 + vgs.abs()));
-        let dvds = (1e-8_f64).max(1e-6 * (1.0 + vds.abs()));
-        let gm = (self.mesa_ids_external(vgs + dvgs, vds, temp, level, force_inverse, None)
-            - self.mesa_ids_external(vgs - dvgs, vds, temp, level, force_inverse, None))
-            / (2.0 * dvgs);
-        let gds = (self.mesa_ids_external(vgs, vds + dvds, temp, level, force_inverse, None)
-            - self.mesa_ids_external(vgs, vds - dvds, temp, level, force_inverse, None))
-            / (2.0 * dvds);
-
-        (
-            if ids.is_finite() { ids } else { 0.0 },
-            if gm.is_finite() { gm } else { 0.0 },
-            if gds.is_finite() { gds } else { 0.0 },
-        )
-    }
-
-    pub(super) fn calculate_mesa_level_ac(
-        &self,
-        vgs: Value,
-        vds: Value,
-        temp: Value,
-        level: i32,
-        force_inverse: bool,
-        frequency_hz: Value,
-    ) -> (Value, Value, Value) {
-        let ids = self.mesa_ids_external(vgs, vds, temp, level, force_inverse, Some(frequency_hz));
-
-        let dvgs = (1e-8_f64).max(1e-6 * (1.0 + vgs.abs()));
-        let dvds = (1e-8_f64).max(1e-6 * (1.0 + vds.abs()));
-        let gm = (self.mesa_ids_external(
-            vgs + dvgs,
-            vds,
-            temp,
-            level,
-            force_inverse,
-            Some(frequency_hz),
-        ) - self.mesa_ids_external(
-            vgs - dvgs,
-            vds,
-            temp,
-            level,
-            force_inverse,
-            Some(frequency_hz),
-        )) / (2.0 * dvgs);
-        let gds = (self.mesa_ids_external(
-            vgs,
-            vds + dvds,
-            temp,
-            level,
-            force_inverse,
-            Some(frequency_hz),
-        ) - self.mesa_ids_external(
-            vgs,
-            vds - dvds,
-            temp,
-            level,
-            force_inverse,
-            Some(frequency_hz),
-        )) / (2.0 * dvds);
-
-        (
-            if ids.is_finite() { ids } else { 0.0 },
-            if gm.is_finite() { gm } else { 0.0 },
-            if gds.is_finite() { gds } else { 0.0 },
-        )
+        let level = self.params.hfet_level;
+        let pol = self.jfet_type.polarity();
+        let (ids, gm, gds) = if level == 2 && !force_inverse && pol * vds >= 0.0 {
+            let temp_k = if temp.is_finite() && temp > 0.0 {
+                temp
+            } else {
+                self.params.tnom.max(1.0)
+            };
+            // Level 2 linearizes the DC channel before applying AC dispersion.
+            let channel = self.mesa_level2_linearization_forward(
+                pol * vgs,
+                pol * vds,
+                temp_k,
+                pol * self.params.vto,
+                self.mesa_ac_lambda(temp_k, None),
+            );
+            let (ids_int, gm, gds) = match frequency_hz {
+                Some(_) => {
+                    let (gm, gds) =
+                        channel.ac_conductances(self.mesa_ac_lambda(temp_k, frequency_hz));
+                    (channel.ids, gm, gds)
+                }
+                None => channel.dc_terms(),
+            };
+            (pol * ids_int, gm, gds)
+        } else {
+            let current =
+                |gs, ds| self.mesa_ids_external(gs, ds, temp, level, force_inverse, frequency_hz);
+            let ids = current(vgs, vds);
+            let dvgs = (1e-8_f64).max(1e-6 * (1.0 + vgs.abs()));
+            let dvds = (1e-8_f64).max(1e-6 * (1.0 + vds.abs()));
+            let gm = (current(vgs + dvgs, vds) - current(vgs - dvgs, vds)) / (2.0 * dvgs);
+            let gds = (current(vgs, vds + dvds) - current(vgs, vds - dvds)) / (2.0 * dvds);
+            (
+                if ids.is_finite() { ids } else { 0.0 },
+                if gm.is_finite() { gm } else { 0.0 },
+                if gds.is_finite() { gds } else { 0.0 },
+            )
+        };
+        (self.m * ids, self.m * gm, self.m * gds)
     }
 
     pub(super) fn mesa_level2_capacitances_mode(
@@ -950,7 +880,14 @@ impl Jfet {
             let chain_g = delvsatevgt * delvgtvgs;
             let dvdsevgs = delvdsevmax * cm1 * chain_g;
             let dtdvgs = deltdvdse * dvdsevgs + deltdvkneet * ck1 * chain_g;
-            let gmg = delcgdvgs + delcgdtd * dtdvgs;
+            // The exponential contains Vgs - Vdse. hfetload.c omits the
+            // Vdse dependence in the direct (constant temperature) term.
+            let slope = if self.ngspice_hfet {
+                1.0
+            } else {
+                1.0 - dvdsevgs
+            };
+            let gmg = delcgdvgs * slope + delcgdtd * dtdvgs;
             let chain_d = delvsatevgt * sigma;
             let dvdsevds_t = delvdsevds + delvdsevmax * cm1 * chain_d;
             let dtdvds = deltdvdse * dvdsevds_t + deltdvkneet * ck1 * chain_d;
@@ -960,7 +897,11 @@ impl Jfet {
             let vtn = (vt * m2s).max(1e-30);
             let (cgs_g, ggs_g) = if vgs_int <= -5.0 * vt {
                 let ggs_g = -csat / vgs_int + gmin;
-                (ggs_g * vgs_int, ggs_g)
+                // Reverse saturation contributes a constant current.
+                (
+                    ggs_g * vgs_int,
+                    if self.ngspice_hfet { ggs_g } else { gmin },
+                )
             } else {
                 let evgs = (vgs_int / vtn).clamp(-700.0, 700.0).exp();
                 (
@@ -993,19 +934,30 @@ impl Jfet {
                     a1 * (d_corr * gmg + f_corr * (vgte * dvdsevgs_c + e_corr * delvgtvgs) - ggs_g);
             }
 
+            // Apply M after the nonlinear gate and channel corrections.
             Some(Hfet1GateEval {
-                cgs: cgs_g,
-                ggs: ggs_g,
-                cgd,
-                gmg,
-                gmd,
+                cgs: self.m * cgs_g,
+                ggs: self.m * ggs_g,
+                cgd: self.m * cgd,
+                gmg: self.m * gmg,
+                gmd: self.m
+                    * if inverse && !self.ngspice_hfet {
+                        -gmd
+                    } else {
+                        gmd
+                    },
             })
         } else {
             None
         };
 
         let (mut ids, mut gm, mut gds) = if inverse {
-            (-ids_fwd, gm_fwd, gds_fwd)
+            // Ids = -I(Vgs, -Vds), so gm changes sign and gds does not.
+            (
+                -ids_fwd,
+                if self.ngspice_hfet { gm_fwd } else { -gm_fwd },
+                gds_fwd,
+            )
         } else {
             (ids_fwd, gm_fwd, gds_fwd)
         };
@@ -1020,7 +972,7 @@ impl Jfet {
             gds = 0.0;
         }
 
-        (pol * ids, gm, gds, gate)
+        (self.m * pol * ids, self.m * gm, self.m * gds, gate)
     }
 
     /// Calculate drain current and conductances
@@ -1051,9 +1003,7 @@ impl Jfet {
             }
             JfetChannelModel::LegacyMesfet => self.calculate_legacy_mesfet(vgs, vds),
             JfetChannelModel::Hfet1 => match self.params.hfet_level {
-                2 => self.calculate_mesa_level(vgs, vds, temp_source, 2, false),
-                3 => self.calculate_mesa_level(vgs, vds, temp_source, 3, false),
-                4 => self.calculate_mesa_level(vgs, vds, temp_source, 4, false),
+                2..=4 => self.calculate_mesa_level(vgs, vds, temp_source, false, None),
                 _ => self.calculate_hfet1(vgs, vds, temp_common),
             },
         }
@@ -1086,6 +1036,7 @@ mod hfet1_tests {
         // cgd=1.2943481726683374e-7, gmg=1.8446754447778568e-6,
         // gmd=2.4718887023647735e-8 (all pre-correction).
         let mut jfet = Jfet::njf("z1", 1, 2, 3).enable_hfet_model();
+        jfet.set_ngspice_hfet_compatibility(true);
         jfet.params.vto = 0.1;
         jfet.params.hfet_gatemod = true;
         jfet.params.hfet_a1 = 0.1;

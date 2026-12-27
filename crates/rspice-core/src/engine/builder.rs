@@ -12959,6 +12959,7 @@ impl Engine {
                 self.config.spice_dialect == SpiceDialect::BestAvailable,
             );
             jfet.set_qspice_gate_gmin(self.config.spice_dialect == SpiceDialect::BestAvailable);
+            jfet.set_ngspice_hfet_compatibility(self.config.spice_dialect == SpiceDialect::Ngspice);
         }
 
         // `.OPTIONS BYPASS`. The bypass predicate wants ngspice's

@@ -16,6 +16,137 @@ fn engine() -> Engine {
 }
 
 #[test]
+fn hfet_coupled_gate_shot_noise_uses_the_dc_gate_current() {
+    // Both branches conduct forward. The noiseless 1-ohm gate drive refers
+    // their summed shot noise to the input with unit transimpedance.
+    let net = Netlist::parse(
+        "* HFET gate shot noise\nVG input 0 .6 AC 1\nRG input g 1 noiseless\n\
+         VD d 0 .05\nZ1 d g 0 ZM W=20u L=1u\n\
+         .model ZM NMF(LEVEL=5 VTO=.1 GATEMOD=1)\n.options gmin=1e-20\n.end\n",
+    )
+    .unwrap();
+    let engine = engine();
+    let op = engine.run_dc_op(&net).unwrap();
+    let source = op
+        .branch_names
+        .iter()
+        .position(|b| b.eq_ignore_ascii_case("VG"))
+        .unwrap();
+    let expected = 2.0 * 1.602_176_634e-19 * op.branch_currents[source].abs();
+    let noise = engine
+        .run_noise_named_with_input_source_and_abort(
+            &net,
+            "g",
+            None,
+            "VG",
+            &[1.0],
+            300.15,
+            &NoAbort,
+        )
+        .unwrap()[0]
+        .input_referred_density;
+    assert!(
+        (noise / expected - 1.0).abs() < 1e-6,
+        "{noise} vs {expected}"
+    );
+}
+
+#[test]
+fn mesa_and_hfet_generation_conductance_tracks_dc_gate_current() {
+    let engine = engine();
+    for (family, sign) in [("NMF", 1.0), ("PMF", -1.0)] {
+        for level in [2, 5, 6] {
+            let circuit = |step: f64| {
+                Netlist::parse(&format!(
+                    "* Reverse gate\nVG g 0 {} AC 1\nVD d 0 {}\nZ1 d g 0 ZM W=20u L=1u\n\
+                 .model ZM {family}(LEVEL={level} VTO=.1 GGR=40 DEL=.04)\n.end\n",
+                    -0.5 * sign + step,
+                    0.8 * sign
+                ))
+                .unwrap()
+            };
+            let net = circuit(0.0);
+            let ac = &engine.run_ac(&net, &[1.0]).unwrap()[0];
+            let i = ac
+                .branch_names
+                .iter()
+                .position(|b| b.eq_ignore_ascii_case("VG"))
+                .unwrap();
+            let dc = |step| engine.run_dc_op(&circuit(step)).unwrap().branch_currents[i];
+            let slope = (dc(1e-6) - dc(-1e-6)) / 2e-6;
+            let measured = ac.currents[i].re;
+            assert!(
+                (measured / slope - 1.0).abs() < 1e-6,
+                "{family} {level}: {measured} vs {slope}"
+            );
+            if level == 2 {
+                // ngspice 46 mesaload.c uses 1 - arg instead of 1 + arg.
+                let ng = Engine::new(
+                    SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice),
+                );
+                assert!(ng.run_ac(&net, &[1.0]).unwrap()[0].currents[i].re > 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn hfet_coupled_ac_tracks_both_dc_controls_in_both_directions() {
+    let engine = engine();
+    for (family, sign) in [("NMF", 1.0), ("PMF", -1.0)] {
+        for vd in [-0.8, 0.8] {
+            for (dg, dd) in [(1.0, 0.0), (0.0, 1.0)] {
+                let circuit = |h: f64| {
+                    Netlist::parse(&format!(
+                        "* Coupled gate\nVG g 0 {} AC {dg}\nVD d 0 {} AC {dd}\n\
+                         Z1 d g 0 ZM W=20u L=1u\n\
+                         .model ZM {family}(LEVEL=5 VTO=.1 GATEMOD=1 A1=.1 A2=.01)\n.end\n",
+                        sign * 0.6 + h * dg,
+                        sign * vd + h * dd
+                    ))
+                    .unwrap()
+                };
+                let ac = &engine.run_ac(&circuit(0.0), &[1.0]).unwrap()[0];
+                let dc = |h| engine.run_dc_op(&circuit(h)).unwrap().branch_currents;
+                let (plus, minus) = (dc(1e-6), dc(-1e-6));
+                for (i, name) in ac.branch_names.iter().enumerate() {
+                    let slope = (plus[i] - minus[i]) / 2e-6;
+                    let measured = ac.currents[i].re;
+                    assert!(
+                        (measured - slope).abs() < 2e-14 + 1e-6 * slope.abs(),
+                        "{family} Vd={vd} dVg={dg} {name}: {measured} vs {slope}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hfet_inverse_bias_is_local_to_one_instance() {
+    let engine = engine();
+    for level in [5, 6] {
+        let current = |first: &str, second: &str| {
+            let net = Netlist::parse(&format!(
+                "* Independent drains\nVD d 0 .8\nVB b 0 -.25\nVG g 0 .2\n\
+                 {first}\n{second}\n.model ZM NMF(LEVEL={level} VTO=.1)\n.end\n"
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&net).unwrap();
+            let i = op
+                .branch_names
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case("VD"))
+                .unwrap();
+            op.branch_currents[i]
+        };
+        let a = "Z1 d g 0 ZM W=20u L=1u";
+        let b = "Z2 b g 0 ZM W=20u L=1u";
+        assert!((current(a, b) - current(b, a)).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn jfet_terminal_reports_include_gate_leakage_at_operating_point() {
     use rspice_core::engine::SpiceDialect;
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {

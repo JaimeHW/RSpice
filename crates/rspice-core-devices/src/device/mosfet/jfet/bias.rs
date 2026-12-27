@@ -263,6 +263,13 @@ impl Jfet {
         self.eval_valid = false;
     }
 
+    #[doc(hidden)]
+    pub fn set_ngspice_hfet_compatibility(&mut self, enabled: bool) {
+        self.ngspice_hfet = enabled;
+        self.set_hfet_legacy_inverse_active(false);
+        self.eval_valid = false;
+    }
+
     /// The conductance QSPICE loads from a level-1 gate to the acting
     /// source, or zero where [`Self::set_qspice_gate_gmin`] does not apply.
     #[inline]
@@ -558,10 +565,19 @@ impl Jfet {
     }
 
     #[inline]
+    pub(super) fn coupled_hfet_gate(&self) -> bool {
+        matches!(self.params.channel_model, JfetChannelModel::Hfet1)
+            && self.params.hfet_level >= 5
+            && self.params.hfet_gatemod
+    }
+
+    #[inline]
     pub(super) fn hfet_gate_geometry_scale(&self) -> Value {
         let w = self.width.max(1e-12);
         let l = self.length.max(1e-12);
-        (0.5 * w * l * self.area.max(0.0) * self.m.max(0.0)).max(0.0)
+        // Gate leakage, its series resistance and its limiting voltage are
+        // per channel. Parallel copies scale the completed terminal currents.
+        (0.5 * w * l * self.area.max(0.0)).max(0.0)
     }
 
     /// ngspice HFET helper (`hfetload.c:diode`) used by `leak()`.
@@ -651,6 +667,24 @@ impl Jfet {
         }
     }
 
+    /// Generation-recombination current and its derivative. For I = G v exp(a)
+    /// with a = -v DEL/Vt the product rule gives G exp(a) (1 + a). Once
+    /// clipped, the exponential no longer varies with bias.
+    fn hfet_generation_branch(&self, v: Value, vt: Value, g: Value) -> (Value, Value) {
+        let arg = -v * self.params.hfet_del / vt;
+        let limited = arg.clamp(-80.0, 80.0);
+        let exp = limited.exp();
+        let slope = if self.ngspice_hfet {
+            // mesaload.c, hfetload.c and hfet2load.c use the opposite sign.
+            1.0 - limited
+        } else if arg == limited {
+            1.0 + arg
+        } else {
+            1.0
+        };
+        (g * v * exp, g * exp * slope)
+    }
+
     /// HFET1 gate branch current + conductance for internal gate-source/drain voltage.
     pub(super) fn hfet_gate_branch(
         &self,
@@ -696,11 +730,9 @@ impl Jfet {
         let ggrwl =
             self.params.hfet_ggr.max(0.0) * self.gate_generation_scale.clamp(0.0, 1.0) * scale;
         if ggrwl > 0.0 {
-            let arg = -v_int * self.params.hfet_del / vt;
-            let arg_eff = arg.clamp(-80.0, 80.0);
-            let earg = arg_eff.exp();
-            il += ggrwl * v_int * earg;
-            gl += ggrwl * earg * (1.0 - arg_eff);
+            let (current, conductance) = self.hfet_generation_branch(v_int, vt, ggrwl);
+            il += current;
+            gl += conductance;
         }
 
         if !il.is_finite() {
@@ -726,18 +758,17 @@ impl Jfet {
             self.params.hfet_ggr.max(0.0) * self.gate_generation_scale.clamp(0.0, 1.0) * scale;
         let vtn = (self.params.n.max(1e-12) * vt).max(1e-12);
         let exp_gate = Self::exp_limited(v_int / vtn);
-        let arg = -v_int * self.params.hfet_del / vt;
-        let arg_eff = arg.clamp(-80.0, 80.0);
-        let earg = arg_eff.exp();
-
-        let current = js_lw * (exp_gate - 1.0) + ggr_lw * v_int * earg;
-        let conductance = js_lw * exp_gate / vtn + ggr_lw * earg * (1.0 - arg_eff);
+        let (igen, ggen) = self.hfet_generation_branch(v_int, vt, ggr_lw);
+        let current = js_lw * (exp_gate - 1.0) + igen;
+        let conductance = js_lw * exp_gate / vtn + ggen;
         (
             if current.is_finite() { current } else { 0.0 },
-            if conductance.is_finite() {
+            if !conductance.is_finite() {
+                0.0
+            } else if self.ngspice_hfet {
                 conductance.max(0.0)
             } else {
-                0.0
+                conductance
             },
         )
     }
@@ -765,12 +796,9 @@ impl Jfet {
             * (self.params.mesa_xchi * (temp_k - self.params.tnom)).exp();
 
         let expe = (v_int / nvt).clamp(-80.0, 80.0).exp();
-        let arg = -v_int * self.params.hfet_del / vt;
-        let arg_eff = arg.clamp(-80.0, 80.0);
-        let earg = arg_eff.exp();
-
-        let mut g = csat * expe / nvt + ggrwl * earg * (1.0 - arg_eff) + self.junction_gmin;
-        let mut i = csat * (expe - 1.0) + ggrwl * v_int * earg + self.junction_gmin * v_int;
+        let (igen, ggen) = self.hfet_generation_branch(v_int, vt, ggrwl);
+        let mut g = csat * expe / nvt + ggen + self.junction_gmin;
+        let mut i = csat * (expe - 1.0) + igen + self.junction_gmin * v_int;
         if !i.is_finite() {
             i = 0.0;
         }
@@ -820,7 +848,10 @@ impl Jfet {
 
     #[doc(hidden)]
     pub fn uses_hfet_legacy_inverse_mode(&self) -> bool {
-        self.hfet_legacy_inverse_mode
+        // ngspice's local inverse flag persists across the entire device
+        // loop. Otherwise a reversed channel must not affect its neighbors.
+        self.ngspice_hfet
+            && self.hfet_legacy_inverse_mode
             && matches!(self.params.channel_model, JfetChannelModel::Hfet1)
             && self.params.hfet_level >= 5
     }
@@ -1349,10 +1380,7 @@ impl Jfet {
         // GATEMOD=1 evaluates channel and gate together: the gate-drain
         // branch has no vgd conductance; its sensitivities are gmg/gmd
         // and the A1/A2 corrections are already in the channel terms.
-        if matches!(self.params.channel_model, JfetChannelModel::Hfet1)
-            && self.params.hfet_gatemod
-            && self.params.hfet_level >= 5
-        {
+        if self.coupled_hfet_gate() {
             let (temp_common, _, _) = self.resolved_temperatures(self.analysis_temperature());
             let (ids, gm, gds, gate) = self.calculate_hfet1_gatemod(vgs, vds, temp_common);
             let pol = self.jfet_type.polarity();
@@ -1374,13 +1402,8 @@ impl Jfet {
             match self.params.hfet_level {
                 2..=4 => {
                     let (_, temp_source, _) = self.resolved_temperatures(analysis_temp);
-                    let (ids_legacy, gm_legacy, gds_legacy) = self.calculate_mesa_level(
-                        vgs,
-                        vds,
-                        temp_source,
-                        self.params.hfet_level,
-                        true,
-                    );
+                    let (ids_legacy, gm_legacy, gds_legacy) =
+                        self.calculate_mesa_level(vgs, vds, temp_source, true, None);
                     ids = ids_legacy;
                     gm = gm_legacy;
                     gds_raw = gds_legacy;

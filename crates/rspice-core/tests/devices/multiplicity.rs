@@ -337,6 +337,56 @@ d1 aj 0 dmod
 }
 
 #[test]
+fn mesa_and_hfet_m_match_parallel_channels_gates_and_charges() {
+    let engine = Engine::default();
+    for (family, sign) in [("NMF", 1.0), ("PMF", -1.0)] {
+        for model in [
+            "2",
+            "3",
+            "4",
+            "5 CDS=1p",
+            "5 CDS=1p GATEMOD=1",
+            "6 CDS=1p GGR=40",
+        ] {
+            let solve = |copies| {
+                let mut deck = format!(
+                    "Parallel Schottky FETs\nVD d 0 {} AC 0.25\nVG g 0 {} AC 1\n\
+                     .model ZM {family}(LEVEL={model} VTO=.1 RD=2 RS=1)\n",
+                    sign * 0.8,
+                    sign * 0.45
+                );
+                for n in 1..=copies {
+                    deck.push_str(&format!("Z{n} d g 0 ZM W=20u L=1u M={}\n", 3 / copies));
+                }
+                let net = Netlist::parse(&(deck + ".end\n")).unwrap();
+                let op = engine.run_dc_op(&net).unwrap();
+                let ac = &engine.run_ac(&net, &[1e7]).unwrap()[0];
+                ["VD", "VG"].map(|name| {
+                    let i = op
+                        .branch_names
+                        .iter()
+                        .position(|b| b.eq_ignore_ascii_case(name))
+                        .unwrap();
+                    assert!(ac.branch_names[i].eq_ignore_ascii_case(name));
+                    [op.branch_currents[i], ac.currents[i].re, ac.currents[i].im]
+                })
+            };
+            let (actual, expected) = (solve(1), solve(3));
+            for (a, b) in actual
+                .into_iter()
+                .flatten()
+                .zip(expected.into_iter().flatten())
+            {
+                assert!(
+                    (a - b).abs() <= 1e-14 + 1e-6 * b.abs(),
+                    "{family} {model}: {a} vs {b}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn subcircuit_x_multiplicity_scales_passives() {
     let deck = "\
 * x-line multiplicity

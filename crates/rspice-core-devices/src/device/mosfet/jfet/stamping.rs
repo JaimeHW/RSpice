@@ -22,18 +22,19 @@ impl Jfet {
         current: Value,
         conductance: Value,
     ) -> Value {
-        if conductance.is_finite() && conductance >= self.junction_gmin {
+        let floor = self.junction_gmin * self.m;
+        if conductance.is_finite() && conductance >= floor {
             return conductance;
         }
 
         if voltage.abs() > 1.0e-12 {
             let chord = current / voltage;
-            if chord.is_finite() && chord > self.junction_gmin {
+            if chord.is_finite() && chord > floor {
                 return chord;
             }
         }
 
-        self.junction_gmin
+        floor
     }
 
     fn cache_operating_terms_at(
@@ -49,7 +50,7 @@ impl Jfet {
             self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs);
         if regularize_gate_conductance
             && self.has_gate_generation_branch()
-            && !(self.params.hfet_gatemod && self.params.hfet_level >= 5)
+            && !self.coupled_hfet_gate()
         {
             ggs = self.regularized_gate_conductance(vgs, igs, ggs);
             ggd = self.regularized_gate_conductance(vgd, igd, ggd);

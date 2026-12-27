@@ -258,10 +258,18 @@ impl Jfet {
         )
     }
 
-    /// Calculate gate junction current (reverse-biased diodes)
+    /// Calculate gate junction current at the supplied terminal bias.
     ///
     /// Returns (Igs, Igd) - gate-source and gate-drain junction currents
     pub fn gate_current(&self, vgs: Value, vgd: Value, temp: Value) -> (Value, Value) {
+        // GATEMOD=1 heats the gate-drain junction through the channel.
+        // Noise must sample that same bias instead of independent diodes.
+        if self.coupled_hfet_gate() {
+            let (temp_common, _, _) = self.resolved_temperatures(temp);
+            let (_, _, _, gate) = self.calculate_hfet1_gatemod(vgs, vgs - vgd, temp_common);
+            let pol = self.jfet_type.polarity();
+            return gate.map_or((0.0, 0.0), |g| (pol * g.cgs, pol * g.cgd));
+        }
         let (igs, igd, _, _) = self.gate_junctions(vgs, vgd, temp);
         (igs, igd)
     }
@@ -377,7 +385,12 @@ impl Jfet {
                 );
                 (igs_int, ggs, igd_int, ggd)
             };
-            return (pol * igs_int, pol * igd_int, ggs, ggd);
+            return (
+                self.m * pol * igs_int,
+                self.m * pol * igd_int,
+                self.m * ggs,
+                self.m * ggd,
+            );
         }
 
         let law = self.gate_law(temp_common);
@@ -651,46 +664,17 @@ impl Jfet {
                 std::mem::swap(&mut cgs, &mut cgd);
             }
         }
-        (cgs, cgd)
+        if matches!(self.params.channel_model, JfetChannelModel::Hfet1) {
+            (self.m * cgs, self.m * cgd)
+        } else {
+            (cgs, cgd)
+        }
     }
 
     #[doc(hidden)]
     pub fn ac_capacitances(&self, vgs: Value, vgd: Value, temp: Value) -> (Value, Value, Value) {
-        let cds = if matches!(self.params.channel_model, JfetChannelModel::Hfet1)
-            && self.params.hfet_level >= 5
-        {
-            self.params.hfet_cds.max(0.0)
-        } else {
-            0.0
-        };
-
-        match self.params.channel_model {
-            JfetChannelModel::ShichmanHodges => {
-                let charge = self.classic_gate_charge_state(vgs, vgd, temp);
-                (charge.cgs, charge.cgd, cds)
-            }
-            JfetChannelModel::LegacyMesfet => {
-                let pol = self.jfet_type.polarity();
-                let (cgs, cgd) = self.capacitances(pol * vgs, pol * vgd);
-                (cgs, cgd, cds)
-            }
-            JfetChannelModel::XyceSydney => {
-                let charge = self.xyce_jfet1_charge_state(vgs, vgd, temp);
-                (charge.cgs, charge.cgd, cds)
-            }
-            JfetChannelModel::XyceModifiedShockley => {
-                let charge = self.xyce_jfet2_charge_state(vgs, vgd, temp);
-                (charge.cgs, charge.cgd, cds)
-            }
-            JfetChannelModel::ParkerSkellern => {
-                let (cgs, cgd) = self.jfet2_capacitances(vgs, vgd, temp);
-                (cgs, cgd, self.jfet2_drain_source_capacitance())
-            }
-            JfetChannelModel::Hfet1 => {
-                let (cgs, cgd) = self.transient_capacitances(vgs, vgd, temp);
-                (cgs, cgd, cds)
-            }
-        }
+        let (cgs, cgd) = self.transient_capacitances(vgs, vgd, temp);
+        (cgs, cgd, self.transient_drain_source_capacitance())
     }
 
     #[doc(hidden)]
@@ -698,7 +682,7 @@ impl Jfet {
         if matches!(self.params.channel_model, JfetChannelModel::Hfet1)
             && self.params.hfet_level >= 5
         {
-            self.params.hfet_cds.max(0.0)
+            self.m * self.params.hfet_cds.max(0.0)
         } else if matches!(self.params.channel_model, JfetChannelModel::ParkerSkellern) {
             self.jfet2_drain_source_capacitance()
         } else {
@@ -714,13 +698,17 @@ impl Jfet {
         frequency_hz: Value,
         external_vd: Value,
         external_vs: Value,
-    ) -> Result<(Value, Value, Value, Value), JfetAcError> {
+    ) -> Result<[Value; 6], JfetAcError> {
         let (temp_common, temp_source, _) = self.resolved_temperatures(self.analysis_temperature());
-        // GATEMOD=1's gmg/gmd are deliberately not part of the AC stamp:
-        // ngspice's hfetacl.c omits them too (only ggd/ggs/gm/gds appear),
-        // so dropping them here is reference-exact.
-        let (ids_base, gm_base, gds_base, _, igd_base, ggs, ggd, _, _gmg, _gmd) =
+        let (ids_base, gm_base, gds_base, _, igd_base, ggs, ggd, _, gmg, gmd) =
             self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs);
+        // ngspice's hfetacl.c omits the coupled gate terms. The native AC
+        // stamp uses the same terminal Jacobian as the DC operating point.
+        let (gmg, gmd) = if self.ngspice_hfet {
+            (0.0, 0.0)
+        } else {
+            (gmg, gmd)
+        };
         let (ggs, ggd) = self.without_qspice_gate_gmin(vgs, vgd, ggs, ggd);
 
         let (gm, gds) = match self.params.channel_model {
@@ -743,43 +731,14 @@ impl Jfet {
             JfetChannelModel::Hfet1 => match self.params.hfet_level {
                 2..=4 => {
                     let force_inverse = self.hfet_legacy_inverse_active && vds >= 0.0;
-                    if self.params.hfet_level == 2 && !force_inverse {
-                        let pol = self.jfet_type.polarity();
-                        let vto = pol * self.params.vto;
-                        let vgs_int = pol * vgs;
-                        let vds_int = pol * vds;
-                        if vds_int >= 0.0 {
-                            let lambda = self.mesa_ac_lambda(temp_source, Some(frequency_hz));
-                            let (gm, gds) = self.mesa_level2_ac_conductances_forward(
-                                vgs_int,
-                                vds_int,
-                                temp_source,
-                                vto,
-                                lambda,
-                            );
-                            (gm, gds)
-                        } else {
-                            let (_, gm, gds) = self.calculate_mesa_level_ac(
-                                vgs,
-                                vds,
-                                temp_source,
-                                self.params.hfet_level,
-                                force_inverse,
-                                frequency_hz,
-                            );
-                            (gm, gds)
-                        }
-                    } else {
-                        let (_, gm, gds) = self.calculate_mesa_level_ac(
-                            vgs,
-                            vds,
-                            temp_source,
-                            self.params.hfet_level,
-                            force_inverse,
-                            frequency_hz,
-                        );
-                        (gm, gds)
-                    }
+                    let (_, gm, gds) = self.calculate_mesa_level(
+                        vgs,
+                        vds,
+                        temp_source,
+                        force_inverse,
+                        Some(frequency_hz),
+                    );
+                    (gm, gds)
                 }
                 5.. => (
                     gm_base,
@@ -794,12 +753,14 @@ impl Jfet {
             ("AC output conductance", gds),
             ("AC gate-source conductance", ggs),
             ("AC gate-drain conductance", ggd),
+            ("AC gate-drain current derivative with respect to Vgs", gmg),
+            ("AC gate-drain current derivative with respect to Vds", gmd),
         ] {
             if !value.is_finite() {
                 return Err(JfetAcError::NonFiniteValue { quantity, value });
             }
         }
-        Ok((gm, gds, ggs, ggd))
+        Ok([gm, gds, ggs, ggd, gmg, gmd])
     }
 
     #[doc(hidden)]
@@ -843,7 +804,7 @@ impl Jfet {
         let vgd = vg - vd;
         let vds = vgs - vgd;
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
-        let (gm, gds, ggs, ggd) = self.ac_real_terms_at_frequency_with_terminals(
+        let [gm, gds, ggs, ggd, gmg, gmd] = self.ac_real_terms_at_frequency_with_terminals(
             vgs,
             vds,
             vgd,
@@ -853,7 +814,7 @@ impl Jfet {
         )?;
 
         let nodes = [self.drain, self.gate, self.source];
-        let jacobian = Self::terminal_jacobian(nodes, gm, gds, ggs, ggd, 0.0, 0.0);
+        let jacobian = Self::terminal_jacobian(nodes, gm, gds, ggs, ggd, gmg, gmd);
         for (row, &node) in nodes.iter().enumerate() {
             for (column, &other) in nodes.iter().enumerate() {
                 matrix.stamp(node, other, jacobian[row][column]);

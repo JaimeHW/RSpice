@@ -764,6 +764,8 @@ pub struct Jfet {
     /// Load a level-1 gate's GMIN as QSPICE does (the default dialect): see
     /// [`Self::set_qspice_gate_gmin`].
     qspice_gate_gmin: bool,
+    /// Retain ngspice's MESA/HFET linearization and inverse-mode conventions.
+    ngspice_hfet: bool,
     /// Optional instance DTEMP offset added when TEMP is not given.
     instance_dtemp: Value,
     /// Circuit analysis temperature in Kelvin, before instance TEMP/DTEMP.
