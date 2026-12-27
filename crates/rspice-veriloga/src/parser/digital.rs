@@ -1740,7 +1740,8 @@ impl Parser<'_> {
                     | TokenKind::Reg
                     | TokenKind::Parameter
                     | TokenKind::Localparam
-            ) || self.keyword_declaration_follows();
+            ) || self.sv_logic()
+                || self.keyword_declaration_follows();
             if declaration && name.is_none() {
                 // IEEE 1364-2005 section 9.8.1 (syntax 9-13): only a named
                 // block declares; IEEE 1800 relaxed this.
@@ -1758,7 +1759,7 @@ impl Parser<'_> {
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                     variables.push(self.parse_variable_decl()?);
                 }
-                TokenKind::Reg => {
+                kind if kind == TokenKind::Reg || self.sv_logic() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
                 _ if self.keyword_declaration_follows() => {

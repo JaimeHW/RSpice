@@ -768,6 +768,10 @@ mode used for each group.
   work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
   Two-state `bit`, variable input ports and integral user-defined nettypes
   remain outside this subset.
+* Task arguments, function arguments, function results and named block
+  locals can also use `logic`. In a SystemVerilog routine port list,
+  `function logic [7:0] pair(logic [3:0] a, b);` declares two four-bit
+  inputs. A new direction starts a new type declaration.
 * In SystemVerilog procedural `for` loops, any of the initialization,
   condition and update may be empty. A missing condition is always true.
   A loop such as `for (;;)` still needs to yield or terminate.

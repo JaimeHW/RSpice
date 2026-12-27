@@ -224,6 +224,49 @@ endmodule"#;
 }
 
 #[test]
+fn sv_routine_ports_inherit_direction_and_preserve_four_state_values() {
+    let dir = common::test_dir("SV routine ports");
+    let source = r#"module tb;
+  function automatic logic [7:0] pair(logic [3:0] a, b);
+    logic [7:0] temp;
+    begin
+      temp = {a,b};
+      pair = temp;
+    end
+  endfunction
+  task split(input logic [7:0] word, output logic [3:0] top, logic [1:0] tail, input keep);
+    begin
+      top = word[7:4];
+      tail = keep ? word[1:0] : 2'bzz;
+    end
+  endtask
+  logic [3:0] hi;
+  logic [1:0] lo;
+  initial begin : check
+    logic [7:0] tmp;
+    tmp = pair(4'b10xz,4'bz010);
+    split(tmp,hi,lo,1);
+    $display("pair=%b hi=%b lo=%b",tmp,hi,lo);
+  end
+endmodule"#;
+    fs::write(dir.join("tb.sv"), source).unwrap();
+    let out = invoke(&dir, &["--isolated", "--top", "tb", "tb.sv"], 0);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        "pair=10xzz010 hi=10xz lo=10"
+    );
+    let inferred = "module tb; function integer twice(integer x); twice=x+x; endfunction initial $display(\"%0d\",twice(4)); endmodule";
+    fs::write(dir.join("tf.v"), inferred).unwrap();
+    invoke(&dir, &["--isolated", "--top", "tb", "tf.v"], 65);
+    let out = invoke(
+        &dir,
+        &["--isolated", "--top", "tb", "--systemverilog", "tf.v"],
+        0,
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "8");
+}
+
+#[test]
 fn a_delta_pulse_runs_its_handler_before_the_inactive_write() {
     let dir = common::test_dir("hdl delta pulse");
     // Both controls settle to the same value at every reported VCD time.

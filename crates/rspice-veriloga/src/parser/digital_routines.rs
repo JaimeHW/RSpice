@@ -241,7 +241,7 @@ impl Parser<'_> {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
                     self.parse_routine_argument_declaration(&mut arguments)?;
                 }
-                TokenKind::Reg => {
+                kind if kind == TokenKind::Reg || self.sv_logic() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
@@ -320,7 +320,9 @@ impl Parser<'_> {
         }
         // IEEE 1800's `function reg [7:0] f`, which both reference
         // simulators accept in a `.v` source.
-        self.match_token(TokenKind::Reg);
+        if self.sv_logic() || self.check(TokenKind::Reg) {
+            self.advance();
+        }
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
         Ok(DigitalRoutineType {
@@ -355,7 +357,9 @@ impl Parser<'_> {
         if let Some(ty) = self.parse_keyword_value_type() {
             return Ok(ty);
         }
-        self.match_token(TokenKind::Reg);
+        if self.sv_logic() || self.check(TokenKind::Reg) {
+            self.advance();
+        }
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
         Ok(DigitalRoutineType {
@@ -414,24 +418,32 @@ impl Parser<'_> {
                 current = Some((direction, self.parse_routine_argument_type()?));
             } else if current.is_none()
                 || self.check(TokenKind::Reg)
+                || self.sv_logic()
+                || (self.language == SourceLanguage::SystemVerilog
+                    && matches!(
+                        self.current().kind,
+                        TokenKind::LBracket | TokenKind::Signed | TokenKind::Unsigned
+                    ))
                 || self.check(TokenKind::Integer)
                 || self.check(TokenKind::Real)
                 || self.digital_keyword_is("time")
                 || self.digital_keyword_is("realtime")
             {
-                // IEEE 1364-2005 section 10.2.1 (syntax 10-1): every port
-                // declaration starts with its direction; only a further name
-                // continues the previous one. Defaulting to `input`, or
-                // restating a type alone, is IEEE 1800.
-                return Err(ParseError::new(
-                    ParseErrorKind::Expected {
-                        expected: "`input`, `output` or `inout` before a routine argument \
-                                   declaration (IEEE 1364-2005 section 10.2.1)"
-                            .to_string(),
-                        found: self.current().describe(),
-                    },
-                    self.current_span(),
-                ));
+                if self.language != SourceLanguage::SystemVerilog {
+                    return Err(ParseError::new(
+                        ParseErrorKind::Expected {
+                            expected: "`input`, `output` or `inout` before a routine argument \
+                                       declaration (IEEE 1364-2005 section 10.2.1)"
+                                .to_string(),
+                            found: self.current().describe(),
+                        },
+                        self.current_span(),
+                    ));
+                }
+                // IEEE 1800-2017 13.3 and 13.4. Only a bare name inherits
+                // the previous type too. A new type retains the direction.
+                let direction = current.as_ref().map_or(PortDirection::Input, |arg| arg.0);
+                current = Some((direction, self.parse_routine_argument_type()?));
             }
             let span = self.current_span();
             let name: SmolStr = self.expect_identifier("argument name")?.into();
@@ -521,7 +533,8 @@ impl Parser<'_> {
                     | TokenKind::Reg
                     | TokenKind::Parameter
                     | TokenKind::Localparam
-            ) || self.keyword_declaration_follows();
+            ) || self.sv_logic()
+                || self.keyword_declaration_follows();
             if declaration && name.is_none() {
                 // IEEE 1364-2005 section 9.8.2 (syntax 9-14): only a named
                 // block declares; IEEE 1800 relaxed this.
@@ -539,7 +552,7 @@ impl Parser<'_> {
                 TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                     variables.push(self.parse_variable_decl()?);
                 }
-                TokenKind::Reg => {
+                kind if kind == TokenKind::Reg || self.sv_logic() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
                 _ if self.keyword_declaration_follows() => {
