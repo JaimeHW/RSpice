@@ -127,6 +127,37 @@ fn packed_rows_coexist_with_multiple_unpacked_dimensions() {
 }
 
 #[test]
+fn runtime_row_and_slice_bases_are_independent_and_evaluated_once() {
+    let source = r#"module m;
+        logic [1:0][0:3][6:0] data;
+        int rows, columns;
+        integer row, col;
+        logic [3:0] low, high, bad;
+        function automatic int pick_row(); rows=rows+1; return 2; endfunction
+        function automatic int pick_col(); columns=columns+1; return -1; endfunction
+        initial begin
+            data='0; rows=0; columns=0;
+            data[1][pick_row()][pick_col()+:4]=4'b1011;
+            low=data[1][pick_row()][pick_col()+:4];
+            data[1][pick_row()][pick_col()+:4]^=4'b1111;
+            row=2; col=8; data[1][row][col-:4]=4'b1110;
+            high=data[1][row][col-:4];
+            row='x; data[1][row][2+:4]='1;
+            row=4; col=0; data[1][row][col+:4]='1;
+            bad=data[1][row][col+:4];
+        end
+    endmodule"#;
+    let [data, low, high, bad, rows, columns] =
+        execute(source, ["data", "low", "high", "bad", "rows", "columns"]);
+    assert_eq!(low, "101x");
+    assert_eq!(high, "xx10");
+    assert_eq!(bad, "xxxx");
+    assert_eq!(data, format!("{}1000010{}", "0".repeat(14), "0".repeat(35)));
+    assert_eq!(rows, format!("{:032b}", 3));
+    assert_eq!(columns, rows);
+}
+
+#[test]
 fn a_slice_crossing_an_inner_bound_keeps_its_bit_alignment() {
     let source = r#"module m;
         logic [1:0][0:3][6:0] data;

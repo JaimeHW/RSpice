@@ -31,16 +31,26 @@ fn valid_frame_slots(
 
 /// An ordinary select describes the entire input. A packed member may
 /// describe a smaller range, but every bit must be backed by the object.
-fn fits_storage(bounds: (i64, i64), member_offset: u32, width: u32) -> bool {
+fn fits_storage(
+    function: &super::CfgFunction,
+    bounds: (i64, i64),
+    origin: super::digital::IndexedOrigin,
+    width: u32,
+) -> bool {
+    use super::digital::IndexedOrigin;
     let Some(size) = bounds.0.abs_diff(bounds.1).checked_add(1) else {
         return false;
     };
-    if member_offset == 0 {
-        size == u64::from(width)
-    } else {
-        width
-            .checked_sub(member_offset - 1)
-            .is_some_and(|room| size <= u64::from(room))
+    match origin {
+        IndexedOrigin::Whole => size == u64::from(width),
+        IndexedOrigin::Fixed(offset) => width
+            .checked_sub(offset)
+            .is_some_and(|room| size <= u64::from(room)),
+        IndexedOrigin::Dynamic(id) => {
+            size <= u64::from(width)
+                && u64::from(width).is_multiple_of(size)
+                && function.value(id).value_type == (CfgValueType::FourState { width: 64 })
+        }
     }
 }
 
@@ -65,8 +75,10 @@ fn packed_write_type(
             msb: i64::from(signal.width) - 1,
             lsb: 0,
         };
-        if !fits_storage(bounds, select.member_offset(), signal.width)
-            || (select.member_offset() == 0 && actual != authored && actual != normalized)
+        if !fits_storage(function, bounds, select.origin(), signal.width)
+            || (select.origin() == super::digital::IndexedOrigin::Whole
+                && actual != authored
+                && actual != normalized)
         {
             return Err(error(
                 "digital packed write has inconsistent authored bounds",
@@ -1107,7 +1119,7 @@ impl CanonicalDigitalPlan {
                             base,
                             bounds,
                             width,
-                            member_offset,
+                            origin,
                             ..
                         } => {
                             if *width == 0
@@ -1119,7 +1131,7 @@ impl CanonicalDigitalPlan {
                                         | CfgValueType::Integer
                                         | CfgValueType::Real
                                 )
-                                || !matches!(function.value(*input).value_type, CfgValueType::FourState { width: w } if fits_storage(*bounds,*member_offset,w))
+                                || !matches!(function.value(*input).value_type, CfgValueType::FourState { width: w } if fits_storage(function,*bounds,*origin,w))
                             {
                                 return Err(error(
                                     "digital indexed part-select has inconsistent input, base, width or declared bounds",
@@ -1139,7 +1151,7 @@ impl CanonicalDigitalPlan {
                                 ));
                             };
                             if width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
-                                || !fits_storage(*bounds, select.member_offset(), width)
+                                || !fits_storage(function, *bounds, select.origin(), width)
                                 || value.value_type != input_type
                             {
                                 return Err(error(

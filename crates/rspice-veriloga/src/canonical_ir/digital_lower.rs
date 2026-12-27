@@ -3419,6 +3419,21 @@ struct ProcessLowerer<'a> {
     driver_array: Option<SmolStr>,
 }
 
+impl IndexedPartSelectExpr {
+    fn lowered_origin(
+        &self,
+        mut lower: impl FnMut(&Expression) -> ValueId,
+    ) -> super::digital::IndexedOrigin {
+        use super::digital::IndexedOrigin;
+        use crate::ast::IndexedPartOrigin;
+        match self.member.as_ref().map(|m| &m.offset) {
+            None => IndexedOrigin::Whole,
+            Some(IndexedPartOrigin::Fixed(offset)) => IndexedOrigin::Fixed(*offset),
+            Some(IndexedPartOrigin::Dynamic(expr)) => IndexedOrigin::Dynamic(lower(expr)),
+        }
+    }
+}
+
 impl ProcessLowerer<'_> {
     /// Refuse a construct the author wrote. See [`DigitalLoweringClass`]: this
     /// reaches them as a semantic error at `span`, naming what is missing.
@@ -5081,11 +5096,12 @@ impl ProcessLowerer<'_> {
                 .map_or((range.msb, range.lsb), |m| m.bounds)
         };
         let packed = |lowerer: &mut Self, block| super::digital::DigitalArrayWriteSelect::Indexed {
+            origin: select
+                .lowered_origin(|expression| lowerer.array_index_value(block, expression)),
             signed: lowerer.self_signed(&select.base),
             base: lowerer.array_index_value(block, &select.base),
             width,
             ascending: select.ascending,
-            member_offset: select.member_offset(),
         };
         if !select.indices.is_empty() {
             let Some(array) = self.digital_array(name) else {
@@ -5407,19 +5423,59 @@ impl ProcessLowerer<'_> {
             DigitalLValue::IndexedPartSelect(select) => {
                 let width = self.indexed_part_width(select)?;
                 let base = self.constant_index(&select.base)?;
-                let Some((msb, lsb)) = super::digital::indexed_part_bounds(
-                    self.declared_range_of(&select.name),
-                    base,
-                    width,
-                    select.ascending,
-                ) else {
-                    self.error(
-                        "an indexed part-select names indices outside the signed 64-bit range",
-                        select.span,
-                    );
-                    return None;
+                let declared = self.declared_range_of(&select.name);
+                let part = if let Some(member) = &select.member {
+                    let crate::ast::IndexedPartOrigin::Fixed(offset) = member.offset else {
+                        self.error(
+                            "a continuous packed target requires constant row coordinates",
+                            select.span,
+                        );
+                        return None;
+                    };
+                    let bounds = VectorBounds {
+                        msb: member.bounds.0,
+                        lsb: member.bounds.1,
+                    };
+                    let Some(slice) = super::digital::indexed_slice(
+                        bounds,
+                        base,
+                        width,
+                        select.ascending,
+                        offset,
+                    )
+                    .filter(|s| s.width == width) else {
+                        self.error(
+                            "a continuous packed target must lie within its member",
+                            select.span,
+                        );
+                        return None;
+                    };
+                    let position = |pos: u32| {
+                        if declared.msb >= declared.lsb {
+                            declared.lsb + i64::from(pos)
+                        } else {
+                            declared.lsb - i64::from(pos)
+                        }
+                    };
+                    DigitalWriteSelect::Part {
+                        msb: position(slice.storage + width - 1),
+                        lsb: position(slice.storage),
+                    }
+                } else {
+                    let Some((msb, lsb)) = super::digital::indexed_part_bounds(
+                        declared,
+                        base,
+                        width,
+                        select.ascending,
+                    ) else {
+                        self.error(
+                            "an indexed part-select names indices outside the signed 64-bit range",
+                            select.span,
+                        );
+                        return None;
+                    };
+                    DigitalWriteSelect::Part { msb, lsb }
                 };
-                let part = DigitalWriteSelect::Part { msb, lsb };
                 if !select.indices.is_empty() {
                     let indices: Vec<&Expression> = select.indices.iter().collect();
                     let element =

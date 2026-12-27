@@ -2153,26 +2153,41 @@ pub struct IndexedPartSelectExpr {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct IndexedPartMember {
     pub bounds: (i64, i64),
-    pub offset: u32,
+    pub offset: IndexedPartOrigin,
     pub coerce: bool,
 }
 
+#[derive(Debug, Clone)]
+pub enum IndexedPartOrigin {
+    Fixed(u32),
+    Dynamic(Box<Expression>),
+}
+
 impl IndexedPartSelectExpr {
-    pub(crate) fn member_offset(&self) -> u32 {
-        self.member.as_ref().map_or(0, |m| m.offset + 1)
+    pub(crate) fn dynamic_origin(&self) -> Option<&Expression> {
+        match &self.member.as_deref()?.offset {
+            IndexedPartOrigin::Dynamic(expr) => Some(expr),
+            IndexedPartOrigin::Fixed(_) => None,
+        }
     }
 
     pub fn children(&self) -> Vec<&Expression> {
         let mut children: Vec<&Expression> = self.indices.iter().collect();
+        children.extend(self.dynamic_origin());
         children.extend([self.base.as_ref(), self.width.as_ref()]);
         children
     }
 
     pub fn children_mut(&mut self) -> Vec<&mut Expression> {
         let mut children: Vec<&mut Expression> = self.indices.iter_mut().collect();
+        if let Some(member) = self.member.as_deref_mut()
+            && let IndexedPartOrigin::Dynamic(expr) = &mut member.offset
+        {
+            children.push(expr.as_mut());
+        }
         children.extend([self.base.as_mut(), self.width.as_mut()]);
         children
     }

@@ -1292,10 +1292,8 @@ pub enum CfgValueKind {
         bounds: (i64, i64),
         width: u32,
         ascending: bool,
-        /// One plus the physical offset of the packed member's low bit,
-        /// or zero for an ordinary indexed select of the entire vector.
         #[serde(default)]
-        member_offset: u32,
+        origin: super::digital::IndexedOrigin,
     },
     /// A procedural write of a run-time packed selection (a bit index or an
     /// indexed part), whose selector is evaluated at this instruction.
@@ -1963,7 +1961,15 @@ impl CfgValueKind {
                 else_value,
             } => vec![*condition, *then_value, *else_value],
             Self::DigitalBitSelect { input, index, .. } => vec![*input, *index],
-            Self::DigitalIndexedPartSelect { input, base, .. } => vec![*input, *base],
+            Self::DigitalIndexedPartSelect {
+                input,
+                base,
+                origin,
+                ..
+            } => std::iter::once(*input)
+                .chain(origin.operand())
+                .chain([*base])
+                .collect(),
             Self::DigitalPackedUpdate {
                 input,
                 select,
@@ -1971,7 +1977,7 @@ impl CfgValueKind {
                 ..
             } => [*input, *value]
                 .into_iter()
-                .chain(select.operand())
+                .chain(select.operands())
                 .collect(),
             Self::DigitalArrayOffset { indices, .. } => {
                 indices.iter().map(|&(index, _)| index).collect()
@@ -1980,7 +1986,7 @@ impl CfgValueKind {
             Self::DigitalResolverDriverCount => Vec::new(),
             Self::DigitalResolverDriver { index, .. } => vec![*index],
             Self::DigitalPackedBlockingWrite { select, value, .. } => {
-                select.operand().into_iter().chain([*value]).collect()
+                select.operands().chain([*value]).collect()
             }
             Self::DigitalPackedNonblockingWrite {
                 select,
@@ -1988,8 +1994,7 @@ impl CfgValueKind {
                 wait,
                 ..
             } => select
-                .operand()
-                .into_iter()
+                .operands()
                 .chain([*value])
                 .chain(wait.iter().flat_map(DigitalWait::operands))
                 .collect(),
@@ -2000,7 +2005,7 @@ impl CfgValueKind {
                 ..
             } => [*index, *value]
                 .into_iter()
-                .chain(select.operand())
+                .chain(select.operands())
                 .collect(),
             Self::DigitalArrayNonblockingWrite {
                 index,
@@ -2010,7 +2015,7 @@ impl CfgValueKind {
                 ..
             } => [*index, *value]
                 .into_iter()
-                .chain(select.operand())
+                .chain(select.operands())
                 .chain(wait.iter().flat_map(DigitalWait::operands))
                 .collect(),
             Self::DigitalNonblockingWrite { value, wait, .. } => std::iter::once(*value)
@@ -2382,8 +2387,14 @@ impl CfgValueKind {
                 *input = map(*input);
                 *index = map(*index);
             }
-            Self::DigitalIndexedPartSelect { input, base, .. } => {
+            Self::DigitalIndexedPartSelect {
+                input,
+                base,
+                origin,
+                ..
+            } => {
                 *input = map(*input);
+                origin.map_operand(&mut map);
                 *base = map(*base);
             }
             Self::DigitalPackedUpdate {

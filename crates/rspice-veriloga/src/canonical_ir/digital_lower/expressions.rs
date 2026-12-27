@@ -797,6 +797,8 @@ pub(super) fn lower_prepared(
             }
             Work::IndexedSelect(block, input, range, signed, width, select) => {
                 let base = values.pop().expect("indexed part base");
+                let origin =
+                    select.lowered_origin(|_| values.pop().expect("packed subarray origin"));
                 let input = if select.member.as_ref().is_some_and(|m| m.coerce) {
                     lowerer.convert_two_state(block, input)
                 } else {
@@ -816,7 +818,7 @@ pub(super) fn lower_prepared(
                                 .map_or((range.msb, range.lsb), |m| m.bounds),
                             width,
                             ascending: select.ascending,
-                            member_offset: select.member_offset(),
+                            origin,
                         },
                     ),
                 );
@@ -833,6 +835,13 @@ pub(super) fn lower_prepared(
                     &select.base,
                     value_mode(shapes.get(&select.base)),
                 ));
+                if let Some(origin) = select.dynamic_origin() {
+                    pending.push(Work::Expression(
+                        block,
+                        origin,
+                        value_mode(shapes.get(origin)),
+                    ));
+                }
                 continue;
             }
             Work::BitSelect(block, input, range, signed, two_state) => {
@@ -1110,6 +1119,13 @@ pub(super) fn lower_prepared(
                         &select.base,
                         value_mode(shapes.get(&select.base)),
                     ));
+                    if let Some(origin) = select.dynamic_origin() {
+                        pending.push(Work::Expression(
+                            block,
+                            origin,
+                            value_mode(shapes.get(origin)),
+                        ));
+                    }
                     continue;
                 }
                 let rank = lowerer.array_rank(&select.name);

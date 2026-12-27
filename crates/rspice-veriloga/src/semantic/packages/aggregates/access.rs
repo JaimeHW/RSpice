@@ -245,7 +245,7 @@ impl Field<'_> {
             name: self.name.clone(),
             member: Some(Box::new(IndexedPartMember {
                 bounds: (bounds.msb, bounds.lsb),
-                offset: self.offset,
+                offset: IndexedPartOrigin::Fixed(self.offset),
                 coerce: self.coerce,
             })),
             indices: self.array_index.iter().cloned().collect(),

@@ -2129,7 +2129,7 @@ impl<'p> Lowering<'p> {
                 bounds,
                 width,
                 ascending,
-                member_offset,
+                origin,
             } => self.node(id, move |cx| {
                 operands::indexed_part_select(
                     &cx.ops(),
@@ -2139,7 +2139,7 @@ impl<'p> Lowering<'p> {
                     bounds,
                     width,
                     ascending,
-                    member_offset,
+                    origin,
                 )
             }),
             CfgValueKind::DigitalPartSelect { input, msb, lsb } => self.node(id, move |cx| {

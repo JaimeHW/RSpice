@@ -870,6 +870,31 @@ impl DigitalWriteSelect {
     }
 }
 
+/// Restrict a packed selection to a fixed member or a dynamically addressed
+/// subarray. The latter carries a 64-bit SSA result, in storage bit positions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IndexedOrigin {
+    #[default]
+    Whole,
+    Fixed(u32),
+    Dynamic(ValueId),
+}
+
+impl IndexedOrigin {
+    pub(crate) fn operand(self) -> Option<ValueId> {
+        if let Self::Dynamic(id) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+    pub(crate) fn map_operand(&mut self, map: &mut impl FnMut(ValueId) -> ValueId) {
+        if let Self::Dynamic(id) = self {
+            *id = map(*id);
+        }
+    }
+}
+
 /// Packed selection for an array write or a pure four-state value update.
 /// Unlike a captured `DigitalWriteSelect`, a bit index here is an SSA value:
 /// it is evaluated at the update and resolved before a store write is deferred.
@@ -892,19 +917,21 @@ pub enum DigitalArrayWriteSelect {
         signed: bool,
         width: u32,
         ascending: bool,
-        /// One plus the physical offset of the packed member's low bit,
-        /// or zero for an ordinary indexed select of the entire vector.
         #[serde(default)]
-        member_offset: u32,
+        origin: IndexedOrigin,
     },
 }
 
 impl DigitalArrayWriteSelect {
-    pub(crate) fn member_offset(self) -> u32 {
+    pub(crate) fn origin(self) -> IndexedOrigin {
         match self {
-            Self::Indexed { member_offset, .. } => member_offset,
-            _ => 0,
+            Self::Indexed { origin, .. } => origin,
+            _ => IndexedOrigin::Whole,
         }
+    }
+
+    pub(crate) fn operands(self) -> impl Iterator<Item = ValueId> {
+        self.origin().operand().into_iter().chain(self.operand())
     }
 
     pub fn operand(self) -> Option<ValueId> {
@@ -918,7 +945,10 @@ impl DigitalArrayWriteSelect {
     pub fn map_operands(&mut self, map: &mut impl FnMut(ValueId) -> ValueId) {
         match self {
             Self::Bit { index, .. } => *index = map(*index),
-            Self::Indexed { base, .. } => *base = map(*base),
+            Self::Indexed { base, origin, .. } => {
+                origin.map_operand(map);
+                *base = map(*base);
+            }
             Self::Whole | Self::Part { .. } => {}
         }
     }
@@ -966,7 +996,7 @@ pub(crate) fn indexed_slice(
     base: i64,
     width: u32,
     ascending: bool,
-    member_offset: u32,
+    offset: u32,
 ) -> Option<IndexedSlice> {
     let position = bounds.position_of(base);
     let low = if ascending == (bounds.msb >= bounds.lsb) {
@@ -982,7 +1012,7 @@ pub(crate) fn indexed_slice(
         return None;
     }
     Some(IndexedSlice {
-        storage: member_offset.saturating_sub(1).checked_add(start as u32)?,
+        storage: offset.checked_add(start as u32)?,
         operand: (start - low) as u32,
         width: (end - start) as u32,
     })

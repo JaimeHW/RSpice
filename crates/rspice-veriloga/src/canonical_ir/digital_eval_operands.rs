@@ -12,6 +12,7 @@
 //! rather than rewritten, so the interpreter stays the reference the compiled
 //! path is held to.
 
+use super::super::digital::IndexedOrigin;
 use super::*;
 use crate::semantic::VectorBounds;
 
@@ -245,6 +246,23 @@ pub(crate) fn resolve_indexed_select<O: DigitalOperands + ?Sized>(
         .map(|(msb, lsb)| DigitalArrayWriteSelect::Part { msb, lsb }))
 }
 
+/// A dynamic origin denotes one complete packed subarray. Never accept
+/// a misaligned address or wrap an unknown index into an adjacent row.
+fn origin_offset<O: DigitalOperands + ?Sized>(
+    ops: &O,
+    origin: IndexedOrigin,
+    range: VectorBounds,
+) -> Result<Option<u32>, DigitalEvalError> {
+    Ok(match origin {
+        IndexedOrigin::Whole => Some(0),
+        IndexedOrigin::Fixed(offset) => Some(offset),
+        IndexedOrigin::Dynamic(id) => ops
+            .selection_index(id, false)?
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| n.is_multiple_of(range.width()) && n.checked_add(range.width()).is_some()),
+    })
+}
+
 /// Resolve a field-relative select once, before capturing an NBA or mutating
 /// storage. Only the overlapping subsequence of the RHS belongs to the write.
 fn member_slice<O: DigitalOperands + ?Sized>(
@@ -257,13 +275,16 @@ fn member_slice<O: DigitalOperands + ?Sized>(
         signed,
         width,
         ascending,
-        member_offset,
+        origin,
     } = select
     else {
         unreachable!()
     };
+    let Some(offset) = origin_offset(ops, origin, range)? else {
+        return Ok(None);
+    };
     Ok(ops.selection_index(base, signed)?.and_then(|base| {
-        super::super::digital::indexed_slice(range, base, width, ascending, member_offset)
+        super::super::digital::indexed_slice(range, base, width, ascending, offset)
     }))
 }
 
@@ -281,7 +302,7 @@ pub(crate) fn packed_write_target<O: DigitalOperands + ?Sized>(
         lsb: bounds.1,
     };
     let actual = declaration.declared_range();
-    if select.member_offset() != 0 {
+    if select.origin() != IndexedOrigin::Whole {
         let Some(slice) = member_slice(ops, select, authored)? else {
             return Ok(None);
         };
@@ -1132,7 +1153,7 @@ pub(crate) fn packed_update<O: DigitalOperands + ?Sized>(
         msb: bounds.0,
         lsb: bounds.1,
     };
-    if select.member_offset() != 0 {
+    if select.origin() != IndexedOrigin::Whole {
         if let Some(slice) = member_slice(ops, select, range)? {
             let value = ops.four_state(value)?;
             let part = clipped_rhs(&value, slice.operand, slice.width);
@@ -1174,18 +1195,26 @@ pub(crate) fn indexed_part_select<O: DigitalOperands + ?Sized>(
     bounds: (i64, i64),
     width: u32,
     ascending: bool,
-    member_offset: u32,
+    origin: IndexedOrigin,
 ) -> Result<DigitalScalar, DigitalEvalError> {
     let range = VectorBounds {
         msb: bounds.0,
         lsb: bounds.1,
     };
     let mut part = FourStateValue::splat(width, FourStateBit::Unknown);
-    if let Some(base) = ops.selection_index(base, signed)?
+    if let Some(offset) = origin_offset(ops, origin, range)?
+        && let Some(origin_base) = ops.selection_index(base, signed)?
         && let Some(slice) =
-            super::super::digital::indexed_slice(range, base, width, ascending, member_offset)
+            super::super::digital::indexed_slice(range, origin_base, width, ascending, offset)
     {
         let input = ops.four_state(input)?;
+        if slice
+            .storage
+            .checked_add(slice.width)
+            .is_none_or(|end| end > input.width())
+        {
+            return Err(DigitalEvalError::InvalidPackedUpdate(base));
+        }
         for offset in 0..slice.width {
             part.set_bit(slice.operand + offset, input.bit(slice.storage + offset));
         }

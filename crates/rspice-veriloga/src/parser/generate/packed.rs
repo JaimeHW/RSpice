@@ -455,18 +455,22 @@ impl Shape {
                 None => displacement,
             });
         } else {
-            if dynamic.is_some() {
-                return Err(error(
-                    span,
-                    "a potentially clipped slice inside a dynamic packed row",
-                ));
-            }
             // A varying inner slice is clipped to this contiguous subarray.
             // Its base remains signed so negative indices can overlap bit zero.
             if !packed.is_empty() {
                 member = Some(Box::new(IndexedPartMember {
                     bounds: (extent - 1, 0),
-                    offset: fixed as u32,
+                    offset: match dynamic.take() {
+                        None => IndexedPartOrigin::Fixed(fixed as u32),
+                        Some(origin) => {
+                            let origin = if fixed == 0 {
+                                origin
+                            } else {
+                                binary(BinaryOp::Add, origin, integer(fixed, span), span)
+                            };
+                            IndexedPartOrigin::Dynamic(Box::new(origin))
+                        }
+                    },
                     coerce: false,
                 }));
                 fixed = 0;

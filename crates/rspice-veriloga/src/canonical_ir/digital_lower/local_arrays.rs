@@ -512,11 +512,12 @@ impl ProcessLowerer<'_> {
                 (
                     self.array_element_index(block, name, &indices),
                     Select::Indexed {
+                        origin: select
+                            .lowered_origin(|expression| self.array_index_value(block, expression)),
                         signed: self.self_signed(&select.base),
                         base: self.array_index_value(block, &select.base),
                         width,
                         ascending: select.ascending,
-                        member_offset: select.member_offset(),
                     },
                 )
             }

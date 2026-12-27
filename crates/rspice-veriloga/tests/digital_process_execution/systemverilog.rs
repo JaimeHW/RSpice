@@ -951,6 +951,106 @@ fn disjoint_record_nbas_cross_a_word_and_preserve_intervening_writes() {
 }
 
 #[test]
+fn continuous_member_part_driver_uses_the_backing_vector_offset() {
+    let mut h = fixture(
+        "typedef struct packed {logic [1:0] head; bit [6:3] body; logic [1:0] tail;} packet_t;
+         packet_t packet;
+         assign packet.body[5:4]=2'b11;",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("packet"), "xxx11xxx");
+}
+
+#[test]
+fn dynamic_packed_rows_capture_the_clipped_slice_in_a_memory_nba() {
+    let mut h = fixture(
+        "logic [0:1][7:4] mem[2];
+         logic [3:0] observed;
+         int k, row, col;
+         initial begin
+             mem[0]='0; mem[1]='1;
+             k=0; row=0; col=3;
+             mem[k][row][col+:4]<=4'b1zx1;
+             observed=mem[k][row][col+:4];
+             col=9; row=1; mem[k][row][col-:4]<=4'b1110;
+             k=1; row=0; col=5;
+             mem[0][0][7]=1;
+         end",
+    );
+    h.plan = serde_json::from_slice(&serde_json::to_vec(&h.plan).unwrap()).unwrap();
+    h.plan.validate().unwrap();
+    expect_finished(h.run());
+    assert_eq!(h.get("observed"), "000x");
+    assert_eq!(h.deferred_count(), 2);
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    for update in &mut h.store.deferred {
+        let image = DigitalDeferredCheckpoint::capture(&h.plan, update);
+        let bytes = serde_json::to_vec(&image).unwrap();
+        *update = reader
+            .restore_deferred(&serde_json::from_slice(&bytes).unwrap())
+            .unwrap();
+    }
+    drop(reader);
+    h.flush_nonblocking();
+    assert_eq!(h.get("mem[0]"), "11zx1000");
+    assert_eq!(h.get("mem[1]"), "11111111");
+    use rspice_veriloga::canonical_ir::{
+        cfg::CfgValueKind,
+        digital::{DigitalArrayWriteSelect, IndexedOrigin},
+    };
+    for read in [true, false] {
+        let mut plan = h.plan.clone();
+        let kind = plan.processes[0]
+            .function
+            .values
+            .iter_mut()
+            .map(|value| &mut value.kind)
+            .find(|kind| match kind {
+                CfgValueKind::DigitalIndexedPartSelect {
+                    origin: IndexedOrigin::Dynamic(_),
+                    ..
+                } => read,
+                CfgValueKind::DigitalArrayNonblockingWrite {
+                    select:
+                        DigitalArrayWriteSelect::Indexed {
+                            origin: IndexedOrigin::Dynamic(_),
+                            ..
+                        },
+                    ..
+                } => !read,
+                _ => false,
+            })
+            .unwrap();
+        let expected = kind.operands();
+        if let CfgValueKind::DigitalArrayNonblockingWrite { select, .. } = kind {
+            let mut seen = Vec::new();
+            select.map_operands(&mut |id| {
+                seen.push(id);
+                id
+            });
+            assert_eq!(seen.len(), 2);
+            assert!(expected.ends_with(&seen));
+        }
+        match kind {
+            CfgValueKind::DigitalIndexedPartSelect { origin, base, .. }
+            | CfgValueKind::DigitalArrayNonblockingWrite {
+                select: DigitalArrayWriteSelect::Indexed { origin, base, .. },
+                ..
+            } => {
+                let IndexedOrigin::Dynamic(row) = *origin else {
+                    unreachable!()
+                };
+                assert!(expected.ends_with(&[row, *base]));
+                *origin = IndexedOrigin::Dynamic(*base);
+            }
+            _ => unreachable!(),
+        }
+        assert!(plan.validate().is_err());
+    }
+}
+
+#[test]
 fn dynamic_packed_members_bound_sensitivity_and_writer_prefixes() {
     let mut h = fixture(
         "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;
@@ -1024,7 +1124,10 @@ fn indexed_member_nbas_clip_before_serialization_and_replay() {
 
     // Neither reads nor writes may use out-of-object member metadata
     // loaded from an untrusted or obsolete serialized plan.
-    use rspice_veriloga::canonical_ir::{cfg::CfgValueKind, digital::DigitalArrayWriteSelect};
+    use rspice_veriloga::canonical_ir::{
+        cfg::CfgValueKind,
+        digital::{DigitalArrayWriteSelect, IndexedOrigin},
+    };
     for read in [true, false] {
         let mut copy = h.plan.clone();
         let offset = copy.processes[0]
@@ -1032,18 +1135,16 @@ fn indexed_member_nbas_clip_before_serialization_and_replay() {
             .values
             .iter_mut()
             .find_map(|v| match &mut v.kind {
-                CfgValueKind::DigitalIndexedPartSelect { member_offset, .. } if read => {
-                    Some(member_offset)
-                }
+                CfgValueKind::DigitalIndexedPartSelect { origin, .. } if read => Some(origin),
                 CfgValueKind::DigitalArrayNonblockingWrite {
-                    select: DigitalArrayWriteSelect::Indexed { member_offset, .. },
+                    select: DigitalArrayWriteSelect::Indexed { origin, .. },
                     ..
-                } if !read => Some(member_offset),
+                } if !read => Some(origin),
                 _ => None,
             })
             .unwrap();
-        assert_eq!(*offset, 4);
-        *offset = u32::MAX;
+        assert_eq!(*offset, IndexedOrigin::Fixed(3));
+        *offset = IndexedOrigin::Fixed(u32::MAX);
         assert!(copy.validate().is_err());
     }
 }

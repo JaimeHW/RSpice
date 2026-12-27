@@ -321,19 +321,18 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, (i64, i64)> {
                 signed,
                 width,
                 ascending,
-                member_offset,
+                origin,
                 bounds: (msb, lsb),
             } => {
                 let bounds = VectorBounds { msb, lsb };
-                if let Some(offset) = member_offset.checked_sub(1) {
+                if let super::digital::IndexedOrigin::Dynamic(_) = origin {
+                    continue;
+                }
+                if let super::digital::IndexedOrigin::Fixed(offset) = origin {
                     if let Some(base) = constant_index(function, base, signed) {
-                        let Some(slice) = super::digital::indexed_slice(
-                            bounds,
-                            base,
-                            width,
-                            ascending,
-                            member_offset,
-                        ) else {
+                        let Some(slice) =
+                            super::digital::indexed_slice(bounds, base, width, ascending, offset)
+                        else {
                             continue;
                         };
                         let low = i64::from(slice.storage);

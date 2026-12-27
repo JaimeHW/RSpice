@@ -314,17 +314,19 @@ pub(super) fn write_prefix(
             signed,
             width,
             ascending,
-            member_offset,
+            origin,
         } => {
-            if let Some(offset) = member_offset.checked_sub(1) {
+            if let super::digital::IndexedOrigin::Dynamic(_) = origin {
+                return WritePrefix::packed(
+                    signal,
+                    plan.signal(signal)?.declared_range(),
+                    &DigitalWriteSelect::Whole,
+                );
+            }
+            if let super::digital::IndexedOrigin::Fixed(offset) = origin {
                 let (low, size) = if let Some(base) = constant_index(function, base, signed) {
-                    let slice = super::digital::indexed_slice(
-                        bounds,
-                        base,
-                        width,
-                        ascending,
-                        member_offset,
-                    )?;
+                    let slice =
+                        super::digital::indexed_slice(bounds, base, width, ascending, offset)?;
                     (slice.storage, slice.width)
                 } else {
                     (offset, bounds.width())

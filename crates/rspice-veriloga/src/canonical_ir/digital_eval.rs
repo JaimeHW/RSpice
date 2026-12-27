@@ -3887,7 +3887,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 bounds,
                 width,
                 ascending,
-                member_offset,
+                origin,
             } => operands::indexed_part_select(
                 &self.ops(),
                 *input,
@@ -3896,7 +3896,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 *bounds,
                 *width,
                 *ascending,
-                *member_offset,
+                *origin,
             ),
             CfgValueKind::DigitalPartSelect { input, msb, lsb } => {
                 let (input, msb, lsb) = (*input, *msb, *lsb);

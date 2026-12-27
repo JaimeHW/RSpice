@@ -118,6 +118,11 @@ impl ProcessLowerer<'_> {
                 for index in &mut select.indices {
                     self.capture_coordinate(block, index);
                 }
+                if let Some(member) = select.member.as_deref_mut()
+                    && let crate::ast::IndexedPartOrigin::Dynamic(origin) = &mut member.offset
+                {
+                    self.capture_coordinate(block, origin);
+                }
                 self.capture_coordinate(block, &mut select.base);
             }
             DigitalLValue::Concat { elements, .. } => {
