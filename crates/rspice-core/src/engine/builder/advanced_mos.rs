@@ -31,6 +31,77 @@ impl BsimTemperature {
             None => circuit.set_last_resistor_absolute_noise_temperature(self.kelvin),
         }
     }
+
+    /// Fixed diffusion resistors share their device's noise temperature.
+    /// Zero omits the prime node. An unrepresentable lead must never short it.
+    fn diffusion_nodes(
+        self,
+        circuit: &mut CircuitData,
+        name: &str,
+        mut nodes: [crate::NodeId; 2],
+        resistances: [Option<Value>; 2],
+    ) -> Result<[crate::NodeId; 2], SimulationError> {
+        for ((node, side), resistance) in nodes.iter_mut().zip(["d", "s"]).zip(resistances) {
+            let r = resistance.ok_or_else(|| SimulationError::Circuit(format!(
+                "MOSFET '{name}': resolved R{side} series resistance and conductance must be finite and positive"
+            )))?;
+            if r > 0.0 {
+                let prime = circuit.get_or_create_node(&format!("{name}.__{side}int"));
+                circuit.resistors.add_device_series(
+                    name,
+                    format!("{name}.__r{side}"),
+                    *node,
+                    prime,
+                    r,
+                );
+                self.apply_to_last_resistor(circuit);
+                *node = prime;
+            }
+        }
+        Ok(nodes)
+    }
+}
+
+/// Preserve the usual product/division order unless its intermediate overflows
+/// or loses precision. Either division order can rescue a finite final R and G.
+pub(super) fn scaled_mos_series_resistance(
+    resistance: Value,
+    scale: Value,
+    multiplicity: Value,
+) -> Option<Value> {
+    if resistance == 0.0 || scale == 0.0 {
+        return Some(0.0);
+    }
+    if !resistance.is_finite() || !scale.is_finite() {
+        return None;
+    }
+    let valid = |r: Value| r.is_finite() && r > 0.0 && r.recip().is_finite();
+    let product = resistance * scale;
+    let mut resolved = product / multiplicity;
+    if !product.is_normal() || !valid(resolved) {
+        let large = resistance.max(scale);
+        let small = resistance.min(scale);
+        resolved = (large / multiplicity) * small;
+        if !valid(resolved) {
+            resolved = (small / multiplicity) * large;
+        }
+    }
+    valid(resolved).then_some(resolved)
+}
+
+fn bsim_sheet_resistance(sheet: Value, squares: Value, multiplier: Value) -> Option<Value> {
+    if sheet <= 0.0 || squares <= 0.0 {
+        return Some(0.0);
+    }
+    scaled_mos_series_resistance(sheet, squares, multiplier)
+}
+
+fn bsim_fixed_resistance(conductance: Value, multiplier: Value) -> Option<Value> {
+    if conductance == 0.0 {
+        return Some(0.0);
+    }
+    let g = conductance * multiplier;
+    (g > 0.0 && g.is_finite() && g.recip().is_finite()).then(|| g.recip())
 }
 
 impl Engine {
@@ -179,36 +250,13 @@ impl Engine {
             _ => node_gate_external,
         };
 
-        let drain_resistance = model.sheet_resistance * geom.drain_squares;
-        let node_drain = if drain_resistance.is_finite() && drain_resistance > 0.0 {
-            let dint = circuit.get_or_create_node(&format!("{}.__dint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rd", element.name),
-                node_drain_external,
-                dint,
-                drain_resistance / multiplier,
-            );
-            temperature.apply_to_last_resistor(circuit);
-            dint
-        } else {
-            node_drain_external
-        };
-        let source_resistance = model.sheet_resistance * geom.source_squares;
-        let node_source = if source_resistance.is_finite() && source_resistance > 0.0 {
-            let sint = circuit.get_or_create_node(&format!("{}.__sint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rs", element.name),
-                node_source_external,
-                sint,
-                source_resistance / multiplier,
-            );
-            temperature.apply_to_last_resistor(circuit);
-            sint
-        } else {
-            node_source_external
-        };
+        let [node_drain, node_source] = temperature.diffusion_nodes(
+            circuit,
+            &element.name,
+            [node_drain_external, node_source_external],
+            [geom.drain_squares, geom.source_squares]
+                .map(|n| bsim_sheet_resistance(model.sheet_resistance, n, multiplier)),
+        )?;
         let node_temp = if model.sh_mod == 1 && geom.rth0 != 0.0 {
             circuit.get_or_create_node(&format!("{}.__temp.internal", element.name))
         } else {
@@ -344,36 +392,13 @@ impl Engine {
                 .unwrap_or(0.0),
         };
 
-        let drain_resistance = model.sheet_resistance * geom.drain_squares;
-        let node_drain = if drain_resistance.is_finite() && drain_resistance > 0.0 {
-            let dint = circuit.get_or_create_node(&format!("{}.__dint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rd", element.name),
-                node_drain_external,
-                dint,
-                drain_resistance / multiplier,
-            );
-            temperature.apply_to_last_resistor(circuit);
-            dint
-        } else {
-            node_drain_external
-        };
-        let source_resistance = model.sheet_resistance * geom.source_squares;
-        let node_source = if source_resistance.is_finite() && source_resistance > 0.0 {
-            let sint = circuit.get_or_create_node(&format!("{}.__sint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rs", element.name),
-                node_source_external,
-                sint,
-                source_resistance / multiplier,
-            );
-            temperature.apply_to_last_resistor(circuit);
-            sint
-        } else {
-            node_source_external
-        };
+        let [node_drain, node_source] = temperature.diffusion_nodes(
+            circuit,
+            &element.name,
+            [node_drain_external, node_source_external],
+            [geom.drain_squares, geom.source_squares]
+                .map(|n| bsim_sheet_resistance(model.sheet_resistance, n, multiplier)),
+        )?;
 
         let node_temp = if model.sh_mod == 1 && geom.rth0 != 0.0 {
             circuit.get_or_create_node(&format!("{}.__temp.internal", element.name))
@@ -526,36 +551,13 @@ impl Engine {
         // positive (b3soipdset.c:1118-1159). The intrinsic device below is
         // evaluated at those primes; the fixed sheet resistance is an ordinary
         // linear resistor between the external terminal and its prime.
-        let drain_resistance = model.sheet_resistance * geom.drain_squares;
-        let node_drain = if drain_resistance.is_finite() && drain_resistance > 0.0 {
-            let dint = circuit.get_or_create_node(&format!("{}.__dint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rd", element.name),
-                node_drain_external,
-                dint,
-                drain_resistance / multiplier,
-            );
-            temperature.apply_to_last_resistor(circuit);
-            dint
-        } else {
-            node_drain_external
-        };
-        let source_resistance = model.sheet_resistance * geom.source_squares;
-        let node_source = if source_resistance.is_finite() && source_resistance > 0.0 {
-            let sint = circuit.get_or_create_node(&format!("{}.__sint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rs", element.name),
-                node_source_external,
-                sint,
-                source_resistance / multiplier,
-            );
-            temperature.apply_to_last_resistor(circuit);
-            sint
-        } else {
-            node_source_external
-        };
+        let [node_drain, node_source] = temperature.diffusion_nodes(
+            circuit,
+            &element.name,
+            [node_drain_external, node_source_external],
+            [geom.drain_squares, geom.source_squares]
+                .map(|n| bsim_sheet_resistance(model.sheet_resistance, n, multiplier)),
+        )?;
         let node_temp = if model.sh_mod == 1 && geom.rth0 != 0.0 {
             circuit.get_or_create_node(&format!("{}.__temp.internal", element.name))
         } else {
@@ -873,34 +875,19 @@ impl Engine {
 
         // Internal prime nodes only when the series conductance exists
         // (drain_conductance = 1/(RSH*NRD) > 0, b3temp.c:811-851).
-        let drain = if core.inst.drain_conductance > 0.0 {
-            let dint = circuit.get_or_create_node(&format!("{}.__dint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rd", element.name),
-                drain_external,
-                dint,
-                1.0 / (core.inst.drain_conductance * multiplier),
-            );
-            temperature.apply_to_last_resistor(circuit);
-            dint
+        let resistances = if core.model.acm_mod == 0 {
+            [geom.drain_squares, geom.source_squares]
+                .map(|n| bsim_sheet_resistance(core.model.sheet_resistance, n, multiplier))
         } else {
-            drain_external
+            [core.inst.drain_conductance, core.inst.source_conductance]
+                .map(|g| bsim_fixed_resistance(g, multiplier))
         };
-        let source = if core.inst.source_conductance > 0.0 {
-            let sint = circuit.get_or_create_node(&format!("{}.__sint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rs", element.name),
-                source_external,
-                sint,
-                1.0 / (core.inst.source_conductance * multiplier),
-            );
-            temperature.apply_to_last_resistor(circuit);
-            sint
-        } else {
-            source_external
-        };
+        let [drain, source] = temperature.diffusion_nodes(
+            circuit,
+            &element.name,
+            [drain_external, source_external],
+            resistances,
+        )?;
         let charge_deficit = if core.model.nqs_mod != 0 {
             circuit.get_or_create_node(&format!("{}.__charge", element.name))
         } else {
@@ -1293,37 +1280,45 @@ impl Engine {
         // branches inside the BSIM4 device. RDSMOD=0 keeps the older lowering
         // of fixed RSH*NRD/NRS conductance to ordinary linear resistors.
         let rds_mod = core.model.rds_mod == 1;
-        let drain = if rds_mod {
-            circuit.get_or_create_node(&format!("{}.__dint", element.name))
-        } else if core.inst.drain_conductance > 0.0 {
-            let dint = circuit.get_or_create_node(&format!("{}.__dint", element.name));
-            circuit.resistors.add_device_series(
-                &element.name,
-                format!("{}.__rd", element.name),
-                drain_external,
-                dint,
-                1.0 / (core.inst.drain_conductance * multiplier),
-            );
-            temperature.apply_to_last_resistor(circuit);
-            dint
+        let [drain, source] = if rds_mod {
+            if [core.inst.drain_conductance, core.inst.source_conductance]
+                .iter()
+                .any(|g| !g.is_finite() || *g <= 0.0)
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "BSIM4 '{}': nonlinear series resistance requires finite positive conductance",
+                    element.name
+                )));
+            }
+            [
+                circuit.get_or_create_node(&format!("{}.__dint", element.name)),
+                circuit.get_or_create_node(&format!("{}.__sint", element.name)),
+            ]
         } else {
-            drain_external
-        };
-        let source = if rds_mod {
-            circuit.get_or_create_node(&format!("{}.__sint", element.name))
-        } else if core.inst.source_conductance > 0.0 {
-            let sint = circuit.get_or_create_node(&format!("{}.__sint", element.name));
-            circuit.resistors.add_device_series(
+            let resistance = |given: bool, squares, g| {
+                if given {
+                    bsim_sheet_resistance(core.model.sheet_resistance, squares, multiplier)
+                } else {
+                    bsim_fixed_resistance(g, multiplier)
+                }
+            };
+            temperature.diffusion_nodes(
+                circuit,
                 &element.name,
-                format!("{}.__rs", element.name),
-                source_external,
-                sint,
-                1.0 / (core.inst.source_conductance * multiplier),
-            );
-            temperature.apply_to_last_resistor(circuit);
-            sint
-        } else {
-            source_external
+                [drain_external, source_external],
+                [
+                    resistance(
+                        geom.drain_squares_given,
+                        geom.drain_squares,
+                        core.inst.drain_conductance,
+                    ),
+                    resistance(
+                        geom.source_squares_given,
+                        geom.source_squares,
+                        core.inst.source_conductance,
+                    ),
+                ],
+            )?
         };
         let (gate_mid, gate) = match core.model.rgate_mod {
             1 => {

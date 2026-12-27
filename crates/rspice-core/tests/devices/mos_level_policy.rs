@@ -2324,6 +2324,37 @@ fn bsim_doping_concentrations_are_converted_before_binning() {
 }
 
 #[test]
+fn bsim_diffusion_resistors_validate_the_scaled_path() {
+    use rspice_core::engine::SpiceDialect;
+    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Ngspice));
+    for level in [49, 54, 55, 56, 57] {
+        let build = |squares: &str, copies: &str| {
+            let net = Netlist::parse(&format!(
+                "* sheet resistance\nVd d 0 1\nVg g 0 1.1\n\
+                 M1 d g 0 0 mx W=10u L=1u NRD={squares} NRS=0 M={copies}\n\
+                 .model mx NMOS(level={level} RSH=20)\n.end\n"
+            ))
+            .unwrap();
+            engine.build_circuit(&net)
+        };
+        assert!(build("1e308", "1").is_err(), "level {level}");
+        for factor in ["2", "1e308", "1e-309"] {
+            let circuit = build(factor, factor).unwrap();
+            let r = circuit.resistor_storage();
+            let i = r
+                .names
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case("m1.__rd"))
+                .unwrap();
+            assert!(
+                (r.conductances[i] - 0.05).abs() < 1e-14,
+                "level {level}, {factor}"
+            );
+        }
+    }
+}
+
+#[test]
 fn bsim_rejects_invalid_junctions_before_evaluating_diode_anchors() {
     for (model, problem) in [
         ("level=49 NJ=.01", "saturation current"),

@@ -10338,33 +10338,11 @@ impl Engine {
                         } else {
                             (mosfet.rsh, squares)
                         };
-                        // An authored zero suppresses the sheet-resistance
-                        // fallback, just as a zero diffusion square does.
-                        if resistance == 0.0 || scale == 0.0 {
-                            return Ok(0.0);
-                        }
-                        let multiplicity = mosfet.multiplicity;
-                        let valid = |r: Value| r.is_finite() && r > 0.0 && r.recip().is_finite();
-                        let product = resistance * scale;
-                        let mut resolved = product / multiplicity;
-                        if !product.is_normal() || !valid(resolved) {
-                            // Avoid overflow and subnormal precision loss in
-                            // the intermediate product when the final R/(M*NF)
-                            // is representable. Divide the larger factor first.
-                            let large = resistance.max(scale);
-                            let small = resistance.min(scale);
-                            resolved = (large / multiplicity) * small;
-                            if !valid(resolved) {
-                                resolved = (small / multiplicity) * large;
-                            }
-                        }
-                        if !valid(resolved) {
-                            return Err(SimulationError::Circuit(format!(
+                        advanced_mos::scaled_mos_series_resistance(resistance, scale, mosfet.multiplicity)
+                            .ok_or_else(|| SimulationError::Circuit(format!(
                                 "MOSFET '{}' model '{model}': resolved {label} series resistance and conductance must be finite and positive",
                                 element.name
-                            )));
-                        }
-                        Ok(resolved)
+                            )))
                     };
                     let drain_r = series_resistance("RD", mosfet.rd_model, mosfet.nrd)?;
                     let source_r = series_resistance("RS", mosfet.rs_model, mosfet.nrs)?;
