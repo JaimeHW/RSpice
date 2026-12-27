@@ -1468,6 +1468,19 @@ impl NetworkLoad {
             self.form_matrix(matrix);
         }
         Engine::solve_transient_newton_iteration(matrix, correction, solution, false)?;
+        // A linear step can accept its first iterate. Small voltage
+        // corrections can still move a series ammeter by most of its
+        // reading. Only a known loss at a stiff capacitor step warrants
+        // one repeat against the retained sums.
+        if matrix.unsettled_correction().is_some()
+            && correction.len() <= Engine::largest_certified_transient_solve()
+            && !matrix.extends_unsettled_solves()
+            && self.checks_capacitor_currents()
+        {
+            matrix.extend_unsettled_solves();
+            self.form_matrix(matrix);
+            Engine::solve_transient_newton_iteration(matrix, correction, solution, false)?;
+        }
         if std::mem::take(&mut self.factors.awaits_first) && self.factors.allowed {
             self.factors.first_correction = self.size(engine, circuit, solution);
         }

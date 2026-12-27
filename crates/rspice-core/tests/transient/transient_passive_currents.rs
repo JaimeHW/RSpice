@@ -1188,6 +1188,26 @@ c1 y 0 1p
     }
 }
 
+/// With a nonzero bias the first voltage correction is small relative to
+/// the nodes, though the series current was still off by one eighth. The
+/// outer plates give a series capacitance of 2/3 aF to displayed precision.
+#[test]
+fn precharged_link_does_not_accept_an_unsettled_meter_current() {
+    let deck = Netlist::parse(
+        "precharged ramp\nV1 in 0 PWL(0 1 5n 0 10n 1)\nC1 in x 1e-18\n\
+         VA x a 0\nC2 b a 1\nVB b y 0\nC3 y 0 2e-18\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+    let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+    let (left, right) = (current("VA"), current("VB"));
+    for (i, &time) in result.time.iter().enumerate().skip(1) {
+        let expected = if time <= 5e-9 { -4e-10 } else { 4e-10 } / 3.0;
+        assert!((left[i] - expected).abs() < 1e-15, "t={time}: {}", left[i]);
+        assert!((left[i] - right[i]).abs() < 1e-15, "t={time}: {}", right[i]);
+    }
+}
+
 /// A capacitor of 10 mF holds its nodes together with 1e11 S at the first steps
 /// of the pulse, and the sums of that take most digits of the resistors beside
 /// it. The solves before had no such pivot, so the matrix kept no remainders,
