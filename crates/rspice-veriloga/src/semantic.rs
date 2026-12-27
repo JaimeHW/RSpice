@@ -5663,6 +5663,59 @@ impl SemanticAnalyzer {
         self.finish_loop_contributions(contributions, module, sink)
     }
 
+    /// A digital subscription sees every timer occurrence at time zero,
+    /// including a periodic timer whose first occurrence predates the run.
+    /// An authored analog timer remains transient-only.
+    fn digital_timer_startup(&self, args: &[Expression], span: Span) -> Option<Expression> {
+        if self.assignment_events.operand_depth == 0 {
+            return None;
+        }
+        let start = &args[0];
+        let fixed_start = self.eval_const_invariant(start);
+        if fixed_start.is_some_and(|t| t > 0.0) {
+            return None;
+        }
+        let number = |value| Self::number_expr(value, span);
+        let fixed_period = args
+            .get(1)
+            .map_or(Some(0.0), |p| self.eval_const_invariant(p));
+        if let (Some(t), Some(p)) = (fixed_start, fixed_period) {
+            let (due, _) =
+                rspice_veriloga_runtime::evaluate_generated_timer(t, p, 0.0, 1.0, 0.0, 0.0);
+            return due.then(|| number(1.0));
+        }
+
+        let binary = Self::binary_expr;
+        let at_zero = binary(BinaryOp::Eq, start.clone(), number(0.0));
+        if fixed_start == Some(0.0) || fixed_period.is_some_and(|p| p <= 0.0) {
+            return Some(at_zero);
+        }
+        // Match the transient scheduler's nominal cycle at horizon zero.
+        // Keep the division inside the periodic arm for one-shot overrides.
+        let period = &args[1];
+        let periodic = binary(
+            BinaryOp::And,
+            binary(BinaryOp::Lt, start.clone(), number(0.0)),
+            binary(BinaryOp::Gt, period.clone(), number(0.0)),
+        );
+        let elapsed = binary(BinaryOp::Sub, number(0.0), start.clone());
+        let cycle = Expression::Call(CallExpr {
+            resolved_builtin: true,
+            name: "floor".into(),
+            args: vec![binary(BinaryOp::Div, elapsed.clone(), period.clone())],
+            span,
+        });
+        let aligned = binary(
+            BinaryOp::Eq,
+            binary(BinaryOp::Mul, cycle, period.clone()),
+            elapsed,
+        );
+        Some(ConditionalExpr::from_arms(
+            std::iter::once((periodic, aligned, span)),
+            at_zero,
+        ))
+    }
+
     /// Lower an event expression into a runtime guard
     fn event_guard(
         &mut self,
@@ -5827,14 +5880,9 @@ impl SemanticAnalyzer {
                 if let Some(enable) = enable {
                     args.push(self.lower_expression_with_side_effects(enable, module, sink)?);
                 }
-                // An authored analog timer is transient-only. A digital
-                // subscription starting at zero also wakes on the first
-                // equilibrium solve, so its sampled value can be held for AC.
                 // Use physical step filters: transient startup is already
                 // served by the timer, even when analysis("ic") is true.
-                let startup = if self.assignment_events.operand_depth != 0
-                    && self.eval_const_invariant(&args[0]).is_none_or(|t| t == 0.0)
-                {
+                let startup = if let Some(at_zero) = self.digital_timer_startup(&args, *span) {
                     let initial = EventExpr::InitialStep {
                         analyses: ["dc", "ac", "noise", "ic"]
                             .map(|name| StringLit {
@@ -5845,12 +5893,7 @@ impl SemanticAnalyzer {
                         span: *span,
                     };
                     let EventLowering::Guard(first) = self.event_guard(&initial, module, sink)?;
-                    let zero = Self::binary_expr(
-                        BinaryOp::Eq,
-                        args[0].clone(),
-                        Self::number_expr(0.0, *span),
-                    );
-                    let mut due = Self::binary_expr(BinaryOp::And, first, zero);
+                    let mut due = Self::binary_expr(BinaryOp::And, first, at_zero);
                     if let Some(enable) = args.get(3) {
                         due = Self::binary_expr(BinaryOp::And, due, enable.clone());
                     }
