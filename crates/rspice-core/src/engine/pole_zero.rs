@@ -216,16 +216,30 @@ impl Engine {
         let mut g_eff = g_dd;
         let b_direct = b_d.clone();
         let mut b_eff = b_d;
-        let mut c_eff = l_d;
+        let mut c_eff: Vec<Value> = l_d;
         let mut d_eff = 0.0;
         if algebraic_count > 0 {
             let cancellation_tolerance = 128.0 * (n.max(1) as Value) * Value::EPSILON;
+            // A rounded Schur complement can change the numerator degree
+            // as well as the pole locations. Send ambiguous differences to
+            // the exact pencil, including cancellations in the port maps.
+            let ambiguous = |value: Value, scale: Value| {
+                !value.is_finite()
+                    || !scale.is_finite()
+                    || (scale > 0.0 && value.abs() / scale <= cancellation_tolerance)
+            };
             for row in 0..dynamic_count {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
+                let mut scale = b_eff[row].abs();
                 for &(algebraic_index, conductance) in &g_da[row] {
-                    b_eff[row] -= conductance * g_aa_inv_b_a[algebraic_index];
+                    let correction = conductance * g_aa_inv_b_a[algebraic_index];
+                    b_eff[row] -= correction;
+                    scale += correction.abs();
+                }
+                if ambiguous(b_eff[row], scale) {
+                    return Ok(None);
                 }
                 for col in 0..dynamic_count {
                     if col.is_multiple_of(256) && abort.is_aborted() {
@@ -239,28 +253,35 @@ impl Engine {
                         value -= correction;
                         scale += correction.abs();
                     }
-                    // A small reduced coefficient can be the difference of
-                    // large terms. Certifying the eigenproblem after rounding
-                    // that difference to zero would certify the wrong poles.
-                    // Let exact descriptor closure resolve ambiguous entries,
-                    // including genuine zeros, from the original coefficients.
-                    if !value.is_finite()
-                        || !scale.is_finite()
-                        || (scale > 0.0 && value.abs() / scale <= cancellation_tolerance)
-                    {
+                    if ambiguous(value, scale) {
                         return Ok(None);
                     }
                     g_eff.set(row, col, value);
                 }
             }
+            let mut direct_scale = 0.0;
+            let mut observation_scale: Vec<_> = c_eff.iter().map(|v| v.abs()).collect();
             for (algebraic_index, &weight) in l_a.iter().enumerate() {
                 if weight == 0.0 {
                     continue;
                 }
-                d_eff += weight * g_aa_inv_b_a[algebraic_index];
+                let direct = weight * g_aa_inv_b_a[algebraic_index];
+                d_eff += direct;
+                direct_scale += direct.abs();
                 for col in 0..dynamic_count {
-                    c_eff[col] -= weight * g_aa_inv_g_ad[col * algebraic_count + algebraic_index];
+                    let correction =
+                        weight * g_aa_inv_g_ad[col * algebraic_count + algebraic_index];
+                    c_eff[col] -= correction;
+                    observation_scale[col] += correction.abs();
                 }
+            }
+            if ambiguous(d_eff, direct_scale)
+                || c_eff
+                    .iter()
+                    .zip(observation_scale)
+                    .any(|(&value, scale)| ambiguous(value, scale))
+            {
+                return Ok(None);
             }
         }
 
@@ -346,7 +367,7 @@ impl Engine {
             }
         }
         let b = solved[dynamic_count * dynamic_count..].to_vec();
-        let reduction_error = reduction::SparseReduction {
+        let (reduction_error, exact_ports) = reduction::SparseReduction {
             g: g_descriptor,
             c: c_descriptor,
             dynamic_map: &dynamic_map,
@@ -362,6 +383,15 @@ impl Engine {
             output_d: d_eff,
         }
         .backward_error(limits, abort)?;
+        // A small matrix residual does not bound the relative error in
+        // a transfer numerator. A one-ulp change of feedthrough can split
+        // an exact double zero at DC. Retain the original equations for
+        // an inexact port projection or cancelling direct and dynamic paths.
+        if !exact_ports
+            || (reduction_error != 0.0 && d_eff != 0.0 && c_eff.iter().any(|&v| v != 0.0))
+        {
+            return Ok(None);
+        }
         let mut result = match PoleZeroAnalyzer::analyze_state_space_with_abort(
             a,
             b,
@@ -383,6 +413,7 @@ impl Engine {
                 | PoleZeroAnalysisError::NonFiniteEigenvalue { .. }
                 | PoleZeroAnalysisError::NumericalQualification { .. }
                 | PoleZeroAnalysisError::IncompleteSpectrum { .. }
+                | PoleZeroAnalysisError::UnrepresentableGain { .. }
                 | PoleZeroAnalysisError::InvalidSystem(_)
                 | PoleZeroAnalysisError::TransferExtraction(_),
             ) => return Ok(None),

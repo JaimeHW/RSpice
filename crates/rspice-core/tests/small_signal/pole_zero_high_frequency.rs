@@ -7,6 +7,53 @@ use rspice_core::execution::{
 };
 use rspice_core::{Engine, Netlist, NoAbort};
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn two_section_ladder_retains_its_modes_across_impedance_scales() {
+    // With R/Z = d and LC = 1, the two modes solve
+    // s² + d s + (3 ± sqrt(5))/2 = 0 at either impedance.
+    for (z, d) in [(1e-7, 0.1), (1e10, 1e-5)] {
+        let r = z * d;
+        let c = 1. / z;
+        let netlist = Netlist::parse(&format!(
+            "RLC ladder\nV1 in 0 AC 1\nR1 in a {r:e}\nL1 a b {z:e}\nC1 b 0 {c:e}\n\
+             R2 b c {r:e}\nL2 c out {z:e}\nC2 out 0 {c:e}\n.pz in 0 out 0 vol pz\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_pz_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+            .unwrap();
+        assert_eq!(result.poles.len(), 4);
+        for (pair, sign) in result.poles.chunks_exact(2).zip([-1., 1.]) {
+            let square = (3. + sign * 5_f64.sqrt()) * 0.5;
+            assert_eq!(pair[0], pair[1].conj());
+            assert!((pair[0].norm_sqr() - square).abs() < 1e-9, "{result:?}");
+            assert!((pair[0].re + 0.5 * d).abs() < 1e-9, "{result:?}");
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn heavy_damping_does_not_collapse_the_two_slow_ladder_poles_to_dc() {
+    let netlist = Netlist::parse(
+        "slow ladder\nV1 in 0 AC 1\nR1 in a 1e10\nL1 a b 1\nC1 b 0 1\n\
+         R2 b c 1e10\nL2 c out 1\nC2 out 0 1\n.pz in 0 out 0 vol pz\n.end",
+    )
+    .unwrap();
+    let result = Engine::default()
+        .run_pz_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+        .unwrap();
+    assert_eq!(result.poles.len(), 4);
+    for (pole, sign) in result.poles.iter().zip([-1., 1.]) {
+        let expected = (3. + sign * 5_f64.sqrt()) * 0.5;
+        assert!((*pole * 1e10 + expected).norm() < 1e-10, "{result:?}");
+    }
+    for pole in &result.poles[2..] {
+        assert!((*pole / 1e10 + 1.).norm() < 1e-10, "{result:?}");
+    }
+}
+
 fn finite_limit(source: &str, expected: f64) {
     let netlist = Netlist::parse(source).unwrap();
     let result = Engine::default()
@@ -30,6 +77,38 @@ fn finite_limit(source: &str, expected: f64) {
         panic!("PZ");
     };
     assert_eq!(payload.high_frequency_gain, Some(actual));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn series_rlc_keeps_the_slow_pole_and_both_transfer_limits_across_impedance_scales() {
+    for (r, l, c) in [
+        ("5Meg", "50m", "20u"),
+        ("100Meg", "100k", "10p"),
+        ("100k", "1m", "1m"),
+    ] {
+        for (port, dc, hf, zeros) in [
+            ("out 0", 1.0, 0.0, 0),
+            ("in i", 0.0, 0.0, 1),
+            ("i out", 0.0, 1.0, 2),
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "RLC\nV1 in 0 AC 1\nR1 in i {r}\nL1 i out {l}\nC1 out 0 {c}\n.pz in 0 {port} vol pz\n.end\n"
+            )).unwrap();
+            let result = Engine::default()
+                .run_pz_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+                .unwrap();
+            assert_eq!(result.dc_gain, Some(dc));
+            assert_eq!(result.hf_gain, Some(hf));
+            assert_eq!(result.zeros.len(), zeros);
+            assert!(result.zeros.iter().all(|root| root.norm() < 1e-10));
+            assert_eq!(result.poles.len(), 2);
+            // Both denominators have constant coefficient 1/(LC) = 10^6.
+            let product = result.poles[0] * result.poles[1];
+            assert!((product - 1e6).norm() < 1e-6, "{result:?}");
+            assert!(result.is_stable());
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

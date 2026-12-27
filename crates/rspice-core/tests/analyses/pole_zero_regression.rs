@@ -72,6 +72,231 @@ fn voltage_port_dc_gain_uses_the_selected_source_equation() {
 }
 
 #[test]
+fn feedforward_gains_do_not_mix_separate_resonances() {
+    let mut g = PzMatrix::zeros(6, 6);
+    let frequencies = [1.0, 2_f64.powi(-60), 2_f64.powi(-120)];
+    for (stage, w) in frequencies.into_iter().enumerate() {
+        let i = 2 * stage;
+        g.set(i, i + 1, -w);
+        g.set(i + 1, i, w);
+        if i > 0 {
+            g.set(i + 1, i - 1, -1e12 * w);
+        }
+    }
+    let result = PoleZeroAnalyzer::new(g, PzMatrix::identity(6))
+        .pole_spectrum()
+        .unwrap();
+    assert_eq!(result.poles.len(), 6);
+    for w in frequencies {
+        for sign in [-1., 1.] {
+            let pole = Complex64::new(0., sign * w);
+            assert!(result.poles.iter().any(|p| (*p - pole).norm() < w * 1e-12));
+        }
+    }
+}
+
+#[test]
+fn coupled_modes_resolve_the_middle_of_a_wide_spectrum() {
+    // Three coupled RC nodes with conductance matrix tridiag(-1,2,-1)
+    // and inverse capacitances 1, d, d². Eliminating each faster node
+    // gives the successive conductances 2, 3/2, 4/3 to relative O(d).
+    let d = 2_f64.powi(-60);
+    let g = PzMatrix::from_dense(vec![
+        vec![2., -1., 0.],
+        vec![-1., 2., -1.],
+        vec![0., -1., 2.],
+    ]);
+    let mut c = PzMatrix::identity(3);
+    c.set(1, 1, 1. / d);
+    c.set(2, 2, 1. / (d * d));
+    let result = PoleZeroAnalyzer::new(g, c).pole_spectrum().unwrap();
+    assert_eq!(result.poles.len(), 3);
+    for (pole, expected) in result.poles.iter().zip([-4. * d * d / 3., -1.5 * d, -2.]) {
+        assert!(
+            (*pole / expected - 1.).norm() < 1e-9,
+            "{pole} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn an_integrator_does_not_hide_a_slow_unstable_mode() {
+    // A three-node floating chain has a common mode at zero. With
+    // either sign of conductance the remaining rates approach 2d and 1.
+    let d = 2_f64.powi(-64);
+    for sign in [1., -1.] {
+        let g = PzMatrix::from_dense(vec![
+            vec![sign, -sign, 0.],
+            vec![-sign, 2. * sign, -sign],
+            vec![0., -sign, sign],
+        ]);
+        let mut c = PzMatrix::identity(3);
+        c.set(1, 1, 1. / d);
+        c.set(2, 2, 1. / d);
+        let result = PoleZeroAnalyzer::new(g, c).pole_spectrum().unwrap();
+        assert_eq!(result.poles.len(), 3);
+        assert_eq!(result.poles[0], Complex64::ZERO);
+        assert!((result.poles[1] / (-2. * sign * d) - 1.).norm() < 1e-12);
+        assert!((result.poles[2] / -sign - 1.).norm() < 1e-12);
+    }
+}
+
+#[test]
+fn buffered_sections_keep_exact_multiple_zeros_and_nearby_distinct_zeros() {
+    // A low-pass 1/(s+1), followed by three (s+z)/(s+1) sections.
+    // Each state contributes to the input of all subsequent sections.
+    for (z, shift) in [(0., 0.), (1.5, 0.), (1.5, 2_f64.powi(-38))] {
+        let mut g = PzMatrix::identity(6);
+        let mut c = PzMatrix::zeros(6, 6);
+        g.set(0, 4, -1.);
+        for i in 0..4 {
+            c.set(i, i, 1.);
+            g.set(5, i, -1.);
+            let zero = if i == 3 { z + shift } else { z };
+            for j in 0..i {
+                g.set(i, j, 1. - zero);
+            }
+        }
+        let mut config = PoleZeroConfig::poles_and_zeros(4, 5);
+        config.input_is_current = true;
+        let result = PoleZeroAnalyzer::new(g, c).analyze(&config).unwrap();
+        assert_eq!(result.poles, [Complex64::new(-1., 0.); 4]);
+        assert_eq!(result.zeros.len(), 3);
+        assert_eq!(result.zeros[0], Complex64::new(-z, 0.));
+        assert_eq!(result.zeros[1], Complex64::new(-z, 0.));
+        assert_eq!(result.zeros[2], Complex64::new(-(z + shift), 0.));
+        assert!((result.dc_gain.unwrap() - z * z * (z + shift)).abs() < 1e-13);
+    }
+}
+
+#[test]
+fn repeated_modes_are_resolved_within_each_connected_section() {
+    // det(sI+G) = (s+1)^3 (s²+4) (s+5). The one-way coupling is
+    // deliberately large enough to obscure the roots in a dense solve.
+    let mut g = PzMatrix::zeros(6, 6);
+    g.set(0, 1, -1.);
+    g.set(1, 2, -1.);
+    for (j, x) in [1., 3., 3.].into_iter().enumerate() {
+        g.set(2, j, x);
+    }
+    g.set(3, 2, 1e20);
+    g.set(3, 4, -2.);
+    g.set(4, 3, 2.);
+    g.set(5, 5, 5.);
+    let result = PoleZeroAnalyzer::new(g, PzMatrix::identity(6))
+        .pole_spectrum()
+        .unwrap();
+    assert_eq!(result.poles.len(), 6);
+    assert_eq!(result.poles[..3], [Complex64::new(-1., 0.); 3]);
+    for expected in [
+        Complex64::new(0., 2.),
+        Complex64::new(0., -2.),
+        Complex64::new(-5., 0.),
+    ] {
+        assert!(result.poles.contains(&expected));
+    }
+}
+
+#[test]
+fn subnormal_direct_path_can_have_representable_finite_zeros() {
+    // H(s) = 2^-1074 + 1/(s+1)^3. 1/d overflows, but each zero fits.
+    let mut g = PzMatrix::identity(5);
+    let mut c = PzMatrix::zeros(5, 5);
+    for (i, source) in [3, 0, 1].into_iter().enumerate() {
+        g.set(i, source, -1.0);
+        c.set(i, i, 1.0);
+    }
+    g.set(4, 2, -1.0);
+    g.set(4, 3, -f64::from_bits(1));
+    let mut config = PoleZeroConfig::poles_and_zeros(3, 4);
+    config.input_is_current = true;
+    let result = PoleZeroAnalyzer::new(g, c).analyze(&config).unwrap();
+    assert_eq!(result.zeros.len(), 3);
+    let radius = 2_f64.powi(358);
+    let pair = Complex64::new(0.5 * radius - 1.0, 0.75_f64.sqrt() * radius);
+    for zero in [Complex64::new(-1.0 - radius, 0.0), pair, pair.conj()] {
+        assert_root_present(&result.zeros, zero, 1e-12);
+    }
+}
+
+fn companion_poles(coefficients: &[f64]) -> Vec<Complex64> {
+    // Coefficients of a monic polynomial starting at the constant term.
+    let n = coefficients.len();
+    let mut g = PzMatrix::zeros(n, n);
+    for (j, &coefficient) in coefficients.iter().enumerate() {
+        g.set(n - 1, j, coefficient);
+        if j != 0 {
+            g.set(j - 1, j, -1.0);
+        }
+    }
+    PoleZeroAnalyzer::new(g, PzMatrix::identity(n))
+        .pole_spectrum()
+        .unwrap()
+        .poles
+}
+
+#[test]
+fn three_repeated_poles_in_one_block_keep_their_multiplicities() {
+    // [(s+1)(s+2)(s+3)]². The square-free factor is itself cubic.
+    let roots = companion_poles(&[36., 132., 193., 144., 58., 12.]);
+    assert_eq!(roots.len(), 6);
+    for (i, pair) in roots.chunks_exact(2).enumerate() {
+        assert_eq!(pair[0], pair[1]);
+        assert_root_present(pair, Complex64::new(-((i + 1) as f64), 0.0), 1e-12);
+    }
+}
+
+#[test]
+fn near_double_poles_retain_the_sign_of_the_discriminant() {
+    // [(s+1)² ± d²](s+2), with every coefficient exactly representable.
+    let d = 2_f64.powi(-24);
+    for (offset, shift) in [
+        (-d * d, Complex64::new(d, 0.0)),
+        (d * d, Complex64::new(0.0, d)),
+    ] {
+        let roots = companion_poles(&[2.0 + 2.0 * offset, 5.0 + offset, 4.0]);
+        assert_eq!(roots.len(), 3);
+        assert_root_present(&roots, Complex64::new(-2.0, 0.0), 1e-12);
+        assert_root_present(&roots, shift - 1.0, 1e-14);
+        assert_root_present(&roots, -shift - 1.0, 1e-14);
+    }
+}
+
+#[test]
+fn rounded_state_entries_do_not_split_cascaded_critical_sections() {
+    // Each 2x2 block has det(G+sC) = (2+5s)^2. Rounding the
+    // individual entries of C^-1 G first invents a complex pair.
+    let mut g = PzMatrix::zeros(4, 4);
+    let mut c = PzMatrix::zeros(4, 4);
+    for i in [0, 2] {
+        g.set(i, i, 1.0);
+        g.set(i, i + 1, -1.0);
+        g.set(i + 1, i, 1.0);
+        g.set(i + 1, i + 1, 3.0);
+        c.set(i, i, 5.0);
+        c.set(i + 1, i + 1, 5.0);
+    }
+    g.set(2, 1, 4.0);
+    let spectrum = PoleZeroAnalyzer::new(g, c).pole_spectrum().unwrap();
+    assert_eq!(spectrum.poles, [Complex64::new(-0.4, 0.0); 4]);
+}
+
+#[test]
+fn a_zero_only_request_does_not_have_to_represent_an_unrequested_pole() {
+    let mut c = PzMatrix::zeros(3, 3);
+    c.set(0, 0, f64::from_bits(1));
+    let analyzer = PoleZeroAnalyzer::new(PzMatrix::identity(3), c);
+    let mut config = PoleZeroConfig::poles_and_zeros(0, 0);
+    config.compute_poles = false;
+    let result = analyzer.analyze(&config).unwrap();
+    assert!(result.zeros.is_empty());
+    assert_eq!(result.dc_gain, Some(1.0));
+    assert_eq!(result.hf_gain, Some(0.0));
+    config.compute_poles = true;
+    assert!(analyzer.analyze(&config).is_err());
+}
+
+#[test]
 fn coupled_descriptor_preserves_complex_conjugate_poles() {
     // det(G + sC) = (s + 1)^2 + 4, hence s = -1 +/- j2.
     // A diagonal -Gii/Cii approximation would incorrectly return two copies
@@ -551,6 +776,51 @@ fn overflowing_frequency_limit_is_rejected_fail_closed() {
         matches!(error, PoleZeroAnalysisError::InvalidSystem(_)),
         "unexpected error: {error}"
     );
+}
+
+#[test]
+fn dc_observation_retains_small_conductances_and_differential_residuals() {
+    let analyzer = PoleZeroAnalyzer::new(
+        PzMatrix::from_dense(vec![vec![1e-15, 0.0], vec![0.0, 1.0]]),
+        PzMatrix::identity(2),
+    );
+    assert_eq!(analyzer.dc_gain(0, 0), Some(1.0 / 1e-15));
+
+    // H(s) = e(1+s) / (2(1+e+es)). One ulp of conductance separates
+    // the observed nodes. It sets the numerator and its zero at -1.
+    let e = f64::EPSILON;
+    let analyzer = PoleZeroAnalyzer::new(
+        PzMatrix::from_dense(vec![vec![2.0, 0.0], vec![-1.0, 1.0 + e]]),
+        PzMatrix::from_dense(vec![vec![0.0; 2], vec![0.0, e]]),
+    );
+    let mut config = PoleZeroConfig::poles_and_zeros(0, 0);
+    config.output_neg = Some(1);
+    let result = analyzer.analyze(&config).unwrap();
+    assert_eq!(result.dc_gain, Some(e / (2.0 * (1.0 + e))));
+    assert_eq!(result.hf_gain, Some(0.5));
+    assert_eq!(result.zeros, [Complex64::new(-1.0, 0.0)]);
+}
+
+#[test]
+fn a_hidden_integrator_can_cancel_in_the_dc_limit() {
+    let analyzer = PoleZeroAnalyzer::new(
+        PzMatrix::from_dense(vec![vec![1.0, 0.0], vec![0.0, 0.0]]),
+        PzMatrix::identity(2),
+    );
+    assert_eq!(
+        analyzer.analyze(&poles_only(0, 0)).unwrap().dc_gain,
+        Some(1.0)
+    );
+    assert_eq!(analyzer.dc_gain(1, 1), None);
+
+    // sx + y = 1, sy = 0. Substituting s=0 first gives y=1, whereas
+    // every nonzero frequency gives y=0.
+    let analyzer = PoleZeroAnalyzer::new(
+        PzMatrix::from_dense(vec![vec![0.0, 1.0], vec![0.0, 0.0]]),
+        PzMatrix::identity(2),
+    );
+    assert_eq!(analyzer.dc_gain(0, 1), Some(0.0));
+    assert_eq!(analyzer.dc_gain(0, 0), None);
 }
 
 #[test]

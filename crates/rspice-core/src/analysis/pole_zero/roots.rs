@@ -1,12 +1,15 @@
 use super::*;
 
 impl PoleZeroAnalyzer {
-    pub(in crate::analysis::pole_zero) fn matrix_frobenius_norm(matrix: &Matrix) -> Value {
+    pub(in crate::analysis::pole_zero) fn matrix_frobenius_norm(
+        matrix: &Matrix,
+        scale: Value,
+    ) -> Value {
         matrix
             .data
             .iter()
             .flatten()
-            .fold(0.0_f64, |norm, value| norm.hypot(*value))
+            .fold(0.0_f64, |norm, value| norm.hypot(*value / scale))
     }
 
     pub(in crate::analysis::pole_zero) fn build_port_vectors(
@@ -120,24 +123,6 @@ impl PoleZeroAnalyzer {
         Ok(())
     }
 
-    pub(in crate::analysis::pole_zero) fn relative_matrix_tolerance(
-        &self,
-        matrix: &Matrix,
-        relative_tolerance: Value,
-    ) -> Value {
-        let max_abs = matrix
-            .data
-            .iter()
-            .flatten()
-            .map(|value| value.abs())
-            .fold(0.0_f64, f64::max);
-        if max_abs > 0.0 {
-            relative_tolerance * max_abs
-        } else {
-            relative_tolerance
-        }
-    }
-
     pub(in crate::analysis::pole_zero) fn matrix_eigen_scale(&self, matrix: &Matrix) -> Value {
         let max_abs = matrix
             .data
@@ -152,139 +137,124 @@ impl PoleZeroAnalyzer {
         }
     }
 
-    pub(in crate::analysis::pole_zero) fn scale_matrix(
+    /// Solve in coordinates B = D^-1 A D. In an LC ladder the two
+    /// off-diagonal blocks can differ by the square of the impedance.
+    /// One global scale leaves the smaller block lost in the QR roundoff.
+    /// Balance off-diagonal row and column maxima by reversible powers of
+    /// two. This leaves diagonal damping and the characteristic roots alone.
+    pub(super) fn balance_state_matrix(
         &self,
         matrix: &Matrix,
-        factor: Value,
-    ) -> Matrix {
+        abort: &dyn AbortSignal,
+        auxiliary: bool,
+    ) -> Result<(Matrix, Value, Vec<i32>), PoleZeroAnalysisError> {
         let mut scaled = matrix.clone();
-        for row in &mut scaled.data {
-            for value in row {
-                *value *= factor;
+        let mut powers = vec![0; matrix.rows];
+        // Each local step reduces the larger exponent. Bound work even
+        // on chains with weakly connected blocks.
+        for _ in 0..32 {
+            let mut changed = false;
+            for (i, power) in powers.iter_mut().enumerate() {
+                if i.is_multiple_of(64) {
+                    ensure_pole_zero_not_aborted(abort)?;
+                }
+                let mut row: Value = 0.;
+                let mut col: Value = 0.;
+                for j in 0..matrix.rows {
+                    if j != i {
+                        row = row.max(scaled.get(i, j).abs());
+                        col = col.max(scaled.get(j, i).abs());
+                    }
+                }
+                if row == 0. || col == 0. {
+                    continue;
+                }
+                let shift = (libm::ilogb(row) - libm::ilogb(col)) / 2;
+                let reversible = |v, e: i32| libm::scalbn(libm::scalbn(v, e), -e) == v;
+                if shift == 0
+                    || !(0..matrix.rows).all(|j| {
+                        j == i
+                            || (reversible(scaled.get(i, j), -shift)
+                                && reversible(scaled.get(j, i), shift))
+                    })
+                {
+                    continue;
+                }
+                for j in 0..matrix.rows {
+                    if j != i {
+                        scaled.set(i, j, libm::scalbn(scaled.get(i, j), -shift));
+                        scaled.set(j, i, libm::scalbn(scaled.get(j, i), shift));
+                    }
+                }
+                *power += shift;
+                changed = true;
+            }
+            if !changed {
+                break;
             }
         }
-        scaled
+
+        let scale = self.matrix_eigen_scale(&scaled);
+        for value in scaled.data.iter_mut().flatten() {
+            // Dividing directly remains finite for a subnormal scale.
+            let normalized = *value / scale;
+            if !normalized.is_finite() || (!auxiliary && normalized == 0.0 && *value != 0.0) {
+                return Err(PoleZeroAnalysisError::EigenvalueFailure {
+                    problem: "state-space scaling",
+                });
+            }
+            *value = normalized;
+        }
+        Ok((scaled, scale, powers))
     }
 
-    pub(in crate::analysis::pole_zero) fn triangular_diagonal_eigenvalues(
-        &self,
+    /// Iterative Kosaraju on the nonzero pattern. One-way connections
+    /// only fill off-diagonal blocks in a block triangular permutation.
+    /// A large feed-forward gain must not set the scale of either block.
+    pub(super) fn diagonal_blocks(
         matrix: &Matrix,
-        tolerance: Value,
-    ) -> Option<Vec<Complex64>> {
-        let _ = self.triangular_kind(matrix, tolerance)?;
-
-        Some(
-            (0..matrix.rows)
-                .map(|idx| Complex64::new(matrix.data[idx][idx], 0.0))
-                .collect(),
-        )
-    }
-
-    pub(in crate::analysis::pole_zero) fn triangular_kind(
-        &self,
-        matrix: &Matrix,
-        tolerance: Value,
-    ) -> Option<TriangularKind> {
-        if matrix.rows != matrix.cols {
-            return None;
-        }
-
-        let mut lower = true;
-        let mut upper = true;
-        for row in 0..matrix.rows {
-            for col in 0..matrix.cols {
-                let value = matrix.data[row][col].abs();
-                if row > col && value > tolerance {
-                    upper = false;
-                }
-                if col > row && value > tolerance {
-                    lower = false;
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Vec<usize>>, PoleZeroAnalysisError> {
+        let n = matrix.rows;
+        let mut visited = vec![false; n];
+        let mut finish = Vec::with_capacity(n);
+        let mut stack = Vec::new();
+        for start in 0..n {
+            if std::mem::replace(&mut visited[start], true) {
+                continue;
+            }
+            stack.push((start, 0));
+            while let Some((node, next)) = stack.pop() {
+                ensure_pole_zero_not_aborted(abort)?;
+                if let Some(j) = (next..n).find(|&j| !visited[j] && matrix.get(node, j) != 0.) {
+                    stack.push((node, j + 1));
+                    visited[j] = true;
+                    stack.push((j, 0));
+                } else {
+                    finish.push(node);
                 }
             }
         }
-
-        if lower {
-            Some(TriangularKind::Lower)
-        } else if upper {
-            Some(TriangularKind::Upper)
-        } else {
-            None
-        }
-    }
-
-    pub(in crate::analysis::pole_zero) fn solve_triangular(
-        &self,
-        a: &Matrix,
-        b: &[Value],
-        kind: TriangularKind,
-    ) -> Option<Vec<Value>> {
-        let n = a.rows;
-        let pivot_tolerance = self.relative_matrix_tolerance(a, 1e-15);
-        let mut x = vec![0.0; n];
-
-        match kind {
-            TriangularKind::Lower => {
-                for row in 0..n {
-                    let pivot = a.data[row][row];
-                    if pivot.abs() <= pivot_tolerance {
-                        return None;
+        let mut blocks = Vec::new();
+        visited.fill(false);
+        for start in finish.into_iter().rev() {
+            if std::mem::replace(&mut visited[start], true) {
+                continue;
+            }
+            let mut block = vec![start];
+            let mut at = 0;
+            while at < block.len() {
+                ensure_pole_zero_not_aborted(abort)?;
+                for (j, seen) in visited.iter_mut().enumerate() {
+                    if !*seen && matrix.get(j, block[at]) != 0. {
+                        *seen = true;
+                        block.push(j);
                     }
-                    let mut sum = b[row];
-                    for (col, value) in x.iter().enumerate().take(row) {
-                        sum -= a.data[row][col] * *value;
-                    }
-                    x[row] = sum / pivot;
                 }
+                at += 1;
             }
-            TriangularKind::Upper => {
-                for row in (0..n).rev() {
-                    let pivot = a.data[row][row];
-                    if pivot.abs() <= pivot_tolerance {
-                        return None;
-                    }
-                    let mut sum = b[row];
-                    for (col, value) in x.iter().enumerate().skip(row + 1) {
-                        sum -= a.data[row][col] * *value;
-                    }
-                    x[row] = sum / pivot;
-                }
-            }
+            blocks.push(block);
         }
-
-        Some(x)
-    }
-
-    pub(in crate::analysis::pole_zero) fn matrix_has_stable_inverse(
-        &self,
-        matrix: &Matrix,
-    ) -> bool {
-        if matrix.rows != matrix.cols {
-            return false;
-        }
-        if matrix.rows == 0 {
-            return true;
-        }
-        if self
-            .triangular_kind(matrix, self.relative_matrix_tolerance(matrix, 1e-12))
-            .is_some()
-        {
-            let pivot_tolerance = self.relative_matrix_tolerance(matrix, 1e-15);
-            return (0..matrix.rows).all(|idx| matrix.data[idx][idx].abs() > pivot_tolerance);
-        }
-
-        let identity = Matrix::identity(matrix.rows);
-        let Some(inverse) = self.solve_matrix_columns(matrix, &identity) else {
-            return false;
-        };
-        let product = self.matrix_multiply(matrix, &inverse);
-        let mut max_residual = 0.0_f64;
-        for row in 0..matrix.rows {
-            for col in 0..matrix.cols {
-                let expected = if row == col { 1.0 } else { 0.0 };
-                max_residual = max_residual.max((product.data[row][col] - expected).abs());
-            }
-        }
-
-        max_residual <= 1e-6
+        Ok(blocks)
     }
 }

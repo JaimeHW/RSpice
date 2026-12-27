@@ -1,11 +1,13 @@
+use super::factors::quadratic_roots;
 use super::*;
+use crate::numerics::exact_constraints::{coefficient_ratio, integer_coefficient};
+use num_bigint::Sign;
 
 impl PoleZeroAnalyzer {
     pub(in crate::analysis::pole_zero) fn numerator_roots_raw(
         &self,
         input_vec: &[Value],
         output_vec: &[Value],
-        config: &PoleZeroConfig,
         abort: &dyn AbortSignal,
     ) -> Result<ComputedSpectrum, PoleZeroAnalysisError> {
         if self.num_nodes == 0 {
@@ -21,12 +23,9 @@ impl PoleZeroAnalyzer {
                 .numerator_root_2x2(input_vec, output_vec)?
                 .into_iter()
                 .collect();
-            return ComputedSpectrum::exact(zeros.clone(), 3, 3 - zeros.len());
+            let infinite = 3 - zeros.len();
+            return ComputedSpectrum::exact(zeros, 3, infinite);
         }
-
-        // Qualify the underlying descriptor before interpreting an irregular
-        // augmented pencil as an identically-zero transfer numerator.
-        self.generalized_eigenvalues(&self.g_matrix, &self.c_matrix, abort, false)?;
 
         let n = self.num_nodes;
         let mut g_aug = Matrix::zeros(n + 1, n + 1);
@@ -41,131 +40,12 @@ impl PoleZeroAnalyzer {
             g_aug.set(n, i, output_vec[i]);
         }
 
-        let mut spectrum = match self.generalized_eigenvalues(&g_aug, &c_aug, abort, false) {
-            Err(PoleZeroAnalysisError::IrregularDescriptor { .. }) => {
-                return Err(PoleZeroAnalysisError::TransferExtraction(
-                    "transfer numerator is identically zero",
-                ));
-            }
-            result => result?,
-        };
-        Self::polish_pencil_roots(&g_aug, &c_aug, &mut spectrum.finite);
-        self.ensure_roots_within_frequency_limit(&spectrum.finite, config, "zero")?;
-        spectrum.finite.sort_by(|left, right| {
-            left.re
-                .total_cmp(&right.re)
-                .then_with(|| left.im.total_cmp(&right.im))
-        });
-        Ok(spectrum)
-    }
-
-    pub(in crate::analysis::pole_zero) fn to_faer_matrix(&self, matrix: &Matrix) -> Mat<f64> {
-        let mut out = Mat::zeros(matrix.rows, matrix.cols);
-        for row in 0..matrix.rows {
-            for col in 0..matrix.cols {
-                out[(row, col)] = matrix.data[row][col];
-            }
+        match self.generalized_eigenvalues(&g_aug, &c_aug, abort, Pencil::TransmissionZeros) {
+            Err(PoleZeroAnalysisError::IrregularDescriptor { .. }) => Err(
+                PoleZeroAnalysisError::TransferExtraction("transfer numerator is identically zero"),
+            ),
+            result => result,
         }
-        out
-    }
-
-    pub(in crate::analysis::pole_zero) fn eigenvalues_from_matrix(
-        &self,
-        matrix: &Matrix,
-    ) -> Result<ComputedSpectrum, PoleZeroAnalysisError> {
-        if matrix.rows == 0 || matrix.rows != matrix.cols {
-            return Err(PoleZeroAnalysisError::InvalidSystem(
-                "state matrix must be non-empty and square".to_string(),
-            ));
-        }
-        let scale = self.matrix_eigen_scale(matrix);
-        let scaled = self.scale_matrix(matrix, 1.0 / scale);
-        if let Some(diagonal_roots) = self.triangular_diagonal_eigenvalues(&scaled, 0.0) {
-            let roots = diagonal_roots
-                .into_iter()
-                .map(|root| Complex64::new(root.re * scale, root.im * scale))
-                .collect();
-            return ComputedSpectrum::exact(roots, matrix.rows, 0);
-        }
-        let faer_matrix = self.to_faer_matrix(&scaled);
-        let eigen = faer::linalg::solvers::Eigen::<f64>::new_from_real(faer_matrix.as_ref())
-            .map_err(|_| PoleZeroAnalysisError::EigenvalueFailure {
-                problem: "state-space",
-            })?;
-        let spectrum = eigen.S().column_vector();
-        let eigenvectors = eigen.U();
-        let matrix_norm = Self::matrix_frobenius_norm(&scaled);
-        let qualification_tolerance = Self::qualification_tolerance(matrix.rows);
-        let mut eigenvalues = Vec::with_capacity(matrix.rows);
-        let mut max_backward_error = 0.0_f64;
-        for idx in 0..matrix.rows {
-            let value = *spectrum.get(idx);
-            if !value.re.is_finite() || !value.im.is_finite() {
-                return Err(PoleZeroAnalysisError::NonFiniteEigenvalue {
-                    problem: "state-space",
-                    index: idx,
-                });
-            }
-
-            let mut vector_norm = 0.0_f64;
-            let mut residual_norm = 0.0_f64;
-            for row in 0..matrix.rows {
-                let component = eigenvectors[(row, idx)];
-                vector_norm = vector_norm.hypot(component.re.hypot(component.im));
-
-                let mut product_re = 0.0;
-                let mut product_im = 0.0;
-                for col in 0..matrix.cols {
-                    let weight = scaled.data[row][col];
-                    let vector_value = eigenvectors[(col, idx)];
-                    product_re += weight * vector_value.re;
-                    product_im += weight * vector_value.im;
-                }
-                let lambda_u_re = value.re * component.re - value.im * component.im;
-                let lambda_u_im = value.re * component.im + value.im * component.re;
-                residual_norm =
-                    residual_norm.hypot((product_re - lambda_u_re).hypot(product_im - lambda_u_im));
-            }
-            let denominator = matrix_norm * vector_norm;
-            let backward_error = if denominator > 0.0 {
-                residual_norm / denominator
-            } else if residual_norm == 0.0 {
-                0.0
-            } else {
-                Value::INFINITY
-            };
-            if !backward_error.is_finite() {
-                return Err(PoleZeroAnalysisError::NonFiniteEigenvalue {
-                    problem: "state-space qualification",
-                    index: idx,
-                });
-            }
-            if backward_error > Self::APPROXIMATE_BACKWARD_ERROR_LIMIT {
-                return Err(PoleZeroAnalysisError::NumericalQualification {
-                    problem: "state-space",
-                    index: idx,
-                    backward_error,
-                    maximum: Self::APPROXIMATE_BACKWARD_ERROR_LIMIT,
-                });
-            }
-            max_backward_error = max_backward_error.max(backward_error);
-            eigenvalues.push(Complex64::new(value.re * scale, value.im * scale));
-        }
-        if eigenvalues.len() != matrix.rows {
-            return Err(PoleZeroAnalysisError::IncompleteSpectrum {
-                problem: "state-space",
-                expected: matrix.rows,
-                actual: eigenvalues.len(),
-            });
-        }
-        let certificate =
-            SpectrumCertificate::new(matrix.rows, 0, max_backward_error, qualification_tolerance)
-                .ok_or_else(|| {
-                PoleZeroAnalysisError::InvalidSystem(
-                    "ordinary spectrum certificate is internally inconsistent".to_string(),
-                )
-            })?;
-        ComputedSpectrum::from_certificate(eigenvalues, certificate)
     }
 
     pub(in crate::analysis::pole_zero) fn generalized_eigenvalues(
@@ -173,27 +53,65 @@ impl PoleZeroAnalyzer {
         g_matrix: &Matrix,
         c_matrix: &Matrix,
         abort: &dyn AbortSignal,
-        certify_stability: bool,
+        pencil: Pencil,
     ) -> Result<ComputedSpectrum, PoleZeroAnalysisError> {
-        let dynamics = crate::numerics::exact_constraints::finite::finite_dynamics(
-            &g_matrix.data,
-            &c_matrix.data,
-            self.limits,
-            abort,
-            certify_stability,
-        )?;
         let order = g_matrix.rows;
+        let project =
+            |basis| finite::project(&g_matrix.data, &c_matrix.data, self.limits, abort, basis);
+        let initial = match pencil {
+            Pencil::TransmissionZeros => Pencil::Poles {
+                certify_stability: false,
+            },
+            _ => pencil,
+        };
+        let dynamics = project(initial)?;
         let finite_count = dynamics.order();
         if finite_count == 0 {
             return ComputedSpectrum::exact(Vec::new(), order, order);
         }
         ensure_pole_zero_not_aborted(abort)?;
-        let projection_error = dynamics.projection_error();
         let asymptotically_stable = dynamics.asymptotically_stable();
-        let spectrum = self.eigenvalues_from_matrix(&Matrix::from_dense(dynamics.into_matrix()))?;
+        let mut projection_error = dynamics.projection_error();
+        let (data, mut factors) = dynamics.into_spectrum();
+        let mut matrix = Matrix::from_dense(data);
+        let mut triangular = Self::diagonal_blocks(&matrix, abort)?.len() == matrix.rows;
+        let mut origin = 0;
+        // In physical coordinates a cascade can already be triangular.
+        // Otherwise use magnitude pivoting to avoid dividing by a tiny
+        // direct feedthrough and deflate the exact zeros at the origin.
+        if !triangular && matches!(pencil, Pencil::TransmissionZeros) {
+            drop(matrix);
+            let dynamics = project(pencil)?;
+            origin = dynamics.deflated_origin();
+            if origin + dynamics.order() != finite_count {
+                return Err(PoleZeroAnalysisError::TransferExtraction(
+                    "finite mode count mismatch",
+                ));
+            }
+            projection_error = dynamics.projection_error();
+            let (data, groups) = dynamics.into_spectrum();
+            factors = groups;
+            matrix = Matrix::from_dense(data);
+            triangular = Self::diagonal_blocks(&matrix, abort)?.len() == matrix.rows;
+        }
+
+        let mut roots = Vec::with_capacity(finite_count);
+        let mut error = projection_error;
+        if matrix.rows > 0 {
+            let spectrum = self.eigenvalues_from_matrix(&matrix, abort)?;
+            error = error.max(spectrum.evidence.certificate().unwrap().max_backward_error);
+            roots.extend(spectrum.finite);
+        }
         ensure_pole_zero_not_aborted(abort)?;
-        let error =
-            projection_error.max(spectrum.evidence.certificate().unwrap().max_backward_error);
+        let mut factored = Vec::new();
+        for (count, coefficients) in factors {
+            ensure_pole_zero_not_aborted(abort)?;
+            let (values, bound) = self.factor_roots(coefficients, abort)?;
+            error = error.max(bound);
+            for _ in 0..count {
+                factored.extend_from_slice(&values);
+            }
+        }
         if !projection_error.is_finite()
             || !error.is_finite()
             || error > Self::APPROXIMATE_BACKWARD_ERROR_LIMIT
@@ -216,7 +134,16 @@ impl PoleZeroAnalyzer {
                 "finite descriptor certificate is internally inconsistent".to_owned(),
             )
         })?;
-        let mut spectrum = ComputedSpectrum::from_certificate(spectrum.finite, certificate)?;
+        // A triangular projection has already rounded its diagonal
+        // exactly once. An LU correction can only degrade those roots.
+        if !triangular {
+            Self::polish_pencil_roots(g_matrix, c_matrix, &mut roots);
+            self.refine_pencil_pairs(g_matrix, c_matrix, &mut roots, &factored, abort)?;
+        }
+        roots.extend(factored);
+        // Append only the proved zeros. The certificate checks the total.
+        roots.extend(std::iter::repeat_n(Complex64::ZERO, origin));
+        let mut spectrum = ComputedSpectrum::from_certificate(roots, certificate)?;
         if let Some(stable) = asymptotically_stable {
             spectrum.evidence.set_asymptotic_stability(stable);
         }
@@ -261,7 +188,12 @@ impl PoleZeroAnalyzer {
         }
         g_zero.set(n, n, model.d);
 
-        let mut spectrum = match self.generalized_eigenvalues(&g_zero, &c_zero, abort, false) {
+        let spectrum = match self.generalized_eigenvalues(
+            &g_zero,
+            &c_zero,
+            abort,
+            Pencil::TransmissionZeros,
+        ) {
             Err(PoleZeroAnalysisError::IrregularDescriptor { .. }) => {
                 return Err(PoleZeroAnalysisError::TransferExtraction(
                     "transfer numerator is identically zero",
@@ -269,185 +201,44 @@ impl PoleZeroAnalyzer {
             }
             result => result?,
         };
-        Self::polish_pencil_roots(&g_zero, &c_zero, &mut spectrum.finite);
         self.finalize_zero_roots(spectrum, config)
     }
 
-    /// Form the exact real numerator polynomial for a second-order SISO
-    /// state-space model instead of recovering it through a larger Rosenbrock
-    /// pencil. Besides being cheaper, this preserves repeated real zeros: a
-    /// generic QZ solve can split a double root into a small conjugate pair.
+    /// Form det(sI - A) H(s) directly. Each term has three factors in
+    /// units of 2^-1074, counting a missing factor as the number one.
+    /// Rounding the individual products can split a double zero at DC.
     fn state_space_zeros_2x2(
         &self,
         model: &StateSpaceModel,
     ) -> Result<Vec<Complex64>, PoleZeroAnalysisError> {
-        let frequency_scale = model
-            .a
-            .data
-            .iter()
-            .flatten()
-            .map(|value| value.abs())
-            .fold(0.0_f64, Value::max)
-            .max(1.0);
-        let b_scale = model
-            .b
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0_f64, Value::max);
-        let c_scale = model
-            .c
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0_f64, Value::max);
-        let dynamic_log_scale = if b_scale > 0.0 && c_scale > 0.0 {
-            b_scale.ln() + c_scale.ln() - frequency_scale.ln()
-        } else {
-            Value::NEG_INFINITY
-        };
-        let direct_log_scale = if model.d != 0.0 {
-            model.d.abs().ln()
-        } else {
-            Value::NEG_INFINITY
-        };
-        let gain_log_scale = dynamic_log_scale.max(direct_log_scale);
-        if !gain_log_scale.is_finite() {
-            return Err(PoleZeroAnalysisError::TransferExtraction(
-                "transfer numerator is identically zero",
-            ));
-        }
-        let dynamic_weight = if dynamic_log_scale.is_finite() {
-            (dynamic_log_scale - gain_log_scale).exp()
-        } else {
-            0.0
-        };
-        let direct_weight = if direct_log_scale.is_finite() {
-            model.d.signum() * (direct_log_scale - gain_log_scale).exp()
-        } else {
-            0.0
-        };
-
-        let a00 = model.a.get(0, 0) / frequency_scale;
-        let a01 = model.a.get(0, 1) / frequency_scale;
-        let a10 = model.a.get(1, 0) / frequency_scale;
-        let a11 = model.a.get(1, 1) / frequency_scale;
-        let b0 = if b_scale > 0.0 {
-            model.b[0] / b_scale
-        } else {
-            0.0
-        };
-        let b1 = if b_scale > 0.0 {
-            model.b[1] / b_scale
-        } else {
-            0.0
-        };
-        let c0 = if c_scale > 0.0 {
-            model.c[0] / c_scale
-        } else {
-            0.0
-        };
-        let c1 = if c_scale > 0.0 {
-            model.c[1] / c_scale
-        } else {
-            0.0
-        };
-
-        // det(tI-A/f_scale) H(f_scale*t), divided by a common gain scale.
-        let q2_terms = [direct_weight];
-        let q1_terms = [
-            dynamic_weight * c0 * b0,
-            dynamic_weight * c1 * b1,
-            -direct_weight * a00,
-            -direct_weight * a11,
-        ];
-        let q0_terms = [
-            -dynamic_weight * c0 * a11 * b0,
-            dynamic_weight * c0 * a01 * b1,
-            dynamic_weight * c1 * a10 * b0,
-            -dynamic_weight * c1 * a00 * b1,
-            direct_weight * a00 * a11,
-            -direct_weight * a01 * a10,
-        ];
-        let coefficient = |terms: &[Value]| -> Result<(Value, Value), PoleZeroAnalysisError> {
-            if terms.iter().any(|term| !term.is_finite()) {
-                return Err(PoleZeroAnalysisError::TransferExtraction(
-                    "second-order numerator coefficients are non-finite",
-                ));
-            }
-            Ok((
-                terms.iter().sum(),
-                terms.iter().map(|term| term.abs()).sum(),
+        let coefficient = |v| {
+            integer_coefficient(v).ok_or(PoleZeroAnalysisError::TransferExtraction(
+                "second-order numerator coefficients are non-finite",
             ))
         };
-        let (q2, q2_scale) = coefficient(&q2_terms)?;
-        let (q1, q1_scale) = coefficient(&q1_terms)?;
-        let (q0, q0_scale) = coefficient(&q0_terms)?;
-        let coefficient_is_zero = |value: Value, scale: Value| {
-            scale == 0.0 || value.abs() <= 64.0 * Value::EPSILON * scale
-        };
-        let q2_is_zero = coefficient_is_zero(q2, q2_scale);
-        let q1_is_zero = coefficient_is_zero(q1, q1_scale);
-        let q0_is_zero = coefficient_is_zero(q0, q0_scale);
-
-        if q2_is_zero && q1_is_zero && q0_is_zero {
+        let a00 = coefficient(model.a.get(0, 0))?;
+        let a01 = coefficient(model.a.get(0, 1))?;
+        let a10 = coefficient(model.a.get(1, 0))?;
+        let a11 = coefficient(model.a.get(1, 1))?;
+        let b0 = coefficient(model.b[0])?;
+        let b1 = coefficient(model.b[1])?;
+        let c0 = coefficient(model.c[0])?;
+        let c1 = coefficient(model.c[1])?;
+        let d = coefficient(model.d)?;
+        let unit = coefficient(1.0)?;
+        let q2 = &d * &unit * &unit;
+        let q1 = (&c0 * &b0 + &c1 * &b1 - &d * (&a00 + &a11)) * unit;
+        let q0 = c0 * (&a01 * &b1 - &a11 * &b0)
+            + c1 * (&a10 * b0 - &a00 * b1)
+            + d * (a00 * a11 - a01 * a10);
+        if [&q2, &q1, &q0].iter().all(|q| q.sign() == Sign::NoSign) {
             return Err(PoleZeroAnalysisError::TransferExtraction(
                 "transfer numerator is identically zero",
             ));
         }
-        if q2_is_zero && q1_is_zero {
-            return Ok(Vec::new());
-        }
-        if q2_is_zero {
-            let root = (-q0 / q1) * frequency_scale;
-            return root
-                .is_finite()
-                .then(|| vec![Complex64::new(root, 0.0)])
-                .ok_or(PoleZeroAnalysisError::TransferExtraction(
-                    "second-order numerator root is non-finite",
-                ));
-        }
-
-        let polynomial_scale = q2.abs().max(q1.abs()).max(q0.abs());
-        let a = q2 / polynomial_scale;
-        let b = q1 / polynomial_scale;
-        let c = q0 / polynomial_scale;
-        let b_squared = b * b;
-        let four_ac = 4.0 * a * c;
-        let mut discriminant = b_squared - four_ac;
-        let discriminant_error = 32.0 * Value::EPSILON * (b_squared.abs() + four_ac.abs());
-        if discriminant.abs() <= discriminant_error {
-            discriminant = 0.0;
-        }
-
-        let roots_t = if discriminant == 0.0 {
-            let root = -b / (2.0 * a);
-            vec![Complex64::new(root, 0.0), Complex64::new(root, 0.0)]
-        } else if discriminant > 0.0 {
-            let sqrt_discriminant = discriminant.sqrt();
-            let q = -0.5 * (b + sqrt_discriminant.copysign(b));
-            let first = q / a;
-            let second = c / q;
-            vec![Complex64::new(first, 0.0), Complex64::new(second, 0.0)]
-        } else {
-            let real = -b / (2.0 * a);
-            let imaginary = (-discriminant).sqrt() / (2.0 * a.abs());
-            vec![
-                Complex64::new(real, imaginary),
-                Complex64::new(real, -imaginary),
-            ]
-        };
-        let roots = roots_t
-            .into_iter()
-            .map(|root| Complex64::new(root.re * frequency_scale, root.im * frequency_scale))
-            .collect::<Vec<_>>();
-        if roots
-            .iter()
-            .any(|root| !root.re.is_finite() || !root.im.is_finite())
-        {
-            return Err(PoleZeroAnalysisError::TransferExtraction(
-                "second-order numerator roots are non-finite",
-            ));
-        }
-        Ok(roots)
+        quadratic_roots(q2, q1, q0).ok_or(PoleZeroAnalysisError::TransferExtraction(
+            "second-order numerator roots are not representable",
+        ))
     }
 
     pub(in crate::analysis::pole_zero) fn build_voltage_input_transfer_system(
@@ -456,7 +247,11 @@ impl PoleZeroAnalyzer {
         output_vec: &[Value],
     ) -> Option<(PoleZeroAnalyzer, Vec<Value>, Vec<Value>)> {
         if let Some(input_voltage_branch) = config.input_voltage_branch {
-            if input_voltage_branch >= self.num_nodes || output_vec.len() != self.num_nodes {
+            if input_voltage_branch >= self.num_nodes
+                || output_vec.len() != self.num_nodes
+                || !config.input_voltage_gain.is_finite()
+                || config.input_voltage_gain == 0.0
+            {
                 return None;
             }
 
@@ -543,132 +338,37 @@ impl PoleZeroAnalyzer {
             ));
         }
 
-        // Normalize by factors common to both numerator coefficients. This
-        // prevents overflow/underflow and makes polynomial-degree detection
-        // invariant to common descriptor and port-vector scaling.
-        let descriptor_scale = self
-            .g_matrix
-            .data
-            .iter()
-            .chain(&self.c_matrix.data)
-            .flatten()
-            .map(|value| value.abs())
-            .fold(0.0_f64, Value::max);
-        let input_scale = input_vec
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0_f64, Value::max);
-        let output_scale = output_vec
-            .iter()
-            .map(|value| value.abs())
-            .fold(0.0_f64, Value::max);
-        if descriptor_scale == 0.0 || input_scale == 0.0 || output_scale == 0.0 {
-            return Err(PoleZeroAnalysisError::TransferExtraction(
-                "2x2 transfer numerator is identically zero",
-            ));
-        }
-
-        let b1 = input_vec[0] / input_scale;
-        let b2 = input_vec[1] / input_scale;
-        let l1 = output_vec[0] / output_scale;
-        let l2 = output_vec[1] / output_scale;
-
-        let g11 = self.g_matrix.get(0, 0) / descriptor_scale;
-        let g12 = self.g_matrix.get(0, 1) / descriptor_scale;
-        let g21 = self.g_matrix.get(1, 0) / descriptor_scale;
-        let g22 = self.g_matrix.get(1, 1) / descriptor_scale;
-        let c11 = self.c_matrix.get(0, 0) / descriptor_scale;
-        let c12 = self.c_matrix.get(0, 1) / descriptor_scale;
-        let c21 = self.c_matrix.get(1, 0) / descriptor_scale;
-        let c22 = self.c_matrix.get(1, 1) / descriptor_scale;
-
-        // N(s) = L^T * adj(G + sC) * B = a + b*s for 2x2 systems.
-        let a_terms = [l1 * g22 * b1, -l1 * g12 * b2, -l2 * g21 * b1, l2 * g11 * b2];
-        let b_terms = [l1 * c22 * b1, -l1 * c12 * b2, -l2 * c21 * b1, l2 * c11 * b2];
-        let a = a_terms.iter().sum::<Value>();
-        let b = b_terms.iter().sum::<Value>();
-        let a_scale = a_terms.iter().map(|term| term.abs()).sum::<Value>();
-        let b_scale = b_terms.iter().map(|term| term.abs()).sum::<Value>();
-        if !a.is_finite() || !b.is_finite() || !a_scale.is_finite() || !b_scale.is_finite() {
+        // N(s) = lᵀ adj(G+sC) b. Preserve small, nonzero differences
+        // between parallel paths even when another term is much larger.
+        let project = |m: &Matrix| {
+            let b0 = integer_coefficient(input_vec[0])?;
+            let b1 = integer_coefficient(input_vec[1])?;
+            let l0 = integer_coefficient(output_vec[0])?;
+            let l1 = integer_coefficient(output_vec[1])?;
+            Some(
+                l0 * (integer_coefficient(m.get(1, 1))? * &b0
+                    - integer_coefficient(m.get(0, 1))? * &b1)
+                    + l1 * (integer_coefficient(m.get(0, 0))? * b1
+                        - integer_coefficient(m.get(1, 0))? * b0),
+            )
+        };
+        let (Some(a), Some(b)) = (project(&self.g_matrix), project(&self.c_matrix)) else {
             return Err(PoleZeroAnalysisError::TransferExtraction(
                 "2x2 numerator coefficients are non-finite",
             ));
-        }
-
-        let coefficient_is_zero = |value: Value, scale: Value| {
-            scale == 0.0 || value.abs() <= 64.0 * Value::EPSILON * scale
         };
-        let a_is_zero = coefficient_is_zero(a, a_scale);
-        let b_is_zero = coefficient_is_zero(b, b_scale);
-        if a_is_zero && b_is_zero {
-            return Err(PoleZeroAnalysisError::TransferExtraction(
-                "2x2 transfer numerator is identically zero",
-            ));
+        if b.sign() == Sign::NoSign {
+            return if a.sign() == Sign::NoSign {
+                Err(PoleZeroAnalysisError::TransferExtraction(
+                    "2x2 transfer numerator is identically zero",
+                ))
+            } else {
+                Ok(None)
+            };
         }
-        if b_is_zero {
-            return Ok(None);
-        }
-
-        let root = if a_is_zero { 0.0 } else { -a / b };
-        if root.is_finite() {
-            Ok(Some(Complex64::new(root, 0.0)))
-        } else {
-            Err(PoleZeroAnalysisError::TransferExtraction(
-                "2x2 numerator root is non-finite",
-            ))
-        }
-    }
-
-    /// Find zeros.
-    ///
-    /// Uses the Rosenbrock system matrix for SISO transfer numerator extraction:
-    ///
-    /// det([G + s*C, -B; L^T, 0]) = 0
-    ///
-    /// where B is the input excitation vector and L selects a measured voltage
-    /// (including differential references).
-    pub(in crate::analysis::pole_zero) fn find_zeros(
-        &self,
-        config: &PoleZeroConfig,
-        abort: &dyn AbortSignal,
-    ) -> Result<ComputedSpectrum, PoleZeroAnalysisError> {
-        if self.num_nodes == 0 {
-            return Err(PoleZeroAnalysisError::InvalidSystem(
-                "zero extraction requires a non-empty descriptor".to_string(),
-            ));
-        }
-        if self.is_direct_voltage_port_measurement(config) {
-            return ComputedSpectrum::exact(Vec::new(), 0, 0);
-        }
-
-        let (input_vec, output_vec) =
-            self.build_port_vectors(config)
-                .ok_or(PoleZeroAnalysisError::TransferExtraction(
-                    "input or output port is invalid",
-                ))?;
-
-        if config.input_is_current {
-            if let Some(state_space) = self.build_state_space(&input_vec, &output_vec) {
-                return self.zeros_from_state_space(&state_space, config, abort);
-            }
-
-            let zeros = self.numerator_roots_raw(&input_vec, &output_vec, config, abort)?;
-            return self.finalize_zero_roots(zeros, config);
-        }
-
-        let Some((voltage_analyzer, drive_vec, output_ext)) =
-            self.build_voltage_input_transfer_system(config, &output_vec)
-        else {
-            return Err(PoleZeroAnalysisError::TransferExtraction(
-                "voltage input source could not be constructed",
-            ));
-        };
-
-        if let Some(state_space) = voltage_analyzer.build_state_space(&drive_vec, &output_ext) {
-            return voltage_analyzer.zeros_from_state_space(&state_space, config, abort);
-        }
-
-        let zeros = voltage_analyzer.numerator_roots_raw(&drive_vec, &output_ext, config, abort)?;
-        self.finalize_zero_roots(zeros, config)
+        let zero = coefficient_ratio(&-a, &b).ok_or(PoleZeroAnalysisError::TransferExtraction(
+            "2x2 numerator root is not representable",
+        ))?;
+        Ok(Some(Complex64::new(zero, 0.0)))
     }
 }

@@ -26,6 +26,7 @@
 //! ```
 
 use crate::abort_signal::{AbortSignal, NoAbort};
+use crate::numerics::exact_constraints::finite::{self, Pencil};
 use crate::signal_unit::SignalUnit;
 use crate::{Complex64, Value};
 use faer::Mat;
@@ -625,17 +626,6 @@ pub struct PoleZeroConfig {
 }
 
 #[derive(Debug, Clone)]
-struct DescriptorPartition {
-    dynamic: Vec<usize>,
-    algebraic: Vec<usize>,
-    c_dd: Matrix,
-    g_dd: Matrix,
-    g_da: Matrix,
-    g_ad: Matrix,
-    g_aa: Matrix,
-}
-
-#[derive(Debug, Clone)]
 struct StateSpaceModel {
     a: Matrix,
     b: Vec<Value>,
@@ -677,12 +667,6 @@ impl ComputedSpectrum {
             })?;
         Self::from_certificate(finite, certificate)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TriangularKind {
-    Lower,
-    Upper,
 }
 
 impl PoleZeroConfig {
@@ -745,6 +729,7 @@ fn ensure_pole_zero_not_aborted(abort: &dyn AbortSignal) -> Result<(), PoleZeroA
     }
 }
 
+mod factors;
 mod gain;
 mod matrix_ops;
 mod poles;

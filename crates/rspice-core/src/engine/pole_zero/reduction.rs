@@ -74,11 +74,13 @@ impl SparseReduction<'_> {
         }
     }
 
+    /// Return the overall residual and whether eliminating the algebraic
+    /// variables preserved the forcing and output equations exactly.
     pub(super) fn backward_error(
         &self,
         limits: ResourceLimits,
         abort: &dyn AbortSignal,
-    ) -> Result<Value, SimulationError> {
+    ) -> Result<(Value, bool), SimulationError> {
         ResourceLimitError::ensure(
             ResourceKind::ResultValues,
             workspace_floor(self.g.nrows).saturating_add(RESIDUAL_SCRATCH_WORDS),
@@ -86,6 +88,7 @@ impl SparseReduction<'_> {
         )?;
         let states = self.b.len();
         let mut error: Value = 0.0;
+        let mut exact_ports = true;
         for row in 0..self.g.nrows {
             for state in 0..states {
                 // G*T + C*T*A = 0. Only the dynamic identity block of T
@@ -114,7 +117,11 @@ impl SparseReduction<'_> {
                         .map(|(col, c)| (c.im, self.b[self.dynamic_map[col]])),
                 )
                 .chain([(-1.0, self.input[row])]);
-            error = error.max(equation_backward_error(terms, abort)?);
+            let forcing_error = equation_backward_error(terms, abort)?;
+            if self.algebraic_map[row] != usize::MAX {
+                exact_ports &= forcing_error == 0.0;
+            }
+            error = error.max(forcing_error);
         }
         for state in 0..states {
             let terms = self
@@ -123,7 +130,9 @@ impl SparseReduction<'_> {
                 .enumerate()
                 .map(|(row, &weight)| (weight, self.basis(row, state)))
                 .chain([(-1.0, self.output_c[state])]);
-            error = error.max(equation_backward_error(terms, abort)?);
+            let observation_error = equation_backward_error(terms, abort)?;
+            exact_ports &= observation_error == 0.0;
+            error = error.max(observation_error);
         }
         let terms = self
             .output
@@ -131,7 +140,8 @@ impl SparseReduction<'_> {
             .enumerate()
             .map(|(row, &weight)| (weight, self.forcing(row)))
             .chain([(-1.0, self.output_d)]);
-        Ok(error.max(equation_backward_error(terms, abort)?))
+        let direct_error = equation_backward_error(terms, abort)?;
+        Ok((error.max(direct_error), exact_ports && direct_error == 0.0))
     }
 }
 
@@ -280,7 +290,7 @@ mod tests {
                     output_c: &output_c,
                     output_d,
                 };
-                let error = audit.backward_error(limits, &NoAbort).unwrap();
+                let (error, _) = audit.backward_error(limits, &NoAbort).unwrap();
                 if perturbation == 0 {
                     assert!(error < 1e-15, "{exponent}: {error}");
                 } else {
