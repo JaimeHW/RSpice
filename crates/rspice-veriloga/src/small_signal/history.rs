@@ -185,10 +185,12 @@ impl Calls {
                 used[call] = true;
             }
         }
+        let mut products = false;
         for i in (0..used.len()).rev() {
             if used[i] {
-                if matches!(self.cuts[i].0, Cut::Operand | Cut::Product(_)) {
-                    return Err(VmError::NonRationalOperator("dynamic ddx product"));
+                if let Cut::Product(op) = self.cuts[i].0 {
+                    products = true;
+                    used[i - op.operands()..i].fill(true);
                 }
                 for &(source, weight) in &self.feeds[i] {
                     if weight != 0.0 {
@@ -205,6 +207,11 @@ impl Calls {
             && !self.circular.iter().any(|&(call, _)| used[call])
         {
             return Ok(None);
+        }
+        if products {
+            return self
+                .product_history(&used)?
+                .noise_history(statics, place, fixed, count);
         }
         let mut stages = Vec::new();
         let mut index = vec![0; used.len()];

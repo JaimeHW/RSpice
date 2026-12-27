@@ -246,6 +246,162 @@ fn self_check(label: &str, fixture: &Fixture, order: usize) -> SmallSignalDescri
 }
 
 #[test]
+fn dynamic_ddx_products_reduce_to_the_complex_stamp() {
+    for (body, order) in [
+        ("x=ddt(V(a,b)); I(a,b)<+ddx(x*x,V(a,b));", 1),
+        ("x=ddt(V(a,b)); I(a,b)<+ddx(x/(2+x),V(a,b));", 1),
+        ("x=ddt(V(a,b)); y=ddx(x*x,V(a,b)); I(a,b)<+ddt(y);", 2),
+        ("x=V(a,b)+ddt(V(a,b)); I(a,b)<+ddx(x*x,V(a,b));", 1),
+        ("x=V(a,b)+ddt(V(a,b)); I(a,b)<+ddx(x*V(a,b),V(a,b));", 0),
+        ("x=idt(V(a,b),0); I(a,b)<+ddx(x*x,V(a,b));", 2),
+        ("x=V(a,b)+idt(V(a,b),0); I(a,b)<+ddx(x*x,V(a,b));", 2),
+        (
+            "x=V(a,b)+laplace_nd(V(a,b),'{1.0,0.1},'{1.0,0.25}); I(a,b)<+ddx(x*x,V(a,b));",
+            2,
+        ),
+        (
+            "x=laplace_nd(V(a,b),'{1.0},'{1.0,0.25}); y=laplace_nd(V(a,b),'{1.0},'{1.0,0.5}); I(a,b)<+ddx(x*y,V(a,b));",
+            2,
+        ),
+        (
+            "x=laplace_nd(V(a,b),'{1.0},'{1.0,0.25}); I(a,b)<+ddx(x*x,V(a,b));",
+            2,
+        ),
+    ] {
+        self_check(body, &Fixture::two_terminal(body), order);
+    }
+}
+
+#[test]
+fn dynamic_ddx_products_use_the_selected_pz_domain() {
+    let sampled = PzMethod::Sampled {
+        max_frequency_hz: 100.,
+    };
+    let pade = PzMethod::DelayPade {
+        max_frequency_hz: 50.,
+        max_operator_error: 0.003,
+    };
+    for (filter, method) in [
+        ("zi_nd(V(a,b),'{0.75,-0.25},'{1.0,-0.5},1e-3)", sampled),
+        ("absdelay(V(a,b),1e-3)", pade),
+    ] {
+        let source = format!("x={filter}; I(a,b)<+ddx(x*x,V(a,b));");
+        let fixture = Fixture::two_terminal(&source);
+        let mut device = fixture.device(1);
+        let study = device
+            .try_pz_study_descriptor(fixture.bias, method)
+            .unwrap();
+        assert_eq!(study.operators.len(), 1);
+        for frequency in FREQUENCIES {
+            let s = Complex64::new(0., std::f64::consts::TAU * frequency);
+            let u = if method == sampled {
+                (s * 0.001).exp() - 1.
+            } else {
+                s
+            };
+            let expected = if method == sampled {
+                complex_admittance(&mut device, fixture.bias, frequency)
+            } else {
+                let gain = 2. * ((1. - s * 0.0005) / (1. + s * 0.0005)).powu(2);
+                BTreeMap::from([
+                    ((0, 0), gain),
+                    ((0, 1), -gain),
+                    ((1, 0), -gain),
+                    ((1, 1), gain),
+                ])
+            };
+            let actual = circuit(reduce_at(&study.entries, study.state_count, u));
+            assert!(
+                worst_relative_error(&expected, &actual) < TOLERANCE,
+                "{source} at {frequency} Hz: {expected:?} vs {actual:?}"
+            );
+        }
+        assert!(matches!(
+            device.try_small_signal_descriptor(fixture.bias),
+            Err(VmError::NonRationalOperator(_))
+        ));
+    }
+}
+
+#[test]
+fn dynamic_ddx_delayed_noise_keeps_the_cascade() {
+    use rspice_veriloga::vm::TransientNoiseTransfer;
+    let fixture = Fixture::two_terminal(
+        r#"x=absdelay(V(a,b)+white_noise(1,"n"),1e-3); I(a,b)<+ddx(x*x,V(a,b));"#,
+    );
+    let mut device = fixture.device(3);
+    let shaped = device
+        .try_transient_noise_process_realizations(fixture.bias)
+        .unwrap();
+    assert_eq!(shaped.len(), 1);
+    let TransientNoiseTransfer::History(history) = &shaped[0].descriptor else {
+        panic!("missing cascaded history");
+    };
+    let mut trial = history.clone();
+    for step in 1..=5 {
+        let time = f64::from(step) * 0.0005;
+        let mut actual = 0.;
+        trial
+            .evaluate(time, 1., &[], |_, value| actual = value.abs())
+            .unwrap();
+        assert_eq!(actual, if step > 4 { 2. } else { 0. });
+        trial.commit(time, 1.).unwrap();
+    }
+    for frequency in FREQUENCIES {
+        let processes = device
+            .try_noise_processes_at_frequency(fixture.bias, frequency)
+            .unwrap();
+        let expected = processes[0].injections[0].gain;
+        assert!(
+            (expected.norm() - 2.).abs() < TOLERANCE,
+            "{frequency}: {expected:?}"
+        );
+        let actual = history.gains(frequency).unwrap()[0];
+        assert!(
+            (expected - actual).norm() < TOLERANCE,
+            "{frequency}: {expected:?} vs {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn dynamic_ddx_history_preserves_the_physical_wrap_drive() {
+    use rspice_veriloga::vm::TransientNoiseTransfer;
+    let fixture = Fixture::two_terminal(
+        r#"x=idtmod(3*white_noise(1,"n"),0.25,1.0);
+           y=absdelay(V(a,b),1e-3); I(a,b)<+ddx(x*y,V(a,b));"#,
+    );
+    let mut device = fixture.device(3);
+    let shaped = device
+        .try_transient_noise_process_realizations(fixture.bias)
+        .unwrap();
+    let TransientNoiseTransfer::History(history) = &shaped[0].descriptor else {
+        panic!("missing circular history");
+    };
+    assert_eq!(
+        history.circular_inputs().collect::<Vec<_>>(),
+        [(0, Some(3.))]
+    );
+}
+
+#[test]
+fn dynamic_ddx_does_not_drive_one_noise_wrap_with_another() {
+    let fixture = Fixture::two_terminal(
+        r#"x=idtmod(3*white_noise(1,"n"),0.25,1.0);
+           y=idtmod(V(a,b)-0.75,0.25,1.0); I(a,b)<+ddx(x*y,V(a,b));"#,
+    );
+    let mut device = fixture.device(3);
+    assert!(matches!(
+        device.try_transient_noise_process_realizations(fixture.bias),
+        Err(VmError::NonRationalOperator(
+            "ddx product of two circular noise histories"
+        ))
+    ));
+    // The stationary interior still has a rational frequency descriptor.
+    noise_self_check("two circular factors", &fixture, &[2]);
+}
+
+#[test]
 fn laplace_nd_reduces_to_the_complex_stamp() {
     self_check(
         "laplace_nd",

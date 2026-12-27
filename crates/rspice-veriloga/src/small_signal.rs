@@ -36,6 +36,7 @@ use rspice_veriloga_runtime::arithmetic::IdtModOrigin;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod history;
+mod product_chains;
 mod products;
 pub use history::{NoiseHistory, TransientNoiseTransfer};
 pub use products::Product;
@@ -1662,10 +1663,20 @@ struct SiteInput {
     states: BTreeMap<usize, Coefficient>,
 }
 
+/// Cascading a transfer with itself needs another copy of its states.
+/// The original site still identifies the filter or integral at bias.
+type StateSite = (Site, usize);
+
+#[derive(Clone, Default)]
+struct Reach {
+    columns: Vec<DescriptorIndex>,
+    copy: usize,
+}
+
 /// Enter `input`, a value of the columns `reach`, as the input of `site`.
 fn connect<'a>(
-    sites: &'a mut BTreeMap<Site, SiteInput>,
-    site: Site,
+    sites: &'a mut BTreeMap<StateSite, SiteInput>,
+    site: StateSite,
     input: &Form,
     reach: &[DescriptorIndex],
 ) -> Result<&'a SiteInput, VmError> {
@@ -1741,6 +1752,9 @@ impl Calls {
         let mut operators = BTreeMap::new();
         let mut widths = tape.zi_timing.iter();
         for (index, &(cut, class)) in self.cuts.iter().enumerate() {
+            if matches!(cut, Cut::Operand | Cut::Product(_)) {
+                continue;
+            }
             let width = if matches!(cut, Cut::Zi(_)) {
                 let Some(&(call, width, _)) = widths.next() else {
                     return Err(VmError::InvalidInstruction("missing zi transition width"));
@@ -1777,9 +1791,28 @@ impl Calls {
         fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
         method: Option<PzMethod>,
     ) -> Result<SmallSignalDescriptor, VmError> {
+        if self.has_products() {
+            let (calls, copies) = self.product_chains(&place)?;
+            calls.realize_linear(statics, place, fixed, method, &copies)
+        } else {
+            self.realize_linear(statics, place, fixed, method, &[])
+        }
+    }
+
+    fn realize_linear(
+        &self,
+        statics: &[f64],
+        place: impl Fn(usize) -> Option<Place>,
+        fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
+        method: Option<PzMethod>,
+        copies: &[usize],
+    ) -> Result<SmallSignalDescriptor, VmError> {
         // The columns each call's output reaches, directly or through later
         // calls; a call's own column is among them.
-        let mut reach: Vec<Vec<DescriptorIndex>> = vec![Vec::new(); self.cuts.len()];
+        let mut reach = vec![Reach::default(); self.cuts.len()];
+        for (call, &copy) in reach.iter_mut().zip(copies) {
+            call.copy = copy;
+        }
         let insert = |columns: &mut Vec<DescriptorIndex>, column| {
             if let Err(at) = columns.binary_search(&column) {
                 columns.insert(at, column);
@@ -1789,14 +1822,14 @@ impl Calls {
             if value != 0.0
                 && let Some(place) = place(entry)
             {
-                insert(&mut reach[call], place.col);
+                insert(&mut reach[call].columns, place.col);
             }
         }
         for later in (0..self.cuts.len()).rev() {
             for &(earlier, weight) in &self.feeds[later] {
                 if weight != 0.0 {
-                    for column in reach[later].clone() {
-                        insert(&mut reach[earlier], column);
+                    for column in reach[later].columns.clone() {
+                        insert(&mut reach[earlier].columns, column);
                     }
                 }
             }
@@ -1817,22 +1850,25 @@ impl Calls {
     /// pass met another `ddt` site that must cut.
     fn realize_with(
         &self,
-        reach: &[Vec<DescriptorIndex>],
+        reach: &[Reach],
         statics: &[f64],
         place: &impl Fn(usize) -> Option<Place>,
         fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
-        ddt_cuts: &BTreeSet<usize>,
+        ddt_cuts: &BTreeSet<StateSite>,
         method: Option<PzMethod>,
-    ) -> Result<Result<SmallSignalDescriptor, usize>, VmError> {
+    ) -> Result<Result<SmallSignalDescriptor, StateSite>, VmError> {
         // The sites that cut, in a fixed order, so every backend numbers the
         // states alike whatever order its compiled code met them in.
         let mut sites = BTreeMap::new();
         for (&(cut, class), reach) in self.cuts.iter().zip(reach) {
-            if reach.is_empty() {
+            if reach.columns.is_empty() {
                 continue;
             }
+            let copy = reach.copy;
             let site = match cut {
-                Cut::Derivative(slot) if ddt_cuts.contains(&slot) => Site::Ddt(slot),
+                Cut::Derivative(slot) if ddt_cuts.contains(&(Site::Ddt(slot), copy)) => {
+                    Site::Ddt(slot)
+                }
                 Cut::Integral(Some(slot)) => Site::Idt(slot),
                 Cut::Laplace(filter) if !self.realization(class, filter)?.b.is_empty() => {
                     Site::Laplace(filter)
@@ -1847,11 +1883,11 @@ impl Calls {
                 }
                 _ => continue,
             };
-            sites.insert(site, SiteInput::default());
+            sites.insert((site, copy), SiteInput::default());
         }
         let mut states = Vec::new();
         let mut dynamics = Vec::new();
-        for (&site, input) in &mut sites {
+        for (&(site, _), input) in &mut sites {
             match site {
                 Site::Ddt(_) => {
                     let state = states.len();
@@ -1950,7 +1986,7 @@ impl Calls {
 
         let mut outputs: Vec<Form> = Vec::with_capacity(self.cuts.len());
         for (call, &(cut, class)) in self.cuts.iter().enumerate() {
-            if reach[call].is_empty() {
+            if reach[call].columns.is_empty() {
                 outputs.push(Form::default());
                 continue;
             }
@@ -1964,20 +2000,23 @@ impl Calls {
             for &(earlier, weight) in &self.feeds[call] {
                 input = input.plus(&outputs[earlier].clone().scaled(weight));
             }
-            let reach = &reach[call];
+            let copy = reach[call].copy;
+            let reach = &reach[call].columns;
             let output = match cut {
-                Cut::Derivative(slot) if !ddt_cuts.contains(&slot) => {
+                Cut::Derivative(slot) if !ddt_cuts.contains(&(Site::Ddt(slot), copy)) => {
                     if input.carries_s() {
-                        return Ok(Err(slot));
+                        return Ok(Err((Site::Ddt(slot), copy)));
                     }
                     input.times_s()
                 }
                 Cut::Derivative(slot) => {
-                    let state = connect(&mut sites, Site::Ddt(slot), &input, reach)?.rows[0].0;
+                    let state =
+                        connect(&mut sites, (Site::Ddt(slot), copy), &input, reach)?.rows[0].0;
                     Form::state(state, Coefficient { g: 0.0, c: 1.0 })
                 }
                 Cut::Integral(Some(slot)) => {
-                    let state = connect(&mut sites, Site::Idt(slot), &input, reach)?.rows[0].0;
+                    let state =
+                        connect(&mut sites, (Site::Idt(slot), copy), &input, reach)?.rows[0].0;
                     Form::state(state, Coefficient { g: 1.0, c: 0.0 })
                 }
                 Cut::Integral(None) => {
@@ -1993,7 +2032,9 @@ impl Calls {
                     if realization.b.is_empty() {
                         feedthrough
                     } else {
-                        let rows = &connect(&mut sites, Site::Laplace(filter), &input, reach)?.rows;
+                        let rows =
+                            &connect(&mut sites, (Site::Laplace(filter), copy), &input, reach)?
+                                .rows;
                         Form {
                             scalar: Coefficient::default(),
                             states: rows
@@ -2007,7 +2048,8 @@ impl Calls {
                     }
                 }
                 Cut::Zi(filter) if matches!(method, Some(PzMethod::Sampled { .. })) => {
-                    let first = connect(&mut sites, Site::Zi(filter), &input, reach)?.rows[0].0;
+                    let first =
+                        connect(&mut sites, (Site::Zi(filter), copy), &input, reach)?.rows[0].0;
                     let Transfer::Zi(_, zi) = &self.transfers[class] else {
                         return Err(VmError::InvalidInstruction(
                             "a zi cut has no sampled transfer",
@@ -2031,12 +2073,12 @@ impl Calls {
                         input
                     } else {
                         let site = Site::Delay(buffer, delay.to_bits());
-                        let state = connect(&mut sites, site, &input, reach)?.rows[0].0;
+                        let state = connect(&mut sites, (site, copy), &input, reach)?.rows[0].0;
                         Form::state(state, Coefficient { g: 2.0, c: 0.0 }).plus(&input.scaled(-1.0))
                     }
                 }
                 Cut::Operand | Cut::Product(_) => {
-                    return Err(VmError::NonRationalOperator("dynamic ddx product"));
+                    unreachable!("products lowered before realization")
                 }
                 Cut::Zi(_) => return Err(VmError::NonRationalOperator(ZI)),
                 Cut::Delay { .. } => return Err(VmError::NonRationalOperator(ABSDELAY)),
@@ -2057,8 +2099,10 @@ impl Calls {
                 add(place.row, place.col, Coefficient { g: value, c: 0.0 });
             }
         }
+        // Columns of one chain share its output. Separate chains may also
+        // read the same prefix state, with different output coefficients.
         let mut terms: BTreeMap<
-            (usize, usize, u64),
+            ((usize, usize, u64), usize),
             (DescriptorIndex, BTreeMap<usize, Coefficient>),
         > = BTreeMap::new();
         for &(entry, call, value) in &self.entries {
@@ -2068,7 +2112,7 @@ impl Calls {
             let output = &outputs[call];
             add(place.row, place.col, output.scalar.scaled(value));
             let (_, states) = terms
-                .entry(place.key)
+                .entry((place.key, reach[call].copy))
                 .or_insert_with(|| (place.row, BTreeMap::new()));
             for (&state, &term) in &output.states {
                 agree(states, state, term.scaled(value), || {
