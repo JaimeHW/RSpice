@@ -51,7 +51,7 @@ EXPECTED_STAMPS = 20000
 # ABI 27 adds a remainder quotient and a scaled exponential tail.
 # ABI 28 adds tangent products, comparisons and checked readbacks.
 EXPECTED_WASM_JIT_ABI_VERSION = 28
-EXPECTED_ABI_CHECKS = 83
+EXPECTED_ABI_CHECKS = 92
 
 # The page runs on a real clock, so the runner cannot bound it with
 # --virtual-time-budget and read the DOM afterwards: a virtual clock reports a
