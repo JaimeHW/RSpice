@@ -12,7 +12,7 @@ pub struct CanonicalSave {
     current: rspice_project::ProjectFile,
     previous: ProjectSnapshot,
     binding: PersistenceBinding,
-    autosaves_before: Option<u64>,
+    autosaves: Option<project_checkpoint::SavedAutosaves>,
     budget: u64,
 }
 
@@ -55,7 +55,10 @@ impl CanonicalSave {
         require_open_project(view.platform)?;
         require_project_writable(view.model)?;
         let binding = binding.clone();
-        let autosaves_before = crate::time_compat::checked_unix_time_ms().ok();
+        let window = view.platform.project_autosave.window();
+        let autosaves = crate::time_compat::checked_unix_time_ms()
+            .ok()
+            .map(|before| project_checkpoint::SavedAutosaves { before, window });
         let budget = project_checkpoint::budget_bytes(view.model);
         let previous = lifecycle.accepted_snapshot()?;
         drop_dead_references(state);
@@ -73,7 +76,7 @@ impl CanonicalSave {
             current: capture_snapshot(state, SnapshotContent::Current)?.file,
             previous,
             binding,
-            autosaves_before,
+            autosaves,
             budget,
         }))
     }
@@ -112,7 +115,7 @@ impl CanonicalSave {
             Some(path),
             Some(path),
             replaced,
-            self.autosaves_before,
+            self.autosaves,
             self.budget,
         )
         .err();

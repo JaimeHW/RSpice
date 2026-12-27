@@ -171,7 +171,12 @@ pub(crate) fn reset_for_new_project(state: &mut AppState) {
 /// Take the project another window, or another tab of this browser, holds
 /// for writing all the same.
 pub(crate) fn open_anyway(state: &mut AppState) -> bool {
-    project_lifecycle::open_anyway(state)
+    let opened = project_lifecycle::open_anyway(state);
+    if opened {
+        // A project open read-only is not looked at for recovered work.
+        autosave::start_recovered_work_search(&state.model, &mut state.platform, None);
+    }
+    opened
 }
 
 /// Close the open project, after resetting what the features kept of it.
@@ -755,11 +760,20 @@ pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Co
             let when = rspice_app_state::time_compat::local_stamp(found.autosave.created_unix_ms());
             match restore_checkpoint_in_place(state, *found.project) {
                 Ok(()) => {
+                    autosave::recovered_work_kept(&mut state.platform, found.autosave);
                     state.prompt(format!(
                         "Kept the changes recovered from {when}; save to keep them in the project file."
                     ));
                 }
-                Err(error) => state.report_failure("Recovered changes not kept", error),
+                Err(error) => {
+                    state.report_failure("Recovered changes not kept", error);
+                    // The autosave still holds them, so they are offered again.
+                    autosave::start_recovered_work_search(
+                        &state.model,
+                        &mut state.platform,
+                        Some(ctx),
+                    );
+                }
             }
         }
         RecoveredWorkAnswer::OpenSaved(found) => state.prompt(format!(

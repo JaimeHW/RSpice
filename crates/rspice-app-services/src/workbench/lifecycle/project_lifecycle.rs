@@ -2114,6 +2114,7 @@ fn adopt_successful_save(
             state.model,
             previous_path.as_deref(),
             replaced.as_ref(),
+            state.platform.project_autosave.window(),
         )
     {
         state.model.report_warning(

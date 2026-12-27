@@ -162,9 +162,8 @@ fn crashed_session_making(label: &str, asked: &[&str]) -> (PathBuf, usize) {
     assert_eq!(autosaves, 1, "the crashed session left its autosave");
     let mut opened = RSpiceApp::test_instance();
     assert!(opened.state.load_project_from_path(&folder.join(PROJECT)));
-    // This open looks for recovered work on a thread of its own and pins the
-    // autosave it finds, which rewrites the autosave's record. Let it finish,
-    // so the open a test makes next is the only one reading that record.
+    // This open looks for recovered work on a thread of its own. Let it
+    // finish, so the open a test makes next is the only one reading it.
     frames_until(&offscreen(), &mut opened, |app| {
         !app.state.platform.project_autosave.busy()
     });
@@ -690,6 +689,108 @@ fn finished_run() -> rspice_app_state::state::SimulationRun {
     run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
         .expect("the run's provenance is sealed");
     run
+}
+
+/// Paint until the search an open began has ended.
+fn searched(ctx: &egui::Context, app: &mut RSpiceApp) {
+    frames_until(ctx, app, |app| !app.state.platform.project_autosave.busy());
+}
+
+/// Let the autosave interval pass and wait for the autosave it writes.
+fn autosave_now(ctx: &egui::Context, app: &mut RSpiceApp) {
+    let before = app.state.platform.project_autosave.written().to_vec();
+    app.state.platform.project_autosave.arm_due();
+    frames_until(ctx, app, |app| {
+        let written = app.state.platform.project_autosave.written();
+        !written.is_empty() && written != before
+    });
+}
+
+/// A run's results go into the project file as they arrive. The unsaved edits
+/// of a session that ends after that are still offered back: only a save of
+/// the design leaves its autosave behind.
+#[test]
+fn an_autosave_is_offered_after_a_run_was_written_to_the_project_file() {
+    let folder = unique_temp_dir("autosave-then-run");
+    let file = folder.join(PROJECT);
+    let ctx = offscreen();
+    let mut crashed = RSpiceApp::test_instance();
+    assert!(crashed.state.save_project_to_path(&file));
+    edit(&mut crashed, 7);
+    let edited = parts(&crashed);
+    autosave_now(&ctx, &mut crashed);
+    let autosaved = std::fs::read(&file).expect("the project file");
+    std::thread::sleep(Duration::from_millis(20));
+    crashed
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .push(finished_run());
+    assert!(
+        rspice_app_services::workbench::lifecycle::project_lifecycle::keep_results_now(
+            &mut crashed.state
+        )
+        .expect("the results are written")
+    );
+    assert_ne!(std::fs::read(&file).expect("the project file"), autosaved);
+    drop(crashed);
+
+    let (mut app, ctx, asked) = open_after_crash(&folder);
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&asked, "Keep the recovered changes"),
+    );
+    assert_eq!(parts(&app), edited);
+    // Kept, it is this session's unsaved work: giving it up removes it.
+    assert!(app.state.close_project_discard(
+        rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination::EmptyWorkbench
+    ));
+    assert_eq!(autosaves_beside(&file), 0);
+}
+
+/// Two windows with unsaved changes to one project keep an autosave each: the
+/// second is not asked about the first one's while the first runs, neither
+/// replaces the other's, and a save in one removes only its own.
+#[test]
+fn two_windows_on_one_project_keep_their_own_autosaves() {
+    let folder = unique_temp_dir("autosave-two-windows");
+    let file = folder.join(PROJECT);
+    let ctx = offscreen();
+    let mut first = RSpiceApp::test_instance();
+    assert!(first.state.save_project_to_path(&file));
+    edit(&mut first, 3);
+    autosave_now(&ctx, &mut first);
+
+    let mut second = RSpiceApp::test_instance();
+    assert!(second.state.load_project_from_path(&file));
+    searched(&ctx, &mut second);
+    assert!(second.state.platform.project_autosave.offer.is_none());
+    assert!(crate::workbench::app_state::services_access::open_anyway(
+        &mut second.state
+    ));
+    searched(&ctx, &mut second);
+    assert!(second.state.platform.project_autosave.offer.is_none());
+
+    edit(&mut second, 5);
+    autosave_now(&ctx, &mut second);
+    edit(&mut first, 7);
+    autosave_now(&ctx, &mut first);
+    assert_eq!(autosaves_beside(&file), 2);
+    assert!(second.state.save_project_to_path(&file));
+    assert_eq!(autosaves_beside(&file), 1);
+    assert_eq!(
+        list(&first.state.model)
+            .expect("listed")
+            .checkpoints
+            .iter()
+            .find(|checkpoint| checkpoint.reason() == ProjectCheckpointReason::Autosave)
+            .expect("its autosave")
+            .checkpoint_id(),
+        first.state.platform.project_autosave.written()[0].checkpoint_id()
+    );
 }
 
 /// Exiting while a simulation runs asks once, unsaved work or not: it names

@@ -5,8 +5,8 @@
 //! holds, not only the one in front. An interval in which the work did not
 //! change writes nothing, since the newest autosave already holds it, and
 //! deciding so reads only stamps. Opening it, or starting with it, looks for
-//! an autosave another session left that is newer than the file and differs
-//! from it, and asks once what to do with it.
+//! an autosave a session that ended left, made over the design the file still
+//! holds and different from it, and asks what to do with it.
 //!
 //! The browser does the same with a project saved to a file or to the
 //! browser's own storage: its autosave is kept in the browser's durable
@@ -155,6 +155,10 @@ fn spawn_task_into<T: 'static>(
 pub struct AutosaveWritten {
     pub summary: ProjectCheckpointSummary,
     pub runs_given_up: bool,
+    /// This window as its writer, which keeps it from being read as left by
+    /// a crash.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub writer: Option<std::sync::Arc<project_checkpoint::AutosaveWriter>>,
 }
 
 /// The open project's autosave: the timer, the checkpoint being written off
@@ -168,9 +172,13 @@ pub struct ProjectAutosave {
     /// The autosave being written on a background thread, or in a browser
     /// task.
     writing: Option<Slot<Result<AutosaveWritten, String>>>,
-    /// The autosaves this process wrote. Never offered back to it as
-    /// recovered work, and removed when it lets the project go.
+    /// The autosaves this process wrote, or took the recovered work of.
+    /// Never offered back to it as recovered work, replaced by the next one
+    /// it writes, and removed when it lets the project go.
     written: Vec<ProjectCheckpointSummary>,
+    /// This window as the writer of [`Self::written`] on the desktop.
+    #[cfg(not(target_arch = "wasm32"))]
+    writer: Option<std::sync::Arc<project_checkpoint::AutosaveWriter>>,
     /// The saved project they were written over. A save after them removed
     /// them, or left them older than the file, where no start offers them.
     written_over: Option<u64>,
@@ -241,6 +249,21 @@ impl ProjectAutosave {
         &self.written
     }
 
+    /// Let go of the autosaves this process wrote without removing them.
+    fn let_go(&mut self) {
+        self.written.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.writer = None;
+        }
+    }
+
+    /// The window this process writes its autosaves as, once it wrote one.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn window(&self) -> Option<uuid::Uuid> {
+        self.writer.as_ref().map(|writer| writer.id())
+    }
+
     /// The key of the autosave record in the browser's records that holds
     /// the working project `stamp` names: the newest this process wrote,
     /// while no newer one is being written over it.
@@ -255,9 +278,8 @@ impl ProjectAutosave {
     }
 }
 
-/// An autosave of the open project newer than its file and different from
-/// it, as an open or a start found it: read back and verified, with what it
-/// changes.
+/// An autosave of the open project with work its file does not hold, as an
+/// open or a start found it: read back and verified, with what it changes.
 #[derive(Debug, Clone)]
 pub struct RecoveredWork {
     pub project_id: String,
@@ -282,7 +304,7 @@ pub fn project_autosave_tick(state: &mut dyn LifecycleSourceMut, ctx: &Context) 
     let saved = project_lifecycle::accepted_generation(parts.platform);
     let autosave = &mut parts.platform.project_autosave;
     if autosave.written_over.is_some_and(|over| over != saved) {
-        autosave.written.clear();
+        autosave.let_go();
         autosave.written_over = None;
         autosave.written_stamp = None;
         autosave.written_model_edit = None;
@@ -369,16 +391,19 @@ fn start_writing(
                 .map(|written| AutosaveWritten {
                     summary: written.summary,
                     runs_given_up: written.gave_way,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    writer: None,
                 })
         }));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let capture = project_checkpoint::capture(parts, ProjectCheckpointReason::Autosave)?;
+        let capture = capture_autosave(parts)?;
         Ok(spawn_into(ctx, move || {
             capture.publish().map(|created| AutosaveWritten {
                 summary: created.summary,
                 runs_given_up: false,
+                writer: created.writer,
             })
         }))
     }
@@ -386,9 +411,36 @@ fn start_writing(
     Err("this browser keeps no records".to_owned())
 }
 
+/// An autosave of the open project read off the model, made over the design
+/// its file holds, by this window, in place of the ones it wrote before.
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_autosave(
+    parts: &LifecycleParts<'_>,
+) -> Result<project_checkpoint::CheckpointCapture, String> {
+    let autosave = &parts.platform.project_autosave;
+    let origin = project_checkpoint::AutosaveOrigin {
+        saved_design: saved_design(parts.platform),
+        writer: autosave.writer.clone(),
+        superseded: autosave.written.clone(),
+    };
+    project_checkpoint::capture(parts, ProjectCheckpointReason::Autosave)
+        .map(|capture| capture.from_window(origin))
+}
+
+/// The design the open project's file holds: everything but its results,
+/// which are written to it as they arrive.
+#[cfg(not(target_arch = "wasm32"))]
+fn saved_design(platform: &PlatformState) -> Option<crate::product::ContentDigest> {
+    let accepted = platform.project_lifecycle.accepted()?;
+    accepted
+        .fingerprints()
+        .ok()
+        .map(|fingerprints| fingerprints.saved_content_digest())
+}
+
 /// The save of the open project its browser autosaves are written over: the
-/// generation its binding accepted. The desktop dates its autosaves against
-/// the file instead.
+/// generation its binding accepted. The desktop records the saved design
+/// instead.
 fn saved_generation(platform: &PlatformState) -> Option<u64> {
     platform
         .browser_project_binding_receipt
@@ -470,11 +522,14 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
     autosave.failing = result.is_err();
     let stamp = autosave.writing_stamp.take();
     let model_edit = autosave.writing_model_edit.take();
-    match result.map(|written| written.summary) {
-        Ok(summary) => {
-            // Retention keeps only the newest autosave.
-            autosave.written.clear();
-            autosave.written.push(summary);
+    match result {
+        Ok(written) => {
+            // It replaced the ones written before it.
+            autosave.written = vec![written.summary];
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                autosave.writer = written.writer;
+            }
             autosave.written_over = Some(saved);
             autosave.written_stamp = stamp;
             autosave.written_model_edit = model_edit;
@@ -545,31 +600,42 @@ pub fn at_exit(state: &mut dyn LifecycleSourceMut, answered: bool) {
     {
         // The newest autosave already holds the work: it is kept for the
         // next start as it is.
-        parts.platform.project_autosave.written.clear();
+        parts.platform.project_autosave.let_go();
         return;
     }
-    match project_checkpoint::capture(parts, ProjectCheckpointReason::Autosave)
-        .and_then(project_checkpoint::CheckpointCapture::publish)
+    // Where this fails, the last autosave written on time is what the next
+    // start offers.
+    if let Err(error) =
+        capture_autosave(parts).and_then(project_checkpoint::CheckpointCapture::publish)
     {
-        // Retention kept only this one, the newest autosave.
-        Ok(_) => parts.platform.project_autosave.written.clear(),
-        // The last autosave written on time is what the next start offers.
-        Err(error) => {
-            log::warn!("the unsaved work was not autosaved at exit: {error}");
-            parts.platform.project_autosave.written.clear();
-        }
+        log::warn!("the unsaved work was not autosaved at exit: {error}");
     }
+    parts.platform.project_autosave.let_go();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn remove_own_autosaves(platform: &mut PlatformState) {
     remove_autosaves(std::mem::take(&mut platform.project_autosave.written));
+    platform.project_autosave.let_go();
 }
 
-/// Look for recovered work for the project just opened or reopened at start,
-/// on a background thread: its newest autosave, if another session wrote it
-/// after the project file and it holds something the file does not. A
-/// project without a file has nowhere such an autosave is kept.
+/// The reader took the recovered work `autosave` holds into the open project:
+/// it is this session's unsaved work from now on, so the next autosave
+/// replaces that one, and saving or giving up the work removes it. The
+/// browser keeps it until a save.
+pub fn recovered_work_kept(platform: &mut PlatformState, autosave: ProjectCheckpointSummary) {
+    if durable_records::browser_records().is_none() {
+        let saved = project_lifecycle::accepted_generation(platform);
+        platform.project_autosave.written.push(autosave);
+        platform.project_autosave.written_over = Some(saved);
+    }
+}
+
+/// Look for recovered work for the project just opened, reopened at start or
+/// taken for writing, on a background thread: the newest autosave a session
+/// that has ended made over the design the file holds, when it holds
+/// something the file does not. A project without a file has nowhere such an
+/// autosave is kept, and one open read-only cannot take it back.
 pub fn start_recovered_work_search(
     model: &Model,
     platform: &mut PlatformState,
@@ -681,10 +747,14 @@ async fn find_recovered_work_in(
 /// thread.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_native_search(model: &Model, platform: &mut PlatformState, ctx: Option<&Context>) {
-    let autosave = &mut platform.project_autosave;
+    if model.safe_mode.project_read_only() {
+        return;
+    }
     let Some(path) = model.workspace.content.project.path.clone() else {
         return;
     };
+    let design = saved_design(platform);
+    let autosave = &mut platform.project_autosave;
     let Ok(listing) = project_checkpoint::listing(model) else {
         return;
     };
@@ -696,7 +766,7 @@ fn start_native_search(model: &Model, platform: &mut PlatformState, ctx: Option<
     let project_id = model.workspace.content.project.id().to_string();
     let project_name = model.workspace.content.project.name().to_owned();
     autosave.search = Some(spawn_into(ctx, move || {
-        find_recovered_work(&listing, &path, &own).map(|found| {
+        find_recovered_work(&listing, &path, design, &own).map(|found| {
             found.map(|(autosave, project, differences)| RecoveredWork {
                 project_id,
                 project_name,
@@ -728,13 +798,15 @@ pub fn take_recovered_work(model: &mut Model, platform: &mut PlatformState) {
     }
 }
 
-/// The project's newest autosave that this process did not write, when it is
-/// newer than the project file at `path` and differs from it: read back and
-/// verified, with the documents the saved project differs in.
+/// The project's newest autosave that this process did not write and whose
+/// window has ended, made over `design`, which the project file at `path`
+/// holds, and different from it: read back and verified, with the documents
+/// the saved project differs in.
 #[cfg(not(target_arch = "wasm32"))]
 fn find_recovered_work(
     listing: &project_checkpoint::CheckpointListing,
     path: &std::path::Path,
+    design: Option<crate::product::ContentDigest>,
     own: &[uuid::Uuid],
 ) -> Result<
     Option<(
@@ -744,38 +816,44 @@ fn find_recovered_work(
     )>,
     String,
 > {
-    let catalog = listing.list()?;
-    let Some(newest) = catalog.checkpoints.into_iter().find(|checkpoint| {
+    let mut left = listing.list()?.checkpoints;
+    left.retain(|checkpoint| {
         checkpoint.reason() == ProjectCheckpointReason::Autosave
             && !own.contains(&checkpoint.checkpoint_id())
-    }) else {
-        return Ok(None);
-    };
-    let saved_at = std::fs::metadata(path)
+            && !checkpoint.writer_is_running()
+    });
+    let written_at = std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         });
-    if newest.created_unix_ms() <= saved_at {
+    // Only a save of the design leaves an autosave behind. A run or a plot
+    // written to the file since does not, and a file not written since holds
+    // the design the autosave was made over whatever its record says.
+    left.retain(|checkpoint| {
+        checkpoint.created_unix_ms() > written_at
+            || (design.is_some() && checkpoint.saved_design() == design)
+    });
+    if left.is_empty() {
         return Ok(None);
     }
-    let recovered = project_checkpoint::load(&newest)?;
     let saved = crate::io::load_project_file(path)
         .map_err(|error| format!("the project file could not be read: {error}"))?;
-    let differences = project_checkpoint::differences_between(&saved, &recovered)?;
-    if differences.is_empty() {
-        return Ok(None);
+    let mut unread = None;
+    for autosave in left {
+        match project_checkpoint::load(&autosave) {
+            Ok(recovered) => {
+                let differences = project_checkpoint::differences_between(&saved, &recovered)?;
+                if !differences.is_empty() {
+                    return Ok(Some((autosave, recovered, differences)));
+                }
+            }
+            Err(error) => unread = unread.or(Some(error)),
+        }
     }
-    // Kept until the project is saved, whatever the reader answers: the
-    // autosaves this session writes would otherwise replace it.
-    if !newest.pinned()
-        && let Err(error) = project_checkpoint::pin(&newest)
-    {
-        log::warn!("the recovered autosave was not kept from retention: {error}");
-    }
-    Ok(Some((newest, recovered, differences)))
+    unread.map_or(Ok(None), Err)
 }
 
 /// An open of the project file at `path` failed: look beside it, on a
