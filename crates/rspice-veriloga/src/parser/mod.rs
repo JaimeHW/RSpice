@@ -44,6 +44,7 @@ struct AnsiPortContext {
     discipline: Option<SmolStr>,
     signedness: Signedness,
     range: Option<VectorRange>,
+    inner: Vec<VectorRange>,
     net_type: Option<PortNetType>,
     nettype: Option<TypeRef>,
 }
@@ -1166,10 +1167,15 @@ impl<'a> Parser<'a> {
                         self.parse_port_type_and_discipline(direction)?
                     };
                     let (signedness, range) = self.parse_port_shape(net_type, span)?;
+                    let inner =
+                        self.port_packed_dimensions(module, discipline.is_some(), net_type)?;
                     attributes.extend(self.parse_attributes()?);
 
                     let name: SmolStr = self.expect_identifier("port name")?.into();
                     let dimensions = self.port_dimensions(&name, discipline.is_some(), net_type)?;
+                    if !inner.is_empty() {
+                        module.packed_rows.insert(name.clone(), inner.clone());
+                    }
                     module.ports.push(Port {
                         name: name.clone(),
                         span,
@@ -1194,6 +1200,7 @@ impl<'a> Parser<'a> {
                         discipline,
                         signedness,
                         range,
+                        inner,
                         net_type,
                         nettype,
                     });
@@ -1209,6 +1216,11 @@ impl<'a> Parser<'a> {
                     // discipline, and vector shape of the preceding declared
                     // port.
                     if let Some(context) = &ansi_context {
+                        if !context.inner.is_empty() {
+                            module
+                                .packed_rows
+                                .insert(name.clone(), context.inner.clone());
+                        }
                         let dimensions = self.port_dimensions(
                             &name,
                             context.discipline.is_some(),
@@ -1377,7 +1389,7 @@ impl<'a> Parser<'a> {
                 module.digital_nets.push(net);
             }
             TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
-                let (mut decl, dimensions) = self.parse_port_declaration()?;
+                let (mut decl, dimensions) = self.parse_port_declaration(module)?;
                 decl.attributes.splice(0..0, attributes.iter().cloned());
                 Self::expand_port_net_type(module, &mut decl, dimensions);
                 module.port_declarations.push(decl);
@@ -2051,6 +2063,7 @@ impl<'a> Parser<'a> {
     /// Parse port declaration: `input/output/inout [discipline] names;`
     fn parse_port_declaration(
         &mut self,
+        module: &mut Module,
     ) -> Result<(PortDeclaration, Vec<Vec<ArrayDimension>>), ParseError> {
         let start = self.current_span();
         let direction = match self.current().kind {
@@ -2078,6 +2091,7 @@ impl<'a> Parser<'a> {
 
         // IEEE 1364-2005 section 12.3.3: `input [signed] [range] names;`
         let (signedness, range) = self.parse_port_shape(net_type, start)?;
+        let inner = self.port_packed_dimensions(module, discipline.is_some(), net_type)?;
         // Cadence's placement of a port's attributes, after its type.
         let attributes = self.parse_attributes()?;
 
@@ -2088,6 +2102,9 @@ impl<'a> Parser<'a> {
         loop {
             let name: SmolStr = self.expect_identifier("port name")?.into();
             dimensions.push(self.port_dimensions(&name, discipline.is_some(), net_type)?);
+            if !inner.is_empty() {
+                module.packed_rows.insert(name.clone(), inner.clone());
+            }
             initializers.extend(self.parse_port_initializer(direction, net_type, &name)?);
             names.push(name);
             if !self.match_token(TokenKind::Comma) {
@@ -2287,6 +2304,34 @@ impl<'a> Parser<'a> {
             )
     }
 
+    fn port_packed_dimensions(
+        &mut self,
+        module: &Module,
+        disciplined: bool,
+        ty: Option<PortNetType>,
+    ) -> Result<Vec<VectorRange>, ParseError> {
+        if self.language != SourceLanguage::SystemVerilog || !self.check(TokenKind::LBracket) {
+            return Ok(Vec::new());
+        }
+        if disciplined
+            || matches!(
+                ty,
+                Some(
+                    PortNetType::Real
+                        | PortNetType::Wreal(_)
+                        | PortNetType::Integer
+                        | PortNetType::Time
+                        | PortNetType::Nettype
+                )
+            )
+        {
+            return Err(self.error(ParseErrorKind::SvRefused(
+                "packed port dimensions require an integral vector type".into(),
+            )));
+        }
+        self.parse_inner_packed_range(Some(module))
+    }
+
     /// Unpacked dimensions belong to the individual declared name. Only
     /// the packed element type carries over to the next ANSI declarator.
     fn port_dimensions(
@@ -2353,7 +2398,12 @@ impl<'a> Parser<'a> {
         declaration: &mut PortDeclaration,
         dimensions: impl IntoIterator<Item = Vec<ArrayDimension>> + AsRef<[Vec<ArrayDimension>]>,
     ) {
-        if dimensions.as_ref().iter().any(|d| !d.is_empty()) {
+        if dimensions.as_ref().iter().any(|d| !d.is_empty())
+            || declaration
+                .names
+                .first()
+                .is_some_and(|name| module.packed_rows.contains_key(name))
+        {
             // An implicit net normally needs no declaration. Retain its
             // dimensions on the same digital item as for an explicit wire.
             declaration

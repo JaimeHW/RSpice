@@ -3,6 +3,53 @@
 use super::*;
 
 #[test]
+fn packed_port_axes_inherit_and_specialize_without_leaking_unpacked_dimensions() {
+    for decl in [
+        "module leaf #(parameter int W=2) (input [2:0][1:0][W-1:0] a,b, output logic [0:2][1:0][W-1:0] y);",
+        "module leaf #(parameter int W=2) (a,b,y); input [2:0][1:0][W-1:0] a,b; output logic [0:2][1:0][W-1:0] y;",
+    ] {
+        let src = format!(
+            "{decl}
+            localparam int AXES=$dimensions(a);
+            logic [7:0] facts={{AXES==3,$left(a)==2,$right(b)==0,$left(y)==0,
+               $left(b,3)==4,$size(y,3)==W,$bits(a[0])==10,$bits(y)==30}};
+            always_comb y=a^b;
+            endmodule
+            module top; logic [29:0] a,b,y; leaf #(.W(5)) dut(.*); endmodule"
+        );
+        let plan = compile(&src).unwrap();
+        assert_eq!(initial(&plan, "dut.facts"), "11111111");
+        for name in ["a", "b", "y", "dut.y"] {
+            assert_eq!(signal(&plan, name).width, 30);
+        }
+    }
+}
+
+#[test]
+fn implicit_packed_ports_check_total_width_and_legacy_mode() {
+    let child = "module leaf(input logic [0:1][7:4] a); endmodule";
+    compile(&format!(
+        "{child} module top;logic [7:0] a;leaf u(.a);endmodule"
+    ))
+    .unwrap();
+    for decl in ["logic [3:0] a;", "logic [1:0][7:0] a;", "logic [3:0] a[2];"] {
+        let src = format!("{child} module top;{decl} leaf u(.a);endmodule");
+        assert!(compile(&src).is_err(), "{decl}");
+    }
+    let legacy = "module top(input wire [0:1][7:4] a); endmodule";
+    assert!(
+        VerilogACompiler::default()
+            .prepare_testbench_roots(
+                &[("legacy.v".into(), legacy.into())],
+                SourceLanguage::Verilog2005,
+                None
+            )
+            .and_then(|unit| unit.compile(Some("top")))
+            .is_err()
+    );
+}
+
+#[test]
 fn specialized_array_net_ports_collapse_or_alias_corresponding_words() {
     for binding in ["p", ".p(p)", ".p", ".*"] {
         let source = |bounds: &str| {

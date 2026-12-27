@@ -142,6 +142,18 @@ pub(super) fn flatten(
             );
         }
     }
+    // A typed port and its corresponding storage declaration must see the
+    // same specialized width. Keep individual axes on the source template.
+    for port in &mut module.port_declarations {
+        if let Some(shape) = port.names.first().and_then(|name| shapes.get(name))
+            && let Some(range) = &mut port.range
+        {
+            let outer = shape.axes[0];
+            let width = outer.range.width() * outer.stride;
+            range.msb = integer(i64::from(width) - 1, range.span);
+            range.lsb = integer(0, range.span);
+        }
+    }
     Ok(shapes)
 }
 

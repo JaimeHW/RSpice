@@ -354,7 +354,7 @@ impl Parser<'_> {
 
     // Keep the existing two-dimensional standalone Verilog extension.
     // SystemVerilog allows more axes, and mixing packed and unpacked data.
-    fn parse_inner_packed_range(
+    pub(super) fn parse_inner_packed_range(
         &mut self,
         module: Option<&Module>,
     ) -> Result<Vec<VectorRange>, ParseError> {
