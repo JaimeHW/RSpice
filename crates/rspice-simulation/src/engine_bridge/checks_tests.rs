@@ -387,6 +387,87 @@ fn a_transient_carries_the_source_map_of_its_hdl_traces() {
     assert_eq!(events.hdl_sources, expected);
 }
 
+/// The left bound of each vector is its high bit, including an ascending
+/// port and a descending .ESAVE variable. Only SV adds a numeric coding.
+#[test]
+fn sv_word_sign_and_order_survive_the_worker_and_retained_result() {
+    use crate::runner::worker_contract::WorkerSimulationResult;
+    use rspice_results::analysis_payload::AnalysisResultPayload;
+    use rspice_results::events::WordCoding::{TwosComplement, Unsigned, Unstated};
+
+    let directory = std::env::temp_dir().join(format!("rspice-sv-words-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    for (extension, port, inner) in [("sv", TwosComplement, Unsigned), ("v", Unstated, Unstated)] {
+        let path = directory.join(format!("words.{extension}"));
+        std::fs::write(
+            &path,
+            "`timescale 1ns/1ps\nmodule words(output reg signed [0:2] q);\n\
+             reg [5:4] inner;\n\
+             initial begin q = 3'b001; inner = 2'b01; #3 q = 3'b110; inner = 2'b10; end\n\
+             endmodule\n",
+        )
+        .unwrap();
+        let deck = format!(
+            "* words\n.hdl \"{}\"\nx1 a b c words\nra a 0 1k\nrb b 0 1k\nrc c 0 1k\n\
+             .esave x1.inner\n.tran 1n 6n\n.end\n",
+            path.display().to_string().replace('\\', "/")
+        );
+        let native = EngineBridge::new()
+            .run(
+                &AnalysisConfig::Transient(TransientAnalysisConfig {
+                    stop_time: 6e-9,
+                    step_time: 1e-9,
+                    ..TransientAnalysisConfig::default()
+                }),
+                &deck,
+            )
+            .expect("a transient");
+        let wire =
+            serde_json::to_string(&WorkerSimulationResult::try_from(native.clone()).unwrap())
+                .unwrap();
+        assert_eq!(wire.contains("\"coding\""), extension == "sv");
+        let worker =
+            SimulationResult::from(serde_json::from_str::<WorkerSimulationResult>(&wire).unwrap());
+        for result in [native, worker] {
+            let analysis =
+                crate::result_conversion::convert(result, AnalysisType::Transient, "words", || 0.0);
+            let Some(AnalysisResultPayload::TransientEvents {
+                digital_buses,
+                digital_traces,
+                ..
+            }) = analysis.result_payload
+            else {
+                panic!("the word traces are retained");
+            };
+            assert_eq!(digital_buses.len(), 2, "{digital_buses:?}");
+            let bus = |name: &str| {
+                digital_buses
+                    .iter()
+                    .find(|bus| bus.name.eq_ignore_ascii_case(name))
+                    .unwrap_or_else(|| panic!("missing {name} in {digital_buses:?}"))
+            };
+            let (q, data) = (bus("x1.q"), bus("x1.inner"));
+            assert_eq!((q.msb, q.lsb, q.coding), (0, 2, port));
+            assert_eq!(q.members, ["A", "B", "C"]);
+            assert_eq!((data.msb, data.lsb, data.coding), (5, 4, inner));
+            assert_eq!(data.members, ["x1.inner[5]", "x1.inner[4]"]);
+            let last = |name: &String| {
+                digital_traces
+                    .iter()
+                    .find(|trace| trace.node_name == *name)
+                    .unwrap()
+                    .points
+                    .last()
+                    .unwrap()
+                    .value_code
+            };
+            assert_eq!(q.members.iter().map(last).collect::<Vec<_>>(), [1, 1, 0]);
+            assert_eq!(data.members.iter().map(last).collect::<Vec<_>>(), [1, 0]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// A testbench that ends on `$fatal` keeps the task that ended it and the
 /// source map of its traces through the browser worker's contract, as JSON,
 /// and both reach the retained result: the finish in its checks, the map in

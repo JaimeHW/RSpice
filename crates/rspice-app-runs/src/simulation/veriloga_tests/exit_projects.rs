@@ -684,7 +684,7 @@ impl Drawing {
 
 /// Save `state` as a project file, as File > Save writes it, then open that
 /// file into a fresh session, as File > Open reads it.
-fn save_and_reopen(state: &RunTestHost, name: &str) -> RunTestHost {
+pub(super) fn save_and_reopen(state: &RunTestHost, name: &str) -> RunTestHost {
     let directory = std::env::temp_dir().join(format!("rspice-exit-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("a scratch directory");
     let path = directory.join(format!("{name}.rspice"));

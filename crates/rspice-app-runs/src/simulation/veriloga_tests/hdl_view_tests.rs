@@ -320,8 +320,17 @@ fn bus_design() -> RunTestHost {
 /// [`bus_design`] with the bus between the two pins declared as
 /// `declaration`.
 fn bus_design_declared(declaration: &str) -> RunTestHost {
+    bus_design_with_counter(declaration, ViewType::Verilog, "count.v", COUNT)
+}
+
+fn bus_design_with_counter(
+    declaration: &str,
+    view: ViewType,
+    root: &str,
+    source: &str,
+) -> RunTestHost {
     let mut state = RunTestHost::default();
-    let count = add_source_cell(&mut state, "count", ViewType::Verilog, "count.v", COUNT);
+    let count = add_source_cell(&mut state, "count", view, root, source);
     let moded = add_source_cell(
         &mut state,
         "moded",
@@ -812,6 +821,7 @@ fn a_bus_between_discrete_vector_pins_runs_as_its_deck_twin() {
         }
     }
     // The bus is the net the two ports meet on, named as the net is.
+    assert!(buses.iter().all(|bus| bus.coding.is_unstated()));
     assert_eq!(
         buses
             .iter()
@@ -820,6 +830,35 @@ fn a_bus_between_discrete_vector_pins_runs_as_its_deck_twin() {
         [("MODE", 1, 0, vec!["MODE#1".to_owned(), "MODE#0".to_owned()])],
         "one bus over both bits, most significant first"
     );
+}
+
+#[test]
+fn sv_word_keeps_its_sign_and_declared_high_bit_on_a_reopened_bus() {
+    const SOURCE: &str = "`timescale 1ns/1ps\nmodule count(output logic signed [1:0] mode);\n\
+        initial mode = 0;\n    always #5 mode = mode + 2'd1;\nendmodule\n";
+    let state = bus_design_with_counter("m[0:1]", ViewType::SystemVerilog, "count.sv", SOURCE);
+    let reopened = super::exit_projects::save_and_reopen(&state, "sv_word");
+    let modules = [
+        ("count", "count.sv", SOURCE),
+        ("moded", "moded.vams", MODED),
+    ];
+    let before = run_against_twin(state, &modules);
+    let after = run_against_twin(reopened, &modules);
+    assert_eq!(before.buses, after.buses);
+    assert_eq!(before.events, after.events);
+    let [bus] = after.buses.as_slice() else {
+        panic!("one bus on the drawing: {:?}", after.buses);
+    };
+    assert_eq!(
+        bus.coding,
+        rspice_results::events::WordCoding::TwosComplement
+    );
+    assert_eq!((bus.msb, bus.lsb), (0, 1));
+    assert_eq!(bus.members, ["M#0", "M#1"]);
+    // The signed counter's -2 (10) is still two physical bits. The
+    // Verilog-AMS load reads the high bit on M#0 as an extra 2 mS.
+    let p = after.traces.iter().find(|trace| trace.node == "P").unwrap();
+    assert!((p.at(13e-9) - 0.25).abs() < 1e-6);
 }
 
 /// A bus joins the vector pins it is drawn to by width, bit for bit in the
