@@ -325,24 +325,34 @@ impl IgbtLaw {
                 .map_or(default, |(_, value)| *value)
         };
         let positive = |key: &str, value: Value| {
-            if value > 0.0 {
+            if value.is_finite() && value > 0.0 {
                 Ok(value)
             } else {
                 Err(SimulationError::Circuit(format!(
-                    "{owner}: an IGBT's {key} must be positive"
+                    "{owner}: an IGBT's {key} must be finite and positive"
                 )))
             }
         };
+        let multiplier = positive(
+            "M/MULT",
+            instance_param(instance_params, &["M", "MULT"]).unwrap_or(1.0),
+        )?;
         let square_metres = 1e4;
         let area_m2 = instance_param(instance_params, &["AREA"]).unwrap_or(read("AREA", 1e-5));
-        let area = positive("area", area_m2)? * square_metres;
-        let overlap_area = positive("Agd", read("AGD", 5e-6))? * square_metres;
+        let area = positive("area", area_m2 * square_metres)?;
+        let overlap_area = positive("Agd", read("AGD", 5e-6) * square_metres)?;
         if overlap_area >= area {
             return Err(SimulationError::Circuit(format!(
                 "{owner}: an IGBT's Agd must be less than its area"
             )));
         }
-        let base_width = positive("WB", read("WB", 9e-5))? * 100.0;
+        let gate_capacitance = read("CGS", 1.24e-8) * (area - overlap_area);
+        if !gate_capacitance.is_finite() {
+            return Err(SimulationError::Circuit(format!(
+                "{owner}: an IGBT's area-scaled CGS must be finite"
+            )));
+        }
+        let base_width = positive("WB", read("WB", 9e-5) * 100.0)?;
         let doping = positive("NB", read("NB", 2e14))?;
         let lifetime = positive("Tau", read("TAU", 7.1e-6))?;
         let electron_mobility = positive("MUN", read("MUN", 1500.0))?;
@@ -350,14 +360,20 @@ impl IgbtLaw {
         let triode_factor = positive("KF", read("KF", 1.0))?;
         let subthreshold = positive("subthres", read("SUBTHRES", 0.02))?;
         let breakdown_factor = positive("BVF", read("BVF", 1.0))?;
-        let kelvin = instance_param(instance_params, &["TEMP"])
-            .map_or(ambient_kelvin, crate::constants::celsius_to_kelvin);
-        let nominal = crate::constants::celsius_to_kelvin(read("TNOM", 27.0));
+        let kelvin = positive(
+            "TEMP (K)",
+            instance_param(instance_params, &["TEMP"])
+                .map_or(ambient_kelvin, crate::constants::celsius_to_kelvin),
+        )?;
+        let nominal = positive(
+            "TNOM (K)",
+            crate::constants::celsius_to_kelvin(read("TNOM", 27.0)),
+        )?;
         let thermal_voltage = BOLTZMANN_OVER_CHARGE * kelvin;
         let ambipolar_diffusivity = 2.0 * thermal_voltage * electron_mobility * hole_mobility
             / (electron_mobility + hole_mobility);
         let diffusion_length = (ambipolar_diffusivity * lifetime).sqrt();
-        let emitter_saturation = positive("Jsne", read("JSNE", 6.5e-13))? * area;
+        let emitter_saturation = positive("Jsne", read("JSNE", 6.5e-13) * area)?;
         let saturation_scale = ELECTRON_CHARGE * area * diffusion_length * INTRINSIC_DENSITY
             / lifetime
             * INTRINSIC_DENSITY
@@ -369,7 +385,7 @@ impl IgbtLaw {
             } else {
                 1.0
             },
-            multiplier: instance_param(instance_params, &["M", "MULT"]).unwrap_or(1.0),
+            multiplier,
             area,
             drain_area: area - overlap_area,
             base_width,
@@ -378,7 +394,7 @@ impl IgbtLaw {
             electron_mobility,
             hole_mobility,
             emitter_saturation,
-            transconductance: positive("KP", read("KP", 0.38))? * (kelvin / nominal).powf(-1.5),
+            transconductance: positive("KP", read("KP", 0.38) * (kelvin / nominal).powf(-1.5))?,
             triode_factor,
             transverse_field: read("THETA", 0.02),
             threshold: read("VT", 4.7) - 1e-3 * (kelvin - nominal),
@@ -386,8 +402,8 @@ impl IgbtLaw {
             subthreshold,
             breakdown: breakdown_factor * 5.34e13 * doping.powf(-0.75),
             breakdown_exponent: positive("BVN", read("BVN", 4.0))?,
-            gate_capacitance: read("CGS", 1.24e-8) * (area - overlap_area),
-            overlap_oxide: positive("Coxd", read("COXD", 3.5e-8))? * overlap_area,
+            gate_capacitance,
+            overlap_oxide: positive("Coxd", read("COXD", 3.5e-8) * overlap_area)?,
             overlap_area,
             thermal_voltage,
             diffusion_length,
@@ -1006,5 +1022,14 @@ mod tests {
         let refusal = IgbtLaw::from_card("Z1", &card(&[("AGD", 1.0)]), &[], 300.15)
             .expect_err("an overlap larger than the die");
         assert!(refusal.to_string().contains("Agd"), "{refusal}");
+        for (name, value) in [("M", -1.0), ("MULT", 0.0), ("TEMP", -273.15)] {
+            let error =
+                IgbtLaw::from_card("Z1", &card(&[]), &[(name.into(), value)], 300.15).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        for (name, value) in [("TNOM", -300.0), ("WB", f64::MAX), ("CGS", f64::INFINITY)] {
+            let error = IgbtLaw::from_card("Z1", &card(&[(name, value)]), &[], 300.15).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
     }
 }
