@@ -1530,6 +1530,57 @@ mod tests {
     }
 
     #[test]
+    fn systemverilog_pwm_and_sar_publish_only_the_selected_module_with_its_dependencies() {
+        use rspice_app_runs::simulation::veriloga_tests::test_support::{PWM_SV, PWM_SVH, SAR8_SV};
+
+        for (module, source) in [("pwm", PWM_SV), ("sar8", SAR8_SV)] {
+            let mut h = harness();
+            let editor = &mut h.state.source_editing.veriloga;
+            let root = PickedSource {
+                name: format!("{module}.sv"),
+                contents: source.to_owned(),
+                folder: None,
+            };
+            let mut files = vec![root];
+            if module == "pwm" {
+                let revision = h.model.library_manager.revision();
+                let sources = h.model.workspace.content.project_sources.clone();
+                import_dropped_veriloga_sources(&h.model, editor, files.clone()).unwrap();
+                let error = publish_veriloga_import(&mut h.model, editor).err().unwrap();
+                assert!(error.contains("width.svh"), "{error}");
+                assert_eq!(h.model.library_manager.revision(), revision);
+                assert_eq!(h.model.workspace.content.project_sources, sources);
+                close_veriloga_import_form(editor);
+                files.push(PickedSource {
+                    name: "width.svh".into(),
+                    contents: PWM_SVH.into(),
+                    folder: None,
+                });
+            }
+            import_dropped_veriloga_sources(&h.model, editor, files).unwrap();
+            let form = editor.import_form.as_mut().unwrap();
+            assert!(form.chosen.iter().any(|name| name == module));
+            form.chosen = vec![module.to_owned()];
+            let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+            assert_eq!(first.view, "systemverilog");
+            assert_eq!(first.cell, module);
+            let library = h.model.library_manager.get_library(&first.library).unwrap();
+            assert!(library.get_cell("unused").is_none());
+            let saved = h
+                .model
+                .workspace
+                .content
+                .project_sources
+                .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+                .unwrap();
+            assert_eq!(saved.root().content(), source);
+            if module == "pwm" {
+                assert_eq!(saved.file_content("width.svh"), Some(PWM_SVH));
+            }
+        }
+    }
+
+    #[test]
     fn systemverilog_import_retains_typed_register_declarations() {
         for source in [
             "module dff(input logic clk, d, output logic q); always @(posedge clk) q <= d; endmodule",

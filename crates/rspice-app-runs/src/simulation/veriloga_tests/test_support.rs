@@ -8,6 +8,25 @@ use crate::state::{
     ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
 };
 
+pub const SAR8_SV: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../rspice-cli/tests/fixtures/cli_release/sar8_ff.sv"
+));
+
+pub const PWM_SVH: &str = "`define DUTY_WIDTH 2\n";
+pub const PWM_SV: &str = r#"`timescale 1ns/1ps
+`include "width.svh"
+module unused; endmodule
+module pwm #(parameter integer WIDTH = `DUTY_WIDTH) (
+    input logic clk, rst, input logic [WIDTH-1:0] duty, output logic gate);
+  logic [WIDTH-1:0] count;
+  always_ff @(posedge clk)
+    if (rst) count <= '0;
+    else count <= count + 1'b1;
+  always_comb gate = !rst && (count < duty);
+endmodule
+"#;
+
 pub fn standalone_connection_authority()
 -> rspice_simulation::model_sources::SealedModelLibraryVerilogAAuthority {
     standalone_connection_authority_with_directive(".va \"rules.vams\" UI_CONNECTIONS\n")
