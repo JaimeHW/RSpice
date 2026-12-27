@@ -11906,7 +11906,7 @@ impl SemanticAnalyzer {
         let overloaded = |expr: &Expression| {
             matches!(expr, Expression::Call(call) if matches!(
                 (call.name.as_str(), call.args.len()), ("abs", 1) | ("min" | "max", 2)
-            ) && !analyzer.is_some_and(|a| a.user_function_for_call(call).is_some()))
+            ) && analyzer.is_none_or(|a| a.user_function_for_call(call).is_none()))
         };
         if !matches!(
             expr,
