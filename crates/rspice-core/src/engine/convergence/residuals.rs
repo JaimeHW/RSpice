@@ -565,21 +565,19 @@ impl Engine {
         }
     }
 
-    fn operating_point_rounding_point(circuit: &CircuitData, solution: &[Value]) -> Vec<Value> {
-        // Electrical voltage differences still carry representational error
-        // (notably in stiff resistors). Thermal/delay states were evaluated
-        // directly and must not reintroduce the discarded J*x companion floor.
-        solution
-            .iter()
-            .enumerate()
-            .map(|(index, &value)| {
-                if circuit.is_non_electrical_state_matrix_index(index) {
-                    0.0
-                } else {
-                    value
-                }
-            })
-            .collect()
+    fn operating_point_rounding_point<'a>(
+        circuit: &CircuitData,
+        solution: &'a [Value],
+    ) -> std::borrow::Cow<'a, [Value]> {
+        // Only thermal and delay states lose the J*x rounding floor. Most
+        // transient residual checks can use the electrical solution in place.
+        let mut point = std::borrow::Cow::Borrowed(solution);
+        for &node in &circuit.non_electrical_state_nodes {
+            if (1..=solution.len()).contains(&node) {
+                point.to_mut()[node - 1] = 0.0;
+            }
+        }
+        point
     }
 
     /// Check the complete installed system after a risky bias correction.
@@ -2022,6 +2020,18 @@ mod indirect_tolerance_tests {
 #[cfg(test)]
 mod physical_bias_tests {
     use super::*;
+
+    #[test]
+    fn residual_rounding_borrows_electrical_unknowns_and_masks_only_private_states() {
+        let mut circuit = CircuitData::new();
+        let solution = [2., 3., 4.];
+        let point = Engine::operating_point_rounding_point(&circuit, &solution);
+        assert!(std::ptr::eq(point.as_ptr(), solution.as_ptr()));
+        circuit.non_electrical_state_nodes.extend([0, 2, 4]);
+        let point = Engine::operating_point_rounding_point(&circuit, &solution);
+        assert_eq!(point.as_ref(), [2., 0., 4.]);
+        assert_eq!(solution, [2., 3., 4.]);
+    }
 
     #[test]
     fn physical_probe_rejects_perturbed_currents_and_constraints_and_preserves_live_stamps() {
