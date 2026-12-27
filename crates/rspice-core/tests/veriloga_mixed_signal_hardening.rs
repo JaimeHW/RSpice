@@ -1008,6 +1008,51 @@ fn a_mixed_checkpoint_restores_self_scheduled_events_without_initial_replay() {
     assert_mixed_persisted_restart(&divider_deck(&model, 200), "qdiv");
 }
 
+/// A register read directly by an analog equation has no XSPICE converter.
+/// The 1 ns edge enters the two-step lookahead immediately before the seam.
+#[test]
+fn a_mixed_checkpoint_restores_the_approach_to_an_internal_digital_edge() {
+    let model = ModelFile::new(
+        "internal_edge",
+        r#"`timescale 1ns/1ps
+module edge_drive(q);
+  inout q; electrical q;
+  reg drv=0;
+  initial begin #1 drv=1; #1 drv=0; end
+  analog V(q)<+drv;
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* direct digital read\n.va \"{}\" edge_drive\nX1 q edge_drive\nR1 q 0 1k\n.end\n",
+        model.deck_path()
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let (stop, step) = (3.9e-9, 131e-12);
+    let (whole, saved) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[0.8e-9],
+            &NoAbort,
+        )
+        .unwrap();
+    let checkpoint = &saved[0].checkpoint;
+    assert!(checkpoint.time < 1e-9);
+    let seam = whole
+        .time
+        .iter()
+        .position(|&t| t == checkpoint.time)
+        .unwrap();
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(&deck, checkpoint, stop, step, &NoAbort)
+        .unwrap();
+    assert_eq!(resumed.time, whole.time[seam..]);
+    assert_eq!(resumed.voltages[0], whole.voltages[0][seam..]);
+}
+
 /// A checkpoint on a D/A edge resumes onto the edge's completion.
 ///
 /// `qdiv` flips at 105 ns, so the checkpoint is the edge's own accepted point,

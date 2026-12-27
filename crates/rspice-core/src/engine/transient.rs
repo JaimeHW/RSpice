@@ -7857,11 +7857,11 @@ impl Engine {
             checkpoint
                 .inject(&mut circuit)
                 .map_err(SimulationError::Circuit)?;
-            // The first resumed step needs the restored queue's head, which
-            // is independent of the breakpoints requested by model bodies.
+            // The first resumed step needs the restored HDL and XSPICE
+            // queue heads, including a mixed module with no code model.
             // Recollecting activations replaces the temporary schedule, so
             // merge the accepted model requests back into that schedule.
-            if circuit.has_xspice_event_driven_devices() {
+            if circuit.has_event_driven_boundaries() {
                 Self::collect_xspice_runtime_breakpoints(
                     &mut circuit,
                     &mut breakpoints,
