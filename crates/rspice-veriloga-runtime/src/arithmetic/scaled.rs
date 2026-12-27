@@ -229,7 +229,7 @@ impl ScaledValue {
         }
     }
 
-    pub(super) fn scaled(value: f64, exponent: i64) -> Self {
+    pub(crate) fn scaled(value: f64, exponent: i64) -> Self {
         let (value, exponent) = Self { value, exponent }.normalized();
         if value == 0.0 || !value.is_finite() {
             return Self::new(value);

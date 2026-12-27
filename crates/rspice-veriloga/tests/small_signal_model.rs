@@ -623,6 +623,12 @@ fn nested_transfers_keep_range_and_cancellation_to_the_final_entry() {
             1e-306 / (TAU * TAU),
             -10. / TAU,
         ),
+        (
+            "1e200*zi_nd(V(a),{1,-1},{1},1)",
+            1e-200,
+            0.5 * TAU * TAU * 1e-200,
+            TAU,
+        ),
         ("1e-308*ddt(V(a))", 1e308, 0., TAU),
         ("1e-320*idt(V(a),0)", 1e-320, 0., -1. / TAU),
         (

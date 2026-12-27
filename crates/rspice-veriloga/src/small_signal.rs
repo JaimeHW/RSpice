@@ -444,8 +444,7 @@ impl Transfer {
                     })
             }
             Self::Zi(id, filter) => filter
-                .frequency_response_rectangular(frequency_hz)
-                .map(|(re, im)| Phasor::new(re, im))
+                .frequency_response_scaled(frequency_hz)
                 .map_err(|error| VmError::InvalidNumericResult(format!("zi filter {id}: {error}"))),
             Self::Delay(delay) => {
                 rspice_veriloga_runtime::polynomial::delay_response_scaled(frequency_hz, *delay)

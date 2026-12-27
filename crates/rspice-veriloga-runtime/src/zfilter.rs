@@ -551,6 +551,26 @@ impl ZiFilter {
         &self,
         frequency_hz: f64,
     ) -> Result<(f64, f64), ZiFilterError> {
+        self.validate_frequency(frequency_hz)?;
+        let (num, den, period, _) = self.definition();
+        crate::polynomial::unit_circle_polynomial_ratio(num, den, frequency_hz, period)
+            .map(|[real, imaginary]| (real, imaginary))
+            .map_err(|error| arithmetic_error(error, "Zi frequency response", false))
+    }
+
+    /// Keep both sampled response components until the final injection.
+    #[doc(hidden)]
+    pub fn frequency_response_scaled(
+        &self,
+        frequency_hz: f64,
+    ) -> Result<crate::arithmetic::Phasor, ZiFilterError> {
+        self.validate_frequency(frequency_hz)?;
+        let (num, den, period, _) = self.definition();
+        crate::polynomial::scaled_circle_ratio(num, den, frequency_hz, period)
+            .map_err(|error| arithmetic_error(error, "Zi frequency response", false))
+    }
+
+    fn validate_frequency(&self, frequency_hz: f64) -> Result<(), ZiFilterError> {
         self.validate_integrity()?;
         if !self.definition_frozen {
             return Err(ZiFilterError::InvalidEvaluation(
@@ -562,10 +582,7 @@ impl ZiFilter {
                 "frequency must be finite and nonnegative, got {frequency_hz}"
             )));
         }
-        let (num, den, period, _) = self.definition();
-        crate::polynomial::unit_circle_polynomial_ratio(num, den, frequency_hz, period)
-            .map(|[real, imaginary]| (real, imaginary))
-            .map_err(|error| arithmetic_error(error, "Zi frequency response", false))
+        Ok(())
     }
 
     /// Instantaneous feedthrough b0/a0, used by an exact transient Jacobian
@@ -1627,6 +1644,26 @@ mod tests {
                 .to_bits(),
             1
         );
+    }
+
+    #[test]
+    fn kept_sampled_components_recover_after_a_later_gain() {
+        let diff = ZiFilter::new(vec![1., -1.], vec![1.], 1.).unwrap();
+        let tau = std::f64::consts::TAU;
+        for frequency in [1e-170, 1e-200, 1e-280] {
+            let value = diff
+                .frequency_response_scaled(frequency)
+                .unwrap()
+                .finish(1. / frequency);
+            assert!((value.re / (0.5 * tau * tau * frequency) - 1.).abs() < 1e-14);
+            assert!((value.im / tau - 1.).abs() < 1e-14);
+        }
+        let axes = ZiFilter::new(vec![1e-250], vec![1e250], 1.).unwrap();
+        let scaled = axes.frequency_response_scaled(0.25).unwrap().finish(1e250);
+        assert!((scaled.re / 1e-250 - 1.).abs() < 1e-14);
+        assert_eq!(scaled.im, 0.);
+        let pole = ZiFilter::new(vec![1.], vec![1., -1.], 1.).unwrap();
+        assert!(pole.frequency_response_scaled(0.).is_err());
     }
 
     #[test]

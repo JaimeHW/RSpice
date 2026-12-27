@@ -1,8 +1,8 @@
 //! Certified recovery with exact centers and outward dyadic error radii.
 use super::{
-    ArithmeticError, BigMagnitude, Dyadic, SmallExact, exact_complex_product,
+    ArithmeticError, BigMagnitude, Dyadic, Phasor, ScaledValue, SmallExact, exact_complex_product,
     has_dyadic_root_factor, reduced_product_phase, rotate_exact, scaled_exact_ratio_to_f64,
-    small_finite, trim_coefficients, unit_circle_polynomial_ratio,
+    scaled_polynomial_ratio, small_finite, trim_coefficients,
 };
 fn zero() -> Dyadic {
     Dyadic::from_small(SmallExact::ZERO)
@@ -487,7 +487,8 @@ fn try_precision(
     zeros: [bool; 2],
     curvature: &[Dyadic; 2],
     full_taylor: bool,
-) -> Result<Option<[f64; 2]>, ArithmeticError> {
+    retain_range: bool,
+) -> Result<Option<Phasor>, ArithmeticError> {
     let [cosine, sine] = sin_cos_half_angle(offset, p)?;
     if !less_equal(&power_of_two(-1), &cosine.value)? {
         return Ok(None);
@@ -594,23 +595,57 @@ fn try_precision(
     let b = dr.multiply(&dr)?.add(&di.multiply(&di)?)?;
     let ar = nr.multiply(&dr)?.add(&ni.multiply(&di)?)?;
     let ai = ni.multiply(&dr)?.add(&nr.multiply(&di)?.negated())?;
-    let mut result = [0.0; 2];
+    let mut result = [ScaledValue::new(0.); 2];
     let bits = (-offset.exponent) as u32;
     let odd_mod4 = ((offset.value.rem_euclid(4)
         + i128::from(quarter) * (1_i128 << (bits - 2).min(2)))
         % 4) as u8;
     for (i, a) in [ar, ai].iter().enumerate() {
-        match certify_component(a, &ea, &b, &eb, zeros[i], &|target| {
-            component_equals(n, d, bits, odd_mod4, i, target)
+        // Move both ends of the certified enclosure by the same power
+        // of two. Equality tests must still use the physical component.
+        let shift = if retain_range && !zeros[i] {
+            if a.magnitude.is_zero() || b.magnitude.is_zero() {
+                return Ok(None);
+            }
+            leading_exponent(a)
+                .checked_sub(leading_exponent(&b))
+                .ok_or(ArithmeticError::MantissaBounds)?
+        } else {
+            0
+        };
+        let normalized;
+        let (center, error) = if shift == 0 {
+            (a, &ea)
+        } else {
+            normalized = (scale(a.clone(), -shift)?, scale(ea.clone(), -shift)?);
+            (&normalized.0, &normalized.1)
+        };
+        match certify_component(center, error, &b, &eb, zeros[i], &|target| {
+            component_equals(n, d, bits, odd_mod4, i, &scale(target.clone(), shift)?)
         })? {
-            ComponentResult::Value(v) => result[i] = v,
+            ComponentResult::Value(v) => {
+                result[i] = if shift == 0 {
+                    ScaledValue::new(v)
+                } else {
+                    ScaledValue::scaled(v, i64::from(shift))
+                }
+            }
             ComponentResult::Failure(e) => return Err(e),
             ComponentResult::Retry => return Ok(None),
         }
     }
-    Ok(Some(result))
+    Ok(Some(Phasor {
+        re: result[0],
+        im: result[1],
+    }))
 }
-pub(super) fn recover(n: &[f64], d: &[f64], f: f64, p: f64) -> Result<[f64; 2], ArithmeticError> {
+pub(super) fn recover(
+    n: &[f64],
+    d: &[f64],
+    f: f64,
+    p: f64,
+    retain_range: bool,
+) -> Result<Phasor, ArithmeticError> {
     if n.iter().chain(d).chain([&f, &p]).any(|v| !v.is_finite()) {
         return Err(ArithmeticError::NonFiniteTerm);
     }
@@ -621,16 +656,22 @@ pub(super) fn recover(n: &[f64], d: &[f64], f: f64, p: f64) -> Result<[f64; 2], 
     }
     let (quarter, offset, bits) = reduced_product_phase(f, p);
     if offset.value == 0 {
-        return unit_circle_polynomial_ratio(n, d, f, p);
+        let argument = match quarter {
+            0 => [1., 0.],
+            1 => [0., -1.],
+            2 => [-1., 0.],
+            _ => [0., 1.],
+        };
+        return scaled_polynomial_ratio(n, d, argument.map(small_finite));
     }
     if has_dyadic_root_factor(d, bits)? {
         return Err(ArithmeticError::ZeroDenominator);
     }
     if n.iter().all(|&v| v == 0.0) {
-        return Ok([0.0, 0.0]);
+        return Ok(Phasor::new(0., 0.));
     }
     if has_dyadic_root_factor(n, bits)? {
-        return Ok([0.0, 0.0]);
+        return Ok(Phasor::new(0., 0.));
     }
     let zeros = component_zeros(n, d, bits)?;
     let curvature = [curvature_bound(n)?, curvature_bound(d)?];
@@ -645,13 +686,23 @@ pub(super) fn recover(n: &[f64], d: &[f64], f: f64, p: f64) -> Result<[f64; 2], 
             zeros,
             &curvature,
             precision > 128 && higher_derivatives,
+            retain_range,
         )? {
             return Ok(value);
         }
         if precision == 128
             && higher_derivatives
-            && let Some(value) =
-                try_precision(n, d, quarter, offset, precision, zeros, &curvature, true)?
+            && let Some(value) = try_precision(
+                n,
+                d,
+                quarter,
+                offset,
+                precision,
+                zeros,
+                &curvature,
+                true,
+                retain_range,
+            )?
         {
             return Ok(value);
         }

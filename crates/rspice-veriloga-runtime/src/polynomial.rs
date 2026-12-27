@@ -139,6 +139,23 @@ pub fn unit_circle_polynomial_ratio(
     recover_ratio(n, d, f, p)
 }
 
+/// Keep a sampled-filter gain scaled only when the ordinary response
+/// reaches a binary64 range boundary. Poles retain their diagnostics.
+pub(crate) fn scaled_circle_ratio(
+    n: &[f64],
+    d: &[f64],
+    f: f64,
+    p: f64,
+) -> Result<Phasor, ArithmeticError> {
+    match unit_circle_polynomial_ratio(n, d, f, p) {
+        Ok([re, im]) if !re.is_subnormal() && !im.is_subnormal() => Ok(Phasor::new(re, im)),
+        Ok(_) | Err(ArithmeticError::Overflow { .. } | ArithmeticError::Underflow) => {
+            recovery::recover(n, d, f, p, true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn axis_ratio(
     numerator: &[f64],
     denominator: &[f64],
@@ -183,7 +200,7 @@ fn recover_ratio(n: &[f64], d: &[f64], f: f64, p: f64) -> Result<[f64; 2], Arith
     if let Some(result) = reduce_polynomial_ratio(n, d, f, p) {
         return result;
     }
-    recovery::recover(n, d, f, p)
+    recovery::recover(n, d, f, p, false).map(|value| [value.re.binary64(), value.im.binary64()])
 }
 
 fn exact_complex_product(a: &[Dyadic; 2], b: &[Dyadic; 2]) -> Result<[Dyadic; 2], ArithmeticError> {
