@@ -167,7 +167,7 @@ pub(crate) fn parameter_override_literal(
     constants::override_literal(declaration, source, time_scale)
 }
 
-pub(crate) use constants::ElaborationDependencies;
+pub(crate) use constants::{ElaborationDependencies, integer_assignment_constant};
 
 /// Each function of `functions` that the constant expressions `roots` call,
 /// directly or through another function (IEEE 1364-2005 section 10.4.5), with

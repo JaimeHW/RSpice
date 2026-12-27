@@ -11,19 +11,28 @@
 //! A Laplace filter is built once, from numbers, so a coefficient must be
 //! fixed for the instance. `fp` is: the only assignment that reaches the call
 //! runs on every evaluation and reads nothing but parameters. The analyzer
-//! walks the analog block in order, so it keeps, for each such variable, the
-//! expression of parameters it holds; any other write forgets it. A
-//! coefficient that reads the variable reads that expression instead.
+//! walks the analog block in order and remembers the number stored in
+//! each such variable plus the parameters it depends on. Any other write
+//! forgets it.
 
 use super::*;
+use crate::canonical_ir::digital_lower;
+use crate::numeric_literal::NumericLiteralValue;
+use std::sync::Arc;
+
+pub(super) struct StoredValue {
+    literal: Expression,
+    sources: Vec<Arc<Expression>>,
+}
 
 impl SemanticAnalyzer {
-    /// Note what an assignment leaves in a scalar variable: the parameter
-    /// expression it holds, when the assignment runs unconditionally and its
-    /// value reads only parameters and such variables; otherwise nothing.
+    /// Substitute the value *after* storage conversion. An integer rounds
+    /// a real assignment, while a real assigned `3/2` holds 1.0, so dividing
+    /// it again by 2 produces 0.5. Inlining the RHS would lose both rules.
     pub(super) fn note_parameter_only_assignment(
         &mut self,
         target: &SmolStr,
+        target_type: ValueType,
         value: &Expression,
         scalar: bool,
     ) {
@@ -33,29 +42,53 @@ impl SemanticAnalyzer {
             && self.inline_stack.is_empty()
             && self.assignment_events.event_depth == 0
             && !self.in_analog_initial;
-        match unconditional
-            .then(|| self.parameter_only_value(value))
-            .flatten()
-        {
-            Some((expression, _)) => {
-                self.parameter_only_values
-                    .insert(target.clone(), expression);
-            }
-            None => {
-                self.parameter_only_values.remove(target);
-            }
+        let stored = unconditional.then(|| {
+            let (sources, folded) = self.parameter_only_value(value, target_type)?;
+            let span = value.span();
+            let literal = match target_type {
+                ValueType::Integer => exact_integer_expression(folded as i64, span),
+                ValueType::Real => Expression::Number(NumberLit {
+                    value: folded,
+                    raw: SmolStr::new(format!("{folded:e}")),
+                    span,
+                }),
+                _ => return None,
+            };
+            Some(StoredValue { literal, sources })
+        });
+        if let Some(stored) = stored.flatten() {
+            self.parameter_only_values.insert(target.clone(), stored);
+        } else {
+            self.parameter_only_values.remove(target);
         }
     }
 
-    /// `expression` with every variable that holds a parameter expression
-    /// replaced by it, and the number it has for this elaboration; `None`
-    /// when it reads anything else (another variable, a probe, a genvar) or
-    /// does not fold to a finite number.
-    pub(super) fn parameter_only_value(
+    /// Protect parameter values only when a use actually fixes compiled
+    /// structure. Ordinary parameter-derived variables remain adjustable.
+    pub(super) fn freeze_parameter_only_value(
         &self,
         expression: &Expression,
-    ) -> Option<(Expression, f64)> {
+        target_type: ValueType,
+    ) -> Option<f64> {
+        let (sources, folded) = self.parameter_only_value(expression, target_type)?;
+        self.physical_selectors
+            .borrow_mut()
+            .extend(sources.into_iter().map(Arc::unwrap_or_clone));
+        Some(folded)
+    }
+
+    /// Keep the expressions for dependency discovery separately from the
+    /// typed literals. Sharing each source once avoids expanding a chain of
+    /// repeated reads (`x = x + x`) into an exponentially large syntax tree.
+    fn parameter_only_value(
+        &self,
+        expression: &Expression,
+        target_type: ValueType,
+    ) -> Option<(Vec<Arc<Expression>>, f64)> {
         let mut expression = expression.clone();
+        let mut sources = Vec::new();
+        let mut seen = HashSet::new();
+        let mut has_references = false;
         let mut pending = vec![&mut expression];
         while let Some(node) = pending.pop() {
             if let Expression::Identifier(identifier) = node {
@@ -68,24 +101,54 @@ impl SemanticAnalyzer {
                     .map(|symbol| symbol.kind)
                 {
                     Some(SymbolKind::Variable) => {
-                        *node = self.parameter_only_values.get(&identifier.name)?.clone();
+                        let stored = self.parameter_only_values.get(&identifier.name)?;
+                        *node = stored.literal.clone();
+                        for source in &stored.sources {
+                            if seen.insert(Arc::as_ptr(source)) {
+                                sources.push(source.clone());
+                            }
+                        }
                     }
-                    Some(SymbolKind::Parameter | SymbolKind::ParamAlias) | None => {}
+                    Some(SymbolKind::Parameter | SymbolKind::ParamAlias) | None => {
+                        has_references = true
+                    }
                     Some(_) => return None,
                 }
                 continue;
             }
+            // Calls can read constants outside their actual arguments.
+            has_references |= !matches!(
+                node,
+                Expression::Number(_)
+                    | Expression::Unary(_)
+                    | Expression::Binary(_)
+                    | Expression::Conditional(_)
+            );
             flow_probes::for_child_mut(node, &mut |child| pending.push(child));
         }
         let bound = constant_dependencies::bound_expression(self, &expression)?;
-        let folded = crate::canonical_ir::digital_lower::elaboration_constant(
+        let evaluate = if target_type == ValueType::Integer {
+            digital_lower::integer_assignment_constant
+        } else {
+            digital_lower::elaboration_constant
+        };
+        let number = evaluate(
             &bound,
             &self.digital_selector_constants,
             self.current_time_scale,
-        )?
-        .as_exact_f64("laplace coefficient")
-        .ok()
-        .filter(|folded| folded.is_finite())?;
-        Some((bound, folded))
+        )?;
+        let folded = match (target_type, number) {
+            (ValueType::Integer, NumericLiteralValue::Real(real)) => {
+                f64::from(real_to_integer(real).ok()?)
+            }
+            _ => number
+                .as_exact_f64("analog constant")
+                .ok()
+                .filter(|value| value.is_finite())?,
+        };
+        if has_references {
+            sources.push(Arc::new(bound));
+        }
+        Some((sources, folded))
     }
 }

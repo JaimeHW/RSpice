@@ -955,6 +955,73 @@ endmodule
     assert_eq!(fc.elaboration_value, Some(1.0e6));
 }
 
+#[test]
+fn laplace_coefficients_use_the_stored_type_at_every_assignment() {
+    let artifact = artifact(
+        r#"
+module typed_filter(p);
+    inout p;
+    electrical p;
+    parameter real r = 1.5, gain = 0.25, tap = 2.5;
+    parameter integer taps[2:0] = '{tap, -1.5, 4'hf + 4'h1};
+    integer pos, neg, trunc_pos, trunc_neg, three, flag, wide;
+    real promoted, chain, converted, adjustable, narrow;
+    analog begin
+        pos = r;
+        neg = -r;
+        trunc_pos = $rtoi(r);
+        trunc_neg = $rtoi(-r);
+        converted = $itor(r);
+        three = 2 * r;
+        flag = r > 1;
+        promoted = 3 / 2;
+        chain = pos + 1;
+        adjustable = gain;
+        wide = 4'hf + 4'h1;
+        narrow = 4'hf + 4'h1;
+        I(p) <+ adjustable * laplace_nd(V(p), taps,
+            '{pos, neg, trunc_pos, trunc_neg, converted, three / 2,
+              -flag, promoted / 2, chain / 2, narrow, wide});
+    end
+endmodule
+"#,
+    );
+    let model = CfgModel::from_hir(&artifact.hir, &artifact.mir).expect("typed coefficients");
+    let (numerator, denominator) = model
+        .function
+        .values
+        .iter()
+        .find_map(|value| match &value.kind {
+            CfgValueKind::Laplace {
+                transfer:
+                    CfgLaplaceTransfer::Coefficients {
+                        numerator,
+                        denominator,
+                    },
+                ..
+            } => Some((numerator.as_slice(), denominator.as_slice())),
+            _ => None,
+        })
+        .expect("Laplace transfer");
+    assert_eq!(numerator, &[3., -2., 16.]);
+    assert_eq!(
+        denominator,
+        &[2., -2., 1., -1., 2., 1., -1., 0.5, 1.5, 0., 16.]
+    );
+    let specialization = |name: &str| {
+        artifact
+            .hir
+            .parameters
+            .iter()
+            .find(|p| p.name == name)
+            .expect("declared parameter")
+            .elaboration_value
+    };
+    assert_eq!(specialization("r"), Some(1.5));
+    assert_eq!(specialization("tap"), Some(2.5));
+    assert_eq!(specialization("gain"), None);
+}
+
 /// A Laplace coefficient that is not fixed for the instance is refused rather
 /// than guessed at.
 ///

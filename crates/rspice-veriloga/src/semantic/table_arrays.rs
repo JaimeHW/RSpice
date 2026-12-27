@@ -60,15 +60,14 @@ impl SemanticAnalyzer {
             };
             // Never substitute the value a variable holds at the call
             // for a value read earlier, at the array write.
-            let Some((bound, value)) = constant_dependencies::bound_expression(self, expr)
-                .and_then(|bound| self.parameter_only_value(&bound))
+            let Some(value) = constant_dependencies::bound_expression(self, expr)
+                .and_then(|bound| self.freeze_parameter_only_value(&bound, ValueType::Real))
             else {
                 return Err(error(&format!(
                     "element {} needs runtime data on the first call",
                     ordinal + 1
                 )));
             };
-            self.physical_selectors.borrow_mut().push(bound);
             elements.push(ArrayLiteralElement::Value(Self::number_expr(
                 value,
                 expr.span(),

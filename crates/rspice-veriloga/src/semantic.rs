@@ -761,9 +761,8 @@ pub struct SemanticAnalyzer {
     /// The per-branch contribution totals of the outermost runtime loop being
     /// analyzed.
     loop_contributions: Option<loop_contributions::LoopContributions>,
-    /// Scalar variables that hold an expression of parameters at the point
-    /// being analyzed, with that expression (`parameter_only_values`).
-    parameter_only_values: HashMap<SmolStr, Expression>,
+    /// Typed values of scalar variables fixed by parameters at this point.
+    parameter_only_values: HashMap<SmolStr, parameter_only_values::StoredValue>,
     /// Whether the identifier being lowered is a whole argument of a system
     /// function, which may name a net (`$port_connected(p)`) rather than
     /// read a value.
@@ -7724,7 +7723,12 @@ impl SemanticAnalyzer {
             return Ok(());
         };
 
-        self.note_parameter_only_assignment(&target_name, assigned, symbol_name == target_name);
+        self.note_parameter_only_assignment(
+            &target_name,
+            target_type,
+            assigned,
+            symbol_name == target_name,
+        );
         self.push_scalar_assignment(&target_name, var_index, expression, value_type, span, sink);
         if let Some(&(_, flag)) = self
             .inout_writes
@@ -10035,9 +10039,9 @@ impl SemanticAnalyzer {
                 if call.name.eq_ignore_ascii_case("transition")
                     && let Some(argument) = call.args.get_mut(4)
                 {
-                    let Some((parameters, value)) = self
-                        .parameter_only_value(argument)
-                        .filter(|(_, value)| *value >= 0.0)
+                    let Some(value) = self
+                        .freeze_parameter_only_value(argument, ValueType::Real)
+                        .filter(|value| *value >= 0.0)
                     else {
                         return Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidAnalogOperator(
@@ -10046,9 +10050,6 @@ impl SemanticAnalyzer {
                             argument.span(),
                         )));
                     };
-                    // Rebuild the per-site corner policy when specialization
-                    // changes any parameter the tolerance depends on.
-                    self.physical_selectors.borrow_mut().push(parameters);
                     *argument = Self::number_expr(value, argument.span());
                 }
                 let call = self.freeze_laplace_coefficients(call)?;
@@ -11207,11 +11208,7 @@ impl SemanticAnalyzer {
             // Integral constant folding can otherwise pack strings as bits.
             None
         } else {
-            self.parameter_only_value(argument).map(|(bound, value)| {
-                // Specialize the control with the instance's coefficients.
-                self.physical_selectors.borrow_mut().push(bound);
-                value
-            })
+            self.freeze_parameter_only_value(argument, ValueType::Real)
         };
         let Some(value) = value.filter(|v| v.is_finite() && *v > 0.0) else {
             return Err(CompileError::Semantic(SemanticError::new(
@@ -11234,6 +11231,7 @@ impl SemanticAnalyzer {
         operator: &str,
         limit: usize,
     ) -> CompileResult<()> {
+        let mut element_type = ValueType::Real;
         if let Expression::Identifier(identifier) = &*argument
             && self.parameter_arrays.contains(&identifier.name)
         {
@@ -11241,13 +11239,18 @@ impl SemanticAnalyzer {
                 .digital_selector_constants
                 .definitions
                 .iter()
-                .find(|declaration| declaration.name == identifier.name)
-                .and_then(|declaration| declaration.default.as_ref());
+                .find(|declaration| declaration.name == identifier.name);
             let Some(declared) = declared else {
                 return Ok(());
             };
+            if declared.param_type == ParamType::Integer {
+                element_type = ValueType::Integer;
+            }
+            let Some(initializer) = declared.default.as_ref() else {
+                return Ok(());
+            };
             *argument = self.materialize_replication_expression(
-                declared,
+                initializer,
                 limit,
                 limit.saturating_mul(4),
                 &format!("{operator} array '{}'", identifier.name),
@@ -11261,16 +11264,14 @@ impl SemanticAnalyzer {
             let ArrayLiteralElement::Value(value) = element else {
                 continue;
             };
-            if matches!(value, Expression::Number(_) | Expression::ArrayLiteral(_)) {
+            if matches!(value, Expression::ArrayLiteral(_))
+                || (element_type == ValueType::Real && matches!(value, Expression::Number(_)))
+            {
                 continue;
             }
-            let Some((parameters, folded)) = self.parameter_only_value(value) else {
+            let Some(folded) = self.freeze_parameter_only_value(value, element_type) else {
                 continue;
             };
-            // Protected with the physical selectors at the end of the
-            // module: the parameters it read, directly or through a
-            // variable that holds them, become elaboration dependencies.
-            self.physical_selectors.borrow_mut().push(parameters);
             let span = value.span();
             *value = Expression::Number(NumberLit {
                 value: folded,

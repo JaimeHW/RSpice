@@ -46,7 +46,34 @@ pub(super) fn scalar(
     resolved: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
-    scalar_impl(expression, resolved, time_scale, None)
+    scalar_impl(
+        expression,
+        resolved,
+        time_scale,
+        None,
+        Context::SELF_DETERMINED,
+    )
+}
+
+/// An analog integer assignment widens packed arithmetic before evaluation.
+/// Real operands retain their own domain until the checked storage conversion.
+pub(crate) fn integer_assignment_constant(
+    expression: &Expression,
+    source: &DigitalConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+) -> Option<crate::numeric_literal::NumericLiteralValue> {
+    let (expression, _) = source.given.fold(expression).ok()?;
+    let resolved = resolve(source, time_scale, &[], &[], &[], [expression.as_ref()]).ok()?;
+    scalar_impl(
+        &expression,
+        &resolved,
+        time_scale,
+        None,
+        Context {
+            width: 32,
+            signed: true,
+        },
+    )
 }
 
 pub(super) fn scalar_prepared(
@@ -55,7 +82,13 @@ pub(super) fn scalar_prepared(
     time_scale: crate::time_scale::ModuleTimeScale,
     shapes: &expressions::Shapes,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
-    scalar_impl(expression, resolved, time_scale, Some(shapes))
+    scalar_impl(
+        expression,
+        resolved,
+        time_scale,
+        Some(shapes),
+        Context::SELF_DETERMINED,
+    )
 }
 
 fn scalar_impl(
@@ -63,6 +96,7 @@ fn scalar_impl(
     resolved: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
     shapes: Option<&expressions::Shapes>,
+    context: Context,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
     let mut reads = BTreeSet::new();
     collect_expression_reads(expression, &mut reads);
@@ -122,7 +156,7 @@ fn scalar_impl(
     let mode = if shape.real {
         expressions::Mode::Real
     } else {
-        expressions::Mode::Bits(Context::SELF_DETERMINED)
+        expressions::Mode::Bits(context)
     };
     let value = expressions::lower_prepared(&mut lowerer, entry, expression, mode, shapes);
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
