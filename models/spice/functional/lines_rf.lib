@@ -125,9 +125,7 @@ A1 %hd(P1 G1) %hd(P2 G2) %hd(P3 G3) %hd(P4 G4) %vd(P1 G1) %vd(P2 G2) %vd(P3 G3)
 * 0 Kirschning, 1 Hammerstad and 2 Alexopoulos. The capacitance they give
 * falls above about 10 GHz where H is 1 mm. AC has that fall, and a transient
 * does not. The defaults are the code model's.
-.subckt RSPICE_FN_MSOPEN P1 G1 W=1m ER=9.8 H=1m T=35u TAND=0.2m RHO=0.022u D=0.15u
-+ SUBSTRATE=0 DISP=0 OPEN=0
-A1 %gd(P1 G1) MSOPEN w={W} er={ER} h={H} t={T} tand={TAND} rho={RHO} d={D}
-+ disp={DISP} msopen_model={OPEN}
+.subckt RSPICE_FN_MSOPEN P1 G1 W=1m ER=9.8 H=1m T=35u SUBSTRATE=0 DISP=0 OPEN=0
+A1 %gd(P1 G1) MSOPEN w={W} er={ER} h={H} t={T} disp={DISP} msopen_model={OPEN}
 .model MSOPEN msopen model={SUBSTRATE}
 .ends RSPICE_FN_MSOPEN

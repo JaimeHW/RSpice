@@ -26,14 +26,6 @@ const STRIP_THICKNESS: FunctionalParameter = number(
     "Thickness of the metal strip.",
 );
 
-const LOSS_TANGENT: FunctionalParameter = number(
-    "TAND",
-    "Loss tangent",
-    "",
-    "0.2m",
-    "The substrate's dielectric loss tangent.",
-);
-
 /// A line's: what the loss does to the delay shows only in time.
 const LINE_LOSS_TANGENT: FunctionalParameter = number(
     "TAND",
@@ -256,9 +248,6 @@ const MICROSTRIP_OPEN_PARAMETERS: &[FunctionalParameter] = &[
     PERMITTIVITY,
     SUBSTRATE_THICKNESS,
     STRIP_THICKNESS,
-    LOSS_TANGENT,
-    RESISTIVITY,
-    ROUGHNESS,
     LINE_MODEL,
     LINE_DISPERSION,
     selector(
