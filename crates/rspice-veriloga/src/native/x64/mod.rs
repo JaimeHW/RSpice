@@ -5781,7 +5781,7 @@ endmodule
             AssignmentRootPolicy::CfgPreludeSlots
         };
         let mut live_variables =
-            live_canonical_assignment_slots(model, &artifact.mir, limits, policy)
+            live_canonical_assignment_slots(model, &artifact.mir, limits, policy, None)
                 .map_err(|error| error.to_string())?;
         // Canonical observation publishes named values directly. Its AD does
         // not publish the transitive derivative scratch of the retired postfix
@@ -5799,6 +5799,7 @@ endmodule
             &artifact.mir,
             limits,
             AssignmentRootPolicy::ObservationPass,
+            None,
         )
         .map_err(|error| error.to_string())?;
         // Preserve the existing, separately justified snapshot accounting.

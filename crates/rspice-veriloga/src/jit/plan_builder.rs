@@ -205,13 +205,7 @@ fn build_model_plan_inner(
     } else {
         Vec::new()
     };
-    let (assignments, post_assignments, assignment_dependencies, post_assignment_dependencies) =
-        lower_assignment_phases(
-            model,
-            canonical_artifact,
-            base_limits.with_prior_current_probes(&assignment_prior_current_probes),
-            policy,
-        )?;
+    let assignment_limits = base_limits.with_prior_current_probes(&assignment_prior_current_probes);
 
     let setup = lower_setup(model, canonical_artifact, base_limits)?;
 
@@ -516,6 +510,39 @@ fn build_model_plan_inner(
         noise_exponents.push(exponent);
     }
     let noise = lower_noise_measurement(model, noise_limits);
+
+    // Read liveness directly from the entries we will execute. Rebuilding
+    // these just to find their variable reads used to differentiate every
+    // postfix Jacobian twice. The lowered loads already name the selected
+    // snapshots and derivative shadows for each equation.
+    let postfix_reads = (canonical_mir.is_some() && policy == AssignmentRootPolicy::PostfixEntries)
+        .then(|| {
+            let mut reads = vec![false; model.num_variables];
+            for entry in static_conditions
+                .iter()
+                .flatten()
+                .chain(&stamp_values)
+                .chain(limiter_corrections.iter().flatten())
+                .chain(jacobians.iter().flatten())
+                .chain(reactive_jacobians.iter().flatten())
+                .chain(&noise_psd)
+                .chain(noise_exponents.iter().flatten())
+            {
+                let PlanProgram::Postfix(program) = entry else {
+                    unreachable!("postfix plan has only postfix entries")
+                };
+                mark_native_program_variable_reads(program, &mut reads);
+            }
+            reads
+        });
+    let (assignments, post_assignments, assignment_dependencies, post_assignment_dependencies) =
+        lower_assignment_phases(
+            model,
+            canonical_artifact,
+            assignment_limits,
+            policy,
+            postfix_reads,
+        )?;
 
     let published_current_pairs = model
         .stamp_programs
@@ -2540,6 +2567,7 @@ fn lower_assignment_phases(
     canonical_artifact: Option<&CanonicalIrArtifact>,
     limits: NativeLoweringLimits<'_>,
     policy: AssignmentRootPolicy,
+    postfix_reads: Option<Vec<bool>>,
 ) -> JitResult<(
     Vec<NativeAssignment>,
     Vec<NativeAssignment>,
@@ -2555,6 +2583,7 @@ fn lower_assignment_phases(
                 &artifact.mir,
                 limits,
                 policy,
+                postfix_reads,
             )?;
             let slots =
                 crate::analog_occurrences::counter_slots(model, artifact).map_err(|error| {
@@ -2891,8 +2920,10 @@ pub(crate) fn live_canonical_assignment_slots(
     mir: &MirModel,
     limits: NativeLoweringLimits<'_>,
     policy: AssignmentRootPolicy,
+    postfix_reads: Option<Vec<bool>>,
 ) -> JitResult<Vec<bool>> {
-    let mut live = vec![false; model.num_variables];
+    let have_entries = postfix_reads.is_some();
+    let mut live = postfix_reads.unwrap_or_else(|| vec![false; model.num_variables]);
     for name in mir
         .digital_observations
         .iter()
@@ -2921,7 +2952,9 @@ pub(crate) fn live_canonical_assignment_slots(
         }
         AssignmentRootPolicy::PostfixEntries => {
             mark_observable_variable_roots(model, &mut live);
-            mark_canonical_entry_variable_roots(model, mir, limits, true, &mut live)?;
+            if !have_entries {
+                mark_canonical_entry_variable_roots(model, mir, limits, true, &mut live)?;
+            }
             mark_event_detector_assignment_roots(&model.assignment_steps, &mut live);
         }
         AssignmentRootPolicy::CfgPreludeSlots => {
@@ -3347,8 +3380,9 @@ fn lower_live_canonical_assignment_statements(
     mir: &MirModel,
     limits: NativeLoweringLimits<'_>,
     policy: AssignmentRootPolicy,
+    postfix_reads: Option<Vec<bool>>,
 ) -> JitResult<Vec<NativeAssignment>> {
-    let live = live_canonical_assignment_slots(model, mir, limits, policy)?;
+    let live = live_canonical_assignment_slots(model, mir, limits, policy, postfix_reads)?;
     let snapshots = ReachingSnapshotCopies::for_model(model)?;
     let shadow_index = AssignmentShadowIndex::for_model(model, hir, &snapshots)?;
     let mut program_cursor = AssignmentProgramCursor::for_model(model, hir)?;
@@ -5342,10 +5376,17 @@ endmodule
         );
         let base = model.reaching_snapshots.copies[0].slot;
         let shadow = slot_of(&model, &format!("{} @d0", model.variable_names[base]));
+        let assigned = direct_assignment_targets(&plan);
         for (entry, expected) in [
             (&plan.stamp_values[0], base),
             (&plan.jacobians[0][0], shadow),
         ] {
+            for slot in expected..expected + 2 {
+                assert!(
+                    assigned.contains(&slot),
+                    "missing snapshot write for slot {slot}"
+                );
+            }
             let PlanProgram::Postfix(program) = entry else {
                 panic!("expected a postfix plan")
             };
