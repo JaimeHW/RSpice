@@ -496,16 +496,23 @@ pub enum DigitalSignalKind {
     /// Verilog-AMS LRM 2.4 section 3.7's real-valued net, with the resolution
     /// its net-type keyword named.
     Real(DigitalRealResolution),
+    /// SystemVerilog two-state variable. Storage uses the same packed
+    /// representation, with every unknown bit converted to zero on entry.
+    TwoState,
 }
 
 impl DigitalSignalKind {
+    pub const fn is_two_state(self) -> bool {
+        matches!(self, Self::TwoState)
+    }
+
     pub const fn is_real(self) -> bool {
         matches!(self, Self::Real(_))
     }
 
     pub const fn resolution(self) -> Option<DigitalRealResolution> {
         match self {
-            Self::FourState => None,
+            Self::FourState | Self::TwoState => None,
             Self::Real(resolution) => Some(resolution),
         }
     }

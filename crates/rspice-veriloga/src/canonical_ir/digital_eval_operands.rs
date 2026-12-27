@@ -316,10 +316,15 @@ pub(crate) fn nonblocking_write<O: DigitalOperands + ?Sized, E: DigitalEnvironme
     let value = if signal.kind.is_real() {
         DigitalUpdate::Real(ops.real(value)?)
     } else {
-        DigitalUpdate::FourState(
-            ops.four_state(value)?
-                .resized(target_width(signal, &target.select)?),
-        )
+        let mut value = ops
+            .four_state(value)?
+            .resized(target_width(signal, &target.select)?);
+        // Capture the converted RHS before the scheduler observes, queues
+        // or checkpoints the update. The source retains its four states.
+        if signal.kind.is_two_state() {
+            value.coerce_two_state();
+        }
+        DigitalUpdate::FourState(value)
     };
     environment.defer_update(DigitalDeferredUpdate {
         target: target.clone(),
@@ -736,6 +741,7 @@ pub(crate) fn array_read<O: DigitalOperands + ?Sized, E: DigitalEnvironment + ?S
     } else {
         let value = match element {
             Some(id) => read_signal(environment, declared_signal(plan, id)?)?,
+            None if declaration.kind.is_two_state() => FourStateValue::zero(declaration.width),
             None => FourStateValue::splat(declaration.width, FourStateBit::Unknown),
         };
         Ok(DigitalScalar::FourState(value))
@@ -1122,12 +1128,16 @@ pub(crate) fn store_routine_param<E: DigitalEnvironment + ?Sized>(
             environment.write_real_signal(signal, value);
         }
         (DigitalRoutineStorage::Signal(signal), DigitalScalar::FourState(value)) => {
-            let width = declared_signal(plan, signal)?.width;
-            let value = if value.width() == width {
+            let declaration = declared_signal(plan, signal)?;
+            let width = declaration.width;
+            let mut value = if value.width() == width {
                 value
             } else {
                 value.resized(width)
             };
+            if declaration.kind.is_two_state() {
+                value.coerce_two_state();
+            }
             environment.write_signal(signal, value);
         }
         _ => {

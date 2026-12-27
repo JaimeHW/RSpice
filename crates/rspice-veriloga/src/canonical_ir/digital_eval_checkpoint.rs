@@ -840,6 +840,11 @@ impl<'a> DigitalCheckpointReader<'a> {
             CfgValueType::FourState { width }
         };
         let value = match self.typed(&image.value, expected)? {
+            DigitalScalar::FourState(value)
+                if signal.kind.is_two_state() && value.has_unknown() =>
+            {
+                return Err(invalid("two-state update contains X or Z"));
+            }
             DigitalScalar::FourState(value) => DigitalUpdate::FourState(value),
             DigitalScalar::Real(value) => DigitalUpdate::Real(value),
             _ => unreachable!(),

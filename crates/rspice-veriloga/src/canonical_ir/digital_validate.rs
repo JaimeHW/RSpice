@@ -405,6 +405,12 @@ impl CanonicalDigitalPlan {
                     && signal.width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
                     && declared == Some(u64::from(signal.width))
             };
+            if signal.kind.is_two_state() && (!signal.procedurally_assignable || signal.event) {
+                return Err(error(format!(
+                    "two-state signal '{}' requires variable storage",
+                    signal.name
+                )));
+            }
             if signal.integer
                 && (signal.kind.is_real()
                     || !signal.signed
@@ -421,7 +427,9 @@ impl CanonicalDigitalPlan {
                 let valid = signal.procedurally_assignable
                     && match value {
                         super::digital::DigitalInitialValue::FourState(value) => {
-                            !signal.kind.is_real() && value.width() == signal.width
+                            !signal.kind.is_real()
+                                && value.width() == signal.width
+                                && !(signal.kind.is_two_state() && value.has_unknown())
                         }
                         super::digital::DigitalInitialValue::Real(value) => {
                             signal.kind.is_real() && value.is_finite()

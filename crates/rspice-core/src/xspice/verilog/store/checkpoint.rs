@@ -218,6 +218,11 @@ impl DigitalSignalStore {
                 .map_err(|error| error.to_string())?;
             match value {
                 DigitalScalar::FourState(value)
+                    if signal.kind.is_two_state() && value.has_unknown() =>
+                {
+                    return Err("two-state store value contains X or Z".into());
+                }
+                DigitalScalar::FourState(value)
                     if !signal.kind.is_real() && value.width() == signal.width =>
                 {
                     restored.values[index] = value

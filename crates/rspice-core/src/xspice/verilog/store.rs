@@ -895,7 +895,9 @@ impl DigitalSignalStore {
             variables.push(signal.procedurally_assignable);
             values.push(FourStateValue::splat(
                 signal.width,
-                if signal.procedurally_assignable {
+                if signal.kind.is_two_state() {
+                    FourStateBit::Zero
+                } else if signal.procedurally_assignable {
                     FourStateBit::Unknown
                 } else {
                     FourStateBit::HighImpedance
@@ -1181,7 +1183,7 @@ impl DigitalSignalStore {
     ) -> Result<(), StoreError> {
         self.check_force(signal, &value, plan)?;
         self.external_writes = self.external_writes.wrapping_add(1);
-        self.publish(signal, value);
+        self.publish_input(signal, value);
         Ok(())
     }
 
@@ -1381,6 +1383,16 @@ impl DigitalSignalStore {
         self.kinds
             .get(usize::from(signal))
             .is_some_and(|kind| kind.is_real())
+    }
+
+    /// External stimulus and file loads bypass the procedural evaluator.
+    /// Convert before admitting the value beneath a force or observing any
+    /// transition. Ordinary procedural writes already arrive converted.
+    pub(super) fn publish_input(&mut self, signal: DigitalSignalId, mut value: FourStateValue) {
+        if self.kinds[usize::from(signal)].is_two_state() {
+            value.coerce_two_state();
+        }
+        self.publish(signal, value);
     }
 
     /// Store a value and record the transition if it is one. An overridden

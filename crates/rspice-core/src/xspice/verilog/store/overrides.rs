@@ -206,9 +206,13 @@ impl ValueImage {
         }
     }
 
-    fn restore(&self, real: bool, width: u32) -> Result<OverrideValue, String> {
+    fn restore(&self, signal: &DigitalSignal) -> Result<OverrideValue, String> {
+        let real = signal.kind.is_real();
         match self {
-            Self::FourState(value) if !real && value.width() == width => {
+            Self::FourState(value) if signal.kind.is_two_state() && value.has_unknown() => {
+                Err("two-state override contains X or Z".into())
+            }
+            Self::FourState(value) if !real && value.width() == signal.width => {
                 Ok(OverrideValue::FourState(value.clone()))
             }
             Self::Real(bits) if real => Ok(OverrideValue::Real(f64::from_bits(*bits))),
@@ -299,6 +303,9 @@ impl DigitalSignalStore {
                     let mut slice = FourStateValue::splat(target.width, FourStateBit::Unknown);
                     for bit in 0..target.width {
                         slice.set_bit(bit, value.bit(offset + bit));
+                    }
+                    if self.kinds[index].is_two_state() {
+                        slice.coerce_two_state();
                     }
                     OverrideValue::FourState(slice)
                 }
@@ -656,7 +663,7 @@ impl DigitalSignalStore {
                 })
             };
             let mut assignments = record.assignments.clone();
-            let mut base = record.base.restore(real, width)?;
+            let mut base = record.base.restore(declared)?;
             // A v1 assignment owned the entire variable and its value was
             // stored apart from the underlying procedural value.
             if let Some((site, value)) = &record.assign {
@@ -664,7 +671,7 @@ impl DigitalSignalStore {
                     return Err("duplicate procedural assignment representations".into());
                 }
                 assignments.resize(record.owners.len(), Some(*site));
-                base = value.restore(real, width)?;
+                base = value.restore(declared)?;
             }
             if record.owners.iter().enumerate().any(|(position, owner)| {
                 owner.is_some_and(|site| !names(site, ProceduralContinuousKind::Force, position))
@@ -681,7 +688,7 @@ impl DigitalSignalStore {
             }
             let restored = SignalOverride {
                 owners: record.owners.clone(),
-                forced: record.forced.restore(real, width)?,
+                forced: record.forced.restore(declared)?,
                 assignments,
                 base,
             };

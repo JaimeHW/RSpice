@@ -8,8 +8,7 @@ use rspice_veriloga::canonical_ir::digital::{
     DigitalSystemCallKind as Kind, DigitalValueClass,
 };
 use rspice_veriloga::canonical_ir::digital_eval::{
-    DigitalClock, DigitalEnvironment, DigitalEvalError, DigitalFunctionOutcome, DigitalScalar,
-    DigitalTaskOutcome,
+    DigitalClock, DigitalEvalError, DigitalFunctionOutcome, DigitalScalar, DigitalTaskOutcome,
 };
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
 use rspice_veriloga::four_state::FourStateBit;
@@ -714,7 +713,7 @@ impl HdlEffects {
         });
         for (address, value) in loaded.words {
             if let Some(signal) = array.element(address) {
-                store.write_signal(signal, value);
+                store.publish_input(signal, value);
             }
         }
         for warning in loaded.warnings {
@@ -813,7 +812,7 @@ impl HdlEffects {
                 if bytes == 0 {
                     break;
                 }
-                store.write_signal(signal, value);
+                store.publish_input(signal, value);
             }
         }
         Ok(DigitalFunctionOutcome {

@@ -1652,7 +1652,10 @@ pub fn apply_write<E: DigitalEnvironment + ?Sized>(
         return Err(DigitalEvalError::InvalidWriteTarget(signal.id));
     }
     let width = target_width(signal, &target.select)?;
-    let value = value.resized(width);
+    let mut value = value.resized(width);
+    if signal.kind.is_two_state() {
+        value.coerce_two_state();
+    }
 
     let next = match &target.select {
         DigitalWriteSelect::Whole => value,
@@ -1736,11 +1739,15 @@ pub(crate) fn read_signal<E: DigitalEnvironment + ?Sized>(
     // holds the declared width; one that does not would otherwise make every
     // downstream width silently wrong, and section 5.2.1's rule is the right
     // answer to the question anyway.
-    Ok(if value.width() == signal.width {
+    let mut value = if value.width() == signal.width {
         value
     } else {
         value.resized(signal.width)
-    })
+    };
+    if signal.kind.is_two_state() {
+        value.coerce_two_state();
+    }
+    Ok(value)
 }
 
 // ============================================================================
