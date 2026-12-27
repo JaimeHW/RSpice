@@ -58,6 +58,27 @@ impl Trace {
         }
     }
 
+    /// Where a byte of the current pass's *input* was written. Only text
+    /// copied from the call has a position in the original logical line.
+    pub(super) fn copied_offset(&self, mut offset: usize) -> Option<usize> {
+        if self.truncated {
+            return None;
+        }
+        for pass in self.passes.iter().rev().skip(1) {
+            let n = pass.partition_point(|edit| edit.output.start <= offset);
+            let Some(edit) = n.checked_sub(1).map(|index| &pass[index]) else {
+                continue;
+            };
+            if edit.output.contains(&offset) {
+                let (range, original) = edit.arguments.iter().find(|(r, _)| r.contains(&offset))?;
+                offset = original + (offset - range.start);
+            } else {
+                offset = edit.input.end + (offset - edit.output.end);
+            }
+        }
+        Some(offset)
+    }
+
     pub(super) fn edit(
         &mut self,
         input: Range<usize>,

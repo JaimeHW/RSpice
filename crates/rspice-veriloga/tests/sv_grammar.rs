@@ -790,3 +790,166 @@ fn only_active_macro_defaults_can_cause_recursion() {
         .unwrap();
     assert!(unit.source().contains("1 3 3 3 3"));
 }
+
+#[test]
+fn rescan_selects_sv_macro_branches_before_expanding_their_text() {
+    let compiler = compiler();
+    let roots = [
+        (
+            "defs.svh".into(),
+            r#"
+`define PICK(value, fallback=7) \
+    `ifdef FIRST `MISSING \
+    `elsif TAKE `ifndef SKIP value `else fallback `endif \
+    `else fallback `endif
+`define CALL(x) `PICK(x)
+`define ANNOTATE(name) `ifndef OFF /``* attribute `"name`" `UNUSED *``/ `endif
+"#
+            .into(),
+        ),
+        (
+            "top.sv".into(),
+            r#"
+`define TAKE
+`ANNOTATE(mark) first = `CALL(42);
+`define SKIP
+second = `PICK(`NO_SUCH_MACRO,3);
+`undef TAKE
+`define OFF
+`ANNOTATE(mark) third = `CALL(`NO_SUCH_MACRO);
+fourth = "`ifdef NO // unmodified `endif";
+"#
+            .into(),
+        ),
+    ];
+    let unit = compiler
+        .prepare_testbench_roots(&roots, Verilog2005, None)
+        .unwrap();
+    let text = unit.source();
+    let compact = text.split_whitespace().collect::<String>();
+    for expected in ["first=42;", "second=3;", "third=7;"] {
+        assert!(compact.contains(expected), "{expected} missing from {text}");
+    }
+    assert!(
+        !text.contains("attribute") && !text.contains("MISSING"),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""`ifdef NO // unmodified `endif""#),
+        "{text}"
+    );
+    assert_eq!(
+        unit.origin(text.find("42").unwrap()),
+        Some((roots[1].0.as_path(), 3))
+    );
+}
+
+#[test]
+fn generated_directives_use_the_invoking_file_and_its_active_guards() {
+    let files = Sources::new();
+    files.write(
+        "defs.svh",
+        "\
+        `define OPEN `ifndef BLOCK\n\
+        `define SET(v) `define VALUE v\n\
+        `define LOAD(file) `include file\n\
+        `define CLEAR `undef VALUE\n",
+    );
+    files.write(
+        "loaded.svh",
+        "\
+        `ifndef ALREADY\n`define ALREADY\n`SET(8)\n\
+        `else\n`MUST_NOT_RUN\n`endif\n",
+    );
+    files.write(
+        "main.sv",
+        "\
+        `include \"defs.svh\"\n\
+        `OPEN\n`LOAD(\"loaded.svh\")\n`endif\n\
+        `define BLOCK\n`OPEN\n`LOAD(\"absent.svh\")\n`else\n\
+        module top; initial $display(`VALUE); endmodule\n\
+        `endif\n`CLEAR\n`ifdef VALUE\n`MUST_NOT_RUN\n`endif\n",
+    );
+    let prepared = files.unit(&["main.sv"]).unwrap();
+    assert!(prepared.preprocessed_source().contains("$display(8)"));
+    files.compiles(&["main.sv"], "top");
+
+    // A directive introduced this way uses the same include-depth budget.
+    let root = files.write(
+        "limited.sv",
+        "`define LOAD `include \"loaded.svh\"\n`LOAD\n",
+    );
+    let error = compiler().prepare_unit_runtime_source_with_diagnostics(
+        &[root.as_path()],
+        SourceProviderLimits {
+            max_include_depth: 0,
+            ..SourceProviderLimits::UNBOUNDED
+        },
+        &NoPipelineControl,
+    );
+    assert!(matches!(error, Err(ProviderCompileError::Source(e)) if e.resource_limit.is_some()));
+}
+
+#[test]
+fn sv_generated_directive_errors_and_recursion_stay_at_the_invocation() {
+    let files = Sources::new();
+    for (body, message) in [
+        ("`else", "without matching"),
+        ("`ifdef A", "Unclosed conditional"),
+        ("`ifdef A `else `else `endif", "after `else"),
+        ("`ifdef A `else `elsif X `endif", "after `else"),
+        ("`ifdef", "requires a macro name"),
+        ("`ifndef X `BAD `endif", "undefined macro"),
+        ("`ifndef X `SELF `SELF `endif", "recursive macro"),
+        ("/``* unclosed", "Unterminated block comment"),
+    ] {
+        files.write("defs.svh", &format!("`define SELF {body}\n"));
+        files.write("call.sv", "\n\n`SELF\n");
+        let error = files.preprocessor_refusal(&["defs.svh", "call.sv"]);
+        assert_eq!(error.line, 3, "{body}: {error}");
+        assert!(error.file.unwrap().ends_with("call.sv"));
+        assert!(error.message.contains(message), "{body}: {}", error.message);
+    }
+    let old = "`define F `ifndef X 1 `endif\n`F\n";
+    assert!(compiler().prepare_verilog_testbench(old).is_err());
+}
+
+#[test]
+fn generated_conditionals_preserve_actual_locations_with_comments_and_multiline_calls() {
+    let files = Sources::new();
+    files.write("defs.svh", "`define ASSIGN(x) `ifndef OFF y = x; `endif\n");
+    files.write(
+        "main.sv",
+        "module top;\r\ninteger y;\r\n\
+        initial /* here */ `ifndef NO `ASSIGN(\r\n  ?)\r\n`endif\r\nendmodule\r\n",
+    );
+    let error = files.refusal(&["defs.svh", "main.sv"], "top");
+    assert_eq!(
+        (file_of(&error), error.line),
+        ("main.sv", Some(4)),
+        "{error:?}"
+    );
+    files.write(
+        "main.sv",
+        "`define CALL(x) `ASSIGN(x)\n`CALL(\n  `UNKNOWN)\n",
+    );
+    let error = files.preprocessor_refusal(&["defs.svh", "main.sv"]);
+    assert_eq!((error.line, error.column), (3, Some(3)), "{error}");
+}
+
+#[test]
+fn a_macro_can_guard_the_remainder_of_its_callers_line() {
+    let files = Sources::new();
+    files.write(
+        "main.sv",
+        "\
+        `define CHECK(name) `ifdef name\n\
+        `define TWO(a,b) a + b\n\
+        `CHECK(MISSING) `UNKNOWN `else module top; `endif\n\
+        `CHECK(MISSING) `TWO(1)\n\
+        `else initial $display(1); `endif\n\
+        `define PRESENT\n\
+        `CHECK(PRESENT) endmodule `else `UNKNOWN `endif\n",
+    );
+    files.compiles(&["main.sv"], "top");
+}
