@@ -3167,12 +3167,22 @@ impl SemanticAnalyzer {
 
         let mut declaration_body = self.close_region();
         self.in_analog_initial = false;
+        let declarations = |body| AnalyzedStatement::Initialization {
+            phase: AnalogEvaluationPhase::Declarations,
+            site: declaration_site,
+            body,
+            span: module.span,
+        };
         if !declaration_statements.is_empty() {
             Self::record_initial_state_variables(
                 &declaration_statements,
                 &mut analyzed,
                 module_variable_count,
             );
+            // The first $table_model call inspects preceding writes while
+            // lowering the analog body. Module array initializers must already
+            // be visible, before any analog initial or initial_step writes.
+            statements.push(declarations(declaration_statements));
         }
 
         // `analog final` parses into its own block and has no consumer: no
@@ -3276,27 +3286,24 @@ impl SemanticAnalyzer {
         analyzed.statements = statements;
         analyzed.body = self.take_body();
         if !self.block_initializers.is_empty() {
-            let start = declaration_statements.len();
+            let mut locals = Vec::with_capacity(self.block_initializers.len());
             for assignment in self.block_initializers.drain(..) {
                 declaration_body.push(AnalyzedRegion::Assignment(assignment.clone()));
-                declaration_statements.push(AnalyzedStatement::Assignment(assignment));
+                locals.push(AnalyzedStatement::Assignment(assignment));
             }
-            Self::record_transactional_variables(
-                &declaration_statements[start..],
-                &mut analyzed,
-                false,
-            );
-        }
-        if !declaration_statements.is_empty() {
-            analyzed.statements.insert(
-                declaration_index,
-                AnalyzedStatement::Initialization {
+            Self::record_transactional_variables(&locals, &mut analyzed, false);
+            match analyzed.statements.get_mut(declaration_index) {
+                Some(AnalyzedStatement::Initialization {
                     phase: AnalogEvaluationPhase::Declarations,
-                    site: declaration_site,
-                    body: declaration_statements,
-                    span: module.span,
-                },
-            );
+                    body,
+                    ..
+                }) => body.extend(locals),
+                _ => analyzed
+                    .statements
+                    .insert(declaration_index, declarations(locals)),
+            }
+        }
+        if !declaration_body.is_empty() {
             analyzed.body.insert(
                 declaration_region,
                 AnalyzedRegion::Initialization {

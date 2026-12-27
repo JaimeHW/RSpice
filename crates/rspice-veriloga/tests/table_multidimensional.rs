@@ -209,6 +209,25 @@ fn initialized_arrays_capture_the_contents_preceding_the_first_call() {
 }
 
 #[test]
+fn initialized_table_uses_the_last_write_before_its_first_call() {
+    let fixture = DeviceFixture::compile(
+        r#"module matrix(x,y); inout x,y; electrical x,y;
+        localparam real top = 2;
+        real rows[3:0][0:2]='{'{0,0,0},'{0,2,0},'{2,0,0},'{2,2,99}};
+        analog begin
+            @(initial_step) rows[0][2] = top * 2;
+            I(x)<+$table_model(V(x),V(y),rows);
+            rows[0][2] = 900;
+        end endmodule"#,
+    );
+    let mut device = fixture.device("X", &[1, 2]);
+    for x in [1.25, 2.0, 1.0] {
+        device.update_voltages(&[x, 1.5]);
+        assert_eq!(device.try_evaluate().unwrap(), [x * 1.5]);
+    }
+}
+
+#[test]
 fn overriding_an_array_rebuilds_the_selected_column() {
     use rspice_veriloga::{NoPipelineControl, ScalarParameterValue};
     let source = r#"module m(x,y); inout x,y; electrical x,y;
