@@ -1548,7 +1548,7 @@ pub(super) fn lower_prepared(
     values.pop().expect("expression result")
 }
 
-fn value_mode(shape: Shape) -> Mode {
+pub(super) fn value_mode(shape: Shape) -> Mode {
     if shape.real {
         Mode::Real
     } else {

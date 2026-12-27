@@ -3672,6 +3672,8 @@ pub struct DigitalBlock {
 /// A procedural assignment, blocking or nonblocking.
 #[derive(Debug, Clone)]
 pub struct DigitalAssign {
+    /// The left operand is a read of the target whose indices are shared by the write.
+    pub read_modify_write: bool,
     pub target: DigitalLValue,
     /// Intra-assignment timing control: `q <= #5 d;` or `q = @(posedge c) d;`
     /// (IEEE 1364-2005 section 9.2.2).
@@ -3710,6 +3712,53 @@ pub enum DigitalLValue {
 }
 
 impl DigitalLValue {
+    /// The expression that reads exactly what an assignment target writes.
+    pub(crate) fn read_expression(&self) -> Expression {
+        match self {
+            DigitalLValue::Identifier { name, span } => Expression::Identifier(Identifier {
+                name: name.clone(),
+                span: *span,
+            }),
+            DigitalLValue::BitSelect { name, index, span } => {
+                Expression::ArrayAccess(ArrayAccessExpr {
+                    normalized: false,
+                    packed: None,
+                    discrete_validity: None,
+                    array: name.clone(),
+                    index: index.clone(),
+                    span: *span,
+                })
+            }
+            DigitalLValue::PartSelect {
+                name,
+                msb,
+                lsb,
+                span,
+            } => Expression::Digital(DigitalExpr::PartSelect(PartSelectExpr {
+                name: name.clone(),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                span: *span,
+            })),
+            DigitalLValue::ArraySelect(select) => {
+                Expression::Digital(DigitalExpr::ArraySelect(select.clone()))
+            }
+            DigitalLValue::IndexedPartSelect(select) => {
+                Expression::Digital(DigitalExpr::IndexedPartSelect(select.clone()))
+            }
+            DigitalLValue::Concat { elements, span } => {
+                Expression::ArrayLiteral(ArrayLiteralExpr {
+                    elements: elements
+                        .iter()
+                        .map(|element| ArrayLiteralElement::Value(element.read_expression()))
+                        .collect(),
+                    assignment_pattern: false,
+                    span: *span,
+                })
+            }
+        }
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Self::Identifier { span, .. }

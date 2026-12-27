@@ -1648,10 +1648,8 @@ impl Parser<'_> {
         Self::compound_assignment(target, CompoundOperator::Binary(op), one, span)
     }
 
-    /// `lvalue op= value` as `lvalue = lvalue op (value)` (IEEE 1800-2017
-    /// section 11.4.1). The target's index expressions are read twice; the
-    /// digital subset has no side-effecting expression an index could hold
-    /// except a system function, which section 11.4.1 leaves undefined too.
+    /// Retain a normal expression for sizing and dependency analysis. The
+    /// lowering stage binds each selected coordinate once for both sides.
     fn compound_assignment(
         target: DigitalLValue,
         op: CompoundOperator,
@@ -1661,6 +1659,7 @@ impl Parser<'_> {
         let read = Box::new(Self::lvalue_as_expression(&target));
         let value = Box::new(value);
         DigitalAssign {
+            read_modify_write: true,
             target,
             timing: None,
             value: match op {
@@ -1682,53 +1681,8 @@ impl Parser<'_> {
         }
     }
 
-    /// The expression that reads exactly what an assignment target writes.
     pub(super) fn lvalue_as_expression(target: &DigitalLValue) -> Expression {
-        match target {
-            DigitalLValue::Identifier { name, span } => Expression::Identifier(Identifier {
-                name: name.clone(),
-                span: *span,
-            }),
-            DigitalLValue::BitSelect { name, index, span } => {
-                Expression::ArrayAccess(ArrayAccessExpr {
-                    normalized: false,
-                    packed: None,
-                    discrete_validity: None,
-                    array: name.clone(),
-                    index: index.clone(),
-                    span: *span,
-                })
-            }
-            DigitalLValue::PartSelect {
-                name,
-                msb,
-                lsb,
-                span,
-            } => Expression::Digital(DigitalExpr::PartSelect(PartSelectExpr {
-                name: name.clone(),
-                msb: msb.clone(),
-                lsb: lsb.clone(),
-                span: *span,
-            })),
-            DigitalLValue::ArraySelect(select) => {
-                Expression::Digital(DigitalExpr::ArraySelect(select.clone()))
-            }
-            DigitalLValue::IndexedPartSelect(select) => {
-                Expression::Digital(DigitalExpr::IndexedPartSelect(select.clone()))
-            }
-            DigitalLValue::Concat { elements, span } => {
-                Expression::ArrayLiteral(ArrayLiteralExpr {
-                    elements: elements
-                        .iter()
-                        .map(|element| {
-                            ArrayLiteralElement::Value(Self::lvalue_as_expression(element))
-                        })
-                        .collect(),
-                    assignment_pattern: false,
-                    span: *span,
-                })
-            }
-        }
+        target.read_expression()
     }
 
     /// `begin [: name] declarations statements end`
@@ -2030,6 +1984,7 @@ impl Parser<'_> {
             let assignment = span.extend(self.previous_span());
             declaration.span = declaration.span.extend(assignment);
             init.push(DigitalAssign {
+                read_modify_write: false,
                 target: DigitalLValue::Identifier { name, span },
                 timing: None,
                 value,
@@ -2119,6 +2074,7 @@ impl Parser<'_> {
             })
         };
         let assign = |value: Expression| DigitalAssign {
+            read_modify_write: false,
             target: DigitalLValue::Identifier {
                 name: index.clone(),
                 span: index_span,
@@ -2474,6 +2430,7 @@ impl Parser<'_> {
         let value = self.parse_expression()?;
         self.expect(TokenKind::Semicolon)?;
         let assign = DigitalAssign {
+            read_modify_write: false,
             target,
             timing,
             value,
@@ -2553,6 +2510,7 @@ impl Parser<'_> {
         self.expect(TokenKind::Assign_)?;
         let value = self.parse_expression()?;
         Ok(DigitalAssign {
+            read_modify_write: false,
             target,
             timing: None,
             value,

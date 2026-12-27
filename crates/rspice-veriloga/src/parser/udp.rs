@@ -556,6 +556,7 @@ impl Build {
 
     fn assign(&self, target: &str, value: Expression) -> DigitalStatement {
         DigitalStatement::BlockingAssign(DigitalAssign {
+            read_modify_write: false,
             target: DigitalLValue::Identifier {
                 name: target.into(),
                 span: self.span,

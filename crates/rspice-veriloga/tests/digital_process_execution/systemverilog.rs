@@ -711,3 +711,78 @@ fn untyped_for_lists_evaluate_left_to_right_and_omitted_steps_do_not_assign() {
     assert_eq!(h.get("sum"), format!("{:032b}", 20));
     assert_eq!(h.get("i"), format!("{:032b}", 7));
 }
+
+#[test]
+fn indexed_updates_evaluate_each_coordinate_once_after_resume() {
+    let mut h = fixture(
+        "int hits;
+         logic [7:0] mem [4];
+         logic [7:0] seen, after, data;
+         function automatic int next;
+             begin next=hits; hits=hits+1; end
+         endfunction
+         initial begin
+             mem[0]=8'h11; mem[1]=8'h22; mem[2]=8'h44; mem[3]=8'h88;
+             data=8'h32;
+             #2;
+             mem[next()] += 3;
+             mem[next()]++;
+             data[next()] ^= 1'b1;
+             ++data[next() +: 3];
+             seen=mem[0]; after=mem[1];
+         end",
+    );
+    let pause = expect_suspended(h.run());
+    assert_eq!(h.get("hits"), "0".repeat(32));
+    expect_finished(h.resume(0, pause.resume_state()));
+    assert_eq!(h.get("hits"), format!("{:032b}", 4));
+    assert_eq!(h.get("seen"), "00010100");
+    assert_eq!(h.get("after"), "00100011");
+    assert_eq!(h.get("data"), "00111110");
+}
+
+#[test]
+fn indexed_updates_keep_negative_bounds_and_distinct_source_side_effects() {
+    let mut h = fixture(
+        "logic [7:0] m[-2:1];
+         int calls;
+         logic [7:0] a,b;
+         function automatic int address;
+             begin address=calls-2; calls++; end
+         endfunction
+         initial begin
+             m[-2]=8'h80; m[-1]=8'h07;
+             m[address()] += m[address()];
+             a=m[-2]; b=m[-1];
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("calls"), format!("{:032b}", 2));
+    assert_eq!(h.get("a"), "10000111");
+    assert_eq!(h.get("b"), "00000111");
+}
+
+#[test]
+fn frame_array_updates_share_all_subscripts_and_keep_the_operator_width() {
+    let mut h = fixture(
+        "int calls;
+         logic [7:0] result;
+         function automatic int next;
+             begin next=calls; calls++; end
+         endfunction
+         task automatic update(output byte unsigned value);
+             bit [7:0] scratch[2][2];
+             begin
+                 scratch[0][1]=8'h65;
+                 #1;
+                 scratch[next()][next()][next() +: 3] ^= 3'b101;
+                 value=scratch[0][1];
+             end
+         endtask
+         initial update(result);",
+    );
+    let pause = expect_suspended(h.run());
+    expect_finished(h.resume(0, pause.resume_state()));
+    assert_eq!(h.get("calls"), format!("{:032b}", 3));
+    assert_eq!(h.get("result"), "01110001");
+}

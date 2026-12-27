@@ -96,6 +96,7 @@ mod constants;
 mod disable;
 mod expressions;
 pub(crate) use expressions::{Shape as ExpressionShape, operator_shape};
+mod indexed_updates;
 mod local_arrays;
 mod local_storage;
 mod overrides;
@@ -4396,6 +4397,15 @@ impl ProcessLowerer<'_> {
     /// Capture the RHS at encounter. A nonblocking assignment queues
     /// the captured value and continues; a blocking one suspends until delivery.
     fn assign(&mut self, block: BlockId, assign: &DigitalAssign, nonblocking: bool) -> BlockId {
+        if assign.read_modify_write
+            && !matches!(
+                &assign.target,
+                DigitalLValue::Identifier { .. } | DigitalLValue::PartSelect { .. }
+            )
+        {
+            self.indexed_update(block, assign);
+            return block;
+        }
         let (targets, mut carried) = if let Some(array) = self.array_assignment(block, assign) {
             match array {
                 Ok(assignment) => assignment,
