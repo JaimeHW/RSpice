@@ -286,6 +286,14 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
             known_after: known_after(model, run),
         };
     }
+    if run.lifecycle == crate::state::SimulationRunLifecycle::Aborted {
+        return ChipState::Stopped {
+            run: run.id,
+            name: run.own_name(),
+            finished: tasks - failed,
+            tasks,
+        };
+    }
     ChipState::Failed {
         run: run.id,
         name: run.own_name(),

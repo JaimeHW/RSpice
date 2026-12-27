@@ -98,6 +98,13 @@ pub(in crate::workbench) enum ChipState<'a> {
         tasks: usize,
         why: Option<String>,
     },
+    /// The test's last run was stopped: how many of its tasks had finished.
+    Stopped {
+        run: u64,
+        name: Option<&'a str>,
+        finished: usize,
+        tasks: usize,
+    },
 }
 
 /// What the chip leads with.
@@ -261,6 +268,20 @@ fn run_config_chip_copy(
                 |why| format!("{}{SEE_RUNS}", sentence_words(why)),
             )),
         ),
+        ChipState::Stopped {
+            run,
+            finished,
+            tasks,
+            ..
+        } => (
+            ChipLead::Icon(WorkbenchIcon::Stop),
+            format!("Run {run} stopped"),
+            plain(if *tasks > 1 {
+                format!("{finished} of {tasks} finished{SEE_RUNS}")
+            } else {
+                "See the Runs tab".to_owned()
+            }),
+        ),
     };
     let opens_popover = !matches!(state, ChipState::Finding(_));
     let kept_tail = Some(SEE_RUNS).filter(|tail| summary.ends_with(tail));
@@ -275,6 +296,11 @@ fn run_config_chip_copy(
         ChipState::Finding(_) if summary.is_empty() => format!("{title}; open what to change"),
         ChipState::Finding(_) => format!("{title}: {summary}; open what to change"),
         ChipState::Failed {
+            run,
+            name: Some(name),
+            ..
+        }
+        | ChipState::Stopped {
             run,
             name: Some(name),
             ..
@@ -1821,6 +1847,23 @@ mod tests {
         );
         assert_eq!(failed.title, "Run 6 \u{00b7} 3 of 90 tasks failed");
         assert_eq!(failed.summary, "Time step too small \u{00b7} Runs tab");
+
+        let stopped = |finished, tasks| {
+            run_config_chip_copy(
+                &model,
+                &modes_runs(&model),
+                &ChipState::Stopped {
+                    run: 6,
+                    name: None,
+                    finished,
+                    tasks,
+                },
+            )
+        };
+        let several = stopped(3, 90);
+        assert_eq!(several.title, "Run 6 stopped");
+        assert_eq!(several.summary, "3 of 90 finished \u{00b7} Runs tab");
+        assert_eq!(stopped(0, 1).summary, "See the Runs tab");
 
         // A run named after the one it reran is named by that, label and
         // hover alike.

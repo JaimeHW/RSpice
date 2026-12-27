@@ -710,13 +710,22 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
             None,
             StatusMark::Problem(Problem::Warning),
         ),
-        Lifecycle::Aborted => (Cow::Borrowed("stopped"), None, StatusMark::None),
+        // As the run chip counts them: how far the run had come.
+        Lifecycle::Aborted => {
+            let (unfinished, tasks) = run.failed_tasks();
+            (
+                Cow::Borrowed("stopped"),
+                (tasks > 1).then(|| format!("{} of {tasks} tasks finished", tasks - unfinished)),
+                StatusMark::None,
+            )
+        }
         _ => return None,
     };
     // A run of several tasks says how many it held, by the name the run chip
-    // gives them, unless it said so in how many of them failed; one task goes
-    // without saying.
-    let counted = raised.is_some() && mark == StatusMark::Problem(Problem::Failure);
+    // gives them, unless it said so in how many of them failed or finished;
+    // one task goes without saying.
+    let counted = raised.is_some()
+        && (mark == StatusMark::Problem(Problem::Failure) || run.lifecycle == Lifecycle::Aborted);
     let tasks =
         (run.analyses.len() > 1 && !counted).then(|| format!("{} tasks", run.analyses.len()));
     let text = std::iter::once(format!("Run {} {verdict}", run.id))
@@ -1199,6 +1208,39 @@ mod tests {
             format!("Run 1 completed with errors \u{b7} 1 of 3 tasks failed \u{b7} {elapsed}")
         );
         assert_eq!(outcome.mark, StatusMark::Problem(Problem::Failure));
+    }
+
+    /// A run the reader stopped says how many of its tasks had finished, as
+    /// the run chip does: what was stopped is no result.
+    #[test]
+    fn the_run_segment_says_how_much_of_a_stopped_run_had_finished() {
+        use rspice_app_state::state::{
+            AnalysisResult, AnalysisType, SimulationRun, SimulationRunLifecycle,
+        };
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(AnalysisResult::new(1, AnalysisType::Ac, "AC"));
+        run.add_analysis(AnalysisResult::failed(
+            2,
+            AnalysisType::Transient,
+            "TRAN",
+            "Simulation aborted by user".to_owned(),
+        ));
+        run.success = false;
+        run.lifecycle = SimulationRunLifecycle::Aborted;
+        run.elapsed_time = 0.311;
+        let (run_id, elapsed) = (run.run_id, run.elapsed_time);
+        app.state.model.simulation.retained.runs = vec![run].into();
+        app.state.runs.run_watch.last_ended = Some(run_id);
+
+        let outcome = run_outcome(&app, &EngineAvailability::Ready).expect("the run ended");
+
+        let elapsed = rspice_app_state::quantity::format_elapsed(elapsed);
+        assert_eq!(
+            outcome.text,
+            format!("Run 1 stopped \u{b7} 1 of 2 tasks finished \u{b7} {elapsed}")
+        );
     }
 
     /// A transient its results storage stopped kept what it wrote, so its

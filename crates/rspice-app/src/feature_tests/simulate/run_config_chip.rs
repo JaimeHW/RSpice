@@ -113,6 +113,51 @@ fn empty_plan() -> RSpiceApp {
     app
 }
 
+/// After Stop the chip speaks of the run that was stopped and how much of it
+/// had finished, not of how the run before it ended.
+#[test]
+fn a_stopped_run_is_the_one_the_chip_names() {
+    use rspice_app_state::state::{
+        AnalysisResult, AnalysisType, RunEnded, SimulationRun, SimulationRunLifecycle,
+    };
+
+    let mut app = RSpiceApp::test_instance();
+    let model = &mut app.state.model;
+    let mut earlier = SimulationRun::new(1);
+    earlier.add_analysis(AnalysisResult::new(1, AnalysisType::Ac, "AC"));
+    earlier.lifecycle = SimulationRunLifecycle::Completed;
+    let mut stopped = SimulationRun::new(2);
+    stopped.add_analysis(AnalysisResult::new(1, AnalysisType::Ac, "AC"));
+    stopped.add_analysis(AnalysisResult::failed(
+        2,
+        AnalysisType::Transient,
+        "TRAN",
+        "Simulation aborted by user".to_owned(),
+    ));
+    stopped.success = false;
+    stopped.lifecycle = SimulationRunLifecycle::Aborted;
+    model.simulation.retained.runs = vec![stopped, earlier].into();
+    model.simulation.execution.ended = Some(RunEnded {
+        run: 2,
+        test: model.active_plan_revision(),
+        project: model.workspace.content.project.revision().get(),
+    });
+    let mut user = User::new(app);
+    user.settle();
+
+    assert_eq!(
+        user.named
+            .iter()
+            .filter(|(name, _)| name.starts_with("Run 2 stopped"))
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Run 2 stopped, 1 of 2 finished \u{b7} Runs tab. Choose the run mode, the test and \
+          the nominal point that the Run button uses."
+        ]
+    );
+}
+
 /// The prompt the status line holds.
 fn prompt(user: &User) -> String {
     user.app
