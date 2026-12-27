@@ -16,6 +16,7 @@ mod bits;
 mod config;
 mod digital;
 mod digital_routines;
+mod foreach;
 mod enums;
 mod gate_arrays;
 mod generate;
@@ -1031,7 +1032,8 @@ impl<'a> Parser<'a> {
                 s[0].kind == TokenKind::AssignmentPatternStart && s[2].kind == TokenKind::Colon
             });
             module.queries_bits = self.tokens[first_token..self.pos].iter().any(|token| {
-                token.kind == TokenKind::SystemIdentifier
+                (token.kind == TokenKind::SvReserved && token.text.as_deref() == Some("foreach"))
+                    || token.kind == TokenKind::SystemIdentifier
                     && token.text.as_deref().is_some_and(|name| {
                         name == "$bits" || ArrayQuery::from_name(name).is_some()
                     })

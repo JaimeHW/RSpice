@@ -1956,6 +1956,7 @@ impl Parser<'_> {
         let body = Box::new(self.parse_digital_statement()?);
         let span = start.extend(self.previous_span());
         let statement = DigitalStatement::For(DigitalFor {
+            kind: DigitalForKind::Explicit,
             init,
             condition,
             update,
@@ -2070,135 +2071,6 @@ impl Parser<'_> {
             }
         }
         Ok(init.into_boxed_slice())
-    }
-
-    /// `foreach (array[i]) statement` (IEEE 1800-2017 section 12.7.3), over
-    /// one dimension, read as the loop section 12.7.3 defines it: `i` takes
-    /// each index of `array` in increasing order, and is a variable of the
-    /// loop alone.
-    ///
-    /// Produced as that loop rather than as a statement of its own, so that
-    /// the loop variable, the bound and the body all lower the way a written
-    /// `for` does. `$size(array)` is the bound because the only array this
-    /// compiler can iterate is a resolution function's driver array, whose
-    /// first index is 0 and whose length is known only while it runs
-    /// (section 6.6.7).
-    fn parse_digital_foreach(&mut self) -> Result<DigitalStatement, ParseError> {
-        let start = self.current_span();
-        self.advance(); // `foreach`
-        self.expect(TokenKind::LParen)?;
-        let array_span = self.current_span();
-        let array: SmolStr = self
-            .expect_identifier("the array a `foreach` loop reads")?
-            .into();
-        self.expect(TokenKind::LBracket)?;
-        let index_span = self.current_span();
-        let index: SmolStr = self
-            .expect_identifier("the loop variable of a `foreach` loop")?
-            .into();
-        if self.check(TokenKind::Comma) {
-            return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "foreach".to_string(),
-                    found: format!(
-                        "`foreach ({array}[{index}, ...])`: a loop over more than one \
-                         dimension is not supported; this compiler iterates one dimension \
-                         (IEEE 1800-2017 section 12.7.3)"
-                    ),
-                },
-                self.current_span(),
-            ));
-        }
-        if !self.dynamic_arrays.contains(&array) {
-            // Over an array with declared bounds, IEEE 1800-2017 section
-            // 12.7.3 iterates *those* bounds, so `foreach (mem[i])` over
-            // `mem [1:4]` runs `i` from 1 to 4 and not from 0. This loop is
-            // built for the driver array of a nettype's resolution function,
-            // which has no declared bounds and starts at zero, so an array
-            // that has them is refused rather than iterated from zero.
-            return Err(ParseError::new(
-                ParseErrorKind::UnsupportedConstruct {
-                    context: "foreach".to_string(),
-                    found: format!(
-                        "`foreach ({array}[{index}])`: this compiler iterates the driver \
-                         array of a nettype's resolution function; over an array with \
-                         declared bounds a `foreach` iterates those bounds (IEEE \
-                         1800-2017 section 12.7.3), which it does not do yet -- write a \
-                         `for` loop over the array's own bounds"
-                    ),
-                },
-                array_span,
-            ));
-        }
-        self.expect(TokenKind::RBracket)?;
-        self.expect(TokenKind::RParen)?;
-        let body = self.parse_digital_statement()?;
-        let span = start.extend(self.previous_span());
-
-        let counter = || {
-            Expression::Identifier(Identifier {
-                name: index.clone(),
-                span: index_span,
-            })
-        };
-        let number = |value: f64, raw: &str| {
-            Expression::Number(NumberLit {
-                value,
-                raw: raw.into(),
-                span: index_span,
-            })
-        };
-        let assign = |value: Expression| DigitalAssign {
-            read_modify_write: false,
-            target: DigitalLValue::Identifier {
-                name: index.clone(),
-                span: index_span,
-            },
-            timing: None,
-            value,
-            span: index_span,
-        };
-        let loop_statement = DigitalStatement::For(DigitalFor {
-            init: Box::new([assign(number(0.0, "0"))]),
-            condition: Expression::Binary(BinaryExpr {
-                op: BinaryOp::Lt,
-                left: Box::new(counter()),
-                right: Box::new(Expression::SystemFunction(SystemFunction {
-                    name: "$size".into(),
-                    args: vec![Expression::Identifier(Identifier {
-                        name: array,
-                        span: array_span,
-                    })],
-                    span: array_span,
-                })),
-                span: index_span,
-            }),
-            update: Box::new([assign(Expression::Binary(BinaryExpr {
-                op: BinaryOp::Add,
-                left: Box::new(counter()),
-                right: Box::new(number(1.0, "1")),
-                span: index_span,
-            }))]),
-            body: Box::new(body),
-            span,
-        });
-        Ok(DigitalStatement::Block(DigitalBlock {
-            name: None,
-            variables: vec![VariableDecl {
-                var_type: VarType::Integer,
-                items: vec![VariableItem {
-                    name: index,
-                    dimensions: Vec::new(),
-                    init: None,
-                    span: index_span,
-                }],
-                attributes: Vec::new(),
-                span: index_span,
-            }],
-            digital_variables: Vec::new(),
-            statements: vec![loop_statement],
-            span,
-        }))
     }
 
     fn parse_digital_while(&mut self) -> Result<DigitalStatement, ParseError> {

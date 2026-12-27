@@ -4021,9 +4021,19 @@ pub struct DigitalCaseItem {
     pub span: Span,
 }
 
+/// A foreach introduces one read-only index per named dimension. Its
+/// outer loop checks the rank once, including any omitted dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigitalForKind {
+    Explicit,
+    Foreach { rank: u32 },
+    ForeachInner,
+}
+
 /// `for (init; condition; update) body`
 #[derive(Debug, Clone)]
 pub struct DigitalFor {
+    pub kind: DigitalForKind,
     pub init: Box<[DigitalAssign]>,
     pub condition: Expression,
     pub update: Box<[DigitalAssign]>,

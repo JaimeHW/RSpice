@@ -179,3 +179,34 @@ fn shorthand_does_not_change_packed_ranges_or_other_language_modes() {
         assert!(compile(source).is_err(), "{source}");
     }
 }
+
+#[test]
+fn foreach_rejects_extra_dimensions_name_conflicts_and_writes_to_indices() {
+    for statement in [
+        "foreach (a[i,j,k]) n++;",
+        "foreach (a[i,,]) n++;",
+        "foreach (a[i,i]) n++;",
+        "foreach (a[a,j]) n++;",
+        "foreach (a[i,j]) ++i;",
+        "foreach (a[i,j]) j+=3;",
+        "foreach (a[i,j]) j[0]=1;",
+        "foreach (a[i]) i<=1;",
+        "foreach (a[,j]) set_it(j);",
+        "foreach (a[i]) n=f(i);",
+        "foreach (narrow[i]) n++;",
+    ] {
+        let source = format!(
+            "module m; logic a[2][3], narrow; int n;
+             task automatic set_it(output int x); x=1; endtask
+             function automatic int f(inout int x); x++; return x; endfunction
+             initial {statement} endmodule"
+        );
+        let error = compile(&source)
+            .err()
+            .unwrap_or_else(|| panic!("accepted {statement}"));
+        assert!(
+            error.to_string().to_ascii_lowercase().contains("foreach"),
+            "{statement}: {error}"
+        );
+    }
+}

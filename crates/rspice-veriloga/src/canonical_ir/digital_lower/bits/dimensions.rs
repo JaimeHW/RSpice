@@ -74,6 +74,35 @@ fn bounds(
     Some(dims)
 }
 
+pub(in crate::canonical_ir::digital_lower) fn check_foreach(
+    lowerer: &mut ProcessLowerer<'_>,
+    operand: &Expression,
+    rank: u32,
+    span: Span,
+) {
+    // An out-of-range dimension query ordinarily returns X. Used as an
+    // implicit int counter that would silently turn a bad loop into zero
+    // iterations. Require every slot to address a declared dimension.
+    let shape = expressions::shapes(lowerer, operand);
+    let Some(dims) = bounds(lowerer, &shape, operand) else {
+        return; // The $left query diagnoses an invalid object.
+    };
+    if rank as usize > dims.ranges.len() {
+        lowerer.error(
+            format!(
+                "foreach has {rank} index slots for an object with {} dimensions",
+                dims.ranges.len()
+            ),
+            span,
+        );
+    } else if dims.ranges[..rank as usize]
+        .iter()
+        .any(|range| i32::try_from(range.msb).is_err() || i32::try_from(range.lsb).is_err())
+    {
+        lowerer.error("foreach index bounds must be representable as an int", span);
+    }
+}
+
 fn result(query: ArrayQuery, range: VectorBounds) -> i64 {
     let VectorBounds { msb, lsb } = range;
     match query {

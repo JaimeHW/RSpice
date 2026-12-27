@@ -238,6 +238,7 @@ impl SemanticAnalyzer {
             }
         };
         AnalyzedProcessLocal {
+            read_only: false,
             unpacked: None,
             dimensions: Vec::new(),
             name: name.clone(),

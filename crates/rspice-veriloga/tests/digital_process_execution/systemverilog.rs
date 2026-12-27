@@ -973,3 +973,68 @@ fn record_array_member_nbas_capture_the_selected_element() {
     assert_eq!(h.get("slots[0]"), "11111");
     assert_eq!(h.get("slots[1]"), "z1x01");
 }
+
+#[test]
+fn foreach_keeps_each_signed_index_through_delays_and_captures_nba_targets() {
+    let mut h = fixture(
+        "logic [7:0] a[2:1][-1:1]; int i=27; int code, visits;
+         initial begin
+           foreach(a[i,j]) begin
+             #1;
+             visits++;
+             if(j==0) continue;
+             a[i][j] <= 10*i+j;
+             code=code*10+(i*3+j);
+             if(i==1) break;
+           end
+         end",
+    );
+    let mut outcome = h.run();
+    for visits in 0..4 {
+        let wait = expect_suspended(outcome);
+        assert_eq!(h.get("visits"), format!("{visits:032b}"));
+        let image = DigitalResumeCheckpoint::capture(wait.resume_state());
+        let restored = DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default())
+            .unwrap()
+            .restore_thread_resume(&image, false)
+            .unwrap();
+        h.flush_nonblocking();
+        outcome = h.resume(0, &restored);
+    }
+    expect_finished(outcome);
+    h.flush_nonblocking();
+    assert_eq!(h.get("i"), format!("{:032b}", 27));
+    assert_eq!(h.get("code"), format!("{:032b}", 572));
+    assert_eq!(h.get("a[2][-1]"), "00010011");
+    assert_eq!(h.get("a[2][1]"), "00010101");
+    assert_eq!(h.get("a[1][-1]"), "00001001");
+    assert_eq!(h.get("a[1][1]"), "xxxxxxxx");
+}
+
+#[test]
+fn foreach_maps_omissions_to_axes_and_iterates_packed_dimensions_in_order() {
+    let mut h = fixture(
+        "logic [1:0] a[0:1][3:1]; logic [1:0][3:1] x;
+         int n, m, k, dropped, outer, order;
+         initial begin
+           foreach(a[,j]) n=n*10+j;
+           foreach(a[i,]) m=m*10+(i+1);
+           foreach(a[,,b]) k=k*10+(b+1);
+           foreach(a[i,j,b]) outer+=1;
+           foreach(a[]) dropped+=1;
+           foreach(a[,,]) dropped+=1;
+           foreach(x[i,j]) order=order*10+(3*i+j);
+         end",
+    );
+    expect_finished(h.run());
+    for (signal, value) in [
+        ("n", 321),
+        ("m", 12),
+        ("k", 21),
+        ("outer", 12),
+        ("dropped", 0),
+        ("order", 654321),
+    ] {
+        assert_eq!(h.get(signal), format!("{value:032b}"), "{signal}");
+    }
+}

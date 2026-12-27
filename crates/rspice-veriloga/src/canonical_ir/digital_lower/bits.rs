@@ -8,7 +8,7 @@ use crate::numeric_literal::NumericLiteralValue::Integer;
 use crate::semantic::bits::Object;
 
 mod dimensions;
-pub(super) use dimensions::lower as lower_dimensions;
+pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
 
 pub(super) struct Layout {
     named: Option<crate::ast::SvIntegralType>,

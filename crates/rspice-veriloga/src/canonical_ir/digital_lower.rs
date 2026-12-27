@@ -4187,6 +4187,15 @@ impl ProcessLowerer<'_> {
             // process-local, so nothing about the loop needs a mechanism of its
             // own once one exists.
             DigitalStatement::For(statement) => {
+                if let crate::ast::DigitalForKind::Foreach { rank } = statement.kind
+                    && let Some(DigitalAssign {
+                        value: Expression::SystemFunction(call),
+                        ..
+                    }) = statement.init.first()
+                    && let Some(operand) = call.args.first()
+                {
+                    bits::check_foreach(self, operand, rank, call.span);
+                }
                 let mut block = block;
                 for assignment in &statement.init {
                     block = self.assign(block, assignment, false);

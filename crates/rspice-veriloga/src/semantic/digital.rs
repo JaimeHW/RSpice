@@ -810,6 +810,8 @@ pub struct ElaboratedDigitalSignal {
 /// consults the module's signals.
 #[derive(Debug, Clone)]
 pub struct AnalyzedProcessLocal {
+    /// An implicit foreach index can only be written by its loop.
+    pub read_only: bool,
     pub unpacked: Option<VectorBounds>,
     /// Authored unpacked axes; storage bounds above are flat for rank > 1.
     pub dimensions: Vec<VectorBounds>,
@@ -3026,6 +3028,18 @@ impl SemanticAnalyzer {
                     self.check_digital_assignment(assignment, signals, index);
                 }
                 self.check_digital_expression(&statement.condition, signals, index);
+                if statement.kind != DigitalForKind::Explicit
+                    && let Some(DigitalAssign {
+                        target: DigitalLValue::Identifier { name, .. },
+                        ..
+                    }) = statement.init.first()
+                    && let Some(local) = self
+                        .digital_scopes
+                        .last_mut()
+                        .and_then(|scope| scope.iter_mut().find(|local| local.name == *name))
+                {
+                    local.read_only = true;
+                }
                 self.check_digital_statement(&statement.body, signals, index);
             }
             DigitalStatement::While(statement) => {
@@ -3108,6 +3122,7 @@ impl SemanticAnalyzer {
                 self.push_process_local(
                     &mut scope,
                     AnalyzedProcessLocal {
+                        read_only: false,
                         dynamic_array: false,
                         unpacked,
                         dimensions,
@@ -3134,6 +3149,7 @@ impl SemanticAnalyzer {
                 self.push_process_local(
                     &mut scope,
                     AnalyzedProcessLocal {
+                        read_only: false,
                         dynamic_array: false,
                         unpacked,
                         dimensions,
@@ -3552,6 +3568,15 @@ impl SemanticAnalyzer {
             // A process-local is a variable of the process, so a procedural
             // assignment writes it and a continuous one cannot reach it at all.
             Resolution::ProcessLocal(local) => {
+                if local.read_only {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidContribution(format!(
+                            "foreach index `{name}` is read-only"
+                        )),
+                        span,
+                    );
+                    return false;
+                }
                 if !procedural {
                     self.record_error_at(
                         SemanticErrorKind::InvalidContribution(format!(
