@@ -173,22 +173,16 @@ fn a_truncated_project_file_opens_from_its_checkpoint() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The launcher's Recovery page lists the checkpoints kept beside a recent
-/// project's file, under the project; one selected there is saved as a new
-/// project and opened, without the damaged file ever opening.
-#[test]
-fn the_launcher_lists_a_recent_projects_checkpoints() {
+/// On the launcher's Recovery page, select the checkpoint of the recent
+/// project `file` and press Save as new project.
+fn save_from_recovery_page(ctx: &egui::Context, app: &mut RSpiceApp, file: &std::path::Path) {
     use rspice_app_project::workbench::project::open_project_launcher;
     use rspice_app_project::workbench::project::workspace_state::ProjectLauncherPage;
     use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
 
-    let (root, file, at_checkpoint, damaged) = damaged_project("launcher-checkpoints");
-    let copy = root.join("idle-recovered.rspiceproj");
-    let mut app = RSpiceApp::test_instance();
-    app.export_workflow_io = Box::new(PickedPath(copy.clone()));
     app.state.platform.recent_files = vec![RecentFile {
         kind: RecentKind::Project,
-        path: file.clone(),
+        path: file.to_path_buf(),
         opened_at_unix_ms: 0,
         pinned: false,
         missing: false,
@@ -199,28 +193,60 @@ fn the_launcher_lists_a_recent_projects_checkpoints() {
         &mut app.state.platform,
     );
     app.state.project.project_launcher_page = ProjectLauncherPage::Recovery;
-    let ctx = offscreen();
-    let shown = paint_until(&ctx, &mut app, |text| {
+    let shown = paint_until(ctx, app, |text| {
         text.lines().any(|line| line == "Project checkpoints")
             && text.lines().any(|line| line == "Before library deletion")
     });
     let row = click_where(&shown, |label| {
         label.starts_with("Checkpoint: Before library deletion, Taken: ")
     });
-    app_frame(&ctx, &mut app, row);
-    let selected = app_frame(&ctx, &mut app, Vec::new());
-    app_frame(
-        &ctx,
-        &mut app,
-        click_on(&selected, "Save as new project\u{2026}"),
-    );
+    app_frame(ctx, app, row);
+    let selected = app_frame(ctx, app, Vec::new());
+    app_frame(ctx, app, click_on(&selected, "Save as new project\u{2026}"));
     for _ in 0..3 {
-        app_frame(&ctx, &mut app, Vec::new());
+        app_frame(ctx, app, Vec::new());
     }
+}
+
+/// The launcher's Recovery page lists the checkpoints kept beside a recent
+/// project's file, under the project; one selected there is saved as a new
+/// project and opened, without the damaged file ever opening.
+#[test]
+fn the_launcher_lists_a_recent_projects_checkpoints() {
+    let (root, file, at_checkpoint, damaged) = damaged_project("launcher-checkpoints");
+    let copy = root.join("idle-recovered.rspiceproj");
+    let mut app = RSpiceApp::test_instance();
+    app.export_workflow_io = Box::new(PickedPath(copy.clone()));
+    save_from_recovery_page(&offscreen(), &mut app, &file);
     opened_from_checkpoint(&app, &copy, at_checkpoint, &file, &damaged);
     assert!(
         !app.state.project.project_launcher_open,
         "the launcher made way"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A checkpoint that cannot be saved as a new project says so on the
+/// Recovery page, which lies over the notices, and the page stays.
+#[test]
+fn a_checkpoint_not_saved_says_so_on_the_recovery_page() {
+    let (root, file, _, _) = damaged_project("launcher-refused");
+    let copy = root.join("taken.rspiceproj");
+    std::fs::write(&copy, "another file").expect("the name is taken");
+    let mut app = RSpiceApp::test_instance();
+    app.export_workflow_io = Box::new(PickedPath(copy.clone()));
+    let ctx = offscreen();
+    save_from_recovery_page(&ctx, &mut app, &file);
+    let shown = app_frame(&ctx, &mut app, Vec::new());
+    assert!(
+        painted(&shown).contains("Not saved as a new project: "),
+        "the page says it:\n{}",
+        painted(&shown)
+    );
+    assert!(app.state.project.project_launcher_open, "the page stays");
+    assert_eq!(
+        std::fs::read_to_string(&copy).expect("the file is read"),
+        "another file"
     );
     let _ = std::fs::remove_dir_all(root);
 }

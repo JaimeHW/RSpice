@@ -202,6 +202,10 @@ pub(super) fn recovery_page(
             .show(ui)
             .on_disabled_hover_text("Select a project checkpoint to save it as a new project");
         #[cfg(not(target_arch = "wasm32"))]
+        let is_project_checkpoint = project_checkpoint.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let is_project_checkpoint = false;
+        #[cfg(not(target_arch = "wasm32"))]
         if save.clicked()
             && let Some(checkpoint) = project_checkpoint
         {
@@ -229,6 +233,10 @@ pub(super) fn recovery_page(
             response.on_disabled_hover_text(reason)
         } else if !recoverable && selected.is_some() {
             response.on_disabled_hover_text("The selected autosave could not be read intact")
+        } else if is_project_checkpoint {
+            response.on_disabled_hover_text(
+                "A project checkpoint opens as a project of its own. Save it as a new project to open it.",
+            )
         } else {
             response
         };

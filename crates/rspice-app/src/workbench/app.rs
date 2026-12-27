@@ -1220,6 +1220,11 @@ impl RSpiceApp {
             }
         };
         if let Err(error) = project_checkpoint::publish_recovery_copy(checkpoint, &path) {
+            // The launcher lies over the notices, so its page says it too.
+            self.state
+                .platform
+                .recovery_catalog
+                .warning(format!("{NOT_SAVED}: {error}."));
             self.state.report_failure(NOT_SAVED, error);
             return;
         }
