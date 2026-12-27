@@ -65,6 +65,13 @@ pub(super) struct LibraryMap {
 impl LibraryMap {
     /// Read `path` and every map it includes, and expand their paths.
     pub(super) fn read(path: &Path) -> Result<Self, SimulationError> {
+        Self::read_with_inputs(path).map(|(map, _)| map)
+    }
+
+    /// Reserve the map itself and every included map alongside its HDL files.
+    pub(super) fn read_with_inputs(
+        path: &Path,
+    ) -> Result<(Self, HashSet<PathBuf>), SimulationError> {
         let mut reader = Reader {
             map: Self::default(),
             maps: HashSet::new(),
@@ -80,7 +87,7 @@ impl LibraryMap {
             .map
             .files
             .retain(|(canonical, _, _)| !maps.contains(canonical));
-        Ok(reader.map)
+        Ok((reader.map, maps))
     }
 
     /// The libraries in declaration order.

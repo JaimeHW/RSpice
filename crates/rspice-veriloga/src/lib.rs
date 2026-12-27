@@ -2758,6 +2758,19 @@ impl VerilogACompiler {
         Ok(pp.take_dependencies())
     }
 
+    /// Discover active files in one ordered compilation unit with the same
+    /// directive environment and library mapping as the compiler.
+    pub fn provider_unit_dependencies(
+        &self,
+        provider: &dyn SourceProvider,
+        roots: &[&std::path::Path],
+        libraries: Option<&UnitLibraries>,
+    ) -> Result<Vec<std::path::PathBuf>, PreprocessorError> {
+        let mut pp = self.configured_preprocessor();
+        pp.preprocess_provider_unit(provider, roots, libraries)?;
+        Ok(pp.take_dependencies())
+    }
+
     /// Compile an admitted source closure, retaining typed loader failures and
     /// compiler diagnostics mapped to the original source documents.
     /// The provider owns bounded reads and preprocessing cancellation; `control`

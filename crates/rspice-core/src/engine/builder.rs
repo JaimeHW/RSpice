@@ -6659,6 +6659,23 @@ impl Engine {
 }
 
 impl Engine {
+    #[cfg(feature = "veriloga")]
+    fn hdl_library_map_path(&self, netlist: &Netlist) -> Option<PathBuf> {
+        // `.options hdl_libmap` is relative to the deck, as its other
+        // file references are.
+        self.config.hdl.library_map.as_deref().map(|map| {
+            let deck = netlist
+                .source_path
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .or(self.config.hdl.deck_directory.as_deref());
+            match deck {
+                Some(deck) if map.is_relative() => deck.join(map),
+                _ => map.to_path_buf(),
+            }
+        })
+    }
+
     /// Effective resistor parameters after parameter substitution.
     ///
     /// Answers "what values did this device actually receive?" once `.PARAM`
@@ -7947,19 +7964,7 @@ impl Engine {
             design_connect_rules.finish_registration()?;
             design_connect_rules.configuration()?;
         } else {
-            // `.options hdl_libmap` is relative to the deck, as its other
-            // file references are.
-            let library_map = self.config.hdl.library_map.as_deref().map(|map| {
-                let deck = netlist
-                    .source_path
-                    .as_deref()
-                    .and_then(std::path::Path::parent)
-                    .or(self.config.hdl.deck_directory.as_deref());
-                match deck {
-                    Some(deck) if map.is_relative() => deck.join(map),
-                    _ => map.to_path_buf(),
-                }
-            });
+            let library_map = self.hdl_library_map_path(netlist);
             // A design may instantiate the deck's own cells as leaves.
             let deck_hdl = veriloga_cache::DeckHdl {
                 discipline_resolution: netlist.options.discipline_resolution,

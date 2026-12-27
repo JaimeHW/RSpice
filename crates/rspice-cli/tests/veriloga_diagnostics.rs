@@ -474,6 +474,53 @@ fn check_strict_includes_veriloga_compiler_warnings() {
 }
 
 #[test]
+fn deck_check_and_run_follow_macros_across_roots_and_protect_selected_headers() {
+    use std::fs;
+    let root = common::test_dir("sv_unit_includes");
+    fs::write(root.join("unit.sv"), "`define ACTIVE\n`define VALUE 1\n").unwrap();
+    fs::write(root.join("top.sv"), "`ifdef ACTIVE\n`include \"choice.svh\"\n`else\n\
+        `include \"absent.svh\"\n`endif\nmodule top(output logic q);\ninitial q=`VALUE;\nendmodule\n").unwrap();
+    let header = "`include \"inner.svh\"\n";
+    fs::write(root.join("choice.svh"), header).unwrap();
+    fs::write(root.join("inner.svh"), "// active\n").unwrap();
+    fs::write(
+        root.join("deck.cir"),
+        "Shared macros\n.hdl unit.sv\n.hdl top.sv\n\
+        x1 q top\nr1 q 0 1k\n.tran 100p 2n\n.end\n",
+    )
+    .unwrap();
+    let command = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rspice"))
+            .current_dir(root.path())
+            .env("RSPICE_VERILOGA_CACHE_DIR", root.join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let check = command(&["check", "--json", "deck.cir"]);
+    common::passed(&check);
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["valid"], true, "{report}");
+
+    let run = |dest: &str| command(&["run", "deck.cir", "--no-store", "-f", "json", "-o", dest]);
+    common::passed(&run("out.json"));
+    let doc = common::read_json(&root.join("out.json"));
+    assert_eq!(
+        doc["payload"]["digitalTraces"][0]["points"][0]["state"],
+        "one"
+    );
+    for (dest, original) in [("choice.svh", header), ("inner.svh", "// active\n")] {
+        let output = run(dest);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("source"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read_to_string(root.join(dest)).unwrap(), original);
+    }
+}
+
+#[test]
 fn control_runs_retain_compiler_warnings_and_check_refuses_broken_models() {
     let (root, deck) = fixture("control_compiler_warnings");
     let source = std::fs::read_to_string(&deck)

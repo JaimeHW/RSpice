@@ -281,20 +281,19 @@ fn explain_separate_units(error: SimulationError, includes: &[VerilogAInclude]) 
     }
 }
 
-fn resolve_include_units(
-    includes: &mut Cow<'_, [VerilogAInclude]>,
-    requested: impl Fn(&str) -> bool,
-    library_map: Option<&Path>,
-    rules: &mut DesignConnectRules,
-    deck: &super::veriloga_cache::DeckHdl,
+/// A file can have several module selections. Both discovery and compilation
+/// must open it once per preprocessing profile and agree on unit boundaries.
+pub(super) struct SourceGroups {
+    pub(super) shared: Vec<Vec<usize>>,
+    pub(super) separate: Vec<Vec<usize>>,
+}
+
+pub(super) fn group_sources(
+    includes: &[VerilogAInclude],
+    library_map: bool,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
-) -> Result<Vec<Option<CachedVerilogAModel>>, SimulationError> {
-    // A library map (IEEE 1364-2005 section 13.2) places the unit's files in
-    // libraries and brings in files of its own.
-    let library_map = library_map
-        .map(super::hdl_library_map::LibraryMap::read)
-        .transpose()?;
+) -> Result<SourceGroups, SimulationError> {
     let mut group_indices = HashMap::new();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (index, include) in includes.iter().enumerate() {
@@ -340,21 +339,52 @@ fn resolve_include_units(
     // library map places it. A source its line gives macros (`define=`)
     // compiles alone too, so the macros reach that source's preprocessing and
     // no other file's, and no other file's macros reach it.
-    let (unit_groups, groups): (Vec<_>, Vec<_>) = groups.into_iter().partition(|group| {
+    if !library_map && groups.len() < 2 {
+        return Ok(SourceGroups {
+            shared: Vec::new(),
+            separate: groups,
+        });
+    }
+    let mut shared = Vec::new();
+    let mut separate = Vec::new();
+    for group in groups {
+        super::check_build_abort(abort)?;
         let include = &includes[group[0]];
         let path = &include.file_path;
-        !include.standalone()
-            && !is_sealed_veriloga_virtual_path(path)
-            && !declares_connect_items(path)
-    });
-    let (unit_groups, groups) =
-        if unit_groups.len() > 1 || (library_map.is_some() && !unit_groups.is_empty()) {
-            (unit_groups, groups)
+        if include.standalone()
+            || is_sealed_veriloga_virtual_path(path)
+            || declares_connect_items(path, limits.max_dependency_source_bytes)
+        {
+            separate.push(group);
         } else {
-            let mut groups = [unit_groups, groups].concat();
-            groups.sort_by_key(|group| group[0]);
-            (Vec::new(), groups)
-        };
+            shared.push(group);
+        }
+    }
+    if shared.len() == 1 && !library_map {
+        separate.append(&mut shared);
+        separate.sort_by_key(|group| group[0]);
+    }
+    Ok(SourceGroups { shared, separate })
+}
+
+fn resolve_include_units(
+    includes: &mut Cow<'_, [VerilogAInclude]>,
+    requested: impl Fn(&str) -> bool,
+    library_map: Option<&Path>,
+    rules: &mut DesignConnectRules,
+    deck: &super::veriloga_cache::DeckHdl,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<Option<CachedVerilogAModel>>, SimulationError> {
+    // A library map (IEEE 1364-2005 section 13.2) places the unit's files in
+    // libraries and brings in files of its own.
+    let library_map = library_map
+        .map(super::hdl_library_map::LibraryMap::read)
+        .transpose()?;
+    let SourceGroups {
+        shared: unit_groups,
+        separate: groups,
+    } = group_sources(includes, library_map.is_some(), limits, abort)?;
     let mut models = vec![None; includes.len()];
     for (index, include) in includes.iter().enumerate() {
         let (Some(source), Some(module)) = (&include.generated_source, &include.selected_module)
@@ -778,10 +808,16 @@ fn resolve_include_units(
 /// compilation unit and compiles alone as before. The test is lexical and
 /// errs towards that: a file that only mentions the keywords, in a comment,
 /// compiles alone too.
-fn declares_connect_items(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else {
+fn declares_connect_items(path: &Path, limit: usize) -> bool {
+    use std::io::Read as _;
+
+    let mut text = String::new();
+    if std::fs::File::open(path)
+        .and_then(|file| file.take(limit as u64).read_to_string(&mut text))
+        .is_err()
+    {
         return false;
-    };
+    }
     let identifier =
         |character: char| character.is_ascii_alphanumeric() || "_$".contains(character);
     ["connectmodule", "connectrules"].iter().any(|word| {
@@ -816,6 +852,39 @@ struct UnitPass {
     prepared: Option<Box<rspice_veriloga::PreparedRuntimeSource>>,
 }
 
+/// Deck roots, then any other library files, in the order that macros see.
+pub(super) fn unit_inputs(
+    includes: &[VerilogAInclude],
+    groups: &[Vec<usize>],
+    library_map: Option<&super::hdl_library_map::LibraryMap>,
+) -> Result<(Vec<PathBuf>, Option<rspice_veriloga::UnitLibraries>), SimulationError> {
+    let mut files: Vec<PathBuf> = groups
+        .iter()
+        .map(|group| includes[group[0]].file_path.clone())
+        .collect();
+    // A file the deck also names is read once, where the deck names it, in
+    // the map's library.
+    let libraries = match library_map {
+        None => None,
+        Some(map) => {
+            let named = files
+                .iter()
+                .map(|path| canonicalize_for_cache(path))
+                .collect();
+            files.extend(map.other_files(&named));
+            Some(rspice_veriloga::UnitLibraries {
+                files: files
+                    .iter()
+                    .map(|path| map.library_of(path))
+                    .collect::<Result<_, _>>()?,
+                declared: map.declared(),
+                configs: map.configs(),
+            })
+        }
+    };
+    Ok((files, libraries))
+}
+
 /// The first pass over a design's files that form one compilation unit.
 ///
 /// The files are the library `work`, read in deck order: macros and
@@ -842,30 +911,7 @@ fn unit_first_pass(
         admit_source,
         deck,
     } = state;
-    let mut files: Vec<PathBuf> = groups
-        .iter()
-        .map(|group| includes[group[0]].file_path.clone())
-        .collect();
-    // A file the deck also names is read once, where the deck names it, in
-    // the map's library.
-    let libraries = match library_map {
-        None => None,
-        Some(map) => {
-            let named = files
-                .iter()
-                .map(|path| canonicalize_for_cache(path))
-                .collect();
-            files.extend(map.other_files(&named));
-            Some(rspice_veriloga::UnitLibraries {
-                files: files
-                    .iter()
-                    .map(|path| map.library_of(path))
-                    .collect::<Result<_, _>>()?,
-                declared: map.declared(),
-                configs: map.configs(),
-            })
-        }
-    };
+    let (files, libraries) = unit_inputs(includes, &groups, library_map)?;
     let cache = cache_unit(files, libraries);
     let mut whole_hit = true;
     for &index in groups.iter().flatten() {
