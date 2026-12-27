@@ -391,6 +391,59 @@ impl CircuitData {
             || !self.behavioral_sources.voltage_sources.is_empty()
     }
 
+    // A passive open end can carry zero current. If every generated
+    // voltage is fixed directly by independent sources, compare that
+    // voltage's roundoff with ABSTOL instead of treating it as unbounded.
+    fn passive_drive_budget(&self, excitation: Excitation<'_>) -> Value {
+        let Excitation::Dc {
+            current_abstol,
+            sweep: None,
+            ..
+        } = excitation
+        else {
+            return 0.;
+        };
+        let e = &self.vcvs;
+        if e.is_empty()
+            || !self.current_sources.is_empty()
+            || self.has_controlled_loads()
+            || !self.diodes.devices.is_empty()
+            || !self.ccvs.is_empty()
+            || !self.behavioral_sources.voltage_sources.is_empty()
+        {
+            return 0.;
+        }
+        let sources = &self.voltage_sources;
+        let mut held = rustc_hash::FxHashMap::default();
+        held.insert(0, 0.);
+        let mut peak = 0.0_f64;
+        for (i, &v) in sources.dc_values.iter().enumerate() {
+            let (p, n) = (sources.node_pos[i], sources.node_neg[i]);
+            if (p != 0 && n != 0)
+                || !matches!(
+                    sources.source_specs[i],
+                    None | Some(
+                        SourceSpec::Dc(_) | SourceSpec::Ac { .. } | SourceSpec::DcAc { .. }
+                    )
+                )
+            {
+                return 0.;
+            }
+            held.insert(p.max(n), if p == 0 { -v } else { v });
+            peak = peak.max(v.abs());
+        }
+        for (i, &gain) in e.gains.iter().enumerate() {
+            let (Some(p), Some(n)) = (held.get(&e.ctrl_pos[i]), held.get(&e.ctrl_neg[i])) else {
+                return 0.;
+            };
+            if e.node_pos[i] != 0 && e.node_neg[i] != 0 {
+                return 0.;
+            }
+            peak = peak.max((gain * (p - n)).abs());
+        }
+        load_scale(0., current_abstol) / peak
+    }
+
     // In a current-fed group a controlled voltage can move every node
     // together without changing a load. A current entering another node can
     // do the same through a return resistance. Neither common mode is
@@ -991,6 +1044,11 @@ impl CircuitData {
         if split {
             self.mark_load_paths(&mut contacts, switches, local, abort)?;
         }
+        let generated_budget = if contacts.is_empty() {
+            0.
+        } else {
+            self.passive_drive_budget(excitation)
+        };
         let load_at = |p: usize, n: usize, load: Value| {
             let id = owner(p, n);
             if contacts.is_empty() || id == 0 || contacts[id] & GENERATED == 0 {
@@ -1003,7 +1061,7 @@ impl CircuitData {
                 || (driven(contacts[id])
                     && (!split || (contacts[p] | contacts[n]) & LOAD_PATH != 0))
             {
-                0.
+                load.min(generated_budget)
             } else {
                 load
             }
