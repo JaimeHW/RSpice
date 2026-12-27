@@ -10900,8 +10900,14 @@ impl Engine {
                     );
                     jfet = jfet.with_instance_params(instance_params);
                     validate_fet_scale(&jfet, instance_params)?;
-                    jfet.set_noise_absolute_temperature(explicit_temp_k);
                     jfet.set_analysis_temperature(self.config.temperature);
+                    let [(rd, td), (rs, ts)] = jfet.mesfet_series_terms().ok_or_else(|| {
+                        SimulationError::Circuit(format!(
+                            "Instance '{}' requires positive finite temperature-adjusted MESFET resistances (RTC1/RTC2)",
+                            element.name
+                        ))
+                    })?;
+                    jfet.set_noise_absolute_temperature(ts.or(explicit_temp_k));
                     jfet.set_model_order(model_order);
 
                     // jfetnoi.c heats the thermal sources by the instance
@@ -10920,8 +10926,8 @@ impl Engine {
                     // instance area/multiplicity. Explicit resistors therefore
                     // use the reciprocal equivalent, R / scale.
                     let resistance_scale = jfet_extrinsic_resistance_scale(&jfet);
-                    let rd = scaled_extrinsic_resistance(jfet.params.rd, resistance_scale);
-                    let rs = scaled_extrinsic_resistance(jfet.params.rs, resistance_scale);
+                    let rd = scaled_extrinsic_resistance(rd, resistance_scale);
+                    let rs = scaled_extrinsic_resistance(rs, resistance_scale);
 
                     if rd > 0.0 {
                         let dint_name = format!("{}.__dint", element.name);
@@ -10935,7 +10941,7 @@ impl Engine {
                             rd,
                         );
                         jfet.externalize_drain_resistance(dint, rd);
-                        if let Some(temp_k) = jfet.noise_absolute_temperature() {
+                        if let Some(temp_k) = td.or(explicit_temp_k) {
                             circuit.set_last_resistor_absolute_noise_temperature(temp_k);
                         } else if jfet.noise_dtemp != 0.0 {
                             circuit.set_last_resistor_noise_temperature_offset(jfet.noise_dtemp);

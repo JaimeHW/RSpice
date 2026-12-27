@@ -575,6 +575,13 @@ impl Jfet {
         if let Some(v) = params.get("KNMAX").copied().filter(|v| v.is_finite()) {
             p.hfet_knmax = v;
         }
+        if matches!(p.hfet_level, 2..=4) {
+            for (slot, key) in p.mesa_rtc.iter_mut().zip(["RTC1", "RTC2"]) {
+                if let Some(v) = params.get(key).copied().filter(|v| v.is_finite()) {
+                    *slot = v;
+                }
+            }
+        }
         let kvto = if matches!(p.hfet_level, 2..=4) {
             params.get("TVTO").or_else(|| params.get("ALPHAT"))
         } else {

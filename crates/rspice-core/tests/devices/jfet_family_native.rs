@@ -91,6 +91,63 @@ fn mesa_and_hfet_schottky_barriers_and_thermal_coefficients_match_ngspice46() {
 }
 
 #[test]
+fn mesa_resistors_follow_their_local_junction_temperatures() {
+    let net = |level, params: &str| {
+        Netlist::parse(&format!(
+            "* MESA resistance\n.options tnom=67\nVd d 0 1\nVg g 0 .3 AC 1\n\
+             Z1 d g 0 H L=1u W=10u ts=127 td=47\n.model H NMF(level={level} vto=.13 {params})\n.end"
+        ))
+        .unwrap()
+    };
+    let thermal = "rd=20 rs=30 rdi=50 rsi=40 rtc1=.01 rtc2=.0001";
+    // Drain delta = -20 K (factor .84), source delta = +60 K (1.96).
+    for level in 2..=4 {
+        let direct = net(level, "rd=16.8 rs=58.8 rdi=42 rsi=78.4");
+        let actual = zfet_terminals(&net(level, thermal));
+        for (got, want) in actual.into_iter().zip(zfet_terminals(&direct)) {
+            assert!(
+                (got - want).abs() < want.abs() * 1e-7,
+                "level {level}: {got} vs {want}"
+            );
+        }
+    }
+    // ngspice-46 retains nominal RSI inside one level-4 saturation term.
+    let ng = Engine::new(SimulationConfig {
+        spice_dialect: SpiceDialect::Ngspice,
+        ..Default::default()
+    });
+    let op = ng.run_dc_op(&net(4, thermal)).unwrap();
+    assert!((op.branch_current_named("vd").unwrap() + 6.97689389e-5).abs() < 1e-9);
+    assert!(engine().run_dc_op(&net(3, "rsi=10 rtc1=-.1")).is_err());
+}
+
+#[test]
+fn mesa_noise_honors_absolute_source_and_drain_temperatures() {
+    let net = Netlist::parse(
+        "* MESA noise\nVdd vdd 0 1\nRd vdd d 470 noiseless\nVg g 0 .3 AC 1\n\
+         Z1 d g 0 H L=1u W=10u ts=127 td=47 dtemp=15\n\
+         .model H NMF(level=3 vto=.13 rd=20 rs=30 rtc1=.01)\n.end",
+    )
+    .unwrap();
+    let noise = |ambient| {
+        engine()
+            .run_noise_named_with_input_source_and_abort(
+                &net,
+                "d",
+                None,
+                "Vg",
+                &[1e3],
+                ambient,
+                &NoAbort,
+            )
+            .unwrap()[0]
+            .input_referred_density
+    };
+    let warm = noise(340.15);
+    assert!(warm > 0.0 && (warm / noise(270.15) - 1.0).abs() < 1e-10);
+}
+
+#[test]
 fn hfet1_channel_and_charge_use_the_temperature_coefficients() {
     let options = ".options temp=127 tnom=67";
     let params = "kvto=1m kmu=1m klambda=1m";

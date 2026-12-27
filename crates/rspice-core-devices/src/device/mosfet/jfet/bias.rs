@@ -1412,9 +1412,9 @@ impl Jfet {
         {
             match self.params.hfet_level {
                 2..=4 => {
-                    let (_, temp_source, _) = self.resolved_temperatures(analysis_temp);
+                    let (_, ts, td) = self.resolved_temperatures(analysis_temp);
                     let (ids_legacy, gm_legacy, gds_legacy) =
-                        self.calculate_mesa_level(vgs, vds, temp_source, true, None);
+                        self.calculate_mesa_level(vgs, vds, (ts, td), true, None);
                     ids = ids_legacy;
                     gm = gm_legacy;
                     gds_raw = gds_legacy;

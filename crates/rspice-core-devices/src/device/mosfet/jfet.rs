@@ -457,6 +457,8 @@ pub struct JfetParams {
     pub mesa_phib: Value,
     /// MESA Schottky barrier temperature coefficient `PHIB1` (J/K).
     pub mesa_phib1: Value,
+    /// MESA series resistance coefficients `RTC1` and `RTC2` (1/K and 1/K²).
+    pub mesa_rtc: [Value; 2],
     /// MESA/HFET G-R temperature coefficient `XCHI`.
     pub mesa_xchi: Value,
     /// MESA thickness parameter `DU`.

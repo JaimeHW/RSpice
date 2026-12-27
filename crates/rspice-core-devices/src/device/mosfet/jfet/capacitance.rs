@@ -1,5 +1,6 @@
 //! JFET charge, capacitance, noise, and small-signal AC helpers.
 
+use super::mesa::MesaChannel;
 use super::*;
 
 impl Jfet {
@@ -7,7 +8,7 @@ impl Jfet {
         &self,
         vgs: Value,
         vgd: Value,
-        temp: Value,
+        channel: &MesaChannel,
         force_inverse: bool,
     ) -> (Value, Value) {
         let q_electron = self.physical_constants.electron_charge;
@@ -17,13 +18,8 @@ impl Jfet {
         let p = &self.params;
         let w = self.width.max(1e-12);
         let l = self.length.max(1e-12);
-        let temp_k = if temp.is_finite() && temp > 0.0 {
-            temp
-        } else {
-            p.tnom.max(1.0)
-        };
-        let vt = self.thermal_voltage(temp_k).max(1e-12);
-        let eta = p.eta.abs().max(1e-12);
+        let (vt, eta, vto) = (channel.vt, channel.eta, channel.vto);
+        let (rsi, rt) = (channel.rsi, channel.rt);
         let etavth = (eta * vt).max(1e-12);
 
         let vgs_int = pol * vgs;
@@ -41,7 +37,6 @@ impl Jfet {
             vgsch = vgd_int;
         }
 
-        let vto = self.mesa_vto(temp_k);
         let vgt0 = vgsch - vto;
         let sigma = p.sigma0.max(0.0)
             / (1.0 + Self::exp_limited((vgt0 - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));
@@ -100,7 +95,6 @@ impl Jfet {
             return (cf.max(1e-18), cf.max(1e-18));
         }
 
-        let rt = p.hfet_rsi.max(0.0) + p.hfet_rdi.max(0.0);
         let gchi0 = q_electron * w * p.hfet_mu.max(1e-12) / l;
         let gchi = gchi0 * ns;
         let gch = gchi / (1.0 + gchi * rt);
@@ -108,8 +102,8 @@ impl Jfet {
             return (cf.max(1e-18), cf.max(1e-18));
         }
 
-        let f = (1.0 + 2.0 * a * p.hfet_rsi.max(0.0)).sqrt();
-        let d_term = 1.0 + a * p.hfet_rsi.max(0.0) + f;
+        let f = (1.0 + 2.0 * a * rsi).sqrt();
+        let d_term = 1.0 + a * rsi + f;
         let e_term = 1.0 + p.mesa_tc * vgte;
         let isata = a * vgte / (d_term * e_term).max(1e-30);
         let n0 = (EPSILONGAAS * eta * vt / (q_electron * du)).max(1e-30);
@@ -152,7 +146,7 @@ impl Jfet {
         &self,
         vgs: Value,
         vgd: Value,
-        temp: Value,
+        channel: &MesaChannel,
         force_inverse: bool,
     ) -> (Value, Value) {
         let q_electron = self.physical_constants.electron_charge;
@@ -161,13 +155,8 @@ impl Jfet {
         let p = &self.params;
         let w = self.width.max(1e-12);
         let l = self.length.max(1e-12);
-        let temp_k = if temp.is_finite() && temp > 0.0 {
-            temp
-        } else {
-            p.tnom.max(1.0)
-        };
-        let vt = self.thermal_voltage(temp_k).max(1e-12);
-        let eta = p.eta.abs().max(1e-12);
+        let (vt, eta, vto) = (channel.vt, channel.eta, channel.vto);
+        let (rsi, rt) = (channel.rsi, channel.rt);
         let etavth = (eta * vt).max(1e-12);
 
         let vgs_int = pol * vgs;
@@ -185,7 +174,6 @@ impl Jfet {
             vgsch = vgd_int;
         }
 
-        let vto = self.mesa_vto(temp_k);
         let vgt0 = vgsch - vto;
         let sigma = p.sigma0.max(0.0)
             / (1.0 + Self::exp_limited((vgt0 - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));
@@ -210,7 +198,6 @@ impl Jfet {
         let mu = p.hfet_mu.max(1e-12);
         let gchi0 = q_electron * w * mu / l;
         let gchi = gchi0 * ns;
-        let rt = p.hfet_rsi.max(0.0) + p.hfet_rdi.max(0.0);
         let gch = gchi / (1.0 + gchi * rt);
         if !gch.is_finite() || gch <= 0.0 {
             return (cf.max(1e-18), cf.max(1e-18));
@@ -218,8 +205,8 @@ impl Jfet {
 
         let gchim = gchi0 * nsm;
         let vl = (p.hfet_vs.max(1e-12) / mu * l).max(1e-30);
-        let h = (1.0 + 2.0 * gchim * p.hfet_rsi.max(0.0) + vgte * vgte / (vl * vl)).sqrt();
-        let p_denom = 1.0 + gchim * p.hfet_rsi.max(0.0) + h;
+        let h = (1.0 + 2.0 * gchim * channel.saturation_rsi + vgte * vgte / (vl * vl)).sqrt();
+        let p_denom = 1.0 + gchim * rsi + h;
         let isatm = gchim * vgte / p_denom.max(1e-30);
         let imax = (q_electron * p.hfet_nmax.max(1e-12) * p.hfet_vs.max(1e-12) * w).max(1e-30);
         let g = (isatm / imax).max(0.0).powf(gamma);
@@ -550,7 +537,7 @@ impl Jfet {
     ///
     /// Inputs are external branch voltages (`vgs = Vg - Vs`, `vgd = Vg - Vd`).
     pub fn transient_capacitances(&self, vgs: Value, vgd: Value, temp: Value) -> (Value, Value) {
-        let (temp_common, temp_source, _) = self.resolved_temperatures(temp);
+        let (temp_common, ts, td) = self.resolved_temperatures(temp);
         let (mut cgs, mut cgd) = match self.params.channel_model {
             JfetChannelModel::ShichmanHodges => {
                 let charge = self.classic_gate_charge_state(vgs, vgd, temp);
@@ -575,16 +562,11 @@ impl Jfet {
                     let vds_int = pol * (vgs - vgd);
                     let local_inverse = vds_int < 0.0;
                     let force_inverse = self.hfet_legacy_inverse_active && !local_inverse;
+                    let channel = self.mesa_channel(ts, td);
                     match self.params.hfet_level {
-                        2 => {
-                            self.mesa_level2_capacitances_mode(vgs, vgd, temp_source, force_inverse)
-                        }
-                        3 => {
-                            self.mesa_level3_capacitances_mode(vgs, vgd, temp_source, force_inverse)
-                        }
-                        _ => {
-                            self.mesa_level4_capacitances_mode(vgs, vgd, temp_source, force_inverse)
-                        }
+                        2 => self.mesa_level2_capacitances_mode(vgs, vgd, &channel, force_inverse),
+                        3 => self.mesa_level3_capacitances_mode(vgs, vgd, &channel, force_inverse),
+                        _ => self.mesa_level4_capacitances_mode(vgs, vgd, &channel, force_inverse),
                     }
                 }
                 _ => self.hfet1_capacitances(vgs, vgd, temp_common),
@@ -640,7 +622,7 @@ impl Jfet {
         external_vd: Value,
         external_vs: Value,
     ) -> Result<[Value; 6], JfetAcError> {
-        let (temp_common, temp_source, _) = self.resolved_temperatures(self.analysis_temperature());
+        let (temp_common, ts, td) = self.resolved_temperatures(self.analysis_temperature());
         let (ids_base, gm_base, gds_base, _, igd_base, ggs, ggd, _, gmg, gmd) =
             self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs);
         // ngspice's hfetacl.c omits the coupled gate terms. The native AC
@@ -675,7 +657,7 @@ impl Jfet {
                     let (_, gm, gds) = self.calculate_mesa_level(
                         vgs,
                         vds,
-                        temp_source,
+                        (ts, td),
                         force_inverse,
                         Some(frequency_hz),
                     );
