@@ -6396,6 +6396,45 @@ D1 A 0 DM DTEMP=150
 ";
 
     #[test]
+    fn passive_parasitics_share_the_owners_instance_temperature() {
+        let noise = |device: &str, instance: &str| {
+            let netlist = Netlist::parse(&format!(
+                "Hot parasitic\nVIN in 0 AC 1\nR0 in out 1k noiseless\n\
+                 {device} {instance}\n.end\n"
+            ))
+            .unwrap();
+            Engine::default()
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "out",
+                    None,
+                    "VIN",
+                    &[1.0],
+                    300.15,
+                    &crate::NoAbort,
+                )
+                .unwrap()[0]
+                .output_noise_density
+        };
+        // A noiseless drive holds the transfer fixed. Johnson PSD is proportional to T.
+        for device in [
+            "L1 out 0 1u Rser=1",
+            "C1 out 0 1u Rpar=1k M=3",
+            "R1 out 0 1k Rpar=500",
+        ] {
+            let ambient = noise(device, "");
+            assert!(ambient > 0.0);
+            for setting in ["TEMP=87 DTEMP=-40", "DTEMP=60"] {
+                let ratio = noise(device, setting) / ambient;
+                assert!(
+                    (ratio - 360.15 / 300.15).abs() < 1e-10,
+                    "{device} {setting} {ratio}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn diode_series_noise_uses_absolute_temp_or_ambient_plus_dtemp() {
         use crate::engine::{SimulationConfig, SpiceDialect};
         let noise = |dialect, ambient: f64, tnom: f64, instance: &str| {

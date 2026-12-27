@@ -1018,7 +1018,7 @@ fn bind_passive_copy_counts(
     if helpers.is_empty() {
         return Ok(false);
     }
-    let mut copies = HashMap::new();
+    let mut owners = HashMap::new();
     for (index, element) in elements.iter().enumerate() {
         if index.is_multiple_of(256) {
             check_build_abort(abort)?;
@@ -1034,15 +1034,22 @@ fn bind_passive_copy_counts(
         } = &element.kind
         {
             let m = instance_param(instance_params, &["M", "MULT"]);
-            if m.is_some() || instance_param(instance_params, &["NOISY"]).is_some() {
-                copies.insert(element.name.to_ascii_uppercase(), m);
+            let temperature = ["TEMP", "DTEMP"]
+                .into_iter()
+                .find_map(|key| instance_param(instance_params, &[key]).map(|value| (key, value)));
+            if m.is_some()
+                || temperature.is_some()
+                || instance_param(instance_params, &["NOISY"]).is_some()
+            {
+                owners.insert(element.name.to_ascii_uppercase(), (m, temperature));
             }
         }
     }
     for index in helpers {
         let helper = &mut elements[index];
+        let resistor = matches!(helper.kind, ElementKind::Resistor { .. });
         if let ElementProvenance::GeneratedPassiveHelper { owner, .. } = &helper.provenance
-            && let Some(&m) = copies.get(&owner.to_ascii_uppercase())
+            && let Some(&(m, temperature)) = owners.get(&owner.to_ascii_uppercase())
             && let ElementKind::Resistor {
                 instance_params, ..
             }
@@ -1057,6 +1064,14 @@ fn bind_passive_copy_counts(
             // the final owner controls noise after a sweep. RF ports
             // aren't passive owners; retain their zero-K NOISY flag.
             instance_params.retain(|(key, _)| !key.eq_ignore_ascii_case("NOISY"));
+            // Rser and Rpar dissipate at the owner's temperature. Keep
+            // absolute TEMP distinct from DTEMP for noise-temperature sweeps.
+            if resistor
+                && let Some((key, value)) = temperature
+                && instance_param(instance_params, &["TEMP", "DTEMP", "NOISETEMP"]).is_none()
+            {
+                instance_params.push((key.to_owned(), value));
+            }
             if let Some(m) = m {
                 upsert_numeric_parameter(instance_params, "M".to_owned(), m);
             }
