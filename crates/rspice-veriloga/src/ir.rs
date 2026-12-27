@@ -263,8 +263,6 @@ pub struct DeviceIR {
     /// Dropped with the IR, after [`crate::codegen::CodeGenerator`] has
     /// emitted from it.
     pub exprs: ExprArena,
-    /// Recorded before AD resolves the readbacks and dead nodes are pruned.
-    pub has_ddx: bool,
     /// A dynamic operator can feed a readback whose derivative is requested.
     pub has_dynamic_ddx: bool,
     /// Terminal/port definitions
@@ -739,7 +737,6 @@ impl DeviceIR {
         let mut ir = DeviceIR {
             name: module.name.clone(),
             exprs: ExprArena::new(),
-            has_ddx: false,
             has_dynamic_ddx: false,
             terminals: Vec::new(),
             internal_nodes: Vec::new(),
@@ -1227,7 +1224,6 @@ impl DeviceIR {
         // Forward AD carries precisely the derivative orders read by the
         // equations and by ddx, including reads through mutable assignments.
         // Check the small primal arena before physical shadows expand it.
-        ir.has_ddx = ir.exprs.has_ddx();
         let has_limiters = ir.exprs.has_limiters();
         let mut shadow_roots = HashSet::new();
         for &expr in &converted_contribs {
@@ -3768,7 +3764,7 @@ pub mod autodiff {
         )?;
         ir.has_dynamic_ddx = dynamic_ddx;
         // Only the complete device builder supplies the final probe slot.
-        let isolate = !equation_of.is_empty() && mixed && !dynamic_ddx;
+        let isolate = !equation_of.is_empty() && (mixed || dynamic_ddx);
         let DeviceIR {
             exprs,
             assignments,

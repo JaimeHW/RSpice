@@ -705,6 +705,22 @@ impl<'a> Vm<'a> {
             Instruction::Ln1p => self.unary_op(|a| a.va_ln_1p())?,
             Instruction::Atan2 => self.binary_op(|y, x| y.va_atan2(x))?,
             Instruction::Hypot => self.binary_op(f64::va_hypot)?,
+            Instruction::TangentProduct(op) => {
+                let start = self
+                    .stack
+                    .len()
+                    .checked_sub(op.operands())
+                    .ok_or(VmError::StackUnderflow("tangent product"))?;
+                let inputs = &self.stack[start..];
+                let output = self
+                    .context
+                    .small_signal_tape
+                    .as_deref_mut()
+                    .and_then(|tape| tape.product(*op, inputs))
+                    .unwrap_or_else(|| op.evaluate(inputs));
+                self.stack.truncate(start);
+                self.stack.push(output);
+            }
             Instruction::SumProductsDiv(terms) => {
                 let count = terms.checked_mul(2).and_then(|n| n.checked_add(1)).ok_or(
                     VmError::InvalidInstruction("sum-products quotient count overflow"),

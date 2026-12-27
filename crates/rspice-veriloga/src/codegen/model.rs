@@ -888,6 +888,8 @@ pub enum Instruction {
     Hypot, // Euclidean norm without raw-square overflow/underflow
     /// `2 * terms + 1` stack operands: product pairs and the final divisor.
     SumProductsDiv(usize),
+    /// Tangent product whose operands must remain independent in AC.
+    TangentProduct(crate::small_signal::Product),
     /// Rounding functions
     Floor,
     Ceil,

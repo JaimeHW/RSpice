@@ -145,6 +145,7 @@ impl ModelFacts {
                     | PushVt
                     | PushTime => 0,
                     DdtState(_) => 1,
+                    TangentProduct(op) => op.operands(),
                     SumProductsDiv(n) if *n <= program.len() / 2 => 2 * n + 1,
                     _ => match super::pure_parameter_arity(op) {
                         Some(n) => n,

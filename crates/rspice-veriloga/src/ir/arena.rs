@@ -1074,6 +1074,43 @@ impl ExprArena {
         !self.ddx_axes.is_empty()
     }
 
+    /// Mark tangent-bearing operands once, in allocation order. Every
+    /// child predates its parent in the append-only arena. Never propagate
+    /// through a checked source readback or the selector of a branch.
+    pub(crate) fn ac_tangent_flags(&self) -> Vec<bool> {
+        let mut flags = Vec::with_capacity(self.len() as usize);
+        let shadow = |name: &SmolStr| {
+            name == super::CUT_PROBE || name.contains(crate::derivative_rules::SHADOW_MARKER)
+        };
+        for node in self.chunks.iter().flatten() {
+            let tangent = match *node {
+                Node::DdtDerivative { .. }
+                | Node::IdtCompanion(_)
+                | Node::Heavy(
+                    HeavyKind::IntegralDerivative
+                    | HeavyKind::AbsDelayDerivative
+                    | HeavyKind::LaplaceNDDerivative
+                    | HeavyKind::LaplaceZPDerivative
+                    | HeavyKind::ZiFilterDerivative,
+                    _,
+                ) => true,
+                Node::Var(name) => shadow(self.name(name)),
+                Node::VarIndexed { payload, .. } => shadow(self.name(self.indexed(payload).array)),
+                Node::Binary(crate::ast::BinaryOp::CheckedValue, ..) => false,
+                Node::Conditional(_, yes, no) => {
+                    flags[yes.index() as usize] || flags[no.index() as usize]
+                }
+                _ => {
+                    let mut any = false;
+                    for_each_child(self, node, &mut |id| any |= flags[id.index() as usize]);
+                    any
+                }
+            };
+            flags.push(tangent);
+        }
+        flags
+    }
+
     pub(super) fn has_ac_cut(&self) -> bool {
         self.chunks.iter().flatten().any(Node::is_ac_cut)
     }

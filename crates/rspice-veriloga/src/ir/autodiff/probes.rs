@@ -156,7 +156,7 @@ pub(super) fn classify(
         }
         sum.include(analysis.expression(expr));
         analysis.mixed |= sum.direct & sum.dynamic != 0;
-        if analysis.dynamic_ddx || (analysis.mixed && !ir.has_ddx) {
+        if analysis.dynamic_ddx || (analysis.mixed && !arena.has_ddx()) {
             break;
         }
     }

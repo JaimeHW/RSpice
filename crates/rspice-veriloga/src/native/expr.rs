@@ -77,6 +77,7 @@ fn postfix_bytecode(
                         | Instruction::PushVt
                         | Instruction::PushVtPerKelvin
                         | Instruction::PushMfactor => 0,
+                        Instruction::TangentProduct(op) => op.operands(),
                         Instruction::SumProductsDiv(n) => n.saturating_mul(2).saturating_add(1),
                         Instruction::LimitedExp => 1,
                         other => crate::device::pure_parameter_arity(other)
@@ -1937,6 +1938,17 @@ impl NativeProgram {
                     pop_binary_stack(model.clone(), entry_kind, "CheckedValue", depth)?;
                     depth -= 1;
                     ops.push(NativeOp::CheckedValue);
+                }
+                Instruction::TangentProduct(product) => {
+                    let count = product.operands();
+                    if count > depth || matches!(product, crate::small_signal::Product::Sum(0)) {
+                        return Err(JitError::Encoding {
+                            model: model.clone(),
+                            detail: "invalid tangent product operands".into(),
+                        });
+                    }
+                    depth -= count - 1;
+                    ops.push(NativeOp::TangentProduct(*product));
                 }
                 Instruction::SumProductsDiv(terms) => {
                     let count = terms
@@ -10875,6 +10887,7 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::Ln1p => "Ln1p",
         Instruction::Atan2 => "Atan2",
         Instruction::Hypot => "Hypot",
+        Instruction::TangentProduct(_) => "TangentProduct",
         Instruction::SumProductsDiv(_) => "SumProductsDiv",
         Instruction::Floor => "Floor",
         Instruction::Ceil => "Ceil",

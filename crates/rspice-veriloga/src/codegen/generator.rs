@@ -113,6 +113,7 @@ impl AssignmentSharing {
 
 #[derive(Default)]
 struct EmitContext {
+    tangent_flags: Vec<bool>,
     parameter_indices: HashMap<SmolStr, usize>,
     variable_indices: HashMap<SmolStr, usize>,
     // One arena node is one integration/limiting site, even when AD reads
@@ -255,8 +256,36 @@ impl EmitContext {
             .or_insert_with(|| CodeGenerator::allocate_slot(counter))
     }
 
+    fn has_tangent(&self, id: NodeId) -> bool {
+        self.tangent_flags
+            .get(id.index() as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    // Higher-order quotient rules choose an exponent shift by testing a
+    // tangent. Record that choice with the other readbacks so a large AC
+    // probe cannot change just one of the compensating scale factors.
+    fn held_comparison(&self, id: NodeId, op: BinaryOp) -> bool {
+        self.has_tangent(id)
+            && matches!(
+                op,
+                BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+            )
+    }
+
     fn from_ir(ir: &DeviceIR) -> Self {
         Self {
+            tangent_flags: if ir.has_dynamic_ddx {
+                ir.exprs.ac_tangent_flags()
+            } else {
+                Vec::new()
+            },
             parameter_indices: ir
                 .parameters
                 .iter()
@@ -584,7 +613,7 @@ impl CodeGenerator {
             source_digest: SmolStr::default(),
             limexp: crate::LimexpMode::Legacy,
             requires_nodeset_phase: false,
-            has_ddx: ir.has_ddx,
+            has_ddx: arena.has_ddx(),
             has_dynamic_ddx: ir.has_dynamic_ddx,
             num_terminals: ir.terminals.len(),
             terminal_names: ir.terminals.iter().map(|t| t.name.clone()).collect(),
@@ -1557,13 +1586,16 @@ impl CodeGenerator {
                         .instructions
                         .push(Instruction::PushPortConnected(unpack_index(index)));
                 }
-                Node::Binary(_, left, right) if !children_emitted => {
+                Node::Binary(op, left, right) if !children_emitted => {
+                    if emit_ctx.held_comparison(id, op) {
+                        program.instructions.push(Instruction::PushConst(0.));
+                    }
                     pending.push((id, true));
                     pending.push((right, false));
                     next = Some((left, false));
                     continue;
                 }
-                Node::Binary(op, _, _) => {
+                Node::Binary(op, left, right) => {
                     program.instructions.push(match op {
                         // Arithmetic
                         BinaryOp::IntAdd
@@ -1578,6 +1610,11 @@ impl CodeGenerator {
                         BinaryOp::DiscreteValue => Instruction::DiscreteValue,
                         BinaryOp::Add => Instruction::Add,
                         BinaryOp::Sub => Instruction::Sub,
+                        BinaryOp::Mul
+                            if emit_ctx.has_tangent(left) && emit_ctx.has_tangent(right) =>
+                        {
+                            Instruction::TangentProduct(crate::small_signal::Product::Multiply)
+                        }
                         BinaryOp::Mul => Instruction::Mul,
                         BinaryOp::Div => Instruction::Div,
                         BinaryOp::Pow => Instruction::Pow,
@@ -1599,6 +1636,9 @@ impl CodeGenerator {
                         BinaryOp::BitOr => Instruction::BitOr,
                         BinaryOp::BitXor => Instruction::BitXor,
                     });
+                    if emit_ctx.held_comparison(id, op) {
+                        program.instructions.push(Instruction::CheckedValue);
+                    }
                 }
                 Node::Unary(_, inner) | Node::ArrayIndex { operand: inner, .. }
                     if !children_emitted =>
@@ -1686,9 +1726,18 @@ impl CodeGenerator {
                             sharing.as_deref_mut(),
                         )?;
                     }
-                    program
-                        .instructions
-                        .push(Self::call_instruction(func, arena.call_args(args).len())?);
+                    let args = arena.call_args(args);
+                    let mut instruction = Self::call_instruction(func, args.len())?;
+                    if let Instruction::SumProductsDiv(n) = instruction
+                        && !emit_ctx.tangent_flags.is_empty()
+                        && args.chunks_exact(2).any(|pair| {
+                            emit_ctx.has_tangent(pair[0]) && emit_ctx.has_tangent(pair[1])
+                        })
+                    {
+                        instruction =
+                            Instruction::TangentProduct(crate::small_signal::Product::Sum(n));
+                    }
+                    program.instructions.push(instruction);
                 }
                 Node::Limexp(inner) => {
                     self.emit_with_sharing(

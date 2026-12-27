@@ -715,6 +715,55 @@ fn checked_filter_partials_use_dc_gain_in_coefficients_and_selectors() {
 }
 
 #[test]
+fn products_of_tangents_retain_static_linear_and_higher_frequency_terms() {
+    let bias = 0.75_f64;
+    let root = 0.375 / bias.powf(2.5);
+    let angle = (6. * bias * bias - 2.) / (1. + bias * bias).powi(3);
+    for (body, [g, c, quadratic, cubic]) in [
+        ("I(a,b)<+ddx(V(a,b)*ddt(V(a,b)),V(a,b));", [0., 2., 0., 0.]),
+        (
+            "I(a,b)<+ddx(ddt(V(a,b))*ddt(V(a,b)),V(a,b));",
+            [0., 0., 2., 0.],
+        ),
+        (
+            "x=V(a,b)+ddt(V(a,b)); I(a,b)<+ddx(x*x,V(a,b));",
+            [2., 4., 2., 0.],
+        ),
+        (
+            "x=V(a,b)+ddt(V(a,b)); I(a,b)<+ddx(ddx(sqrt(x),V(a,b)),V(a,b));",
+            [root, 3. * root, 3. * root, root],
+        ),
+        (
+            "x=V(a,b)+ddt(V(a,b)); I(a,b)<+ddx(ddx(atan(x),V(a,b)),V(a,b));",
+            [angle, 3. * angle, 3. * angle, angle],
+        ),
+    ] {
+        let fixture = Fixture::two_terminal(body);
+        let frequencies = [0.23 / TAU, 1. / TAU, 3.];
+        let actual = fixture.measured(&frequencies);
+        for (f, y) in frequencies.into_iter().zip(actual) {
+            let s = jw(f);
+            let expected = g + s * (c + s * (quadratic + s * cubic));
+            assert_close(body, f, &y, &branch_admittance(expected), 2e-12);
+        }
+        let mut slopes = Admittance::new();
+        fixture
+            .device()
+            .try_stamp_reactive(fixture.bias, |r, k, value| {
+                *slopes.entry((r, k)).or_default() += Complex64::new(value, 0.);
+            })
+            .unwrap();
+        assert_close(
+            body,
+            0.,
+            &slopes,
+            &branch_admittance(Complex64::new(c, 0.)),
+            2e-12,
+        );
+    }
+}
+
+#[test]
 fn a_reactive_term_survives_cancellation_inside_the_transfer() {
     for scale in [100, 200, 290] {
         let body = format!("I(a,b)<+1e{scale}*(V(a,b)+1e-{scale}*ddt(V(a,b)))-1e{scale}*V(a,b);");
