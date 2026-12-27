@@ -8131,6 +8131,18 @@ impl ComplexMatrix {
         Ok(())
     }
 
+    /// Start an independent stretch of a sweep on this same frozen pattern.
+    /// The real-equivalent solver would otherwise reuse the previous row
+    /// scaling and pivots. Faer already factors each new matrix independently.
+    pub fn reset_numeric_history(&mut self) {
+        self.factorization_valid = false;
+        if let Some(workspace) = &mut self.lu
+            && let ComplexFactors::RealEquivalent(factors) = &mut workspace.factors
+        {
+            factors.klu.reset_numeric_history();
+        }
+    }
+
     /// Stored entries of the real-equivalent factors, once a solve built them.
     #[cfg(test)]
     fn real_equivalent_factor_nnz(&self) -> Option<usize> {

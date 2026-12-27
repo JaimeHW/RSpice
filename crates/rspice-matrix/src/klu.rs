@@ -725,6 +725,13 @@ impl KluSolver {
         self.factored
     }
 
+    /// Start the next factorization from the analyzed pattern alone. Keep
+    /// the allocations, but neither replay nor prefer the old pivots.
+    pub(crate) fn reset_numeric_history(&mut self) {
+        self.factored = false;
+        self.searched_pattern = false;
+    }
+
     /// `(L, U)` stored nonzero counts of the current factorization —
     /// fill diagnostics for ordering quality.
     pub fn factor_nnz(&self) -> (usize, usize) {

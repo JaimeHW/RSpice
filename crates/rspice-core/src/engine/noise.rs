@@ -4314,8 +4314,10 @@ impl Engine {
 
         // Integrate accepted points only. Release the previous allocation
         // after its last use; clearing it would retain its entire capacity.
-        let mut retain = |results: &mut Vec<NoiseResult>, point: NoiseResult| {
-            if let Some(band) = band.as_mut()
+        let retain = |results: &mut Vec<NoiseResult>,
+                      point: NoiseResult,
+                      band: Option<&mut SpiceNoiseBand>| {
+            if let Some(band) = band
                 && let Some(previous) = results.last_mut()
             {
                 band.add_step(previous, &point);
@@ -4354,7 +4356,7 @@ impl Engine {
                         )
                     },
                 )?;
-                retain(&mut results, point);
+                retain(&mut results, point, band.as_deref_mut());
                 if abort
                     .model_control()
                     .is_some_and(|control| control.is_finished())
@@ -4365,18 +4367,53 @@ impl Engine {
             return Ok(results);
         }
 
-        // Frequency points are independent after the operating point. Match
-        // AC's deterministic chunk scheduler: each worker owns a CircuitData
-        // clone (behavioral/model caches are mutable), a matrix factorization
-        // workspace, and all solve vectors. Contiguous chunks preserve sweep
-        // order when flattened and avoid a clone/allocation per frequency.
+        // Refactoring reuses row scaling and pivots. Give every retention
+        // mode the same history, independent of how many workers run. Keep
+        // short serial sweeps intact and amortize a fresh factorization over
+        // at least four points, up to the usual 64-way worker budget.
+        let block_len = if frequencies.len() < 10 {
+            frequencies.len().max(1)
+        } else {
+            frequencies.len().div_ceil(64).max(4)
+        };
+        let solve_chunk = |circuit: &mut CircuitData,
+                           chunk_start: usize,
+                           chunk: &[Value],
+                           mut band: Option<&mut SpiceNoiseBand>|
+         -> Result<Vec<NoiseResult>, SimulationError> {
+            let mut rhs = vec![Complex64::new(0.0, 0.0); size];
+            let mut ac_matrix = rspice_matrix::ComplexMatrix::from_real_structure(&matrix);
+            let mut ac_solution = Vec::with_capacity(size);
+            let mut transfer_solution = Vec::with_capacity(size);
+            let mut results = Vec::with_capacity(chunk.len());
+            for block in chunk.chunks(block_len) {
+                ac_matrix.reset_numeric_history();
+                for &frequency in block {
+                    let point = solve_at_frequency(
+                        circuit,
+                        &mut ac_matrix,
+                        &mut rhs,
+                        &mut ac_solution,
+                        &mut transfer_solution,
+                        frequency,
+                        chunk_start + results.len() + 1 == frequencies.len(),
+                    )?;
+                    retain(&mut results, point, band.as_deref_mut());
+                }
+            }
+            Ok(results)
+        };
+
+        // Assign whole contiguous blocks. Each worker needs just one circuit
+        // clone and solve workspace, regardless of how many blocks it solves.
         #[cfg(feature = "parallel")]
-        if !integrate && frequencies.len() >= 10 {
+        if !integrate && frequencies.len() > block_len {
             use rayon::prelude::*;
 
-            let workers = self.frequency_worker_count(circuit.device_count(), frequencies.len());
+            let blocks = frequencies.len().div_ceil(block_len);
+            let workers = self.frequency_worker_count(circuit.device_count(), blocks);
             if workers > 1 {
-                let chunk_len = frequencies.len().div_ceil(workers);
+                let chunk_len = blocks.div_ceil(workers) * block_len;
                 let mut work: Vec<(CircuitData, usize, &[Value])> = frequencies
                     .chunks(chunk_len)
                     .enumerate()
@@ -4394,28 +4431,7 @@ impl Engine {
                                 let _log_scope = crate::log_scope::enter(log_scope.clone());
                                 // The run's Stop reaches a Verilog-A loop on this thread too.
                                 super::with_loop_abort(abort, || {
-                                    let mut worker_matrix =
-                                        rspice_matrix::ComplexMatrix::from_real_structure(&matrix);
-                                    let mut worker_rhs = vec![Complex64::new(0.0, 0.0); size];
-                                    let mut worker_ac_solution = Vec::with_capacity(size);
-                                    let mut worker_transfer_solution = Vec::with_capacity(size);
-                                    chunk
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(chunk_offset, &frequency)| {
-                                            let final_step =
-                                                chunk_start + chunk_offset + 1 == frequencies.len();
-                                            solve_at_frequency(
-                                                &mut worker_circuit,
-                                                &mut worker_matrix,
-                                                &mut worker_rhs,
-                                                &mut worker_ac_solution,
-                                                &mut worker_transfer_solution,
-                                                frequency,
-                                                final_step,
-                                            )
-                                        })
-                                        .collect()
+                                    solve_chunk(&mut worker_circuit, chunk_start, chunk, None)
                                 })
                             })
                             .collect()
@@ -4424,24 +4440,7 @@ impl Engine {
             }
         }
 
-        let mut rhs = vec![Complex64::new(0.0, 0.0); size];
-        let mut ac_matrix = rspice_matrix::ComplexMatrix::from_real_structure(&matrix);
-        let mut ac_solution = Vec::with_capacity(size);
-        let mut transfer_solution = Vec::with_capacity(size);
-        let mut results = Vec::with_capacity(frequencies.len());
-        for (index, &frequency) in frequencies.iter().enumerate() {
-            let point = solve_at_frequency(
-                &mut circuit,
-                &mut ac_matrix,
-                &mut rhs,
-                &mut ac_solution,
-                &mut transfer_solution,
-                frequency,
-                index + 1 == frequencies.len(),
-            )?;
-            retain(&mut results, point);
-        }
-        Ok(results)
+        solve_chunk(&mut circuit, 0, frequencies, band)
     }
 }
 
@@ -5343,6 +5342,63 @@ mod tests {
             .expect("parallel noise succeeds");
 
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+    }
+
+    #[test]
+    fn chunk_parallel_noise_sweep_keeps_reactive_gains_and_streaming_totals() {
+        let netlist = Netlist::parse(
+            "Reactive noise sweep\n\
+             I1 0 in DC 1m AC 1\n\
+             R1 in out 1k\n\
+             R2 out 0 2k\n\
+             C1 out 0 1.5u\n\
+             C2 in 0 10n\n\
+             .END\n",
+        )
+        .unwrap();
+        let frequencies = (0..=12)
+            .map(|i| 10.0 * 10.0_f64.powf(f64::from(i) / 3.0))
+            .collect::<Vec<_>>();
+        let sweep = |workers, grid: &[f64]| {
+            let mut engine = Engine::default();
+            engine.config.resource_limits.max_parallel_workers = workers;
+            engine
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "out",
+                    None,
+                    "I1",
+                    grid,
+                    300.15,
+                    &crate::NoAbort,
+                )
+                .unwrap()
+        };
+        let serial = sweep(1, &frequencies);
+        // The last point starts a block. Check its history even on a
+        // single-core runner where every requested pool is serial.
+        let fresh = sweep(1, &frequencies[12..]);
+        assert_eq!(serial[12].voltages, fresh[0].voltages);
+        assert_eq!(serial[12].input_gain_squared, fresh[0].input_gain_squared);
+        for workers in [2, 4] {
+            let parallel = sweep(workers, &frequencies);
+            assert_eq!(format!("{parallel:?}"), format!("{serial:?}"));
+        }
+        let streamed = Engine::default()
+            .run_noise_totals_named_with_input_source_and_abort(
+                &netlist,
+                "out",
+                None,
+                "I1",
+                &frequencies,
+                300.15,
+                &crate::NoAbort,
+            )
+            .unwrap();
+        assert_eq!(
+            streamed.spice_band_totals,
+            crate::analysis::noise::IntegratedNoise::from_slice(&serial).spice_band_totals()
+        );
     }
 
     #[test]
