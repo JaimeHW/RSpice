@@ -353,10 +353,14 @@ fn release_unread_segments_in(segments: &[StoredSegment], folder: &Path) {
 /// Keep every one of `segments` beside `file` now, on this thread: what a save that did not
 /// place them first does before it writes.
 pub fn keep_segments_now(segments: Vec<StoredSegment>, file: &Path) -> Result<(), String> {
-    keep_segments_now_in(segments, segment_folder(file))
+    keep_segments_in_folder(segments, segment_folder(file))
 }
 
-fn keep_segments_now_in(segments: Vec<StoredSegment>, folder: PathBuf) -> Result<(), String> {
+/// [`keep_segments_now`] in `folder` itself, which more than one file reads.
+pub fn keep_segments_in_folder(
+    segments: Vec<StoredSegment>,
+    folder: PathBuf,
+) -> Result<(), String> {
     let plan = segments_to_keep_in(segments, folder, false);
     if plan.is_empty() {
         return Ok(());
@@ -594,7 +598,7 @@ pub fn keep_session_segments(segments: Vec<StoredSegment>) -> Result<(), String>
     }
     let folder =
         folder.ok_or_else(|| "no local folder is available to keep the results in".to_owned())?;
-    keep_segments_now_in(segments, folder)
+    keep_segments_in_folder(segments, folder)
 }
 
 /// After the session was stored with `segments`: this instance's folder lets go of what neither

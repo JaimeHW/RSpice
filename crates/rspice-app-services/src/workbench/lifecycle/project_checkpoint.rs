@@ -7,6 +7,8 @@
 //! exports an independent project copy and never overwrites the live project.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod results;
+#[cfg(not(target_arch = "wasm32"))]
 mod writer;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,11 +27,9 @@ use crate::workbench::lifecycle::durable_records::{DurableRecords, Record, Recor
 #[cfg(not(target_arch = "wasm32"))]
 use crate::workbench::lifecycle::project_lifecycle::LifecycleSourceMut;
 use crate::workbench::lifecycle::project_lifecycle::{LifecycleSource, Model};
-#[cfg(not(target_arch = "wasm32"))]
-use rspice_formats::project_results::segment_folder;
 
-/// Version 3 records no technology.
-const MANIFEST_SCHEMA_VERSION: u16 = 3;
+/// Version 4 names the results files a checkpoint reads.
+const MANIFEST_SCHEMA_VERSION: u16 = 4;
 /// A saved project's checkpoints are kept in a folder beside its file, named
 /// for it: `amp.rspiceproj` keeps them in `amp.rspice-recovery`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -117,6 +117,11 @@ struct ProjectCheckpointManifest {
     /// The window that wrote a desktop autosave, by the lock it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     writer: Option<Uuid>,
+    /// The results files a desktop checkpoint reads, which its folder keeps
+    /// once for all the checkpoints in it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    results: Vec<results::KeptResults>,
 }
 
 impl ProjectCheckpointManifest {
@@ -185,6 +190,8 @@ pub struct ProjectCheckpointSummary {
     saved_generation: Option<u64>,
     saved_design: Option<ContentDigest>,
     writer: Option<Uuid>,
+    #[cfg(not(target_arch = "wasm32"))]
+    results: Vec<results::KeptResults>,
     locator: ProjectCheckpointLocator,
 }
 
@@ -339,6 +346,13 @@ impl ProjectCheckpointSummary {
 
     pub const fn snapshot_byte_len(&self) -> u64 {
         self.snapshot_byte_len
+    }
+
+    /// The bytes of the results it reads, some of which other checkpoints
+    /// may read too.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn results_bytes(&self) -> u64 {
+        self.results.iter().map(|results| results.bytes).sum()
     }
 
     pub const fn created_unix_ms(&self) -> u64 {
@@ -580,6 +594,8 @@ fn seal_checkpoint(
         saved_generation: None,
         saved_design: None,
         writer: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        results: Vec::new(),
     };
 
     validate_manifest(&manifest)?;
@@ -695,32 +711,25 @@ impl CheckpointCapture {
             manifest.writer = Some(window.id());
             writer = Some(window);
         }
-        // The results the checkpoint names are kept beside it first, as a save keeps a
-        // project's: it outlives the run's own store.
-        crate::io::result_segments::keep_segments_now(
-            crate::io::result_segments::file_segments(
-                &self.project.file.simulation_results,
-                &self.project.file.workspace.visualization_documents,
-            ),
-            &directory.join(&manifest.snapshot_name),
-        )?;
-        let summary = publish_native(&directory, &manifest, serialized.as_bytes())?;
+        let summary = write_checkpoint(&directory, manifest, &serialized, &self.project)?;
+        let mut failures = Vec::new();
         for older in &self.autosave.superseded {
-            if let Err(error) = delete(older) {
-                log::warn!("an autosave this one replaces was not removed: {error}");
-            }
+            remove_listed(older, &mut failures);
+        }
+        if let Err(error) = joined(failures) {
+            log::warn!("an autosave this one replaces was not removed: {error}");
         }
         // Retention runs only after the new manifest is committed and
         // verified. A cleanup failure never invalidates the new checkpoint.
         let retention_warning =
-            prune_retention(&directory, &manifest.project_id, self.budget_bytes)
+            prune_retention(&directory, &summary.project_id, self.budget_bytes)
                 .err()
                 .map(|error| {
                     format!(
                         "The project checkpoint was created, but older checkpoints were not all removed: {error}"
                     )
                 });
-        let catalog = self.places.list(&manifest.project_id);
+        let catalog = self.places.list(&summary.project_id);
         Ok(CheckpointCreated {
             summary,
             writer,
@@ -733,6 +742,27 @@ impl CheckpointCapture {
             retention_warning,
         })
     }
+}
+
+/// Write `manifest`, the checkpoint of `project` encoded as `serialized`, in
+/// the recovery folder at `directory`, with the results it reads kept there
+/// first: the checkpoint outlives the run's own store.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_checkpoint(
+    directory: &Path,
+    mut manifest: ProjectCheckpointManifest,
+    serialized: &str,
+    project: &ProjectSnapshot,
+) -> Result<ProjectCheckpointSummary, String> {
+    let segments = crate::io::result_segments::file_segments(
+        &project.file.simulation_results,
+        &project.file.workspace.visualization_documents,
+    );
+    let (kept, held) = results::keep(directory, segments)?;
+    manifest.results = kept;
+    let written = publish_native(directory, &manifest, serialized.as_bytes());
+    drop(held);
+    written
 }
 
 /// Where the open project's checkpoints are listed from, read off the
@@ -804,8 +834,10 @@ pub fn list(model: &Model) -> Result<ProjectCheckpointCatalog, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load(summary: &ProjectCheckpointSummary) -> Result<ProjectSnapshot, String> {
-    let (_, snapshot) = summary.locator.files().ok_or(KEPT_IN_THE_BROWSER)?;
-    rspice_formats::project_results::keep_segments_in(&segment_folder(snapshot));
+    let (manifest, _) = summary.locator.files().ok_or(KEPT_IN_THE_BROWSER)?;
+    if let Some(directory) = manifest.parent() {
+        rspice_formats::project_results::keep_segments_in(&results::folder(directory));
+    }
     let bytes = read_snapshot_bytes(summary)?;
     validate_snapshot_bytes(summary, &bytes)
 }
@@ -987,6 +1019,8 @@ fn summary_from_manifest(
         saved_generation: manifest.saved_generation,
         saved_design: manifest.saved_design,
         writer: manifest.writer,
+        #[cfg(not(target_arch = "wasm32"))]
+        results: manifest.results,
         locator,
     })
 }
@@ -996,13 +1030,16 @@ fn summary_from_manifest(
 /// autosaves the newest of each window stays, so no window's work replaces
 /// another's or what a crash left. The other automatic checkpoints are kept
 /// newest first while they fit in `budget_bytes`, the newest of them always,
-/// and once one does not fit it goes with everything older.
+/// and once one does not fit it goes with everything older. A results file
+/// more than one of them reads is counted once.
 fn retention_removals(checkpoints: &[ProjectCheckpointSummary], budget_bytes: u64) -> Vec<usize> {
     let mut removals = Vec::new();
     let mut autosaves_kept = std::collections::HashSet::new();
     let mut budget_used = 0_u64;
     let mut budget_kept_any = false;
     let mut budget_full = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut results_counted = std::collections::HashSet::new();
     for (index, checkpoint) in checkpoints.iter().enumerate() {
         match checkpoint.retention() {
             CheckpointRetention::ForRecovery => {}
@@ -1013,6 +1050,12 @@ fn retention_removals(checkpoints: &[ProjectCheckpointSummary], budget_bytes: u6
             }
             CheckpointRetention::WithinBudget => {
                 let used = budget_used.saturating_add(checkpoint.snapshot_byte_len);
+                #[cfg(not(target_arch = "wasm32"))]
+                let used = checkpoint
+                    .results
+                    .iter()
+                    .filter(|results| results_counted.insert(results.digest))
+                    .fold(used, |used, results| used.saturating_add(results.bytes));
                 if budget_full || (budget_kept_any && used > budget_bytes) {
                     budget_full = true;
                     removals.push(index);
@@ -1048,18 +1091,22 @@ fn pinned_manifest(
 /// its snapshot and the results only it kept.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn delete(summary: &ProjectCheckpointSummary) -> Result<(), String> {
-    summary.locator.files().ok_or(KEPT_IN_THE_BROWSER)?;
+    let (manifest, _) = summary.locator.files().ok_or(KEPT_IN_THE_BROWSER)?;
     let mut failures = Vec::new();
     remove_listed(summary, &mut failures);
+    if let Some(directory) = manifest.parent() {
+        results::remove_unread(directory);
+    }
     joined(failures)
 }
 
-/// Remove a listed checkpoint, and with an autosave a crash left the lock
-/// file of the window that wrote it.
+/// Remove a listed checkpoint, its manifest first, so it stops being listed,
+/// and with an autosave a crash left the lock file of the window that wrote
+/// it. The results only it read stay for [`results::remove_unread`].
 #[cfg(not(target_arch = "wasm32"))]
 fn remove_listed(checkpoint: &ProjectCheckpointSummary, failures: &mut Vec<String>) {
     if let Some((manifest, snapshot)) = checkpoint.locator.files() {
-        remove_checkpoint(manifest, snapshot, failures);
+        remove_artifacts([manifest.as_path(), snapshot.as_path()], failures);
     }
     if let Some((folder, writer)) = checkpoint.written_in() {
         writer::forget(folder, writer);
@@ -1133,15 +1180,7 @@ pub(super) fn after_save_at(
             .map_err(|error| format!("the time could not be read: {error}"))
             .and_then(|now| seal_checkpoint(replaced, ProjectCheckpointReason::Save, now))
             .and_then(|(manifest, serialized)| {
-                // Its results are kept beside it first, as any checkpoint's.
-                crate::io::result_segments::keep_segments_now(
-                    crate::io::result_segments::file_segments(
-                        &replaced.file.simulation_results,
-                        &replaced.file.workspace.visualization_documents,
-                    ),
-                    &directory.join(&manifest.snapshot_name),
-                )?;
-                publish_native(&directory, &manifest, serialized.as_bytes())
+                write_checkpoint(&directory, manifest, &serialized, replaced)
             });
         if let Err(error) = kept {
             failures.push(format!("the version it replaced was not kept: {error}"));
@@ -1208,9 +1247,16 @@ fn carry(from: &Path, to: &Path, project_id: &str, remove: bool) -> Result<(), S
                 publish_new_private_file(&target_snapshot, &bytes)
                     .map_err(|error| format!("its snapshot could not be copied: {error}"))?;
             }
-            carry_results(snapshot, &target_snapshot)?;
-            publish_new_private_file(&target_manifest, &manifest_bytes)
-                .map_err(|error| format!("its manifest could not be copied: {error}"))
+            let segments = checkpoint
+                .results
+                .iter()
+                .map(|results| results.stored_in(from))
+                .collect();
+            let (_, held) = results::keep(to, segments)?;
+            let written = publish_new_private_file(&target_manifest, &manifest_bytes)
+                .map_err(|error| format!("its manifest could not be copied: {error}"));
+            drop(held);
+            written
         })();
         match copied {
             Ok(()) if remove => remove_listed(checkpoint, &mut failures),
@@ -1224,49 +1270,10 @@ fn carry(from: &Path, to: &Path, project_id: &str, remove: bool) -> Result<(), S
         .map_err(|error| format!("the checkpoint folder could not be synchronized: {error}"))?;
     if remove {
         // Only an emptied folder goes; anything set aside in it stays.
-        if let Some(results) = segment_folder(&from.join("checkpoint")).parent() {
-            let _ = std::fs::remove_dir(results);
-        }
-        let _ = std::fs::remove_dir(from);
+        results::remove_unread(from);
+        writer::remove_if_empty(from);
     }
     joined(failures)
-}
-
-/// Keep the results the checkpoint at `snapshot` reads beside its copy at
-/// `target` too, each segment by the cheapest way the volume allows.
-#[cfg(not(target_arch = "wasm32"))]
-fn carry_results(snapshot: &Path, target: &Path) -> Result<(), String> {
-    let entries = match std::fs::read_dir(segment_folder(snapshot)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("its results could not be read: {error}")),
-    };
-    let segments = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let digest =
-                rspice_results::store_reader::parse_digest(path.file_stem()?.to_str()?).ok()?;
-            // A partial copy is not a segment.
-            let named = rspice_results::store_reader::kept_segment_name(&digest);
-            (path.file_name()? == named.as_str()).then_some(
-                rspice_formats::project_results::StoredSegment {
-                    digest,
-                    source: Some(path),
-                },
-            )
-        })
-        .collect();
-    crate::io::result_segments::keep_segments_now(segments, target)
-}
-
-/// Remove a checkpoint: its manifest first, so it stops being listed, then
-/// its snapshot, then the results only it kept. A segment a reader still has
-/// open is left for a later removal.
-#[cfg(not(target_arch = "wasm32"))]
-fn remove_checkpoint(manifest: &Path, snapshot: &Path, failures: &mut Vec<String>) {
-    remove_artifacts([manifest, snapshot], failures);
-    let _ = std::fs::remove_dir_all(segment_folder(snapshot));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1676,6 +1683,7 @@ fn prune_retention(directory: &Path, project_id: &str, budget_bytes: u64) -> Res
     for index in retention_removals(&catalog.checkpoints, budget_bytes) {
         remove_listed(&catalog.checkpoints[index], &mut failures);
     }
+    results::remove_unread(directory);
     joined(failures)
 }
 
@@ -2439,6 +2447,8 @@ mod tests {
             saved_generation: None,
             saved_design: None,
             writer: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            results: Vec::new(),
         };
         assert!(validate_manifest(&manifest).is_err());
     }
@@ -2463,6 +2473,8 @@ mod tests {
             saved_generation: None,
             saved_design: None,
             writer: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            results: Vec::new(),
         };
         let (manifest_key, snapshot_key) = browser_keys(&manifest);
         assert_eq!(
@@ -2504,6 +2516,8 @@ mod tests {
             saved_generation: None,
             saved_design: None,
             writer: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            results: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             locator: ProjectCheckpointLocator::Native {
                 manifest: PathBuf::from("manifest"),
@@ -2762,8 +2776,9 @@ mod tests {
     }
 
     /// Seven checkpoints, oldest first, under a budget that holds two
-    /// snapshots: retention keeps the newest autosave of each window and the
-    /// two newest of the others, and removes the rest from disk.
+    /// snapshots and the results they all read, counted once: retention keeps
+    /// the newest autosave of each window and the two newest of the others,
+    /// and removes the rest from disk.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn retention_keeps_each_windows_newest_autosave_and_drops_the_oldest_automatic_ones() {
@@ -2790,6 +2805,10 @@ mod tests {
             let (mut manifest, serialized) =
                 seal_checkpoint(&project, reason, 1_000 + index as u64).expect("seals");
             manifest.writer = writer;
+            manifest.results = vec![results::KeptResults {
+                digest: ContentDigest::from_bytes([7; 32]),
+                bytes: 1 << 20,
+            }];
             published.push(
                 publish_native(&recovery, &manifest, serialized.as_bytes()).expect("publishes"),
             );
@@ -2797,7 +2816,12 @@ mod tests {
         assert_eq!(list(&state.model).expect("lists").checkpoints.len(), 7);
 
         let snapshot = published[0].snapshot_byte_len();
-        prune_retention(&recovery, &published[0].project_id, 2 * snapshot).expect("prunes");
+        prune_retention(
+            &recovery,
+            &published[0].project_id,
+            2 * snapshot + (1 << 20),
+        )
+        .expect("prunes");
 
         let kept = list(&state.model).expect("lists");
         assert!(kept.quarantined.is_empty());

@@ -8,13 +8,12 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_services::workbench::lifecycle::durable_records::{MemoryOrigin, block_on};
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
-    ProjectCheckpointReason, ProjectCheckpointSummary, capture_for_records, create,
+    ProjectCheckpointReason, ProjectCheckpointSummary, capture_for_records, create, delete,
     keep_unsaved_checkpoints_in, list, segments_checkpoints_read,
 };
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_state::state::{ComponentType, Point};
-use rspice_formats::project_results::segment_folder;
 use rspice_results::store_reader::kept_segment_name;
 
 /// One more part on the open schematic: a change a save writes.
@@ -50,11 +49,12 @@ fn only_a_save_that_changes_the_project_keeps_the_version_it_replaced() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// The version a save replaces is kept with the results it read: a save that
-/// drops a stored run still leaves that run's segment beside the "Before
-/// save" checkpoint, so restoring it brings the run back with its samples.
+/// The versions two saves replaced are kept with the results they read: the
+/// run both hold has one file in their folder, which stays while either
+/// checkpoint does and goes with the last. A save that drops the run leaves it
+/// there, so restoring a checkpoint brings the run back with its samples.
 #[test]
-fn the_version_a_save_replaced_keeps_its_results_beside_its_checkpoint() {
+fn the_versions_saves_replaced_share_the_results_they_read() {
     let root = unique_temp_dir("checkpoint-store-results");
     let _unsaved = keep_unsaved_checkpoints_in(root.join("unsaved"));
     let mut state: AppState =
@@ -78,24 +78,36 @@ C1 out 0 10n
         .stored_segments()[0]
         .digest;
 
-    drop(std::mem::take(&mut state.model.simulation));
-    assert!(state.save_project_to_path(&file), "saved without it");
+    state.model.schematic.with_undo("Place", |schematic| {
+        schematic.add_component(ComponentType::Capacitor, Point::new(400, 0));
+    });
+    assert!(state.save_project_to_path(&file), "saved with a part more");
+    assert_eq!(state.model.simulation.delete_runs(|_| false), 1);
+    assert!(state.save_project_to_path(&file), "saved without the run");
 
     let kept = list(&state.model).expect("listed").checkpoints;
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].reason(), ProjectCheckpointReason::Save);
-    // Each checkpoint keeps its results in a folder of its own in there.
-    let location = root.join("kept.rspice-recovery");
-    let results = segment_folder(&location.join("checkpoint"));
-    let results = results.parent().expect("the results folder");
-    assert!(
-        std::fs::read_dir(results)
+    assert_eq!(kept.len(), 2);
+    let results = root.join("kept.rspice-recovery").join("results");
+    let files = || {
+        std::fs::read_dir(&results)
             .into_iter()
             .flatten()
             .flatten()
-            .any(|folder| folder.path().join(kept_segment_name(&segment)).is_file()),
-        "the run's segment is kept beside the checkpoint of the version that read it"
-    );
+            .map(|file| file.file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(files(), [kept_segment_name(&segment)]);
+    let length = std::fs::metadata(results.join(kept_segment_name(&segment)))
+        .expect("the run's file")
+        .len();
+    for checkpoint in &kept {
+        assert_eq!(checkpoint.reason(), ProjectCheckpointReason::Save);
+        assert_eq!(checkpoint.results_bytes(), length);
+    }
+    delete(&kept[1]).expect("deleted");
+    assert_eq!(files(), [kept_segment_name(&segment)]);
+    delete(&kept[0]).expect("deleted");
+    assert!(files().is_empty(), "no checkpoint reads it any more");
     drop(state);
     let _ = std::fs::remove_dir_all(root);
 }

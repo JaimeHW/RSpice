@@ -76,7 +76,7 @@ pub(super) fn forget(folder: &Path, writer: Uuid) {
 
 /// A recovery folder with nothing left in it goes; one that holds anything
 /// refuses to.
-fn remove_if_empty(folder: &Path) {
+pub(super) fn remove_if_empty(folder: &Path) {
     let _ = std::fs::remove_dir(folder);
 }
 
