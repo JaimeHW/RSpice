@@ -372,16 +372,25 @@ impl IgbtLaw {
             crate::constants::celsius_to_kelvin(read("TNOM", 27.0)),
         )?;
         let thermal_voltage = BOLTZMANN_OVER_CHARGE * kelvin;
-        let ambipolar_diffusivity = 2.0 * thermal_voltage * electron_mobility * hole_mobility
-            / (electron_mobility + hole_mobility);
-        let diffusion_length = (ambipolar_diffusivity * lifetime).sqrt();
+        let ambipolar_diffusivity = positive(
+            "MUN/MUP diffusion coefficient",
+            2.0 * thermal_voltage * electron_mobility * hole_mobility
+                / (electron_mobility + hole_mobility),
+        )?;
+        let diffusion_length = positive(
+            "Tau diffusion length",
+            (ambipolar_diffusivity * lifetime).sqrt(),
+        )?;
         let emitter_saturation = positive("Jsne", read("JSNE", 6.5e-13) * area)?;
         let saturation_scale = ELECTRON_CHARGE * area * diffusion_length * INTRINSIC_DENSITY
             / lifetime
             * INTRINSIC_DENSITY
             / doping;
-        let saturation = saturation_scale * (base_width / (2.0 * diffusion_length)).tanh();
-        Ok(Self {
+        let saturation = positive(
+            "base saturation current",
+            saturation_scale * (base_width / (2.0 * diffusion_length)).tanh(),
+        )?;
+        let law = Self {
             polarity: if card.model_type.eq_ignore_ascii_case("PIGBT") {
                 -1.0
             } else {
@@ -402,7 +411,10 @@ impl IgbtLaw {
             threshold: read("VT", 4.7) - 1e-3 * (kelvin - nominal),
             overlap_threshold: read("VTD", 1e-3),
             subthreshold,
-            breakdown: breakdown_factor * 5.34e13 * doping.powf(-0.75),
+            breakdown: positive(
+                "BVF breakdown voltage",
+                breakdown_factor * 5.34e13 * doping.powf(-0.75),
+            )?,
             breakdown_exponent: positive("BVN", read("BVN", 4.0))?,
             gate_capacitance,
             overlap_oxide: positive("Coxd", read("COXD", 3.5e-8) * overlap_area)?,
@@ -412,7 +424,31 @@ impl IgbtLaw {
             ambipolar_diffusivity,
             junction_critical: thermal_voltage
                 * (thermal_voltage / (std::f64::consts::SQRT_2 * saturation)).ln(),
-        })
+        };
+        // Valid scalar parameters can still overflow the products or
+        // denominators used by the junction equations at every bias.
+        positive("NB depletion width factor", law.depletion_per_volt())?;
+        positive("area depletion charge scale", law.depletion_charge_scale())?;
+        positive("MUN/MUP ratio", electron_mobility / hole_mobility)?;
+        positive("NB recombination scale", law.recombination_scale())?;
+        for (key, value) in [
+            ("THETA", law.transverse_field),
+            ("VT", law.threshold),
+            ("VTD", law.overlap_threshold),
+            ("critical junction voltage", law.junction_critical),
+        ] {
+            if !value.is_finite() {
+                return Err(SimulationError::Circuit(format!(
+                    "{owner}: an IGBT's {key} must be finite"
+                )));
+            }
+        }
+        Ok(law)
+    }
+
+    fn recombination_scale(&self) -> Value {
+        4.0 * self.doping * self.doping / (INTRINSIC_DENSITY * INTRINSIC_DENSITY)
+            * self.emitter_saturation
     }
 
     /// `2 * epsilon / (q * NB)`: a depletion width squared per volt.
@@ -577,10 +613,8 @@ impl IgbtLaw {
         let background = width * (ELECTRON_CHARGE * self.area * self.doping);
         let charge = self.base_charge(veb, width);
         let stored = charge.at_least(0.0);
-        let intrinsic2 = INTRINSIC_DENSITY * INTRINSIC_DENSITY;
-        let base_current = stored / self.lifetime
-            + (stored / background).square()
-                * (4.0 * self.doping * self.doping / intrinsic2 * self.emitter_saturation);
+        let base_current =
+            stored / self.lifetime + (stored / background).square() * self.recombination_scale();
         let anode_current = vae / self.base_resistance(charge, width, background);
         let ratio = self.electron_mobility / self.hole_mobility;
         let hole_diffusivity = self.hole_mobility * self.thermal_voltage;
@@ -1056,7 +1090,15 @@ mod tests {
                 IgbtLaw::from_card("Z1", &card(&[]), &[(name.into(), value)], 300.15).unwrap_err();
             assert!(error.to_string().contains(name), "{error}");
         }
-        for (name, value) in [("TNOM", -300.0), ("WB", f64::MAX), ("CGS", f64::INFINITY)] {
+        for (name, value) in [
+            ("TNOM", -300.0),
+            ("WB", f64::MAX),
+            ("CGS", f64::INFINITY),
+            ("BVF", f64::MAX),
+            ("MUN", f64::MAX),
+            ("NB", 1e160),
+            ("VTD", f64::NAN),
+        ] {
             let error = IgbtLaw::from_card("Z1", &card(&[(name, value)]), &[], 300.15).unwrap_err();
             assert!(error.to_string().contains(name), "{error}");
         }
