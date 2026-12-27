@@ -1,6 +1,6 @@
-// Independent ABI 27 release fixture. Keep these bytes and opcodes explicit:
+// Independent ABI 28 release fixture. Keep these bytes and opcodes explicit:
 // deriving them from the compiler would let both sides drift together.
-const ABI = 27;
+const ABI = 28;
 const HEADER_BYTES = 176; // ABI 16 adds immutable evaluation-input pointer/length.
 const FRAME_BYTES = 8368; // Header plus the bounded 1,024-element operand region.
 const FRAME_ALIGNMENT = 16;
@@ -117,7 +117,14 @@ export async function qualifyAbi(wasm) {
       // Verilog-AMS 2023 section 4.2.1.1 requires rounding to nearest.
       ["integer rounding", 300, [-7.75], -8],
       ["signed integer addition", 330, [-2147483648, 1], -2147483647],
-      ["checked derivative", 340, [4, 0.25], 0.25],
+      ["checked readback", 340, [4, 0.25], 0.25],
+      ["checked tangent", 340, [4, -0.5], -0.5, 1],
+      ["tangent greater", 253, [4, 2], 1, 0],
+      ["tangent less", 253, [4, 2], 0, 1],
+      ["tangent greater or equal", 253, [2, 2], 1, 2],
+      ["tangent less or equal", 253, [3, 2], 0, 3],
+      ["tangent equal", 253, [-0, 0], 1, 4],
+      ["tangent unequal", 253, [3, 2], 1, 5],
       ["available discrete value", 341, [1, 4.5], 4.5],
       ["discrete signed zero", 341, [1, -0], -0],
       ["overflowing products", 250, [2 ** 800, 2 ** 700, 2 ** 750, 2 ** 650], 2 ** 100],
@@ -133,6 +140,11 @@ export async function qualifyAbi(wasm) {
       reset();
       expect(label, invoke(opcode, operands, terms), expected);
     }
+    // ABI 28 carries products through the live session's small-signal tape.
+    reset();
+    expect("tangent product without a runtime session", invokeSliceOp(252, 2, 0, [3, 4]), 0, -2);
+    reset();
+    expect("invalid tangent comparison", invoke(253, [3, 4], 6), 0, -2);
     // ABI 17 validates an SSA selection without reading variable storage.
     for (const [label, raw, len, lower, expected, status] of [
       ["negative index tie", -0.5, 3, -1n, 0, 0],
