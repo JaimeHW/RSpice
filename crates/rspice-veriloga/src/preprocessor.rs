@@ -848,6 +848,18 @@ impl Preprocessor {
             .map(|preprocessed| preprocessed.source)
     }
 
+    /// Expand the roots as one ordered compilation unit, retaining all
+    /// dependencies and any path-sensitive predefined macro expansions.
+    pub fn preprocess_provider_unit(
+        &mut self,
+        provider: &dyn SourceProvider,
+        roots: &[&Path],
+        libraries: Option<&crate::UnitLibraries>,
+    ) -> Result<String, PreprocessorError> {
+        self.preprocess_provider_roots_mapped(provider, roots, libraries)
+            .map(|(unit, _)| unit.source)
+    }
+
     pub(crate) fn preprocess_provider_root_mapped(
         &mut self,
         provider: &dyn SourceProvider,

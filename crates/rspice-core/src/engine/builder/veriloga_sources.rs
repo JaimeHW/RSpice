@@ -549,7 +549,7 @@ fn resolve_include_units(
     // explicit keys and verify their dependencies against that same snapshot.
     let mut expand = |indices: &mut Vec<usize>,
                       declared: Vec<&str>,
-                      unit: Option<[u8; 32]>|
+                      unit: Option<&super::veriloga_cache::CacheUnit>|
      -> Result<(), SimulationError> {
         for position in 0..indices.len() {
             let index = indices[position];
@@ -615,7 +615,7 @@ fn resolve_include_units(
             expand(
                 group,
                 file.modules.iter().map(|module| module.as_str()).collect(),
-                Some(unit.identity),
+                Some(&unit.cache),
             )?;
         }
     }
@@ -808,7 +808,7 @@ struct UnitState<'a> {
 struct UnitPass {
     /// The includes of each file, in deck order.
     groups: Vec<Vec<usize>>,
-    identity: [u8; 32],
+    cache: super::veriloga_cache::CacheUnit,
     /// What the deck gives every compile beyond its sources, which keys every
     /// record.
     deck: super::veriloga_cache::DeckHdl,
@@ -835,7 +835,7 @@ fn unit_first_pass(
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<UnitPass, SimulationError> {
-    use super::veriloga_cache::{lookup_unit_veriloga, prepare_veriloga_unit, unit_identity};
+    use super::veriloga_cache::{cache_unit, lookup_unit_veriloga, prepare_veriloga_unit};
     let UnitState {
         models,
         dependency_versions,
@@ -866,8 +866,7 @@ fn unit_first_pass(
             })
         }
     };
-    let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let identity = unit_identity(paths.iter().copied(), libraries.as_ref());
+    let cache = cache_unit(files, libraries);
     let mut whole_hit = true;
     for &index in groups.iter().flatten() {
         super::check_build_abort(abort)?;
@@ -875,7 +874,7 @@ fn unit_first_pass(
         models[index] = lookup_unit_veriloga(
             &include.file_path,
             include.selected_module.as_deref(),
-            identity,
+            &cache,
             deck,
             limits,
             abort,
@@ -915,9 +914,10 @@ fn unit_first_pass(
     let prepared = if whole_hit {
         None
     } else {
+        let paths: Vec<&Path> = cache.files.iter().map(PathBuf::as_path).collect();
         let prepared = Box::new(prepare_veriloga_unit(
             &paths,
-            libraries.as_ref(),
+            cache.libraries.as_ref(),
             deck,
             limits,
             abort,
@@ -956,7 +956,7 @@ fn unit_first_pass(
     };
     Ok(UnitPass {
         groups,
-        identity,
+        cache,
         deck: deck.clone(),
         prepared,
     })
@@ -1051,7 +1051,7 @@ fn unit_second_pass(
                     path,
                     selected,
                     configuration_identity(identity, configuration),
-                    Some(unit.identity),
+                    Some(&unit.cache),
                     &unit.deck,
                     limits,
                     abort,
@@ -1074,7 +1074,7 @@ fn unit_second_pass(
                 prepared,
                 configuration,
                 Some(UnitSelection {
-                    identity: unit.identity,
+                    cache: &unit.cache,
                     module,
                 }),
                 &[],

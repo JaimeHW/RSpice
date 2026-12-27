@@ -114,6 +114,7 @@ fn cached_line_directives_keep_presumed_sites_separate_from_real_header_paths() 
         (&a, 40, false),
         (&b, 70, false),
         (&a, 40, true),
+        (&b, 70, true),
         (&a, 40, true),
     ] {
         let output = run_switched_deck(deck, &root.join("shared"), &[]);
@@ -138,6 +139,47 @@ fn cached_line_directives_keep_presumed_sites_separate_from_real_header_paths() 
             assert_eq!(site["file"], "generated/flip.sv", "{q}");
             assert_eq!(site["line"], expected, "{q}");
         }
+    }
+}
+
+#[test]
+fn file_macro_in_a_child_keys_the_cached_parent_as_well() {
+    let root = common::test_dir("sv_child_file");
+    let a = switched_deck(&root, "first", true);
+    let b = switched_deck(&root, "second", true);
+    for deck in [&a, &b] {
+        std::fs::write(
+            deck.join("top.sv"),
+            "module top(output wire q); flip u(q); endmodule\n",
+        )
+        .unwrap();
+        std::fs::write(
+            deck.join("deck.cir"),
+            "test\n.hdl \"flip.sv\"\n.hdl \"top.sv\"\nxlogic q top\n.tran 100p 6.5n\n.end\n",
+        )
+        .unwrap();
+    }
+    for (deck, name, warm) in [
+        (&a, "first", false),
+        (&b, "second", false),
+        (&a, "first", true),
+        (&b, "second", true),
+    ] {
+        let output = run_switched_deck(deck, &root.join("shared"), &[]);
+        common::passed(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|line| std::path::Path::new(line).ends_with(format!("{name}/flip.sv"))),
+            "{stdout}"
+        );
+        let logs = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            logs.matches("Verilog-A cache hit (disk)").count(),
+            if warm { 2 } else { 0 },
+            "{logs}"
+        );
     }
 }
 

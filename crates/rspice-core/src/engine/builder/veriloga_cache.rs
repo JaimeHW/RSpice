@@ -1498,18 +1498,64 @@ pub(super) fn veriloga_cache_root() -> PathBuf {
     std::env::temp_dir().join("rspice-veriloga-cache")
 }
 
+/// The expanded source identity and the absent include candidates that
+/// could shadow a file selected on this lookup.
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+type SourceClosure = ([u8; 32], std::sync::Arc<[PathBuf]>);
+
+/// File and library order key the in-memory entries. A disk lookup also
+/// needs the contents of the whole unit, including macros carried across
+/// roots. Share that work across selections, only on a memory miss. This
+/// context lives for the two passes of one build, never in the shared cache.
+#[cfg(feature = "veriloga")]
+#[derive(Debug)]
+pub(super) struct CacheUnit {
+    identity: [u8; 32],
+    pub(super) files: Vec<PathBuf>,
+    pub(super) libraries: Option<rspice_veriloga::UnitLibraries>,
+    #[cfg(not(target_arch = "wasm32"))]
+    closure: std::sync::OnceLock<Option<SourceClosure>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: PathBuf,
+}
+
+#[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
+fn deck_source_closure(
+    source: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Option<SourceClosure> {
+    let Some(unit) = unit else {
+        return read_source_closure(source, None, limits, abort);
+    };
+    let (closure, missing) = unit
+        .closure
+        .get_or_init(|| read_source_closure(source, Some(unit), limits, abort))
+        .as_ref()?;
+    // Two roots with identical names and bytes may have seen different
+    // macros. Identify which root a selection in this unit came from.
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"rspice.deck-unit-closure/v1\0");
+    hash.update(closure);
+    hash.update(stored_file_name(&unit.folder, &source.source_path).as_bytes());
+    Some((*hash.finalize().as_bytes(), missing.clone()))
+}
+
 /// The files a compile of `source` reads, as the preprocessor reaches them
 /// under the deck's macros: each named from the source's folder, with its
 /// text. The standard headers are the compiler build's, which names the
 /// store's file already. `None` when the preprocessor cannot read the
 /// source, which the compile that follows reports.
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
-fn deck_source_closure(
+fn read_source_closure(
     source: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
     limits: ResourceLimits,
-) -> Option<([u8; 32], std::sync::Arc<[PathBuf]>)> {
+    abort: &dyn AbortSignal,
+) -> Option<SourceClosure> {
     let path = source.source_path.as_path();
-    let folder = path.parent()?;
+    let folder = unit.map_or(path.parent()?, |unit| &unit.folder);
     let mut preprocessor = rspice_veriloga::Preprocessor::new();
     preprocessor.set_string_overrides(&source.string_overrides);
     for path in &source.include_paths {
@@ -1524,6 +1570,7 @@ fn deck_source_closure(
             rspice_veriloga::preprocessor::MacroDef::simple(value.as_deref().unwrap_or("")),
         );
     }
+    let control = VerilogACompileControl { abort };
     let provider = rspice_veriloga::preprocessor::BoundedFileSystemSourceProvider::new(
         rspice_veriloga::SourceProviderLimits {
             max_dependencies: usize::MAX,
@@ -1533,11 +1580,18 @@ fn deck_source_closure(
         },
         usize::MAX,
         usize::MAX,
-        &rspice_veriloga::NoPipelineControl,
+        &control,
     );
-    let expanded = preprocessor
-        .preprocess_provider_root(&provider, path)
-        .ok()?;
+    let expanded = if let Some(unit) = unit {
+        let paths: Vec<_> = unit.files.iter().map(PathBuf::as_path).collect();
+        preprocessor
+            .preprocess_provider_unit(&provider, &paths, unit.libraries.as_ref())
+            .ok()?
+    } else {
+        preprocessor
+            .preprocess_provider_root(&provider, path)
+            .ok()?
+    };
     let mut hash = blake3::Hasher::new();
     hash.update(b"rspice.deck-closure\0");
     let mut text = |text: &str| {
@@ -2273,6 +2327,8 @@ fn metadata_now_ns() -> u128 {
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 fn persist_model_to_store(
     source: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
+    abort: &dyn AbortSignal,
     entry: &CachedVerilogAModel,
     store: &Path,
     limits: ResourceLimits,
@@ -2298,7 +2354,7 @@ fn persist_model_to_store(
                 path.display()
             )
         })?;
-    let Some((closure, _)) = deck_source_closure(source, limits) else {
+    let Some((closure, _)) = deck_source_closure(source, unit, limits, abort) else {
         return Ok(());
     };
     let located = !canonical_ir.digital.is_empty() || !canonical_ir.hir.discrete_reads.is_empty();
@@ -2341,18 +2397,20 @@ fn persist_model_to_store(
 #[cfg(feature = "veriloga")]
 fn persist_model_to_store_with_limits(
     source: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
+    abort: &dyn AbortSignal,
     entry: &CachedVerilogAModel,
     limits: ResourceLimits,
 ) -> Result<(), String> {
     // No disk in the browser build: the in-memory cache is the cache.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (source, entry, limits);
+        let _ = (source, unit, abort, entry, limits);
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        persist_model_to_store(source, entry, &veriloga_cache_root(), limits)
+        persist_model_to_store(source, unit, abort, entry, &veriloga_cache_root(), limits)
     }
 }
 
@@ -2372,6 +2430,7 @@ struct DiskCacheHit {
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 fn load_model_from_store(
     source: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
     store: &Path,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
@@ -2394,7 +2453,7 @@ fn load_model_from_store(
         Err(VerilogADependencyReadError::Cancelled) => return Err(SimulationError::Aborted),
     };
     // The compile that follows says why the source cannot be read.
-    let Some((closure, missing_headers)) = deck_source_closure(source, limits) else {
+    let Some((closure, missing_headers)) = deck_source_closure(source, unit, limits, abort) else {
         return Ok(None);
     };
     let file = super::veriloga_store::deck_module_path(
@@ -2515,17 +2574,18 @@ fn load_model_from_store(
 #[cfg(feature = "veriloga")]
 fn load_model_from_store_with_limits_and_abort(
     source: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<DiskCacheHit>, SimulationError> {
     // No disk in the browser build: only the in-memory cache can hit.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (source, limits, abort);
+        let _ = (source, unit, limits, abort);
         Ok(None)
     }
     #[cfg(not(target_arch = "wasm32"))]
-    load_model_from_store(source, &veriloga_cache_root(), limits, abort)
+    load_model_from_store(source, unit, &veriloga_cache_root(), limits, abort)
 }
 
 #[cfg(all(test, feature = "veriloga"))]
@@ -2751,6 +2811,7 @@ pub(super) fn lookup_cached_veriloga_with_limits_and_abort(
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     lookup_veriloga_key_with_limits_and_abort(
         &VerilogASourceKey::new(path, selected_module).under(deck),
+        None,
         deck,
         limits,
         abort,
@@ -2760,6 +2821,7 @@ pub(super) fn lookup_cached_veriloga_with_limits_and_abort(
 #[cfg(feature = "veriloga")]
 fn lookup_veriloga_key_with_limits_and_abort(
     canonical: &VerilogASourceKey,
+    unit: Option<&CacheUnit>,
     deck: &DeckHdl,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
@@ -2882,7 +2944,7 @@ fn lookup_veriloga_key_with_limits_and_abort(
     if let Some(DiskCacheHit {
         entry,
         encoded_bytes,
-    }) = load_model_from_store_with_limits_and_abort(canonical, limits, abort)?
+    }) = load_model_from_store_with_limits_and_abort(canonical, unit, limits, abort)?
     {
         VERILOGA_CACHE_TELEMETRY.disk_hits.fetch_add(1, Relaxed);
         if let Err(error) = retain_veriloga_model_sized(
@@ -3350,15 +3412,15 @@ pub(super) fn lookup_configured_veriloga(
     path: &Path,
     selected_module: Option<&str>,
     identity: [u8; 32],
-    unit: Option<[u8; 32]>,
+    unit: Option<&CacheUnit>,
     deck: &DeckHdl,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     let mut key = VerilogASourceKey::new(path, selected_module).under(deck);
     key.configuration = Some(identity);
-    key.unit = unit;
-    lookup_veriloga_key_with_limits_and_abort(&key, deck, limits, abort)
+    key.unit = unit.map(|unit| unit.identity);
+    lookup_veriloga_key_with_limits_and_abort(&key, unit, deck, limits, abort)
 }
 
 /// The identity of a compilation unit of several files: the files, in the
@@ -3367,17 +3429,20 @@ pub(super) fn lookup_configured_veriloga(
 /// compiled from, kept and checked with each, so the identity names only
 /// which files and in what order.
 #[cfg(feature = "veriloga")]
-pub(super) fn unit_identity<'a>(
-    paths: impl IntoIterator<Item = &'a Path>,
-    libraries: Option<&rspice_veriloga::UnitLibraries>,
-) -> [u8; 32] {
+pub(super) fn cache_unit(
+    files: Vec<PathBuf>,
+    libraries: Option<rspice_veriloga::UnitLibraries>,
+) -> CacheUnit {
     fn text(hash: &mut blake3::Hasher, text: &str) {
         hash.update(&(text.len() as u64).to_le_bytes());
         hash.update(text.as_bytes());
     }
     let mut hash = blake3::Hasher::new();
     hash.update(b"rspice.hdl-unit/v2\0");
-    let mut paths = paths.into_iter().map(canonicalize_for_cache).peekable();
+    let mut paths = files
+        .iter()
+        .map(|path| canonicalize_for_cache(path))
+        .peekable();
     let folder = paths
         .peek()
         .and_then(|first| first.parent())
@@ -3388,7 +3453,7 @@ pub(super) fn unit_identity<'a>(
     }
     // A library map's placement, search order and configurations decide what
     // each module binds, so a unit is keyed by them as by its files.
-    if let Some(libraries) = libraries {
+    if let Some(libraries) = &libraries {
         hash.update(b"libraries\0");
         for library in libraries.files.iter().chain(&libraries.declared) {
             text(&mut hash, library);
@@ -3400,7 +3465,15 @@ pub(super) fn unit_identity<'a>(
             text(&mut hash, &config.text);
         }
     }
-    *hash.finalize().as_bytes()
+    CacheUnit {
+        identity: *hash.finalize().as_bytes(),
+        files,
+        libraries,
+        #[cfg(not(target_arch = "wasm32"))]
+        closure: Default::default(),
+        #[cfg(not(target_arch = "wasm32"))]
+        folder,
+    }
 }
 
 /// A module of a compilation unit of several files, as one include names it.
@@ -3408,14 +3481,14 @@ pub(super) fn unit_identity<'a>(
 pub(super) fn lookup_unit_veriloga(
     path: &Path,
     selected_module: Option<&str>,
-    unit: [u8; 32],
+    unit: &CacheUnit,
     deck: &DeckHdl,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<Option<CachedVerilogAModel>, SimulationError> {
     let mut key = VerilogASourceKey::new(path, selected_module).under(deck);
-    key.unit = Some(unit);
-    lookup_veriloga_key_with_limits_and_abort(&key, deck, limits, abort)
+    key.unit = Some(unit.identity);
+    lookup_veriloga_key_with_limits_and_abort(&key, Some(unit), deck, limits, abort)
 }
 
 /// A module compiled from a compilation unit of several files: the unit
@@ -3424,7 +3497,7 @@ pub(super) fn lookup_unit_veriloga(
 #[cfg(feature = "veriloga")]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct UnitSelection<'a> {
-    pub(super) identity: [u8; 32],
+    pub(super) cache: &'a CacheUnit,
     pub(super) module: &'a str,
 }
 
@@ -3446,7 +3519,7 @@ pub(super) fn compile_and_cache_prepared_with_connections(
     // `prepared` compiles with the options it was prepared with; the key
     // names the same resolution and cells.
     let mut canonical = VerilogASourceKey::new(path, selected_module).under(deck);
-    canonical.unit = unit.map(|unit| unit.identity);
+    canonical.unit = unit.map(|unit| unit.cache.identity);
     let selected_module = unit.map(|unit| unit.module).or(selected_module);
     if let Some(configuration) = configuration {
         let source = prepared
@@ -3580,7 +3653,13 @@ pub(super) fn compile_and_cache_prepared_with_connections(
     }
 
     if !is_sealed_veriloga_virtual_path(path)
-        && let Err(err) = persist_model_to_store_with_limits(&canonical, &entry, limits)
+        && let Err(err) = persist_model_to_store_with_limits(
+            &canonical,
+            unit.map(|unit| unit.cache),
+            abort,
+            &entry,
+            limits,
+        )
     {
         VERILOGA_CACHE_TELEMETRY
             .persistence_failures
@@ -4432,13 +4511,20 @@ endmodule
     /// File `entry` in the store at `store` as the module a deck compiled
     /// from `source`.
     fn file_in_store(source: &VerilogASourceKey, entry: &CachedVerilogAModel, store: &Path) {
-        persist_model_to_store(source, entry, store, ResourceLimits::default())
-            .expect("file the module");
+        persist_model_to_store(
+            source,
+            None,
+            &NoAbort,
+            entry,
+            store,
+            ResourceLimits::default(),
+        )
+        .expect("file the module");
     }
 
     /// The module a deck compiling `source` finds in the store at `store`.
     fn read_from_store(source: &VerilogASourceKey, store: &Path) -> Option<CachedVerilogAModel> {
-        load_model_from_store(source, store, ResourceLimits::default(), &NoAbort)
+        load_model_from_store(source, None, store, ResourceLimits::default(), &NoAbort)
             .expect("a store read is a hit or a miss")
             .map(|hit| hit.entry)
     }
@@ -4453,7 +4539,7 @@ endmodule
                 source,
                 path.file_name().and_then(|name| name.to_str()).unwrap(),
                 content.as_bytes(),
-                &deck_source_closure(source, ResourceLimits::default())
+                &deck_source_closure(source, None, ResourceLimits::default(), &NoAbort)
                     .expect("read the source")
                     .0,
             ),
@@ -4601,7 +4687,7 @@ endmodule
                 &key,
                 "stamp.va",
                 content.as_bytes(),
-                &deck_source_closure(&key, ResourceLimits::default())
+                &deck_source_closure(&key, None, ResourceLimits::default(), &NoAbort)
                     .unwrap()
                     .0,
             ),
@@ -5077,7 +5163,7 @@ endmodule"#,
         // The first poll admits the lookup; the second is the source read's.
         let abort = crate::abort_signal::CountingAbort::new(1);
 
-        let error = load_model_from_store(&key, &store, ResourceLimits::default(), &abort)
+        let error = load_model_from_store(&key, None, &store, ResourceLimits::default(), &abort)
             .expect_err("a cancelled read is a cancellation");
 
         assert!(matches!(error, SimulationError::Aborted));
@@ -5221,7 +5307,7 @@ endmodule"#,
             .with(|limits| limits.max_shared_cache_bytes = bytes.saturating_sub(1));
 
         assert!(
-            load_model_from_store(&key, &store, limits, &NoAbort)
+            load_model_from_store(&key, None, &store, limits, &NoAbort)
                 .expect("an oversized module is a recoverable miss")
                 .is_none()
         );
@@ -5243,7 +5329,7 @@ endmodule"#,
         let key = VerilogASourceKey::new(&source_path, None);
         let limits = ResourceLimits::default().with(|limits| limits.max_shared_cache_bytes = 1);
 
-        persist_model_to_store(&key, &entry, &store, limits)
+        persist_model_to_store(&key, None, &NoAbort, &entry, &store, limits)
             .expect_err("a module the run could not read back must not be stored");
         assert!(!store_file(&key, &store).exists());
         assert!(
