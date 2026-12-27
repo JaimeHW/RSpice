@@ -2583,13 +2583,40 @@ impl Engine {
         noise_sources.extend(Self::converter_thermal_noise_sources(circuit)?);
         noise_sources.extend(Self::code_model_port_noise_sources(circuit, dc_solution)?);
 
+        // The public noise temperature may differ from the operating-point
+        // ambient. Only an explicit TEMP fixes the absolute noise temperature.
+        let mut bsim_temperature = |sources: &mut [NoiseSource], offset: Option<Value>, temp| {
+            if offset != Some(0.0) {
+                for source in sources {
+                    if let Some(offset) = offset {
+                        source.temperature_offset = offset;
+                    } else {
+                        absolute_temperatures.insert(source.identity.clone(), temp);
+                    }
+                }
+            }
+        };
         for bsim3 in &circuit.bsim3v3.devices {
+            let start = noise_sources.len();
             noise_sources.extend(Self::collect_bsim3v3_noise_sources(bsim3)?);
+            bsim_temperature(
+                &mut noise_sources[start..],
+                bsim3.noise_temperature_offset,
+                bsim3.core.model_temp.temp,
+            );
         }
 
         for bsim4 in &circuit.bsim4v8.devices {
-            let (bsim4_sources, bsim4_correlated) = Self::collect_bsim4v8_noise_sources(bsim4)?;
+            let start = noise_sources.len();
+            let (bsim4_sources, mut bsim4_correlated) = Self::collect_bsim4v8_noise_sources(bsim4)?;
             noise_sources.extend(bsim4_sources);
+            for pair in &mut bsim4_correlated {
+                if let Some(offset) = bsim4.noise_temperature_offset {
+                    pair.temperature_offset = offset;
+                } else {
+                    pair.absolute_temperature = Some(bsim4.core.model_temp.temp);
+                }
+            }
             correlated_noise_sources.extend(bsim4_correlated);
 
             if bsim4.core.model.rds_mod == 1 {
@@ -2736,6 +2763,11 @@ impl Engine {
                     }
                 }
             }
+            bsim_temperature(
+                &mut noise_sources[start..],
+                bsim4.noise_temperature_offset,
+                bsim4.core.model_temp.temp,
+            );
         }
 
         noise_sources.extend(Self::try_collect_veriloga_noise_sources(

@@ -340,6 +340,8 @@ pub struct CorrelatedNoisePair {
     pub second: NoisePort,
     /// Thermal-noise temperature offset in kelvin.
     pub temperature_offset: Value,
+    /// Instance TEMP overrides the ambient argument even for a correlated pair.
+    pub(crate) absolute_temperature: Option<Value>,
     /// Physical constants selected by the simulator compatibility policy.
     pub physical_constants: PhysicalConstants,
     model: CorrelatedNoisePairModel,
@@ -375,6 +377,7 @@ impl CorrelatedNoisePair {
             first,
             second,
             temperature_offset: 0.0,
+            absolute_temperature: None,
             physical_constants: PhysicalConstants::CODATA_2018,
             model: CorrelatedNoisePairModel::Bsim4Tnoi2 {
                 gamma_gd0,
@@ -421,7 +424,7 @@ impl CorrelatedNoisePair {
                 let second_g = gamma_gd0 * gate_fraction * multiplier;
                 let scale = 4.0
                     * self.physical_constants.boltzmann
-                    * (temperature + self.temperature_offset);
+                    * (self.absolute_temperature.unwrap_or(temperature) + self.temperature_offset);
                 let first_psd = scale * first_g;
                 let second_psd = scale * second_g;
                 if first_psd <= 0.0 && second_psd <= 0.0 {
@@ -448,7 +451,8 @@ impl CorrelatedNoisePair {
                 "frequency must be finite and nonnegative",
             ));
         }
-        let source_temperature = temperature + self.temperature_offset;
+        let source_temperature =
+            self.absolute_temperature.unwrap_or(temperature) + self.temperature_offset;
         if !temperature.is_finite()
             || !self.temperature_offset.is_finite()
             || !source_temperature.is_finite()

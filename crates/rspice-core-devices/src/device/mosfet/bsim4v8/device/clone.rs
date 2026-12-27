@@ -25,6 +25,7 @@ impl Clone for Bsim4v8Device {
             node_source_body: self.node_source_body,
             node_charge_deficit: self.node_charge_deficit,
             multiplier: self.multiplier,
+            noise_temperature_offset: self.noise_temperature_offset,
             core: Arc::clone(&self.core),
             gmin: self.gmin,
             op: self.op,
@@ -63,6 +64,7 @@ impl Clone for Bsim4v8Device {
             node_source_body,
             node_charge_deficit,
             multiplier,
+            noise_temperature_offset,
             core,
             gmin,
             op,
@@ -96,6 +98,7 @@ impl Clone for Bsim4v8Device {
         self.node_source_body = *node_source_body;
         self.node_charge_deficit = *node_charge_deficit;
         self.multiplier = *multiplier;
+        self.noise_temperature_offset = *noise_temperature_offset;
         // Only copies of one instance share its constants, so they have its
         // name already.
         if !Arc::ptr_eq(&self.core, core) {

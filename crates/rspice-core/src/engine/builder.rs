@@ -7887,7 +7887,7 @@ impl Engine {
         let mut bsim3v3_models: HashMap<Bsim3v3SharedModelKey, Bsim3v3SharedModel> = HashMap::new();
 
         // Likewise for BSIM4 v4.8, keyed on (W, L, NF) size knots.
-        let mut bsim4v8_models: HashMap<String, Bsim4v8SharedModel> = HashMap::new();
+        let mut bsim4v8_models: HashMap<(String, u64), Bsim4v8SharedModel> = HashMap::new();
 
         // PEM tables are immutable and may be megabytes large. Resolve and
         // parse them once per effective model, then cheaply clone their Arc
@@ -9844,13 +9844,21 @@ impl Engine {
                                 element.nodes.len()
                             )));
                         }
-                        let bsimsoi_params = native_bsimsoi_model_params_upper_map(
+                        let mut bsimsoi_params = native_bsimsoi_model_params_upper_map(
                             &element.name,
                             model,
                             params_map,
                             native_expr_params,
                             native_string_params,
                         )?;
+                        let temperature =
+                            self.bsim_temperature(&element.name, level, instance_params)?;
+                        if level == 10
+                            && self.config.spice_dialect == SpiceDialect::Xyce
+                            && let Some(tnom) = netlist.options.tnom
+                        {
+                            bsimsoi_params.entry("TNOM".into()).or_insert(tnom);
+                        }
                         let native_level =
                             native_bsimsoi_level_for(level, &bsimsoi_params, instance_params)
                                 .map_err(|err| {
@@ -9872,7 +9880,7 @@ impl Engine {
                                         params_map: &bsimsoi_params,
                                         instance_params,
                                         deferred_params,
-                                        temperature_kelvin: self.config.temperature,
+                                        temperature,
                                         voltage_limiting: self.config.device_voltage_limiting,
                                     },
                                 )?;
@@ -9889,7 +9897,7 @@ impl Engine {
                                         params_map: &bsimsoi_params,
                                         instance_params,
                                         deferred_params,
-                                        temperature_kelvin: self.config.temperature,
+                                        temperature,
                                         voltage_limiting: self.config.device_voltage_limiting,
                                     },
                                 )?;
@@ -9906,7 +9914,7 @@ impl Engine {
                                         params_map: &bsimsoi_params,
                                         instance_params,
                                         deferred_params,
-                                        temperature_kelvin: self.config.temperature,
+                                        temperature,
                                         voltage_limiting: self.config.device_voltage_limiting,
                                     },
                                     level == 10,
@@ -9983,6 +9991,8 @@ impl Engine {
                         let tnom_default_k = crate::constants::celsius_to_kelvin(
                             netlist.options.tnom.unwrap_or(27.0),
                         );
+                        let temperature =
+                            self.bsim_temperature(&element.name, level, instance_params)?;
                         let bsim3_equation_set = if level == 9
                             || (level == 49 && self.config.spice_dialect == SpiceDialect::Xyce)
                         {
@@ -9996,6 +10006,7 @@ impl Engine {
                             && !bsim3v3_models.contains_key(&Bsim3v3SharedModelKey {
                                 model_name: model_key.clone(),
                                 equation_set: bsim3_equation_set,
+                                temperature_bits: temperature.kelvin.to_bits(),
                             })
                             && let Some(requested) = model_def
                                 .and_then(|device_model| {
@@ -10015,7 +10026,7 @@ impl Engine {
                                 params_map: &bsim3_params,
                                 instance_params,
                                 deferred_params,
-                                temperature_kelvin: self.config.temperature,
+                                temperature,
                                 voltage_limiting: self.config.device_voltage_limiting,
                             },
                             tnom_default_k,
@@ -10058,7 +10069,7 @@ impl Engine {
                             &model_key,
                             &bsim4_params,
                             instance_params,
-                            self.config.temperature,
+                            self.bsim_temperature(&element.name, level, instance_params)?,
                             tnom_default_k,
                             self.config.device_voltage_limiting,
                             &mut bsim4v8_models,

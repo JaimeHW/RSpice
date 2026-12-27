@@ -2277,6 +2277,76 @@ fn mos1_transient_weak_inversion_charge_uses_the_continued_body_threshold() {
     }
 }
 
+#[test]
+fn xyce_bsim_temperature_is_local_to_each_instance() {
+    use rspice_core::{NoAbort, engine::SpiceDialect};
+    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));
+    for (level, oxide, body) in [
+        (9, "TOX=8n", ""),
+        (49, "TOX=8n", ""),
+        (14, "TOXE=8n", ""),
+        (54, "TOXE=8n TNOIMOD=2", ""),
+        (10, "TOX=8n", "0"),
+    ] {
+        let probe = |ambient: f64, local: &str| {
+            let (nominal, model) = if local.is_empty() {
+                (35, "")
+            } else {
+                (20, "TNOM=35")
+            };
+            // The cooler peer must not seed the hot instance's size or temperature cache.
+            let net = Netlist::parse(&format!(
+                "* Shared card\n.options temp={ambient} tnom={nominal}\nVd rail 0 1\nRd rail d 100 noiseless\n\
+                 Vg g 0 PWL(0 1.2 1n 1.21) AC 1\nVb b 0 -.2\n\
+                 M0 rail g 0 b {body} mx W=10u L=1u TEMP=27\n\
+                 M1 d g 0 b {body} mx W=10u L=1u NRD=1 NRS=1 {local}\n\
+                 .model mx NMOS(level={level} {oxide} VTH0=.5 RSH=8 {model})\n.end"
+            )).unwrap();
+            let dc = engine
+                .run_dc_op(&net)
+                .unwrap()
+                .try_voltage_named("d")
+                .unwrap();
+            let ac = &engine.run_ac(&net, &[1e9]).unwrap()[0];
+            let tran = engine.run_tran(&net, 2e-9, 1e-10).unwrap();
+            let end = *tran
+                .try_branch_current_waveform_named("Vd")
+                .unwrap()
+                .last()
+                .unwrap();
+            let noise = if level == 10 {
+                0.0 // SOI noise is explicitly unsupported.
+            } else {
+                engine
+                    .run_noise_named_with_input_source_and_abort(
+                        &net,
+                        "d",
+                        None,
+                        "Vg",
+                        &[1e9],
+                        ambient + 273.15,
+                        &NoAbort,
+                    )
+                    .unwrap()[0]
+                    .input_referred_density
+            };
+            [dc, ac.currents[0].norm(), end, noise]
+        };
+        let hot = probe(87.0, "");
+        assert!((hot[0] - probe(27.0, "")[0]).abs() > 1e-4);
+        assert!(level == 10 || hot[3] > 0.0);
+        for local in ["TEMP=87 DTEMP=15", "DTEMP=60"] {
+            let got = probe(27.0, local);
+            for (x, y) in got.into_iter().zip(hot) {
+                assert!(
+                    (x - y).abs() <= y.abs() * 1e-7,
+                    "level {level} {local}: {x} vs {y}"
+                );
+            }
+        }
+    }
+}
+
 /// QSPICE runs a BSIM4 card with `WW=2` and says `Ignoring unknown instance
 /// parameter "WW" of device M1.` Every native MOS family reports a name its
 /// build does not read and builds on without it, and says nothing of a name

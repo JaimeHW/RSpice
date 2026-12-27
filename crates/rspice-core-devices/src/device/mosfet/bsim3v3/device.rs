@@ -80,6 +80,8 @@ pub struct Bsim3v3Device {
     pub node_charge_deficit: NodeId,
     /// Parallel multiplier `M` (ngspice `here->BSIM3m`, applied at stamp time).
     pub multiplier: Value,
+    /// Local noise temperature relative to ambient, or `None` for an absolute TEMP.
+    pub noise_temperature_offset: Option<Value>,
 
     /// Model math: card + temperature/size knots + instance tail.
     pub core: Bsim3v3,
@@ -141,6 +143,7 @@ impl Bsim3v3Device {
             node_bulk,
             node_charge_deficit,
             multiplier: if multiplier > 0.0 { multiplier } else { 1.0 },
+            noise_temperature_offset: Some(0.0),
             core,
             gmin: 1e-12,
             op: Bsim3v3Op::default(),

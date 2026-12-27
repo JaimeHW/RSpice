@@ -13,11 +13,59 @@ pub(super) struct DeviceModelContext<'a> {
     pub params_map: &'a HashMap<String, f64>,
     pub instance_params: &'a [(String, f64)],
     pub deferred_params: &'a [(String, String)],
-    pub temperature_kelvin: f64,
+    pub temperature: BsimTemperature,
     pub voltage_limiting: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct BsimTemperature {
+    pub(super) kelvin: Value,
+    noise_offset: Option<Value>,
+}
+
+impl BsimTemperature {
+    fn apply_to_last_resistor(self, circuit: &mut CircuitData) {
+        match self.noise_offset {
+            Some(0.0) => {}
+            Some(offset) => circuit.set_last_resistor_noise_temperature_offset(offset),
+            None => circuit.set_last_resistor_absolute_noise_temperature(self.kelvin),
+        }
+    }
+}
+
 impl Engine {
+    // Xyce honors instance TEMP ahead of DTEMP. Keep the other dialects'
+    // circuit-temperature behavior (ngspice BSIM4 reads DTEMP but ignores it).
+    pub(super) fn bsim_temperature(
+        &self,
+        name: &str,
+        level: i32,
+        params: &[(String, Value)],
+    ) -> Result<BsimTemperature, SimulationError> {
+        let mut kelvin = self.config.temperature;
+        let mut noise_offset = Some(0.0);
+        if self.config.spice_dialect == SpiceDialect::Xyce && matches!(level, 9 | 10 | 14 | 49 | 54)
+        {
+            let offset = instance_param(params, &["DTEMP"]).unwrap_or(0.0);
+            if let Some(temp) = instance_param(params, &["TEMP"]) {
+                kelvin = crate::constants::celsius_to_kelvin(temp);
+                noise_offset = None;
+            } else {
+                kelvin += offset;
+                noise_offset = Some(offset);
+            }
+            if !kelvin.is_finite() || kelvin <= 0.0 {
+                return Err(SimulationError::Circuit(format!(
+                    "MOSFET '{name}' TEMP/DTEMP gives an invalid temperature {kelvin} K"
+                )));
+            }
+        }
+        Ok(BsimTemperature {
+            kelvin,
+            noise_offset,
+        })
+    }
+
     /// Build and register a BSIMSOI dynamic-depletion (level 56) instance.
     ///
     /// Node topology (b3soiddset.c:975-1037):
@@ -41,15 +89,14 @@ impl Engine {
             params_map,
             instance_params,
             deferred_params,
-            temperature_kelvin,
+            temperature,
             voltage_limiting,
         } = model;
         use crate::device::mosfet::b3soi::dd::temp::{B3SoiDdGeometry, B3SoiDdSized};
         use crate::device::{B3SoiDd, B3SoiDdModel, B3SoiDdNodes, BodyMode};
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
-        // `config.temperature` is already in Kelvin (`TEMP_REFERENCE`).
-        let temp_k = temperature_kelvin;
+        let temp_k = temperature.kelvin;
         let multiplier = native_mos_instance_multiplier(&element.name, "B3SOIDD", instance_params)?;
 
         // ngspice TNOM defaults to 27C; the model card may override it (Celsius).
@@ -124,6 +171,7 @@ impl Engine {
                         gate_prime,
                         1.0 / (sized.grgeltd * multiplier),
                     );
+                    temperature.apply_to_last_resistor(circuit);
                 }
                 gate_prime
             }
@@ -141,6 +189,7 @@ impl Engine {
                 dint,
                 drain_resistance / multiplier,
             );
+            temperature.apply_to_last_resistor(circuit);
             dint
         } else {
             node_drain_external
@@ -155,6 +204,7 @@ impl Engine {
                 sint,
                 source_resistance / multiplier,
             );
+            temperature.apply_to_last_resistor(circuit);
             sint
         } else {
             node_source_external
@@ -236,7 +286,7 @@ impl Engine {
             params_map,
             instance_params,
             deferred_params,
-            temperature_kelvin,
+            temperature,
             voltage_limiting,
         } = model;
         use crate::device::B3SoiFd;
@@ -245,7 +295,7 @@ impl Engine {
         use crate::device::mosfet::b3soi::fd::temp::B3SoiFdGeometry;
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
-        let temp_k = temperature_kelvin;
+        let temp_k = temperature.kelvin;
         let multiplier = native_mos_instance_multiplier(&element.name, "B3SOIFD", instance_params)?;
         let tnom_c = params_map.get("TNOM").copied().unwrap_or(27.0);
         let tnom_k = crate::constants::celsius_to_kelvin(tnom_c);
@@ -304,6 +354,7 @@ impl Engine {
                 dint,
                 drain_resistance / multiplier,
             );
+            temperature.apply_to_last_resistor(circuit);
             dint
         } else {
             node_drain_external
@@ -318,6 +369,7 @@ impl Engine {
                 sint,
                 source_resistance / multiplier,
             );
+            temperature.apply_to_last_resistor(circuit);
             sint
         } else {
             node_source_external
@@ -398,7 +450,7 @@ impl Engine {
             params_map,
             instance_params,
             deferred_params,
-            temperature_kelvin,
+            temperature,
             voltage_limiting,
         } = model;
         use crate::device::B3SoiPdModel;
@@ -407,7 +459,7 @@ impl Engine {
         use crate::device::{B3SoiPd, B3SoiPdNodes};
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
-        let temp_k = temperature_kelvin;
+        let temp_k = temperature.kelvin;
         let multiplier = native_mos_instance_multiplier(&element.name, "B3SOIPD", instance_params)?;
         let tnom_c = params_map.get("TNOM").copied().unwrap_or(27.0);
         let tnom_k = crate::constants::celsius_to_kelvin(tnom_c);
@@ -484,6 +536,7 @@ impl Engine {
                 dint,
                 drain_resistance / multiplier,
             );
+            temperature.apply_to_last_resistor(circuit);
             dint
         } else {
             node_drain_external
@@ -498,6 +551,7 @@ impl Engine {
                 sint,
                 source_resistance / multiplier,
             );
+            temperature.apply_to_last_resistor(circuit);
             sint
         } else {
             node_source_external
@@ -682,7 +736,7 @@ impl Engine {
             params_map,
             instance_params,
             deferred_params,
-            temperature_kelvin,
+            temperature,
             voltage_limiting,
         } = model;
         use crate::device::Bsim3v3Device;
@@ -691,13 +745,12 @@ impl Engine {
         };
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
-        // BSIM3v3.3 has no instance TEMP/DTEMP (b3set.c); every instance
-        // evaluates at the circuit temperature, like ngspice's CKTtemp.
-        let temp_k = temperature_kelvin;
+        let temp_k = temperature.kelvin;
 
         let shared_key = Bsim3v3SharedModelKey {
             model_name: model_key.to_string(),
             equation_set,
+            temperature_bits: temp_k.to_bits(),
         };
         let entry = match shared.entry(shared_key) {
             std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
@@ -809,6 +862,7 @@ impl Engine {
                 dint,
                 1.0 / (core.inst.drain_conductance * multiplier),
             );
+            temperature.apply_to_last_resistor(circuit);
             dint
         } else {
             drain_external
@@ -822,6 +876,7 @@ impl Engine {
                 sint,
                 1.0 / (core.inst.source_conductance * multiplier),
             );
+            temperature.apply_to_last_resistor(circuit);
             sint
         } else {
             source_external
@@ -843,6 +898,7 @@ impl Engine {
             core,
         );
         device.set_voltage_limiting_enabled(voltage_limiting);
+        device.noise_temperature_offset = temperature.noise_offset;
         circuit.bsim3v3.add(device);
         Ok(())
     }
@@ -1070,10 +1126,10 @@ impl Engine {
         model_key: &str,
         params_map: &HashMap<String, f64>,
         instance_params: &[(String, f64)],
-        temperature_kelvin: f64,
+        temperature: BsimTemperature,
         tnom_default_k: f64,
         voltage_limiting: bool,
-        shared: &mut HashMap<String, Bsim4v8SharedModel>,
+        shared: &mut HashMap<(String, u64), Bsim4v8SharedModel>,
     ) -> Result<(), SimulationError> {
         use crate::device::Bsim4v8Device;
         use crate::device::mosfet::bsim4v8::{
@@ -1081,12 +1137,9 @@ impl Engine {
         };
 
         let is_pmos = matches!(mos_type, crate::netlist::MosType::Pmos);
-        // ngspice-46's BSIM4 parses an instance DTEMP but never uses it
-        // (see the module docs); every instance evaluates at the circuit
-        // temperature, like ngspice's CKTtemp.
-        let temp_k = temperature_kelvin;
+        let temp_k = temperature.kelvin;
 
-        let entry = match shared.entry(model_key.to_string()) {
+        let entry = match shared.entry((model_key.to_string(), temp_k.to_bits())) {
             std::collections::hash_map::Entry::Occupied(occupied) => occupied.into_mut(),
             std::collections::hash_map::Entry::Vacant(vacant) => {
                 let model = std::sync::Arc::new(
@@ -1218,6 +1271,7 @@ impl Engine {
                 dint,
                 1.0 / (core.inst.drain_conductance * multiplier),
             );
+            temperature.apply_to_last_resistor(circuit);
             dint
         } else {
             drain_external
@@ -1233,6 +1287,7 @@ impl Engine {
                 sint,
                 1.0 / (core.inst.source_conductance * multiplier),
             );
+            temperature.apply_to_last_resistor(circuit);
             sint
         } else {
             source_external
@@ -1247,6 +1302,7 @@ impl Engine {
                     gint,
                     1.0 / (core.inst.gate_conductance * multiplier),
                 );
+                temperature.apply_to_last_resistor(circuit);
                 (gate_external, gint)
             }
             2 => {
@@ -1263,6 +1319,7 @@ impl Engine {
                     gmid,
                     1.0 / (core.inst.gate_conductance * multiplier),
                 );
+                temperature.apply_to_last_resistor(circuit);
                 (gmid, gint)
             }
             _ => (gate_external, gate_external),
@@ -1307,6 +1364,7 @@ impl Engine {
             core,
         );
         device.set_voltage_limiting_enabled(voltage_limiting);
+        device.noise_temperature_offset = temperature.noise_offset;
         circuit.bsim4v8.add(device);
         Ok(())
     }
@@ -1396,6 +1454,7 @@ pub(super) struct Bsim3v3SharedModel {
 pub(super) struct Bsim3v3SharedModelKey {
     pub(super) model_name: String,
     pub(super) equation_set: crate::device::Bsim3v3EquationSet,
+    pub(super) temperature_bits: u64,
 }
 
 /// Per-`.model` shared BSIM4 v4.8 state: the parsed card, its temperature

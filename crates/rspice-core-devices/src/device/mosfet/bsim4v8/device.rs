@@ -161,6 +161,8 @@ pub struct Bsim4v8Device {
     /// Parallel multiplier `M` (ngspice `here->BSIM4m`, applied at stamp
     /// time; `NF` is folded into the eval by the module).
     pub multiplier: Value,
+    /// Local noise temperature relative to ambient, or `None` for an absolute TEMP.
+    pub noise_temperature_offset: Option<Value>,
 
     /// Model math: card + temperature/size knots + instance tail. Constant
     /// through an analysis, so the copies a run keeps of its devices share it.
@@ -243,6 +245,7 @@ impl Bsim4v8Device {
             node_source_body,
             node_charge_deficit,
             multiplier: if multiplier > 0.0 { multiplier } else { 1.0 },
+            noise_temperature_offset: Some(0.0),
             core: Arc::new(core),
             gmin: 1e-12,
             op: Bsim4v8Op::default(),
