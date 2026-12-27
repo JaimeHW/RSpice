@@ -2010,8 +2010,8 @@ impl Engine {
                 vdmos.transient_charge_branch_voltages_at(candidate_solution);
             let vd1 = vdmos.d1_charge_branch_voltage_at(candidate_solution);
             let (vbs, vbd) = vdmos.body_charge_branch_voltages_at(candidate_solution);
-            let (cgs, cgd, cds) = vdmos.capacitances(vgs, vds);
-            let cgb = vdmos.gate_bulk_capacitance();
+            let (cgs, cgd, cgb, cds) =
+                Self::vdmos_step_capacitances(vdmos, history, idx, [vgs, vgd, vbs, vds]);
             let (qbs, cbs) = vdmos.body_source_transient_charge_and_capacitance_at(vbs);
             let (qbd, cbd) = vdmos.body_drain_transient_charge_and_capacitance_at(vbd);
             let (qd1, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);

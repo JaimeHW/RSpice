@@ -202,6 +202,7 @@ pub struct Vdmos {
     nominal_xyce_mobility: Value,
     xyce_thermal_gamma: Value,
     xyce_kvt: Option<Value>,
+    xyce_signed_meyer: bool,
     /// Nominal-temperature drain resistance retained for repeatable temperature updates.
     nominal_rd: Value,
     /// Nominal-temperature source resistance retained for repeatable temperature updates.
@@ -534,6 +535,7 @@ impl Vdmos {
             nominal_xyce_mobility: 280.0e-4,
             xyce_thermal_gamma: 0.0,
             xyce_kvt: None,
+            xyce_signed_meyer: false,
             nominal_rd: 0.1,
             nominal_rs: 0.01,
             nominal_rg: 1.0,
@@ -770,6 +772,7 @@ impl Vdmos {
         // Only the declared LEVEL selects UCCM. A VDMOS card may also
         // carry unused process parameters from another simulator.
         self.xyce_level18 = is_xyce_level18;
+        self.xyce_signed_meyer = dialect == crate::config::SpiceDialect::Xyce;
         self.flicker_per_channel =
             !is_xyce_level18 && dialect == crate::config::SpiceDialect::BestAvailable;
         if is_xyce_level18 {
@@ -1390,9 +1393,9 @@ impl Vdmos {
             self.ngspice_cgd_min *= multiplier;
             self.ngspice_cgd_max *= multiplier;
             self.cds *= multiplier;
-            self.cbs0 *= multiplier;
-            self.cbd0 *= multiplier;
             if !self.xyce_level18 {
+                self.cbs0 *= multiplier;
+                self.cbd0 *= multiplier;
                 self.d1_is *= multiplier;
                 if self.d1_breakdown_from_ibv {
                     self.d1_ibv *= multiplier;
@@ -1432,13 +1435,16 @@ impl Vdmos {
             self.rs = series(self.rs, "NRS");
             self.rg /= multiplier;
             self.is *= multiplier;
-            self.source_area = source_area * multiplier;
-            self.drain_area = drain_area * multiplier;
-            self.source_perimeter = source_perimeter * multiplier;
-            self.drain_perimeter = drain_perimeter * multiplier;
+            // Xyce scales W by M, but keeps the diffusion geometry and
+            // the length-dependent gate-bulk overlap per device.
+            let copies = if self.xyce_level18 { 1.0 } else { multiplier };
+            self.source_area = source_area * copies;
+            self.drain_area = drain_area * copies;
+            self.source_perimeter = source_perimeter * copies;
+            self.drain_perimeter = drain_perimeter * copies;
             self.cgs_overlap *= width.max(0.0) * multiplier;
             self.cgd_overlap *= width.max(0.0) * multiplier;
-            self.cgb_overlap *= effective_length.max(0.0) * multiplier;
+            self.cgb_overlap *= effective_length.max(0.0) * copies;
         }
 
         self.capture_nominal_temperature_values();
@@ -1712,11 +1718,11 @@ impl Vdmos {
         vt * arg.ln()
     }
 
-    /// Xyce uses JS only when *both* areas are given. The areas and IS
-    /// already include M, while D1 is independent of the bulk junctions.
+    /// Xyce uses JS only when *both* areas are given. IS already includes
+    /// M, while D1 is independent of the bulk junctions.
     fn xyce_bulk_reference_current(&self, area: Value) -> Value {
         if self.xyce_bulk_js > 0.0 && self.source_area > 0.0 && self.drain_area > 0.0 {
-            self.xyce_bulk_js * area
+            self.xyce_bulk_js * (area * self.parallel)
         } else {
             self.is
         }
@@ -2819,14 +2825,35 @@ impl Vdmos {
         ))
     }
 
-    /// Calculate all three capacitances for given terminal voltages
-    ///
-    /// Returns (Cgs, Cgd, Cds) for transient analysis stamping.
+    /// Return (Cgs, Cgd, Cds) with source and bulk at the same potential.
     pub fn capacitances(&self, vgs: Value, vds: Value) -> (Value, Value, Value) {
+        let (cgs, cgd, _, cds) = self.transient_capacitances(vgs, vgs - vds, 0.0, vds);
+        (cgs, cgd, cds)
+    }
+
+    /// Instantaneous (Cgs, Cgd, Cgb, Cds) at the actual terminal biases.
+    #[doc(hidden)]
+    pub fn transient_capacitances(
+        &self,
+        vgs: Value,
+        vgd: Value,
+        vbs: Value,
+        vds: Value,
+    ) -> (Value, Value, Value, Value) {
         if self.xyce_level18 {
-            let vgd = vgs - vds;
-            let (cgs, cgd, _cgb) = self.xyce_level18_meyer_capacitances(vgs, vgd, 0.0);
-            return (cgs, cgd, 0.0);
+            let (gs, gd, gb) = if vds < 0.0 {
+                let (gd, gs, gb) = self.xyce_level18_meyer_capacitances(vgd, vgs, vbs - vds);
+                (gs, gd, gb)
+            } else {
+                self.xyce_level18_meyer_capacitances(vgs, vgd, vbs)
+            };
+            // Overlap capacitors stay on their physical terminals in reverse mode.
+            return (
+                gs + self.cgs_overlap.max(0.0),
+                gd + self.cgd_overlap.max(0.0),
+                gb + self.gate_bulk_capacitance(),
+                0.0,
+            );
         }
         let vgd = vgs - vds; // Gate-to-drain voltage
 
@@ -2834,15 +2861,13 @@ impl Vdmos {
         let cgd = self.cgd_effective(vgd) + self.cgd_overlap.max(0.0);
         let cds = self.cds; // Fixed for now, could be voltage-dependent
 
-        (cgs, cgd, cds)
+        (cgs, cgd, self.gate_bulk_capacitance(), cds)
     }
 
     /// Evaluate the canonical Xyce LEVEL=18 Meyer charge model.
     ///
-    /// Xyce stores the half-capacitances returned by `UCCMqmeyer` and doubles
-    /// them for DC operating-point companions.  RSpice's transient companion
-    /// consumes the instantaneous branch capacitance directly, so return the
-    /// corresponding full Cgs/Cgd/Cgb values here.  The certified Level=18
+    /// Return the full intrinsic values for operating-point initialization
+    /// and averaging with the preceding transient point. The certified Level=18
     /// envelope uses CV=1/CVE=1; the alternate charge selectors remain
     /// outside the native oracle contract.
     fn xyce_level18_meyer_capacitances(
@@ -2861,9 +2886,16 @@ impl Vdmos {
 
         const EPS_OXIDE: Value = 3.453_133e-11;
         let cox = EPS_OXIDE / tox * length * width;
-        let von = self.xyce_level18_von(xvbs);
-        let vgst = xvgs - von;
-        let (mut capgs, mut capgd, mut capgb) = if vgst <= -phi {
+        // Xyce 7.10 passes signed Von and Vddsat to UCCMqmeyer despite
+        // already polarity-normalized gate voltages. Keep PMOS symmetric
+        // with NMOS outside that explicit compatibility mode.
+        let sign = if self.xyce_signed_meyer {
+            self.polarity()
+        } else {
+            1.0
+        };
+        let vgst = xvgs - sign * self.xyce_level18_von(xvbs);
+        let (capgs, capgd, capgb) = if vgst <= -phi {
             (0.0, 0.0, cox / 2.0)
         } else if vgst <= -phi / 2.0 {
             (0.0, 0.0, -vgst * cox / (2.0 * phi))
@@ -2875,7 +2907,7 @@ impl Vdmos {
             )
         } else {
             let vds = xvgs - xvgd;
-            let vdsat = self.xyce_level18_vsate(xvgs, vds, xvbs);
+            let vdsat = sign * self.xyce_level18_vsate(xvgs, vds, xvbs);
             if vdsat <= vds {
                 (cox / 3.0, 0.0, 0.0)
             } else {
@@ -2893,13 +2925,10 @@ impl Vdmos {
             }
         };
 
-        capgs = capgs.max(0.0);
-        capgd = capgd.max(0.0);
-        capgb = capgb.max(0.0);
         (
-            2.0 * capgs + self.cgs_overlap.max(0.0),
-            2.0 * capgd + self.cgd_overlap.max(0.0),
-            2.0 * capgb + self.cgb_overlap.max(0.0),
+            2.0 * capgs.max(0.0),
+            2.0 * capgd.max(0.0),
+            2.0 * capgb.max(0.0),
         )
     }
 
@@ -3289,7 +3318,13 @@ impl Vdmos {
         v: Value,
         grading: Value,
     ) -> (Value, Value) {
-        Self::junction_component_charge_and_capacitance(c0, self.body_pb, grading, self.fc, v)
+        let (potential, c0) =
+            if self.xyce_level18 && c0 > 0.0 && self.d1_temperature_kelvin != self.d1_tnom_kelvin {
+                self.temperature_adjusted_junction_terms(self.body_pb, c0, grading)
+            } else {
+                (self.body_pb, c0)
+            };
+        Self::junction_component_charge_and_capacitance(c0, potential, grading, self.fc, v)
     }
 
     #[inline]
@@ -3354,6 +3389,15 @@ impl Vdmos {
 
     #[inline]
     fn d1_temperature_adjusted_junction_terms(&self) -> (Value, Value) {
+        self.temperature_adjusted_junction_terms(self.d1_vj, self.d1_cjo, self.d1_m)
+    }
+
+    fn temperature_adjusted_junction_terms(
+        &self,
+        potential: Value,
+        capacitance: Value,
+        grading: Value,
+    ) -> (Value, Value) {
         const REFERENCE_TEMPERATURE: Value = 300.15;
         const SILICON_BANDGAP_300K: Value = 1.115_087_7;
         let PhysicalConstants {
@@ -3362,8 +3406,8 @@ impl Vdmos {
             thermal_voltage_per_kelvin: k_over_q,
         } = self.physical_constants;
 
-        let fallback_potential = self.d1_vj.max(1.0e-12);
-        let fallback_capacitance = self.d1_cjo.max(0.0);
+        let fallback_potential = potential.max(1.0e-12);
+        let fallback_capacitance = capacitance.max(0.0);
         let temperature = self.d1_temperature_kelvin.max(1.0e-12);
         let nominal_temperature = self.d1_tnom_kelvin.max(1.0e-12);
         let temperature_ratio = temperature / REFERENCE_TEMPERATURE;
@@ -3393,7 +3437,7 @@ impl Vdmos {
             * k_over_q
             * nominal_temperature
             * (1.5 * nominal_ratio.ln() + electron_charge * nominal_arg);
-        let zero_temperature_potential = (self.d1_vj - pbfact_nominal) / nominal_ratio;
+        let zero_temperature_potential = (potential - pbfact_nominal) / nominal_ratio;
         let adjusted = pbfact + temperature_ratio * zero_temperature_potential;
         if !zero_temperature_potential.is_finite()
             || zero_temperature_potential.abs() <= 1.0e-30
@@ -3403,8 +3447,7 @@ impl Vdmos {
             return (fallback_potential, fallback_capacitance);
         }
 
-        let grading = self.d1_m;
-        let old_gamma = (self.d1_vj - zero_temperature_potential) / zero_temperature_potential;
+        let old_gamma = (potential - zero_temperature_potential) / zero_temperature_potential;
         let cap_denominator =
             1.0 + grading * (400.0e-6 * (nominal_temperature - REFERENCE_TEMPERATURE) - old_gamma);
         let new_gamma = (adjusted - zero_temperature_potential) / zero_temperature_potential;

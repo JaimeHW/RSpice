@@ -1417,6 +1417,74 @@ fn xyce_level18_vdmos_cgbo_displacement_current_matches_xyce_gold() {
     });
 }
 
+/// Interpolate the four lead currents in µA halfway through a 1 µs ramp.
+fn level18_ramp_currents(
+    dialect: SpiceDialect,
+    [vd, vg, vb]: [&str; 3],
+    instance: &str,
+    model: &str,
+) -> [f64; 4] {
+    let deck = Netlist::parse(&format!(
+        "LEVEL18 charge\nVD d 0 {vd}\nVG g 0 {vg}\nVB b 0 {vb}\nVS s 0 0\n\
+         M1 d g s b mx W=.25 L=3u {instance}\n\
+         .model mx {model} LEVEL=18 LAMBDA=0 UO=700 TOX=100n CV=1 CVE=1\n.end\n"
+    ))
+    .unwrap();
+    let result = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+        .run_tran(&deck, 1e-6, 2e-9)
+        .unwrap();
+    let leads = ["VG", "VB", "VD", "VS"].map(|name| {
+        let current = result.try_branch_current_waveform_named(name).unwrap();
+        1e6 * interpolate(&result.time, current, 5e-7)
+    });
+    assert!(leads.iter().sum::<f64>().abs() < 1e-5, "{leads:?}");
+    leads
+}
+
+#[test]
+fn level18_meyer_charge_uses_body_bias_and_reverses_intrinsic_terminals() {
+    use SpiceDialect::{BestAvailable, Xyce};
+    // M scales the 25.899 µA from Cox*W*L, not the 30 µA from CGBO*L.
+    let n = [".1", "PWL(0 0 1u .1)", "0"];
+    let p = ["-.1", "PWL(0 0 1u -.1)", "0"];
+    for (dialect, biases, model, ig, ib) in [
+        (BestAvailable, n, "NMOS VTO=4", -107.696, 107.696),
+        (BestAvailable, p, "PMOS VTO=-4", 107.696, -107.696),
+        (Xyce, p, "PMOS VTO=-4", 81.797, -30.0),
+    ] {
+        let [g, b, ..] =
+            level18_ramp_currents(dialect, biases, "M=3", &format!("{model} CGBO=1e-4"));
+        assert!((g - ig).abs() < 0.01 && (b - ib).abs() < 0.01, "{g}, {b}");
+    }
+    // Xyce 7.10, same effective bias under drain/source interchange.
+    for (biases, source) in [
+        ([".1", "PWL(0 3.8 1u 3.9)", "-.5"], 3),
+        (["-.1", "PWL(0 3.7 1u 3.8)", "-.6"], 2),
+    ] {
+        let leads = level18_ramp_currents(BestAvailable, biases, "", "NMOS VTO=4");
+        assert!((leads[1] - 12.397).abs() < 0.03, "{leads:?}");
+        assert!((leads[source] - 1.152).abs() < 0.03, "{leads:?}");
+    }
+}
+
+#[test]
+fn level18_bulk_capacitances_follow_temperature_and_diffusion_geometry() {
+    // Xyce 7.10, with explicit CBS or a bottom/sidewall diffusion.
+    for (geometry, parameters, expected) in [
+        ("TEMP=27", "CBS=1n", 183.52),
+        ("TEMP=125 AS=1p", "CJ=1e3", 201.60),
+        ("TEMP=-40 PS=1u", "CJSW=1m MJSW=.45", 173.66),
+    ] {
+        let leads = level18_ramp_currents(
+            SpiceDialect::BestAvailable,
+            ["0", "0", "PWL(0 -.2 1u -.1)"],
+            &format!("M=3 {geometry}"),
+            &format!("NMOS VTO=4 {parameters}"),
+        );
+        assert!((leads[3] - expected).abs() < 0.1, "{leads:?}");
+    }
+}
+
 #[test]
 fn xyce_level18_vdmos_cbs_displacement_current_matches_xyce_gold() {
     // Custom Xyce 7.10 LEVEL=18 oracle. The explicit CBS branch is isolated by

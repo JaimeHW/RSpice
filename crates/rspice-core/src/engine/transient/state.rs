@@ -1093,8 +1093,7 @@ impl Engine {
             let (vgs, vgd, vgb, vds) = vdmos.transient_charge_branch_voltages_at(solution);
             let vd1 = vdmos.d1_charge_branch_voltage_at(solution);
             let (vbs, vbd) = vdmos.body_charge_branch_voltages_at(solution);
-            let (cgs, cgd, cds) = vdmos.capacitances(vgs, vds);
-            let cgb = vdmos.gate_bulk_capacitance();
+            let (cgs, cgd, cgb, cds) = vdmos.transient_capacitances(vgs, vgd, vbs, vds);
             let (qbs, _) = vdmos.body_source_transient_charge_and_capacitance_at(vbs);
             let (qbd, _) = vdmos.body_drain_transient_charge_and_capacitance_at(vbd);
             let (qd1, _) = vdmos.d1_charge_and_capacitance_at(vd1);
@@ -2097,6 +2096,32 @@ impl Engine {
         }
     }
 
+    /// Meyer charge integrates C dV using the mean of the two endpoint
+    /// capacitances. Use only accepted history for the starting endpoint.
+    pub(super) fn vdmos_step_capacitances(
+        vdmos: &crate::device::Vdmos,
+        history: &VdmosTransientHistory,
+        idx: usize,
+        [vgs, vgd, vbs, vds]: [Value; 4],
+    ) -> (Value, Value, Value, Value) {
+        let now = vdmos.transient_capacitances(vgs, vgd, vbs, vds);
+        if !vdmos.xyce_level18 {
+            return now;
+        }
+        let old = vdmos.transient_capacitances(
+            history.vgs_prev[idx],
+            history.vgd_prev[idx],
+            history.vbs_prev[idx],
+            history.vds_prev[idx],
+        );
+        (
+            0.5 * (now.0 + old.0),
+            0.5 * (now.1 + old.1),
+            0.5 * (now.2 + old.2),
+            now.3,
+        )
+    }
+
     fn vdmos_companion_branch_terms(
         vdmos: &crate::device::Vdmos,
         idx: usize,
@@ -2114,8 +2139,8 @@ impl Engine {
             vdmos.limited_d1_charge_voltage(voltages)
         };
         let (vbs, vbd) = vdmos.body_charge_branch_voltages_at(voltages);
-        let (cgs, cgd, cds) = vdmos.capacitances(vgs, vds);
-        let cgb = vdmos.gate_bulk_capacitance();
+        let (cgs, cgd, cgb, cds) =
+            Self::vdmos_step_capacitances(vdmos, history, idx, [vgs, vgd, vbs, vds]);
         let (qbs, cbs) = vdmos.body_source_transient_charge_and_capacitance_at(vbs);
         let (qbd, cbd) = vdmos.body_drain_transient_charge_and_capacitance_at(vbd);
         let (qd1, cd1) = vdmos.d1_charge_and_capacitance_at(vd1);
