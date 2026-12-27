@@ -136,7 +136,9 @@ impl AppState {
                 &pending.path,
                 DestinationAuthority::Canonical,
                 label,
-                result,
+                // A project with libraries in folders of their own is not
+                // saved here, so no library file is left unwritten.
+                result.map(|()| Vec::new()),
             ) {
                 Ok(()) if newer => SaveContinuationEvent::SavedWithNewerChanges(id),
                 Ok(()) if cancelled => SaveContinuationEvent::Cancelled(id),

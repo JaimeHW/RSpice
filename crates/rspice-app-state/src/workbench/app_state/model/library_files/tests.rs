@@ -285,7 +285,7 @@ fn a_file_changed_on_disk_is_named_never_overwritten_and_refreshed_on_request() 
     // The first project saves an edit: the file moves to revision 2.
     annotate(&mut first, "first");
     let mut file = working_file(&first);
-    first.write_library_files(&mut file).unwrap();
+    assert!(first.write_library_files(&mut file).is_empty());
     assert_eq!(
         file.libraries.reference(LIBRARY).unwrap().files[&schematic_file()].revision,
         2
@@ -302,11 +302,19 @@ fn a_file_changed_on_disk_is_named_never_overwritten_and_refreshed_on_request() 
     // the newer file without a check first.
     annotate(&mut second, "second");
     let mut unchecked = working_file(&second);
+    let held = second.write_library_files(&mut unchecked);
     assert!(
-        second
-            .write_library_files(&mut unchecked)
-            .unwrap_err()
-            .contains("Changed on disk since you started editing")
+        held.len() == 1 && held[0].contains("Changed on disk since you started editing"),
+        "{held:?}"
+    );
+    assert_eq!(
+        unchecked
+            .unsaved_library_files
+            .iter()
+            .map(|edit| (edit.library.as_str(), edit.file.clone()))
+            .collect::<Vec<_>>(),
+        [(LIBRARY, schematic_file())],
+        "the project file holds the edit"
     );
     assert_eq!(second.check_library_files(), 1);
     assert_eq!(
@@ -321,10 +329,10 @@ fn a_file_changed_on_disk_is_named_never_overwritten_and_refreshed_on_request() 
         Some(ReferenceStatus::ChangedSinceEditing { cellviews: 1 })
     ));
     let mut file = working_file(&second);
-    let refusal = second.write_library_files(&mut file).unwrap_err();
+    let held = second.write_library_files(&mut file);
     assert!(
-        refusal.contains("Changed on disk since you started editing"),
-        "{refusal}"
+        held.len() == 1 && held[0].contains("Changed on disk since you started editing"),
+        "{held:?}"
     );
     assert!(
         second
@@ -336,7 +344,7 @@ fn a_file_changed_on_disk_is_named_never_overwritten_and_refreshed_on_request() 
     second
         .keep_my_library_file(LIBRARY, &schematic_file())
         .unwrap();
-    second.write_library_files(&mut file).unwrap();
+    assert!(second.write_library_files(&mut file).is_empty());
     assert_ne!(
         std::fs::read(folder.join(schematic_file().relative_path())).unwrap(),
         on_disk
@@ -369,12 +377,13 @@ fn a_file_that_cannot_be_written_is_named_and_the_rest_are_written() {
     std::fs::remove_file(&target).unwrap();
     std::fs::create_dir_all(target.join("in-the-way")).unwrap();
     let mut file = working_file(&owner);
-    let refusal = owner.write_library_files(&mut file).unwrap_err();
+    let held = owner.write_library_files(&mut file);
     assert!(
-        refusal.contains("shared_parts/amp/schematic/schematic.json"),
-        "{refusal}"
+        held.len() == 1 && held[0].contains("shared_parts/amp/schematic/schematic.json"),
+        "{held:?}"
     );
-    assert!(refusal.starts_with("The project file was left as it was"));
+    assert_eq!(file.unsaved_library_files.len(), 1);
+    assert_eq!(file.unsaved_library_files[0].file, schematic_file());
 }
 
 #[test]

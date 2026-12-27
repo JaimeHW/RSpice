@@ -599,17 +599,19 @@ pub fn save_native_scope(
 }
 
 /// Keep the same recent-file, conflict and failure handling for a save
-/// completed on the desktop worker and one published synchronously.
+/// completed on the desktop worker and one published synchronously. A save
+/// that left library files unwritten has saved the project and still answers
+/// why, so that nothing waiting on it goes on.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn report_native_save(
     parts: SaveParts<'_>,
     path: &Path,
     authority: DestinationAuthority,
     label: String,
-    result: Result<(), ProjectLifecycleError>,
+    result: Result<Vec<String>, ProjectLifecycleError>,
 ) -> Result<(), String> {
     match result {
-        Ok(()) => {
+        Ok(held) => {
             parts.workbench.prompt(label);
             let LifecycleParts {
                 model, platform, ..
@@ -629,7 +631,15 @@ pub fn report_native_save(
                 LogSource::Studio,
                 format!("Saved project: {}", display_source_path(&canonical)),
             );
-            Ok(())
+            if held.is_empty() {
+                return Ok(());
+            }
+            let why = format!(
+                "The project is saved and holds these edits until they can be written to their library: {}.",
+                held.join("; ")
+            );
+            model.report_warning("Library files not saved", why.clone());
+            Err(why)
         }
         Err(error) => {
             let message = error.to_string();

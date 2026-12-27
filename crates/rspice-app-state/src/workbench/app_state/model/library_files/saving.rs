@@ -1,10 +1,11 @@
 //! Checking referenced files against disk, and writing them on Save.
 //!
 //! Save writes each changed file of each editable referenced library first,
-//! each atomically on its own, and the project file only once every one of
-//! them is written: a project file never names a revision its folder does
-//! not hold. A file that changed on disk since editing began is written
-//! only once the user chose Keep mine; until then Save refuses, naming it.
+//! each atomically on its own, and then the project file, which never names
+//! a revision a folder does not hold. A file that cannot be written now, one
+//! that changed on disk since editing began among them until the user chose
+//! Keep mine, is left as it is: the project file holds the edits to it, and
+//! the save names it.
 
 use std::path::Path;
 
@@ -111,19 +112,19 @@ impl Model {
     /// Write every changed file of every editable referenced library that
     /// `file` holds, before the project file itself is written, and record
     /// in `file` and in the open project the revision each file now has.
-    /// Refused, writing nothing, while a changed file cannot be written: a
-    /// read-only library's, one locked elsewhere, or one changed on disk
-    /// since editing began with no Keep mine. A write that fails names its file, and the project file
-    /// must then stay as it was.
+    /// Each file that cannot be written is left as it is and returned with
+    /// the reason: a read-only library's, one locked elsewhere, one changed
+    /// on disk since editing began with no Keep mine, or one whose write
+    /// failed. `file` takes the edits to those with it, for the project file
+    /// to hold until a save writes them to their folder.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn write_library_files(&mut self, file: &mut ProjectFile) -> Result<(), String> {
+    pub fn write_library_files(&mut self, file: &mut ProjectFile) -> Vec<String> {
         // What another writer saved since the last check is found now, so
         // it is never written over unasked.
         self.check_library_files_on_disk();
         self.refresh_library_edits();
         self.hold_library_edit_locks(true);
-        let planned = self.plan_library_writes(file)?;
-        let mut failures = Vec::new();
+        let (planned, mut held) = self.plan_library_writes(file);
         for planned in planned {
             let Some(folder) = self.library_folder(&planned.library).map(Path::to_path_buf) else {
                 continue;
@@ -139,26 +140,22 @@ impl Model {
             };
             match outcome {
                 Ok(stamp) => self.record_library_write(&planned, stamp),
-                Err(error) => {
-                    failures.push(format!("{}/{} ({error})", planned.library, planned.file))
-                }
+                Err(error) => held.push(format!("{}/{}: {error}", planned.library, planned.file)),
             }
         }
         self.record_saved_library_revisions(file);
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "The project file was left as it was, because these library files could not be written: {}.",
-                failures.join("; ")
-            ))
+        if !held.is_empty() {
+            file.unsaved_library_files = self.unsaved_library_edits(file);
         }
+        held
     }
 
+    /// The files a save writes, and those with edits it cannot write, each
+    /// with the reason.
     #[cfg(not(target_arch = "wasm32"))]
-    fn plan_library_writes(&self, file: &ProjectFile) -> Result<Vec<PlannedWrite>, String> {
+    fn plan_library_writes(&self, file: &ProjectFile) -> (Vec<PlannedWrite>, Vec<String>) {
         let mut planned = Vec::new();
-        let mut refused = Vec::new();
+        let mut held = Vec::new();
         for reference in file.libraries.references() {
             let Some(session) = self.library_files.library(&reference.name) else {
                 continue;
@@ -195,14 +192,14 @@ impl Model {
                 }
                 let shown = format!("{}/{library_file}", reference.name);
                 if !reference.mode.is_editable() {
-                    refused.push(format!("{shown}: the library is read-only"));
+                    held.push(format!("{shown}: the library is read-only"));
                     continue;
                 }
                 if let Some(holder) = state
                     .filter(|state| state.lock.is_none())
                     .and_then(|state| state.locked_by.as_ref())
                 {
-                    refused.push(format!("{shown}: being edited by {}", holder.holder()));
+                    held.push(format!("{shown}: being edited by {}", holder.holder()));
                     continue;
                 }
                 let on_disk = state.and_then(|state| match state.on_disk {
@@ -210,7 +207,7 @@ impl Model {
                     _ => None,
                 });
                 if on_disk.is_some() && !state.is_some_and(|state| state.keep_mine) {
-                    refused.push(format!(
+                    held.push(format!(
                         "{shown}: {}; choose Keep my version or Take the file's version",
                         rspice_design::library::folder::CHANGED_SINCE_EDITING
                     ));
@@ -220,7 +217,7 @@ impl Model {
                 let write = match image.encode(&library_file, revision) {
                     Some(Ok(encoded)) => Some((encoded, revision)),
                     Some(Err(error)) => {
-                        refused.push(format!("{shown}: {error}"));
+                        held.push(format!("{shown}: {error}"));
                         continue;
                     }
                     None => None,
@@ -232,11 +229,7 @@ impl Model {
                 });
             }
         }
-        if refused.is_empty() {
-            Ok(planned)
-        } else {
-            Err(format!("Nothing was saved. {}.", refused.join("; ")))
-        }
+        (planned, held)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

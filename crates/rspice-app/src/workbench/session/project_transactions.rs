@@ -1670,7 +1670,7 @@ fn save_native_scope(
 ) -> Result<(), String> {
     state.commit_inline_component_edit()?;
     let saved = project_workflow::save_native_scope(save_parts(state), scope, path, authority);
-    // A save refused for a library file that changed on disk since its
+    // A save that left out a library file that changed on disk since its
     // edits began asks, for each such file, which version to keep.
     if saved.is_err() {
         state

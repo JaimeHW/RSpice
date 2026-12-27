@@ -283,7 +283,6 @@ fn a_focus_check_marks_what_another_writer_saved_and_refresh_reads_only_the_pick
 #[test]
 fn an_edited_cellview_changed_on_disk_is_never_overwritten_and_each_choice_acts_on_it_alone() {
     let (mut app, folders) = kept_in_a_folder("library-changed-since-editing");
-    let project = std::fs::read(&folders.project).expect("the project file");
     for cell in CELLS {
         annotate(&mut app, cell, "mine");
     }
@@ -293,18 +292,14 @@ fn an_edited_cellview_changed_on_disk_is_never_overwritten_and_each_choice_acts_
 
     assert!(
         !app.state.save_project_to_path(&folders.project),
-        "Save refuses"
+        "Save says the library is not written"
     );
     assert_eq!(
         CELLS.map(|cell| folders.bytes(cell)),
         theirs,
         "nothing is written over"
     );
-    assert_eq!(
-        std::fs::read(&folders.project).expect("the project file"),
-        project,
-        "nor the project file"
-    );
+    assert_eq!(held(&folders), CELLS, "the project file holds the edits");
     for cell in CELLS {
         assert_eq!(
             status(&app, cell),
@@ -315,7 +310,7 @@ fn an_edited_cellview_changed_on_disk_is_never_overwritten_and_each_choice_acts_
         );
     }
 
-    // The refusal asks which version to keep, the first cellview chosen.
+    // The save asks which version to keep, the first cellview chosen.
     let ctx = offscreen();
     app_frame(&ctx, &mut app, Vec::new());
     let output = app_frame(&ctx, &mut app, Vec::new());
@@ -334,6 +329,7 @@ fn an_edited_cellview_changed_on_disk_is_never_overwritten_and_each_choice_acts_
         app.state.save_project_to_path(&folders.project),
         "Save writes once each is chosen"
     );
+    assert_eq!(held(&folders), [""; 0], "and the project file holds none");
     let amp = String::from_utf8(folders.bytes("amp")).expect("text");
     assert!(amp.contains("mine"), "my version is written: {amp}");
     assert_eq!(
@@ -349,6 +345,20 @@ fn an_edited_cellview_changed_on_disk_is_never_overwritten_and_each_choice_acts_
         status(&app, "stage"),
         Some(CellViewStatus::Found { revision: 2, .. })
     ));
+}
+
+/// The cells whose edits the project file holds for their library.
+fn held(folders: &Folders) -> Vec<String> {
+    let saved = rspice_app_services::io::load_project_file(&folders.project)
+        .expect("the project file reads");
+    let mut cells = saved
+        .file
+        .unsaved_library_files
+        .iter()
+        .filter_map(|edit| edit.file.cell_name().map(str::to_owned))
+        .collect::<Vec<_>>();
+    cells.sort();
+    cells
 }
 
 /// Take back the edit `annotate` made to `cell`'s schematic.
@@ -370,8 +380,8 @@ fn unannotate(app: &mut RSpiceApp, cell: &str) {
 
 /// Spec test 4, the locks: a cellview with edits here holds its lock while
 /// they are unsaved and lets go once they are gone; one another project
-/// holds reads "Being edited by …" on its row, and Save refuses it, writing
-/// nothing.
+/// holds reads "Being edited by …" on its row, and Save writes everything
+/// else and holds the edits to it in the project file.
 #[test]
 fn an_edited_cellview_holds_its_lock_and_one_locked_elsewhere_is_never_written() {
     let (mut app, folders) = kept_in_a_folder("library-edit-locks");
@@ -402,7 +412,6 @@ fn an_edited_cellview_holds_its_lock_and_one_locked_elsewhere_is_never_written()
     annotate(&mut app, "amp", "mine");
     annotate(&mut app, "stage", "mine");
     let theirs = CELLS.map(|cell| folders.bytes(cell));
-    let project = std::fs::read(&folders.project).expect("the project file");
     focus(&mut app);
     assert!(lock("amp").exists(), "amp is locked here");
     assert_eq!(
@@ -439,17 +448,14 @@ fn an_edited_cellview_holds_its_lock_and_one_locked_elsewhere_is_never_written()
 
     assert!(
         !app.state.save_project_to_path(&folders.project),
-        "Save refuses"
+        "Save says the stage is not written"
     );
+    assert_eq!(folders.bytes("stage"), theirs[1], "nothing is written over");
+    assert_ne!(folders.bytes("amp"), theirs[0], "the other edit is written");
     assert_eq!(
-        CELLS.map(|cell| folders.bytes(cell)),
-        theirs,
-        "nothing is written over"
-    );
-    assert_eq!(
-        std::fs::read(&folders.project).expect("the project file"),
-        project,
-        "nor the project file"
+        held(&folders),
+        ["stage"],
+        "the project file holds the edit it could not write"
     );
     assert_eq!(
         note(&app, "stage").as_deref(),
@@ -622,7 +628,7 @@ fn named(cell: &str) -> String {
 /// An edit a crash recovery puts back counts as unsaved work, one document
 /// per cellview, and the close review names each; it takes no lock until
 /// the user edits that cellview again, when it does. One another project
-/// holds by then reads "Being edited by …", and Save refuses it.
+/// holds by then reads "Being edited by …", and Save does not write it.
 #[test]
 fn a_recovered_edit_counts_as_unsaved_and_takes_its_lock_once_edited_again() {
     let (mut app, folders) = kept_in_a_folder("library-recovered-edit");
@@ -685,13 +691,10 @@ fn a_recovered_edit_counts_as_unsaved_and_takes_its_lock_once_edited_again() {
     let theirs = CELLS.map(|cell| folders.bytes(cell));
     assert!(
         !app.state.save_project_to_path(&folders.project),
-        "Save refuses the stage"
+        "Save says the stage is not written"
     );
-    assert_eq!(
-        CELLS.map(|cell| folders.bytes(cell)),
-        theirs,
-        "nothing is written over"
-    );
+    assert_eq!(folders.bytes("stage"), theirs[1], "nothing is written over");
+    assert_eq!(held(&folders), ["stage"], "and its edit is held");
 }
 
 /// An edit a recovery holds for a library whose folder cannot be read now

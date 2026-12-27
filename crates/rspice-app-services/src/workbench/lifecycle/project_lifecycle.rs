@@ -354,6 +354,13 @@ pub fn nothing_to_save(state: &dyn LifecycleSource) -> bool {
         // saved before; the save keeps them beside the name it has now.
         return false;
     }
+    // An edit to a library kept in a folder of its own that no save could
+    // write there yet is tried again.
+    if !view.model.unsaved_library_files().is_empty()
+        || !view.model.library_files.pending().is_empty()
+    {
+        return false;
+    }
     !has_unsaved_changes_fresh(state)
 }
 
@@ -1019,7 +1026,7 @@ pub fn save_native(
     scope: SaveScope,
     path: &Path,
     authority: DestinationAuthority,
-) -> Result<(), ProjectLifecycleError> {
+) -> Result<Vec<String>, ProjectLifecycleError> {
     let destination = {
         let state = &mut state.lifecycle_parts();
         require_open_project(state.platform)?;
@@ -1062,11 +1069,11 @@ pub fn save_native(
                 .project_lifecycle
                 .accepted_results_candidate(&working)?,
         };
-        let (folders, written) = if design {
+        let (folders, written, held) = if design {
             // A library kept in a folder of its own is written there first, so the project
-            // file never names a revision its folder does not hold; a file that cannot be
-            // written leaves the project file as it was.
-            write_library_files(state, &mut file, path)?;
+            // file never names a revision its folder does not hold; the edits to a file that
+            // cannot be written are held in the project file.
+            let held = write_library_files(state, &mut file, path)?;
             // A deck kept by its path from the project's folder is kept by its
             // path from the folder the project is saved to, and so is a
             // Verilog-A source kept in files.
@@ -1082,9 +1089,9 @@ pub fn save_native(
                 &mut file.workspace.project_sources,
             )
             .map_err(ProjectLifecycleError::SourceFiles)?;
-            (Some(folders), written)
+            (Some(folders), written, held)
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), Vec::new())
         };
         // The segments the file names are in its folder before the file is written, so a
         // project on disk never names results it cannot read.
@@ -1144,7 +1151,7 @@ pub fn save_native(
         // Only once the version this save replaced is kept as a checkpoint, with its results,
         // does the folder let go of what the saved file no longer reads.
         crate::io::result_segments::release_unread_segments(&read, path);
-        Ok(())
+        Ok(held)
     })();
     state
         .lifecycle_parts()
@@ -1156,16 +1163,17 @@ pub fn save_native(
 }
 
 /// Write the changed files of each library `file` keeps in a folder of its own, its relative
-/// paths first rewritten for a project file saved into another folder than its own.
+/// paths first rewritten for a project file saved into another folder than its own. The
+/// files that could not be written are returned, each with the reason.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_library_files(
     state: &mut dyn LifecycleHost,
     file: &mut rspice_project::ProjectFile,
     path: &Path,
-) -> Result<(), ProjectLifecycleError> {
+) -> Result<Vec<String>, ProjectLifecycleError> {
     let model = state.lifecycle_parts().model;
     if file.libraries.references().next().is_none() && model.library_files.pending().is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let from = model
         .workspace
@@ -1180,9 +1188,7 @@ fn write_library_files(
             .rebase_library_references(file, &from, &to)
             .map_err(ProjectLifecycleError::LibraryFiles)?;
     }
-    model
-        .write_library_files(file)
-        .map_err(ProjectLifecycleError::LibraryFiles)
+    Ok(model.write_library_files(file))
 }
 
 /// The folder the project is kept in now, and the folder of `path`, the

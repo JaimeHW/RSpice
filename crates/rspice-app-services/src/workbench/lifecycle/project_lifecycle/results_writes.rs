@@ -169,7 +169,7 @@ pub fn write_results(
     path: &Path,
     authority: DestinationAuthority,
 ) -> Result<(), ProjectLifecycleError> {
-    let written = save_native(state, SaveScope::Results, path, authority);
+    let written = save_native(state, SaveScope::Results, path, authority).map(|_| ());
     if let Err(error) = &written {
         results_write_failed(state, error);
     }

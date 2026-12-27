@@ -116,7 +116,7 @@ impl LibraryFilesDialogs {
     }
 
     /// Open the choice for the cellviews that changed on disk since editing
-    /// began, when there are any: Save refused them.
+    /// began, when there are any: Save left them unwritten.
     pub fn open_changed_on_disk(&mut self, model: &Model) {
         if !model.library_files_changed_since_editing().is_empty() {
             self.show(LibraryFilesDialog::ChangedOnDisk);
