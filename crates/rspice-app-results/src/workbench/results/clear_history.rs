@@ -41,6 +41,9 @@ pub struct ClearHistoryCounts {
     pub pinned: usize,
     /// Runs a saved result document reads.
     pub read_by_documents: usize,
+    /// Runs of the project's file that could not be read, which clearing
+    /// always deletes.
+    pub unreadable: usize,
 }
 
 impl ClearHistoryCounts {
@@ -48,7 +51,10 @@ impl ClearHistoryCounts {
     #[must_use]
     pub fn of(model: &Model) -> Self {
         let read_by_documents = model.document_read_datasets();
-        let mut counts = Self::default();
+        let mut counts = Self {
+            unreadable: model.simulation.retained.left_out_runs.len(),
+            ..Self::default()
+        };
         for run in &model.simulation.retained.runs {
             if run.retention().is_pinned() {
                 counts.pinned += 1;
@@ -64,10 +70,11 @@ impl ClearHistoryCounts {
     /// How many runs clearing deletes.
     #[must_use]
     pub const fn deleted(self, delete_protected: bool) -> usize {
+        let always = self.ordinary + self.unreadable;
         if delete_protected {
-            self.ordinary + self.protected()
+            always + self.protected()
         } else {
-            self.ordinary
+            always
         }
     }
 
@@ -89,7 +96,8 @@ pub(super) fn show(cx: &mut Cx<'_, ResultsFeature>, ctx: &Context) {
     let counts = ClearHistoryCounts::of(cx.model);
     let executing = cx.model.simulation.execution.has_active_execution();
     let deleted = counts.deleted(dialog.delete_protected);
-    let held = cx.model.simulation.retained.deleted_runs.len();
+    let retained = &cx.model.simulation.retained;
+    let held = retained.deleted_runs.len() + retained.deleted_left_out_runs.len();
     let mut question = Dialog::new(TITLE, delete_label(deleted))
         .description(
             "Delete the runs in this project's result history. Pinned golden baselines \
@@ -142,6 +150,13 @@ fn body(ui: &mut Ui, counts: ClearHistoryCounts, executing: bool, dialog: &mut C
         "Read by saved result documents",
         &fate(counts.read_by_documents),
     );
+    if counts.unreadable > 0 {
+        kv_row(
+            ui,
+            "Runs that could not be read",
+            &format!("{} deleted", counts.unreadable),
+        );
+    }
     if counts.protected() > 0 {
         ui.add_space(6.0);
         switch_row(
@@ -215,5 +230,27 @@ mod tests {
         assert_eq!((counts.ordinary, counts.read_by_documents), (1, 0));
         assert_eq!(counts.deleted(false), 1);
         assert!(state.model.document_read_datasets().is_empty());
+    }
+
+    /// The runs of a file that could not be read are counted and deleted with
+    /// the history, and come back with it.
+    #[test]
+    fn runs_that_could_not_be_read_are_cleared_and_restored_with_the_history() {
+        use rspice_formats::project_results::{LeftOutRun, ProjectSimulationRun};
+
+        let mut state = ResultsTestHost::default();
+        let run = SimulationRun::new(1);
+        let record = LeftOutRun::refused(&ProjectSimulationRun::from(&run), "damaged".into())
+            .expect("a run without samples has a record");
+        let simulation = &mut state.model.simulation;
+        simulation.retained.runs = vec![SimulationRun::new(2)].into();
+        simulation.retained.left_out_runs = vec![record];
+
+        let counts = ClearHistoryCounts::of(&state.model);
+        assert_eq!((counts.unreadable, counts.deleted(false)), (1, 2));
+        assert_eq!(state.results_parts().clear_simulation_results(false), 2);
+        assert_eq!(ClearHistoryCounts::of(&state.model).deleted(true), 0);
+        assert_eq!(state.model.simulation.restore_deleted_runs(), 2);
+        assert_eq!(ClearHistoryCounts::of(&state.model), counts);
     }
 }

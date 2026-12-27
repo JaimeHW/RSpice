@@ -265,7 +265,8 @@ impl AnalysisWorkspaceState {
 impl ResultsParts<'_> {
     /// Delete retained runs from the result history, and say how many went.
     /// Pinned golden baselines and the runs a saved result document reads are
-    /// kept unless `delete_protected` says otherwise. The specialized viewers
+    /// kept unless `delete_protected` says otherwise. The runs of the file that
+    /// could not be read go as well: nothing else takes them out of it. The specialized viewers
     /// let go of what they drew when the run on screen goes with the rest.
     pub fn clear_simulation_results(&mut self, delete_protected: bool) -> usize {
         if self.model.simulation.execution.has_active_execution() {
@@ -276,7 +277,7 @@ impl ResultsParts<'_> {
         let deleted = self.model.simulation.delete_runs(|run| {
             !delete_protected
                 && crate::workbench::results::clear_history::is_protected(run, &read_by_documents)
-        });
+        }) + self.model.simulation.delete_left_out_runs();
         let still_shown = self.model.simulation.active_run().map(|run| run.run_id);
         if still_shown != shown || still_shown.is_none() {
             self.analysis.clear_specialized_viewer_data();
