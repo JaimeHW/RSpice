@@ -36,6 +36,7 @@ pub struct SelectedVerilogASource {
     pub(super) view: crate::state::CellViewRef,
     pub(super) bundle: Arc<ProjectSourceBundle>,
     pub(super) selected_module: Option<String>,
+    declaring_path: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -136,8 +137,17 @@ pub fn selected_veriloga_source_in(model: &Model) -> Result<SelectedVerilogASour
             )
         })?;
     let bundle = shared_bundle(model, bundle)?;
+    let declaring_path = model
+        .library_manager
+        .get_library(&reference.library)
+        .and_then(|library| library.get_cell(&reference.cell))
+        .and_then(|cell| cell.get_view(&reference.view))
+        .and_then(|view| view.metadata.get("veriloga.source"))
+        .filter(|path| bundle.contains_file(path))
+        .cloned();
     Ok(SelectedVerilogASource {
         view: reference.clone(),
+        declaring_path,
         bundle,
         selected_module,
     })
@@ -316,13 +326,7 @@ pub fn selected_veriloga_editor_snapshot_in(
         selection.bundle_id != selected.bundle().id()
             || !selected.bundle().contains_file(&selection.logical_path)
     });
-    let active_path = explicit
-        .filter(|selection| {
-            selection.bundle_id == selected.bundle().id()
-                && selected.bundle().contains_file(&selection.logical_path)
-        })
-        .map(|selection| selection.logical_path.clone())
-        .unwrap_or_else(|| selected.document().logical_path().to_owned());
+    let active_path = active_veriloga_file_path(code, &selected);
     Ok(SelectedVerilogAEditorSnapshot {
         selected,
         active_path,
@@ -354,6 +358,7 @@ pub fn active_veriloga_file_path(
                 .contains_file(&selection.logical_path)
                 .then(|| selection.logical_path.clone())
         })
+        .or_else(|| selected.declaring_path.clone())
         .unwrap_or_else(|| selected.document().logical_path().to_owned())
 }
 
@@ -775,6 +780,7 @@ fn waiting_source(
         view: waiting.view.clone(),
         bundle,
         selected_module: waiting.key.module.clone(),
+        declaring_path: None,
     })
 }
 

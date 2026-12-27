@@ -1330,6 +1330,60 @@ mod tests {
     }
 
     #[test]
+    fn ordered_unit_secondary_view_opens_its_declaring_file_until_the_reader_chooses_another() {
+        use crate::workbench::documents::source_editing::{
+            select_source_document, selected_veriloga_editor_snapshot_in,
+        };
+        use rspice_simulation::project_veriloga::build_profile::{
+            VerilogABuildProfile, VerilogAUnitRoot,
+        };
+        let mut h = harness();
+        h.open_project_session();
+        let mut profile = VerilogABuildProfile::starter("counter");
+        profile.entry_modules.push("pwm".into());
+        profile.unit_roots = ["rtl/counter.sv", "rtl/pwm.sv"]
+            .map(|path| VerilogAUnitRoot {
+                path: path.into(),
+                language: None,
+            })
+            .to_vec();
+        let pwm = "module pwm (\n    input  logic       clk,\n    input  logic       reset,\n    input  logic [7:0] duty,\n    output logic       pulse\n);\n\n    logic [7:0] count;\n\n    always_ff @(posedge clk) begin\n        if (reset)\n            count <= 0;\n        else\n            count <= count + 1;\n    end\n\n    assign pulse = count < duty;\nendmodule\n";
+        let picks = [
+            ("veriloga-build.toml", profile.to_toml().unwrap()),
+            (
+                "rtl/counter.sv",
+                "module counter(output wire q); assign q=1; endmodule\n".into(),
+            ),
+            ("rtl/pwm.sv", pwm.into()),
+        ]
+        .map(|(name, contents)| PickedSource {
+            name: name.into(),
+            contents,
+            folder: None,
+        });
+        let editor = &mut h.state.source_editing.veriloga;
+        import_dropped_veriloga_sources(&h.model, editor, picks.to_vec()).unwrap();
+        let plan = planned_cells(&h.model, editor.import_form.as_ref().unwrap());
+        assert_eq!(plan.len(), 2);
+        let second = plan[1].1.clone();
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        assert_eq!(first, plan[0].1);
+        h.model.workspace.open_view(second, ViewType::SystemVerilog);
+        let selected =
+            selected_veriloga_editor_snapshot_in(&h.model, &h.state.source_editing).unwrap();
+        assert_eq!(selected.active_path(), "rtl/pwm.sv");
+        select_source_document(
+            &h.model.workspace,
+            &mut h.state.source_editing,
+            "rtl/counter.sv",
+        )
+        .unwrap();
+        let selected =
+            selected_veriloga_editor_snapshot_in(&h.model, &h.state.source_editing).unwrap();
+        assert_eq!(selected.active_path(), "rtl/counter.sv");
+    }
+
+    #[test]
     fn ordered_unit_import_preserves_sibling_headers_entry_owner_and_mode() {
         use rspice_simulation::project_veriloga::build_profile::{
             RootLanguage, VerilogABuildProfile, VerilogAUnitRoot, resolve_veriloga_build_profile,
