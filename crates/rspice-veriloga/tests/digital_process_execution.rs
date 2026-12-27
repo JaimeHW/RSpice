@@ -2245,6 +2245,70 @@ fn a_continuous_assignment_drives_before_it_waits() {
     assert_eq!(harness.get("y"), "0");
 }
 
+/// An input connected to a variable has its own net and its own driver.
+/// A bounded interpreter resume takes the ordinary two-block path and serves as a
+/// reference for the compiled copy, including its next suspension.
+#[cfg(all(
+    feature = "native",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn directional_port_copy_matches_a_bounded_resume() {
+    use rspice_veriloga::canonical_ir::digital_eval::resume_with_limit;
+    use rspice_veriloga::digital_jit::{DigitalKernelScratch, compile};
+
+    let mut h = Harness::from_module(
+        r#"`begin_keywords "1800-2017"
+module rx(input wire [67:0] din); endmodule
+module tb; logic [67:0] src; rx child(.din(src)); endmodule
+`end_keywords
+"#,
+        Some("tb"),
+    );
+    let src = h.signal("src");
+    let dst = h.signal("child.din");
+    assert_ne!(src, dst);
+    let program = compile(&h.plan).unwrap();
+    let mut scratch = DigitalKernelScratch::new();
+    let mut wait = expect_suspended(h.run());
+    for digits in ["01xz", "z1x0", "zzzz", "zzzz", "xxxx"] {
+        let bits = digits.repeat(17);
+        h.set("src", &bits);
+        h.store.driven.clear();
+        let reference = resume_with_limit(
+            &h.plan,
+            &h.plan.processes[0],
+            wait.resume_state(),
+            &mut h.store,
+            2,
+        )
+        .unwrap();
+        let expected_drives = std::mem::take(&mut h.store.driven);
+        let (event, state) = wait.into_parts();
+        let DigitalWaitRequest::Event(terms) = event else {
+            panic!("expected an event")
+        };
+        scratch.recycle_terms(terms);
+        let compiled = program
+            .resume(
+                &h.plan,
+                &h.plan.processes[0],
+                state,
+                &mut h.store,
+                &mut scratch,
+                None,
+            )
+            .unwrap();
+        wait = expect_suspended(compiled);
+        assert_eq!(wait, expect_suspended(reference));
+        assert_eq!(h.store.driven, expected_drives);
+        assert_eq!(h.drive_count(), 1);
+        let drive = h.store.driven.values().next().unwrap();
+        assert_eq!(drive.driver.signal, dst);
+        assert_eq!(drive.value, parse_value(&bits));
+    }
+}
+
 /// The sensitivity is derived from the right-hand side's read set, the rule
 /// section 9.7.5 gives `@*`. The driven net is not in it — a driver that woke
 /// itself would never settle.

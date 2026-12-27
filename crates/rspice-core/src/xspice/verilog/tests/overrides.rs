@@ -204,6 +204,60 @@ fn host(source: &str) -> DigitalHost {
     )
 }
 
+/// A variable feeds an input net through a directional assignment. Forcing
+/// the input leaves the source alone and its pending Z drive survives a restore.
+#[test]
+fn directional_input_release_after_checkpoint_reveals_the_current_drive() {
+    use rspice_veriloga::four_state::FourStateBit::{HighImpedance, One, Unknown, Zero};
+    let plan = rspice_veriloga::VerilogACompiler::default()
+        .compile_canonical_ir_module(
+            r#"`timescale 1ns/1ns
+`begin_keywords "1800-2017"
+module rx(input wire [67:0] din);
+  initial begin #2 force din = '1; #5 release din; end
+endmodule
+module top;
+  logic [67:0] src;
+  rx child(.din(src));
+  initial begin src = '0; #3 src = 'z; #6 src = 'x; #3 src = '0; end
+endmodule
+`end_keywords
+"#,
+            Some("top"),
+        )
+        .unwrap()
+        .digital;
+    let new_host = || {
+        DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        )
+    };
+    let mut live = new_host();
+    live.start().unwrap();
+    live.advance_to(4).unwrap();
+    let src = live.signal("src").unwrap();
+    let pin = live.signal("child.din").unwrap();
+    assert_ne!(src, pin);
+    let limits = HostCheckpointLimits::default();
+    let image = live.checkpoint(limits).unwrap();
+    let mut restored = new_host();
+    restored.restore_checkpoint(&image, limits).unwrap();
+    for host in [&mut live, &mut restored] {
+        assert_eq!(
+            host.read(src),
+            Some(&FourStateValue::splat(68, HighImpedance))
+        );
+        assert_eq!(host.read(pin), Some(&FourStateValue::splat(68, One)));
+        for (tick, bit) in [(8, HighImpedance), (10, Unknown), (13, Zero)] {
+            host.advance_to(tick).unwrap();
+            assert_eq!(host.read(src), Some(&FourStateValue::splat(68, bit)));
+            assert_eq!(host.read(pin), host.read(src));
+        }
+    }
+}
+
 /// An active `force` and `assign` survive a host image
 /// round trip in its `forces` section, including the value a net resolves to
 /// beneath the force, and the restored host continues exactly as the original.

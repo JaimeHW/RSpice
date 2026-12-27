@@ -26,21 +26,24 @@ use crate::canonical_ir::cfg::{
     CfgFunction, CfgValueKind, CfgValueType, DigitalDisableTarget, DigitalWait, is_leaf_kind,
 };
 use crate::canonical_ir::digital::{
-    CanonicalDigitalPlan, CfgDigitalProcess, DigitalRoutine, DigitalRoutineId, DigitalRoutineParam,
-    DigitalScopeId, DigitalSensitivityTerm, DigitalSystemCallId,
+    CanonicalDigitalPlan, CfgDigitalProcess, DigitalDriverId, DigitalProcessKind, DigitalRoutine,
+    DigitalRoutineId, DigitalRoutineParam, DigitalScopeId, DigitalSensitivityTerm,
+    DigitalSystemCallId, DigitalWriteSelect, DigitalWriteTarget,
 };
 use crate::canonical_ir::digital_eval::operands::{
     self, ArrayLayouts, DigitalOperands, OperandRef, WaitCapture,
 };
 use crate::canonical_ir::digital_eval::{
-    ABORT_POLL_INTERVAL, DigitalCallerFrame, DigitalDisable, DigitalEnvironment, DigitalEvalError,
-    DigitalEventProgram, DigitalFork, DigitalProcessOutcome, DigitalResumeState, DigitalScalar,
-    DigitalSuspension, DigitalWaitRequest, PROGRESS_CHECK_INTERVAL, initial_slots,
-    observer_step_limit, validate_process_membership, validate_resume,
+    ABORT_POLL_INTERVAL, DigitalCallerFrame, DigitalDisable, DigitalDrive, DigitalEnvironment,
+    DigitalEvalError, DigitalEventProgram, DigitalFork, DigitalProcessOutcome, DigitalResumeState,
+    DigitalScalar, DigitalSuspension, DigitalWaitRequest, PROGRESS_CHECK_INTERVAL, initial_slots,
+    observer_step_limit, read_signal, validate_process_membership, validate_resume,
 };
 use crate::canonical_ir::digital_evaluator::{DigitalEvaluation, DigitalSite};
 use crate::canonical_ir::digital_value::FourStateValue;
-use crate::canonical_ir::ids::{BlockId, DigitalAnalogProbeId, DigitalProcessId, ValueId};
+use crate::canonical_ir::ids::{
+    BlockId, DigitalAnalogProbeId, DigitalProcessId, DigitalSignalId, ValueId,
+};
 use crate::time_scale::ModuleTimeScale;
 
 use super::helpers::status;
@@ -108,10 +111,18 @@ pub(crate) const NO_FLAG: u32 = u32::MAX;
 /// `kernel(context, cells, entry) -> status`.
 pub(crate) type KernelFn = unsafe extern "C" fn(*mut c_void, *mut Cell, u32) -> u64;
 
+#[derive(Clone, Copy)]
+pub(crate) struct CopyLoop {
+    pub(crate) source: DigitalSignalId,
+    pub(crate) driver: DigitalDriverId,
+    pub(crate) resume: BlockId,
+}
+
 /// One compiled function: its code, its storage plan, and the immutable
 /// parameter blocks its helper calls point at.
 pub(crate) struct Kernel {
     pub(crate) code: Option<KernelFn>,
+    pub(crate) copy_loop: Option<CopyLoop>,
     pub(crate) layout: Layout,
     /// Never read from Rust after lowering: each is the argument of a call in
     /// the machine code, and lives here so its address stays valid.
@@ -1014,6 +1025,41 @@ impl DigitalProgram {
             return Err(DigitalEvalError::ResumePlanMismatch);
         }
         let kernel = &self.kernels[usize::from(process.id)];
+        // The same empty frame resumes after each drive. Keep this an
+        // ordinary activation: a drive at every wake, even for unchanged X/Z
+        // or a forced/delayed net, followed by a wait on the source.
+        if let Some(copy) = kernel.copy_loop
+            && process.kind == DigitalProcessKind::ContinuousAssign
+            && step_limit.is_none()
+            && let Start::Resume(ref state) = start
+            && state.block() == copy.resume
+            && state.arguments().is_empty()
+            && state.slots().is_empty()
+            && state.callers().is_empty()
+            && state.routine().is_none()
+            && state.unwinding().is_none()
+            && state.analog_instruction().is_none()
+        {
+            let src = operands::declared_signal(plan, copy.source)?;
+            let value = read_signal(&*environment, src)?;
+            environment.drive_signal(DigitalDrive {
+                driver: copy.driver,
+                target: DigitalWriteTarget {
+                    signal: copy.driver.signal,
+                    select: DigitalWriteSelect::Whole,
+                },
+                value,
+            });
+            let mut terms = std::mem::take(&mut scratch.terms);
+            terms.push(DigitalSensitivityTerm::whole(copy.source, None));
+            let Start::Resume(state) = start else {
+                unreachable!()
+            };
+            return Ok(DigitalProcessOutcome::Suspended(DigitalSuspension::new(
+                DigitalWaitRequest::Event(terms),
+                state,
+            )));
+        }
         run_thread(
             self,
             plan,

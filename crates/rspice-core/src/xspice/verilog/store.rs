@@ -1637,7 +1637,21 @@ impl DigitalSignalStore {
         let span = self.spans[index];
         let combine: fn(FourStateBit, FourStateBit) -> FourStateBit =
             match self.strengths.nets[index] {
-                NetResolution::Wire => resolve_bit,
+                NetResolution::Wire => {
+                    // A single ordinary driver covering the entire wire
+                    // resolves bit for bit to its contribution, including X/Z.
+                    if span.count == 1
+                        && self.slot_gate(span.start).is_none()
+                        && let Contribution {
+                            low: 0,
+                            value: ContributionValue::FourState(Some(value)),
+                        } = &self.contributions[span.start]
+                        && value.width() == width
+                    {
+                        return value.clone();
+                    }
+                    resolve_bit
+                }
                 NetResolution::WiredAnd => |a, b| strength::wired_bit(true, a, b),
                 NetResolution::WiredOr => |a, b| strength::wired_bit(false, a, b),
                 NetResolution::Strength(_) => {

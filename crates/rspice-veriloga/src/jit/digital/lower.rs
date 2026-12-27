@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use crate::canonical_ir::cfg::{
     CfgFunction, CfgTerminator, CfgValueKind, DigitalDisableTarget, DigitalWait,
 };
-use crate::canonical_ir::digital::CanonicalDigitalPlan;
+use crate::canonical_ir::digital::{
+    CanonicalDigitalPlan, DigitalSensitivityTerm, DigitalSignalKind, DigitalWriteSelect,
+};
 use crate::canonical_ir::digital_eval::analog_samples::AnalogReadPlan;
 use crate::canonical_ir::digital_eval::operands::{self, DigitalOperands};
 use crate::canonical_ir::digital_eval::{
@@ -39,7 +41,7 @@ use super::lir::{
     Terminator,
 };
 use super::reads::Reads;
-use super::runtime::{Kernel, KernelContext, Layout, NO_FLAG, Pending, Slot, slot_for};
+use super::runtime::{CopyLoop, Kernel, KernelContext, Layout, NO_FLAG, Pending, Slot, slot_for};
 
 use Reg::{T0, T1, T2, T3, T4, T5};
 
@@ -57,6 +59,65 @@ pub(crate) fn lower(plan: &CanonicalDigitalPlan, function: &CfgFunction) -> Lowe
     let mut lowering = Lowering::new(plan, function);
     lowering.run();
     lowering.finish()
+}
+
+/// An exact `assign dst = src` loop, including the directional copies at
+/// module boundaries. The empty back edge carries no state across the wait.
+fn copy_loop(plan: &CanonicalDigitalPlan, function: &CfgFunction) -> Option<CopyLoop> {
+    use crate::canonical_ir::cfg::CfgValueType;
+    let [entry, back] = function.blocks.as_slice() else {
+        return None;
+    };
+    let [read, write] = function.values.as_slice() else {
+        return None;
+    };
+    let CfgValueKind::DigitalSignalRead { signal } = read.kind else {
+        return None;
+    };
+    let CfgValueKind::DigitalDriverWrite {
+        driver,
+        ref target,
+        value,
+        enable: None,
+    } = write.kind
+    else {
+        return None;
+    };
+    let CfgTerminator::Wait {
+        wait: DigitalWait::Event(terms),
+        resume,
+        resume_args,
+    } = &entry.terminator
+    else {
+        return None;
+    };
+    let [load, store] = entry.instructions.as_slice() else {
+        return None;
+    };
+    let src = plan.signal(signal)?;
+    let dst = plan.signal(target.signal)?;
+    (entry.id == function.entry
+        && entry.id != back.id
+        && entry.params.is_empty()
+        && load.result == read.id
+        && store.result == write.id
+        && value == read.id
+        && read.value_type == (CfgValueType::FourState { width: src.width })
+        && write.value_type == CfgValueType::Effect
+        && src.kind == DigitalSignalKind::FourState
+        && dst.kind == DigitalSignalKind::FourState
+        && src.width == dst.width
+        && src.width != 0
+        && target.signal == driver.signal
+        && target.select == DigitalWriteSelect::Whole
+        && target.select.checked_width(dst.declared_range()) == Some(src.width)
+        && terms.as_slice() == [DigitalSensitivityTerm::whole(signal, None)]
+        && *resume == back.id
+        && resume_args.is_empty()
+        && back.params.is_empty()
+        && back.instructions.is_empty()
+        && matches!(&back.terminator, CfgTerminator::Jump {target, args} if *target == entry.id && args.is_empty()))
+        .then_some(CopyLoop { source: signal, driver, resume: back.id })
 }
 
 struct Lowering<'p> {
@@ -174,6 +235,7 @@ impl<'p> Lowering<'p> {
             },
             kernel: Kernel {
                 code: None,
+                copy_loop: copy_loop(self.plan, self.function),
                 layout: self.layout,
                 descriptors: self.descriptors,
                 nested: Vec::new(),
@@ -2160,4 +2222,25 @@ fn terminator_reads(terminator: &CfgTerminator) -> Vec<ValueId> {
         }
         CfgTerminator::Return | CfgTerminator::Unset => Vec::new(),
     }
+}
+
+#[test]
+fn copy_loop_requires_a_whole_unmodified_signal() {
+    let plan = crate::VerilogACompiler::new(crate::CompilerOptions::default())
+        .compile_canonical_ir_module(
+            "module dut; reg [3:0] a; wire [3:0] plain, inverted; wire narrow;
+             assign plain = a; assign inverted = ~a; assign narrow = a[2]; endmodule",
+            None,
+        )
+        .unwrap()
+        .digital;
+    let copies = plan
+        .processes
+        .iter()
+        .filter_map(|p| copy_loop(&plan, &p.function))
+        .collect::<Vec<_>>();
+    assert_eq!(copies.len(), 1);
+    let copy = copies[0];
+    assert_eq!(plan.signal(copy.source).unwrap().name, "a");
+    assert_eq!(plan.signal(copy.driver.signal).unwrap().name, "plain");
 }
