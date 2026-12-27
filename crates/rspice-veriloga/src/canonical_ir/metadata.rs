@@ -341,7 +341,8 @@ use smol_str::SmolStr;
 /// Version 227 records overrides that require rebuilding materialized array elements.
 /// Version 228 adds typed routine frames, qualified decision reports
 /// and four-state bit queries to the digital plan.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 228;
+/// Version 229 adds immediate coverage observations and final procedures.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 229;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
