@@ -1753,11 +1753,8 @@ impl Builder<'_> {
             }
             if let Some(net) = tie.net {
                 let id = self.id();
-                let mut label = NetLabel::new(id, tie.terminal, net.clone());
+                let mut label = NetLabel::new(id, tie.terminal, net);
                 label.drawing = NetLabelDrawing::OpenPin;
-                if is_supply_rail(&net) {
-                    label.kind = NetLabelKind::supply(SupplyGlyph::for_name(&net));
-                }
                 self.document.net_labels.push(label);
                 continue;
             }
@@ -2498,12 +2495,6 @@ impl Builder<'_> {
                         NetLabelDrawing::Native
                     };
                     label.kind = NetLabelKind::supply(kicad_rail_glyph(placed, flag.position));
-                } else if is_supply_rail(&flag.name) {
-                    let reaches = match flag.facing {
-                        Some(facing) => vec![ForeignPoint::new(-facing.x, -facing.y)],
-                        None => self.reaches(at),
-                    };
-                    label.kind = NetLabelKind::supply(rail_glyph(&flag.name, &reaches));
                 }
                 // A KiCad global label joins its name on every sheet and in
                 // every cell, as a rail does, inside KiCad's outline, running
@@ -3578,22 +3569,6 @@ fn kicad_rail_glyph(placed: &ForeignSymbol, pin: ForeignPoint) -> SupplyGlyph {
     }
 }
 
-/// The glyph a rail flag draws: its name's by convention, unless that would
-/// stand on what reaches the flag. A rail reached from above and not from
-/// below hangs its bar below its point, and one reached from below and not
-/// from above stands its bar or arrow over it, as a drafter turns a rail
-/// symbol away from its wire; `reaches` are the sides wires and leads reach
-/// the flag from.
-fn rail_glyph(name: &str, reaches: &[ForeignPoint]) -> SupplyGlyph {
-    let glyph = SupplyGlyph::for_name(name);
-    let from = |y: i32| reaches.iter().any(|reach| reach.x == 0 && reach.y == y);
-    match glyph {
-        SupplyGlyph::Down if from(1) && !from(-1) => SupplyGlyph::Bar,
-        SupplyGlyph::Bar | SupplyGlyph::Arrow if from(-1) && !from(1) => SupplyGlyph::Down,
-        _ => glyph,
-    }
-}
-
 /// The type a QSPICE behavioural device states (`D-FLOP`, `RROPAMP`): the
 /// first word of the type its symbol draws, else of its value, that is a
 /// name and not a setting or a number.
@@ -3607,16 +3582,6 @@ fn qspice_kind(symbol: &ForeignSymbol) -> String {
             })
         })
         .unwrap_or_default()
-}
-
-/// VDD, VCC, VSS and VEE, alone or numbered, are supply rails.
-fn is_supply_rail(name: &str) -> bool {
-    let upper = name.trim().to_ascii_uppercase();
-    ["VDD", "VCC", "VSS", "VEE"].iter().any(|rail| {
-        upper
-            .strip_prefix(rail)
-            .is_some_and(|rest| rest.chars().all(|character| character.is_ascii_digit()))
-    })
 }
 
 /// Directive text with the source's micro signs written as `u`.
