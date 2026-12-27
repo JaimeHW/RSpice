@@ -605,8 +605,15 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// Next-use register allocation and guarded inline division change
 /// every image. Range-safe power and projection derivatives and
 /// retained checked operations change every image except `ekv_va`.
+///
+/// 0358139c… includes guarded products, scaled derivatives and the
+/// Boolean lowering at f01de7be8e. Re-emitting System V images on
+/// Windows reproduced the a6a5fc4208 pin, then matched all 60 new
+/// digests twice. Relative to 603797045b, 58 images shrank, r2_et_cmc
+/// grew by 208 bytes and vbic_4T_et_cf was unchanged. Total image
+/// size fell from 451,017,072 to 448,740,240 bytes.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "0aea4d96368269a9b4b3ff712b86ab01691c8570d8d07d3dc1311aa5c7124bf8";
+    "0358139c33a6a5f880a4f7775cf52c736557835fe0ec8d2889fe4fb3b3e23f6b";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {

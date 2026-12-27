@@ -99,8 +99,15 @@ use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_mo
 /// Of 1,700,542 conditional programs, 1,691,650 ran with three fills.
 /// All agreed, with zero select-only failures. Stateful operands still
 /// require model storage the bare context does not provide.
-const CENSUS_PROGRAMS: usize = 1_936_287;
-const CENSUS_EXECUTIONS: usize = 5_074_950;
+///
+/// By 603797045b the 60 models already had 1,942,750 programs and
+/// 5,119,821 eligible comparisons. The derivative changes at f01de7be8e
+/// add 48 comparisons across four BSIM-CMG versions and 18 across
+/// three HiSIM-HV versions, and remove 12 in EKV3. The Win64 release
+/// run split 2,932,219 conditionals and ran 1,706,625 programs with
+/// three fills. Both forms agreed with no select-only failures.
+const CENSUS_PROGRAMS: usize = 1_942_750;
+const CENSUS_EXECUTIONS: usize = 5_119_875;
 use crate::jit::expr::{NativeOp, NativeProgram};
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::jit::plan_program::PlanProgram;
