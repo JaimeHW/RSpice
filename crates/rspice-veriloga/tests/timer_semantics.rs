@@ -165,6 +165,113 @@ fn a_checkpoint_cannot_pair_a_trial_time_with_old_event_state() {
 }
 
 #[test]
+fn procedural_unrolling_preserves_named_storage_across_iterations_and_timer_events() {
+    // A static local belongs to its declaration. The nested array shadows
+    // the scalar, and each generated lane is a distinct declaration.
+    assert_eq!(
+        sampled_currents(
+            r#"
+            integer i;
+            real sample;
+            analog @(timer(1,2))
+                for(i=0;i<2;i=i+1) begin : outer
+                    real c=3.5;
+                    c=c+1;
+                    repeat(2) begin : inner
+                        real c[0:1]='{1,2};
+                        c[1]=c[1]+1;
+                        sample=c[1];
+                    end
+                    sample=sample+10*c;
+                end
+            analog I(p,n)<+sample;
+        "#
+        ),
+        [61.0, 85.0, 109.0]
+    );
+    assert_eq!(
+        sampled_currents(
+            r#"
+            genvar g;
+            analog for(g=0;g<2;g=g+1) begin : lane
+                real value;
+                @(timer(1,2)) repeat(2) begin : holder
+                    real c=3.5;
+                    c=c+1;
+                    value=c;
+                end
+                I(p,n)<+value;
+            end
+        "#
+        ),
+        [11.0, 15.0, 19.0]
+    );
+}
+
+#[test]
+fn named_function_locals_start_once_per_call_in_runtime_and_unrolled_loops() {
+    assert_eq!(
+        sampled_currents(
+            r#"
+            real sample;
+            analog function real acc;
+                input count; integer count;
+                begin
+                    repeat(count) begin : holder
+                        real c;
+                        real a[0:1]='{1,2};
+                        c=c+1;
+                        a[1]=a[1]+1;
+                        acc=c+10*a[1];
+                    end
+                end
+            endfunction
+            analog @(timer(1,2)) sample=acc(2)+100*acc(3);
+            analog I(p,n)<+sample;
+        "#
+        ),
+        [5342.0; 3]
+    );
+    assert_eq!(
+        sampled_currents(
+            r#"
+            real sample;
+            analog function real acc;
+                input step; integer step;
+                begin
+                    repeat(2) begin : holder
+                        real c=3.5;
+                        c=c+step;
+                        acc=c;
+                    end
+                end
+            endfunction
+            analog @(timer(1,2)) sample=acc(2)+10*acc(3);
+            analog I(p,n)<+sample;
+        "#
+        ),
+        [102.5; 3]
+    );
+}
+
+fn sampled_currents(body: &str) -> [f64; 3] {
+    let model = DeviceFixture::compile(&format!(
+        "module sample_storage(p,n); inout p,n; electrical p,n; {body} endmodule"
+    ));
+    let mut device = model.device("A1", &[1, 0]);
+    let mut currents = [0.0; 3];
+    for step in 0..=6 {
+        let dt = if step == 0 { 0.0 } else { 1.0 };
+        let current = evaluate(&mut device, step as f64, dt);
+        if step > 0 && step % 2 == 0 {
+            currents[step / 2 - 1] = current;
+        }
+        device.advance_state();
+    }
+    currents
+}
+
+#[test]
 fn periodic_timer_schedules_each_future_event() {
     let model = DeviceFixture::compile(
         r#"

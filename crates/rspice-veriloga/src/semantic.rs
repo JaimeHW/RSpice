@@ -691,6 +691,9 @@ pub struct SemanticAnalyzer {
     region_stack: Vec<Vec<AnalyzedRegion>>,
     /// Named block declarations discovered while lowering the analog body.
     block_initializers: Vec<AnalyzedAssignment>,
+    /// A procedural loop revisits the same declarations when unrolled.
+    /// Genvar iterations and function activations have independent scopes.
+    unrolled_locals: Option<HashMap<(Span, SmolStr), SmolStr>>,
     /// Stack of identifier substitution frames (innermost last). Used for
     /// hoisted block locals, unrolled loop variables, and inlined function
     /// locals.
@@ -883,6 +886,7 @@ impl SemanticAnalyzer {
             guard_stack: Vec::new(),
             region_stack: vec![Vec::new()],
             block_initializers: Vec::new(),
+            unrolled_locals: None,
             subst_stack: Vec::new(),
             function_side_effects: Vec::new(),
             inout_writes: Vec::new(),
@@ -3436,13 +3440,40 @@ impl SemanticAnalyzer {
             .iter()
             .map(|assignment| assignment.site)
             .collect::<Vec<_>>();
-        let remap = |site: AnalogSiteId| match sites.binary_search(&site) {
-            Ok(index) => AnalogSiteId(index as u32),
+        let remap = Self::prepend_sites(&sites, 0);
+        for index in &mut module.prologue_statements {
+            *index += resets.len();
+        }
+        module
+            .body
+            .splice(0..0, resets.iter().cloned().map(AnalyzedRegion::Assignment));
+        module
+            .statements
+            .splice(0..0, resets.into_iter().map(AnalyzedStatement::Assignment));
+        Self::remap_sites(&mut module.statements, &mut module.body, &remap);
+        for contribution in &mut module.contributions {
+            contribution.site = remap(contribution.site);
+        }
+    }
+
+    // Reaching definitions rely on site order matching execution order.
+    // Move the initializer sites to the front of the affected scope,
+    // retaining the relative order of every other site.
+    fn prepend_sites(
+        sites: &[AnalogSiteId],
+        start: u32,
+    ) -> impl Fn(AnalogSiteId) -> AnalogSiteId + '_ {
+        move |site: AnalogSiteId| match sites.binary_search(&site) {
+            Ok(index) => AnalogSiteId(start + index as u32),
             Err(before) => AnalogSiteId(site.0 - before as u32 + sites.len() as u32),
-        };
-        // Reaching definitions rely on site order matching execution order.
-        // Move the reset sites to the front in both representations, retaining
-        // the relative order and identity correspondence of every other site.
+        }
+    }
+
+    fn remap_sites(
+        flat: &mut [AnalyzedStatement],
+        tree: &mut [AnalyzedRegion],
+        remap: &impl Fn(AnalogSiteId) -> AnalogSiteId,
+    ) {
         fn statements(
             body: &mut [AnalyzedStatement],
             remap: &impl Fn(AnalogSiteId) -> AnalogSiteId,
@@ -3492,20 +3523,8 @@ impl SemanticAnalyzer {
                 }
             }
         }
-        for index in &mut module.prologue_statements {
-            *index += resets.len();
-        }
-        module
-            .body
-            .splice(0..0, resets.iter().cloned().map(AnalyzedRegion::Assignment));
-        module
-            .statements
-            .splice(0..0, resets.into_iter().map(AnalyzedStatement::Assignment));
-        statements(&mut module.statements, &remap);
-        regions(&mut module.body, &remap);
-        for contribution in &mut module.contributions {
-            contribution.site = remap(contribution.site);
-        }
+        statements(flat, remap);
+        regions(tree, remap);
     }
 
     /// Interpret the CMC parameter storage convention without letting backend
@@ -4071,6 +4090,43 @@ impl SemanticAnalyzer {
         result
     }
 
+    fn with_unrolled_locals<T>(
+        &mut self,
+        lower: impl FnOnce(&mut Self) -> CompileResult<T>,
+    ) -> CompileResult<T> {
+        if self.unrolled_locals.is_some() {
+            return lower(self);
+        }
+        self.unrolled_locals = Some(HashMap::new());
+        let result = lower(self);
+        self.unrolled_locals = None;
+        result
+    }
+
+    fn bind_block_local(
+        &mut self,
+        name: &SmolStr,
+        hoisted: &SmolStr,
+        value_type: ValueType,
+        span: Span,
+    ) -> CompileResult<()> {
+        self.define_symbol(Symbol {
+            name: hoisted.clone(),
+            kind: SymbolKind::Variable,
+            value_type,
+            span,
+            attrs: Default::default(),
+        })?;
+        self.subst_stack.last_mut().unwrap().insert(
+            name.clone(),
+            Expression::Identifier(Identifier {
+                name: hoisted.clone(),
+                span,
+            }),
+        );
+        Ok(())
+    }
+
     fn initialize_block_local(
         &mut self,
         init: &Expression,
@@ -4083,7 +4139,7 @@ impl SemanticAnalyzer {
         let value_type = module.variables[var_index].value_type;
         let written = self.lower_typed_expression(init, value_type, module, sink)?;
         let (written, expr_type) = self.coerce_assignment_expression(written, value_type)?;
-        let mut assignment = AnalyzedAssignment {
+        let assignment = AnalyzedAssignment {
             occurrence_source: None,
             target: module.variables[var_index].name.clone(),
             var_index,
@@ -4101,14 +4157,25 @@ impl SemanticAnalyzer {
         if mutable_local && self.varying_operand(&assignment.expression).is_none() {
             self.block_initializers.push(assignment);
         } else {
-            assignment.expression_guard = self.active_site_guard();
-            let guarded =
-                self.apply_guard(assignment.expression.clone(), Self::number_expr(0.0, span));
-            assignment.expr_type = self.infer_type(&guarded)?;
-            self.record_region(AnalyzedRegion::Assignment(assignment.clone()));
-            assignment.expression = guarded;
-            sink.push(AnalyzedStatement::Assignment(assignment));
+            self.emit_block_initializer(assignment, sink)?;
         }
+        Ok(())
+    }
+
+    fn emit_block_initializer(
+        &mut self,
+        mut assignment: AnalyzedAssignment,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<()> {
+        assignment.expression_guard = self.active_site_guard();
+        let guarded = self.apply_guard(
+            assignment.expression.clone(),
+            Self::number_expr(0.0, assignment.span),
+        );
+        assignment.expr_type = self.infer_type(&guarded)?;
+        self.record_region(AnalyzedRegion::Assignment(assignment.clone()));
+        assignment.expression = guarded;
+        sink.push(AnalyzedStatement::Assignment(assignment));
         Ok(())
     }
 
@@ -4188,10 +4255,10 @@ impl SemanticAnalyzer {
                 // Hoist block-local variables to module scope under unique
                 // names; expressions are rewritten through the subst frame.
                 let mut written_locals = HashSet::new();
-                let mut indirect_writes = false;
+                let mut indirect_writes = block.name.is_some() && !self.inline_stack.is_empty();
                 if block.name.is_some()
                     && self.inline_stack.is_empty()
-                    && !self.in_analog_initial
+                    && (!self.in_analog_initial || self.unrolled_locals.is_some())
                     && block
                         .variables
                         .iter()
@@ -4213,6 +4280,18 @@ impl SemanticAnalyzer {
                         VarType::String => ValueType::String,
                     };
                     for item in &var_decl.items {
+                        let shared = block.name.is_some() && self.unrolled_locals.is_some();
+                        if shared
+                            && let Some(hoisted) = self
+                                .unrolled_locals
+                                .as_ref()
+                                .and_then(|slots| slots.get(&(item.span, item.name.clone())))
+                                .cloned()
+                        {
+                            self.bind_block_local(&item.name, &hoisted, value_type, item.span)?;
+                            continue;
+                        }
+                        let before = self.block_initializers.len();
                         let keep_storage = indirect_writes || written_locals.contains(&item.name);
                         self.local_counter += 1;
                         let hoisted = if !self.inline_stack.is_empty() {
@@ -4243,20 +4322,7 @@ impl SemanticAnalyzer {
                             ) {
                                 module.arrays.insert(hoisted.clone(), layout.clone());
                                 self.arrays.insert(hoisted.clone(), layout.clone());
-                                self.define_symbol(Symbol {
-                                    name: hoisted.clone(),
-                                    kind: SymbolKind::Variable,
-                                    value_type,
-                                    span: item.span,
-                                    attrs: Default::default(),
-                                })?;
-                                self.subst_stack.last_mut().unwrap().insert(
-                                    item.name.clone(),
-                                    Expression::Identifier(Identifier {
-                                        name: hoisted.clone(),
-                                        span: item.span,
-                                    }),
-                                );
+                                self.bind_block_local(&item.name, &hoisted, value_type, item.span)?;
                                 if item.init.is_some() || !self.inline_stack.is_empty() {
                                     // Each call re-enters this scope, including a call
                                     // inside a loop. Never read the previous invocation's
@@ -4281,6 +4347,15 @@ impl SemanticAnalyzer {
                                         )?;
                                     }
                                 }
+                                if shared
+                                    && (item.init.is_none()
+                                        || self.block_initializers.len() - before == layout.len)
+                                {
+                                    self.unrolled_locals
+                                        .as_mut()
+                                        .unwrap()
+                                        .insert((item.span, item.name.clone()), hoisted);
+                                }
                             }
                             continue;
                         }
@@ -4295,30 +4370,25 @@ impl SemanticAnalyzer {
                             is_event_controlled: false,
                             output: None,
                         });
-                        self.define_symbol(Symbol {
-                            name: hoisted.clone(),
-                            kind: SymbolKind::Variable,
-                            value_type,
-                            span: item.span,
-                            attrs: Default::default(),
-                        })?;
-                        self.subst_stack.last_mut().unwrap().insert(
-                            item.name.clone(),
-                            Expression::Identifier(Identifier {
-                                name: hoisted.clone(),
-                                span: item.span,
-                            }),
-                        );
+                        self.bind_block_local(&item.name, &hoisted, value_type, item.span)?;
 
-                        if let Some(init) = &item.init {
+                        if item.init.is_some() || !self.inline_stack.is_empty() {
+                            let zero = Self::function_zero(var_decl.var_type, item.span);
                             self.initialize_block_local(
-                                init,
+                                item.init.as_ref().unwrap_or(&zero),
                                 var_index,
                                 item.span,
                                 keep_storage,
                                 module,
                                 sink,
                             )?;
+                        }
+                        if shared && (item.init.is_none() || self.block_initializers.len() > before)
+                        {
+                            self.unrolled_locals
+                                .as_mut()
+                                .unwrap()
+                                .insert((item.span, item.name.clone()), hoisted);
                         }
                     }
                 }
@@ -4597,11 +4667,15 @@ impl SemanticAnalyzer {
             // straight-line code, so an analog operator in its body runs on
             // every evaluation, as VAMS-2023 section 4.5.15 requires.
             AnalogStatement::For(for_stmt) if self.is_analog_genvar_loop(for_stmt) => {
-                self.unroll_analog_genvar(for_stmt, module, sink)?;
+                let outer = self.unrolled_locals.take();
+                let result = self.unroll_analog_genvar(for_stmt, module, sink);
+                self.unrolled_locals = outer;
+                result?;
             }
             AnalogStatement::For(for_stmt) => {
                 self.dynamic_analog_operator_guard_depth += 1;
-                let result = self.analyze_for(for_stmt, module, sink);
+                let result =
+                    self.with_unrolled_locals(|this| this.analyze_for(for_stmt, module, sink));
                 self.dynamic_analog_operator_guard_depth -= 1;
                 result?;
             }
@@ -4628,12 +4702,13 @@ impl SemanticAnalyzer {
                         })
                         .transpose()?;
                     match count {
-                        Some(count) if count <= crate::compile_stack::unroll_limit() => {
-                            for _ in 0..count {
-                                self.analyze_statement(&repeat.body, module, sink)?;
-                            }
-                            Ok(())
-                        }
+                        Some(count) if count <= crate::compile_stack::unroll_limit() => self
+                            .with_unrolled_locals(|this| {
+                                for _ in 0..count {
+                                    this.analyze_statement(&repeat.body, module, sink)?;
+                                }
+                                Ok(())
+                            }),
                         Some(count) => Err(CompileError::Semantic(SemanticError::new(
                             SemanticErrorKind::InvalidAnalogOperator(format!(
                                 "this repeat runs {count} times, more than the {} iterations \
@@ -8014,6 +8089,12 @@ impl SemanticAnalyzer {
         self.inline_stack
             .push((call.name.clone(), self.subst_stack.len()));
         self.subst_stack.push(frame);
+        let outer_locals = self.unrolled_locals.take();
+        let declarations = self.block_initializers.len();
+        let first_site = self.next_analog_site;
+        let first_reset = self.task_resets.len();
+        let body_start = sink.len();
+        let region_start = self.region_stack.last().map_or(0, Vec::len);
         let first_inout = self.inout_writes.len();
         let body_result = (|| -> CompileResult<()> {
             // Verilog-AMS 2.4 §4.7.2.3 leaves an unwritten inout actual
@@ -8067,10 +8148,34 @@ impl SemanticAnalyzer {
             }
             Ok(())
         })();
+        self.unrolled_locals = outer_locals;
         self.inline_stack.pop();
         self.subst_stack.pop().expect("function frame");
         let inouts = self.inout_writes.split_off(first_inout);
         body_result?;
+
+        // Initialize an inlined function's named storage once per call,
+        // before any runtime loop or nested conditional can enter its block.
+        // Both recordings must use the caller's guard and the same sites.
+        if self.block_initializers.len() > declarations {
+            let initializers = self.block_initializers.split_off(declarations);
+            let sites: Vec<_> = initializers
+                .iter()
+                .map(|assignment| assignment.site)
+                .collect();
+            let remap = Self::prepend_sites(&sites, first_site);
+            for assignment in initializers {
+                self.emit_block_initializer(assignment, sink)?;
+            }
+            let flat = &mut sink[body_start..];
+            let tree = &mut self.region_stack.last_mut().expect("function region")[region_start..];
+            flat.rotate_right(sites.len());
+            tree.rotate_right(sites.len());
+            Self::remap_sites(flat, tree, &remap);
+            for reset in &mut self.task_resets[first_reset..] {
+                reset.site = remap(reset.site);
+            }
+        }
 
         for (formal, target, span) in output_bindings {
             let formal_temp = formal_temps.get(&formal).expect("formal temp registered");
