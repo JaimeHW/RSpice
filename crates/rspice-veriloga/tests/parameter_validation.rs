@@ -50,6 +50,25 @@ fn array_elements_from_environment_defaults_validate_before_use() {
 }
 
 #[test]
+fn array_setup_checks_do_not_shadow_an_escaped_scalar_parameter() {
+    let fixture = DeviceFixture::compile(
+        r"module m(p); inout p; electrical p;
+          parameter real t=2.0;
+          parameter real a[0:0]='{2*t} from [0:10];
+          parameter real \a[0] =3.0;
+          analog I(p)<+a[0]+10*\a[0] ; endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    assert_eq!(device.try_evaluate().unwrap(), [34.0]);
+    device.try_set_parameter("a[0]", 12.0).unwrap();
+    device.try_set_parameter("t", 3.0).unwrap();
+    device.try_resolve_parameter_defaults().unwrap();
+    assert_eq!(device.try_evaluate().unwrap(), [126.0]);
+    device.try_set_parameter("t", 6.0).unwrap();
+    assert!(device.try_resolve_parameter_defaults().is_err());
+}
+
+#[test]
 fn array_elements_follow_scalar_overrides_even_without_explicit_range() {
     for decl in [
         "parameter integer a[0:0]='{t*1e7}",

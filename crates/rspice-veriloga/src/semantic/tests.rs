@@ -3425,11 +3425,16 @@ fn parameter_defaults_and_array_bounds_can_read_earlier_localparams() {
         module
             .parameters
             .iter()
+            .filter(|parameter| parameter.is_public)
             .map(|parameter| parameter.name.as_str())
             .collect::<Vec<_>>(),
         ["base", "taps"]
     );
     assert_eq!(module.parameters[1].dimensions.len(), 1);
+    // The expression for first depends on the overridable base. Its
+    // element gets a private setup check, never a third public parameter.
+    assert_eq!(module.parameters[2].name, "taps[0]");
+    assert!(!module.parameters[2].is_public);
 }
 
 /// An indirect equation's left side that is not an access function reads as

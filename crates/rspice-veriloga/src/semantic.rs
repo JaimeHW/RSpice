@@ -13144,7 +13144,10 @@ impl SemanticAnalyzer {
                     .zip(self.eval_const(&dimension.end))
             })
             .collect();
-        let mut pending = vec![(parameter.name.to_string(), 0, value)];
+        // Private checks use the same cell spelling as the runtime array.
+        // An escaped scalar parameter can legally be named \a[0] .
+        let storage = self.array_storage_name(&parameter.name);
+        let mut pending = vec![(storage.to_string(), 0, value)];
         while let Some((path, depth, literal)) = pending.pop() {
             for (position, element) in literal.elements.iter().enumerate() {
                 let ArrayLiteralElement::Value(element) = element else {
