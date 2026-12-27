@@ -3208,6 +3208,44 @@ impl Engine {
             })
     }
 
+    // A checkpoint can restore the first point itself. Its seam rebuild
+    // must use the same UIC laws as the original sample, including the
+    // pre-source state, while taking device history from the checkpoint.
+    fn initial_derived_current(
+        circuit: &mut crate::circuit::CircuitData,
+        solution: &[Value],
+        (time, side): (Value, SourceTimeSide),
+        uic_requested: bool,
+        diode_history: Option<&DiodeTransientHistory>,
+        branch: DerivedTransientBranchCurrent,
+    ) -> Result<Value, SimulationError> {
+        if uic_requested && time == 0. {
+            match branch.kind {
+                DerivedTransientBranchCurrentKind::LinearResistor => {
+                    let r = &circuit.resistors;
+                    let stamp = r.stamps[branch.index];
+                    return crate::circuit::CircuitData::uic_link_current(
+                        &r.names[branch.index],
+                        Self::solution_node_voltage(solution, stamp.pp.row),
+                        Self::solution_node_voltage(solution, stamp.nn.row),
+                        r.output_conductance(branch.index),
+                        1.,
+                    );
+                }
+                // Xyce NOOP/UIC publishes the load starting at the first step.
+                DerivedTransientBranchCurrentKind::IndependentCurrentSource => return Ok(0.),
+                _ => {}
+            }
+        }
+        Self::derived_transient_branch_current(
+            circuit,
+            solution,
+            (time, side),
+            diode_history,
+            branch,
+        )
+    }
+
     fn initial_transient_branch_currents(
         circuit: &mut crate::circuit::CircuitData,
         solution: &[Value],
@@ -3223,36 +3261,14 @@ impl Engine {
             })
             .collect();
         for &branch in derived_branches {
-            let current = if uic_requested
-                && branch.kind == DerivedTransientBranchCurrentKind::LinearResistor
-            {
-                let r = &circuit.resistors;
-                let stamp = r.stamps[branch.index];
-                crate::circuit::CircuitData::uic_link_current(
-                    &r.names[branch.index],
-                    Self::solution_node_voltage(solution, stamp.pp.row),
-                    Self::solution_node_voltage(solution, stamp.nn.row),
-                    r.output_conductance(branch.index),
-                    1.,
-                )?
-            } else if uic_requested
-                && branch.kind == DerivedTransientBranchCurrentKind::IndependentCurrentSource
-            {
-                // Xyce's NOOP/UIC initialization emits the pre-source-load
-                // lead-current state at t=0.  The source value becomes
-                // observable on the first accepted transient step; ordinary
-                // operating-point startup continues to report its value at
-                // the initial sample.
-                0.0
-            } else {
-                Self::derived_transient_branch_current(
-                    circuit,
-                    solution,
-                    (time, source_side),
-                    None,
-                    branch,
-                )?
-            };
+            let current = Self::initial_derived_current(
+                circuit,
+                solution,
+                (time, source_side),
+                uic_requested,
+                None,
+                branch,
+            )?;
             currents.push(vec![current]);
         }
         Ok(currents)
@@ -8215,10 +8231,11 @@ impl Engine {
             for (derived_index, branch) in derived_branch_currents.iter().enumerate() {
                 let branch_index = solved_branch_count + derived_index;
                 if rows.last_row().branch_current(branch_index).is_some() {
-                    let current = Self::derived_transient_branch_current(
+                    let current = Self::initial_derived_current(
                         &mut circuit,
                         &solution,
                         (resume_time, restart_source_side),
+                        uic_requested,
                         Some(&diode_history),
                         *branch,
                     )?;

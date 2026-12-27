@@ -538,6 +538,42 @@ fn uic_currents_handle_overflow_before_reporting_the_initial_state() {
 }
 
 #[test]
+fn uic_checkpoint_preserves_the_pre_source_current_only_at_zero() {
+    let engine = Engine::default();
+    let deck =
+        Netlist::parse("UIC seam\nI1 0 x PWL(0 1m 20n 2m)\nR1 x 0 1k\nC1 x 0 1u IC=.5\n.end")
+            .unwrap();
+    let (full, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            1e-9,
+            1e-10,
+            TransientStartupMode::Uic,
+            &[0., 5e-10],
+            &NoAbort,
+        )
+        .unwrap();
+    let drive = full.try_branch_current_waveform_named("I1").unwrap();
+    assert_eq!(drive[0], 0.);
+    assert!(drive[1] >= 1e-3);
+    for point in scheduled {
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &point.checkpoint, 1e-9, 1e-10, &NoAbort)
+            .unwrap();
+        let offset = full
+            .time
+            .iter()
+            .position(|&t| t == point.checkpoint.time)
+            .unwrap();
+        assert_eq!(resumed.time, full.time[offset..]);
+        assert_eq!(
+            resumed.try_branch_current_waveform_named("I1").unwrap(),
+            &drive[offset..]
+        );
+    }
+}
+
+#[test]
 fn uic_honors_inductor_ic_branch_current() {
     let deck = "\
 * inductor IC under uic
