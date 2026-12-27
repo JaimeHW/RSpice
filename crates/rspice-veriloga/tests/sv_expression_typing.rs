@@ -319,6 +319,46 @@ fn invalid_casts_fail_before_a_process_can_run() {
 }
 
 #[test]
+fn named_casts_resolve_before_size_casts_without_evaluating_a_type() {
+    let source = r#"package types;
+        localparam int W=5;
+        typedef bit signed [W-1:0] code_t;
+        typedef logic [0:W-1] raw_t;
+    endpackage
+    module m;
+        import types::code_t;
+        localparam int W=9;
+        typedef logic signed [W-1:0] wide_t;
+        localparam logic [7:0] saved=code_t'(5'b1xz01);
+        logic signed [4:0] x;
+        logic [7:0] a,b,c,d,e,f;
+        logic [W-1:0] g;
+        initial begin
+            x=5'b1xz01;
+            a=saved;
+            b=code_t'(x);
+            c=types::raw_t'(x);
+            d=code_t'(8'hee);
+            e=code_t'(3.75);
+            f=5'(8'hee);
+            g=wide_t'(8'hff+1'b1);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["a", "b", "c", "d", "e", "f", "g"]),
+        [
+            "11110001",
+            "11110001",
+            "0001xz01",
+            "00001110",
+            "00000100",
+            "00001110",
+            "100000000"
+        ]
+    );
+}
+
+#[test]
 fn integral_casts_round_real_operands_at_the_target_width() {
     check("1'b0", "1'b0", "byte'(-2.5)", "11111101");
     check("1'b0", "1'b0", "bit'(3.5)", "0");

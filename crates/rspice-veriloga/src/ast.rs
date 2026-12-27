@@ -3180,6 +3180,20 @@ pub struct IntegralCastExpr {
     pub span: Span,
 }
 
+impl IntegralCastExpr {
+    /// A bare name before the quote can also be an integer size expression.
+    /// Resolve just the type name, leaving the operand in normal value scope.
+    pub(crate) fn type_name(&self, types: Option<&SvTypes>) -> Option<&Identifier> {
+        let IntegralCastTarget::Width(expr) = &self.target else {
+            return None;
+        };
+        let Expression::Identifier(id) = expr.as_ref() else {
+            return None;
+        };
+        types?.aliases.contains_key(&id.name).then_some(id)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum IntegralCastTarget {
     Integral(SvIntegralType),

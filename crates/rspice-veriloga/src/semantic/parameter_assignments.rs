@@ -2,8 +2,9 @@
 use super::*;
 use crate::canonical_ir::digital_lower::ParameterAssignment;
 
-fn is_bits_query(expr: &Expression) -> bool {
+fn requires_type_scope(expr: &Expression, module: &Module) -> bool {
     matches!(expr, Expression::SystemFunction(call) if call.is_object_query())
+        || matches!(expr, Expression::Digital(DigitalExpr::IntegralCast(c)) if c.type_name(module.sv_types.as_deref()).is_some())
 }
 
 pub(super) struct ParameterAssignments {
@@ -41,7 +42,7 @@ impl ParameterAssignments {
         for parameter in &declarations {
             if let Some(default) = &parameter.default {
                 visit_expression(default, &mut |expr| {
-                    if is_bits_query(expr)
+                    if requires_type_scope(expr, module)
                         || Self::selected_parameter(expr).is_some_and(|name| {
                             by_name
                                 .get_or_insert_with(build_index)
@@ -137,7 +138,7 @@ impl ParameterAssignments {
         if !selected_defaults.is_empty() {
             let mut source = None;
             let scalar_select = |value: &Expression| {
-                is_bits_query(value)
+                requires_type_scope(value, module)
                     || Self::selected_parameter(value)
                         .and_then(|name| by_name.get(name))
                         .is_some_and(|p| p.dimensions.is_empty())

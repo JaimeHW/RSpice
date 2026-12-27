@@ -1751,6 +1751,7 @@ impl SemanticAnalyzer {
         default_transition: f64,
     ) -> CompileResult<AnalyzedModule> {
         crate::compile_stack::reading_module(&module.name, module.span);
+        self.sv_types = module.sv_types.clone();
         let substituted = string_parameters::substituted(module)?;
         let module = substituted.as_ref().unwrap_or(module);
         self.string_parameter_values = string_parameters::closed_values(module)?;
@@ -14319,6 +14320,10 @@ impl SemanticAnalyzer {
                     named_arguments.extend(function.args.iter().filter_map(|argument| {
                         matches!(argument, Expression::Identifier(_)).then(|| argument.span())
                     }));
+                } else if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = expression
+                    && let Some(name) = cast.type_name(self.sv_types.as_deref())
+                {
+                    named_arguments.insert(name.span);
                 }
             });
             let mut undeclared = Vec::new();

@@ -313,7 +313,9 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                 result.prepare_constant(lowerer, &value.width);
             }
             Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
-                if let IntegralCastTarget::Width(width) = &cast.target {
+                if let IntegralCastTarget::Width(width) = &cast.target
+                    && bits::named_cast(lowerer, width).is_none()
+                {
                     result.prepare_constant(lowerer, width);
                 }
             }
@@ -347,9 +349,11 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     IntegralCastTarget::Integer => (32, true),
                     IntegralCastTarget::Time => (64, false),
                     IntegralCastTarget::Signing(signed) => (operand.width.max(1), *signed),
-                    IntegralCastTarget::Width(width) => {
-                        (result.indexed_width(width).unwrap_or(1), operand.signed)
-                    }
+                    IntegralCastTarget::Width(width) => bits::named_cast(lowerer, width)
+                        .map_or_else(
+                            || (result.indexed_width(width).unwrap_or(1), operand.signed),
+                            |(ty, _)| (ty.width, ty.signed),
+                        ),
                 };
                 Shape {
                     width,
@@ -1640,8 +1644,14 @@ pub(super) fn lower_prepared(
             }
             Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
                 let operand = shapes.get(&cast.operand);
+                let named = match &cast.target {
+                    IntegralCastTarget::Width(width) => bits::named_cast(lowerer, width),
+                    _ => None,
+                };
                 if let IntegralCastTarget::Width(width) = &cast.target {
-                    if shapes.get(width).real || shapes.indexed_width(width).is_none() {
+                    if named.is_none()
+                        && (shapes.get(width).real || shapes.indexed_width(width).is_none())
+                    {
                         lowerer.error(
                             format!(
                                 "cast size must be a constant integer from 1 through {}",
@@ -1654,6 +1664,7 @@ pub(super) fn lower_prepared(
                     }
                 }
                 if operand.real
+                    && named.is_none()
                     && matches!(
                         cast.target,
                         IntegralCastTarget::Signing(_) | IntegralCastTarget::Width(_)
@@ -1666,7 +1677,9 @@ pub(super) fn lower_prepared(
                     values.push(lowerer.unknown(shape.width));
                     continue;
                 }
-                if matches!(cast.target, IntegralCastTarget::Integral(ty) if ty.is_two_state()) {
+                if matches!(cast.target, IntegralCastTarget::Integral(ty) if ty.is_two_state())
+                    || named.is_some_and(|(_, ty)| ty.is_two_state())
+                {
                     pending.push(Work::Apply(block, Operation::ToTwoState));
                 }
                 // A type or size cast is an assignment context. Its width

@@ -913,7 +913,6 @@ impl SemanticAnalyzer {
     /// branch is caught, and so a digital expression can read an analog
     /// `integer` or `real`.
     pub(super) fn analyze_digital(&mut self, module: &Module, analyzed: &mut AnalyzedModule) {
-        self.sv_types = module.sv_types.clone();
         self.digital_has_sdf = false;
         analyzed.digital.time_scale = module.time_scale;
         analyzed.digital.compilation_precision = module.compilation_precision;
@@ -3955,6 +3954,12 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::Digital(digital) => {
+                if let DigitalExpr::IntegralCast(cast) = digital
+                    && cast.type_name(self.sv_types.as_deref()).is_some()
+                {
+                    self.check_digital_expression(&cast.operand, signals, index);
+                    return;
+                }
                 if let DigitalExpr::ArraySelect(select) = digital {
                     self.check_array_packed_select(select, signals, index);
                 }

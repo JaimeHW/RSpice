@@ -9,6 +9,7 @@ pub(crate) struct ObjectTypes(Option<Arc<HashMap<SmolStr, Object>>>);
 
 #[derive(Debug)]
 pub(crate) struct Object {
+    pub named: Option<SvIntegralType>,
     pub width: u32,
     pub signed: bool,
     pub real: bool,
@@ -23,10 +24,33 @@ impl ObjectTypes {
     }
 
     pub fn of(module: &Module) -> Self {
-        if !module.queries_bits {
-            return Self::default();
-        }
         let mut types = HashMap::new();
+        // A cast of the form T'(expr) can name a typedef even in a module
+        // with no explicit type queries. Its width is resolved in exactly
+        // the same dependency graph as any other constant dimension.
+        if let Some(table) = &module.sv_types {
+            for (name, data) in &table.aliases {
+                types.insert(
+                    name.clone(),
+                    Object {
+                        named: Some(data.integral),
+                        width: 1,
+                        signed: data.signedness.is_signed(),
+                        real: false,
+                        packed: data.range.iter().cloned().collect(),
+                        unpacked: Vec::new(),
+                        span: module.span,
+                    },
+                );
+            }
+        }
+        if !module.queries_bits {
+            return if types.is_empty() {
+                Self::default()
+            } else {
+                Self(Some(Arc::new(types)))
+            };
+        }
         // Packed rows are a single vector in signal storage. Preserve each
         // declared range for dimension queries, including after specialization.
         let mut rows = HashMap::new();
@@ -64,6 +88,7 @@ impl ObjectTypes {
             types.insert(
                 name.clone(),
                 Object {
+                    named: None,
                     width,
                     signed,
                     real,
@@ -73,19 +98,6 @@ impl ObjectTypes {
                 },
             );
         };
-        if let Some(types) = &module.sv_types {
-            for (name, data) in &types.aliases {
-                add(
-                    name,
-                    data.range.as_ref(),
-                    &[],
-                    1,
-                    data.signedness.is_signed(),
-                    false,
-                    module.span,
-                );
-            }
-        }
         for port in &module.port_declarations {
             let real = matches!(
                 port.net_type,

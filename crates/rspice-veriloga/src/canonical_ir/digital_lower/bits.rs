@@ -11,6 +11,7 @@ mod dimensions;
 pub(super) use dimensions::lower as lower_dimensions;
 
 pub(super) struct Layout {
+    named: Option<crate::ast::SvIntegralType>,
     element: Shape,
     packed: Vec<VectorBounds>,
     dimensions: Vec<VectorBounds>,
@@ -67,6 +68,7 @@ impl Object {
             dimensions.push(VectorBounds { msb, lsb });
         }
         Some(Layout {
+            named: self.named,
             element: Shape {
                 width,
                 signed: self.signed,
@@ -87,6 +89,19 @@ fn object(expression: &Expression) -> Option<(&str, usize)> {
         }
         _ => None,
     }
+}
+
+/// Distinguish a type cast from a size cast only after the identifier
+/// has been bound. A numeric size preserves the operand's domain and sign.
+pub(super) fn named_cast(
+    lowerer: &ProcessLowerer<'_>,
+    expr: &Expression,
+) -> Option<(Shape, crate::ast::SvIntegralType)> {
+    let Expression::Identifier(id) = expr else {
+        return None;
+    };
+    let layout = lowerer.constants.layouts.get(&id.name)?;
+    Some((layout.element, layout.named?))
 }
 
 /// Constant evaluation has no signal storage. Only supply an object's type,
@@ -121,6 +136,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 known(&access.array) && !shapes.get(&access.index).real
             }
             Expression::Digital(DigitalExpr::IntegralCast(c)) => match &c.target {
+                IntegralCastTarget::Width(w) if named_cast(lowerer, w).is_some() => true,
                 IntegralCastTarget::Width(w) => {
                     !shapes.get(w).real
                         && shapes.indexed_width(w).is_some()
