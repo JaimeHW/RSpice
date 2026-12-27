@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::recovery_frames::{app_frame, click_on, offscreen, paint_until, painted};
+use super::recovery_frames::{app_frame, click_on, close_window, offscreen, paint_until, painted};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::project::health;
@@ -591,6 +591,105 @@ fn an_exit_that_asked_about_unsaved_work_leaves_no_autosave() {
     drop(app);
     assert_eq!(autosaves_beside(&file), 0, "the given-up work left nothing");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// "Don't save", then "Keep RSpice open" while the session's results are
+/// copied: RSpice is as it was before, the part, the model being edited and
+/// the autosave included, and the next close asks again and goes through once
+/// it is answered.
+#[test]
+fn a_close_called_off_loses_nothing_and_the_next_close_asks_again() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+    use rspice_app_services::io::result_segments::{
+        as_another_instance, hold_placements_for_tests, place_by_copy_for_tests,
+    };
+    use rspice_app_workbench::workbench::app::dialogs::confirmation_state::{
+        ConfirmationAction, ConfirmationResponse,
+    };
+    use rspice_app_workbench::workbench::framework::feature::ModelsPort as _;
+
+    let folder = unique_temp_dir("autosave-close-called-off");
+    let file = folder.join(PROJECT);
+    as_another_instance(|| {
+        let mut app = RSpiceApp::test_instance();
+        assert!(app.state.save_project_to_path(&file));
+        let saved_parts = parts(&app);
+        edit(&mut app, 4);
+        let workspace = &mut app.state.models.workspace;
+        rspice_app_models::workbench::surfaces::workspace::open_new_card(workspace, "dkept", "D");
+        workspace.editing.as_mut().expect("the model is open").text =
+            rspice_app_state::state::TextSnapshot::from(CRASH_MODEL_TEXT.to_owned());
+        app.state.platform.project_autosave.arm_due();
+        let ctx = offscreen();
+        frames_until(&ctx, &mut app, |app| {
+            !app.state.platform.project_autosave.written().is_empty()
+        });
+        app.state.model.simulation.retained.runs = vec![finished_run()].into();
+
+        let asked = |app: &RSpiceApp| app.state.workbench.confirmation_dialog.pending_action;
+        place_by_copy_for_tests(true);
+        hold_placements_for_tests(true);
+        app.execute_command_key(ShellCommand::Exit.key());
+        assert_eq!(asked(&app), Some(ConfirmationAction::Exit));
+        app.handle_confirmation_response(ConfirmationResponse::No);
+        app_frame(&ctx, &mut app, Vec::new());
+        assert!(
+            !close_window(&ctx, &mut app),
+            "the results are copied first"
+        );
+        let copying = paint_until(&ctx, &mut app, |text| {
+            text.contains("Copying this session's results")
+        });
+        app_frame(&ctx, &mut app, click_on(&copying, "Keep RSpice open"));
+        hold_placements_for_tests(false);
+        place_by_copy_for_tests(false);
+
+        assert_eq!(parts(&app), saved_parts + 1, "the part is still there");
+        assert!(
+            app.state.models.model_editor_has_unsaved_changes(),
+            "the model is still being edited"
+        );
+        assert!(!close_window(&ctx, &mut app), "the next close asks");
+        assert_eq!(asked(&app), Some(ConfirmationAction::Exit));
+        app.handle_confirmation_response(ConfirmationResponse::Cancel);
+        assert_eq!(autosaves_beside(&file), 1, "the autosave is still kept");
+
+        app.execute_command_key(ShellCommand::Exit.key());
+        app.handle_confirmation_response(ConfirmationResponse::No);
+        app_frame(&ctx, &mut app, Vec::new());
+        let until = Instant::now() + Duration::from_secs(30);
+        while !close_window(&ctx, &mut app) {
+            assert_eq!(asked(&app), None, "an answered close asks nothing more");
+            assert!(
+                Instant::now() < until,
+                "RSpice closes once the results are kept"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eframe::App::on_exit(&mut app);
+        assert_eq!(autosaves_beside(&file), 0, "the given-up work left nothing");
+    });
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// A finished run whose samples are in the results store.
+fn finished_run() -> rspice_app_state::state::SimulationRun {
+    use rspice_app_state::state::{
+        AnalysisResult, AnalysisType, RetainedTrace, SimulationRun, SimulationRunLifecycle,
+        SimulationRunProvenance,
+    };
+    let mut run = SimulationRun::new(1);
+    run.mark_running().expect("a new run starts");
+    run.finish_lifecycle(SimulationRunLifecycle::Completed)
+        .expect("a running run completes");
+    run.keep_analysis(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+            RetainedTrace::new("V(out)", vec![0.0, 1.0], vec![1.0, 2.0], "#00aaff"),
+        ]),
+    );
+    run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+        .expect("the run's provenance is sealed");
+    run
 }
 
 /// A save of the project removes the autosave this session wrote; closing

@@ -762,7 +762,7 @@ mod canonical {
         ));
         app.execute_command_key(ShellCommand::Exit.key());
         frame(&themed_context(), &mut app, DESKTOP);
-        assert!(!app.state.shell.exit_requested && !app.state.shell.exit_reviewed);
+        assert!(!app.state.shell.exit_requested && !app.state.shell.exit_answered);
         assert_eq!(on_disk(&folder), before);
         rename(&mut app, "Second revision");
         let autosave =

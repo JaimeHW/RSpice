@@ -62,13 +62,6 @@ impl ModelsState {
         self.selected_model = None;
     }
 
-    /// Let the model being edited go, with its changes, as a project
-    /// replaced without saving does.
-    pub fn clear_project_model_editor(&mut self) {
-        self.workspace.editing = None;
-        self.workspace.switching = None;
-    }
-
     /// The open project is being replaced or closed: the model being edited
     /// and the parts on show belong to the project going away.
     pub fn on_project_changed(&mut self) {

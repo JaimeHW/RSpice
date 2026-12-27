@@ -175,7 +175,7 @@ fn a_quit_after_a_run_asks_nothing_and_the_run_is_in_the_file() {
     );
     assert!(user.app.state.shell.exit_requested, "the quit goes ahead");
     user.settle();
-    assert!(user.app.state.shell.exit_reviewed, "RSpice closes");
+    assert!(user.app.state.shell.exit_answered, "RSpice closes");
     drop(user);
 
     assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");

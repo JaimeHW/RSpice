@@ -34,11 +34,21 @@ pub(super) fn app_frame(
     app: &mut RSpiceApp,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
+    frame_with(
+        ctx,
+        app,
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+    )
+}
+
+fn frame_with(ctx: &Context, app: &mut RSpiceApp, input: egui::RawInput) -> egui::FullOutput {
     ctx.run_headless(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
-            events,
-            ..Default::default()
+            ..input
         },
         |ui| {
             let ctx = ui.ctx().clone();
@@ -47,6 +57,21 @@ pub(super) fn app_frame(
             app.render_frame_dialogs(&ctx);
         },
     )
+}
+
+/// A frame in which the window is asked to close, by its title bar or by the
+/// exit. Returns whether it closes.
+pub(super) fn close_window(ctx: &Context, app: &mut RSpiceApp) -> bool {
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    !frame_with(ctx, app, input).viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose)
 }
 
 /// The frame a window that just opened is first seen on: egui lays a new

@@ -125,7 +125,6 @@ impl RSpiceApp {
                 .show(ConfirmationAction::Exit);
             return;
         }
-        self.state.models.clear_project_model_editor();
         self.execute_pending_action(ConfirmationAction::Exit, None, None, None);
     }
 }

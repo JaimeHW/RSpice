@@ -25,10 +25,7 @@ impl RSpiceApp {
     /// - Yes: Save first, then execute pending action
     /// - No: Discard changes and execute pending action
     /// - Cancel: Close dialog, do nothing
-    pub(in crate::workbench) fn handle_confirmation_response(
-        &mut self,
-        response: ConfirmationResponse,
-    ) {
+    pub(crate) fn handle_confirmation_response(&mut self, response: ConfirmationResponse) {
         let pending = self.state.workbench.confirmation_dialog.pending_action;
         let pending_path = self.state.workbench.confirmation_dialog.pending_path.take();
         let pending_recent_kind = self
@@ -51,12 +48,11 @@ impl RSpiceApp {
             ConfirmationResponse::No if pending.is_some_and(|action| !action.offers_discard()) => {}
             ConfirmationResponse::No => {
                 // Discard changes and proceed
+                //
+                // A cancelled picker, a failed open or a close called off
+                // still owns all the old drafts. Replacement, or RSpice
+                // closing, releases them.
                 if let Some(action) = pending {
-                    // A cancelled picker or failed open still owns all the old
-                    // drafts. Replacement itself releases them on success.
-                    if action == ConfirmationAction::Exit {
-                        self.state.models.clear_project_model_editor();
-                    }
                     self.execute_pending_action(
                         action,
                         pending_path,
@@ -275,10 +271,9 @@ impl RSpiceApp {
                     self.do_open_recent(path, kind);
                 }
             }
+            // The frame update closes the window. What was given up goes only
+            // once RSpice really closes, since the close can still be called off.
             ConfirmationAction::Exit => {
-                #[cfg(not(target_arch = "wasm32"))]
-                self.state.code.deck_drafts.discard_owned();
-                // Signal exit request - this will be handled by the frame update
                 self.state.shell.exit_requested = true;
             }
             // The browser never asks: it packs nothing, having no results folder.

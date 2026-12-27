@@ -569,8 +569,9 @@ impl RSpiceApp {
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.call_close_off();
             self.state.shell.quit_while_saving = true;
-        } else if !self.state.shell.exit_reviewed
+        } else if !self.state.shell.exit_answered
             && ctx.input(|input| input.viewport().close_requested())
         {
             // The title bar's close is File > Exit, raised through the one
@@ -1072,7 +1073,16 @@ impl eframe::App for RSpiceApp {
         // Unsaved work a closed window leaves becomes an autosave the next
         // start offers; work File > Exit saved or gave up leaves none.
         #[cfg(not(target_arch = "wasm32"))]
-        rspice_app_services::workbench::app_state::session::autosave::at_exit(&mut self.state);
+        {
+            let answered = std::mem::take(&mut self.state.shell.exit_answered);
+            if answered {
+                self.state.code.deck_drafts.discard_owned();
+            }
+            rspice_app_services::workbench::app_state::session::autosave::at_exit(
+                &mut self.state,
+                answered,
+            );
+        }
         log::info!("eframe on_exit — application shutting down");
         #[cfg(target_arch = "wasm32")]
         if let Err(error) =
@@ -1254,20 +1264,15 @@ impl RSpiceApp {
         // File > Exit asked about the unsaved work before it got here. The
         // latest runs are no unsaved work: they are written to the project
         // file now, as they would have been once the frame settled.
+        // Runs the file could not take stay in the session, and the next start
+        // puts them with the file's.
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            rspice_app_services::workbench::app_state::session::autosave::note_reviewed_exit(
-                &mut self.state.platform,
-            );
-            // Runs the file could not take stay in the session, and the next
-            // start puts them with the file's.
-            let _ = rspice_app_services::workbench::lifecycle::project_lifecycle::keep_results_before_leaving(
-                &mut self.state,
-            );
-        }
+        let _ = rspice_app_services::workbench::lifecycle::project_lifecycle::keep_results_before_leaving(
+            &mut self.state,
+        );
 
         log::info!("application exit requested — closing viewport");
-        self.state.shell.exit_reviewed = true;
+        self.state.shell.exit_answered = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         self.state.shell.exit_requested = false;
     }
@@ -1428,7 +1433,7 @@ mod tests {
         app.state.workbench.confirmation_dialog.pending_action = None;
         app.state.shell.exit_requested = true;
         app.process_exit_request(&ctx);
-        assert!(app.state.shell.exit_reviewed);
+        assert!(app.state.shell.exit_answered);
         close_frame(&ctx, &mut app);
         assert_eq!(
             app.state.workbench.confirmation_dialog.pending_action, None,

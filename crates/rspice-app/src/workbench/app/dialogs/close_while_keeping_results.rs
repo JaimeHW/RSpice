@@ -34,6 +34,15 @@ impl AppState {
         self.shell.closing_for_session_results |= held;
         held
     }
+
+    /// The close under way was called off: the session's results stop going into its folder,
+    /// and the next close asks about unsaved work again. Nothing the answer gave up is gone.
+    pub(crate) fn call_close_off(&mut self) {
+        self.shell.exit_answered = false;
+        if std::mem::take(&mut self.shell.closing_for_session_results) {
+            result_segments::stop_placing_session_segments();
+        }
+    }
 }
 
 impl RSpiceApp {
@@ -101,8 +110,7 @@ impl RSpiceApp {
                     result_segments::close_without_session_results();
                 }
                 DialogChoice::Ghost | DialogChoice::Cancelled => {
-                    self.state.shell.closing_for_session_results = false;
-                    result_segments::stop_placing_session_segments();
+                    self.state.call_close_off();
                 }
                 DialogChoice::Secondary | DialogChoice::None => {}
             }

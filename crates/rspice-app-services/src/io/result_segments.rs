@@ -141,7 +141,8 @@ thread_local! {
 }
 
 /// Make placements started on this thread wait to keep anything until they are cancelled, so a
-/// test cancels a copy before it ends however fast the volume is.
+/// test cancels a copy before it ends however fast the volume is. One that copies says so while
+/// it waits.
 #[cfg(any(test, feature = "test-support"))]
 pub fn hold_placements_for_tests(hold: bool) {
     HOLD.with(|cell| cell.set(hold));
@@ -214,6 +215,7 @@ impl SegmentPlacement {
         let spawned = std::thread::Builder::new()
             .name("rspice-keep-results".to_owned())
             .spawn(move || {
+                worker.copying.store(held && !ways.clone, Ordering::Relaxed);
                 while held && !worker.cancel.load(Ordering::Relaxed) {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }

@@ -189,9 +189,6 @@ pub struct ProjectAutosave {
     /// The last autosave could not be written: said when it starts, not at
     /// every interval it persists.
     failing: bool,
-    /// The application is closing after its unsaved work was saved or given
-    /// up, as File > Exit asks; closing the window does not ask.
-    exit_reviewed: bool,
     /// The search for recovered work an open or a start began.
     search: Option<Slot<Result<Option<RecoveredWork>, String>>>,
     /// Recovered work found for the open project, for the dialog to offer.
@@ -529,20 +526,15 @@ fn remove_autosaves(written: Vec<ProjectCheckpointSummary>) {
     }
 }
 
-/// The exit was asked for and its unsaved work saved or given up.
-pub fn note_reviewed_exit(platform: &mut PlatformState) {
-    platform.project_autosave.exit_reviewed = true;
-}
-
 /// The application is closing. Unsaved work a closed window leaves is
 /// written as an autosave, which the next start offers back with its time;
-/// the session keeps none of it. Work saved or given up at File > Exit takes
-/// the autosaves this process wrote with it. Written here, on the way out,
-/// since no frame follows.
+/// the session keeps none of it. Where the close was `answered`, its work
+/// was saved or given up, and takes the autosaves this process wrote with
+/// it. Written here, on the way out, since no frame follows.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn at_exit(state: &mut dyn LifecycleSourceMut) {
+pub fn at_exit(state: &mut dyn LifecycleSourceMut, answered: bool) {
     let parts = &mut state.lifecycle_parts();
-    if parts.platform.project_autosave.exit_reviewed || !autosaved_work(parts) {
+    if answered || !autosaved_work(parts) {
         remove_own_autosaves(parts.platform);
         return;
     }
