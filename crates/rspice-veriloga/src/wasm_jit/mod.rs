@@ -4508,29 +4508,70 @@ endmodule
     #[test]
     fn wasm_tangent_products_reach_the_active_measurement_tape() {
         use super::abi::FRAME_RESULT_OFFSET;
-        use crate::small_signal::{Cut, Replay, Seed};
+        use crate::small_signal::{
+            Replay, Run, Seed, SmallSignalDynamics, SmallSignalModel, Transfer,
+        };
 
         let source = "module product(p); inout p; electrical p; real x;
-            analog begin x=V(p)+ddt(V(p)); I(p)<+ddx(x*x,V(p)); end endmodule";
+            analog begin x=V(p)+ddt(V(p)); I(p)<+ddx(ddx(tanh(x),V(p)),V(p)); end endmodule";
+        let model = VerilogACompiler::new(CompilerOptions::default())
+            .compile(source)
+            .unwrap();
+        let probe = crate::ir::cut_probe_slot(&model.variable_names).unwrap();
+        let bias = 0.75_f64;
+        let square = bias.tanh().powi(2);
+        let third = 2. * (1. - square) * (3. * square - 1.);
         for postfix in [false, true] {
             let mut h = FusedKernelHarness::for_source_with_plan(source, "product", postfix);
             h.reset();
+            h.write_f64(FusedKernelHarness::VOLTAGES as usize, bias);
             let jacobian = h.jacobian_export(0, 0);
-            let ctx = h.store.data_mut().context_mut();
-            ctx.analysis_type = 1;
-            ctx.small_signal_tape = Some(Replay::default().begin(Seed::Zero));
-            h.call_assignments();
-            h.call_prelude();
-            assert_eq!(h.call(&jacobian), 0);
-            let tape = h.store.data().context().small_signal_tape.as_ref().unwrap();
+            h.store.data_mut().context_mut().analysis_type = 1;
+            let mut replay = Replay::default();
+            let mut run = |seed| {
+                let isolate = !matches!(seed, Seed::Zero);
+                h.write_f64(
+                    FusedKernelHarness::VARIABLES as usize + 8 * probe,
+                    f64::from(isolate),
+                );
+                h.store.data_mut().context_mut().small_signal_tape = Some(replay.begin(seed));
+                h.call_assignments();
+                h.call_prelude();
+                assert_eq!(h.call(&jacobian), 0);
+                let mut tape = *h
+                    .store
+                    .data_mut()
+                    .context_mut()
+                    .small_signal_tape
+                    .take()
+                    .unwrap();
+                replay.finish(&mut tape);
+                assert!(tape.error.is_none(), "{:?}", tape.error);
+                Ok(Run {
+                    tape,
+                    entries: vec![h.read_f64(FRAME_RESULT_OFFSET as usize)],
+                    probe_origin: None,
+                })
+            };
+            let mut base = run(Seed::Zero).unwrap();
+            base.probe_origin = Some(Box::new(run(Seed::Isolated).unwrap()));
+            let dynamics =
+                SmallSignalDynamics::measure(&base, run, |cut| Transfer::freeze(cut, &[], &[]))
+                    .unwrap();
+            let model = SmallSignalModel::assemble(vec![(0, 0)], base.entries, dynamics).unwrap();
+            // At unit angular frequency the third derivative is multiplied
+            // by (1+j)^3. Recomputing the tanh scale loses one factor.
+            let mut y = (0., 0.);
+            model
+                .stamp(1. / std::f64::consts::TAU, |_, _, g, b| {
+                    y.0 += g;
+                    y.1 += b;
+                })
+                .unwrap();
             assert!(
-                tape.cuts
-                    .iter()
-                    .any(|(cut, _)| matches!(cut, Cut::Product(_)))
+                (y.0 + 2. * third).abs() < 1e-12 && (y.1 - 2. * third).abs() < 1e-12,
+                "postfix={postfix}: {y:?}"
             );
-            // Both affine inputs have a unit direct derivative. The zero
-            // run still owns the static term of 2*(1+s)^2.
-            assert_eq!(h.read_f64(FRAME_RESULT_OFFSET as usize), 2.);
         }
     }
 
