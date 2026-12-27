@@ -67,6 +67,8 @@ pub(crate) mod session {
     pub(crate) mod deck_transactions;
     pub(crate) mod project_transactions;
 }
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod session_end;
 pub(crate) mod shell_host;
 pub(crate) mod slots;
 pub(crate) mod state;

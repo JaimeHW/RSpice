@@ -126,7 +126,7 @@ lopdf = { version = "0.48", default-features = false }
 # not currently publish its AccessKit tree to the DOM.
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "persistence", "accesskit", "links"] }
 
-# No RSpice source names `winit`; this edge exists only to turn on winit's
+# This edge exists to turn on winit's
 # default features, which `eframe` above cannot reach: it is taken with
 # `default-features = false`, and its only route to `winit/default` is its own
 # `default` feature, which would also drag in `web_screen_reader` and the font
@@ -165,10 +165,16 @@ windows-sys = { version = "0.101", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_Shutdown",
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The request to end that a session sends its processes when it ends.
+[target.'cfg(unix)'.dependencies]
+ctrlc = { version = "3.4", features = ["termination"] }
 
 [target.'cfg(windows)'.build-dependencies]
 # Embeds assets/brand/rspice.ico as the Windows .exe icon resource so

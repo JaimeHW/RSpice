@@ -46,6 +46,14 @@ struct WindowEntry {
     opened_again: bool,
 }
 
+impl Shared {
+    fn has_run_a_while(&mut self, id: Uuid) {
+        for window in &mut self.windows {
+            window.opened_again &= window.id != id;
+        }
+    }
+}
+
 /// A change is made again when another window wrote the record meanwhile.
 type Change = Box<dyn Fn(&mut Shared) + Send>;
 
@@ -189,6 +197,29 @@ impl OpenWindow {
     /// second such end leaves closed.
     pub fn opening_again(&self, opening: bool) {
         lock(&self.recorded).opening_again = opening;
+    }
+
+    /// RSpice has run for a while with the project it opened again, so that
+    /// is not what ended it: the next start opens it again as well.
+    pub fn has_run_a_while(&self) {
+        let mut recorded = lock(&self.recorded);
+        if std::mem::take(&mut recorded.opened_again) {
+            let id = self.id;
+            self.send(Box::new(move |shared| shared.has_run_a_while(id)));
+        }
+    }
+
+    /// The computer shuts down or its user logs off, which may end RSpice
+    /// once this returns: the next start opens the project again. Written
+    /// before this returns.
+    pub fn session_ends(&self) {
+        lock(&self.recorded).opened_again = false;
+        let id = self.id;
+        if let Err(error) = change(&self.folder.join(RECORD), &|shared| {
+            shared.has_run_a_while(id);
+        }) {
+            log::warn!("the end of the session could not be recorded: {error}");
+        }
     }
 
     /// The window closes: take its entry out and leave what it could not

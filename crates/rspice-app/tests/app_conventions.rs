@@ -570,6 +570,9 @@ const WORKBENCH_LAYERS: &[&str] = &[
     // The application root. Everything above operates on it; everything below
     // is operated on by it.
     "app",
+    // The computer's shutdown and log off, which reach the application root
+    // from outside its frames.
+    "session_end",
     // Workflows that mutate application state.
     "workflows/foreign_schematic_workflow",
     "workflows/file_actions",

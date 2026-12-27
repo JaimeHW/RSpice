@@ -151,7 +151,7 @@ fn main() {
         Box::new(|cc| {
             #[cfg(target_os = "macos")]
             quit_through_the_window_close(cc);
-            Ok(Box::new(rspice_app::RSpiceApp::new(cc)))
+            Ok(rspice_app::hosted(cc))
         }),
     ) {
         log::error!("Failed to launch RSpice: {}", e);

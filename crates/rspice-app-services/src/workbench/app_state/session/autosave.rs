@@ -535,6 +535,9 @@ fn note_autosave_result(parts: &mut LifecycleParts<'_>, result: Result<AutosaveW
             #[cfg(not(target_arch = "wasm32"))]
             {
                 autosave.writer = written.writer;
+                if let Some(window) = &parts.platform.open_window {
+                    window.has_run_a_while();
+                }
             }
             let newly_gone = written.file_gone && !autosave.file_gone;
             autosave.file_gone = written.file_gone;
@@ -620,21 +623,7 @@ pub fn at_exit(state: &mut dyn LifecycleSourceMut, answered: bool) {
         remove_own_autosaves(parts.platform);
         return;
     }
-    let autosave = &parts.platform.project_autosave;
-    if !autosave.written.is_empty()
-        && autosave.written_stamp.as_ref() == Some(&project_lifecycle::working_stamp(&*parts))
-        && autosave.written_model_edit == model_edit_stamp(parts.model)
-    {
-        // The newest autosave already holds the work: it is kept for the
-        // next start as it is.
-        parts.platform.project_autosave.let_go();
-        return;
-    }
-    // Where this fails, the last autosave written on time is what the next
-    // start offers.
-    if let Err(error) =
-        capture_autosave(parts).and_then(project_checkpoint::CheckpointCapture::publish)
-    {
+    if let Err(error) = write_here(parts) {
         log::warn!("the unsaved work was not autosaved at exit: {error}");
         parts.platform.not_kept.push(format!(
             "The unsaved work in {} could not be autosaved: {error}.",
@@ -642,6 +631,58 @@ pub fn at_exit(state: &mut dyn LifecycleSourceMut, answered: bool) {
         ));
     }
     parts.platform.project_autosave.let_go();
+}
+
+/// The computer shuts down or its user logs off, which may end RSpice at any
+/// moment, or not at all when the user goes back: the unsaved work is written
+/// as an autosave before this returns, and stays this window's.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn at_session_end(state: &mut dyn LifecycleSourceMut) {
+    let parts = &mut state.lifecycle_parts();
+    // One being written now holds the work as it was a moment ago, and is
+    // replaced by this one once it is done.
+    let until = Instant::now() + std::time::Duration::from_secs(1);
+    while parts.platform.project_autosave.writing.is_some() && Instant::now() < until {
+        if !take_written_autosave(parts) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    if autosaved_work(parts)
+        && let Err(error) = write_here(parts)
+    {
+        note_autosave_result(parts, Err(error));
+    }
+}
+
+/// Write the unsaved work as an autosave on this thread, unless the newest
+/// one holds it as it stands. Where this fails, the last autosave written on
+/// time is what the next start offers.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_here(parts: &mut LifecycleParts<'_>) -> Result<(), String> {
+    let stamp = project_lifecycle::working_stamp(&*parts);
+    let model_edit = model_edit_stamp(parts.model);
+    let autosave = &parts.platform.project_autosave;
+    if !autosave.written.is_empty()
+        && autosave.written_stamp.as_ref() == Some(&stamp)
+        && autosave.written_model_edit == model_edit
+    {
+        return Ok(());
+    }
+    let created =
+        capture_autosave(parts).and_then(project_checkpoint::CheckpointCapture::publish)?;
+    let autosave = &mut parts.platform.project_autosave;
+    autosave.writing_stamp = Some(stamp);
+    autosave.writing_model_edit = model_edit;
+    note_autosave_result(
+        parts,
+        Ok(AutosaveWritten {
+            summary: created.summary,
+            runs_given_up: false,
+            writer: created.writer,
+            file_gone: created.file_gone,
+        }),
+    );
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

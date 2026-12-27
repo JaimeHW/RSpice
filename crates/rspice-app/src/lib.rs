@@ -72,6 +72,11 @@ pub use workbench::app_state::session::session_store::{
     autosave_named_by_session, read_browser_session,
 };
 
+/// The application as the desktop runs it, which also keeps its work when the
+/// computer's session ends.
+#[cfg(not(target_arch = "wasm32"))]
+pub use workbench::session_end::hosted;
+
 /// The desktop binary's logger: stderr as before, plus the running analysis's
 /// own Console log.
 #[cfg(not(target_arch = "wasm32"))]

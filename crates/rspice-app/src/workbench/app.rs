@@ -1138,12 +1138,50 @@ impl RSpiceApp {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(window) = &self.state.platform.open_window {
             let file = window.session_file();
-            self.state.keep_session(|text| {
+            self.state.keep_session(true, |text| {
                 rspice_app_services::io::durable_file::atomic_write_bytes(&file, text.as_bytes())
             });
             return;
         }
         self.state.store_session(storage);
+    }
+
+    /// The computer shuts down or its user logs off, which may end RSpice
+    /// without another frame: write the unsaved work as an autosave, and the
+    /// layout, before this returns. The next start opens the project from its
+    /// file, which has its runs, so none are copied here. Returns why RSpice
+    /// would ask before it closes, for the system to show.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn keep_for_session_end(&mut self) -> Option<String> {
+        use rspice_app_services::io::durable_file::atomic_write_bytes;
+
+        self.state.preferences_file_parts().flush_preferences_file();
+        self.state.sync_active_schematic_to_workspace();
+        rspice_app_services::workbench::app_state::session::autosave::at_session_end(
+            &mut self.state,
+        );
+        if let Some(window) = self.state.platform.open_window.clone() {
+            if should_persist_application_state(&self.state) {
+                self.state.keep_session(false, |text| {
+                    atomic_write_bytes(&window.session_file(), text.as_bytes())
+                });
+            }
+            window.session_ends();
+        }
+        // RSpice may go on, and its close keeps all this again.
+        self.state.platform.not_kept.clear();
+        let unsaved = self.state.file_changes()
+            || rspice_app_workbench::workbench::framework::feature::ModelsPort::has_unsaved_authoring_changes(
+                &*self.state.models,
+            );
+        let simulation = &self.state.model.simulation;
+        if unsaved {
+            Some("RSpice has unsaved changes.".to_owned())
+        } else if simulation.execution.has_active_execution() {
+            Some("RSpice is running a simulation.".to_owned())
+        } else {
+            None
+        }
     }
 
     /// The open project's autosave, written off the frame at the autosave

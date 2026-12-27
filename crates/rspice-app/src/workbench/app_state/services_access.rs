@@ -506,7 +506,7 @@ fn restore_project_structure(
 impl AppState {
     /// Save the session under eframe's application key.
     pub(crate) fn store_session(&mut self, storage: &mut dyn eframe::Storage) {
-        self.keep_session(|text| {
+        self.keep_session(true, |text| {
             storage.set_string(eframe::APP_KEY, text);
             Ok(())
         });
@@ -514,7 +514,13 @@ impl AppState {
 
     /// Save the session with `write`, as the desktop keeps it when the
     /// application closes. What cannot be kept is noted for the next start.
-    pub(crate) fn keep_session(&mut self, write: impl FnOnce(String) -> std::io::Result<()>) {
+    /// Without `with_runs` it is kept without its runs, whose results may take
+    /// long to copy.
+    pub(crate) fn keep_session(
+        &mut self,
+        with_runs: bool,
+        write: impl FnOnce(String) -> std::io::Result<()>,
+    ) {
         // A stored run's results are kept in the session's own folder first: the session names
         // them, and this process's store is gone by the next launch. Without them the session
         // is kept without its runs.
@@ -528,8 +534,8 @@ impl AppState {
             &self.model.workspace.content.visualization_documents,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let results_kept =
-            rspice_app_services::io::result_segments::keep_session_segments(segments.clone())
+        let results_kept = with_runs
+            && rspice_app_services::io::result_segments::keep_session_segments(segments.clone())
                 .inspect_err(|error| {
                     log::warn!("the session keeps no runs: {error}");
                     self.platform.not_kept.push(format!(
@@ -538,7 +544,7 @@ impl AppState {
                 })
                 .is_ok();
         #[cfg(target_arch = "wasm32")]
-        let results_kept = true;
+        let results_kept = with_runs;
         let encoded = if results_kept {
             serde_json::to_string(&*self)
         } else {
