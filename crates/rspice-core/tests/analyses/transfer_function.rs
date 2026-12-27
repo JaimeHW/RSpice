@@ -261,6 +261,36 @@ fn tf_current_probe_impedance_matches_ngspice_branch_rules() {
     assert_close(result.output_impedance, 1000.0, "active output impedance");
 }
 
+/// The operating point keeps the value of an integral, so its slope does
+/// too: whatever is not behind the integral has the gain it has without it.
+#[test]
+fn tf_and_dc_sensitivity_keep_the_value_of_an_integral() {
+    let deck = |source: &str| {
+        Netlist::parse(&format!(
+            "a divider beside an integral\n\
+            V1 a 0 1\nR1 a b 1\nR2 b 0 1\n{source}\nR3 c 0 1k\n.end\n"
+        ))
+        .unwrap()
+    };
+    let engine = Engine::new(SimulationConfig::default());
+    for (source, output, expected) in [
+        ("B1 c 0 V=idt(V(a)-1)", "b", [0.5, 2.0, 0.5]),
+        ("B1 c 0 V=3*V(b)+idt(V(a)-1)", "c", [1.5, 2.0, 0.0]),
+        ("B1 0 c I=2m*V(b)+idt(V(a)-1)", "c", [1.0, 2.0, 1000.0]),
+    ] {
+        let result = engine
+            .run_transfer_function_with_abort(&deck(source), output, None, false, "v1", &NoAbort)
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_close(result.gain, expected[0], source);
+        assert_close(result.input_impedance, expected[1], source);
+        assert_close(result.output_impedance, expected[2], source);
+    }
+    let beside = deck("B1 c 0 V=idt(V(a)-1)");
+    let slopes = engine.run_sensitivity_linearized(&beside, 2, None).unwrap();
+    assert_close(slopes.output_value, 0.5, "V(b)");
+    assert_close(slopes.get("R1").unwrap().absolute, -0.25, "dV(b)/dR1");
+}
+
 #[test]
 fn tf_ground_only_probe_has_zero_response() {
     let netlist = Netlist::parse("ground-only transfer\nIin 0 0 0\n.end\n").unwrap();

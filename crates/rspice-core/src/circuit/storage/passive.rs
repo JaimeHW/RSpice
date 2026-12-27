@@ -987,6 +987,13 @@ pub struct Capacitors {
     /// Zero-based matrix rows and equation scales of physical small-signal
     /// currents for ill-conditioned links. Empty on ordinary circuits.
     pub(crate) ac_current_rows: Vec<Option<(usize, Value)>>,
+    /// The capacitors, in rising order, whose voltage is the value of an
+    /// integral. Every DC solution keeps it, in every dialect, through the
+    /// capacitor's IC branch.
+    pub(crate) held_states: Vec<usize>,
+    /// Whether the small-signal matrix keeps those values at zero frequency
+    /// too, as the operating point it is the slope of does.
+    pub(crate) holds_states_at_dc: bool,
     /// The voltages independent sources prescribe across capacitors, whose
     /// companions then difference only the rest: set on an event-shooting
     /// traversal's circuit alone.
@@ -2094,6 +2101,12 @@ impl Capacitors {
                 *current = self.ac_lead_current(index, solution, omega);
             }
         }
+    }
+
+    /// Whether the small-signal matrix at `omega` keeps the voltage of the
+    /// capacitor at `index` in place of its admittance.
+    pub(crate) fn is_held_at(&self, index: usize, omega: Value) -> bool {
+        omega == 0.0 && self.holds_states_at_dc && self.held_states.binary_search(&index).is_ok()
     }
 
     pub(crate) fn ac_current_row(&self, index: usize) -> Option<(usize, Value)> {

@@ -653,7 +653,7 @@ impl Engine {
             )?
         } else {
             let mut prepared = self.prepare_dc_sensitivity_circuit(netlist, circuit, abort)?;
-            prepared.circuit.keep_gshunt_in_dc_linearization();
+            prepared.circuit.linearize_the_operating_point();
             prepared
         };
         let circuit = &prepared.circuit;

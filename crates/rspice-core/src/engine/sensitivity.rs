@@ -411,7 +411,7 @@ impl Engine {
             super::small_signal_bias::BiasSource::OperatingPoint,
             abort,
         )?;
-        circuit.keep_gshunt_in_dc_linearization();
+        circuit.linearize_the_operating_point();
         progress.report(0.6)?;
         let derivatives = progress.stage(0.6, 0.95);
         let abort: &dyn AbortSignal = &derivatives;

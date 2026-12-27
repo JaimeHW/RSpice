@@ -355,10 +355,12 @@ impl CircuitData {
     }
 
     /// An analysis that linearizes the DC solution itself keeps
-    /// `.OPTIONS GSHUNT` in its small-signal matrix, so its answer is the
-    /// slope of the operating point it was taken at.
-    pub(crate) fn keep_gshunt_in_dc_linearization(&mut self) {
+    /// `.OPTIONS GSHUNT` and the value of every integral in its small-signal
+    /// matrix, so its answer is the slope of the operating point it was
+    /// taken at.
+    pub(crate) fn linearize_the_operating_point(&mut self) {
         self.large_signal_shunt_conductance = 0.0;
+        self.capacitors.holds_states_at_dc = true;
     }
 
     /// Make the small-signal matrix the derivative of the equations a

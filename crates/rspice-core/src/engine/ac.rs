@@ -2615,6 +2615,9 @@ impl Engine {
         // expression-valued devices also carry their bias-dependent external
         // charge derivatives.
         for (i, stamp) in circuit.capacitors.stamps.iter().enumerate() {
+            if circuit.capacitors.is_held_at(i, omega) {
+                continue;
+            }
             if circuit.capacitors.value_expression(i).is_some() {
                 for &(column, dqdx) in &circuit.capacitors.small_signal_charge_partials[i] {
                     let omega_dqdx = omega * dqdx;
@@ -2671,10 +2674,20 @@ impl Engine {
         // small-signal lead-current observation equation. Its unit diagonal
         // combines with the -jωC/+jωC branch-row terms stamped above.
         for (i, &branch) in circuit.capacitors.ic_branch_indices.iter().enumerate() {
-            if let Some(ordinal) = branch
-                && circuit.capacitors.ac_current_row(i).is_none()
-            {
-                let row = circuit.get_branch_matrix_index(ordinal) - 1;
+            let Some(ordinal) = branch else {
+                continue;
+            };
+            let row = circuit.get_branch_matrix_index(ordinal) - 1;
+            if circuit.capacitors.is_held_at(i, omega) {
+                // V(p) - V(n) stays, and the branch carries what that takes.
+                let stamp = &circuit.capacitors.stamps[i];
+                for (terminal, sign) in [(stamp.pp.row, 1.0), (stamp.nn.row, -1.0)] {
+                    if terminal > 0 {
+                        ac_matrix.add_real(row, terminal - 1, sign);
+                        ac_matrix.add_real(terminal - 1, row, sign);
+                    }
+                }
+            } else if circuit.capacitors.ac_current_row(i).is_none() {
                 ac_matrix.add_real(row, row, 1.0);
             }
         }

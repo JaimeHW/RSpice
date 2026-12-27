@@ -8561,6 +8561,10 @@ impl Engine {
                 } => {
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
+                    if element.holds_initial_condition() && initial_voltage.is_some() {
+                        let index = circuit.capacitors.len();
+                        circuit.capacitors.held_states.push(index);
+                    }
 
                     // Xyce permits an explicit capacitor value to be a
                     // solution-dependent expression (for example
