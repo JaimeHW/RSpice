@@ -363,6 +363,38 @@ fn keep_segments_now_in(segments: Vec<StoredSegment>, folder: PathBuf) -> Result
         .map_err(|error| format!("the results could not be kept beside the project: {error}"))
 }
 
+/// Keep `segments` beside `file`, which a copy of a project is about to be written to, then
+/// write it by `write`. A copy that is not written leaves none of the segments placed for it
+/// behind; what its folder held before stays.
+pub fn keep_segments_and_write<E>(
+    segments: Vec<StoredSegment>,
+    file: &Path,
+    not_kept: impl FnOnce(String) -> E,
+    write: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let folder = segment_folder(file);
+    let new = segments
+        .iter()
+        .map(|segment| folder.join(kept_segment_name(&segment.digest)))
+        .filter(|target| !target.exists())
+        .collect::<Vec<_>>();
+    let written = keep_segments_now(segments, file)
+        .map_err(not_kept)
+        .and_then(|()| write());
+    if written.is_err() {
+        for target in new {
+            let _ = std::fs::remove_file(target);
+        }
+        // Each folder made for the copy goes with its last file.
+        if std::fs::remove_dir(&folder).is_ok()
+            && let Some(results) = folder.parent()
+        {
+            let _ = std::fs::remove_dir(results);
+        }
+    }
+    written
+}
+
 /// The folder that holds every instance's session folder, beside the application's other local
 /// data.
 #[cfg(not(any(test, feature = "test-support")))]

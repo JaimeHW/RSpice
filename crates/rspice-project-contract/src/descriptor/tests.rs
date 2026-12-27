@@ -117,7 +117,7 @@ fn project_copy_has_independent_identity_without_rebinding_source() {
     let copy = source.fork_copy_at(PathBuf::from("copy.rspiceproj"));
 
     assert_ne!(copy.id(), source_id);
-    assert_eq!(copy.revision(), ObjectRevision::INITIAL);
+    assert_eq!(copy.revision(), source_revision);
     assert_eq!(copy.name(), source.name());
     assert_eq!(copy.path.as_deref(), Some(Path::new("copy.rspiceproj")));
     assert_eq!(source.id(), source_id);

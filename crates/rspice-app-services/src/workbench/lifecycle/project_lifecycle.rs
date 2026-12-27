@@ -1281,11 +1281,15 @@ fn keep_result_segments(
     file: &rspice_project::ProjectFile,
     path: &Path,
 ) -> Result<(), ProjectLifecycleError> {
-    crate::io::result_segments::keep_segments_now(file_segments(file), path).map_err(|error| {
-        ProjectLifecycleError::Persistence(rspice_project::persistence::PersistenceError::Platform(
-            error,
-        ))
-    })
+    crate::io::result_segments::keep_segments_now(file_segments(file), path)
+        .map_err(results_not_kept)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn results_not_kept(error: String) -> ProjectLifecycleError {
+    ProjectLifecycleError::Persistence(rspice_project::persistence::PersistenceError::Platform(
+        error,
+    ))
 }
 
 /// What a save does once the results it names are kept beside its file.
@@ -1492,8 +1496,12 @@ pub fn save_project_copy_native(
             .workspace
             .project_sources
             .rebase_files(folders.0.as_deref(), folders.1.as_deref());
-        keep_result_segments(&copy.file, path)?;
-        destination.publish(&persistence::NativeStorage, copy.file)
+        crate::io::result_segments::keep_segments_and_write(
+            file_segments(&copy.file),
+            path,
+            results_not_kept,
+            || Ok(destination.publish(&persistence::NativeStorage, copy.file)?),
+        )
     })();
     state
         .platform

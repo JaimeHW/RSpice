@@ -804,15 +804,18 @@ pub fn publish_recovery_copy(
         return Err("recovery copies never overwrite an existing file".to_owned());
     }
     // The copy reads its results from beside it, as a saved project does.
-    crate::io::result_segments::keep_segments_now(
+    crate::io::result_segments::keep_segments_and_write(
         crate::io::result_segments::file_segments(
             &project.file.simulation_results,
             &project.file.workspace.visualization_documents,
         ),
         destination,
-    )?;
-    crate::io::durable_file::compare_exchange_bytes(destination, expected, &bytes)
-        .map_err(|error| format!("recovery copy publication failed: {error}"))
+        |error| error,
+        || {
+            crate::io::durable_file::compare_exchange_bytes(destination, expected, &bytes)
+                .map_err(|error| format!("recovery copy publication failed: {error}"))
+        },
+    )
 }
 
 fn validate_snapshot_bytes(
@@ -2520,7 +2523,7 @@ mod tests {
         publish_recovery_copy(&listed.checkpoints[0], &destination).expect("copy publishes");
         let copy = crate::io::load_project_file(&destination).expect("copy loads");
         assert_ne!(copy.file.workspace.project.id(), source_id);
-        assert_eq!(copy.file.workspace.project.revision().get(), 1);
+        assert_eq!(copy.file.workspace.project.revision(), source_revision);
 
         std::fs::write(&destination, b"external bytes").expect("replace fixture copy");
         assert!(publish_recovery_copy(&listed.checkpoints[0], &destination).is_err());

@@ -271,6 +271,100 @@ fn a_drawing_of_two_sheets_edited_and_run_is_saved_with_its_run() {
     remove(&path);
 }
 
+/// A project changed since it was made and holding a run is copied with the
+/// run: by Save a copy, in the browser's copy, and as a checkpoint saved as a
+/// new project. A copy whose file is not written leaves no results behind.
+#[test]
+fn a_project_with_a_run_is_copied_and_restored_with_the_run() {
+    use rspice_app_services::io::result_segments::{file_segments, keep_segments_and_write};
+    use rspice_app_services::workbench::lifecycle::project_checkpoint::{
+        ProjectCheckpointReason, create, publish_recovery_copy,
+    };
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::save_project_copy_native;
+    use rspice_project::lifecycle::{ProjectLifecycle, StagedBrowserSave};
+
+    let (mut user, path) = saved_example("run-results-copied");
+    let folder = path.parent().expect("the project's folder").to_path_buf();
+    user.app
+        .state
+        .model
+        .workspace
+        .content
+        .project
+        .rename("RC Filter B")
+        .expect("a valid name");
+    run(&mut user);
+    user.app.execute_command_key(ids::SAVE);
+    user.wait_for("the save", |app| app.state.platform.results_save.is_none());
+    written(&mut user);
+    let ran = run_ids(&user.app);
+    assert_eq!(ran.len(), 1);
+
+    let copy = folder.join("copy").join("Copy.rspiceproj");
+    std::fs::create_dir_all(copy.parent().expect("a folder")).expect("the folder is made");
+    save_project_copy_native(&mut user.app.state, &copy).expect("the copy is written");
+    let copied = reopened(&copy);
+    assert_eq!(run_ids(&copied), ran, "the copy holds the run");
+    assert_eq!(
+        copied.state.model.simulation.retained.runs[0].unread_results(),
+        None,
+        "and its results"
+    );
+    assert_ne!(
+        copied.state.model.workspace.content.project.id(),
+        user.app.state.model.workspace.content.project.id(),
+        "and is a project of its own"
+    );
+
+    let checkpoint = create(
+        &mut user.app.state,
+        ProjectCheckpointReason::LibraryDeletion,
+    )
+    .expect("the checkpoint is written");
+    let restored = folder.join("Restored.rspiceproj");
+    publish_recovery_copy(&checkpoint, &restored).expect("the checkpoint is saved");
+    assert_eq!(
+        run_ids(&reopened(&restored)),
+        ran,
+        "the project restored from a checkpoint holds the run"
+    );
+
+    let file = rspice_app_services::io::load_project_file(&path)
+        .expect("the saved project is read")
+        .file;
+    let mut lifecycle = ProjectLifecycle::default();
+    let transaction = lifecycle.begin_save().expect("a save begins");
+    let context =
+        lifecycle.browser_operation_context(&file.workspace.project.id().to_string(), None);
+    let segments = file_segments(
+        &file.simulation_results,
+        &file.workspace.visualization_documents,
+    );
+    assert!(!segments.is_empty(), "the run keeps its results in files");
+    StagedBrowserSave::new(transaction, context, file, true, "copy.rspiceproj")
+        .expect("the browser's copy is made");
+
+    let refused = folder.join("refused").join("Refused.rspiceproj");
+    std::fs::create_dir_all(refused.parent().expect("a folder")).expect("the folder is made");
+    assert_eq!(
+        keep_segments_and_write(
+            segments,
+            &refused,
+            |error| error,
+            || Err("the disk is full".to_owned())
+        ),
+        Err("the disk is full".to_owned())
+    );
+    assert_eq!(
+        std::fs::read_dir(refused.parent().expect("a folder"))
+            .expect("the folder is read")
+            .count(),
+        0,
+        "nothing is left of a copy that was not written"
+    );
+    remove(&path);
+}
+
 /// Save while the run's results are still being placed beside the file, as
 /// they are written, is the save the reader asked for: it stops that write
 /// and writes the edit and the run together.

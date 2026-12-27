@@ -573,14 +573,14 @@ impl ProjectDescriptor {
     /// Create the descriptor for an independent project copy.
     ///
     /// A project copy is not a rename or move of the source project: it owns
-    /// a fresh stable identity and starts a new revision history at the
-    /// selected location.  The receiver is borrowed, so this operation cannot
+    /// a fresh stable identity at the selected location. It goes on from the
+    /// source's revision, because the runs copied with it name the revision
+    /// they were made at. The receiver is borrowed, so this operation cannot
     /// accidentally rebind or otherwise mutate the source project.
     #[must_use]
     pub fn fork_copy_at(&self, path: PathBuf) -> Self {
         let mut copy = self.clone();
         copy.id = ProjectId::new();
-        copy.revision = ObjectRevision::INITIAL;
         copy.path = Some(path);
         copy
     }
