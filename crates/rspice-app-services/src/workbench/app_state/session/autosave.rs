@@ -631,6 +631,11 @@ pub fn recovered_work_kept(platform: &mut PlatformState, autosave: ProjectCheckp
     }
 }
 
+/// Delete the autosave of recovered work the reader gave up.
+pub fn discard_recovered_work(found: RecoveredWork) {
+    remove_autosaves(vec![found.autosave]);
+}
+
 /// Look for recovered work for the project just opened, reopened at start or
 /// taken for writing, on a background thread: the newest autosave a session
 /// that has ended made over the design the file holds, when it holds
@@ -941,10 +946,13 @@ pub enum RecoveredWorkAnswer {
     /// Keep the saved project open; the autosave is kept until the next
     /// save.
     OpenSaved(RecoveredWork),
+    /// Keep the saved project open and delete the autosave.
+    Discard(RecoveredWork),
 }
 
 /// Ask once what to do with recovered work, with what it changes listed:
-/// keep it or open the saved project. Esc opens the saved project.
+/// keep it, open the saved project, or discard it for good. Esc opens the
+/// saved project.
 pub fn recovered_work_dialog(
     platform: &mut PlatformState,
     ctx: &Context,
@@ -960,7 +968,9 @@ pub fn recovered_work_dialog(
     let choice = Dialog::new("Recover unsaved changes?", "Keep the recovered changes")
         .description(&sentence)
         .size(DialogSize::Transaction)
-        .secondary("Open the saved project")
+        .secondary("Discard the recovered changes")
+        .secondary_leading()
+        .ghost("Open the saved project")
         .hint("Esc opens the saved project; the recovered changes are kept until you save.")
         .show(ctx, |ui| {
             let c = Tokens::get(ui.ctx()).color;
@@ -985,9 +995,8 @@ pub fn recovered_work_dialog(
     let answer = match choice {
         DialogChoice::None => return None,
         DialogChoice::Primary => RecoveredWorkAnswer::Keep,
-        DialogChoice::Secondary | DialogChoice::Ghost | DialogChoice::Cancelled => {
-            RecoveredWorkAnswer::OpenSaved
-        }
+        DialogChoice::Secondary => RecoveredWorkAnswer::Discard,
+        DialogChoice::Ghost | DialogChoice::Cancelled => RecoveredWorkAnswer::OpenSaved,
     };
     platform.project_autosave.offer.take().map(answer)
 }

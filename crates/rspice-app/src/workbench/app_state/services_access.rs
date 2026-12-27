@@ -749,7 +749,7 @@ pub(crate) fn settle_restart_offer(state: &mut AppState) {
 
 /// The recovered-work question an open or a start raised: Keep puts the
 /// autosave back in the open project as unsaved changes; Open the saved
-/// project keeps it until the next save.
+/// project keeps it until the next save; Discard deletes it.
 pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Context) {
     use autosave::RecoveredWorkAnswer;
     let Some(answer) = autosave::recovered_work_dialog(&mut state.platform, ctx) else {
@@ -780,6 +780,11 @@ pub(crate) fn process_recovered_work_dialog(state: &mut AppState, ctx: &egui::Co
             "Opened the saved project. The recovered changes are kept as \u{201c}{}\u{201d} until you save.",
             found.autosave.title()
         )),
+        RecoveredWorkAnswer::Discard(found) => {
+            autosave::discard_recovered_work(found);
+            // Another window may have left work of its own.
+            autosave::start_recovered_work_search(&state.model, &mut state.platform, Some(ctx));
+        }
     }
 }
 

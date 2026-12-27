@@ -706,6 +706,23 @@ fn autosave_now(ctx: &egui::Context, app: &mut RSpiceApp) {
     });
 }
 
+/// Recovered changes the reader discards are gone: the project opens without
+/// the question from then on.
+#[test]
+fn discarded_recovered_changes_are_not_offered_again() {
+    let (folder, saved_parts) = crashed_session("autosave-discarded");
+    let (mut app, ctx, asked) = open_after_crash(&folder);
+    app_frame(
+        &ctx,
+        &mut app,
+        click_on(&asked, "Discard the recovered changes"),
+    );
+    assert_eq!(parts(&app), saved_parts);
+    assert_eq!(autosaves_beside(&folder.join(PROJECT)), 0);
+    searched(&ctx, &mut app);
+    assert!(app.state.platform.project_autosave.offer.is_none());
+}
+
 /// A run's results go into the project file as they arrive. The unsaved edits
 /// of a session that ends after that are still offered back: only a save of
 /// the design leaves its autosave behind.
