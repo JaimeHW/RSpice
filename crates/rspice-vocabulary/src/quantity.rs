@@ -14,8 +14,9 @@ mod standard_series;
 pub use axis_caption::axis_caption;
 pub use elapsed::format_elapsed;
 pub use engineering::{
-    EngineeringPrecision, format_engineering_display, format_engineering_display_with,
-    format_engineering_value, format_engineering_value_with, parse_engineering_value,
+    EngineeringPrecision, exact_engineering_value, format_engineering_display,
+    format_engineering_display_with, format_engineering_value, format_engineering_value_with,
+    parse_engineering_value,
 };
 pub use parse::{QuantityInputKind, UiNumberLocale, parse_ui_quantity};
 pub use preferences::{

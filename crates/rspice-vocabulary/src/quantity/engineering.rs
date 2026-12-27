@@ -290,6 +290,55 @@ pub fn format_engineering_value_with(value: f64, precision: EngineeringPrecision
     }
 }
 
+/// The shortest text of `value` in engineering notation that reads back as
+/// the same number: `4.7k`, `1.57542G`, `26.85`. This is the text a number is
+/// stored and written into a netlist in, where the formatters above round it
+/// for a reader.
+#[must_use]
+pub fn exact_engineering_value(value: f64) -> String {
+    let plain = value.to_string();
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if !value.is_finite() {
+        return plain;
+    }
+    // The shortest digits that name the double, and the decade of the first.
+    let scientific = format!("{value:e}");
+    let Some((digits, decade)) = scientific
+        .split_once('e')
+        .and_then(|(digits, decade)| Some((digits, decade.parse::<i32>().ok()?)))
+    else {
+        return plain;
+    };
+    let thousands = decade.div_euclid(3) * 3;
+    let suffix = match thousands {
+        -15 => "f",
+        -12 => "p",
+        -9 => "n",
+        -6 => "u",
+        -3 => "m",
+        0 => return plain,
+        3 => "k",
+        6 => "Meg",
+        9 => "G",
+        12 => "T",
+        _ => return scientific,
+    };
+    let (sign, digits) = match digits.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", digits),
+    };
+    let mut digits = digits.replace('.', "");
+    let whole = usize::try_from(decade - thousands).unwrap_or(0) + 1;
+    while digits.len() < whole {
+        digits.push('0');
+    }
+    let (whole, fraction) = digits.split_at(whole);
+    let point = if fraction.is_empty() { "" } else { "." };
+    format!("{sign}{whole}{point}{fraction}{suffix}")
+}
+
 /// One row per value: the adaptive form the schematic and netlist surfaces
 /// show, the three-decimal form the property editor shows, and the
 /// up-to-six-decimal form the PWL summary line shows.
@@ -334,7 +383,8 @@ pub(crate) const PRECISION_CHARACTERIZATION: &[(f64, &str, &str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        EngineeringPrecision, PRECISION_CHARACTERIZATION, format_engineering_value, format_engineering_value_with, parse_engineering_value,
+        EngineeringPrecision, PRECISION_CHARACTERIZATION, exact_engineering_value,
+        format_engineering_value, format_engineering_value_with, parse_engineering_value,
     };
 
     /// Zero sits on no decade, and an arithmetic `-0.0` is still zero. The
@@ -509,6 +559,37 @@ mod tests {
         assert_eq!(parse_engineering_value("1e-18").unwrap(), 1e-18);
         assert_eq!(format_engineering_value(1e-15), "1f", "femto still has one");
         assert_eq!(parse_engineering_value("1a").unwrap(), 1.0);
+    }
+
+    #[test]
+    fn an_exact_value_is_the_shortest_text_that_reads_back_as_it() {
+        for (value, text) in [
+            (0.0, "0"),
+            (3.3, "3.3"),
+            (47.0, "47"),
+            (4.7e3, "4.7k"),
+            (4700.5, "4.7005k"),
+            (1.575_42e9, "1.57542G"),
+            (13.567_89e6, "13.56789Meg"),
+            (100e-9, "100n"),
+            (2.2e-6, "2.2u"),
+            (-1.234_56e-3, "-1.23456m"),
+            (1e-18, "1e-18"),
+            (1e15, "1e15"),
+        ] {
+            assert_eq!(exact_engineering_value(value), text);
+        }
+        for exponent in -20..=16 {
+            for mantissa in [1.0, 1.234_567_890_123_456_7, 3.2, 9.999_999_999_999_998] {
+                let value: f64 = mantissa * 10_f64.powi(exponent);
+                let text = exact_engineering_value(value);
+                assert_eq!(
+                    parse_engineering_value(&text).map(f64::to_bits),
+                    Ok(value.to_bits()),
+                    "{value:e} was written {text}"
+                );
+            }
+        }
     }
 
     #[test]
