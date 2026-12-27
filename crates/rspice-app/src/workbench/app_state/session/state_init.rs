@@ -41,8 +41,11 @@ impl AppState {
         state.platform.recent_files = found.recent_files;
         state.platform.open_window = Some(window);
         state.platform.left_open = found.left_open;
-        for sentence in found.not_kept {
-            state.record(LogSeverity::Warning, LogSource::Studio, sentence);
+        if !found.not_kept.is_empty() {
+            state.model.report_warning(
+                "Not everything was kept when RSpice last closed",
+                found.not_kept.join(" "),
+            );
         }
         state
     }
