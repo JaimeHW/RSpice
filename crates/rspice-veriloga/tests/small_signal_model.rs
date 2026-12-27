@@ -395,6 +395,41 @@ fn jw(frequency: f64) -> Complex64 {
 }
 
 #[test]
+fn a_stamp_callback_can_evaluate_another_frequency_without_clobbering_the_outer_stamp() {
+    let fixture = Fixture::two_terminal("I(a,b)<+ddt(ddt(V(a,b)));");
+    let model = fixture
+        .device()
+        .try_small_signal_model(fixture.bias)
+        .unwrap();
+    let mut outer = Admittance::new();
+    model
+        .stamp(2.0, |row, col, re, im| {
+            let mut inner = Admittance::new();
+            model
+                .stamp(3.0, |i, j, g, b| {
+                    *inner.entry((i, j)).or_default() += Complex64::new(g, b);
+                })
+                .unwrap();
+            assert_close(
+                "inner",
+                3.0,
+                &inner,
+                &branch_admittance(jw(3.0) * jw(3.0)),
+                1e-12,
+            );
+            *outer.entry((row, col)).or_default() += Complex64::new(re, im);
+        })
+        .unwrap();
+    assert_close(
+        "outer",
+        2.0,
+        &outer,
+        &branch_admittance(jw(2.0) * jw(2.0)),
+        1e-12,
+    );
+}
+
+#[test]
 fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
     let frequencies = [1e9 / TAU, 2e9 / TAU];
     for (gain, coupling) in [

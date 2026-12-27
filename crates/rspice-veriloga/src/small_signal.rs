@@ -487,6 +487,19 @@ std::thread_local! {
     static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
 }
 
+impl Scratch {
+    fn with<T>(evaluate: impl FnOnce(&mut Self) -> T) -> T {
+        SCRATCH.with(|slot| {
+            // A stamp callback may itself evaluate a model. Only the nested
+            // evaluation needs private storage for its responses and entries.
+            match slot.try_borrow_mut() {
+                Ok(mut scratch) => evaluate(&mut scratch),
+                Err(_) => evaluate(&mut Self::default()),
+            }
+        })
+    }
+}
+
 /// One instance's small-signal admittance at one operating point.
 ///
 /// Built once per operating point by
@@ -578,7 +591,7 @@ impl SmallSignalModel {
         frequency_hz: f64,
         with: impl FnOnce(&[Complex64]) -> R,
     ) -> Result<R, VmError> {
-        SCRATCH.with_borrow_mut(|scratch| {
+        Scratch::with(|scratch| {
             let Scratch {
                 responses,
                 outputs,
