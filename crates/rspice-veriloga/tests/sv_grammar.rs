@@ -456,10 +456,10 @@ fn constructs_outside_the_subset_are_refused_by_name() {
         "package p;\n  export q::*;\nendpackage\nmodule m;\nendmodule\n",
     );
     assert!(export.message.contains("`export`"), "{}", export.message);
-    let outside = refusal("outside.sv", "module m;\n  bit l;\nendmodule\n");
+    let outside = refusal("outside.sv", "module m;\n  shortreal l;\nendmodule\n");
     assert_eq!(outside.code, "VA-PARSE-SV-OUTSIDE-SUBSET");
     assert!(
-        outside.message.contains("`bit`")
+        outside.message.contains("`shortreal`")
             && outside.message.contains("outside the RSpice SV-RNM subset"),
         "{}",
         outside.message
