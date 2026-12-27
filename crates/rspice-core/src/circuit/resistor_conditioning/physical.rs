@@ -8,6 +8,7 @@ pub(crate) struct DcLinkGroups {
     group: Vec<usize>,
     watched: Vec<bool>,
     abstol: Value,
+    audit_nodes: bool,
 }
 
 impl CircuitData {
@@ -88,6 +89,7 @@ impl CircuitData {
             group,
             watched,
             abstol,
+            audit_nodes: false,
         }
         .verify(self, x)
     }
@@ -146,6 +148,7 @@ impl CircuitData {
             watched: vec![false; group.len()],
             group,
             abstol,
+            audit_nodes: true,
         };
         for &i in &candidates {
             audit.watched[audit.group[r.stamps[i].pp.row]] = true;
@@ -162,20 +165,31 @@ impl CircuitData {
 }
 
 impl DcLinkGroups {
-    /// Sum only currents crossing each boundary. Dropping internal links
-    /// *before* accumulation avoids subtracting two large mutual stamps.
+    /// Keep external KCL free of any internal link cancellation. When
+    /// considering a retry, also test each node: a physical Newton load
+    /// can recover a source current exactly even while all the internal
+    /// drops round to zero. The group as a whole then balances.
     fn unbalanced(&self, c: &CircuitData, x: &[Value]) -> Result<Vec<bool>, SimulationError> {
-        let mut sums = vec![(0.0_f64, 0.0_f64, 0.0_f64); self.group.len()];
+        let zeros = || vec![(0.0_f64, 0.0_f64, 0.0_f64); self.group.len()];
+        let mut sums = zeros();
+        let mut nodes = self.audit_nodes.then(zeros);
+        let accumulate = |(sum, correction, scale): &mut (Value, Value, Value), i: Value| {
+            crate::numerics::compensated_add(sum, correction, i);
+            *scale += i.abs();
+        };
         let mut add = |p: usize, n: usize, current: Value| {
-            let (a, b) = (self.group[p], self.group[n]);
-            if a == b {
+            if p == n {
                 return;
             }
-            for (node, i) in [(a, current), (b, -current)] {
-                if self.watched[node] {
-                    let (sum, correction, scale) = &mut sums[node];
-                    crate::numerics::compensated_add(sum, correction, i);
-                    *scale += i.abs();
+            let (a, b) = (self.group[p], self.group[n]);
+            for (node, group, i) in [(p, a, current), (n, b, -current)] {
+                if self.watched[group] {
+                    if a != b {
+                        accumulate(&mut sums[group], i);
+                    }
+                    if let Some(nodes) = &mut nodes {
+                        accumulate(&mut nodes[node], i);
+                    }
                 }
             }
         };
@@ -184,7 +198,7 @@ impl DcLinkGroups {
         let r = &c.resistors;
         for (i, s) in r.stamps.iter().enumerate() {
             let (p, n) = (s.pp.row, s.nn.row);
-            if self.group[p] != self.group[n] {
+            if self.audit_nodes || self.group[p] != self.group[n] {
                 add(p, n, (voltage(p) - voltage(n)) * r.conductances[i]);
             }
         }
@@ -251,16 +265,21 @@ impl DcLinkGroups {
                 }
             }
         }
-        Ok(sums
+        let fails = |(sum, correction, scale): (Value, Value, Value)| {
+            let current = sum + correction;
+            !current.is_finite() || current.abs() > self.abstol + RELATIVE_CURRENT_ERROR * scale
+        };
+        let mut failures: Vec<_> = sums
             .iter()
             .zip(&self.watched)
-            .map(|(&(sum, correction, scale), &watched)| {
-                let current = sum + correction;
-                watched
-                    && (!current.is_finite()
-                        || current.abs() > self.abstol + RELATIVE_CURRENT_ERROR * scale)
-            })
-            .collect())
+            .map(|(&sum, &watched)| watched && fails(sum))
+            .collect();
+        if let Some(nodes) = nodes {
+            for (sum, &group) in nodes.into_iter().zip(&self.group) {
+                failures[group] |= self.watched[group] && fails(sum);
+            }
+        }
+        Ok(failures)
     }
 
     pub(crate) fn verify(&self, c: &CircuitData, x: &[Value]) -> Result<(), SimulationError> {

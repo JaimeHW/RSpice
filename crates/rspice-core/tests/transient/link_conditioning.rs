@@ -643,6 +643,25 @@ fn a_generated_common_mode_cannot_hide_behavioral_current_across_a_chain() {
 }
 
 #[test]
+fn a_circulating_load_is_visible_even_when_the_group_draws_no_current() {
+    // No net current crosses the group boundary. Each one-ohm drop is
+    // below an ulp at the generated common mode.
+    for (terminals, sign) in [("z x", 1.), ("x z", -1.)] {
+        let deck = Netlist::parse(&format!(
+            "internal load\nV1 in 0 1\nE1 rail 0 in 0 100Meg\n\
+             R1 rail x 1\nR2 x y 1\nR3 y z 1\nB1 {terminals} I=1n*V(in)\n.end"
+        ))
+        .unwrap();
+        let point = Engine::default().run_dc_op(&deck).unwrap();
+        assert!(point.branch_current_named("E1").unwrap().abs() < 1e-13);
+        for link in ["I(R2)", "I(R3)"] {
+            let current = point.try_dc_observable_named(link).unwrap();
+            assert!((current - sign * 1e-9).abs() < 1e-13, "{link} {current}");
+        }
+    }
+}
+
+#[test]
 fn dc_reconditioning_keeps_the_sweep_layout_and_both_current_controls() {
     for driver in ["E1 rail 0 in 0 100Meg", "B2 rail 0 V=100Meg*V(in)"] {
         let source = driver.split_whitespace().next().unwrap();
