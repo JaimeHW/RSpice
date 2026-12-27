@@ -871,6 +871,97 @@ mod derivative_domains {
     }
 
     #[test]
+    fn opposing_alias_gains_retain_the_residual_tangent() {
+        for tail in ["", "I(q)<+absdelay(V(p),1u);"] {
+            // The delay forces the native postfix route. The ordinary
+            // primal must still round (1 + 1e-20) - 1 to zero.
+            let device = |input, rhs| {
+                DeviceFixture::compile(&format!(
+                    "module m(p,q); inout p,q; electrical p,q; real x;
+                     analog begin x={input}; I(p)<+{rhs}; {tail} end endmodule"
+                ))
+                .device("X", &[1, 2])
+            };
+            for (input, rhs, value, slope) in [
+                ("V(p)", "x+1e-20*x-x", 0., 1e-20),
+                ("-V(p)", "x+1e-20*x-x", 0., -1e-20),
+                ("V(p)", "x*1e300+x*1e200-1e300*x", 0., 1e200),
+                ("V(p)*V(p)", "ddx(x+(1e-20*x-x),V(p))/1e-20", 2., 2.),
+                (
+                    "V(p)*V(p)*V(p)",
+                    "ddx(ddx(x+1e-20*x-x,V(p)),V(p))/1e-20",
+                    6.,
+                    6.,
+                ),
+            ] {
+                let mut dev = device(input, rhs);
+                let bias = [1., 0.];
+                dev.update_voltages(&bias);
+                let actual = dev.try_evaluate().unwrap()[0];
+                if value == 0. {
+                    assert_eq!(actual, 0., "{rhs}");
+                } else {
+                    close(actual, value, rhs);
+                }
+                let mut g = 0.;
+                dev.try_stamp(
+                    &bias,
+                    |r, c, v| {
+                        if (r, c) == (0, 0) {
+                            g += v
+                        }
+                    },
+                    |_, _| {},
+                )
+                .unwrap();
+                close(g / slope, 1., rhs);
+            }
+            let mut singular = device("sqrt(V(p))", "x+1e-20*x-x");
+            assert!(
+                singular
+                    .try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {})
+                    .is_err()
+            );
+            let mut overflow = device("V(p)", "1e308*x+1e-20*x-1e308*x");
+            overflow.update_voltages(&[2., 0.]);
+            assert!(overflow.try_evaluate().is_err());
+        }
+    }
+
+    #[test]
+    fn opposing_alias_gains_preserve_one_shared_frequency_response() {
+        for terms in [
+            "I(p)<+x+1e-20*x-x;",
+            "I(p)<+x; I(p)<+1e-20*x; I(p)<+-x;",
+            "I(p)<+x; I(p)<+1e-20*x-x;",
+        ] {
+            for (input, re, im) in [
+                ("ddt(V(p))", 0., 1.),
+                ("absdelay(V(p),1u)", 1e-6_f64.cos(), -1e-6_f64.sin()),
+            ] {
+                let mut dev = DeviceFixture::compile(&format!(
+                    "module m(p); inout p; electrical p; real x;
+                     analog begin x={input}; {terms} end endmodule"
+                ))
+                .device("X", &[1]);
+                dev.set_analysis_type(1);
+                let mut ac = [0.; 2];
+                dev.try_stamp_small_signal_complex(
+                    &[0.],
+                    1. / std::f64::consts::TAU,
+                    |_, _, g, b| {
+                        ac[0] += g;
+                        ac[1] += b;
+                    },
+                )
+                .unwrap();
+                close(ac[0] / 1e-20, re, terms);
+                close(ac[1] / 1e-20, im, terms);
+            }
+        }
+    }
+
+    #[test]
     fn bounded_exponential_curvature_follows_the_active_piece() {
         use rspice_veriloga_runtime::PortableMath;
         for (rhs, upper_value) in [

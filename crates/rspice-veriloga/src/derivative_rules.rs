@@ -159,13 +159,88 @@ pub(crate) enum Condition<T> {
     Test(T),
 }
 
-/// Arithmetic whose operands may need to be captured before a local write.
+/// Arithmetic shared by the reaching-definition and derivative proofs.
 pub(crate) enum Arithmetic<T> {
     Add(T, T),
     Sub(T, T),
     Mul(T, T),
     Extreme(Relation, T, T),
-    Zero,
+    Number(f64),
+    Neg(T),
+}
+
+/// Recognize three signed uses of one read. Pair equal and opposite gains
+/// before adding the residual tangent so (x + k*x) - x retains k*dx even
+/// when k is tiny. Keep all three differentiated terms: a nonfinite one
+/// must still fail. The primal keeps its original evaluation order.
+pub(crate) fn cancelling_terms<T: Copy>(
+    left: T,
+    right: T,
+    subtract: bool,
+    read: impl Fn(T) -> Option<Arithmetic<T>>,
+    same: impl Fn(T, T) -> bool,
+) -> Option<[(T, f64); 3]> {
+    use Arithmetic::*;
+    let sign = if subtract { -1.0 } else { 1.0 };
+    // Inspect one nested sum, in either association. Do not flatten a
+    // shared DAG or descend into the expression defining an SSA alias.
+    for (sum, weight, other) in [(left, 1.0, (right, sign)), (right, sign, (left, 1.0))] {
+        let (a, b) = match read(sum) {
+            Some(Add(a, b)) => ((a, weight), (b, weight)),
+            Some(Sub(a, b)) => ((a, weight), (b, -weight)),
+            _ => continue,
+        };
+        let mut terms = [a, b, other];
+        let signed = terms.map(|(id, w)| {
+            // A merged residual row starts with zero plus its first write.
+            let id = match read(id) {
+                Some(Add(z, v)) if matches!(read(z), Some(Number(0.0))) => v,
+                _ => id,
+            };
+            match read(id) {
+                Some(Neg(v)) => (v, -w),
+                _ => (id, w),
+            }
+        });
+        let factors = signed.map(|(id, w)| {
+            if let Some(Mul(a, b)) = read(id) {
+                for (factor, input) in [(a, b), (b, a)] {
+                    let k = match read(factor) {
+                        Some(Number(k)) => k,
+                        Some(Neg(v)) if let Some(Number(k)) = read(v) => -k,
+                        _ => continue,
+                    };
+                    return Some((input, w * k));
+                }
+            }
+            None
+        });
+        // A read can itself be a negation or product in SSA. Strip a
+        // wrapper only if that exposes the common input in all three terms.
+        for (base, _) in factors.into_iter().flatten() {
+            let [Some(x), Some(y), Some(z)] = std::array::from_fn(|i| {
+                let (id, w) = terms[i];
+                if same(id, base) {
+                    Some(w)
+                } else if same(signed[i].0, base) {
+                    Some(signed[i].1)
+                } else {
+                    factors[i].and_then(|(v, k)| same(v, base).then_some(k))
+                }
+            }) else {
+                continue;
+            };
+            if x == -z {
+                terms.swap(1, 2);
+            } else if y == -z {
+                terms.swap(0, 2);
+            } else if x != -y {
+                continue;
+            }
+            return Some(terms);
+        }
+    }
+    None
 }
 
 /// A reaching definition. Capture the retained arm of a guarded write at
@@ -217,7 +292,7 @@ impl<T: Copy + Eq> Selection<T> {
     ) -> Self {
         use Arithmetic::*;
         let snapshot = |id| previous(id).and_then(Self::value).unwrap_or(id);
-        let zero = |id| matches!(read(id), Some(Zero));
+        let zero = |id| matches!(read(id), Some(Number(0.0)));
         let capture = |id| match read(id) {
             Some(Add(a, b) | Sub(a, b)) if zero(b) => snapshot(a),
             Some(Add(a, b)) if zero(a) => snapshot(b),
@@ -254,7 +329,8 @@ impl<T: Copy + Eq> Selection<T> {
             _ => None,
         };
         match op {
-            Zero => Self::Value(expr),
+            Number(_) => Self::Value(expr),
+            Neg(arg) => Self::composed(expr, arg, None, snapshot),
             Extreme(op, x, y) => {
                 let (a, b) = (snapshot(x), snapshot(y));
                 if (a, b) == (x, y) {

@@ -861,7 +861,8 @@ impl<'a> NativeLoweringLimits<'a> {
             HirExprKind::Call { name, args } if args.len() == 2 && name == "max" => {
                 Arithmetic::Extreme(Relation::Greater, args[0], args[1])
             }
-            HirExprKind::Number { value: 0.0, .. } => Arithmetic::Zero,
+            HirExprKind::Number { value, .. } => Arithmetic::Number(*value),
+            HirExprKind::Unary { op, operand } if op == "Neg" => Arithmetic::Neg(*operand),
             _ => return None,
         })
     }
@@ -4412,6 +4413,35 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
     }
 
+    fn cancelling_terms(
+        &self,
+        left: ExprId,
+        right: ExprId,
+        subtract: bool,
+    ) -> Option<[(ExprId, f64); 3]> {
+        let kind = |id| self.expression(id).ok().map(|e| &e.kind);
+        crate::derivative_rules::cancelling_terms(
+            left,
+            right,
+            subtract,
+            |id| NativeLoweringLimits::arithmetic(kind(id)?),
+            |a, b| NativeLoweringLimits::same_read(kind(a), kind(b)),
+        )
+    }
+
+    fn lower_cancelling_terms(
+        &mut self,
+        terms: [(ExprId, f64); 3],
+        axes: &[CanonicalDerivativeAxis],
+    ) -> JitResult<()> {
+        for (term, sign) in terms {
+            self.lower_mixed_derivative(term, axes)?;
+            self.push(NativeOp::Const(sign))?;
+        }
+        self.push(NativeOp::Const(1.0))?;
+        self.append_sum_products_div(3)
+    }
+
     fn lower_binary_derivative(
         &mut self,
         op: &str,
@@ -4436,6 +4466,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 }
                 if right_zero {
                     return self.lower_derivative(left, wrt);
+                }
+                if let Some(terms) = self.cancelling_terms(left, right, op == "Sub") {
+                    return self.lower_cancelling_terms(terms, &[wrt]);
                 }
                 self.lower_derivative(left, wrt)?;
                 self.lower_derivative(right, wrt)?;
@@ -4534,6 +4567,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 }
                 if right_zero {
                     return self.lower_second_derivative(left, first, second);
+                }
+                if let Some(terms) = self.cancelling_terms(left, right, op == "Sub") {
+                    return self.lower_cancelling_terms(terms, &[first, second]);
                 }
                 self.lower_second_derivative(left, first, second)?;
                 self.lower_second_derivative(right, first, second)?;

@@ -936,6 +936,55 @@ fn ddx_direction_liveness(
     }
 }
 
+fn cancelling_terms(
+    values: &[CfgValue],
+    op: CfgBinaryOp,
+    left: ValueId,
+    right: ValueId,
+    derivative: impl Fn(ValueId) -> Option<ValueId>,
+) -> Option<[(ValueId, f64); 3]> {
+    use crate::derivative_rules::Arithmetic;
+    if !matches!(op, CfgBinaryOp::Add | CfgBinaryOp::Sub) {
+        return None;
+    }
+    let kind = |id: ValueId| &values[usize::from(id)].kind;
+    let terms = crate::derivative_rules::cancelling_terms(
+        left,
+        right,
+        op == CfgBinaryOp::Sub,
+        |id| {
+            Some(match *kind(id) {
+                CfgValueKind::Binary { op, left, right } => match op {
+                    CfgBinaryOp::Add => Arithmetic::Add(left, right),
+                    CfgBinaryOp::Sub => Arithmetic::Sub(left, right),
+                    CfgBinaryOp::Mul => Arithmetic::Mul(left, right),
+                    _ => return None,
+                },
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Neg,
+                    input,
+                } => Arithmetic::Neg(input),
+                CfgValueKind::RealConstant(k) => Arithmetic::Number(k),
+                _ => return None,
+            })
+        },
+        // Reuse the very same SSA result, never two distinct stateful calls.
+        |a, b| {
+            a == b
+                || (matches!(
+                    kind(a),
+                    CfgValueKind::NodePotential(_) | CfgValueKind::BranchUnknownFlow(_)
+                ) && kind(a) == kind(b))
+        },
+    )?;
+    let [(a, x), (b, y), (c, z)] = terms;
+    Some([
+        (derivative(a)?, x),
+        (derivative(b)?, y),
+        (derivative(c)?, z),
+    ])
+}
+
 /// Match just one add/subtract under a tiny literal multiplier. Restrict
 /// this to derivative values so the user's primal order stays unchanged.
 fn scaled_pair(
@@ -2104,6 +2153,23 @@ impl<'a> ScalarDdxBuilder<'a> {
     ) -> Option<ValueId> {
         let d_left = self.derivative(left, lane);
         let d_right = self.derivative(right, lane);
+        if d_left.is_some()
+            && d_right.is_some()
+            && let Some(terms) =
+                cancelling_terms(&self.values, op, left, right, |v| self.derivative(v, lane))
+        {
+            let terms = terms
+                .into_iter()
+                .map(|(v, k)| (v, self.constant(k)))
+                .collect();
+            return Some(self.push(
+                CfgValueType::Real,
+                CfgValueKind::SumProductsDiv {
+                    terms,
+                    divisor: self.one,
+                },
+            ));
+        }
         match op {
             CfgBinaryOp::CheckedValue | CfgBinaryOp::DiscreteValue => d_right,
             CfgBinaryOp::Add => match (d_left, d_right) {
@@ -3669,6 +3735,18 @@ impl<'a> AdBuilder<'a> {
     ) -> Option<ValueId> {
         let d_left = self.derivatives[usize::from(left)];
         let d_right = self.derivatives[usize::from(right)];
+        if d_left.is_some()
+            && d_right.is_some()
+            && let Some(terms) = cancelling_terms(&self.values, op, left, right, |v| {
+                self.derivatives[usize::from(v)]
+            })
+        {
+            let terms = terms
+                .into_iter()
+                .map(|(v, k)| (v, self.constant(k)))
+                .collect();
+            return self.sum_products_div(terms, self.one, target);
+        }
         match op {
             CfgBinaryOp::CheckedValue | CfgBinaryOp::DiscreteValue => d_right,
             CfgBinaryOp::Add => match (d_left, d_right) {

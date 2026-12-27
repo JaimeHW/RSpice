@@ -88,6 +88,16 @@ impl Algebra {
                 }
             }
             HirExprKind::Binary { op, left, right } => {
+                // Opaque leaves in the algebra are keyed by expression ID.
+                // Keep a proven sum together so distinct occurrences of
+                // the same read retain their relationship at every order.
+                if matches!(op.as_str(), "Add" | "Sub")
+                    && lowerer
+                        .cancelling_terms(*left, *right, op == "Sub")
+                        .is_some()
+                {
+                    return self.leaf(lowerer, id, &[]);
+                }
                 let op = binary_operator(op)
                     .ok_or_else(|| lowerer.unsupported(format!("binary operator {op}")))?;
                 let left = self.import(lowerer, *left)?;
@@ -689,6 +699,12 @@ impl MirEquationLowerer<'_, '_> {
                         .push(NativeOp::LoadVariableDyn { base, len, lower });
                 }
                 Ok(())
+            }
+            HirExprKind::Binary { op, left, right }
+                if matches!(op.as_str(), "Add" | "Sub")
+                    && let Some(terms) = self.cancelling_terms(*left, *right, op == "Sub") =>
+            {
+                self.lower_cancelling_terms(terms, axes)
             }
             HirExprKind::Call { name, args } | HirExprKind::SystemFunction { name, args } => {
                 self.lower_opaque_call_mixed_derivative(expression, name, args, axes)

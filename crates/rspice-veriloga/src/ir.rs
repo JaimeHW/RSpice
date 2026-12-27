@@ -3428,7 +3428,8 @@ pub mod autodiff {
                 b: Some(b),
                 ..
             } => Arithmetic::Extreme(Relation::Greater, a, b),
-            Node::Const(0.0) => Arithmetic::Zero,
+            Node::Const(k) => Arithmetic::Number(k),
+            Node::Unary(IrUnaryOp::Neg, v) => Arithmetic::Neg(v),
             _ => return None,
         })
     }
@@ -5569,6 +5570,23 @@ pub mod autodiff {
             | Node::PortConnected(_) => constant!(0.0),
 
             Node::Binary(op, left, right) => {
+                if matches!(op, BinaryOp::Add | BinaryOp::Sub)
+                    && let Some(terms) = crate::derivative_rules::cancelling_terms(
+                        left,
+                        right,
+                        op == BinaryOp::Sub,
+                        |id| arithmetic(arena, id),
+                        |a, b| same_read(arena, a, b),
+                    )
+                {
+                    let mut args = Vec::with_capacity(7);
+                    for (term, sign) in terms {
+                        args.push(differentiate!(term));
+                        args.push(constant!(sign));
+                    }
+                    args.push(constant!(1.0));
+                    return arena.push_call(IrFunction::SumProductsDiv, &args);
+                }
                 let dl = differentiate!(left);
                 let dr = differentiate!(right);
 
