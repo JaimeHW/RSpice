@@ -303,3 +303,58 @@ fn decoded_plan_rejects_bogus_subscriptions_and_checkpoint_bounds() {
             .any(|d| d.message.contains("implicit sensitivity"))
     );
 }
+
+#[test]
+fn decoded_two_state_conversion_rejects_mismatched_widths_and_domains() {
+    use rspice_veriloga::canonical_ir::cfg::{CfgValidationError, CfgValueKind, CfgValueType};
+
+    let mut h = fixture("bit [2:0] v; logic [1:0] i; logic y; initial y=v[i];");
+    let function = &mut h.plan.processes[0].function;
+    let (result, input) = function
+        .values
+        .iter()
+        .find_map(|value| match value.kind {
+            CfgValueKind::DigitalToTwoState { input } => Some((value.id, input)),
+            _ => None,
+        })
+        .expect("a dynamic bit-select of a two-state vector must convert an invalid read");
+    let bits = |width| CfgValueType::FourState { width };
+    for (source, target) in [
+        (bits(2), bits(1)),
+        (bits(1), bits(2)),
+        (bits(0), bits(0)),
+        (bits(u32::MAX), bits(u32::MAX)),
+        (CfgValueType::Real, CfgValueType::Real),
+        (CfgValueType::Integer, CfgValueType::Integer),
+    ] {
+        function.values[usize::from(input)].value_type = source;
+        function.values[usize::from(result)].value_type = target;
+        assert!(matches!(
+            function.validate(),
+            Err(CfgValidationError::DigitalToTwoStateTypeMismatch(id)) if id == result
+        ));
+    }
+}
+
+#[test]
+fn integral_casts_only_keep_known_ones_and_leave_the_source_intact() {
+    let mut h = fixture(
+        "logic [128:0] src, original;
+         logic b; logic [7:0] r8; logic [15:0] r16; logic [31:0] r32; logic [63:0] r64;
+         initial begin
+             b=bit'(src); r8=byte'(src); r16=shortint'(src);
+             r32=int'(src); r64=longint'(src); original=src;
+         end",
+    );
+    for shift in 0..4 {
+        let digits = "xz10".repeat(33);
+        let input = &digits[shift..shift + 129];
+        h.set("src", input);
+        expect_finished(h.run());
+        assert_eq!(h.get("original"), input);
+        let expected = input.replace(['x', 'z'], "0");
+        for (name, width) in [("b", 1), ("r8", 8), ("r16", 16), ("r32", 32), ("r64", 64)] {
+            assert_eq!(h.get(name), expected[129 - width..], "{name} shift {shift}");
+        }
+    }
+}

@@ -256,3 +256,73 @@ fn unknowns_merge_equal_bits_and_case_equality_distinguishes_z() {
     check("4'b1x0z", "4'b1x0x", "lhs !== rhs", "1");
     check("4'b1x0z", "4'b010z", "lhs == rhs", "0");
 }
+
+#[test]
+fn casts_supply_inner_width_and_determine_outer_signedness() {
+    check("8'hff", "8'h01", "int'(lhs + rhs)", "0000000100000000");
+    check("8'hff", "8'h01", "byte'(lhs + rhs)", "0000000000000000");
+    check("8'hff", "16'h01", "byte'(lhs) + rhs", "0000000100000000");
+    check("8'hff", "16'sh01", "byte'(lhs) + rhs", "0000000000000000");
+    check("8'hff", "1'b0", "int'(lhs)", "0000000011111111");
+    check("8'shff", "1'b0", "int'(lhs)", "1111111111111111");
+    check("4'sbx111", "1'b0", "int'(lhs)", "00000111");
+    check("4'sbz111", "1'b0", "integer'(lhs)", "zzzzz111");
+    check("4'b1011", "1'b0", "signed'(lhs)", "11111011");
+    check("4'sb1011", "1'b0", "unsigned'(lhs)", "00001011");
+    check("4'b1011", "1'b0", "3' /* size */ (lhs)", "00000011");
+    check("4'sb1011", "1'b0", "(1 + 2)'(lhs)", "00000011");
+    check("4'sb1101", "1'b0", "3'(lhs)", "11111101");
+    check("4'b11xz", "1'b0", "logic'(lhs)", "000z");
+    check("4'b11xz", "1'b0", "bit'(lhs)", "0000");
+    check("4'b11x1", "1'b0", "logic signed'(lhs)", "1111");
+    check("8'b1x1z0011", "1'b0", "byte unsigned'(lhs)", "000010100011");
+    check("8'shff", "1'b0", "byte signed'(lhs)", "111111111111");
+    check("1'b1", "1'b0", "byte'('1)", "1111111111111111");
+    check("1'b1", "1'b0", "bit'('1)", "00000001");
+    check("1'b1", "1'b0", "129'('1)", &"1".repeat(129));
+    check(
+        "1'b1",
+        "1'b0",
+        "longint'(lhs << 35)",
+        &format!("{:064b}", 1u64 << 35),
+    );
+}
+
+#[test]
+fn invalid_casts_fail_before_a_process_can_run() {
+    for expr in [
+        "0'(1)",
+        "(-1)'(1)",
+        "4294967296'(1)",
+        "32'bx'(1)",
+        "runtime_size'(1)",
+        "(2.0)'(1)",
+        "signed'(1.5)",
+        "4'(1.5)",
+        "int signed unsigned'(1)",
+        "byte'(1, 2)",
+        "bit'()",
+    ] {
+        let source = format!("module m; integer runtime_size, r; initial r={expr}; endmodule");
+        let compiler = VerilogACompiler::default();
+        assert!(
+            compiler
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn integral_casts_round_real_operands_at_the_target_width() {
+    check("1'b0", "1'b0", "byte'(-2.5)", "11111101");
+    check("1'b0", "1'b0", "bit'(3.5)", "0");
+    check(
+        "1'b0",
+        "1'b0",
+        "longint'(3e9)",
+        &format!("{:064b}", 3_000_000_000u64),
+    );
+}

@@ -1758,6 +1758,8 @@ pub enum DigitalExpr {
     /// A reduction operator: `&a`, `~&a`, `|a`, `~|a`, `^a`, `~^a` (section
     /// 5.1.10).
     Reduction(ReductionExpr),
+    /// SystemVerilog integral type, size, or signing cast (IEEE 1800 section 6.24.1).
+    IntegralCast(IntegralCastExpr),
     /// Arithmetic right shift: `a >>> b` (section 5.1.12).
     ///
     /// Here rather than as a [`BinaryOp`] for the reason [`Self::Xnor`] gives.
@@ -1780,6 +1782,7 @@ impl DigitalExpr {
             Self::Xnor(xnor) => xnor.span,
             Self::CaseEquality(equality) => equality.span,
             Self::Reduction(reduction) => reduction.span,
+            Self::IntegralCast(cast) => cast.span,
             Self::ArithmeticShiftRight(shift) => shift.span,
         }
     }
@@ -1794,6 +1797,7 @@ impl DigitalExpr {
             Self::Xnor(_) => "bitwise XNOR operator",
             Self::CaseEquality(_) => "case equality operator",
             Self::Reduction(_) => "reduction operator",
+            Self::IntegralCast(_) => "integral cast",
             Self::ArithmeticShiftRight(_) => "arithmetic right shift operator",
         }
     }
@@ -1820,6 +1824,10 @@ impl DigitalExpr {
             Self::Xnor(xnor) => vec![&xnor.left, &xnor.right],
             Self::CaseEquality(equality) => vec![&equality.left, &equality.right],
             Self::Reduction(reduction) => vec![&reduction.operand],
+            Self::IntegralCast(cast) => match &cast.target {
+                IntegralCastTarget::Width(width) => vec![width, &cast.operand],
+                _ => vec![&cast.operand],
+            },
             Self::ArithmeticShiftRight(shift) => vec![&shift.left, &shift.right],
         }
     }
@@ -1835,6 +1843,7 @@ impl DigitalExpr {
             | Self::Xnor(_)
             | Self::CaseEquality(_)
             | Self::Reduction(_)
+            | Self::IntegralCast(_)
             | Self::ArithmeticShiftRight(_) => None,
             Self::PartSelect(select) => Some(&select.name),
             Self::IndexedPartSelect(select) => Some(&select.name),
@@ -3052,6 +3061,26 @@ impl SvIntegralType {
             Self::LongInt => Some(64),
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct IntegralCastExpr {
+    pub target: IntegralCastTarget,
+    /// Optional override on a built-in data type, e.g. `byte unsigned`.
+    pub signing: Option<Signedness>,
+    pub operand: Box<Expression>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum IntegralCastTarget {
+    Integral(SvIntegralType),
+    Integer,
+    Time,
+    /// Keep the operand's width and bit pattern.
+    Signing(bool),
+    /// A constant positive size. Keep the operand's signedness.
+    Width(Box<Expression>),
 }
 
 /// `reg [msb:lsb] q;`

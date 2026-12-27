@@ -4260,6 +4260,53 @@ impl<'a> Parser<'a> {
 
     /// Parse primary expression
     fn parse_primary(&mut self) -> Result<Expression, ParseError> {
+        use IntegralCastTarget as Target;
+        let start = self.current_span();
+        let qualifier = self
+            .tokens
+            .get(self.pos + 1)
+            .is_some_and(|token| matches!(token.kind, TokenKind::Signed | TokenKind::Unsigned))
+            && self
+                .tokens
+                .get(self.pos + 2)
+                .is_some_and(|token| token.kind == TokenKind::CastQuote);
+        let builtin = if self.peek_is(TokenKind::CastQuote) || qualifier {
+            match self.current().kind {
+                TokenKind::Signed if !qualifier => Some(Target::Signing(true)),
+                TokenKind::Unsigned if !qualifier => Some(Target::Signing(false)),
+                TokenKind::Integer => Some(Target::Integer),
+                TokenKind::Reg => Some(Target::Integral(SvIntegralType::Logic)),
+                TokenKind::AmsDigital if self.digital_keyword_is("time") => Some(Target::Time),
+                _ => self.sv_integral().map(Target::Integral),
+            }
+        } else {
+            None
+        };
+        let (target, signing) = if let Some(target) = builtin {
+            self.advance();
+            (target, qualifier.then(|| self.parse_signedness()))
+        } else {
+            let atom = self.parse_primary_atom()?;
+            if !self.check(TokenKind::CastQuote) {
+                return Ok(atom);
+            }
+            (Target::Width(Box::new(atom)), None)
+        };
+        self.expect(TokenKind::CastQuote)?;
+        self.expect(TokenKind::LParen)?;
+        let operand = Box::new(self.parse_expression()?);
+        let end = self.expect(TokenKind::RParen)?.span;
+        Ok(Expression::Digital(DigitalExpr::IntegralCast(
+            IntegralCastExpr {
+                target,
+                signing,
+                operand,
+                span: start.extend(end),
+            },
+        )))
+    }
+
+    fn parse_primary_atom(&mut self) -> Result<Expression, ParseError> {
         let start = self.current_span();
         if self.scoped_name_follows() {
             return self.parse_scoped_identifier();

@@ -6,7 +6,7 @@
 
 use super::super::digital_value::DigitalMathFunction;
 use super::*;
-use crate::ast::{DigitalExpr, PackedSelect};
+use crate::ast::{DigitalExpr, IntegralCastTarget, PackedSelect};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shape {
@@ -28,6 +28,7 @@ fn children(expression: &Expression) -> Vec<&Expression> {
         }
         Expression::Digital(DigitalExpr::CaseEquality(value)) => vec![&value.left, &value.right],
         Expression::Digital(DigitalExpr::Reduction(value)) => vec![&value.operand],
+        Expression::Digital(digital @ DigitalExpr::IntegralCast(_)) => digital.children(),
         Expression::ArrayAccess(value) => vec![&value.index],
         Expression::Digital(DigitalExpr::PartSelect(value)) => vec![&value.msb, &value.lsb],
         Expression::Digital(DigitalExpr::IndexedPartSelect(value)) => value.children(),
@@ -283,6 +284,11 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
             Expression::Digital(DigitalExpr::IndexedPartSelect(value)) => {
                 result.prepare_constant(lowerer, &value.width);
             }
+            Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+                if let IntegralCastTarget::Width(width) = &cast.target {
+                    result.prepare_constant(lowerer, width);
+                }
+            }
             Expression::Digital(DigitalExpr::ArraySelect(value)) => {
                 if let PackedSelect::Part { msb, lsb } = &value.select {
                     result.prepare_constant(lowerer, msb);
@@ -297,6 +303,25 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
             continue;
         }
         let shape = match expression {
+            Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+                let operand = get(&cast.operand);
+                let (width, signed) = match &cast.target {
+                    IntegralCastTarget::Integral(ty) => {
+                        (ty.atom_width().unwrap_or(1), ty.atom_width().is_some())
+                    }
+                    IntegralCastTarget::Integer => (32, true),
+                    IntegralCastTarget::Time => (64, false),
+                    IntegralCastTarget::Signing(signed) => (operand.width.max(1), *signed),
+                    IntegralCastTarget::Width(width) => {
+                        (result.indexed_width(width).unwrap_or(1), operand.signed)
+                    }
+                };
+                Shape {
+                    width,
+                    signed: cast.signing.map_or(signed, |s| s.is_signed()),
+                    real: false,
+                }
+            }
             Expression::ArrayLiteral(value) => Shape {
                 width: result
                     .group_width(&value.elements)
@@ -474,6 +499,7 @@ pub(super) enum Mode {
 
 enum Operation {
     Resize(Context),
+    ToTwoState,
     ToReal(bool),
     Truth,
     RealTruth,
@@ -490,9 +516,8 @@ enum Operation {
     Math(DigitalMathFunction),
     /// `$rtoi`: truncate toward zero, then take the 32-bit integer.
     RealToIntegerTruncated,
-    /// A real `$itor` argument: round half away from zero, then take the
-    /// 32-bit integer.
-    RealToInteger,
+    /// Round half away from zero, then take the specified integer width.
+    RealToInteger(u32),
     /// `$clog2` of a self-determined operand.
     Clog2,
 }
@@ -1221,7 +1246,7 @@ pub(super) fn lower_prepared(
                         push_unary(
                             &mut pending,
                             block,
-                            Operation::RealToInteger,
+                            Operation::RealToInteger(32),
                             argument,
                             Mode::Real,
                         );
@@ -1432,6 +1457,53 @@ pub(super) fn lower_prepared(
                 ));
                 pending.push(Work::Expression(block, &value.left, Mode::Operand(context)));
             }
+            Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+                let operand = shapes.get(&cast.operand);
+                if let IntegralCastTarget::Width(width) = &cast.target {
+                    if shapes.get(width).real || shapes.indexed_width(width).is_none() {
+                        lowerer.error(
+                            format!(
+                                "cast size must be a constant integer from 1 through {}",
+                                crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
+                            ),
+                            width.span(),
+                        );
+                        values.push(lowerer.unknown(1));
+                        continue;
+                    }
+                }
+                if operand.real
+                    && matches!(
+                        cast.target,
+                        IntegralCastTarget::Signing(_) | IntegralCastTarget::Width(_)
+                    )
+                {
+                    lowerer.error(
+                        "signing and size casts require an integral operand",
+                        cast.span,
+                    );
+                    values.push(lowerer.unknown(shape.width));
+                    continue;
+                }
+                if matches!(cast.target, IntegralCastTarget::Integral(ty) if ty.is_two_state()) {
+                    pending.push(Work::Apply(block, Operation::ToTwoState));
+                }
+                // A type or size cast is an assignment context. Its width
+                // flows into arithmetic, but the expression's own signedness
+                // determines extension. No outer context enters the cast.
+                let mode = if operand.real {
+                    pending.push(Work::Apply(block, Operation::RealToInteger(shape.width)));
+                    Mode::Real
+                } else if matches!(cast.target, IntegralCastTarget::Signing(_)) {
+                    Mode::Bits(Context::SELF_DETERMINED)
+                } else {
+                    Mode::Operand(Context {
+                        width: shape.width,
+                        signed: operand.signed,
+                    })
+                };
+                pending.push(Work::Expression(block, &cast.operand, mode));
+            }
             Expression::Digital(DigitalExpr::Reduction(value)) => {
                 push_unary(
                     &mut pending,
@@ -1514,6 +1586,7 @@ fn apply(
         Operation::Resize(context) => {
             return lowerer.resize(block, right, context.width, context.signed);
         }
+        Operation::ToTwoState => return lowerer.convert_two_state(block, right),
         Operation::ToReal(signed) => (
             CfgValueType::Real,
             CfgValueKind::DigitalIntegerToReal {
@@ -1833,11 +1906,11 @@ fn apply(
                 },
             )
         }
-        Operation::RealToInteger => (
-            bits(32),
+        Operation::RealToInteger(width) => (
+            bits(width),
             CfgValueKind::DigitalRealToInteger {
                 input: right,
-                width: 32,
+                width,
             },
         ),
         Operation::Clog2 => (

@@ -1271,6 +1271,12 @@ impl Unroller<'_> {
                 self.substitute(&mut equality.right);
             }
             DigitalExpr::Reduction(reduction) => self.substitute(&mut reduction.operand),
+            DigitalExpr::IntegralCast(cast) => {
+                if let IntegralCastTarget::Width(width) = &mut cast.target {
+                    self.substitute(width);
+                }
+                self.substitute(&mut cast.operand);
+            }
             DigitalExpr::ArithmeticShiftRight(shift) => {
                 self.substitute(&mut shift.left);
                 self.substitute(&mut shift.right);

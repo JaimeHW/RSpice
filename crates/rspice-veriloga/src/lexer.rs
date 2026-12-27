@@ -303,6 +303,7 @@ pub enum TokenKind {
     RBracket,               // ]
     LBrace,                 // {
     AssignmentPatternStart, // '{
+    CastQuote,              // SystemVerilog type'(expression)
     RBrace,                 // }
     Comma,                  // ,
     Semicolon,              // ;
@@ -615,6 +616,7 @@ impl TokenKind {
             TokenKind::RBracket => "']'",
             TokenKind::LBrace => "'{'",
             TokenKind::AssignmentPatternStart => "''{'",
+            TokenKind::CastQuote => "cast apostrophe",
             TokenKind::RBrace => "'}'",
             TokenKind::Comma => "','",
             TokenKind::Semicolon => "';'",
@@ -1035,6 +1037,9 @@ impl<'a> Lexer<'a> {
                 self.advance();
                 TokenKind::AssignmentPatternStart
             }
+            '\'' if self.is_cast_quote(self.chars.clone().next().map(|(_, ch)| ch)) => {
+                TokenKind::CastQuote
+            }
             // Unsized based integer literal (`'hff`, `'sb10`, ...).
             '\'' => return self.scan_based_number(start),
 
@@ -1361,6 +1366,13 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    // The base letter (or signing prefix) of a number must immediately
+    // follow the apostrophe. A cast may have trivia before its parenthesis.
+    fn is_cast_quote(&self, next: Option<char>) -> bool {
+        self.keywords == crate::keyword_sets::KeywordSet::SystemVerilog2017
+            && next.is_some_and(|ch| ch == '(' || ch == '/' || ch.is_whitespace())
+    }
+
     fn based_literal_apostrophe_follows(&self) -> bool {
         let mut lookahead = self.chars.clone();
         while lookahead
@@ -1375,8 +1387,8 @@ impl<'a> Lexer<'a> {
             .next()
             .is_some_and(|(_, character)| character == '\'')
             && lookahead
-                .peek()
-                .is_none_or(|(_, character)| *character != '{')
+                .next()
+                .is_none_or(|(_, ch)| ch != '{' && !self.is_cast_quote(Some(ch)))
     }
 
     fn scan_string(&mut self, start: usize) -> Result<Token, LexerError> {

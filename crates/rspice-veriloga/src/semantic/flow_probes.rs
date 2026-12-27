@@ -1240,6 +1240,12 @@ pub(super) fn for_child_mut<'a>(
                 visit(&mut expr.right);
             }
             DigitalExpr::Reduction(expr) => visit(&mut expr.operand),
+            DigitalExpr::IntegralCast(cast) => {
+                if let crate::ast::IntegralCastTarget::Width(width) = &mut cast.target {
+                    visit(width);
+                }
+                visit(&mut cast.operand);
+            }
             DigitalExpr::ArithmeticShiftRight(expr) => {
                 visit(&mut expr.left);
                 visit(&mut expr.right);

@@ -6769,6 +6769,7 @@ impl ProcessLowerer<'_> {
                 crate::ast::DigitalExpr::Xnor(_)
                 | crate::ast::DigitalExpr::ArithmeticShiftRight(_)
                 | crate::ast::DigitalExpr::CaseEquality(_)
+                | crate::ast::DigitalExpr::IntegralCast(_)
                 | crate::ast::DigitalExpr::Reduction(_),
             ) => unreachable!("iterative operator lowering"),
             Expression::Number(number) => {
