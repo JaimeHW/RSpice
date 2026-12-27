@@ -1233,6 +1233,24 @@ fn driver_input(ctx: &CmContext, slots: DacSlots, index: usize) -> (DigitalValue
     }
 }
 
+// The supply is common to all drivers. Keep its last accepted side of
+// vsupmin and the instant it changed after both halves' per-element state.
+// The layout must stay valid when a sweep changes tdelay or vsupmin.
+fn init_dac_power(ctx: &mut CmContext, tracking: bool) {
+    if tracking {
+        ctx.allocate_states(ctx.accepted_states().len() + 2);
+    }
+}
+
+fn power_event(ctx: &CmContext, off: bool) -> Value {
+    let base = ctx.accepted_states().len() - 2;
+    if (ctx.state_prev(base) != 0.0) == off {
+        ctx.state_prev(base + 1)
+    } else {
+        ctx.time
+    }
+}
+
 fn dac_drive(
     ctx: &CmContext,
     law: &DacLaw,
@@ -1275,10 +1293,17 @@ fn dac_drive(
     if target == accepted.target && g_target == accepted.g_to {
         return held(accepted);
     }
-    // A change of supply is not a digital event: it starts where it is seen.
+    // A supply change has no digital timestamp. Reuse the first accepted
+    // crossing while its delay runs, even if the old drive is still ramping.
     let power_changed = target == TARGET_UNPOWERED || accepted.target == TARGET_UNPOWERED;
     let event = if power_changed {
-        ctx.time
+        let at = power_event(ctx, unpowered);
+        if unpowered {
+            at
+        } else {
+            // A newer input during recovery still gets its own delay.
+            event.map_or(at, |edge| at.max(edge))
+        }
     } else {
         event.unwrap_or(ctx.time)
     };
@@ -1326,6 +1351,13 @@ fn evaluate_dac(
 ) -> CmResult<()> {
     let supply = tracking.then(|| tracked_supply(ctx));
     let commit = ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe;
+    if commit && tracking && law.supply_min > 0.0 {
+        let off = unpowered(supply, law.supply_min);
+        let at = power_event(ctx, off);
+        let base = ctx.accepted_states().len() - 2;
+        ctx.set_state(base, if off { 1.0 } else { 0.0 });
+        ctx.set_state(base + 1, at);
+    }
     for index in 0..width {
         let drive = dac_drive(ctx, law, slots, index, supply);
         if commit {
@@ -1537,7 +1569,9 @@ impl CodeModel for ConnectDac {
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         let width = bridge_vector_width(ctx, self.name())?;
-        init_dac(ctx, width, self.name()).map(drop)
+        init_dac(ctx, width, self.name())?;
+        init_dac_power(ctx, self.tracking);
+        Ok(())
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
@@ -1749,6 +1783,7 @@ impl CodeModel for ConnectBidi {
         let dac_states = init_dac(ctx, width, self.name())?;
         init_adc(ctx, bidi_adc_slots(width), width);
         debug_assert_eq!(bidi_adc_slots(width).state, dac_states);
+        init_dac_power(ctx, self.tracking);
         Ok(())
     }
 

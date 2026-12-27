@@ -920,6 +920,85 @@ fn an_unpowered_dac_drives_low_through_rx() {
     assert_eq!((value, g), (0.0, 1.0 / 50.0));
 }
 
+#[test]
+fn a_delayed_power_change_keeps_its_deadline_across_probes_and_restart() {
+    let dac = ConnectDac { tracking: true };
+    let bidi = ConnectBidi { tracking: true };
+    let delay = 3.0e-9;
+    let params = [
+        ("vsupmin", 1.0),
+        ("rx", 50.0),
+        ("tdelay", delay),
+        ("trise", 1.0e-9),
+        ("tfall", 1.0e-9),
+    ];
+    let cases: [(&dyn CodeModel, &str); 2] = [(&dac, "in"), (&bidi, "d")];
+    for (model, port) in cases {
+        let sample = |ctx: &mut CmContext, time, supply, phase| {
+            ctx.time = time;
+            set_supply(ctx, Some(supply));
+            ctx.set_input(port, InputValue::DigitalVector(vec![DigitalValue::one()]));
+            if port == "d" {
+                ctx.set_other_digital_drivers(port, 0, DigitalValue::one(), 0.0);
+                ctx.set_input("sense", analog(&[0.0]));
+            }
+            ctx.set_evaluation_phase(phase);
+            model.evaluate(ctx).unwrap();
+            if phase == EvaluationPhase::AcceptedStep {
+                ctx.take_pending_events();
+                ctx.advance_state();
+            }
+            (
+                ctx.output_vector_value("out", 0),
+                ctx.partial_vector_value("out", 0),
+            )
+        };
+        let accept = EvaluationPhase::AcceptedStep;
+        let mut ctx = context(model, 1, &params);
+        let low = (0.0, 1.0 / 50.0);
+        assert_eq!(sample(&mut ctx, 0.0, 0.5, accept), low);
+        let start = 10.0e-9 + delay;
+        assert_eq!(sample(&mut ctx, 10.0e-9, 3.3, accept), low);
+        assert_eq!(ctx.take_requested_breakpoints(), [start]);
+        let saved = ctx.checkpoint_state();
+        sample(&mut ctx, 12.0e-9, 0.5, EvaluationPhase::RollbackableProbe);
+        assert_eq!(ctx.checkpoint_state().state, saved.state);
+        assert!(ctx.take_requested_breakpoints().is_empty());
+        let mut resumed = context(model, 1, &params);
+        resumed.restore_checkpoint_state(&saved).unwrap();
+        for path in [&mut ctx, &mut resumed] {
+            assert_eq!(sample(path, 11.0e-9, 3.3, accept), low);
+            assert_eq!(path.take_requested_breakpoints(), [start]);
+            assert_eq!(sample(path, start, 3.3, accept), low);
+            assert_eq!(
+                sample(path, 15.0e-9, 3.3, accept),
+                (-3.3 * (1.0 / 20.0), 1.0 / 20.0)
+            );
+            // The high level tracks the live supply until the delayed fall.
+            assert_eq!(sample(path, 20.0e-9, 0.5, accept).1, 1.0 / 20.0);
+            assert_eq!(sample(path, 20.0e-9 + delay, 0.5, accept).1, 1.0 / 20.0);
+            assert_eq!(sample(path, 25.0e-9, 0.5, accept), low);
+        }
+    }
+}
+
+#[test]
+fn a_new_input_during_power_recovery_gets_its_own_delay() {
+    let model = ConnectDac { tracking: true };
+    let mut ctx = context(&model, 1, &[("vsupmin", 1.0), ("tdelay", 3.0e-9)]);
+    let low = DigitalValue::zero();
+    let high = DigitalValue::one();
+    let mut sample = |time, supply, bit, event| {
+        level(dac_step(&model, &mut ctx, time, &[bit], event, Some(supply))[0])
+    };
+    assert_eq!(sample(0.0, 0.5, low, None), 0.0);
+    assert_eq!(sample(10.0e-9, 3.3, low, None), 0.0);
+    for time in [12.0e-9, 14.0e-9] {
+        assert_eq!(sample(time, 3.3, high, Some(12.0e-9)), 0.0);
+    }
+    assert!((sample(16.0e-9, 3.3, high, Some(12.0e-9)) - 3.3).abs() < 1.0e-12);
+}
+
 /// A zero-time edge is a discontinuity *after* its instant: the converter
 /// drives the analog solution at the edge's own timepoint with the level and
 /// the impedance it had before it, and with the new ones from the first
