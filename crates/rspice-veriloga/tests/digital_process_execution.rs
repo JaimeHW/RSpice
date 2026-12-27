@@ -29,6 +29,8 @@ use rspice_veriloga::four_state::FourStateBit;
 use rspice_veriloga::{CompilerOptions, VerilogACompiler};
 use std::collections::BTreeMap;
 
+#[path = "digital_process_execution/array_ports.rs"]
+mod array_ports;
 #[path = "digital_process_execution/checkpoint.rs"]
 mod checkpoint;
 #[path = "digital_process_execution/overrides.rs"]

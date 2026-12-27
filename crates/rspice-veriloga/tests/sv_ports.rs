@@ -1,5 +1,7 @@
 //! SystemVerilog 6.5, 6.7 and 23.2.2.3. Data type, port direction and
 //! object kind are independent, including through hierarchical connections.
+#[path = "sv_ports/arrays.rs"]
+mod arrays;
 use rspice_veriloga::{
     CompileError, NoPipelineControl, VerilogACompiler,
     ast::SourceLanguage,

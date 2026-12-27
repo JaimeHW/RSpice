@@ -2486,11 +2486,24 @@ impl SemanticAnalyzer {
             }
         }
 
-        if !item.dimensions.is_empty() && redeclares_port {
+        if !item.dimensions.is_empty()
+            && redeclares_port
+            && self.module_language != SourceLanguage::SystemVerilog
+        {
             self.record_error_at(
                 SemanticErrorKind::UnpackedPortArray {
                     name: item.name.clone(),
                 },
+                item.span,
+            );
+            return;
+        }
+        if !item.dimensions.is_empty() && redeclares_port && class.is_real() {
+            self.record_error_at(
+                SemanticErrorKind::UnsupportedFeature(format!(
+                    "array port `{}` requires an integral element type",
+                    item.name
+                )),
                 item.span,
             );
             return;

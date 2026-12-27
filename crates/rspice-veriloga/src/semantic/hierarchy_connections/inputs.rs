@@ -6,6 +6,11 @@ pub(super) fn requires_assignment(
     parent: &AnalyzedModule,
     formal: &super::super::AnalyzedDigitalSignal,
 ) -> bool {
+    // A whole array connects by word in the elaborated hierarchy. A
+    // temporary scalar for an expression would discard its unpacked shape.
+    if formal.unpacked.is_some() {
+        return false;
+    }
     let signal = |name: &SmolStr| {
         parent
             .digital

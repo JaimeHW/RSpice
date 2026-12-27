@@ -656,10 +656,40 @@ fn lower_with_analog_variables(
             if !own {
                 // A port its connection joined to another scope's net, which
                 // still has its own name in the instance (section 12.3.10).
-                signal_aliases.push(super::digital::DigitalSignalAlias {
-                    signal: id,
-                    name: format!("{}.{}", instance.path, signal.declared.name).into(),
-                });
+                let alias = format!("{}.{}", instance.path, signal.declared.name);
+                if let Some(bounds) = signal.declared.unpacked {
+                    // A collapsed array shares all word IDs, not just its
+                    // first word. Preserve each fully qualified trace name.
+                    for slot in 0..bounds.width() {
+                        let word =
+                            signals
+                                .get(usize::from(id) + slot as usize)
+                                .ok_or_else(|| {
+                                    vec![DigitalLoweringDiagnostic::invariant(
+                                        "array port alias exceeds its backing signal range",
+                                        signal.declared.span.into(),
+                                    )]
+                                })?;
+                        let suffix =
+                            word.name
+                                .strip_prefix(signal.name.as_str())
+                                .ok_or_else(|| {
+                                    vec![DigitalLoweringDiagnostic::invariant(
+                                        "array port alias has a different backing array",
+                                        signal.declared.span.into(),
+                                    )]
+                                })?;
+                        signal_aliases.push(super::digital::DigitalSignalAlias {
+                            signal: word.id,
+                            name: format!("{alias}{suffix}").into(),
+                        });
+                    }
+                } else {
+                    signal_aliases.push(super::digital::DigitalSignalAlias {
+                        signal: id,
+                        name: alias.into(),
+                    });
+                }
             }
             ids[index] = id;
         }

@@ -1164,13 +1164,13 @@ impl<'a> Parser<'a> {
                     attributes.extend(self.parse_attributes()?);
 
                     let name: SmolStr = self.expect_identifier("port name")?.into();
-                    self.reject_unpacked_port(&name)?;
+                    let dimensions = self.port_dimensions(&name, discipline.is_some(), net_type)?;
                     module.ports.push(Port {
                         name: name.clone(),
                         span,
                     });
                     let initializers = self.parse_port_initializer(direction, net_type, &name)?;
-                    let declaration = PortDeclaration {
+                    let mut declaration = PortDeclaration {
                         direction,
                         discipline: discipline.clone(),
                         range: range.clone(),
@@ -1182,7 +1182,7 @@ impl<'a> Parser<'a> {
                         attributes,
                         span: span.extend(self.previous_span()),
                     };
-                    Self::expand_port_net_type(module, &declaration);
+                    Self::expand_port_net_type(module, &mut declaration, [dimensions]);
                     module.port_declarations.push(declaration);
                     ansi_context = Some(AnsiPortContext {
                         direction,
@@ -1204,13 +1204,17 @@ impl<'a> Parser<'a> {
                     // discipline, and vector shape of the preceding declared
                     // port.
                     if let Some(context) = &ansi_context {
-                        self.reject_unpacked_port(&name)?;
+                        let dimensions = self.port_dimensions(
+                            &name,
+                            context.discipline.is_some(),
+                            context.net_type,
+                        )?;
                         let initializers = self.parse_port_initializer(
                             context.direction,
                             context.net_type,
                             &name,
                         )?;
-                        let declaration = PortDeclaration {
+                        let mut declaration = PortDeclaration {
                             direction: context.direction,
                             discipline: context.discipline.clone(),
                             range: context.range.clone(),
@@ -1222,7 +1226,7 @@ impl<'a> Parser<'a> {
                             attributes: Vec::new(),
                             span: span.extend(self.previous_span()),
                         };
-                        Self::expand_port_net_type(module, &declaration);
+                        Self::expand_port_net_type(module, &mut declaration, [dimensions]);
                         module.port_declarations.push(declaration);
                     }
                 }
@@ -1368,9 +1372,9 @@ impl<'a> Parser<'a> {
                 module.digital_nets.push(net);
             }
             TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
-                let mut decl = self.parse_port_declaration()?;
+                let (mut decl, dimensions) = self.parse_port_declaration()?;
                 decl.attributes.splice(0..0, attributes.iter().cloned());
-                Self::expand_port_net_type(module, &decl);
+                Self::expand_port_net_type(module, &mut decl, dimensions);
                 module.port_declarations.push(decl);
             }
             TokenKind::Parameter => {
@@ -2035,7 +2039,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse port declaration: `input/output/inout [discipline] names;`
-    fn parse_port_declaration(&mut self) -> Result<PortDeclaration, ParseError> {
+    fn parse_port_declaration(
+        &mut self,
+    ) -> Result<(PortDeclaration, Vec<Vec<ArrayDimension>>), ParseError> {
         let start = self.current_span();
         let direction = match self.current().kind {
             TokenKind::Input => {
@@ -2068,9 +2074,10 @@ impl<'a> Parser<'a> {
         // Port names
         let mut names = Vec::new();
         let mut initializers = Vec::new();
+        let mut dimensions = Vec::new();
         loop {
             let name: SmolStr = self.expect_identifier("port name")?.into();
-            self.reject_unpacked_port(&name)?;
+            dimensions.push(self.port_dimensions(&name, discipline.is_some(), net_type)?);
             initializers.extend(self.parse_port_initializer(direction, net_type, &name)?);
             names.push(name);
             if !self.match_token(TokenKind::Comma) {
@@ -2079,18 +2086,21 @@ impl<'a> Parser<'a> {
         }
 
         self.expect(TokenKind::Semicolon)?;
-        Ok(PortDeclaration {
-            direction,
-            discipline,
-            range,
-            signedness,
-            net_type,
-            nettype,
-            names,
-            initializers,
-            attributes,
-            span: start.extend(self.previous_span()),
-        })
+        Ok((
+            PortDeclaration {
+                direction,
+                discipline,
+                range,
+                signedness,
+                net_type,
+                nettype,
+                names,
+                initializers,
+                attributes,
+                span: start.extend(self.previous_span()),
+            },
+            dimensions,
+        ))
     }
 
     /// VAMS-2023 6.5.2 puts the discipline before a net/reg type. Preserve the
@@ -2267,16 +2277,31 @@ impl<'a> Parser<'a> {
             )
     }
 
-    /// A port declaration lists plain identifiers (IEEE 1364-2005 section
-    /// 12.3.3), so dimensions after a declared port's name make it an array of
-    /// ports, which is SystemVerilog.
-    fn reject_unpacked_port(&self, name: &str) -> Result<(), ParseError> {
-        if self.check(TokenKind::LBracket) {
+    /// Unpacked dimensions belong to the individual declared name. Only
+    /// the packed element type carries over to the next ANSI declarator.
+    fn port_dimensions(
+        &mut self,
+        name: &str,
+        disciplined: bool,
+        ty: Option<PortNetType>,
+    ) -> Result<Vec<ArrayDimension>, ParseError> {
+        if !self.check(TokenKind::LBracket) {
+            return Ok(Vec::new());
+        }
+        if self.language != SourceLanguage::SystemVerilog {
             return Err(self.error(ParseErrorKind::UnpackedPortArray {
                 name: name.to_owned(),
             }));
         }
-        Ok(())
+        if disciplined
+            || matches!(ty, Some(PortNetType::Real | PortNetType::Wreal(_)))
+            || self.peek_is(TokenKind::RBracket)
+        {
+            return Err(self.error(ParseErrorKind::SvRefused(format!(
+                "array port `{name}` requires fixed dimensions and an integral element type"
+            ))));
+        }
+        self.parse_unpacked_dimensions()
     }
 
     fn parse_port_initializer(
@@ -2313,16 +2338,32 @@ impl<'a> Parser<'a> {
     /// the pair the rest of the compiler already understands rather than being
     /// given a second representation everything downstream would have to know
     /// about.
-    fn expand_port_net_type(module: &mut Module, declaration: &PortDeclaration) {
+    fn expand_port_net_type(
+        module: &mut Module,
+        declaration: &mut PortDeclaration,
+        dimensions: impl IntoIterator<Item = Vec<ArrayDimension>> + AsRef<[Vec<ArrayDimension>]>,
+    ) {
+        if dimensions.as_ref().iter().any(|d| !d.is_empty()) {
+            // An implicit net normally needs no declaration. Retain its
+            // dimensions on the same digital item as for an explicit wire.
+            declaration
+                .net_type
+                .get_or_insert(PortNetType::Wire(DigitalNetKind::Wire));
+            if declaration.net_type == Some(PortNetType::Integer) && declaration.range.is_none() {
+                declaration.net_type = Some(PortNetType::Variable(SvIntegralType::Logic));
+                declaration.range = Some(digital_routines::fixed_range(31, declaration.span));
+            }
+        }
         let Some(net_type) = declaration.net_type else {
             return;
         };
         let items: Vec<DigitalDeclItem> = declaration
             .names
             .iter()
-            .map(|name| DigitalDeclItem {
+            .zip(dimensions)
+            .map(|(name, dimensions)| DigitalDeclItem {
                 name: name.clone(),
-                dimensions: Vec::new(),
+                dimensions,
                 init: declaration
                     .initializers
                     .iter()

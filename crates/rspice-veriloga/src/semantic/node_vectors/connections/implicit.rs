@@ -67,6 +67,11 @@ pub(super) fn resolve(
         };
         if let Some(signal) = parent.digital.get(&actual) {
             declared_before(signal.declared)?;
+            if formal.unpacked.is_some() {
+                let value = Expression::Identifier(Identifier { name: actual, span });
+                parent.check_array_connection(formal, &value, &instance.name)?;
+                return Ok(value);
+            }
             if signal.event || !signal.dimensions.is_empty() {
                 return Err(fail("does not name an equivalent scalar or packed signal"));
             }

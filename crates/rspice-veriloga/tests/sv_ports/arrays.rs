@@ -1,0 +1,160 @@
+//! IEEE 1800-2017 6.22.2, 7.6 and 23.3. Connection by declared
+//! position is independent of both absolute subscripts and direction.
+use super::*;
+
+#[test]
+fn specialized_array_net_ports_collapse_or_alias_corresponding_words() {
+    for binding in ["p", ".p(p)", ".p", ".*"] {
+        let source = |bounds: &str| {
+            format!(
+                "module child #(parameter int N=2)(inout wire [3:0] p[N-1:0]);endmodule
+            module top;wire [3:0] p{bounds};child #(.N(3)) u({binding});endmodule"
+            )
+        };
+        let plan = compile(&source("[2:0]")).unwrap();
+        assert_eq!(plan.signals.len(), 3);
+        assert!(plan.processes.is_empty());
+        for i in 0..3 {
+            let id = signal(&plan, &format!("p[{i}]")).id;
+            assert!(
+                plan.signal_aliases
+                    .iter()
+                    .any(|a| a.signal == id && a.name == format!("u.p[{i}]"))
+            );
+        }
+        let plan = compile(&source("[4:6]")).unwrap();
+        assert!(plan.processes.is_empty());
+        assert_eq!(plan.bit_aliases.len(), 12);
+        for i in 0..3 {
+            let child = signal(&plan, &format!("u.p[{}]", 2 - i)).id;
+            let parent = signal(&plan, &format!("p[{}]", 4 + i)).id;
+            for bit in 0..4 {
+                assert!(plan.bit_aliases.iter().any(|a| a.left.signal == child
+                    && a.left.bit == bit
+                    && a.right.signal == parent
+                    && a.right.bit == bit));
+            }
+        }
+    }
+}
+
+#[test]
+fn each_ansi_or_body_declarator_has_its_own_dimensions() {
+    for ports in [
+        "(input var logic [7:0] d[2], e[3], f);",
+        "(d,e,f);input var logic [7:0] d[2], e[3], f;",
+    ] {
+        let source = format!(
+            "module child {ports} endmodule
+            module top;logic [7:0] d[7:6],e[-1:1],f; child u(.*); endmodule"
+        );
+        let plan = compile(&source).unwrap();
+        for name in ["u.d[0]", "u.d[1]", "u.e[0]", "u.e[1]", "u.e[2]", "u.f"] {
+            assert_eq!(signal(&plan, name).width, 8, "{name}");
+        }
+        assert_eq!(plan.processes.len(), 6);
+    }
+}
+
+#[test]
+fn generated_package_record_arrays_use_specialized_packed_width() {
+    let source = r#"package p; typedef struct packed { logic valid; logic [6:0] data; } word_t; endpackage
+        module child(input p::word_t words[2],output p::word_t result[1:0]);
+            always_comb begin result[1]=words[0]; result[0]=words[1]; end
+        endmodule
+        module top;
+            genvar k;
+            for(k=0;k<2;k=k+1)begin:g
+                p::word_t words[3:2],result[2];
+                child u(.*);
+            end
+        endmodule"#;
+    let plan = compile(source).unwrap();
+    for i in 0..2 {
+        assert_eq!(signal(&plan, &format!("g[{i}].u.words[0]")).width, 8);
+        assert_eq!(signal(&plan, &format!("g[{i}].u.result[1]")).width, 8);
+        assert_eq!(signal(&plan, &format!("g[{i}].result[1]")).width, 8);
+    }
+}
+
+#[test]
+fn reject_incompatible_arrays_before_scalar_assignment_conversion() {
+    for binding in ["d", ".d", ".*"] {
+        for declaration in [
+            "logic [7:0] d;",
+            "logic [7:0] d[3];",
+            "logic [7:0] d[1][2];",
+            "logic [6:0] d[2];",
+            "bit [7:0] d[2];",
+            "logic signed [7:0] d[2];",
+            "wire [7:0] d[4];",
+        ] {
+            let source = format!(
+                "module child(input logic [7:0] d[2]);endmodule
+                 module top;{declaration} child u({binding});endmodule"
+            );
+            let error = compile(&source).unwrap_err().to_string();
+            assert!(error.contains("u.d"), "{source}\n{error}");
+        }
+    }
+    for source in [
+        "module child(input logic d[2]);endmodule module top;logic d[2]; child u(d[0]); endmodule",
+        "module child(input logic d);endmodule module top; logic d[2];child u(d); endmodule",
+        "module child(inout wire d[2]);endmodule module top;logic d[2]; child u(d);endmodule",
+        "module child(input var logic d[2]);initial d[0]=1;endmodule module top;logic d[2];child u(d); endmodule",
+        "module child(input logic d[]);endmodule module top;logic d[2];child u(d);endmodule",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn output_arrays_cannot_bypass_conflicting_driver_checks() {
+    for driver in ["initial q[1]=0;", "child v(q);"] {
+        let source = format!(
+            "module child(output logic [7:0] q[2]);initial q[0]=1;endmodule
+            module top;logic [7:0] q[1:0];child u(q);{driver} endmodule"
+        );
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(error.contains("conflicting writers"), "{error}");
+    }
+}
+
+#[test]
+fn array_port_refuses_an_analog_scalar_boundary() {
+    let compiler = VerilogACompiler::new(rspice_veriloga::CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    let source = "`include \"disciplines.vams\"\n`begin_keywords \"1800-2017\"\nmodule child(input logic d[2]);endmodule\n`end_keywords\nmodule top(p); inout p; electrical p; child u(p); analog V(p)<+0.0; endmodule";
+    let error = compiler
+        .prepare_testbench_roots(
+            &[("mixed.vams".into(), source.into())],
+            SourceLanguage::VerilogAms,
+            None,
+        )
+        .and_then(|unit| unit.compile(Some("top")))
+        .err()
+        .expect("analog node became an array")
+        .to_string();
+    assert!(
+        error.contains("continuous-domain") && error.contains("u.d"),
+        "{error}"
+    );
+}
+
+#[test]
+fn unpacked_port_grammar_stays_out_of_verilog() {
+    let source = "module top(input wire [3:0] d [1:0]);endmodule";
+    let error = VerilogACompiler::default()
+        .prepare_testbench_roots(
+            &[("device.v".into(), source.into())],
+            SourceLanguage::Verilog2005,
+            None,
+        )
+        .and_then(|unit| unit.compile(Some("top")))
+        .err()
+        .expect("Verilog array port accepted")
+        .to_string();
+    assert!(error.contains("unpacked dimensions"), "{error}");
+}

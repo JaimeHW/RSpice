@@ -26,17 +26,20 @@ pub(crate) struct ConnectionScope {
     real_buses: HashMap<SmolStr, super::real_buses::RealBus>,
     physical: HashSet<SmolStr>,
     digital: HashMap<SmolStr, DigitalShape>,
+    has_unpacked: bool,
     constants: DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 }
 
 impl ConnectionScope {
     pub fn new(source: &Module, analyzed: &AnalyzedModule) -> Self {
+        let mut has_unpacked = false;
         let digital: HashMap<_, _> = analyzed
             .digital
             .signals
             .iter()
             .map(|signal| {
+                has_unpacked |= signal.unpacked.is_some();
                 (
                     signal.name.clone(),
                     DigitalShape {
@@ -73,6 +76,7 @@ impl ConnectionScope {
             real_buses: analyzed.physical_nodes.real_buses.clone(),
             physical,
             digital,
+            has_unpacked,
             constants: DigitalConstants::from_module(source),
             time_scale: source.time_scale,
         }
@@ -83,6 +87,68 @@ impl ConnectionScope {
         self.nodes.contains_key(name)
             || self.arrays.contains_key(name)
             || self.physical.contains(name)
+    }
+
+    pub(in crate::semantic) fn array_dimensions(&self, name: &str) -> Option<&[VectorBounds]> {
+        self.digital
+            .get(name)
+            .map(|s| s.dimensions.as_slice())
+            .filter(|d| !d.is_empty())
+    }
+
+    /// IEEE 1800-2017 6.22.2 and 7.6. A fixed unpacked array port
+    /// matches by the size of each axis and the equivalent packed type.
+    /// Bounds and directions remain those of the individual declarations.
+    fn check_array_connection(
+        &self,
+        formal: &AnalyzedDigitalSignal,
+        actual: &Expression,
+        path: &str,
+    ) -> CompileResult<()> {
+        let fail = |reason: &str| {
+            error(
+                format!("Array port `{path}.{}` {reason}", formal.name),
+                actual.span(),
+            )
+        };
+        let Expression::Identifier(id) = actual else {
+            return Err(fail("requires a whole named fixed-size unpacked array"));
+        };
+        let Some(signal) = self.digital.get(&id.name) else {
+            return Err(fail(if self.is_physical(&id.name) {
+                "cannot be connected to a continuous-domain node"
+            } else {
+                "requires a declared digital array"
+            }));
+        };
+        if signal.dimensions.len() != formal.dimensions.len()
+            || signal
+                .dimensions
+                .iter()
+                .zip(&formal.dimensions)
+                .any(|(a, b)| a.width() != b.width())
+        {
+            return Err(fail(
+                "requires the same unpacked rank and size on every dimension",
+            ));
+        }
+        if signal.real
+            || signal.event
+            || signal.width != formal.width
+            || signal.signed != formal.signedness.is_signed()
+            || signal.two_state != implicit::two_state(formal)
+        {
+            return Err(fail(
+                "requires equivalent packed elements (width, signedness and state domain)",
+            ));
+        }
+        if let (DigitalSignalClass::Net(kind), Some(actual_kind)) = (formal.class, signal.net)
+            && (std::mem::discriminant(&kind) != actual_kind
+                || matches!(kind, crate::ast::DigitalNetKind::Trireg { .. }))
+        {
+            return Err(fail("requires equivalent supported net types"));
+        }
+        Ok(())
     }
 
     pub fn contains_physical(&self, actual: &Expression) -> bool {
@@ -609,6 +675,24 @@ pub(in crate::semantic) fn bind(
         let discrete_lane = lanes.len() == 1
             && discrete.contains_key(&lanes[0])
             && !child.physical_nodes.real_buses.contains_key(formal);
+        if discrete_lane {
+            let signal = discrete[&lanes[0]];
+            if signal.unpacked.is_some() {
+                parent.check_array_connection(signal, actual, path)?;
+                bound[positions[&lanes[0]]] = Some(actual.clone());
+                continue;
+            }
+            if parent.has_unpacked
+                && matches!(actual,Expression::Identifier(id) if parent.array_dimensions(&id.name).is_some())
+            {
+                return Err(error(
+                    format!(
+                        "Port `{path}.{formal}` is not an unpacked array. Select one element of the connection"
+                    ),
+                    actual.span(),
+                ));
+            }
+        }
         let sliced;
         let actual = match (element, discrete_lane) {
             (Some(element), true) => {

@@ -109,6 +109,8 @@ use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
 
+mod array_ports;
+
 /// Elaborate the digital instance tree of `root` into a flat frame list.
 ///
 /// Returns an empty list when nothing in the tree is digital, which is every
@@ -999,14 +1001,24 @@ impl DigitalElaborator<'_> {
                         && port.direction == PortDirection::Input
                         && declared.width != 0
                     {
-                        port_drivers.push(assignment(
-                            DigitalLValue::Identifier {
-                                name: own.clone(),
+                        let mut drive = |name| -> CompileResult<()> {
+                            port_drivers.push(assignment(
+                                DigitalLValue::Identifier { name, span },
+                                pulled_value(declared.width, pull, span)?,
                                 span,
-                            },
-                            pulled_value(declared.width, pull, span)?,
-                            span,
-                        ));
+                            ));
+                            Ok(())
+                        };
+                        if declared.unpacked.is_some() {
+                            let layout = array_ports::layout(&declared.dimensions)?;
+                            for slot in 0..layout.len() {
+                                drive(
+                                    crate::array_index::element_name(&own, &layout, slot).into(),
+                                )?;
+                            }
+                        } else {
+                            drive(own.clone())?;
+                        }
                     }
                     Binding {
                         elaborated: own,
@@ -1201,7 +1213,24 @@ impl DigitalElaborator<'_> {
                         }
                     }
 
-                    if is_variable || (outer.is_variable && variable_destination) {
+                    if declared.unpacked.is_some() {
+                        let actual = parent_scope
+                            .connections
+                            .array_dimensions(&identifier.name)
+                            .ok_or_else(|| {
+                                internal_error("array port lost its connection shape".into())
+                            })?;
+                        array_ports::bind(
+                            declared,
+                            port.direction,
+                            own,
+                            outer,
+                            actual,
+                            span,
+                            &mut port_drivers,
+                            &mut bit_aliases,
+                        )?
+                    } else if is_variable || (outer.is_variable && variable_destination) {
                         let (dest, source) = if port.direction == PortDirection::Input {
                             (&own, &outer.elaborated)
                         } else {
