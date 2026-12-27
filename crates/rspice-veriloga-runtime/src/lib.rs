@@ -2794,15 +2794,19 @@ impl<'a> GeneratedReactiveStamper<'a> {
     pub fn filtered_frequency_coefficient(
         &self,
         ctx: &GeneratedEvalContext<'_>,
-        coefficient: Value,
+        coefficient: impl Into<arithmetic::ScaledValue>,
         scale: Value,
         ddt: u32,
         idt: u32,
         filters: &[&dyn GeneratedFrequencyResponse],
     ) -> Option<(Value, Value)> {
-        use arithmetic::Phasor;
+        use arithmetic::{Phasor, ScaledValue};
+        let coefficient = coefficient.into();
         let exponent = self.frequency_exponent(ctx, coefficient, scale, ddt, idt)?;
-        let mut product = Phasor::new(coefficient, 0.0);
+        let mut product = Phasor {
+            re: coefficient,
+            im: ScaledValue::new(0.),
+        };
         for filter in filters {
             let response = match self.hertz {
                 Some(frequency) => filter.response_scaled_at_hz(frequency),
@@ -2865,13 +2869,18 @@ impl<'a> GeneratedReactiveStamper<'a> {
     pub fn scaled_frequency_coefficient(
         &self,
         ctx: &GeneratedEvalContext<'_>,
-        coefficient: Value,
+        coefficient: impl Into<arithmetic::ScaledValue>,
         scale: Value,
         ddt: u32,
         idt: u32,
     ) -> Option<Value> {
+        let coefficient = coefficient.into();
         let exponent = self.frequency_exponent(ctx, coefficient, scale, ddt, idt)?;
-        let mut value = self.scale_frequency_coefficient(coefficient, scale, exponent);
+        let mut value = if coefficient.is_regular() {
+            self.scale_frequency_coefficient(coefficient.binary64(), scale, exponent)
+        } else {
+            self.wide_frequency_coefficient(coefficient, scale, exponent)
+        };
         if !value.is_finite() {
             ctx.report_small_signal_error("frequency response overflows");
             return None;
@@ -2886,7 +2895,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
     fn frequency_exponent(
         &self,
         ctx: &GeneratedEvalContext<'_>,
-        coefficient: Value,
+        coefficient: arithmetic::ScaledValue,
         scale: Value,
         ddt: u32,
         idt: u32,
@@ -2930,18 +2939,18 @@ impl<'a> GeneratedReactiveStamper<'a> {
             return 0.0_f64.copysign(value * scale);
         }
         if !omega.is_normal() {
-            return self.wide_frequency_coefficient(value, scale, exponent);
+            return self.wide_frequency_coefficient(value.into(), scale, exponent);
         }
         let partial = match exponent {
             1 => value * omega,
             -1 => value / omega,
             _ => {
                 let Ok(power) = i32::try_from(exponent) else {
-                    return self.wide_frequency_coefficient(value, scale, exponent);
+                    return self.wide_frequency_coefficient(value.into(), scale, exponent);
                 };
                 let factor = omega.va_powi(power);
                 if !factor.is_normal() {
-                    return self.wide_frequency_coefficient(value, scale, exponent);
+                    return self.wide_frequency_coefficient(value.into(), scale, exponent);
                 }
                 value * factor
             }
@@ -2950,19 +2959,22 @@ impl<'a> GeneratedReactiveStamper<'a> {
         if partial.is_normal() && result.is_normal() {
             result
         } else {
-            self.wide_frequency_coefficient(value, scale, exponent)
+            self.wide_frequency_coefficient(value.into(), scale, exponent)
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn wide_frequency_coefficient(&self, value: Value, scale: Value, exponent: i64) -> Value {
-        use arithmetic::ScaledValue;
+    fn wide_frequency_coefficient(
+        &self,
+        coefficient: arithmetic::ScaledValue,
+        scale: Value,
+        exponent: i64,
+    ) -> Value {
         // A difference of two u32 orders always has magnitude at most u32::MAX.
         let power = self
             .angular_magnitude()
             .powu(exponent.unsigned_abs() as u32);
-        let coefficient = ScaledValue::new(value);
         let value = if exponent < 0 {
             coefficient.divide(power)
         } else {
@@ -3459,6 +3471,37 @@ mod fixed_lane_tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn generated_operator_chains_accept_coefficients_outside_binary64() {
+        use arithmetic::ScaledValue;
+        let structure = StaticMatrix::from_triplets(1, 1, &[(0, 0, 0.)]).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&structure);
+        let cache = GeneratedStaticStampCache::default();
+        let ctx = GeneratedEvalContext::with_analysis(&[0.], 300.15, 1, GeneratedAnalysisKind::Ac);
+        let filter = laplace::GeneratedLaplace::new(0, &[2.], &[1.]).unwrap();
+        for (factor, omega, expected) in [(1e-250, 1e150, -1e-200), (1e250, 1e-100, -1e300)] {
+            let coefficient = ScaledValue::new(factor).powu(2);
+            assert!(!coefficient.is_regular());
+            let stamper = GeneratedReactiveStamper::new_with_local_maps_and_static_cache(
+                &mut matrix,
+                &[],
+                &[],
+                1,
+                omega,
+                &cache,
+            );
+            let value = stamper
+                .scaled_frequency_coefficient(&ctx, coefficient, 1., 2, 0)
+                .unwrap();
+            assert!((value / expected - 1.).abs() < 2e-15);
+            let (re, im) = stamper
+                .filtered_frequency_coefficient(&ctx, coefficient, 0.5, 2, 0, &[&filter])
+                .unwrap();
+            assert!((re / expected - 1.).abs() < 2e-15);
+            assert_eq!(im, 0.);
         }
     }
 

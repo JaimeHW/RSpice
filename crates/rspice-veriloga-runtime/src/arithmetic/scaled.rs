@@ -12,6 +12,13 @@ pub struct ScaledValue {
     exponent: i64,
 }
 
+impl From<f64> for ScaledValue {
+    #[inline]
+    fn from(value: f64) -> Self {
+        Self::new(value)
+    }
+}
+
 impl ScaledValue {
     /// Preserve the ordinary derivative numerator's rounding when it stays in
     /// range, then retain the quotient exponent for subsequent AC operations.
