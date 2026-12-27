@@ -252,3 +252,77 @@ fn linker_creates_four_state_resolution_before_copying_into_a_bit_input() {
     assert_eq!(linked.instances[0].connection_processes.len(), 1);
     assert_eq!(linked.instances[1].connection_processes.len(), 1);
 }
+
+#[test]
+fn implicit_ports_bind_after_specialization_and_explicit_connections_win() {
+    let leaf = "module leaf #(parameter W=4)
+        (input logic [W-1:0] d, output logic [W-1:0] q);
+        always_comb q=d; endmodule";
+    for bindings in [".d,.q", ".*", ".q,.*", ".*,.d", ".q(q),.d(d)"] {
+        let source = format!(
+            "{leaf} module top; logic [0:6] d; logic [6:0] q;
+            leaf #(.W(7)) u({bindings}); endmodule"
+        );
+        let plan = compile(&source).unwrap_or_else(|e| panic!("{bindings}: {e}"));
+        assert_eq!(signal(&plan, "u.q").width, 7);
+        assert!(compile(&source.replace("logic [6:0] q;", "logic [6:0] q; initial q=0;")).is_err());
+    }
+    for bindings in [
+        ".d(src), .q(), .*",
+        ".*, .d(src), .q()",
+        ".q(), .*, .d(src)",
+    ] {
+        let source = format!(
+            "{leaf} module top; logic [3:0] src,q;
+            initial q=0; leaf u({bindings}); endmodule"
+        );
+        compile(&source).unwrap_or_else(|e| panic!("{bindings}: {e}"));
+    }
+}
+
+#[test]
+fn implicit_ports_require_existing_visible_equivalent_objects() {
+    for bindings in [".d", ".*"] {
+        for (before, after, reason) in [
+            ("", "", "no matching declaration"),
+            ("", "logic [3:0] d;", "before its declaration"),
+            ("logic [4:0] d;", "", "equivalent"),
+            ("logic signed [3:0] d;", "", "equivalent"),
+            ("bit [3:0] d;", "", "equivalent"),
+            ("real d; initial d=0.0;", "", "equivalent"),
+        ] {
+            let source = format!(
+                "module leaf(input logic [3:0] d); endmodule
+                 module top; {before} leaf u({bindings}); {after} endmodule"
+            );
+            let error = compile(&source).unwrap_err().to_string();
+            assert!(error.contains(reason), "{source} {error}");
+        }
+    }
+}
+
+#[test]
+fn implicit_ports_reject_duplicates_mixed_order_and_legacy_syntax() {
+    for bindings in [".*,.*", ".d,.d", ".d(),.d", ".d(d),.d", ".d,d", "d,.*"] {
+        let source = format!(
+            "module leaf(input wire d); endmodule
+            module top; wire d; leaf u({bindings}); endmodule"
+        );
+        assert!(compile(&source).is_err(), "{source}");
+    }
+    for bindings in [".d", ".*"] {
+        let source = format!(
+            "module leaf(input wire d); endmodule
+            module top; wire d; leaf u({bindings}); endmodule"
+        );
+        let compiler = VerilogACompiler::default();
+        let result = compiler
+            .prepare_testbench_roots(
+                &[("legacy.v".into(), source)],
+                SourceLanguage::Verilog2005,
+                None,
+            )
+            .and_then(|unit| unit.compile(Some("top")));
+        assert!(result.is_err(), "legacy parser accepted {bindings}");
+    }
+}

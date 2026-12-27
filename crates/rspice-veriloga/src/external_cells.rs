@@ -201,7 +201,18 @@ fn leaf(cell: &ExternalCell, instance: &ModuleInstance) -> CompileResult<Externa
                 }
                 (index, signal, *span)
             }
-            Connection::Named { port, signal, span } => {
+            Connection::Named {
+                port,
+                signal,
+                span,
+                syntax,
+            } => {
+                if *syntax != crate::ast::NamedPortSyntax::Explicit {
+                    return Err(invalid(
+                        format!("{subject} requires explicit port names for external cells"),
+                        *span,
+                    ));
+                }
                 let index = cell
                     .ports
                     .iter()

@@ -2,11 +2,16 @@
 use super::*;
 
 mod digital_words;
+mod implicit;
 mod mixed_inputs;
 mod real_buses;
 
 #[derive(Debug, Clone)]
 struct DigitalShape {
+    declared: Span,
+    signed: bool,
+    two_state: bool,
+    event: bool,
     range: Option<VectorBounds>,
     dimensions: Vec<VectorBounds>,
     width: u32,
@@ -34,6 +39,13 @@ impl ConnectionScope {
                 (
                     signal.name.clone(),
                     DigitalShape {
+                        declared: signal.span,
+                        signed: signal.signedness.is_signed(),
+                        two_state: implicit::two_state(signal),
+                        event: matches!(
+                            signal.class,
+                            DigitalSignalClass::Variable(DigitalVariableKind::Event)
+                        ),
                         range: signal.range,
                         dimensions: signal.dimensions.clone(),
                         width: signal.width,
@@ -494,11 +506,11 @@ pub(in crate::semantic) fn bind(
         .enumerate()
         .map(|(index, port)| (&port.name, index))
         .collect();
-    let discrete: HashSet<_> = child
+    let discrete: HashMap<_, _> = child
         .digital
         .signals
         .iter()
-        .map(|signal| &signal.name)
+        .map(|signal| (&signal.name, signal))
         .collect();
     let element = match instance.array {
         None => None,
@@ -515,9 +527,20 @@ pub(in crate::semantic) fn bind(
     };
     let mut bound = vec![None; child.ports.len()];
     let mut seen = HashSet::new();
+    let mut wildcard = None;
     for (ordinal, connection) in instance.connections.iter().enumerate() {
         let (formal, lanes, actual, span) = match connection {
-            Connection::Named { port, signal, span } => {
+            Connection::Named {
+                syntax: NamedPortSyntax::Wildcard,
+                span,
+                ..
+            } => {
+                wildcard = Some(*span);
+                continue;
+            }
+            Connection::Named {
+                port, signal, span, ..
+            } => {
                 if let Some((formal, lanes)) = groups.iter().find(|(name, _)| name == port) {
                     (formal, lanes.as_slice(), signal.as_ref(), *span)
                 } else if positions.contains_key(port) {
@@ -548,19 +571,26 @@ pub(in crate::semantic) fn bind(
                 .into());
             }
         }
+        if matches!(
+            connection,
+            Connection::Named {
+                syntax: NamedPortSyntax::Implicit,
+                ..
+            }
+        ) {
+            let (lane, actual) =
+                implicit::resolve(instance, parent, &discrete, formal, lanes, span)?;
+            bound[positions[lane]] = Some(actual);
+            continue;
+        }
         let Some(actual) = actual else { continue };
         let discrete_lane = lanes.len() == 1
-            && discrete.contains(&lanes[0])
+            && discrete.contains_key(&lanes[0])
             && !child.physical_nodes.real_buses.contains_key(formal);
         let sliced;
         let actual = match (element, discrete_lane) {
             (Some(element), true) => {
-                let width = child
-                    .digital
-                    .signals
-                    .iter()
-                    .find(|signal| signal.name == lanes[0])
-                    .map_or(0, |signal| signal.width);
+                let width = discrete[&lanes[0]].width;
                 sliced = parent.array_slice(actual, width, element, formal)?;
                 &sliced
             }
@@ -650,6 +680,16 @@ pub(in crate::semantic) fn bind(
         }
         for (lane, actual) in lanes.iter().zip(actuals) {
             bound[positions[lane]] = Some(actual);
+        }
+    }
+    // Explicit bindings, including .p(), take precedence regardless of order.
+    if let Some(span) = wildcard {
+        for (formal, lanes) in groups {
+            if !lanes.iter().any(|lane| seen.contains(lane)) {
+                let (lane, actual) =
+                    implicit::resolve(instance, parent, &discrete, formal, lanes, span)?;
+                bound[positions[lane]] = Some(actual);
+            }
         }
     }
     Ok(bound)

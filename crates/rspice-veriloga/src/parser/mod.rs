@@ -1810,19 +1810,39 @@ impl<'a> Parser<'a> {
         if !self.check(TokenKind::RParen) {
             self.parse_attributes()?;
             let named = self.check(TokenKind::Dot);
+            let sv = self.language == SourceLanguage::SystemVerilog;
+            let mut wildcard = false;
             loop {
                 let start = self.current_span();
                 let connection = if named {
                     self.expect(TokenKind::Dot)?;
-                    let port: SmolStr = self.expect_identifier("module port name")?.into();
-                    self.expect(TokenKind::LParen)?;
-                    let signal = if self.check(TokenKind::RParen) {
-                        None
+                    let (syntax, port, signal) = if sv && self.check(TokenKind::Star) {
+                        if wildcard {
+                            return Err(
+                                self.unsupported_current("duplicate wildcard port connection")
+                            );
+                        }
+                        self.advance();
+                        wildcard = true;
+                        (NamedPortSyntax::Wildcard, SmolStr::default(), None)
                     } else {
-                        Some(self.parse_expression()?)
+                        let port = self.expect_identifier("module port name")?.into();
+                        if sv && matches!(self.current().kind, TokenKind::Comma | TokenKind::RParen)
+                        {
+                            (NamedPortSyntax::Implicit, port, None)
+                        } else {
+                            self.expect(TokenKind::LParen)?;
+                            let signal = if self.check(TokenKind::RParen) {
+                                None
+                            } else {
+                                Some(self.parse_expression()?)
+                            };
+                            self.expect(TokenKind::RParen)?;
+                            (NamedPortSyntax::Explicit, port, signal)
+                        }
                     };
-                    self.expect(TokenKind::RParen)?;
                     Connection::Named {
+                        syntax,
                         port,
                         signal,
                         span: start.extend(self.previous_span()),

@@ -624,7 +624,14 @@ impl Module {
     /// Whether the module declares anything from the discrete half of
     /// Verilog-AMS, a timing check among it.
     pub fn has_digital_content(&self) -> bool {
-        !self.timing_checks.is_empty()
+        // A structural SystemVerilog leaf can consist solely of implicit net
+        // ports. Its port types still participate in instance binding.
+        (self.language == SourceLanguage::SystemVerilog
+            && !self.port_declarations.is_empty()
+            && self.analog_block.is_none()
+            && self.analog_initial.is_none()
+            && self.analog_final.is_none())
+            || !self.timing_checks.is_empty()
             || !self.digital_nets.is_empty()
             || !self.digital_variables.is_empty()
             || !self.continuous_assigns.is_empty()
@@ -2633,6 +2640,15 @@ pub struct ParameterOverride {
     pub span: Span,
 }
 
+/// Authored named connection form. Implicit connections are resolved only
+/// after the child has been specialized, and never declare implicit nets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedPortSyntax {
+    Explicit,
+    Implicit,
+    Wildcard,
+}
+
 /// Port connection
 #[derive(Debug, Clone)]
 pub enum Connection {
@@ -2641,10 +2657,11 @@ pub enum Connection {
         signal: Option<Expression>,
         span: Span,
     },
-    /// Named connection: .port(signal)
+    /// Named connection. A wildcard has no individual port name.
     Named {
+        syntax: NamedPortSyntax,
         port: SmolStr,
-        /// `None` retains `.port()` rather than inventing a signal.
+        /// Only explicit connections carry expressions. `.port()` has none.
         signal: Option<Expression>,
         span: Span,
     },

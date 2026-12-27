@@ -15,8 +15,8 @@ use super::digital_elaborate::{SpecializationKey, SpecializedModule, specialize_
 use super::{AnalyzedFile, AnalyzedModule, DigitalSignalClass, SemanticAnalyzer};
 use crate::ast::{
     Connection, ContinuousAssign, DigitalDeclItem, DigitalLValue, DigitalNetDecl, DigitalNetKind,
-    Expression, Identifier, Item, Module, ModuleInstance, NetDecl, PortDirection, Signedness,
-    WrealResolution,
+    Expression, Identifier, Item, Module, ModuleInstance, NamedPortSyntax, NetDecl, PortDirection,
+    Signedness, WrealResolution,
 };
 use crate::connect::{
     ConnectModuleInsertion, ConnectValueKind, InsertionRule, NetSegment, PortLink, Signal,
@@ -420,6 +420,7 @@ fn prepare_boundaries(
             .iter()
             .zip(&connections)
             .map(|(port, signal)| Connection::Named {
+                syntax: NamedPortSyntax::Explicit,
                 port: port.name.clone(),
                 signal: signal.clone(),
                 span: instance.span,
@@ -838,11 +839,13 @@ fn prepare_boundaries(
                 parameters: insertion.parameters,
                 connections: vec![
                     Connection::Named {
+                        syntax: NamedPortSyntax::Explicit,
                         port: insertion.continuous_port,
                         signal: Some(continuous),
                         span,
                     },
                     Connection::Named {
+                        syntax: NamedPortSyntax::Explicit,
                         port: insertion.discrete_port,
                         signal: Some(discrete),
                         span,

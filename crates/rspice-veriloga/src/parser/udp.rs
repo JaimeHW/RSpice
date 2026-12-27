@@ -780,7 +780,15 @@ fn instantiate(
     for connection in &instance.connections {
         match connection {
             Connection::Ordered { signal, .. } if !named => terminals.push(signal.clone()),
-            Connection::Named { port, signal, .. } => {
+            Connection::Named {
+                port,
+                signal,
+                syntax,
+                ..
+            } => {
+                if *syntax != crate::ast::NamedPortSyntax::Explicit {
+                    return Err(refusal(&context, "implicit port on a UDP", span));
+                }
                 let position = primitive
                     .ports
                     .iter()
