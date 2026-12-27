@@ -142,6 +142,78 @@ fn delay_ticks(artifact: &CanonicalIrArtifact) -> Vec<u64> {
     delays
 }
 
+fn sv_time(source: &str) -> Result<CanonicalIrArtifact, String> {
+    let compiler = VerilogACompiler::default();
+    let roots = [("design.sv".into(), source.into())];
+    compiler
+        .prepare_testbench_roots(
+            &roots,
+            rspice_veriloga::ast::SourceLanguage::Verilog2005,
+            None,
+        )
+        .and_then(|unit| unit.compile(Some("top")))
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn sv_time_literals_round_in_their_lexical_scope_before_parameter_passing() {
+    let artifact = sv_time(
+        r#"`timescale 10ns/10ps
+module fine #(parameter real D=250ps) ();
+    timeprecision 1ps;
+    timeunit 1ps;
+    initial #D;
+endmodule
+module inherited;
+    initial #0.125;
+endmodule
+module top #(parameter real D=250ps) ();
+    timeunit 1ns/100ps;
+    fine defaults();
+    fine #(.D(250ps)) overridden();
+    inherited other();
+    timeunit 1ns;
+    timeprecision 100ps;
+    initial begin #D; #1.25; #49ps; #(49ps + 49ps); #250ps; end
+endmodule"#,
+    )
+    .unwrap();
+    assert_eq!(artifact.digital.timing.root.unit_exponent(), -9);
+    assert_eq!(artifact.digital.timing.root.precision_exponent(), -10);
+    assert_eq!(artifact.digital.timing.precision_exponent, -12);
+    // D's default is 250 fine ticks. Its override is the realtime number
+    // 0.3 in the caller, which as a delay in the callee becomes zero.
+    assert_eq!(delay_ticks(&artifact), [300, 1300, 0, 0, 300, 250, 0, 1250]);
+}
+
+#[test]
+fn sv_time_declarations_inherit_each_operand_and_reject_conflicts() {
+    for (decls, delay, ticks) in [
+        ("timeunit 10ns;", "0.025", 25),
+        ("timeprecision 100ps;", "0.25", 3),
+        ("timeunit 1s/1fs;", "1_0fs", 10),
+        ("timeunit 10us/10ns;", "0.125ms", 12500),
+        ("timeunit 1ns/1ps;", "1.0005ns", 1001),
+    ] {
+        let source =
+            format!("`timescale 1ns/10ps\nmodule top; {decls} initial #{delay}; endmodule");
+        assert_eq!(delay_ticks(&sv_time(&source).unwrap()), [ticks], "{decls}");
+    }
+    for invalid in [
+        "timeunit 2ns;",
+        "timeunit 1 ns;",
+        "timeunit 1ns/10ns;",
+        "timeunit 1ns; timeunit 10ns;",
+        "timeunit 1ns/1ps; timeprecision 10ps;",
+        "logic q; timeunit 1ns;",
+        "timeunit 1ns; logic q; timeprecision 1ps;",
+        "initial #1e2ns;",
+    ] {
+        let source = format!("module top; {invalid} initial #1; endmodule");
+        assert!(sv_time(&source).is_err(), "{invalid}");
+    }
+}
+
 #[test]
 fn timescale_include_scope_rounding_hierarchy_and_transport_share_one_contract() {
     let child = "`timescale 10ns/100ps\nmodule child(q); output q; reg q; initial begin q=0; #0.125 q=1; end endmodule\n";

@@ -66,6 +66,8 @@ pub enum TokenKind {
     FourStateLiteral,
     /// Real literal: 1.5, 1e-3, 2.5M
     RealLiteral,
+    /// SystemVerilog integer or fixed-point number with an adjacent time unit.
+    TimeLiteral,
     /// String literal: "hello"
     StringLiteral,
 
@@ -486,6 +488,7 @@ impl TokenKind {
             TokenKind::IntegerLiteral => "an integer",
             TokenKind::FourStateLiteral => "a based literal",
             TokenKind::RealLiteral => "a real number",
+            TokenKind::TimeLiteral => "a time literal such as 1ns or 250ps",
             TokenKind::StringLiteral => "a string",
             TokenKind::Identifier | TokenKind::EscapedIdentifier => "an identifier",
             TokenKind::SystemIdentifier => "a system task or function name",
@@ -1254,6 +1257,29 @@ impl<'a> Lexer<'a> {
                 }
             } else {
                 break;
+            }
+        }
+
+        // IEEE 1800-2017 section 5.8. Recognize the complete unit before
+        // Verilog-AMS can take its first letter as a scale factor.
+        if self.keywords == crate::keyword_sets::KeywordSet::SystemVerilog2017
+            && !has_exp
+            && first != '.'
+        {
+            let len = match self.source.as_bytes().get(self.pos..) {
+                Some([b's', ..]) => 1,
+                Some([b'm' | b'u' | b'n' | b'p' | b'f', b's', ..]) => 2,
+                _ => 0,
+            };
+            if len != 0 {
+                for _ in 0..len {
+                    self.advance();
+                }
+                return Ok(Token::with_text(
+                    TokenKind::TimeLiteral,
+                    Span::new(self.source_id, start as u32, self.pos as u32),
+                    &self.source[start..self.pos],
+                ));
             }
         }
 

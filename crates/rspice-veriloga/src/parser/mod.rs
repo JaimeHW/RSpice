@@ -23,6 +23,7 @@ mod paramset;
 mod port_mappings;
 mod scope_rules;
 mod specify;
+mod time_declarations;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
@@ -906,6 +907,9 @@ impl<'a> Parser<'a> {
             module.imports.extend(imports);
         }
 
+        let inherited = self.time_scale;
+        let mut declarations = self.module_time_scope(&mut module)?;
+        self.time_scale = module.time_scale;
         let port_parameters = if self.check(TokenKind::Hash) {
             self.parse_parameter_port_list(&mut module)?;
             Some(module.parameters.len())
@@ -920,6 +924,7 @@ impl<'a> Parser<'a> {
         }
         module.attributes = self.parse_attributes()?;
         self.expect(TokenKind::Semicolon)?;
+        self.pos = self.pos.max(declarations.after_prefix);
 
         // Module body
         while !self.check(TokenKind::Endmodule) {
@@ -933,6 +938,10 @@ impl<'a> Parser<'a> {
                     start,
                 ));
             }
+            if self.at_time_declaration() {
+                self.time_declaration(&mut declarations, true)?;
+                continue;
+            }
             let start = self.pos;
             if let Err(error) = self.parse_module_item(&mut module) {
                 self.parameter_scopes.clear();
@@ -941,6 +950,7 @@ impl<'a> Parser<'a> {
         }
 
         self.expect(TokenKind::Endmodule)?;
+        self.time_scale = inherited;
         module.span = start.extend(self.previous_span());
         // IEEE 1364-2005 section 12.2: with a parameter port list, a
         // `parameter` the body declares is a local parameter, which no
@@ -4408,6 +4418,7 @@ impl<'a> Parser<'a> {
         }
 
         match self.current().kind {
+            TokenKind::TimeLiteral => self.time_literal(),
             TokenKind::IntegerLiteral | TokenKind::RealLiteral => {
                 let text = self.current().text.clone().unwrap_or_default();
                 let span = start.extend(self.current_span());

@@ -241,7 +241,9 @@ pub(crate) fn unit_layout(
             continue;
         };
         files[index].modules.push(module.name.clone());
-        first_module[index].get_or_insert((module.name.as_str(), module.span));
+        if !module.local_time_scale {
+            first_module[index].get_or_insert((module.name.as_str(), module.span));
+        }
     }
     let mut warnings = Vec::new();
     for (index, range) in ranges.iter().enumerate().skip(1) {

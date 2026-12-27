@@ -102,34 +102,51 @@ impl ModuleTimeScale {
         format!("{}{unit}", 10_u32.pow(magnitude as u32))
     }
 
+    fn unit(name: &str) -> Option<i8> {
+        Some(match name {
+            "s" => 0,
+            "ms" => -3,
+            "us" => -6,
+            "ns" => -9,
+            "ps" => -12,
+            "fs" => -15,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn exponent(operand: &str) -> Option<i8> {
+        let operand = operand.trim();
+        let split = operand.find(|ch: char| !ch.is_ascii_digit())?;
+        let magnitude = match &operand[..split] {
+            "1" => 0,
+            "10" => 1,
+            "100" => 2,
+            _ => return None,
+        };
+        Some(magnitude + Self::unit(operand[split..].trim())?)
+    }
+
+    /// A time literal is a realtime value rounded in its lexical scope
+    /// (IEEE 1800-2017 section 5.8), including in a parameter override.
+    pub(crate) fn literal_units(self, text: &str) -> Option<f64> {
+        let split = text.find(|ch: char| ch.is_ascii_alphabetic())?;
+        let exponent = Self::unit(&text[split..])? - self.precision_exponent;
+        // Scale the authored decimal before parsing. Multiplying a binary
+        // approximation of 1.005 ns by 1000 can miss the 1005 ps boundary.
+        let number = text[..split].replace('_', "");
+        let ticks = format!("{number}e{exponent}").parse::<f64>().ok()?;
+        let scale = self.ticks_per_unit(self.precision_exponent).ok()?;
+        ticks.is_finite().then(|| ticks.round() / scale as f64)
+    }
+
     /// Parse the two operands of an active `timescale directive.
     pub(crate) fn parse(operands: &str) -> Result<Self, &'static str> {
-        fn exponent(operand: &str) -> Option<i8> {
-            let operand = operand.trim();
-            let split = operand.find(|ch: char| !ch.is_ascii_digit())?;
-            let magnitude = match &operand[..split] {
-                "1" => 0,
-                "10" => 1,
-                "100" => 2,
-                _ => return None,
-            };
-            let unit = match operand[split..].trim() {
-                "s" => 0,
-                "ms" => -3,
-                "us" => -6,
-                "ns" => -9,
-                "ps" => -12,
-                "fs" => -15,
-                _ => return None,
-            };
-            Some(magnitude + unit)
-        }
         let (unit, precision) = operands
             .split_once('/')
             .ok_or("`timescale requires time_unit / time_precision")?;
         Self::new(
-            exponent(unit).ok_or("invalid `timescale time unit: expected 1, 10 or 100 followed by s, ms, us, ns, ps or fs")?,
-            exponent(precision).ok_or("invalid `timescale precision: expected 1, 10 or 100 followed by s, ms, us, ns, ps or fs")?,
+            Self::exponent(unit).ok_or("invalid `timescale time unit: expected 1, 10 or 100 followed by s, ms, us, ns, ps or fs")?,
+            Self::exponent(precision).ok_or("invalid `timescale precision: expected 1, 10 or 100 followed by s, ms, us, ns, ps or fs")?,
         )
     }
 

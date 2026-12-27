@@ -354,6 +354,8 @@ pub struct DefaultDisciplineDirective {
 pub struct Module {
     /// Timing declaration in effect where this module begins.
     pub time_scale: crate::time_scale::ModuleTimeScale,
+    /// Both operands were declared by the module itself.
+    pub(crate) local_time_scale: bool,
     /// Module name
     pub name: SmolStr,
     /// Module ports in declaration order
@@ -650,6 +652,7 @@ impl Module {
     pub fn new(name: impl Into<SmolStr>, span: Span) -> Self {
         Self {
             time_scale: crate::time_scale::ModuleTimeScale::default(),
+            local_time_scale: false,
             name: name.into(),
             ports: Vec::new(),
             port_declarations: Vec::new(),
