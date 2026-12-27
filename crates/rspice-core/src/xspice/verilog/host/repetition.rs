@@ -221,6 +221,8 @@ impl DigitalHost {
             monitor_scratch: _,
             effects,
             reverse_active: _,
+            #[cfg(test)]
+                single_wakes: _,
             staged_start: _,
             deferred_start: _,
             holds_monitor_region: _,

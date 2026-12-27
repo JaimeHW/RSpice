@@ -22,6 +22,70 @@ fn host(source: &str) -> DigitalHost {
 }
 
 #[test]
+fn single_change_dispatch_keeps_forces_waves_and_event_limits() {
+    let mut fast = host(
+        "module rx(input wire pin);
+             logic [3:0] seen = 0;
+             always @(posedge pin) seen <= seen + 1;
+             initial begin #3 force pin = 0; #4 release pin; end
+         endmodule
+         module tb;
+             logic clk = 0;
+             rx child(.pin(clk));
+             initial repeat (5) #2 clk = ~clk;
+         endmodule",
+    );
+    let mut generic = fast.clone();
+    generic.single_wakes = None;
+    fast.start().unwrap();
+    generic.start().unwrap();
+    for tick in [2, 3, 4, 6, 7, 8, 10] {
+        fast.advance_to(tick).unwrap();
+        generic.advance_to(tick).unwrap();
+        assert_eq!(
+            fast.checkpoint(Default::default()).unwrap(),
+            generic.checkpoint(Default::default()).unwrap(),
+            "tick {tick}"
+        );
+        assert_eq!(
+            fast.scheduler.slot_delta_cycles(),
+            generic.scheduler.slot_delta_cycles()
+        );
+    }
+    assert!(fast.single_wakes.unwrap() > 0);
+    let seen = fast.signal("child.seen").unwrap();
+    assert_eq!(fast.read(seen).unwrap().to_u64(), Some(3));
+
+    // Repeat changes in tick 1 until the event ceiling interrupts the wave.
+    let base = host(
+        "module tb;
+        logic src; wire pin; assign pin = src;
+        initial begin #1 src = 1; #0 src = 0; #0 src = 1; end
+    endmodule",
+    );
+    let limit = |single_wakes| {
+        let mut h = DigitalHost::from_plan(
+            Arc::clone(&base.plan),
+            base.resolution,
+            SchedulerLimits {
+                max_events_per_tick: 3,
+                ..Default::default()
+            },
+        );
+        h.single_wakes = single_wakes;
+        h.start().unwrap();
+        let result = h.advance_to(1);
+        let Err(DigitalRunError::Scheduler(SchedulerError::Oscillation(d))) = result else {
+            panic!("event ceiling not reached: {result:?}");
+        };
+        assert_eq!(d.cause, OscillationCause::EventLimit);
+        assert_eq!(d.events_executed, 4);
+        d
+    };
+    assert_eq!(limit(Some(0)), limit(None));
+}
+
+#[test]
 fn countdown_settles_and_rotation_repeats_across_recompile_and_restore() {
     for (operation, repeats) in [("n - 1", false), ("{n[11:0], n[12]}", true)] {
         let source = format!(

@@ -1091,11 +1091,16 @@ impl DigitalSignalStore {
     /// transition, deferred update, override, charge or delay request, and no
     /// error waiting to be reported.
     pub(crate) fn dispatch_is_idle(&self) -> bool {
+        self.transitions.is_empty() && self.deferred.is_empty() && self.only_changes_pending()
+    }
+
+    /// An Active dispatch can consume the transition buffer directly.
+    /// Deferred updates still wait for their own region.
+    pub(super) fn only_changes_pending(&self) -> bool {
         self.sequence.is_some()
-            && self.transitions.is_empty()
             && self.frame_wakes.is_empty()
             && self.expression_error.is_none()
-            && self.deferred.is_empty()
+            && self.resolver_failure.get().is_none()
             && self.overrides_settled()
             && !self.has_charge_refusal()
             && !self.has_charge_changes()
@@ -1356,6 +1361,11 @@ impl DigitalSignalStore {
     /// Changes a running process made that have not been dispatched.
     pub(crate) fn pending_changes(&self) -> &[SignalTransition] {
         &self.transitions
+    }
+
+    pub(super) fn consume_single_change(&mut self) {
+        debug_assert_eq!(self.transitions.len(), 1);
+        self.transitions.clear();
     }
 
     /// Drain the value changes into a buffer the caller owns.

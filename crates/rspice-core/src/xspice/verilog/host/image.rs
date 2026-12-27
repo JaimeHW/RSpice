@@ -65,6 +65,8 @@ impl Clone for DigitalHost {
             monitor_scratch,
             effects,
             reverse_active,
+            #[cfg(test)]
+            single_wakes,
             staged_start,
             deferred_start,
             holds_monitor_region,
@@ -113,6 +115,8 @@ impl Clone for DigitalHost {
             monitor_scratch: monitor_scratch.clone(),
             effects: effects.clone(),
             reverse_active: *reverse_active,
+            #[cfg(test)]
+            single_wakes: *single_wakes,
             staged_start: *staged_start,
             deferred_start: deferred_start.clone(),
             holds_monitor_region: *holds_monitor_region,
@@ -173,6 +177,8 @@ impl Clone for DigitalHost {
             monitor_scratch: _,
             effects,
             reverse_active,
+            #[cfg(test)]
+            single_wakes,
             staged_start,
             deferred_start,
             holds_monitor_region,
@@ -221,6 +227,8 @@ impl Clone for DigitalHost {
             monitor_scratch: _,
             effects: source_effects,
             reverse_active: source_reverse_active,
+            #[cfg(test)]
+                single_wakes: source_single_wakes,
             staged_start: source_staged_start,
             deferred_start: source_deferred_start,
             holds_monitor_region: source_holds_monitor_region,
@@ -264,6 +272,10 @@ impl Clone for DigitalHost {
         drained.clone_from(source_drained);
         effects.clone_from(source_effects);
         *reverse_active = *source_reverse_active;
+        #[cfg(test)]
+        {
+            *single_wakes = *source_single_wakes;
+        }
         *staged_start = *source_staged_start;
         deferred_start.clone_from(source_deferred_start);
         *holds_monitor_region = *source_holds_monitor_region;

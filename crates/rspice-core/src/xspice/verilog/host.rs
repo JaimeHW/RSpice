@@ -675,6 +675,9 @@ pub struct DigitalHost {
     /// Start processes, and wake a change's waiters, in reverse declaration
     /// order: the racy-test classifier's schedule.
     reverse_active: bool,
+    /// Disable the single-change path with None and count its wakes otherwise.
+    #[cfg(test)]
+    single_wakes: Option<u64>,
     /// Start time zero in Icarus Verilog's three steps; see
     /// [`Self::prepare_start`]. Set for a discrete testbench.
     staged_start: bool,
@@ -921,6 +924,8 @@ impl DigitalHost {
             monitor_scratch: DigitalEvaluatorScratch::default(),
             effects: HdlEffects::new(&plan),
             reverse_active: false,
+            #[cfg(test)]
+            single_wakes: Some(0),
             staged_start: false,
             deferred_start: Vec::new(),
             holds_monitor_region: false,
@@ -2581,6 +2586,10 @@ impl DigitalHost {
     /// twice inside one process is two events, and a process watching for an
     /// edge sees both.
     fn dispatch(&mut self, tick: u64) -> Result<(), DigitalRunError> {
+        if let Some(outcome) = self.dispatch_single(tick) {
+            self.checkpoint_failed |= outcome.is_err();
+            return outcome;
+        }
         // Taken out of `self` for the duration of the round, so that waking a
         // process — which needs the whole host — cannot hold a borrow of the
         // buffer, and put back with its capacity for the next round.
@@ -2590,6 +2599,72 @@ impl DigitalHost {
         self.drained = drained;
         self.checkpoint_failed |= outcome.is_err();
         outcome
+    }
+
+    /// A change with a single subscriber needs no batch or waiter-list
+    /// compaction. It still queues an ordinary activation in the next wave.
+    /// Return None before consuming anything if another consumer might run.
+    fn dispatch_single(&mut self, tick: u64) -> Option<Result<(), DigitalRunError>> {
+        #[cfg(test)]
+        self.single_wakes?;
+        if !self.store.only_changes_pending() {
+            return None;
+        }
+        let change = match self.store.pending_changes() {
+            [] => return Some(Ok(())),
+            [change] => change,
+            _ => return None,
+        };
+        let signal = change.signal;
+        let net = usize::from(signal);
+        if self.pending.is_some()
+            || self.checks.is_some()
+            || self.effects.observes_changes()
+            || !change.expressions.is_empty()
+            || !self.event_waiters[net].is_empty()
+        {
+            return None;
+        }
+        let waiter = match self.waiters[net].as_slice() {
+            [] => None,
+            &[index]
+                if matches!(&self.slots[index].status, ProcessStatus::AwaitingEvent(terms)
+                if terms.len() == 1 && terms[0].signal == signal) =>
+            {
+                Some(index)
+            }
+            _ => return None,
+        };
+        #[cfg(test)]
+        self.trace_transition(tick, change);
+        let ready = waiter.filter(|&index| {
+            change.sequence > self.slots[index].wait_after_sequence
+                && self.wait_satisfied(index, change)
+        });
+        self.store.consume_single_change();
+        if let Some(index) = ready
+            && self.slots[index].remaining_events.consume()
+        {
+            #[cfg(test)]
+            {
+                *self.single_wakes.as_mut().unwrap() += 1;
+            }
+            self.release_subscription(index, |_, list| list.clear());
+            self.store.unwatch(signal, 1);
+            return Some(self.queue_event_resume(index, tick));
+        }
+        Some(Ok(()))
+    }
+
+    #[cfg(test)]
+    fn trace_transition(&self, tick: u64, transition: &SignalTransition) {
+        super::mixed::trace::record(tick, || {
+            format!(
+                "trigger {} {transition:?} source={:?}",
+                self.plan.signals[usize::from(transition.signal)].name,
+                self.plan.signals[usize::from(transition.signal)].span
+            )
+        });
     }
 
     fn dispatch_into(
@@ -2639,13 +2714,7 @@ impl DigitalHost {
             let mut other_nets = BTreeSet::new();
             for (position, transition) in drained.iter().enumerate() {
                 #[cfg(test)]
-                super::mixed::trace::record(tick, || {
-                    format!(
-                        "trigger {} {transition:?} source={:?}",
-                        self.plan.signals[usize::from(transition.signal)].name,
-                        self.plan.signals[usize::from(transition.signal)].span
-                    )
-                });
+                self.trace_transition(tick, transition);
                 while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {
                     if let Some(index) = self.expression_processes.remove(&token) {
                         self.queue_event_resume(index, tick)?;
