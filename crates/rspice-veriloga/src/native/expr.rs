@@ -23,7 +23,8 @@ use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
 use crate::derivative_rules::{
-    Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
+    Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, SHADOW_MARKER, Selection,
+    guard_snapshot,
 };
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
@@ -563,9 +564,9 @@ enum DdxProjection {
 impl CanonicalDerivativeAxis {
     fn shadow_suffix(self) -> String {
         match self {
-            Self::Node(node) => format!("d{}", usize::from(node)),
-            Self::Branch(branch) => format!("dI{branch}"),
-            Self::LimiterCorrection => "dL".into(),
+            Self::Node(node) => format!("{SHADOW_MARKER}{}", usize::from(node)),
+            Self::Branch(branch) => format!("{SHADOW_MARKER}I{branch}"),
+            Self::LimiterCorrection => format!("{SHADOW_MARKER}L"),
         }
     }
 }
@@ -647,22 +648,14 @@ impl NativeIdentifierIndex {
     }
 }
 
-/// Whether `suffix` is the derivative-axis tail
-/// [`MirEquationLowerer::lower_identifier_derivative`] and its higher-order
-/// siblings append to a value's name to name its shadow: one or more `@d<node>`
-/// or `@dI<branch>` groups, or the limiter displacement `@dL`.
+/// Recognize exactly the axis groups emitted by shadow_suffix.
 fn is_derivative_shadow_suffix(suffix: &str) -> bool {
-    let Some(axes) = suffix.strip_prefix('@') else {
+    let Some(axes) = suffix.strip_prefix(SHADOW_MARKER) else {
         return false;
     };
-    axes.split('@').all(|axis| {
-        if axis == "dL" {
-            return true;
-        }
-        let index = axis.strip_prefix("dI").or_else(|| axis.strip_prefix('d'));
-        index.is_some_and(|index| {
-            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
-        })
+    axes.split(SHADOW_MARKER).all(|axis| {
+        let index = axis.strip_prefix('I').unwrap_or(axis);
+        axis == "L" || (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
@@ -3812,7 +3805,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         match self.limits.identifier_slot(self.mir, name) {
             Some(NativeIdentifierSlot::Parameter(_)) => true,
             Some(NativeIdentifierSlot::Variable(_)) => {
-                let shadow_name = format!("{name}@{}", wrt.shadow_suffix());
+                let shadow_name = format!("{name}{}", wrt.shadow_suffix());
                 self.limits
                     .identifier_slot(self.mir, &shadow_name)
                     .is_none()
@@ -3830,8 +3823,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         match self.limits.identifier_slot(self.mir, name) {
             Some(NativeIdentifierSlot::Parameter(_)) => true,
             Some(NativeIdentifierSlot::Variable(_)) => {
-                let first_shadow = format!("{name}@{}", first.shadow_suffix());
-                let second_shadow = format!("{first_shadow}@{}", second.shadow_suffix());
+                let first_shadow = format!("{name}{}", first.shadow_suffix());
+                let second_shadow = format!("{first_shadow}{}", second.shadow_suffix());
                 self.limits
                     .identifier_slot(self.mir, &second_shadow)
                     .is_none()
@@ -3841,7 +3834,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
     }
 
     fn array_derivative_is_zero(&self, array: &str, wrt: CanonicalDerivativeAxis) -> bool {
-        let suffix = format!("@{}", wrt.shadow_suffix());
+        let suffix = wrt.shadow_suffix();
         !self.limits.variable_names.iter().any(|variable| {
             variable
                 .strip_prefix(array)
@@ -3855,7 +3848,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         first: CanonicalDerivativeAxis,
         second: CanonicalDerivativeAxis,
     ) -> bool {
-        let suffix = format!("@{}@{}", first.shadow_suffix(), second.shadow_suffix());
+        let suffix = format!("{}{}", first.shadow_suffix(), second.shadow_suffix());
         !self.limits.variable_names.iter().any(|variable| {
             variable
                 .strip_prefix(array)
@@ -4194,7 +4187,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         match self.limits.identifier_slot(self.mir, name) {
             Some(NativeIdentifierSlot::Parameter(_)) => self.push(NativeOp::Const(0.0)),
             Some(NativeIdentifierSlot::Variable(_)) => {
-                let shadow_name = format!("{name}@{}", wrt.shadow_suffix());
+                let shadow_name = format!("{name}{}", wrt.shadow_suffix());
                 let Some(NativeIdentifierSlot::Variable(shadow_index)) =
                     self.limits.identifier_slot(self.mir, &shadow_name)
                 else {
@@ -4221,8 +4214,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         match self.limits.identifier_slot(self.mir, name) {
             Some(NativeIdentifierSlot::Parameter(_)) => self.push(NativeOp::Const(0.0)),
             Some(NativeIdentifierSlot::Variable(_)) => {
-                let first_shadow = format!("{name}@{}", first.shadow_suffix());
-                let second_shadow = format!("{first_shadow}@{}", second.shadow_suffix());
+                let first_shadow = format!("{name}{}", first.shadow_suffix());
+                let second_shadow = format!("{first_shadow}{}", second.shadow_suffix());
                 let Some(NativeIdentifierSlot::Variable(shadow_index)) =
                     self.limits.identifier_slot(self.mir, &second_shadow)
                 else {
@@ -8532,7 +8525,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         wrt: CanonicalDerivativeAxis,
     ) -> JitResult<Option<(usize, usize, i64)>> {
         let prefix = format!("{array}[");
-        let suffix = format!("]@{}", wrt.shadow_suffix());
+        let suffix = format!("]{}", wrt.shadow_suffix());
         self.resolve_variable_range_with_affixes(array, &prefix, &suffix)
     }
 
@@ -8543,7 +8536,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         second: CanonicalDerivativeAxis,
     ) -> JitResult<Option<(usize, usize, i64)>> {
         let prefix = format!("{array}[");
-        let suffix = format!("]@{}@{}", first.shadow_suffix(), second.shadow_suffix());
+        let suffix = format!("]{}{}", first.shadow_suffix(), second.shadow_suffix());
         self.resolve_variable_range_with_affixes(array, &prefix, &suffix)
     }
 

@@ -95,7 +95,7 @@ fn value_role(
                 Vec::new()
             } else {
                 let name = &model.variable_names[write.var_index];
-                let prefix = format!("{}@", assignment.target_name);
+                let prefix = format!("{}{}", assignment.target_name, super::SHADOW_MARKER);
                 name.strip_prefix(prefix.as_str())
                     .and_then(derivative_shadow_axes_from_suffix)
                     .ok_or_else(|| {
@@ -385,7 +385,7 @@ mod tests {
             )
             .unwrap();
         let first = report.model.assignment_steps.iter().position(|step| {
-            matches!(step, AssignmentStep::Assign(write) if report.model.variable_names[write.var_index].starts_with("@ddx_update"))
+            matches!(step, AssignmentStep::Assign(write) if report.model.variable_names[write.var_index].starts_with(crate::derivative_rules::DDX_UPDATE_PREFIX))
         }).unwrap();
         for corruption in ["missing definition", "late definition", "foreign target"] {
             let mut model = report.model.clone();
@@ -396,13 +396,13 @@ mod tests {
                 "late definition" => {
                     // Publish a derivative before the original value is frozen.
                     let publication = (first..model.assignment_steps.len()).find(|&position| {
-                        matches!(&model.assignment_steps[position], AssignmentStep::Assign(write) if !model.variable_names[write.var_index].starts_with("@ddx_update"))
+                        matches!(&model.assignment_steps[position], AssignmentStep::Assign(write) if !model.variable_names[write.var_index].starts_with(crate::derivative_rules::DDX_UPDATE_PREFIX))
                     }).unwrap();
                     model.assignment_steps.swap(first, publication);
                 }
                 "foreign target" => {
                     let publication = model.assignment_steps.iter_mut().skip(first).find(|step| {
-                        matches!(step, AssignmentStep::Assign(write) if !model.variable_names[write.var_index].starts_with("@ddx_update"))
+                        matches!(step, AssignmentStep::Assign(write) if !model.variable_names[write.var_index].starts_with(crate::derivative_rules::DDX_UPDATE_PREFIX))
                     }).unwrap();
                     let AssignmentStep::Assign(write) = publication else {
                         unreachable!()

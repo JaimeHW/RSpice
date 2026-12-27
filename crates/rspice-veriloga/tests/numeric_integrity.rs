@@ -1097,6 +1097,27 @@ mod derivative_domains {
     }
 
     #[test]
+    fn expanded_function_temporaries_cannot_alias_escaped_identifiers() {
+        for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+            let source = format!(
+                r"module dut(a,y); inout a,y; electrical a,y;
+                  real x,d,\__fn1_f@result ,\__fn1_f@local_r ;
+                  analog function real f;
+                    input r; output o; real r,o;
+                    begin o=r; f=2*r; end
+                  endfunction
+                  analog begin
+                    x=f(V(a),d); \__fn1_f@result =5; \__fn1_f@local_r =V(a);
+                    I(y)<+x+\__fn1_f@result +\__fn1_f@local_r ;
+                    {extra}
+                  end endmodule"
+            );
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 2., 11., 3., &source);
+        }
+    }
+
+    #[test]
     fn guarded_clamp_uses_the_comparison_before_the_write() {
         for body in [
             "t=V(a); if(t<0)t=0;",

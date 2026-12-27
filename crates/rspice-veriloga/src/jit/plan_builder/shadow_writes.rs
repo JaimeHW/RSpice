@@ -36,7 +36,7 @@ pub(super) fn preceding<'a>(
         };
         let Some(suffix) = shadow
             .strip_prefix(name.as_str())
-            .and_then(|tail| tail.strip_prefix('@'))
+            .and_then(|tail| tail.strip_prefix(super::SHADOW_MARKER))
         else {
             break;
         };

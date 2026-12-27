@@ -2362,7 +2362,8 @@ impl DeviceIR {
 pub mod autodiff {
     use super::*;
     use crate::derivative_rules::{
-        Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
+        Arithmetic, Condition, Flat, Guard, GuardExpr, Member, Relation, SHADOW_MARKER, Selection,
+        guard_snapshot,
     };
     use crate::ir::arena::{rewrite, visit};
     use std::collections::{BTreeSet, HashMap, HashSet};
@@ -2476,10 +2477,10 @@ pub mod autodiff {
         /// along the given axis (node voltage or branch current)
         pub fn shadow_name(name: &str, wrt: &DerivativeWrt) -> SmolStr {
             match wrt {
-                DerivativeWrt::Voltage(node) => format!("{name}@d{node}").into(),
-                DerivativeWrt::BranchCurrent(k) => format!("{name}@dI{k}").into(),
-                DerivativeWrt::Noise(k) => format!("{name}@dN{k}").into(),
-                DerivativeWrt::LimiterCorrection => format!("{name}@dL").into(),
+                DerivativeWrt::Voltage(node) => format!("{name}{SHADOW_MARKER}{node}").into(),
+                DerivativeWrt::BranchCurrent(k) => format!("{name}{SHADOW_MARKER}I{k}").into(),
+                DerivativeWrt::Noise(k) => format!("{name}{SHADOW_MARKER}N{k}").into(),
+                DerivativeWrt::LimiterCorrection => format!("{name}{SHADOW_MARKER}L").into(),
             }
         }
 
@@ -3314,7 +3315,8 @@ pub mod autodiff {
         expr: NodeId,
     ) -> NodeId {
         let slot = variables.len();
-        let mut name: SmolStr = format!("@ddx_update{slot}").into();
+        let mut name: SmolStr =
+            format!("{}{slot}", crate::derivative_rules::DDX_UPDATE_PREFIX).into();
         while variables.iter().any(|variable| variable.name == name) {
             name = format!("{name}_").into();
         }

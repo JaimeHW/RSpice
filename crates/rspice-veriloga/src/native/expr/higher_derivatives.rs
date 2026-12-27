@@ -787,7 +787,6 @@ impl MirEquationLowerer<'_, '_> {
 fn shadow_name(name: &str, axes: &[CanonicalDerivativeAxis]) -> String {
     let mut name = name.to_owned();
     for axis in axes {
-        name.push('@');
         name.push_str(&axis.shadow_suffix());
     }
     name

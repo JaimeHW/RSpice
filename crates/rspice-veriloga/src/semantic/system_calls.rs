@@ -317,7 +317,7 @@ impl SemanticAnalyzer {
         });
 
         self.local_counter += 1;
-        let result: SmolStr = format!("__sys{}@result", self.local_counter).into();
+        let result: SmolStr = format!("__sys{} @result", self.local_counter).into();
         let var_type = if kind.returns_integer() {
             VarType::Integer
         } else {

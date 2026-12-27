@@ -137,9 +137,9 @@ fn array_layout_order_is_a_function_of_the_module_not_of_hash_order() {
     let first_run = ir
         .variables
         .iter()
-        .position(|variable| variable.name.starts_with("ab[0]@d"))
+        .position(|variable| variable.name.starts_with("ab[0] @d"))
         .expect("the first array's shadow run exists");
-    for later in ["ma[0]@d", "zc[0]@d"] {
+    for later in ["ma[0] @d", "zc[0] @d"] {
         let position = ir
             .variables
             .iter()

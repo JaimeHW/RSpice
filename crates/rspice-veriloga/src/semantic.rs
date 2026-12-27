@@ -4072,7 +4072,7 @@ impl SemanticAnalyzer {
                     for item in &var_decl.items {
                         self.local_counter += 1;
                         let hoisted = if !self.inline_stack.is_empty() {
-                            format!("__fn{}@local_{}", self.local_counter, item.name).into()
+                            format!("__fn{} @local_{}", self.local_counter, item.name).into()
                         } else if self.block_local_canonical_name_is_taken(module, &item.name) {
                             loop {
                                 let candidate: SmolStr =
@@ -7805,9 +7805,9 @@ impl SemanticAnalyzer {
         // Unlike a textual prefix, '@' cannot collide with an authored variable
         // and does not make a task-only argument into a public readback root.
         let make_name =
-            |name: &SmolStr| -> SmolStr { SmolStr::from(format!("{prefix}@local_{name}")) };
+            |name: &SmolStr| -> SmolStr { SmolStr::from(format!("{prefix} @local_{name}")) };
 
-        let return_name: SmolStr = format!("{prefix}@result").into();
+        let return_name: SmolStr = format!("{prefix} @result").into();
         self.register_function_temp(module, return_name.clone(), func.return_type, func.span)?;
 
         let mut frame = HashMap::new();

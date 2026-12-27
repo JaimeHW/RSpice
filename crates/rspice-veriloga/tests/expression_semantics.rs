@@ -40,8 +40,8 @@ fn repeated_dynamic_power_derivatives_share_only_evaluated_operands() {
             };
             let n = f64::from(exponent);
             assert_eq!(read("y"), x.powi(exponent));
-            assert_eq!(read("y@d0"), n * x.powi(exponent - 1));
-            assert_eq!(read("y@d0@d0"), n * (n - 1.0) * x.powi(exponent - 2));
+            assert_eq!(read("y @d0"), n * x.powi(exponent - 1));
+            assert_eq!(read("y @d0 @d0"), n * (n - 1.0) * x.powi(exponent - 2));
         }
     }
 }

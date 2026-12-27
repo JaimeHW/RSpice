@@ -21,6 +21,7 @@
 //! to the seeded output — on the residual, through the stamp, and on every
 //! other site's input, through its record.
 
+use crate::derivative_rules::SHADOW_MARKER;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -37,13 +38,12 @@ pub(crate) enum Axis {
 }
 
 /// The axis a variable's assignment differentiates along, read from the
-/// derivative-shadow name the compiler gives it (`x@d3`, `x@dI0`, `x@dN2`,
-/// `a@d1[0]`): a higher-order shadow is a derivative along its last axis.
+/// derivative-shadow name the compiler gives it (`x @d3`, `x @dI0`, `x @dN2`,
+/// `a @d1[0]`): a higher-order shadow is a derivative along its last axis.
 /// `None` for an operating-point value and for the limiter-correction shadow
-/// (`x@dL`), which no small-signal or periodic column exports.
+/// (`x @dL`), which no small-signal or periodic column exports.
 pub(crate) fn shadow_axis(name: &str) -> Option<Axis> {
-    let at = name.rfind("@d")?;
-    let suffix = &name[at + 2..];
+    let (_, suffix) = name.rsplit_once(SHADOW_MARKER)?;
     let suffix = suffix.split_once('[').map_or(suffix, |(head, _)| head);
     let (axis, digits): (fn(usize) -> Axis, &str) = match suffix.strip_prefix('I') {
         Some(digits) => (Axis::Branch, digits),
@@ -307,14 +307,9 @@ impl From<&crate::codegen::ColumnAxis> for DerivativeColumn {
 /// along: a first-order shadow's axis. Nothing else (a primal, a higher-order
 /// shadow) holds a first derivative along a column.
 pub(crate) fn assignment_column(name: &str) -> DerivativeColumn {
-    // A `ddx` write goes through temporaries, whose own name holds a `@d`.
-    let name = match name.strip_prefix("@ddx_update") {
-        Some(numbered) => numbered.trim_start_matches(|digit: char| digit.is_ascii_digit()),
-        None => name,
-    };
     let Some((_, axis)) = name
-        .split_once("@d")
-        .filter(|(_, axis)| !axis.contains("@d"))
+        .split_once(SHADOW_MARKER)
+        .filter(|(_, axis)| !axis.contains(SHADOW_MARKER))
     else {
         return DerivativeColumn::Value;
     };
@@ -421,16 +416,16 @@ mod shadow_axis_tests {
         let branch = |branch| DerivativeColumn::Unknown(PeriodicOperatorAxis::Branch(branch));
         for (name, column) in [
             ("x", DerivativeColumn::Value),
-            ("x@d3", node(3)),
-            ("a@d1[0]", node(1)),
-            ("x@dI2", branch(2)),
-            ("x@dL", DerivativeColumn::Limiter),
-            ("a@dL[4]", DerivativeColumn::Limiter),
-            ("x@dN7", DerivativeColumn::Noise(7)),
-            ("x@d1@d2", DerivativeColumn::Value),
-            ("@ddx_update3", DerivativeColumn::Value),
-            ("@ddx_update3@d0", node(0)),
-            ("@ddx_update3@d0@d1", DerivativeColumn::Value),
+            ("x @d3", node(3)),
+            ("a @d1[0]", node(1)),
+            ("x @dI2", branch(2)),
+            ("x @dL", DerivativeColumn::Limiter),
+            ("a @dL[4]", DerivativeColumn::Limiter),
+            ("x @dN7", DerivativeColumn::Noise(7)),
+            ("x @d1 @d2", DerivativeColumn::Value),
+            ("@ddx_update 3", DerivativeColumn::Value),
+            ("@ddx_update 3 @d0", node(0)),
+            ("@ddx_update 3 @d0 @d1", DerivativeColumn::Value),
         ] {
             assert_eq!(assignment_column(name), column, "{name}");
         }
@@ -439,13 +434,14 @@ mod shadow_axis_tests {
     #[test]
     fn shadow_names_name_their_last_axis() {
         assert_eq!(shadow_axis("x"), None);
-        assert_eq!(shadow_axis("x@d3"), Some(Axis::Node(3)));
-        assert_eq!(shadow_axis("x@dI0"), Some(Axis::Branch(0)));
-        assert_eq!(shadow_axis("x@dN128"), Some(Axis::Noise(128)));
-        assert_eq!(shadow_axis("x@dL"), None);
-        assert_eq!(shadow_axis("a@d1[0]"), Some(Axis::Node(1)));
-        assert_eq!(shadow_axis("q@d1@d2"), Some(Axis::Node(2)));
-        assert_eq!(shadow_axis("@ddx_update3"), None);
-        assert_eq!(shadow_axis("@ddx_update3@d0"), Some(Axis::Node(0)));
+        assert_eq!(shadow_axis("x@d3"), None);
+        assert_eq!(shadow_axis("x @d3"), Some(Axis::Node(3)));
+        assert_eq!(shadow_axis("x @dI0"), Some(Axis::Branch(0)));
+        assert_eq!(shadow_axis("x @dN128"), Some(Axis::Noise(128)));
+        assert_eq!(shadow_axis("x @dL"), None);
+        assert_eq!(shadow_axis("a @d1[0]"), Some(Axis::Node(1)));
+        assert_eq!(shadow_axis("q @d1 @d2"), Some(Axis::Node(2)));
+        assert_eq!(shadow_axis("@ddx_update 3"), None);
+        assert_eq!(shadow_axis("@ddx_update 3 @d0"), Some(Axis::Node(0)));
     }
 }

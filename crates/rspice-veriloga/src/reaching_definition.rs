@@ -75,7 +75,7 @@ use std::collections::HashMap;
 /// estate: a model with no `@snap` slot has no equation read the assignment
 /// pass would have overwritten, and one that has them names the variable and
 /// the slot in each.
-pub(crate) const SNAPSHOT_MARKER: &str = "@snap";
+pub(crate) const SNAPSHOT_MARKER: &str = " @snap";
 
 #[derive(Clone)]
 struct Snapshot {
@@ -593,7 +593,7 @@ endmodule
             "one reaching definition to capture: {slots:?}"
         );
         assert!(
-            slots[0].starts_with("tmp@snap"),
+            slots[0].starts_with("tmp @snap"),
             "the snapshot names the variable it captures: {slots:?}"
         );
     }

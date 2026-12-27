@@ -455,8 +455,8 @@ impl SemanticAnalyzer {
             let ordinal = self.discrete_projection.projections.len();
             // '@' is a compiler-private name separator, also used by function
             // inlining. Source declarations cannot alias a projection lane.
-            let value: SmolStr = format!("__packed@{ordinal}_value").into();
-            let validity: SmolStr = format!("__packed@{ordinal}_valid").into();
+            let value: SmolStr = format!("__packed @{ordinal}_value").into();
+            let validity: SmolStr = format!("__packed @{ordinal}_valid").into();
             for (name, value_type) in [(&value, value_type), (&validity, ValueType::Integer)] {
                 self.define_symbol(Symbol {
                     name: name.clone(),

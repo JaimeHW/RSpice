@@ -8,6 +8,11 @@
 //! simply leaves the original (conservative) derivative in place.
 pub(crate) const PROOF_BUDGET: usize = 64;
 
+/// A raw @ can occur in an escaped source identifier. The space in each
+/// compiler-only marker cannot, so even higher-order axes remain distinct.
+pub(crate) const SHADOW_MARKER: &str = " @d";
+pub(crate) const DDX_UPDATE_PREFIX: &str = "@ddx_update ";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Relation {
     Less,

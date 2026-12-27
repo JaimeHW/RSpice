@@ -34,6 +34,7 @@ use crate::codegen::{
     AssignmentStep, BytecodeProgram, ColumnAxis, CompiledModel, CompiledNoiseSource, Instruction,
     JacobianEntry, StampIndex, StampProgram,
 };
+use crate::derivative_rules::SHADOW_MARKER;
 use crate::vm::{CURRENT_PAIR_GROUND, terminal_pair_current_index};
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
@@ -2991,8 +2992,9 @@ impl<'a> AssignmentProgramCursor<'a> {
                 .iter()
                 .enumerate()
                 .filter_map(|(slot, name)| {
-                    (name.starts_with("@ddx_update") && !declared.contains(name.as_str()))
-                        .then_some(slot)
+                    (name.starts_with(crate::derivative_rules::DDX_UPDATE_PREFIX)
+                        && !declared.contains(name.as_str()))
+                    .then_some(slot)
                 })
                 .collect(),
             ..Self::default()
@@ -3145,7 +3147,7 @@ impl AssignmentShadowIndex {
                 if copies.contains(&slot) {
                     continue;
                 }
-                if let Some(raw_suffix) = suffix.strip_prefix('@') {
+                if let Some(raw_suffix) = suffix.strip_prefix(SHADOW_MARKER) {
                     if let Some(axes) = derivative_shadow_axes_from_suffix(raw_suffix) {
                         let key = (array_name.to_string(), suffix.to_string());
                         if !array_accumulators.contains_key(&key) {
@@ -3395,7 +3397,7 @@ impl ReachingSnapshotCopies {
         // slot table once even when an entire array has to be captured.
         if !definitions.is_empty() {
             for (slot, shadow) in model.variable_names.iter().enumerate() {
-                for (end, _) in shadow.match_indices('@') {
+                for (end, _) in shadow.match_indices(SHADOW_MARKER) {
                     if let Some(&site) = definitions.get(&shadow[..end]) {
                         groups.entry(site).or_default().push(slot);
                         break;
@@ -4113,31 +4115,21 @@ fn lower_canonical_shadow_program(
     )
 }
 
-/// The variable a scalar derivative shadow differentiates, and its axes.
-///
-/// The variable's own name can contain `@`: an analog function the compiler
-/// expands into statements (one with an `output` argument or a branching
-/// body) names its result `__fn<N>_<function>@result` and its locals
-/// `__fn<N>_<function>@local_<name>`. So the axes are the first `@` tail that
-/// parses as axes, not everything after the first `@`. Splitting at the first
-/// `@` read `__fn1_f@result@d0` as variable `__fn1_f` with the axis
-/// `result@d0`, found no such axis, and dropped the shadow: the postfix plan
-/// then never computed it and every derivative through the function read zero.
+/// A literal @ in a source identifier or a function result is part of
+/// the base name. Only the reserved marker starts an axis group.
 pub(crate) fn scalar_derivative_shadow(name: &str) -> Option<(&str, Vec<CanonicalDerivativeAxis>)> {
-    name.match_indices('@').find_map(|(at, _)| {
-        let base = &name[..at];
-        if base.is_empty() {
-            return None;
-        }
-        derivative_shadow_axes_from_suffix(&name[at + 1..]).map(|axes| (base, axes))
-    })
+    let (base, suffix) = name.split_once(SHADOW_MARKER)?;
+    if base.is_empty() {
+        return None;
+    }
+    derivative_shadow_axes_from_suffix(suffix).map(|axes| (base, axes))
 }
 
 pub(crate) fn derivative_shadow_axes_from_suffix(
     suffix: &str,
 ) -> Option<Vec<CanonicalDerivativeAxis>> {
     let mut axes = Vec::new();
-    for part in suffix.split('@') {
+    for part in suffix.split(SHADOW_MARKER) {
         axes.push(derivative_shadow_axis(part)?);
     }
     (!axes.is_empty()).then_some(axes)
@@ -4148,8 +4140,8 @@ fn grouped_noise_shadow_suffix(model: &CompiledModel, suffix: &str) -> bool {
         return false;
     }
     let mut noise = false;
-    for part in suffix.split('@') {
-        if let Some(index) = part.strip_prefix("dN") {
+    for part in suffix.split(SHADOW_MARKER) {
+        if let Some(index) = part.strip_prefix('N') {
             let Ok(index) = index.parse::<usize>() else {
                 return false;
             };
@@ -4169,16 +4161,16 @@ fn grouped_noise_shadow_suffix(model: &CompiledModel, suffix: &str) -> bool {
 }
 
 fn derivative_shadow_axis(part: &str) -> Option<CanonicalDerivativeAxis> {
-    if part == "dL" {
+    if part == "L" {
         return Some(CanonicalDerivativeAxis::LimiterCorrection);
     }
-    if let Some(index) = part.strip_prefix("dI") {
+    if let Some(index) = part.strip_prefix('I') {
         return index
             .parse::<usize>()
             .ok()
             .map(CanonicalDerivativeAxis::Branch);
     }
-    let index = part.strip_prefix('d')?.parse::<usize>().ok()?;
+    let index = part.parse::<usize>().ok()?;
     Some(CanonicalDerivativeAxis::Node(NodeId::from(index)))
 }
 
@@ -4637,7 +4629,9 @@ fn mark_native_program_variable_reads(program: &NativeProgram, live: &mut [bool]
 }
 
 pub(crate) fn native_assignment_root_is_externally_observable(name: &str) -> bool {
-    !name.contains('@') && !crate::derivative_rules::guard_snapshot(name)
+    !name.contains(" @")
+        && !name.starts_with(crate::derivative_rules::DDX_UPDATE_PREFIX)
+        && !crate::derivative_rules::guard_snapshot(name)
 }
 
 fn filter_live_assignment_steps(steps: &[AssignmentStep], live: &[bool]) -> Vec<AssignmentStep> {
@@ -5265,7 +5259,7 @@ endmodule
         assert!(
             targets.iter().all(|target| {
                 let name = model.variable_names[*target].as_str();
-                name == "voltage" || name.starts_with("voltage@d")
+                name == "voltage" || name.starts_with("voltage @d")
             }),
             "and nothing else — no copy and no shadow of one: {:?}",
             targets
@@ -5325,7 +5319,7 @@ endmodule
             "saved",
         );
         let base = model.reaching_snapshots.copies[0].slot;
-        let shadow = slot_of(&model, &format!("{}@d0", model.variable_names[base]));
+        let shadow = slot_of(&model, &format!("{} @d0", model.variable_names[base]));
         for (entry, expected) in [
             (&plan.stamp_values[0], base),
             (&plan.jacobians[0][0], shadow),
@@ -5345,13 +5339,14 @@ endmodule
 
     #[test]
     fn derivative_shadow_axes_reject_malformed_suffixes() {
+        assert!(scalar_derivative_shadow("x@d0").is_none());
         assert!(derivative_shadow_axes_from_suffix("").is_none());
         assert!(derivative_shadow_axes_from_suffix("@").is_none());
         assert!(derivative_shadow_axes_from_suffix("not_an_axis").is_none());
     }
 
     /// A function with an `output` argument is expanded into statements whose
-    /// targets are named `__fn1_square@result` and `__fn1_square@local_v`.
+    /// targets are named `__fn1_square @result` and `__fn1_square @local_v`.
     const OUTPUT_ARGUMENT_FUNCTION: &str = r#"
 `include "disciplines.vams"
 module plan_output_function(p, n);
@@ -5377,14 +5372,14 @@ endmodule
     /// Every derivative shadow of an expanded function's result and locals is
     /// computed by the postfix plan. Their names hold two `@`, and the plan
     /// once split them at the first: it found no shadow of
-    /// `__fn1_square@result`, never computed one, and so stamped a zero
+    /// `__fn1_square @result`, never computed one, and so stamped a zero
     /// conductance for everything the function returned. MVSG's `calc_iq`
     /// is such a function, and its operating point did not converge.
     #[test]
     fn an_expanded_function_keeps_its_derivative_shadows_in_the_postfix_plan() {
         let (model, plan) = plan(OUTPUT_ARGUMENT_FUNCTION, "plan_output_function");
         let planned = direct_assignment_targets(&plan);
-        for base in ["__fn1_square@result", "__fn1_square@local_v", "current"] {
+        for base in ["__fn1_square @result", "__fn1_square @local_v", "current"] {
             let shadows: Vec<&SmolStr> = model
                 .variable_names
                 .iter()
@@ -5406,15 +5401,15 @@ endmodule
             }
         }
         assert_eq!(
-            scalar_derivative_shadow("__fn1_square@local_v@d0@d1")
+            scalar_derivative_shadow("__fn1_square @local_v @d0 @d1")
                 .map(|(base, axes)| (base, axes.len())),
-            Some(("__fn1_square@local_v", 2))
+            Some(("__fn1_square @local_v", 2))
         );
         assert_eq!(
-            scalar_derivative_shadow("current@d0").map(|(base, _)| base),
+            scalar_derivative_shadow("current @d0").map(|(base, _)| base),
             Some("current")
         );
-        assert!(scalar_derivative_shadow("__fn1_square@result").is_none());
+        assert!(scalar_derivative_shadow("__fn1_square @result").is_none());
     }
 
     #[test]

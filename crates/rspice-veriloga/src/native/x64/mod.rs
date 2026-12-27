@@ -2749,7 +2749,7 @@ endmodule
             model
                 .variable_names
                 .iter()
-                .any(|name| name.as_str() == "x@dI0"),
+                .any(|name| name.as_str() == "x @dI0"),
             "fixture must include branch-current derivative shadow"
         );
         poison_jacobian_bytecode(&mut model, 99.0);
@@ -4309,19 +4309,20 @@ endmodule
 
     #[test]
     fn native_assignment_roots_excludes_internal_derivative_shadows_and_guards() {
-        let mut model = compiled_model_with_variables(6);
+        let mut model = compiled_model_with_variables(7);
         model.variable_names = vec![
             SmolStr::new("x"),
-            SmolStr::new("x@d0"),
+            SmolStr::new("x @d0"),
             SmolStr::new("__guard 0"),
-            SmolStr::new("array@d1[0]"),
+            SmolStr::new("array @d1[0]"),
             SmolStr::new("__guard0"),
             SmolStr::new("__guard_user"),
+            SmolStr::new("x@d0"),
         ];
 
         let live = native_assignment_roots(&model);
 
-        assert_eq!(live, vec![true, false, false, false, true, true]);
+        assert_eq!(live, vec![true, false, false, false, true, true, true]);
     }
 
     #[test]
@@ -4439,7 +4440,7 @@ endmodule
         let mut model = compiled_model_with_variables(3);
         model.variable_names = vec![
             SmolStr::new("x"),
-            SmolStr::new("x@d0"),
+            SmolStr::new("x @d0"),
             SmolStr::new("__guard 0"),
         ];
         model.stamp_programs.push(StampProgram {
@@ -4814,7 +4815,7 @@ endmodule
             .model
             .variable_names
             .iter()
-            .position(|name| name == "x@d0")
+            .position(|name| name == "x @d0")
             .expect("first-order derivative storage");
         assert!(
             live[derivative],
@@ -5311,7 +5312,7 @@ endmodule
     /// The power rule at a zero base on the canonical assignment pass — the
     /// third rule set after `canonical_ir/ad.rs` and `ir.rs`:
     /// `native::expr::lower_pow_derivative`, which differentiates each HIR
-    /// assignment into its `@dN` shadows for the CFG plan's assignment pass
+    /// assignment into its ` @dN` shadows for the CFG plan's assignment pass
     /// and for the observation image, and which `ddx()` reads through
     /// `lower_identifier_derivative`. `c = ddx(q, V(t))` is the shape of
     /// bsimcmg's `cggi = ddx(qgi, V(gi))`, NaN on this route where the
@@ -5387,7 +5388,7 @@ endmodule
         );
     }
 
-    /// The same power rule one derivative higher: the `@dN@dM` shadows
+    /// The same power rule one derivative higher: the ` @dN @dM` shadows
     /// `native::expr::lower_pow_second_derivative` emits, whose `a^(b−2)` and
     /// `a^(b−1)` factors were raised from a bare base.
     ///
@@ -5787,7 +5788,9 @@ endmodule
         // observation pass. Those slots remain compared whenever the actual
         // evaluation route needs them; no derivative order is excluded here.
         for (live, name) in live_variables.iter_mut().zip(&model.variable_names) {
-            *live |= !name.contains('@') && !variable_is_condition_snapshot(name);
+            *live |= !name.contains(" @")
+                && !name.starts_with(crate::derivative_rules::DDX_UPDATE_PREFIX)
+                && !variable_is_condition_snapshot(name);
         }
         // Keep the old observation dependency set only as explicit accounting,
         // so a coverage change is visible alongside the physical entry counts.
@@ -6115,9 +6118,8 @@ endmodule
         higher_order_shadow_count: &mut usize,
         skipped_nonfinite: &mut usize,
     ) -> Result<(), String> {
-        // An expanded function's result and locals hold an `@` of their own
-        // (`__fn1_f@result@d0`), so the axes are the first `@` tail that
-        // parses as axes, as the postfix plan reads them.
+        // Use the postfix plan's axis parser. An expanded function's
+        // result and locals can also contain @ in the base name.
         let derivative_order =
             scalar_derivative_shadow(variable_name).map_or(0, |(_, axes)| axes.len());
         if derivative_order <= 1 {
@@ -6159,8 +6161,8 @@ endmodule
         let mut skipped = 0;
         assert_internal_variable_compatible(
             "fixture",
-            "variable q@d1@d1",
-            "q@d1@d1",
+            "variable q @d1 @d1",
+            "q @d1 @d1",
             1.0,
             2.0,
             &mut matched,
@@ -6175,8 +6177,8 @@ endmodule
         assert!(
             assert_internal_variable_compatible(
                 "fixture",
-                "variable q@d1@d1",
-                "q@d1@d1",
+                "variable q @d1 @d1",
+                "q @d1 @d1",
                 1.0,
                 f64::INFINITY,
                 &mut matched,
@@ -6189,8 +6191,8 @@ endmodule
         assert!(
             assert_internal_variable_compatible(
                 "fixture",
-                "variable q@d1",
-                "q@d1",
+                "variable q @d1",
+                "q @d1",
                 1.0,
                 2.0,
                 &mut matched,
