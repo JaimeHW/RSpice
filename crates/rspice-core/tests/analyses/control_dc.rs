@@ -118,6 +118,50 @@ fn cancellation_after_work_and_runtime_options_preserve_the_session() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn parameter_sweeps_rebind_deck_options_below_runtime_and_temperature_coordinates() {
+    let netlist = Netlist::parse(
+        "Sweep options\n.param p=.1\n.options temp={27+10*p} rshunt={1000*p}\n\
+         V1 in 0 1\nR1 in out 1k tc=0.01\nR2 out 0 1k\n.end",
+    )
+    .unwrap();
+    for temp in [None, Some(28.)] {
+        let engine = Engine::try_new_for_netlist(
+            SimulationConfig::default(),
+            &netlist,
+            rspice_core::SimulationConfigOverrides {
+                temperature_kelvin: temp.map(|t| t + 273.15),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut circuit = ControlCircuit::new(netlist.clone()).unwrap();
+        execute(&mut circuit, &engine, "dc", "p 1 3 1").unwrap();
+        execute(&mut circuit, &engine, "option", "temp=77").unwrap();
+        execute(&mut circuit, &engine, "dc", "p 1 3 1").unwrap();
+        execute(&mut circuit, &engine, "dc", "p 1 3 1 temp 27 127 100").unwrap();
+        for (run, fixed) in [(0, temp), (1, Some(77.)), (2, None)] {
+            let points = &sweep(&circuit, run).points;
+            assert_eq!(points.len(), if run == 2 { 6 } else { 3 });
+            for (i, point) in points.iter().enumerate() {
+                let p = point.sweep_value;
+                let t = if run == 2 {
+                    27. + 100. * (i / 3) as f64
+                } else {
+                    fixed.unwrap_or(27. + 10. * p)
+                };
+                let expected = 1. / (1. + (1. + 0.01 * (t - 27.)) * (1. + 1. / p));
+                let voltage = point.result.try_voltage_named("out").unwrap();
+                assert!(
+                    (voltage - expected).abs() < 1e-10,
+                    "run={run} p={p} T={t}: {voltage}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn nested_dc_run_matches_direct_and_independent_resistor_equations() {
     let engine = Engine::default();
     let netlist =

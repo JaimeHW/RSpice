@@ -274,7 +274,8 @@ impl Engine {
             .into());
         }
         let wanted_steps = tahb_points.map(|points| 1.2 * points as Value);
-        let mut seed_engine = self.resolved_for_netlist(netlist);
+        // Keep this seed's integration policy through the nested transient run.
+        let mut seed_engine = self.try_resolved_with_config(self.config_for_deck(netlist))?;
         seed_engine.config.transient_timeint_max_order = 1;
         let mut relative_tolerance = seed_engine.transient_lte_reltol();
         loop {

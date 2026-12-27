@@ -221,7 +221,7 @@ impl Engine {
         engine.ensure_result_values(retained)?;
         let mut config = engine.config().clone();
         config.resource_limits.max_result_values -= retained;
-        let bounded = engine.try_resolved_with_config(config)?;
+        let bounded = engine.try_sweep_engine(config, None)?;
         let points = bounded.run_dc_sweep2_spec_with_linearization_and_abort(
             netlist,
             source,

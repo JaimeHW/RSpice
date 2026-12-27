@@ -69,6 +69,17 @@ pub(super) type ConverterObserver = std::sync::Arc<
     dyn Fn(&[crate::circuit::ConverterInsertion], &[crate::circuit::ConverterGroup]) + Send + Sync,
 >;
 
+/// A replay can change deck options while both caller layers stay fixed.
+#[derive(Clone)]
+enum ConfigSource {
+    Base,
+    Fixed,
+    Deck {
+        layers: std::sync::Arc<(SimulationConfig, SimulationConfigOverrides)>,
+        swept_temperature: Option<Value>,
+    },
+}
+
 /// Main simulation engine
 pub struct Engine {
     pub(super) converter_observer: Option<ConverterObserver>,
@@ -80,9 +91,7 @@ pub struct Engine {
         Option<super::compiler_diagnostics::CompilerDiagnosticHandler>,
     pub(crate) config: SimulationConfig,
     config_error: Option<SimulationConfigError>,
-    /// True when the configuration already includes the target netlist's
-    /// options and any higher-precedence runtime overrides.
-    config_is_resolved: bool,
+    config_source: ConfigSource,
     /// The files the run's analyses opened for writing, which a later
     /// analysis appends to (LRM 2.4 section 9.5.1.1): the run's record its
     /// configuration names, else one of the engine's own.
@@ -316,7 +325,7 @@ impl Engine {
         Self {
             config,
             config_error,
-            config_is_resolved: false,
+            config_source: ConfigSource::Base,
             #[cfg(feature = "veriloga")]
             hdl_run_files,
             #[cfg(feature = "parallel")]
@@ -348,35 +357,27 @@ impl Engine {
     /// available for compatibility with callers that construct known-good
     /// configurations internally.
     pub fn try_new(config: SimulationConfig) -> Result<Self, SimulationConfigError> {
-        #[cfg(feature = "veriloga")]
-        let hdl_run_files = config.hdl.run_files.clone().unwrap_or_default();
-        config.validate()?;
-        Ok(Self {
-            config,
-            config_error: None,
-            config_is_resolved: false,
-            #[cfg(feature = "veriloga")]
-            hdl_run_files,
-            #[cfg(feature = "parallel")]
-            parallel_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "parallel")]
-            classic_mos_parallel_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "veriloga")]
-            nested_ddt_told: Default::default(),
-            #[cfg(feature = "veriloga")]
-            third_derivative_told: Default::default(),
-            convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
-            module_units: std::sync::Arc::default(),
-            #[cfg(feature = "veriloga")]
-            compiler_diagnostics: std::sync::Arc::default(),
-            #[cfg(feature = "veriloga")]
-            compiler_diagnostic_handler: None,
-            converter_observer: None,
-            startup_directives: std::sync::Mutex::new(None),
-            small_signal_state: None,
-            final_device_state: None,
-            retained_topology: std::sync::Mutex::new(None),
-        })
+        let engine = Self::new(config);
+        if let Some(error) = engine.config_error {
+            return Err(error);
+        }
+        Ok(engine)
+    }
+
+    /// Resolve a deck with explicit run overrides, retaining their precedence
+    /// when a sweep or sensitivity analysis re-evaluates parameterized options.
+    pub fn try_new_for_netlist(
+        base: SimulationConfig,
+        netlist: &Netlist,
+        overrides: SimulationConfigOverrides,
+    ) -> Result<Self, SimulationConfigError> {
+        let config = resolve_simulation_config(&base, Some(&netlist.options), &overrides);
+        let mut engine = Self::try_new(config)?;
+        engine.config_source = ConfigSource::Deck {
+            layers: std::sync::Arc::new((base, overrides)),
+            swept_temperature: None,
+        };
+        Ok(engine)
     }
 
     /// Create an engine from a fully resolved authoritative configuration.
@@ -386,35 +387,9 @@ impl Engine {
     /// prevents a second resolution pass from overwriting the explicit
     /// temperature, tolerance, or other execution-owned values.
     pub fn new_with_resolved_config(config: SimulationConfig) -> Self {
-        #[cfg(feature = "veriloga")]
-        let hdl_run_files = config.hdl.run_files.clone().unwrap_or_default();
-        let config_error = config.validate().err();
-        Self {
-            config,
-            config_error,
-            config_is_resolved: true,
-            #[cfg(feature = "veriloga")]
-            hdl_run_files,
-            #[cfg(feature = "parallel")]
-            parallel_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "parallel")]
-            classic_mos_parallel_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "veriloga")]
-            nested_ddt_told: Default::default(),
-            #[cfg(feature = "veriloga")]
-            third_derivative_told: Default::default(),
-            convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
-            module_units: std::sync::Arc::default(),
-            #[cfg(feature = "veriloga")]
-            compiler_diagnostics: std::sync::Arc::default(),
-            #[cfg(feature = "veriloga")]
-            compiler_diagnostic_handler: None,
-            converter_observer: None,
-            startup_directives: std::sync::Mutex::new(None),
-            small_signal_state: None,
-            final_device_state: None,
-            retained_topology: std::sync::Mutex::new(None),
-        }
+        let mut engine = Self::new(config);
+        engine.config_source = ConfigSource::Fixed;
+        engine
     }
 
     /// Validating form of [`Self::new_with_resolved_config`].
@@ -426,35 +401,9 @@ impl Engine {
     pub fn try_new_with_resolved_config(
         config: SimulationConfig,
     ) -> Result<Self, SimulationConfigError> {
-        #[cfg(feature = "veriloga")]
-        let hdl_run_files = config.hdl.run_files.clone().unwrap_or_default();
-        config.validate()?;
-        Ok(Self {
-            config,
-            config_error: None,
-            config_is_resolved: true,
-            #[cfg(feature = "veriloga")]
-            hdl_run_files,
-            #[cfg(feature = "parallel")]
-            parallel_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "parallel")]
-            classic_mos_parallel_pool: std::sync::OnceLock::new(),
-            #[cfg(feature = "veriloga")]
-            nested_ddt_told: Default::default(),
-            #[cfg(feature = "veriloga")]
-            third_derivative_told: Default::default(),
-            convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
-            module_units: std::sync::Arc::default(),
-            #[cfg(feature = "veriloga")]
-            compiler_diagnostics: std::sync::Arc::default(),
-            #[cfg(feature = "veriloga")]
-            compiler_diagnostic_handler: None,
-            converter_observer: None,
-            startup_directives: std::sync::Mutex::new(None),
-            small_signal_state: None,
-            final_device_state: None,
-            retained_topology: std::sync::Mutex::new(None),
-        })
+        let mut engine = Self::try_new(config)?;
+        engine.config_source = ConfigSource::Fixed;
+        Ok(engine)
     }
 
     /// Convergence-quality metrics for the most recently completed analysis.
@@ -812,6 +761,52 @@ impl Engine {
         )
     }
 
+    pub(super) fn config_for_deck(&self, netlist: &Netlist) -> SimulationConfig {
+        match &self.config_source {
+            ConfigSource::Fixed => self.config.clone(),
+            ConfigSource::Base => resolve_simulation_config(
+                &self.config,
+                Some(&netlist.options),
+                &SimulationConfigOverrides::default(),
+            ),
+            ConfigSource::Deck {
+                layers,
+                swept_temperature,
+            } => {
+                let (base, overrides) = layers.as_ref();
+                let mut config = resolve_simulation_config(base, Some(&netlist.options), overrides);
+                // An option executed by a control script is newer than the
+                // run arguments. A physical coordinate still wins over both.
+                if let Some(runtime) = &netlist.ast_overlay().control_options {
+                    config = resolve_simulation_config(
+                        &config,
+                        Some(runtime),
+                        &SimulationConfigOverrides::default(),
+                    );
+                }
+                if let Some(kelvin) = swept_temperature {
+                    config.temperature = *kelvin;
+                }
+                // A bounded analysis may already have reserved output values.
+                config.resource_limits = self.config.resource_limits;
+                config
+            }
+        }
+    }
+
+    fn deck_source(&self) -> ConfigSource {
+        match &self.config_source {
+            ConfigSource::Base => ConfigSource::Deck {
+                layers: std::sync::Arc::new((
+                    self.config.clone(),
+                    SimulationConfigOverrides::default(),
+                )),
+                swept_temperature: None,
+            },
+            other => other.clone(),
+        }
+    }
+
     /// Resolve effective simulation configuration for a specific netlist.
     ///
     /// Applies `.OPTIONS` on top of the engine's base configuration.
@@ -822,16 +817,8 @@ impl Engine {
     /// objects a failed solve named — back through the engine it came from.
     /// An independently constructed engine drops all of that when it does.
     pub fn resolved_for_netlist(&self, netlist: &Netlist) -> Self {
-        let mut resolved_engine = if self.config_is_resolved {
-            Self::new_with_resolved_config(self.config.clone())
-        } else {
-            let resolved = resolve_simulation_config(
-                &self.config,
-                Some(&netlist.options),
-                &SimulationConfigOverrides::default(),
-            );
-            Self::new_with_resolved_config(resolved)
-        };
+        let mut resolved_engine = Self::new_with_resolved_config(self.config_for_deck(netlist));
+        resolved_engine.config_source = self.deck_source();
         // The analyses run on this engine, not on `self`, so it has to record
         // into the same metrics. Without sharing the handle every measurement
         // would be dropped with the temporary and `convergence_quality` would
@@ -867,18 +854,10 @@ impl Engine {
         temperature_celsius: Option<Value>,
         default_temperature: Option<Value>,
     ) -> SimulationConfig {
-        let mut config = if self.config_is_resolved {
-            self.config.clone()
-        } else {
-            resolve_simulation_config(
-                &self.config,
-                Some(&row.options),
-                &SimulationConfigOverrides::default(),
-            )
-        };
+        let mut config = self.config_for_deck(row);
         if let Some(temperature) = temperature_celsius {
             config.temperature = temperature + 273.15;
-        } else if !self.config_is_resolved
+        } else if matches!(self.config_source, ConfigSource::Base)
             && row.options.temp.is_none()
             && let Some(temperature) = default_temperature
         {
@@ -887,21 +866,22 @@ impl Engine {
         config
     }
 
-    /// Bound a control table without prematurely resolving parameter-dependent
-    /// row options. Explicit runtime options also survive for resolved callers.
-    pub(super) fn control_frequency_table_engine(
+    /// Narrow the result budget or fix a swept temperature while leaving
+    /// other deck options free to change at the next inner coordinate.
+    pub(super) fn try_sweep_engine(
         &self,
-        options: &crate::netlist::SimulationOptions,
-        limits: crate::ResourceLimits,
+        config: SimulationConfig,
+        temperature: Option<Value>,
     ) -> Result<Self, SimulationConfigError> {
-        let mut config = resolve_simulation_config(
-            &self.config,
-            Some(options),
-            &SimulationConfigOverrides::default(),
-        );
-        config.resource_limits = limits;
         let mut engine = self.try_resolved_with_config(config)?;
-        engine.config_is_resolved = self.config_is_resolved;
+        engine.config_source = self.deck_source();
+        if let ConfigSource::Deck {
+            swept_temperature, ..
+        } = &mut engine.config_source
+            && temperature.is_some()
+        {
+            *swept_temperature = temperature;
+        }
         Ok(engine)
     }
 

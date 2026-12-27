@@ -2415,7 +2415,7 @@ impl Engine {
         celsius: Value,
     ) -> Result<Self, SimulationError> {
         let config = self.frequency_row_config(point, Some(celsius), None);
-        Ok(self.try_resolved_with_config(config)?)
+        Ok(self.try_sweep_engine(config, Some(celsius + 273.15))?)
     }
 
     /// Set the DC operating value of one independent source.

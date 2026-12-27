@@ -654,16 +654,14 @@ pub(super) fn parse_format_name(name: &str) -> Result<OutputFormat, CliError> {
     })
 }
 
-/// Construct every CLI run engine from the authoritative configuration once.
-/// Analyses must not apply deck options over explicit CLI overrides again.
+/// Keep CLI overrides above any options re-evaluated by a sweep.
 pub(super) fn build_engine(
     args: &RunArgs,
     config: &Config,
     netlist: &Netlist,
 ) -> Result<Engine, CliError> {
-    Ok(Engine::try_new_with_resolved_config(build_sim_config(
-        args, config, netlist,
-    ))?)
+    let (base, overrides) = sim_config_layers(args, config);
+    Ok(Engine::try_new_for_netlist(base, netlist, overrides)?)
 }
 
 pub(super) fn build_observed_engine(
@@ -678,11 +676,11 @@ pub(super) fn build_observed_engine(
         args.hdl_output.clone(),
         stdout_payload(args),
     ));
-    let mut resolved = build_sim_config(args, config, netlist);
-    resolved.hdl.output = Some(console.clone());
+    let (mut base, overrides) = sim_config_layers(args, config);
+    base.hdl.output = Some(console.clone());
     let compiler = args.warnings.clone();
     let converters = args.warnings.clone();
-    let engine = Engine::try_new_with_resolved_config(resolved)?
+    let engine = Engine::try_new_for_netlist(base, netlist, overrides)?
         .with_compiler_diagnostic_handler(move |diagnostic| compiler.compiler(diagnostic, quiet))
         .with_converter_observer(move |records, groups| {
             crate::commands::warnings::converter_warnings(records, groups, |code, message| {
@@ -697,6 +695,14 @@ pub(super) fn build_sim_config(
     config: &Config,
     netlist: &Netlist,
 ) -> SimulationConfig {
+    let (base, overrides) = sim_config_layers(args, config);
+    resolve_simulation_config(&base, Some(&netlist.options), &overrides)
+}
+
+fn sim_config_layers(
+    args: &RunArgs,
+    config: &Config,
+) -> (SimulationConfig, SimulationConfigOverrides) {
     let mut base = config.core_simulation_config();
     if let Some(selection) = args.solver_policy {
         base = base.with_numerical_policy(selection.policy());
@@ -795,7 +801,7 @@ pub(super) fn build_sim_config(
         jfet_level2_model: None,
     };
 
-    resolve_simulation_config(&base, Some(&netlist.options), &overrides)
+    (base, overrides)
 }
 
 #[cfg(test)]
@@ -862,6 +868,42 @@ mod tests {
             .unwrap();
         for node in ["in", "out"] {
             assert!((op.try_voltage_named(node).unwrap() - 40.).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn dc_parameter_points_resolve_deck_options_below_explicit_arguments() {
+        for (args, fixed_temperature) in [
+            (run_args(&[]), None),
+            (run_args(&["--temp", "28"]), Some(28.)),
+        ] {
+            let config = Config::default();
+            let deck = load_netlist_from_source(
+                "Point options\n.param p=0.1\n.options temp={27+10*p} rshunt={1000*p}\n\
+                 V1 in 0 1\nR1 in out 1k tc=0.01\nR2 out 0 1k\n.dc p 1 3 1\n.end",
+                &args,
+                &config,
+            )
+            .unwrap();
+            let engine = build_engine(&args, &config, &deck).unwrap();
+            let result = engine
+                .run_dc_analysis_with_abort(
+                    &deck,
+                    "p",
+                    &rspice_core::netlist::DcSweepSpec::linear(1., 3., 1.),
+                    None,
+                    &rspice_core::NoAbort,
+                )
+                .unwrap();
+            assert_eq!(result.points.len(), 3);
+            for point in result.points {
+                let p = point.sweep_value;
+                let temp = fixed_temperature.unwrap_or(27. + 10. * p);
+                let r1 = 1. + 0.01 * (temp - 27.);
+                let expected = 1. / (1. + r1 * (1. + 1. / p));
+                let got = point.result.try_voltage_named("out").unwrap();
+                assert!((got - expected).abs() < 1e-10, "p={p}, T={temp}: {got}");
+            }
         }
     }
 

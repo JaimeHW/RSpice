@@ -1026,9 +1026,12 @@ impl ControlCircuit {
         let configured = self.analysis_config(engine);
         let mut bounded = if matches!(
             analysis,
-            AnalysisCommand::AcData { .. } | AnalysisCommand::NoiseData { .. }
+            AnalysisCommand::AcData { .. }
+                | AnalysisCommand::NoiseData { .. }
+                | AnalysisCommand::Dc { .. }
+                | AnalysisCommand::Sensitivity { .. }
         ) {
-            engine.control_frequency_table_engine(&self.runtime_options, configured.resource_limits)
+            engine.try_sweep_engine(configured, None)
         } else {
             engine.try_resolved_with_config(configured)
         }
