@@ -2832,8 +2832,26 @@ fn differentiate_with_control_for_optional_roots(
     // Any solver seed instructions have to dominate the first trip
     // through a loop as well as every branch.
     let seed_instructions = std::mem::take(&mut builder.emitted);
+    // The last AD pass is never differentiated again. With static
+    // readbacks a zero numerator stays zero, including in the correction
+    // term. Only a frequency-dependent readback can have a nonzero AC
+    // component there. Leave ordinary model quotients on the short path.
+    if resolved.values.iter().skip(function.values.len()).any(|v| {
+        matches!(
+            v.kind,
+            CfgValueKind::IdtScale
+                | CfgValueKind::DdtDerivative { .. }
+                | CfgValueKind::IntegralDerivative { .. }
+                | CfgValueKind::AbsDelayDerivative { .. }
+                | CfgValueKind::LaplaceDerivative { .. }
+                | CfgValueKind::SlewDerivative { .. }
+                | CfgValueKind::TransitionDerivative { .. }
+                | CfgValueKind::ZiDerivative { .. }
+        )
+    }) {
+        builder.source_values = function.values.len();
+    }
     // Only generated Rust stamps consume the roots-specific entry point.
-    builder.source_values = function.values.len();
     builder.lazy_select = roots.is_some();
     builder
         .add_block_parameters(control)

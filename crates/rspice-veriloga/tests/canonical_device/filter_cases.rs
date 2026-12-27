@@ -145,6 +145,14 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "aux=4*V(x)+ddt(V(x)); I(y)<+ddx(ddx(tanh(aux),V(x)),V(x));",
         ),
         (
+            "sqrt_dynamic",
+            "aux=1+ddt(V(x)); I(y)<+ddx(ddx(sqrt(aux),V(x)),V(x));",
+        ),
+        (
+            "atan_dynamic",
+            "aux=1+ddt(V(x)); I(y)<+ddx(ddx(atan(aux),V(x)),V(x));",
+        ),
+        (
             "selected_taps",
             "aux=zi_nd(V(x),'{taps[row][0],taps[row][1]},den,1,0); I(y)<+aux;",
         ),

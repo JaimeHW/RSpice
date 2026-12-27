@@ -578,7 +578,7 @@ fn slew_limit() {
     check(im, 0.);
 }
 
-fn held_tanh_scales() {
+fn held_derivative_scales() {
     for x in [-0.25_f64, 0., 0.125, 0.5] {
         for w in [0.0_f64, 0.125, 1., 3.5, 31.1] {
             macro_rules! response {
@@ -611,6 +611,14 @@ fn held_tanh_scales() {
             let (_, _, re, im) = response!(tanh_nested);
             check(re, (64. - 12. * w * w) * third);
             check(im, (48. - w * w) * w * third);
+            // H(0) vanishes, but both readbacks still contribute to
+            // f'''(1) * s^3. Scaling a zero DC numerator must preserve H(s).
+            let (_, _, re, im) = response!(sqrt_dynamic);
+            check(re, 0.);
+            check(im, -0.375 * w.powi(3));
+            let (_, _, re, im) = response!(atan_dynamic);
+            check(re, 0.);
+            check(im, -0.5 * w.powi(3));
         }
     }
 }
@@ -651,7 +659,7 @@ fn compare_runtime() {
 }
 
 fn main() {
-    held_tanh_scales();
+    held_derivative_scales();
     compare_runtime();
     transition_queue();
     slew_limit();
