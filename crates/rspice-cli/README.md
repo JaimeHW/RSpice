@@ -1598,8 +1598,12 @@ rspice hdl run --top tb runaway.v --timeout 1 --summary -
   `--file-list LIST` inserts sources at that position. Lists have one UTF-8
   path per line, relative to the list. Blank lines and lines starting with
   `#` or `//` are ignored. Put options and plusargs on the command line.
-* The sources form one compilation unit under Verilog-2005 keywords.
-  Preprocessor definitions and timescales carry between sources.
+* The sources form one compilation unit with Verilog-2005 as the default.
+  Files ending in `.sv` or `.svh` use SystemVerilog-2017 keywords for
+  RSpice's supported subset. Use `--systemverilog` to set these keywords
+  for the whole unit, including `.v` files. Other headers inherit the including file's
+  keyword set. Keyword changes end at the file boundary. Preprocessor
+  definitions and timescales carry between sources.
   `-D NAME[=VALUE]` defines an HDL macro before preprocessing. Use
   `-I DIR` or `--include-dir DIR` for each include directory. The CLI
   searches those directories first, then `paths.veriloga_includes`,

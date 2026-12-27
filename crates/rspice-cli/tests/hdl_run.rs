@@ -53,6 +53,118 @@ fn summary(dir: &Path, args: &[&str], expected: i32) -> Value {
 }
 
 #[test]
+fn standalone_sources_select_keywords_per_root_without_changing_include_order() {
+    let dir = common::test_dir("hdl named roots");
+    let sv = "package p; localparam real K = 1.5; endpackage\n\
+              module tb; import p::*; initial $display(\"K=%f\", K); endmodule";
+    fs::write(dir.join("tb.sv"), sv).unwrap();
+    fs::write(
+        dir.join("classic.v"),
+        "module classic; reg logic; initial logic = 1; endmodule",
+    )
+    .unwrap();
+    fs::write(dir.join("named.f"), "classic.v\ntb.sv\n").unwrap();
+    fs::write(
+        dir.join("explicit.v"),
+        format!("`begin_keywords \"1800-2017\"\n{sv}\n`end_keywords"),
+    )
+    .unwrap();
+    for files in [
+        &["tb.sv"][..],
+        &["tb.sv", "classic.v"],
+        &["-f", "named.f"],
+        &["explicit.v"],
+    ] {
+        let run = invoke(
+            &dir,
+            &[&["--isolated", "--top", "tb"][..], files].concat(),
+            0,
+        );
+        assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "K=1.500000");
+    }
+    fs::write(dir.join("plain.v"), sv).unwrap();
+    invoke(&dir, &["--isolated", "--top", "tb", "plain.v"], 65);
+    let forced = invoke(
+        &dir,
+        &["--isolated", "--systemverilog", "--top", "tb", "plain.v"],
+        0,
+    );
+    assert_eq!(
+        String::from_utf8(forced.stdout).unwrap().trim(),
+        "K=1.500000"
+    );
+
+    // A .vh inherits the .sv root's language and -I wins over its parent.
+    // The subsequent include uses the directory of the chosen header.
+    for name in ["project", "lib", "lib/nested"] {
+        fs::create_dir(dir.join(name)).unwrap();
+    }
+    fs::write(dir.join("project/top.SV"), "`include \"defs.vh\"").unwrap();
+    fs::write(dir.join("project/defs.vh"), "bad").unwrap();
+    fs::write(dir.join("lib/defs.vh"), "`include \"nested/body.vh\"").unwrap();
+    fs::write(dir.join("lib/nested/body.vh"), "`include \"test.vh\"").unwrap();
+    fs::write(dir.join("lib/test.vh"), "bad").unwrap();
+    fs::write(dir.join("lib/nested/test.vh"), sv).unwrap();
+    let run = invoke(
+        &dir,
+        &["--isolated", "--top", "tb", "-Ilib", "project/top.SV"],
+        0,
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "K=1.500000");
+}
+
+#[test]
+fn standalone_diagnostics_keep_the_second_roots_own_lines() {
+    let dir = common::test_dir("hdl named diagnostics");
+    fs::write(dir.join("first.v"), "`define FAIL $error\n\n").unwrap();
+    fs::write(dir.join("tb.sv"), "package p; localparam real K = 1.5; endpackage\nmodule tb;\ninitial `FAIL(\"message\");\nendmodule").unwrap();
+    let doc = summary(&dir, &["--isolated", "--top", "tb", "first.v", "tb.sv"], 3);
+    assert_eq!(doc["hdl_diagnostics"][0]["line"], 3, "{doc}");
+    assert!(
+        doc["hdl_diagnostics"][0].to_string().contains("tb.sv"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn a_delta_pulse_runs_its_handler_before_the_inactive_write() {
+    let dir = common::test_dir("hdl delta pulse");
+    // Both controls settle to the same value at every reported VCD time.
+    // Observe the handler itself to distinguish a swallowed active event.
+    for (drive, expected) in [(0, "final=0"), (1, "edge=1\nfinal=0")] {
+        fs::write(
+            dir.join("tb.sv"),
+            format!(
+                r#"`timescale 1ns/1ps
+module tb;
+  reg a;
+  initial begin
+    a = 0;
+    #10 a = {drive};
+    #0 a = 0;
+    #10 $display("final=%b", a);
+  end
+  always @(posedge a) $display("edge=%b", a);
+endmodule"#
+            ),
+        )
+        .unwrap();
+        let out = invoke(
+            &dir,
+            &["--isolated", "--top", "tb", "tb.sv", "--vcd", "trace.vcd"],
+            0,
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .replace("\r\n", "\n")
+                .trim(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn ordered_sources_lists_seed_macros_delays_and_plusargs() {
     let dir = common::test_dir("digital sources");
     fs::create_dir(dir.join("include")).unwrap();

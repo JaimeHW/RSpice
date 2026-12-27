@@ -17,7 +17,7 @@ use crate::{
 use rspice_core::{
     config::{HdlOutputRecord, HdlOutputSink, HdlStream},
     xspice::verilog::{
-        DigitalRunError, HdlTestbenchEnd, HdlTestbenchOptions, HdlTestbenchReport,
+        DigitalRunError, HdlTestbenchEnd, HdlTestbenchOptions, HdlTestbenchReport, SourceLanguage,
         TestbenchControl, run_digital_testbench_observed,
     },
 };
@@ -157,6 +157,7 @@ pub(crate) fn execute(args: HdlRunArgs, config: &Config, quiet: bool) -> Result<
     let bench = Bench::new(&args, &output)?;
     let options = HdlTestbenchOptions {
         verilog_mode: true,
+        source_language: args.systemverilog.then_some(SourceLanguage::SystemVerilog),
         write_files: true,
         top_module: Some(args.top.clone()),
         include_dirs,

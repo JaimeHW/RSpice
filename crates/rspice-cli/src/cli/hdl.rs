@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum HdlCommands {
-    /// Simulate a self-checking Verilog testbench
+    /// Simulate a self-checking Verilog or SystemVerilog testbench
     ///
     /// rspice hdl run --top tb design.v tb.v +N=4 --summary -
     ///
@@ -23,6 +23,10 @@ pub struct HdlRunArgs {
 
     #[command(flatten)]
     pub inputs: Inputs,
+
+    /// Use SystemVerilog-2017 keywords also for .v sources (supported subset)
+    #[arg(long)]
+    pub systemverilog: bool,
 
     /// Search before configured directories and source parents (repeatable)
     #[arg(short = 'I', long = "include-dir", value_name = "DIR")]
