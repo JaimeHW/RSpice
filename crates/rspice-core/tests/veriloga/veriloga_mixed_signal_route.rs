@@ -1940,11 +1940,9 @@ fn ac_runs_a_portless_mixed_models_operating_point_as_op_does() {
             SimulationOutcome::Completed(()) => None,
         }
     };
-    assert_eq!(
-        finish(true),
-        finish(false),
-        "AC runs the same operating point"
-    );
+    let expected = Some(rspice_core::ModelFinishPoint::OperatingPoint);
+    assert_eq!(finish(false), expected, "OP must accept the portless task");
+    assert_eq!(finish(true), expected, "AC must finish before the sweep");
 }
 
 /// AC on a mixed deck is the AC of its held equilibrium: the clock divider's

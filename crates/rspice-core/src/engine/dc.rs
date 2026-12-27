@@ -1825,6 +1825,9 @@ impl Engine {
                 } else {
                     Self::evaluate_analog_candidate(&mut circuit, &mut matrix, &[])?;
                 }
+                // No matrix was stamped, but a portless mixed host still
+                // needs its time-zero trial before tasks can be delivered.
+                engine.hold_equilibrium(&mut circuit, &[])?;
             }
             if let Some(state) = lifecycle.as_mut() {
                 state.accept_public_point(netlist, &mut circuit, abort)?;

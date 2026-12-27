@@ -341,8 +341,10 @@ impl Engine {
         bias: &[Value],
     ) -> Result<HeldFindings, SimulationError> {
         #[cfg(feature = "veriloga")]
-        if (circuit.has_mixed_signal_hosts() || circuit.has_xspice_devices())
-            && circuit.matrix_size() > 0
+        // A portless task can read a digital initializer even when there
+        // are no Newton unknowns. Settle its host before accepting the bias.
+        if circuit.has_mixed_signal_hosts()
+            && (circuit.matrix_size() > 0 || circuit.has_point_analog_tasks())
         {
             circuit.accept_mixed_equilibrium(bias)?;
         }
