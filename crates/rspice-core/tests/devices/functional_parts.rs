@@ -1826,6 +1826,43 @@ fn logic_that_drives_its_own_input_runs_with_edges_of_no_time() {
 }
 
 #[test]
+fn timing_parts_run_with_resistances_of_zero() {
+    let timer = |ohms: &str| {
+        let deck = format!(
+            "* 555 astable\nV1 v 0 12\nRA v d 1k\nRB d t 10k\nC1 t 0 10n\n\
+             X1 t t v o d c v 0 RSPICE_FN_555 RDIS={ohms} TEDGE=1n\nC2 c 0 10n\nRL o 0 1k\n.end\n"
+        );
+        mean_period(&deck, 1e-3, 1e-6, "o", 6.0)
+    };
+    // The 12 mA through RA leave 0.12 mV across 10 mOhm, which stretch the
+    // discharge from 8 V to 4 V by RB*C1*(0.12 mV/4 V - 0.12 mV/8 V) = 1.5 ns.
+    // The pin lets go within the edge of 1 ns, the later the less it resists.
+    assert_close("555", timer("0"), timer("10m"), 2.5e-9);
+
+    let deck = "* ideal outputs\nV1 c 0 0\nX1 c s q t RSPICE_FN_VCO ROUT=0\nX2 q 0 d \
+                RSPICE_FN_COUNTER VHIGH=1 VTH=0 ROUT=0\nX3 q d p RSPICE_FN_PHASEDET ROUT=0\n\
+                R1 s 0 1k\nR2 q 0 1k\nR3 t 0 1k\nR4 d 0 1k\n.end\n";
+    let tran = transient(deck, 4e-3, 1e-5);
+    // Each stands at its level but for 1 mOhm beside its load.
+    for (node, high) in [("s", 1.0), ("q", 1.0), ("t", 1.0), ("d", 1.0)] {
+        let top = waveform(&tran, node)
+            .iter()
+            .copied()
+            .fold(f64::MIN, f64::max);
+        assert!((0.99..=high + 1e-6).contains(&top), "{node} reaches {top}");
+    }
+}
+
+#[test]
+fn sample_and_hold_has_a_transfer_function_while_it_holds() {
+    let deck = "* held\nV1 in 0 1\nV2 s 0 0\nX1 in s o RSPICE_FN_SAMPLEHOLD\nR1 o 0 1k\n.end\n";
+    let result = Engine::default()
+        .run_transfer_function_with_abort(&parse(deck), "o", None, false, "V1", &NoAbort)
+        .unwrap_or_else(|error| panic!("a transfer function: {error}"));
+    assert_close("gain", result.gain, 0.0, 1e-9);
+}
+
+#[test]
 fn timer_555_monostable_pulse_is_one_point_one_rc_in_both_processes() {
     // R=10k, C=10n: a 1 us trigger at 20 us starts a 110 us pulse.
     for (tech, params) in [("Bipolar", ""), ("CMOS", CMOS_555)] {
