@@ -1210,6 +1210,9 @@ impl<'a> HierarchyElaborator<'a> {
         }
         for (slot, variable) in child.variables.iter().enumerate() {
             let mut variable = variable.clone();
+            if let Some(output) = &mut variable.output {
+                output.flattened = true;
+            }
             let original = variable.name.clone();
             variable.name = array_slots
                 .remove(&slot)

@@ -454,6 +454,10 @@ pub struct HirOutputVariable {
     pub description: SmolStr,
     /// How an instance's multiplicity scales the reported value.
     pub scaling: HirOutputScaling,
+    /// The declaring instance is a child. Its flattened storage has no
+    /// source name a deck can request as an output of the enclosing model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flattened: bool,
 }
 
 /// The `multiplicity` attribute of an operating-point output: whether an
@@ -497,6 +501,7 @@ impl HirOutputVariable {
             units: units.unwrap_or_default(),
             description: description.unwrap_or_default(),
             scaling,
+            flattened: false,
         })
     }
 }

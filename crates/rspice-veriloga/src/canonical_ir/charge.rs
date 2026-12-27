@@ -95,9 +95,10 @@ pub(crate) fn row_charges_holding(
 pub(crate) fn reported_variables(artifact: &super::CanonicalIrArtifact) -> Vec<usize> {
     let mut selected: Vec<usize> = Vec::new();
     for (index, variable) in artifact.hir.variables.iter().enumerate() {
-        if variable.output.is_none()
-            || variable.name.starts_with("__")
-            || variable.name.contains('@')
+        if variable
+            .output
+            .as_ref()
+            .is_none_or(|output| output.flattened)
             || !matches!(
                 variable.value_type,
                 super::CanonicalValueType::Real | super::CanonicalValueType::Integer
@@ -1598,6 +1599,43 @@ fn holding_derivatives(
 mod tests {
     use super::one_step_dae_split_safe;
     use crate::VerilogACompiler;
+
+    #[cfg(feature = "rust-codegen")]
+    #[test]
+    fn output_visibility_follows_the_declaration_not_the_slot_name() {
+        let source = r#"
+            module leaf(p); inout p; electrical p;
+                (* desc="child" *) real reported;
+                analog begin reported=V(p); I(p)<+reported; end
+            endmodule
+            module top(p); inout p; electrical p;
+                (* units="V" *) real __guard1, \y@d0 , __rspice_h0_reported;
+                real scratch;
+                leaf stage(p);
+                analog begin
+                    scratch=V(p); __guard1=scratch; \y@d0 =scratch+2;
+                    __rspice_h0_reported=scratch*3;
+                end
+            endmodule
+        "#;
+        let artifact = VerilogACompiler::default()
+            .compile_canonical_ir_module(source, Some("top"))
+            .unwrap();
+        let variables = &artifact.hir.variables;
+        assert_eq!(
+            super::reported_variables(&artifact)
+                .into_iter()
+                .map(|index| variables[index].name.as_str())
+                .collect::<Vec<_>>(),
+            ["__guard1", "y@d0", "__rspice_h0_reported"]
+        );
+        assert!(variables.iter().any(|variable| {
+            variable
+                .output
+                .as_ref()
+                .is_some_and(|output| output.flattened && output.description == "child")
+        }));
+    }
 
     #[test]
     fn a_one_step_proof_is_local_to_its_validated_input_graphs() {
