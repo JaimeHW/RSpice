@@ -171,8 +171,7 @@ endmodule"#;
     ] {
         let error = compiler
             .compile_runtime(&source.replace("taps[row][0]", invalid), None)
-            .err()
-            .expect("invalid sampled filter coefficient");
+            .expect_err("invalid sampled filter coefficient");
         assert!(error.to_string().contains(expected), "{error}");
     }
 }
