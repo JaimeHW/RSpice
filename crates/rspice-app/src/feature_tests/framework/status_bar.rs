@@ -702,13 +702,13 @@ fn fitted(cells: &[(f32, Gives)], bar: f32) -> Vec<f32> {
     widths
 }
 
-/// A bar short of room gives up the engine's detail first, then
-/// information, then the engine's place, the problem count never; the
-/// detail comes back once information has gone and left room for it.
+/// A bar short of room gives up the engine's detail first, then shortens
+/// information into the room left, which goes only when not even an ellipsis
+/// of it fits, then the engine's place, the problem count never.
 #[test]
-fn a_narrow_bar_gives_up_whole_cells_in_order() {
+fn a_narrow_bar_gives_up_room_in_order() {
     let problems = (200.0, Gives::Nothing);
-    let message = (300.0, Gives::Information);
+    let message = (300.0, Gives::Information { least: 30.0 });
     let engine = (220.0, Gives::Detail { short: 90.0 });
     let cells = [problems, message, engine];
     assert_eq!(fitted(&cells, 800.0), [200.0, 300.0, 220.0], "all fit");
@@ -719,10 +719,20 @@ fn a_narrow_bar_gives_up_whole_cells_in_order() {
     );
     assert_eq!(
         fitted(&cells, 550.0),
-        [200.0, 0.0, 220.0],
+        [200.0, 260.0, 90.0],
+        "the message is cut short"
+    );
+    assert_eq!(
+        fitted(&cells, 310.0),
+        [200.0, 0.0, 90.0],
         "the message goes"
     );
-    assert_eq!(fitted(&cells, 280.0), [200.0, 0.0, 0.0], "the engine goes");
+    assert_eq!(
+        fitted(&cells, 280.0),
+        [200.0, 80.0, 0.0],
+        "the engine goes, and the message has its room"
+    );
+    assert_eq!(fitted(&cells, 220.0), [200.0, 0.0, 0.0], "both go");
 }
 
 /// A refusal outlasts the engine's place: it keeps its width until the

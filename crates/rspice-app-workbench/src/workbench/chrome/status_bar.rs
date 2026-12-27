@@ -165,11 +165,15 @@ impl<'a, H: Host> ShownCell<'a, H> {
     /// What the cell gives up on a bar too narrow for every cell.
     fn gives(&self, ui: &Ui) -> Gives {
         match (self.cell.key, self.text.mark) {
-            (StatusKey::Prompt, StatusMark::Problem(_)) => Gives::Problem {
+            (StatusKey::Prompt, mark) => {
                 // Its mark and an ellipsis, which names it whole on hover.
-                least: self.width - self.galley.size().x + ellipsis(ui).size().x,
-            },
-            (StatusKey::Prompt, _) => Gives::Information,
+                let least = self.width - self.galley.size().x + ellipsis(ui).size().x;
+                if matches!(mark, StatusMark::Problem(_)) {
+                    Gives::Problem { least }
+                } else {
+                    Gives::Information { least }
+                }
+            }
             _ => self
                 .short_width
                 .map_or(Gives::Nothing, |short| Gives::Detail { short }),
@@ -217,22 +221,22 @@ pub enum Gives {
     /// The engine's place: first its detail, keeping `short` of its width,
     /// and then, once information has gone, the whole cell.
     Detail { short: f32 },
-    /// Information: the whole cell, once the engine's detail has gone.
-    Information,
+    /// Information: once the engine's detail has gone, the room the rest of
+    /// the bar leaves it, and the whole cell once that is less than `least`.
+    Information { least: f32 },
     /// A refusal or a failure: after everything else, the room the rest of
     /// the bar leaves it, and the whole cell once that is less than `least`.
     Problem { least: f32 },
 }
 
 /// The width each cell is drawn at on a bar `bar` wide, rewritten over the
-/// width each asks for (`widths`) by what each gives up (`gives`). Whole
-/// cells give way, in a fixed order, rather than every cell shrinking: first
-/// the engine's detail ("Desktop · 28 threads" becomes "Desktop"), then
-/// information, then the engine's place, and last a refusal or a failure,
-/// which shrinks into the room left before it goes. A cell that goes is
-/// drawn at 0, and the engine's detail comes back when information has gone
-/// and left room for it. Only the cells that never give way can still
-/// overflow; the bar squeezes those.
+/// width each asks for (`widths`) by what each gives up (`gives`). Cells give
+/// way in a fixed order, rather than every cell shrinking: first the engine's
+/// detail ("Desktop · 28 threads" becomes "Desktop"), then information, then
+/// the engine's place, and last a refusal or a failure. Information, a
+/// refusal and a failure shrink into the room left before they go. A cell
+/// that goes is drawn at 0 and leaves its room to the others. Only the cells
+/// that never give way can still overflow; the bar squeezes those.
 pub fn fit_status_cells(widths: &mut [f32], gives: &[Gives], bar: f32) {
     const SLACK: f32 = 0.01;
     let asked = widths.to_vec();
@@ -263,11 +267,14 @@ pub fn fit_status_cells(widths: &mut [f32], gives: &[Gives], bar: f32) {
             room -= short;
         }
     }
-    // Information, whole.
+    // Information: as much as is left, down to its least.
     for ((width, asked), gives) in widths.iter_mut().zip(&asked).zip(gives) {
-        if *gives == Gives::Information && *asked <= room + SLACK {
-            *width = *asked;
-            room -= *asked;
+        if let Gives::Information { least } = *gives {
+            let given = asked.min(room.max(0.0));
+            if given + SLACK >= least {
+                *width = given;
+                room -= given;
+            }
         }
     }
     // The engine's detail, where there is room for it still.
