@@ -4747,9 +4747,15 @@ pub mod autodiff {
                 } => {
                     let d_pos = differentiate(arena, &DerivativeWrt::Voltage(pos));
                     let d_neg = differentiate(arena, &DerivativeWrt::Voltage(neg));
-                    let half = arena.push(Node::Const(0.5));
-                    let difference = arena.push(Node::Binary(BinaryOp::Sub, d_pos, d_neg));
-                    let scaled = arena.push(Node::Binary(BinaryOp::Mul, half, difference));
+                    // Rounding the difference first can overflow. Halving
+                    // each partial first can discard a subnormal result.
+                    let one = arena.push(Node::Const(1.0));
+                    let minus_one = arena.push(Node::Const(-1.0));
+                    let two = arena.push(Node::Const(2.0));
+                    let scaled = arena.push_call(
+                        IrFunction::SumProductsDiv,
+                        &[d_pos, one, d_neg, minus_one, two],
+                    );
                     simplify(arena, scaled)
                 }
                 DdxAxis::Potential {

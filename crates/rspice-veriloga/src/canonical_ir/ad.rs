@@ -1194,35 +1194,26 @@ fn inverse_hyperbolic_denominator(
 
 /// Only a differential probe with two independent terminals holds common
 /// mode fixed. A grounded probe moves its sole unknown by the full voltage.
-/// Apply weights before adding so two finite half-terms need not overflow.
+/// Combine two live lanes with one rounding so an intermediate sum cannot
+/// overflow and half-weights cannot underflow independently.
 fn ddx_readback<B>(
     builder: &mut B,
     axis: CfgDdxAxis,
     mut lookup: impl FnMut(&mut B, AdSeed) -> Option<ValueId>,
     mut emit: impl FnMut(&mut B, CfgValueKind) -> ValueId,
 ) -> ValueId {
-    let mut weighted = |seed, weight| {
+    let mut oriented = |seed, reversed: bool| {
         let derivative = lookup(builder, seed)?;
-        Some(match weight {
-            1.0 => derivative,
-            -1.0 => emit(
+        Some(if reversed {
+            emit(
                 builder,
                 CfgValueKind::Unary {
                     op: CfgUnaryOp::Neg,
                     input: derivative,
                 },
-            ),
-            _ => {
-                let coefficient = emit(builder, CfgValueKind::RealConstant(weight));
-                emit(
-                    builder,
-                    CfgValueKind::Binary {
-                        op: CfgBinaryOp::Mul,
-                        left: coefficient,
-                        right: derivative,
-                    },
-                )
-            }
+            )
+        } else {
+            derivative
         })
     };
     let value = match axis {
@@ -1230,36 +1221,48 @@ fn ddx_readback<B>(
             pos_node: Some(pos),
             neg_node: Some(neg),
         } if pos != neg => {
-            let pos = weighted(AdSeed::NodePotential(pos), 0.5);
-            let neg = weighted(AdSeed::NodePotential(neg), -0.5);
+            let pos = oriented(AdSeed::NodePotential(pos), false);
+            let neg = oriented(AdSeed::NodePotential(neg), true);
             match (pos, neg) {
-                (Some(left), Some(right)) => Some(emit(
-                    builder,
-                    CfgValueKind::Binary {
-                        op: CfgBinaryOp::Add,
-                        left,
-                        right,
-                    },
-                )),
-                (a, b) => a.or(b),
+                (Some(left), Some(right)) => {
+                    let one = emit(builder, CfgValueKind::RealConstant(1.0));
+                    let divisor = emit(builder, CfgValueKind::RealConstant(2.0));
+                    Some(emit(
+                        builder,
+                        CfgValueKind::SumProductsDiv {
+                            terms: vec![(left, one), (right, one)],
+                            divisor,
+                        },
+                    ))
+                }
+                (a, b) => a.or(b).map(|right| {
+                    let left = emit(builder, CfgValueKind::RealConstant(0.5));
+                    emit(
+                        builder,
+                        CfgValueKind::Binary {
+                            op: CfgBinaryOp::Mul,
+                            left,
+                            right,
+                        },
+                    )
+                }),
             }
         }
         CfgDdxAxis::Potential {
             pos_node: Some(pos),
             ..
-        } => weighted(AdSeed::NodePotential(pos), 1.0),
+        } => oriented(AdSeed::NodePotential(pos), false),
         CfgDdxAxis::Potential {
             pos_node: None,
             neg_node: Some(neg),
-        } => weighted(AdSeed::NodePotential(neg), -1.0),
+        } => oriented(AdSeed::NodePotential(neg), true),
         CfgDdxAxis::Potential {
             pos_node: None,
             neg_node: None,
         } => None,
-        CfgDdxAxis::BranchFlow { unknown, reversed } => weighted(
-            AdSeed::BranchUnknownFlow(unknown),
-            if reversed { -1.0 } else { 1.0 },
-        ),
+        CfgDdxAxis::BranchFlow { unknown, reversed } => {
+            oriented(AdSeed::BranchUnknownFlow(unknown), reversed)
+        }
     };
     value.unwrap_or_else(|| emit(builder, CfgValueKind::RealConstant(0.0)))
 }

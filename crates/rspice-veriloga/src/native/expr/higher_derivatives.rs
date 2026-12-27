@@ -757,14 +757,19 @@ impl MirEquationLowerer<'_, '_> {
                     self.push(NativeOp::Const(0.0))?;
                 }
                 if let Some(neg) = neg {
+                    if pos.is_some() {
+                        self.push(NativeOp::Const(1.0))?;
+                    }
                     projected[0] = CanonicalDerivativeAxis::Node(neg);
                     self.lower_ddx_partial(expression, &projected)?;
-                    self.append_arithmetic("Sub")?;
                     if pos.is_some() {
-                        // Only two live endpoints move symmetrically.
+                        // Round (positive - negative) / 2 just once.
+                        self.push(NativeOp::Const(-1.0))?;
+                        self.push(NativeOp::Const(2.0))?;
+                        self.append_sum_products_div(2)?;
+                    } else {
                         // Ground is fixed, including a ground-first probe.
-                        self.push(NativeOp::Const(0.5))?;
-                        self.append_arithmetic("Mul")?;
+                        self.append_arithmetic("Sub")?;
                     }
                 }
             }
