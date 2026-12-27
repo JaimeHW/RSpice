@@ -1824,9 +1824,67 @@ fn generated_params(
     }
     append_generated_mos_polarity_param(target, model_def, &mut params);
     append_generated_bjt_polarity_param(target, model_def, &mut params);
+    let instance_start = params.len();
     append_generated_instance_params(target, &mut params, instance_params, deferred_params)?;
+    preserve_card_overrides(target, &mut params, instance_start);
     refuse_ekv3_gate_type_zero(target, model_def, &params)?;
     Ok(params)
+}
+
+/// Xyce permits instance defaults on a model card. Conversely, an instance
+/// line can override a model-only slot. Both cards then target the same
+/// storage, so use the instance's spelling for the shadowed default. Keep
+/// both values for validation. If the card itself mixed names, leave them
+/// intact for the generated constructor to reject.
+fn preserve_card_overrides(
+    target: GeneratedTarget,
+    params: &mut [BuiltinParameterAssignment],
+    instance_start: usize,
+) {
+    let (defaults, instance) = params.split_at_mut(instance_start);
+    if defaults.is_empty() || instance.is_empty() {
+        return;
+    }
+    let Some(model) = builtins::descriptor(target.model_name) else {
+        return;
+    };
+    for parameter in model.parameters {
+        if parameter.aliases.is_empty() || parameter.scope == GeneratedVerilogAParameterScope::Dual
+        {
+            continue;
+        }
+        let names_slot = |name: &str| {
+            name.eq_ignore_ascii_case(parameter.name)
+                || parameter
+                    .aliases
+                    .iter()
+                    .any(|alias| name.eq_ignore_ascii_case(alias))
+        };
+        let Some(local) = instance
+            .iter()
+            .find(|assignment| names_slot(&assignment.name))
+        else {
+            continue;
+        };
+        let shadowed = |assignment: &BuiltinParameterAssignment| {
+            assignment.origin == local.origin && names_slot(&assignment.name)
+        };
+        let mut previous = defaults.iter().filter(|assignment| shadowed(assignment));
+        let Some(first) = previous.next() else {
+            continue;
+        };
+        if first.name.eq_ignore_ascii_case(&local.name)
+            || previous.any(|assignment| !assignment.name.eq_ignore_ascii_case(&first.name))
+        {
+            continue;
+        }
+        for assignment in defaults
+            .iter_mut()
+            .filter(|assignment| shadowed(assignment))
+        {
+            assignment.name.clone_from(&local.name);
+        }
+    }
 }
 
 /// QSPICE's EKV 2.6 reads CAPOP, which chooses among its capacitance models;
@@ -2753,6 +2811,46 @@ mod card_keyword_tests {
             "an undeclared parameter must name the module and the key, got: {message}"
         );
     }
+}
+
+#[cfg(all(test, feature = "veriloga-model-diode-cmc"))]
+#[test]
+fn model_and_instance_cards_can_use_different_aliases_for_the_same_storage() {
+    let assignments = |card: &str| {
+        let netlist = Netlist::parse(&format!("aliases\n.model test D ({card})\n.end\n")).unwrap();
+        generated_params(
+            GeneratedTarget::new("diode_cmc"),
+            Some(find_model_def(&netlist, "test").unwrap()),
+            &[("pt".into(), 4.0), ("area".into(), 3e-6)],
+            &[],
+            crate::config::SpiceDialect::Xyce,
+        )
+        .unwrap()
+    };
+    let params = assignments("xti=2 ab=1e-6");
+    for (name, origin, expected) in [
+        ("pt", GeneratedParameterOrigin::ModelCard, [2.0, 4.0]),
+        ("area", GeneratedParameterOrigin::Instance, [1e-6, 3e-6]),
+    ] {
+        let values = params
+            .iter()
+            .filter(|assignment| assignment.name.eq_ignore_ascii_case(name))
+            .map(|assignment| {
+                assert_eq!(assignment.origin, origin);
+                let ParametricValue::Resolved(value) = assignment.value else {
+                    panic!("expected a literal assignment")
+                };
+                value
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(values, expected);
+    }
+    let conflicting = assignments("xti=2 pt=3");
+    assert!(
+        conflicting
+            .iter()
+            .any(|assignment| assignment.name.eq_ignore_ascii_case("xti"))
+    );
 }
 
 #[cfg(all(test, feature = "veriloga-model-psp102va"))]
