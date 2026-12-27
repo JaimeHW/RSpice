@@ -638,7 +638,8 @@ use super::*;
 // Version 227 rebuilds typed routine frames, indexed updates and time scopes.
 // Version 228 rebinds package functions and rebuilds final and coverage sites.
 // Version 229 preserves dynamic derivatives and their AC probe inputs.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 229;
+// Version 230 refreshes packed records, line remaps and ordered unit cache entries.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 230;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
