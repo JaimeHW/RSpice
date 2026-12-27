@@ -24,6 +24,8 @@ struct Algebra {
     leaves: HashMap<NameId, Leaf>,
     leaf_nodes: HashMap<Leaf, AlgebraId>,
     imported: HashMap<ExprId, AlgebraId>,
+    root: Option<ExprId>,
+    guard: Option<FactorGuard>,
     /// Only interpolation controls enter the algebra. Samples and knots stay
     /// in the compiled model at the canonical slot of each original lookup.
     table_slots: Vec<usize>,
@@ -121,6 +123,16 @@ impl Algebra {
             HirExprKind::Call { name, args } | HirExprKind::SystemFunction { name, args }
                 if math_function(name).is_some() =>
             {
+                // Keep singular factors attached to the original MIR operands.
+                // The algebra's opaque variables carry tangents but lose the
+                // control-flow facts proving that a clamp is locally flat.
+                // Direct first/second derivatives also avoid expanding each
+                // occurrence of a normalized planar projection into a tree.
+                if self.root != Some(id)
+                    && FactorGuard::safe_value(&normalize_intrinsic_name(name)).is_some()
+                {
+                    return self.leaf(lowerer, id, &[]);
+                }
                 let function = math_function(name).unwrap();
                 let arity = if matches!(
                     function,
@@ -280,6 +292,15 @@ impl Algebra {
             Node::Const(value) => lowerer.push(NativeOp::Const(value)),
             Node::Var(name) => {
                 let leaf = &self.leaves[&name];
+                if let Some(guard) = &self.guard
+                    && guard.arg == leaf.expression
+                {
+                    return if leaf.axes.is_empty() {
+                        lowerer.lower_guarded_input(guard)
+                    } else {
+                        lowerer.lower_mixed_derivative(leaf.expression, &leaf.axes)
+                    };
+                }
                 lowerer.lower_opaque_mixed_derivative(leaf.expression, &leaf.axes)
             }
             Node::FreezeDerivative(inner) => self.emit(lowerer, inner),
@@ -511,7 +532,21 @@ impl MirEquationLowerer<'_, '_> {
         expression: ExprId,
         axes: &[CanonicalDerivativeAxis],
     ) -> JitResult<()> {
-        let mut algebra = Algebra::default();
+        let mut algebra = Algebra {
+            root: Some(expression),
+            ..Algebra::default()
+        };
+        // A third or higher derivative still needs the symbolic rule. Guard
+        // just the primal input in its factors, never its tangents or the
+        // value of the original call in a containing expression.
+        if let HirExprKind::Call { name, args } | HirExprKind::SystemFunction { name, args } =
+            &self.expression(expression)?.kind
+            && let Some(guard) = self.factor_guard(&normalize_intrinsic_name(name), args, axes)?
+        {
+            let input = algebra.leaf(self, guard.arg, &[])?;
+            algebra.imported.insert(guard.arg, input);
+            algebra.guard = Some(guard);
+        }
         let root = algebra.import(self, expression)?;
         let derivative = algebra.differentiate(self, root, axes)?;
         algebra.emit(self, derivative)
@@ -737,6 +772,9 @@ impl MirEquationLowerer<'_, '_> {
         axes: &[CanonicalDerivativeAxis],
     ) -> JitResult<()> {
         match normalize_intrinsic_name(name).as_str() {
+            intrinsic if FactorGuard::safe_value(intrinsic).is_some() => {
+                self.lower_algebra_derivative(expression, axes)
+            }
             "ddt" => self.lower_ddt_derivative(expression, name, args, axes),
             "idt" | "idtmod" => self.lower_idt_derivative(expression, name, args, axes),
             "transition" => self.lower_transition_operator(expression, args, Some(axes)),

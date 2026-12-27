@@ -3100,6 +3100,17 @@ struct FactorGuard {
     conditions: Vec<Flat<ExprId>>,
 }
 
+impl FactorGuard {
+    fn safe_value(name: &str) -> Option<f64> {
+        match name {
+            "sqrt" | "hypot" | "atan2" => Some(1.0),
+            "acosh" => Some(2.0),
+            "asin" | "acos" => Some(0.0),
+            _ => None,
+        }
+    }
+}
+
 struct MirEquationLowerer<'a, 'limits> {
     model: SmolStr,
     entry_kind: EntryKind,
@@ -5443,11 +5454,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         args: &[ExprId],
         axes: &[CanonicalDerivativeAxis],
     ) -> JitResult<Option<FactorGuard>> {
-        let safe = match name {
-            "sqrt" | "hypot" | "atan2" => 1.0,
-            "acosh" => 2.0,
-            "asin" | "acos" => 0.0,
-            _ => return Ok(None),
+        let Some(safe) = FactorGuard::safe_value(name) else {
+            return Ok(None);
         };
         let mut conditions = Vec::new();
         for &axis in axes {
@@ -5477,15 +5485,20 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             return self.lower(id);
         }
         let guard = self.factor_guard.take().unwrap();
+        self.lower_guarded_input(&guard)?;
+        self.factor_guard = Some(guard);
+        Ok(())
+    }
+
+    fn lower_guarded_input(&mut self, guard: &FactorGuard) -> JitResult<()> {
         for condition in &guard.conditions {
             self.lower_flat_predicate(condition)?;
             self.push(NativeOp::Const(guard.safe))?;
         }
-        self.lower(id)?;
+        self.lower(guard.arg)?;
         for _ in &guard.conditions {
             self.append_ifelse()?;
         }
-        self.factor_guard = Some(guard);
         Ok(())
     }
 
