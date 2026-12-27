@@ -15,6 +15,11 @@
 // The filter is stable when abs(a2) < 1 and abs(a1) < 1 + a2. The defaults are
 // a low-pass filter with a gain of 1 at zero frequency.
 //
+// With 1 + a1 + a2 = 0 it is an accumulator, whose output has no end at zero
+// frequency. The part then has a gain of (b0 + b1 + b2) * 1e9 there, so that
+// a loop around it has an operating point. After a million samples it has
+// lost a thousandth of what it holds.
+//
 // In an ac analysis the response is H(z) itself. Only a transient analysis has
 // the hold of the output, which delays a signal by half a sample period more.
 // It starts with an empty filter: the output is 0 until the first sample, and
@@ -43,6 +48,9 @@ module zfilter(in, out);
     (* desc = "Time of the first sample", units = "s" *)
     parameter real tstart = 0 from [0:inf);
 
+    // a1, moved off a pole at z = 1 by what an operating point needs.
+    localparam real a1_used = abs(1 + a1 + a2) < 1e-9 ? 1e-9 - 1 - a2 : a1;
+
     analog
-        V(out) <+ zi_nd(V(in), '{b0, b1, b2}, '{1, a1, a2}, 1 / fs, 1m / fs, tstart);
+        V(out) <+ zi_nd(V(in), '{b0, b1, b2}, '{1, a1_used, a2}, 1 / fs, 1m / fs, tstart);
 endmodule

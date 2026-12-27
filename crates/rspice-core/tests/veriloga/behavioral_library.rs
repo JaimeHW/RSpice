@@ -292,6 +292,34 @@ fn a_sampled_filter_follows_its_difference_equation() {
     }
 }
 
+/// A denominator that is zero at `z = 1` accumulates: each sample adds the
+/// input to the output, and a loop around it settles where its input is zero.
+#[test]
+fn an_accumulating_filter_counts_and_has_an_operating_point_in_a_loop() {
+    let netlist = deck(
+        "zfilter",
+        "V1 a 0 1\nX1 a q zfilter fs=1Meg b0=1 a1=-1 tstart=0.1u\nR1 q 0 1k",
+    );
+    let run = tran(&netlist, 12e-6, 0.1e-6);
+    for sample in 0..12 {
+        // The part gives up a billionth of what it holds at each sample.
+        let count = sample as f64 + 1.0;
+        assert_close(
+            at(&run, "q", sample as f64 * 1e-6 + 0.6e-6),
+            count,
+            1e-9 * count * count,
+            &format!("output {sample}"),
+        );
+    }
+
+    let looped = deck(
+        "zfilter",
+        "V1 ref 0 1\nE1 e 0 ref out 1\nX1 e q zfilter fs=1Meg b0=0.55 b1=-0.5 a1=-1\n\
+         R1 q out 1k\nC1 out 0 10n\nR2 out 0 9k",
+    );
+    assert_close(op(&looped, "out"), 1.0, 1e-6, "the regulated output");
+}
+
 /// Phase is `2π·Kvco` times the integral of the control voltage: `K/(jf)` in
 /// ac, a straight ramp under a constant control voltage, and zero at the
 /// operating point whatever the control voltage is.
