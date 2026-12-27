@@ -105,7 +105,6 @@ impl SemanticAnalyzer {
         &self,
         parameter: &ParameterDecl,
         expression: &Expression,
-        module: &Module,
     ) -> Option<Expression> {
         self.size_real_operands(
             expression,
@@ -115,7 +114,6 @@ impl SemanticAnalyzer {
                     ParamType::Real => REAL,
                     _ => integral((32, true)),
                 }),
-            Some(module),
         )
     }
 
@@ -129,7 +127,7 @@ impl SemanticAnalyzer {
             ValueType::Integer => Some(integral((32, true))),
             _ => None,
         };
-        self.size_real_operands(expression, context, None)
+        self.size_real_operands(expression, context)
     }
 
     /// A packed sum in an integer assignment inherits the destination width.
@@ -139,7 +137,6 @@ impl SemanticAnalyzer {
         &self,
         expression: &Expression,
         target: Option<Shape>,
-        module: Option<&Module>,
     ) -> Option<Expression> {
         if !matches!(
             expression,
@@ -160,7 +157,7 @@ impl SemanticAnalyzer {
             return None;
         }
         let mut rewritten = expression.clone();
-        let shapes = self.analog_shapes([&rewritten], module);
+        let shapes = self.analog_shapes([&rewritten]);
         self.apply_operand_sizes(&mut rewritten, target, &shapes)
             .then_some(rewritten)
     }
@@ -186,7 +183,7 @@ impl SemanticAnalyzer {
             return None;
         }
         let mut values: Vec<_> = operands.cloned().collect();
-        let shapes = self.analog_shapes(&values, None);
+        let shapes = self.analog_shapes(&values);
         let mut context = integral((0, true));
         for value in &values {
             let shape = shapes[&key(value)];
@@ -203,26 +200,7 @@ impl SemanticAnalyzer {
         Some(values.into_iter())
     }
 
-    fn analog_shapes<'a>(
-        &self,
-        operands: impl IntoIterator<Item = &'a Expression>,
-        module: Option<&Module>,
-    ) -> ShapeTable {
-        // Untyped parameter defaults may still be integral. During declaration
-        // elaboration only an explicit real type establishes a real boundary.
-        let declared_reals: Option<HashSet<_>> = module.map(|module| {
-            module
-                .parameters
-                .iter()
-                .chain(&module.localparams)
-                .filter(|value| {
-                    value.type_is_explicit
-                        && value.param_type == ParamType::Real
-                        && value.dimensions.is_empty()
-                })
-                .map(|value| &value.name)
-                .collect()
-        });
+    fn analog_shapes<'a>(&self, operands: impl IntoIterator<Item = &'a Expression>) -> ShapeTable {
         let mut nodes = Vec::new();
         for operand in operands {
             flow_probes::visit_expression(operand, &mut |value| nodes.push(value));
@@ -242,21 +220,14 @@ impl SemanticAnalyzer {
                                 return REAL;
                             }
                         }
-                        Expression::Identifier(id) => {
-                            if let Some(names) = &declared_reals {
-                                return if names.contains(&id.name) {
-                                    REAL
-                                } else {
-                                    integral((32, true))
-                                };
-                            }
-                        }
                         Expression::Digital(DigitalExpr::FourState(lit)) => {
                             return integral((lit.value.width(), lit.value.signed));
                         }
                         _ => {}
                     }
-                    // Use the analog symbol type for live signals. Table 7-1
+                    // Parameters are installed in declaration order. Read
+                    // their effective type, including one inferred from a
+                    // default, just as for live signals. Table 7-1
                     // projects bit groupings to zero-extended integers, and
                     // RSpice exposes wider groupings as real.
                     let value = if let Expression::Identifier(id) = value {

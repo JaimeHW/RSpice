@@ -2555,9 +2555,7 @@ impl SemanticAnalyzer {
                     .default
                     .as_ref()
                     .filter(|_| !is_parameter_array)
-                    .and_then(|expression| {
-                        self.real_operand_of_integer_default(param, expression, module)
-                    })
+                    .and_then(|expression| self.real_operand_of_integer_default(param, expression))
                     .or_else(|| declared_default_value.map(ConstantValue::as_f64))
                 && real_to_integer(default).is_err()
             {
@@ -8882,7 +8880,7 @@ impl SemanticAnalyzer {
         if matches!(expression, Expression::Digital(DigitalExpr::FourState(_))) {
             Ok(expression.clone())
         } else {
-            let folded = self.fold_real_parameter_operands(parameter, expression, module);
+            let folded = self.fold_real_parameter_operands(parameter, expression);
             self.normalize_integer_expression(folded.as_ref().unwrap_or(expression))
         }
     }
@@ -8997,14 +8995,13 @@ impl SemanticAnalyzer {
         &self,
         parameter: &ParameterDecl,
         expression: &Expression,
-        module: &Module,
     ) -> Option<f64> {
         if parameter.param_type != ParamType::Integer
             || !matches!(self.infer_type(expression), Ok(ValueType::Real))
         {
             return None;
         }
-        let folded = self.fold_real_parameter_operands(parameter, expression, module);
+        let folded = self.fold_real_parameter_operands(parameter, expression);
         let normalized = self
             .normalize_integer_expression(folded.as_ref().unwrap_or(expression))
             .ok()?;

@@ -316,6 +316,21 @@ fn packed_arithmetic_is_sized_before_conversion_to_real() {
 }
 
 #[test]
+fn packed_operands_in_defaults_use_the_inferred_parameter_type() {
+    for (literal, first, second) in [("3.5", 1.75, 2.5), ("3", 1.0, 2.0)] {
+        let f = model(
+            &format!("parameter c={literal}; parameter real gain=c/2'd2;"),
+            "I(p)<+gain*V(u);",
+        );
+        let mut device = f.device("X", &[1, 2]);
+        check(&mut device, 2.0, 2.0 * first, first);
+        device.try_set_parameter("c", 5.0).unwrap();
+        device.try_resolve_parameter_defaults().unwrap();
+        check(&mut device, 2.0, 2.0 * second, second);
+    }
+}
+
+#[test]
 fn packed_values_survive_runtime_parameter_changes_and_dynamic_selection() {
     let f = model(
         "parameter real offset=2.5; real x;",
