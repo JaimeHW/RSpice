@@ -393,6 +393,12 @@ impl Jfet {
         if ids.is_finite() { ids } else { 0.0 }
     }
 
+    #[inline]
+    pub(super) fn mesa_vto(&self, temp_source: Value) -> Value {
+        self.jfet_type.polarity() * self.params.vto
+            - self.params.hfet_kvto * (temp_source - self.params.tnom)
+    }
+
     pub(super) fn mesa_ids_external(
         &self,
         vgs: Value,
@@ -425,7 +431,7 @@ impl Jfet {
             inverse = true;
         }
 
-        let vto = pol * self.params.vto;
+        let vto = self.mesa_vto(temp_k);
         let lambda = self.mesa_ac_lambda(temp_k, frequency_hz);
         let mut ids_int = match level {
             2 => self.mesa_level2_ids(vgs_int, vds_int, temp_k, vto, lambda),
@@ -459,7 +465,7 @@ impl Jfet {
                 pol * vgs,
                 pol * vds,
                 temp_k,
-                pol * self.params.vto,
+                self.mesa_vto(temp_k),
                 self.mesa_ac_lambda(temp_k, None),
             );
             let (ids_int, gm, gds) = match frequency_hz {
@@ -526,7 +532,7 @@ impl Jfet {
             vgsch = vgd_int;
         }
 
-        let vto = pol * p.vto;
+        let vto = self.mesa_vto(temp_k);
         let vgt0 = vgsch - vto;
         let sigma = p.sigma0.max(0.0)
             / (1.0 + Self::exp_limited((vgt0 - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));

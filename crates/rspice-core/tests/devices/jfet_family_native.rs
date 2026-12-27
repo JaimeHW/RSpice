@@ -26,8 +26,18 @@ fn assert_hfet1_channel(sign: f64, options: &str, params: &str, expected: [f64; 
         sign * 0.13,
     ))
     .unwrap();
-    let op = engine().run_dc_op(&net).unwrap();
-    let ac = &engine().run_ac(&net, &[1e9]).unwrap()[0];
+    let [id, _, gm, bg] = zfet_terminals(&net);
+    for (got, want) in [id, gm, bg].into_iter().zip(expected) {
+        assert!(
+            (got - want).abs() < want.abs() * 1e-5,
+            "{family} {params}: {got} vs {want}"
+        );
+    }
+}
+
+fn zfet_terminals(net: &Netlist) -> [f64; 4] {
+    let op = engine().run_dc_op(net).unwrap();
+    let ac = &engine().run_ac(net, &[1e9]).unwrap()[0];
     let current = |name| {
         ac.currents[ac
             .branch_names
@@ -35,16 +45,48 @@ fn assert_hfet1_channel(sign: f64, options: &str, params: &str, expected: [f64; 
             .position(|n| n.eq_ignore_ascii_case(name))
             .unwrap()]
     };
-    let actual = [
+    [
         op.branch_current_named("vd").unwrap(),
+        op.branch_current_named("vg").unwrap(),
         current("vd").re,
         current("vg").im,
-    ];
-    for (got, want) in actual.into_iter().zip(expected) {
-        assert!(
-            (got - want).abs() < want.abs() * 1e-5,
-            "{family} {params}: {got} vs {want}"
-        );
+    ]
+}
+
+#[test]
+fn mesa_and_hfet_schottky_barriers_and_thermal_coefficients_match_ngspice46() {
+    // Independent OP and 1 GHz AC. MESA uses TS for threshold, barrier
+    // shift and generation rate even when the drain junction is colder.
+    let mesa = "tvto=1m phib=.55 phib1=1m ggr=1e5 xchi=.025";
+    let alias = "alphat=1m phib=.55 tphib=1m ggr=1e5 tggr=.025";
+    let gate = 1.218334151e-4;
+    for (level, params, expected) in [
+        (2, mesa, [7.98935779e-5, gate, 4.75488391e-5]),
+        (3, alias, [8.78896077e-4, gate, 1.15884746e-4]),
+        (4, mesa, [1.16188730e-4, gate, 4.43791557e-5]),
+        (
+            5,
+            "gatemod=1 phib=.5 a1=.1 a2=.01",
+            [9.43064245e-4, 2.99818334e-7, 1.01822758e-4],
+        ),
+    ] {
+        let (model, bias, temp) = if level == 5 {
+            ("NHFET", 0.6, "")
+        } else {
+            ("NMF", 0.3, "ts=127 td=47")
+        };
+        let net = Netlist::parse(&format!(
+            "* Barrier\n.options temp=77 tnom=67\nVd d 0 1\nVg g 0 {bias} AC 1\n\
+             Z1 d g 0 H L=1u W=10u {temp}\n.model H {model}(level={level} vto=.13 {params})\n.end"
+        ))
+        .unwrap();
+        let [id, ig, _, bg] = zfet_terminals(&net);
+        for (got, want) in [-id, -ig, -bg].into_iter().zip(expected) {
+            assert!(
+                (got - want).abs() < want * 1e-5,
+                "level {level}: {got} vs {want}"
+            );
+        }
     }
 }
 

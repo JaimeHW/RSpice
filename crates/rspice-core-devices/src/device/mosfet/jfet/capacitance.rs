@@ -41,7 +41,7 @@ impl Jfet {
             vgsch = vgd_int;
         }
 
-        let vto = pol * p.vto;
+        let vto = self.mesa_vto(temp_k);
         let vgt0 = vgsch - vto;
         let sigma = p.sigma0.max(0.0)
             / (1.0 + Self::exp_limited((vgt0 - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));
@@ -185,7 +185,7 @@ impl Jfet {
             vgsch = vgd_int;
         }
 
-        let vto = pol * p.vto;
+        let vto = self.mesa_vto(temp_k);
         let vgt0 = vgsch - vto;
         let sigma = p.sigma0.max(0.0)
             / (1.0 + Self::exp_limited((vgt0 - p.hfet_vsigmat) / p.hfet_vsigma.max(1e-12)));
@@ -357,8 +357,8 @@ impl Jfet {
                 let (igd_int, ggd) = self.hfet2_gate_branch(vgd_int, temp_drain);
                 (igs_int, ggs, igd_int, ggd)
             } else if self.params.hfet_level >= 2 && self.params.hfet_level < 5 {
-                let (igs_int, ggs) = self.mesa_gate_branch(vgs_int, temp_source);
-                let (igd_int, ggd) = self.mesa_gate_branch(vgd_int, temp_drain);
+                let (igs_int, ggs) = self.mesa_gate_branch(vgs_int, temp_source, temp_source);
+                let (igd_int, ggd) = self.mesa_gate_branch(vgd_int, temp_drain, temp_source);
                 (igs_int, ggs, igd_int, ggd)
             } else {
                 let (igs_int, ggs) = self.hfet_gate_branch(

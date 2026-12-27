@@ -119,6 +119,7 @@ impl Default for JfetParams {
             hfet_cf: 0.0,
             mesa_astar: 4.0e4,
             mesa_phib: 0.5 * crate::constants::Q_ELECTRON,
+            mesa_phib1: 0.0,
             mesa_xchi: 0.033,
             mesa_du: 0.035e-6,
             mesa_nd: 2.0e23,

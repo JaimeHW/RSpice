@@ -787,26 +787,20 @@ impl Jfet {
     }
 
     /// MESA gate branch approximation (`mesaload.c`): ASTAR Schottky + GGR + GMIN.
-    pub(super) fn mesa_gate_branch(&self, v_int: Value, temp: Value) -> (Value, Value) {
-        let temp_k = if temp.is_finite() && temp > 0.0 {
-            temp
-        } else {
-            self.params.tnom.max(1.0)
-        };
+    pub(super) fn mesa_gate_branch(
+        &self,
+        v_int: Value,
+        temp_k: Value,
+        temp_source: Value,
+    ) -> (Value, Value) {
         let vt = self.thermal_voltage(temp_k).max(1e-12);
         let nvt = (self.params.n.max(1e-12) * vt).max(1e-12);
-        let scale = self.hfet_gate_geometry_scale();
-        let astar = self.params.mesa_astar.max(0.0);
-        let phib = self.params.mesa_phib.max(0.0);
-        let texp = (-phib / (self.physical_constants.boltzmann * temp_k))
-            .clamp(-80.0, 80.0)
-            .exp();
-        let csat = 0.5 * astar * temp_k * temp_k * texp * 2.0 * scale;
+        let csat = self.mesa_gate_csat(temp_k, temp_source);
         let ggrwl = self.params.hfet_ggr.max(0.0)
             * self.gate_generation_scale.clamp(0.0, 1.0)
             * 2.0
-            * scale
-            * (self.params.mesa_xchi * (temp_k - self.params.tnom)).exp();
+            * self.hfet_gate_geometry_scale()
+            * (self.params.mesa_xchi * (temp_source - self.params.tnom)).exp();
 
         let expe = (v_int / nvt).clamp(-80.0, 80.0).exp();
         let (igen, ggen) = self.hfet_generation_branch(v_int, vt, ggrwl);
@@ -1178,10 +1172,14 @@ impl Jfet {
     }
 
     #[inline]
-    pub(super) fn mesa_gate_csat(&self, temp_k: Value) -> Value {
+    fn mesa_gate_csat(&self, temp_k: Value, temp_source: Value) -> Value {
         let scale = self.hfet_gate_geometry_scale();
         let astar = self.params.mesa_astar.max(0.0);
-        let phib = self.params.mesa_phib.max(0.0);
+        // TS sets the common barrier and generation rate. Each diode's
+        // thermionic law then uses its own local junction temperature.
+        let phib = (self.params.mesa_phib
+            - self.params.mesa_phib1 * (temp_source - self.params.tnom))
+            .max(0.0);
         let texp = (-phib / (self.physical_constants.boltzmann * temp_k))
             .clamp(-80.0, 80.0)
             .exp();
@@ -1189,8 +1187,8 @@ impl Jfet {
     }
 
     #[inline]
-    pub(super) fn mesa_gate_vcrit(&self, temp_k: Value, nvt: Value) -> Value {
-        let csat = self.mesa_gate_csat(temp_k);
+    pub(super) fn mesa_gate_vcrit(&self, temp_k: Value, temp_source: Value, nvt: Value) -> Value {
+        let csat = self.mesa_gate_csat(temp_k, temp_source);
         if csat > 0.0 && nvt > 0.0 {
             let arg = (nvt / (core::f64::consts::SQRT_2 * csat)).max(1.0);
             nvt * arg.ln()

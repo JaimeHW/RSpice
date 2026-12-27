@@ -396,7 +396,7 @@ pub struct JfetParams {
     pub hfet_kmu: Value,
     /// HFET2 temperature coefficient for maximum carrier density `KNMAX`.
     pub hfet_knmax: Value,
-    /// HFET2 temperature coefficient for threshold voltage `KVTO`.
+    /// HFET `KVTO` or MESA `TVTO` threshold coefficient (V/K).
     pub hfet_kvto: Value,
     /// HFET1 GATEMOD=1 knee-voltage slope `CK1`.
     pub hfet_ck1: Value,
@@ -453,8 +453,10 @@ pub struct JfetParams {
     pub hfet_cf: Value,
     /// MESA/HFET emission constant `ASTAR`.
     pub mesa_astar: Value,
-    /// MESA/HFET barrier potential `PHIB` (J).
+    /// MESA Schottky barrier height `PHIB` (J).
     pub mesa_phib: Value,
+    /// MESA Schottky barrier temperature coefficient `PHIB1` (J/K).
+    pub mesa_phib1: Value,
     /// MESA/HFET G-R temperature coefficient `XCHI`.
     pub mesa_xchi: Value,
     /// MESA thickness parameter `DU`.

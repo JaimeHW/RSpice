@@ -498,8 +498,8 @@ impl NonlinearDevice for Jfet {
                 let n = self.params.n.max(1e-12);
                 let vtes = (n * self.thermal_voltage(temp_source)).max(1e-12);
                 let vted = (n * self.thermal_voltage(temp_drain)).max(1e-12);
-                let vcrits = self.mesa_gate_vcrit(temp_source, vtes);
-                let vcritd = self.mesa_gate_vcrit(temp_drain, vted);
+                let vcrits = self.mesa_gate_vcrit(temp_source, temp_source, vtes);
+                let vcritd = self.mesa_gate_vcrit(temp_drain, temp_source, vted);
                 let vgs_limited = Self::pnjlim(vgs, vgs_prev, vtes, vcrits);
                 let vgd_limited = Self::pnjlim(vgd, vgd_prev, vted, vcritd);
                 limiter_applied |= (vgs_limited - vgs).abs() > 0.0;

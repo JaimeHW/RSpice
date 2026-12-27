@@ -557,13 +557,6 @@ impl Jfet {
         if let Some(v) = params.get("TALPHA").copied().filter(|v| v.is_finite()) {
             p.hfet_talpha = v;
         }
-        if let Some(v) = params
-            .get("PHIB")
-            .copied()
-            .filter(|v| v.is_finite() && *v > 0.0)
-        {
-            p.hfet_phib = v;
-        }
         if let Some(v) = params.get("A1").copied().filter(|v| v.is_finite()) {
             p.hfet_a1 = v;
         }
@@ -582,7 +575,12 @@ impl Jfet {
         if let Some(v) = params.get("KNMAX").copied().filter(|v| v.is_finite()) {
             p.hfet_knmax = v;
         }
-        if let Some(v) = params.get("KVTO").copied().filter(|v| v.is_finite()) {
+        let kvto = if matches!(p.hfet_level, 2..=4) {
+            params.get("TVTO").or_else(|| params.get("ALPHAT"))
+        } else {
+            params.get("KVTO")
+        };
+        if let Some(v) = kvto.copied().filter(|v| v.is_finite()) {
             p.hfet_kvto = v;
         }
         if let Some(v) = params
@@ -669,9 +667,25 @@ impl Jfet {
             .copied()
             .filter(|v| v.is_finite() && *v >= 0.0)
         {
-            p.mesa_phib = v;
+            // Both model cards specify barrier heights in eV. The thermal
+            // emission law and stored defaults use joules.
+            p.mesa_phib = v * crate::constants::Q_ELECTRON;
+            p.hfet_phib = p.mesa_phib;
         }
-        if let Some(v) = params.get("XCHI").copied().filter(|v| v.is_finite()) {
+        if let Some(v) = params
+            .get("PHIB1")
+            .or_else(|| params.get("TPHIB"))
+            .copied()
+            .filter(|v| v.is_finite())
+        {
+            p.mesa_phib1 = v * crate::constants::Q_ELECTRON;
+        }
+        if let Some(v) = params
+            .get("XCHI")
+            .or_else(|| params.get("TGGR"))
+            .copied()
+            .filter(|v| v.is_finite())
+        {
             p.mesa_xchi = v;
         }
         if let Some(v) = params.get("TF").copied().filter(|v| v.is_finite()) {
