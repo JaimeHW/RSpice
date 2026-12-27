@@ -406,6 +406,37 @@ impl ProcessLowerer<'_> {
         (id, local)
     }
 
+    pub(super) fn decision_violation(
+        &mut self,
+        block: BlockId,
+        qualifier: crate::ast::DecisionQualifier,
+        conditional: bool,
+        overlap: bool,
+        span: Span,
+    ) {
+        if self.constant_expression {
+            return;
+        }
+        let Some(scope) = self.calls.stack.last().cloned() else {
+            self.error("a decision violation requires a process scope", span);
+            return;
+        };
+        let kind = DigitalSystemCallKind::DecisionViolation {
+            qualifier,
+            conditional,
+            overlap,
+        };
+        let (site, _) = self.allocate_site(kind, &scope, span);
+        self.builder.push(
+            block,
+            CfgValueType::Effect,
+            CfgValueKind::DigitalSystemTask {
+                site,
+                args: Vec::new(),
+            },
+        );
+    }
+
     /// A system task enable statement.
     pub(super) fn system_task_statement(
         &mut self,

@@ -100,6 +100,7 @@ mod indexed_updates;
 mod local_arrays;
 mod local_storage;
 mod overrides;
+mod qualified;
 mod real_resolvers;
 mod references;
 mod routines;
@@ -4091,6 +4092,9 @@ impl ProcessLowerer<'_> {
             DigitalStatement::BlockingAssign(assign) => self.assign(block, assign, false),
             DigitalStatement::NonblockingAssign(assign) => self.assign(block, assign, true),
             DigitalStatement::Conditional(conditional) => {
+                if let Some(qualifier) = conditional.qualifier {
+                    return self.qualified_if(block, conditional, qualifier);
+                }
                 let condition = self.condition(block, &conditional.condition);
                 let then_entry = self.builder.create_block();
                 let else_entry = self.builder.create_block();
@@ -4325,6 +4329,31 @@ impl ProcessLowerer<'_> {
         } else {
             self.sized(block, &case.selector, context)
         };
+        let compare = |this: &mut Self, current, label: &Expression| {
+            let comparison = if real {
+                let right = this.real_expression(current, label);
+                CfgValueKind::DigitalRealCompare {
+                    op: RealCompareOp::Eq,
+                    left: selector,
+                    right,
+                }
+            } else {
+                CfgValueKind::DigitalCaseMatch {
+                    selector,
+                    label: this.sized(current, label, context),
+                    kind: match_kind,
+                    signed: context.signed,
+                }
+            };
+            this.builder
+                .push(current, CfgValueType::FourState { width: 1 }, comparison)
+        };
+        if let Some(qualifier) = case.qualifier
+            && qualifier != crate::ast::DecisionQualifier::Priority
+            && (real || !qualified::disjoint_labels(case, context.width))
+        {
+            return self.unique_case(block, case, qualifier, compare);
+        }
         let join = self.builder.create_block();
         let mut current = block;
 
@@ -4336,24 +4365,7 @@ impl ProcessLowerer<'_> {
             // Labels can call functions with side effects. Jump directly to
             // the arm on a match instead of evaluating all the labels first.
             for label in &item.labels {
-                let comparison = if real {
-                    let right = self.real_expression(current, label);
-                    CfgValueKind::DigitalRealCompare {
-                        op: RealCompareOp::Eq,
-                        left: selector,
-                        right,
-                    }
-                } else {
-                    CfgValueKind::DigitalCaseMatch {
-                        selector,
-                        label: self.sized(current, label, context),
-                        kind: match_kind,
-                        signed: context.signed,
-                    }
-                };
-                let test =
-                    self.builder
-                        .push(current, CfgValueType::FourState { width: 1 }, comparison);
+                let test = compare(self, current, label);
                 let next = self.builder.create_block();
                 self.builder.set_terminator(
                     current,
@@ -4381,7 +4393,14 @@ impl ProcessLowerer<'_> {
 
         let default_exit = match &case.default {
             Some(statement) => self.statement(current, statement),
-            None => current,
+            None => {
+                if let Some(qualifier) = case.qualifier
+                    && qualifier != crate::ast::DecisionQualifier::Unique0
+                {
+                    self.decision_violation(current, qualifier, false, false, case.span);
+                }
+                current
+            }
         };
         self.builder.set_terminator(
             default_exit,

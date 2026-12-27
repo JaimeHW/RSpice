@@ -195,7 +195,7 @@ impl HdlEffects {
                     text.push('\n');
                     self.write_descriptor(plan, site, clock, descriptor, &text);
                 }
-                CallOrigin::Process(_) => {
+                CallOrigin::Process(..) => {
                     let observer = site
                         .observer
                         .ok_or_else(|| failed(site, "an observer call has no argument function"))?;

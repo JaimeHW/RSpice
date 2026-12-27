@@ -3793,9 +3793,18 @@ impl DigitalLValue {
     }
 }
 
+/// SystemVerilog 12.4.2 and 12.5.3. Applies to an entire decision chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum DecisionQualifier {
+    Unique,
+    Unique0,
+    Priority,
+}
+
 /// `if (condition) then_branch [else else_branch]`
 #[derive(Debug, Clone)]
 pub struct DigitalConditional {
+    pub qualifier: Option<DecisionQualifier>,
     pub condition: Expression,
     pub then_branch: Box<DigitalStatement>,
     pub else_branch: Option<Box<DigitalStatement>>,
@@ -3826,6 +3835,7 @@ impl CaseKind {
 /// `case (selector) item... [default: stmt] endcase`
 #[derive(Debug, Clone)]
 pub struct DigitalCase {
+    pub qualifier: Option<DecisionQualifier>,
     pub kind: CaseKind,
     pub selector: Expression,
     pub items: Vec<DigitalCaseItem>,

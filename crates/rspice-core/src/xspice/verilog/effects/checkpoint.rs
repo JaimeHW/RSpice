@@ -38,6 +38,8 @@ pub(crate) struct EffectsImage {
     /// absent when none is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub monitor_region: Vec<MonitorTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub violations: Vec<super::PendingViolation>,
     /// Open files, `$fmonitor`s and the dump; absent when there are none.
     #[serde(default, skip_serializing_if = "FilesImage::is_empty")]
     pub files: FilesImage,
@@ -89,6 +91,7 @@ impl EffectsImage {
             monitor: effects.monitor.clone(),
             severities: effects.severities,
             monitor_region: effects.queue.clone(),
+            violations: effects.violations.clone(),
             files: FilesImage {
                 handles: effects.files.capture()?,
                 monitors: effects.file_monitors.clone(),
@@ -126,6 +129,20 @@ impl EffectsImage {
         }
         if !(-15..=0).contains(&self.time_format.units) {
             return Err("checkpoint `$timeformat` units are out of range".into());
+        }
+        for report in &self.violations {
+            if !plan
+                .system_calls
+                .get(report.site.index())
+                .is_some_and(|site| {
+                    matches!(
+                        site.kind,
+                        super::DigitalSystemCallKind::DecisionViolation { .. }
+                    )
+                })
+            {
+                return Err("checkpoint names an undeclared decision violation".into());
+            }
         }
         for task in &self.monitor_region {
             let known = match task {
@@ -181,6 +198,7 @@ impl EffectsImage {
         effects.severities = self.severities;
         effects.journal.clear();
         effects.queue.clone_from(&self.monitor_region);
+        effects.violations.clone_from(&self.violations);
         effects.monitor_queued = self.monitor_region.contains(&MonitorTask::Monitor);
         effects.finish = None;
         effects.files = files;

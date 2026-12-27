@@ -891,6 +891,7 @@ fn instantiate(
                     build.binary(BinaryOp::BitXor, input.clone(), build.bit('0')),
                 ),
                 DigitalStatement::Conditional(DigitalConditional {
+                    qualifier: None,
                     condition: build.identical(current_value.clone(), seen_values[k].clone(), true),
                     then_branch: Box::new(build.block(vec![
                         build.assign(&state, next),

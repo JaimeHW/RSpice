@@ -799,7 +799,7 @@ impl DigitalEnvironment for HostEnvironment<'_> {
     ) -> Result<DigitalFunctionOutcome, DigitalEvalError> {
         let clock = self.store.read_clock();
         let process: Option<DigitalProcessId> = match self.origin {
-            CallOrigin::Process(process) => Some(process),
+            CallOrigin::Process(process, _) => Some(process),
             CallOrigin::Observer => None,
         };
         let outcome = self
@@ -2091,6 +2091,8 @@ impl DigitalHost {
 
     /// Run the monitor region's queue in the order it was scheduled.
     fn run_monitor_region(&mut self) -> Result<(), DigitalRunError> {
+        self.effects
+            .publish_violations(&self.plan, self.store.read_clock());
         let tasks = self.effects.take_monitor_region();
         self.run_monitor_tasks(tasks)
     }
@@ -2326,7 +2328,7 @@ impl DigitalHost {
             store: &mut self.store,
             effects: &mut self.effects,
             plan: &self.plan,
-            origin: CallOrigin::Process(process.id),
+            origin: CallOrigin::Process(process.id, index),
         };
         #[cfg(digital_kernels)]
         let outcome = match &self.program {
@@ -2646,7 +2648,7 @@ impl DigitalHost {
                 });
                 while let Some((_, token)) = local.next_if(|(after, _)| *after == position) {
                     if let Some(index) = self.expression_processes.remove(&token) {
-                        self.queue_ready(index, tick)?;
+                        self.queue_event_resume(index, tick)?;
                     }
                 }
                 // IEEE 1364-2005 sections 17.1.3, 17.2.2 and 18.1: a change of
@@ -2663,7 +2665,7 @@ impl DigitalHost {
                             self.slots[index].status,
                             ProcessStatus::AwaitingExpression(*token)
                         );
-                        self.queue_ready(index, tick)?;
+                        self.queue_event_resume(index, tick)?;
                     }
                 }
                 self.dispatch_event_captures(transition);
@@ -2688,7 +2690,7 @@ impl DigitalHost {
                             other_nets.insert(other);
                         }
                     });
-                    self.queue_ready(index, tick)?;
+                    self.queue_event_resume(index, tick)?;
                     woke = true;
                 }
                 if woke {
@@ -2701,7 +2703,7 @@ impl DigitalHost {
             }
             for (_, token) in local {
                 if let Some(index) = self.expression_processes.remove(&token) {
-                    self.queue_ready(index, tick)?;
+                    self.queue_event_resume(index, tick)?;
                 }
             }
         }
@@ -2803,6 +2805,7 @@ impl DigitalHost {
             ..ProcessSlot::start(process)
         };
         if let Some(index) = self.free_threads.pop_first() {
+            self.effects.detach_violations(index);
             self.slots[index] = slot;
             return index;
         }
@@ -2866,6 +2869,13 @@ impl DigitalHost {
             EventValue::Digital(DigitalValue::default()),
         );
         Ok(())
+    }
+
+    /// Only an event or wait resumption flushes a process's pending
+    /// violations. A #0 delay, fork join or analog sample is not one.
+    fn queue_event_resume(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {
+        self.effects.flush_violations(index);
+        self.queue_ready(index, tick)
     }
 
     fn queue_ready(&mut self, index: usize, tick: u64) -> Result<(), DigitalRunError> {

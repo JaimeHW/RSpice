@@ -719,6 +719,14 @@ impl DigitalHost {
             {
                 return Err("host effects name an undeclared `$monitor`".into());
             }
+            if section
+                .image
+                .violations
+                .iter()
+                .any(|report| report.thread.is_some_and(|thread| thread >= slots.len()))
+            {
+                return Err("checkpoint decision violation names an undeclared thread".into());
+            }
             restored.effects.restore_state(&self.plan, &section.image)?;
         }
         for (index, image) in slots.iter().enumerate() {
@@ -1201,6 +1209,62 @@ endmodule
     }
     fn transport(image: &HostCheckpoint) -> HostCheckpoint {
         serde_json::from_slice(&serde_json::to_vec(image).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn qualified_reports_survive_held_checkpoints_once_and_validate_owners() {
+        let source = "`timescale 1ns/1ns
+            module tb;
+                initial begin
+                    unique if (0) ;
+                    #1;
+                end
+            endmodule";
+        let compiler = rspice_veriloga::VerilogACompiler::default();
+        let unit = compiler
+            .prepare_testbench_roots(
+                &[("decision.sv".into(), source.into())],
+                rspice_veriloga::ast::SourceLanguage::Verilog2005,
+                None,
+            )
+            .unwrap();
+        let plan = unit.compile(Some("tb")).unwrap().digital;
+        let mut host = DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        );
+        host.hold_monitor_region();
+        host.start().unwrap();
+        host.advance_to(0).unwrap();
+        assert_eq!(host.hdl_severities().warnings, 0);
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for run in [&mut host, &mut restored] {
+            run.release_monitor_region().unwrap();
+            run.release_monitor_region().unwrap();
+            assert_eq!(run.hdl_severities().warnings, 1);
+            let records = run.drain_hdl_output();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].origin.line, 4);
+        }
+        for bad_owner in [true, false] {
+            let mut bad = transport(&saved);
+            let report = &mut bad.effects.as_mut().unwrap().image.violations[0];
+            if bad_owner {
+                report.thread = Some(usize::MAX);
+            } else {
+                report.site.0 = u32::MAX;
+            }
+            assert!(
+                host.fresh()
+                    .restored_checkpoint(&bad, HostCheckpointLimits::default())
+                    .is_err()
+            );
+        }
     }
 
     /// The store queues only a change something waits for, so its counts of

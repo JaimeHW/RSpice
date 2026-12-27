@@ -1477,12 +1477,26 @@ impl Parser<'_> {
         }
 
         let start = self.current_span();
+        let qualifier = match (self.current().kind, self.current().text.as_deref()) {
+            (TokenKind::SvReserved, Some("unique")) => Some(DecisionQualifier::Unique),
+            (TokenKind::SvReserved, Some("unique0")) => Some(DecisionQualifier::Unique0),
+            (TokenKind::SvReserved, Some("priority")) => Some(DecisionQualifier::Priority),
+            _ => None,
+        };
+        if qualifier.is_some() {
+            self.advance();
+        }
         match self.current().kind {
+            TokenKind::If => self.parse_digital_if(start, qualifier),
+            TokenKind::Case => self.parse_digital_case(CaseKind::Exact, start, qualifier),
+            TokenKind::Casez => self.parse_digital_case(CaseKind::WildcardZ, start, qualifier),
+            TokenKind::Casex => self.parse_digital_case(CaseKind::WildcardXZ, start, qualifier),
+            _ if qualifier.is_some() => Err(ParseError::expected(
+                "if, case, casez or casex after a decision qualifier",
+                self.current().describe(),
+                self.current_span(),
+            )),
             TokenKind::Begin => self.parse_digital_block(),
-            TokenKind::If => self.parse_digital_if(),
-            TokenKind::Case => self.parse_digital_case(CaseKind::Exact),
-            TokenKind::Casez => self.parse_digital_case(CaseKind::WildcardZ),
-            TokenKind::Casex => self.parse_digital_case(CaseKind::WildcardXZ),
             TokenKind::For => self.parse_digital_for(),
             TokenKind::SvReserved if self.current().text.as_deref() == Some("foreach") => {
                 self.parse_digital_foreach()
@@ -1770,19 +1784,36 @@ impl Parser<'_> {
         }))
     }
 
-    fn parse_digital_if(&mut self) -> Result<DigitalStatement, ParseError> {
-        let start = self.current_span();
+    fn parse_digital_if(
+        &mut self,
+        start: Span,
+        qualifier: Option<DecisionQualifier>,
+    ) -> Result<DigitalStatement, ParseError> {
         self.advance(); // consume `if`
         self.expect(TokenKind::LParen)?;
         let condition = self.parse_expression()?;
         self.expect(TokenKind::RParen)?;
         let then_branch = Box::new(self.parse_digital_statement()?);
         let else_branch = if self.match_token(TokenKind::Else) {
-            Some(Box::new(self.parse_digital_statement()?))
+            let else_span = self.previous_span();
+            let next = self.parse_digital_statement()?;
+            if let DigitalStatement::Conditional(branch) = &next
+                && branch.qualifier.is_some()
+            {
+                return Err(ParseError::new(
+                    ParseErrorKind::UnsupportedConstruct {
+                        context: "else if".into(),
+                        found: "a decision qualifier applies to the entire if chain".into(),
+                    },
+                    else_span.extend(branch.span),
+                ));
+            }
+            Some(Box::new(next))
         } else {
             None
         };
         Ok(DigitalStatement::Conditional(DigitalConditional {
+            qualifier,
             condition,
             then_branch,
             else_branch,
@@ -1791,8 +1822,12 @@ impl Parser<'_> {
     }
 
     /// `case (selector) [labels: stmt]* [default[:] stmt] endcase`
-    fn parse_digital_case(&mut self, kind: CaseKind) -> Result<DigitalStatement, ParseError> {
-        let start = self.current_span();
+    fn parse_digital_case(
+        &mut self,
+        kind: CaseKind,
+        start: Span,
+        qualifier: Option<DecisionQualifier>,
+    ) -> Result<DigitalStatement, ParseError> {
         self.advance(); // consume `case` / `casez` / `casex`
         self.expect(TokenKind::LParen)?;
         let selector = self.parse_expression()?;
@@ -1841,6 +1876,7 @@ impl Parser<'_> {
 
         self.expect(TokenKind::Endcase)?;
         Ok(DigitalStatement::Case(DigitalCase {
+            qualifier,
             kind,
             selector,
             items,

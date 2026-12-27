@@ -154,9 +154,17 @@ pub(crate) struct SeverityCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallOrigin {
     /// A process reached the call.
-    Process(DigitalProcessId),
+    Process(DigitalProcessId, usize),
     /// The monitor region is evaluating a `$strobe`/`$monitor`'s arguments.
     Observer,
+}
+
+/// IEEE 1800-2017 12.4.2.1. A suspended process keeps its own reports.
+/// When a fork branch ends its reports cannot be flushed by a reused slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PendingViolation {
+    pub thread: Option<usize>,
+    pub site: DigitalSystemCallId,
 }
 
 /// The effects half of a running digital design.
@@ -172,6 +180,7 @@ pub(crate) struct HdlEffects {
     time_format: TimeFormat,
     monitor: Option<ActiveMonitor>,
     queue: Vec<MonitorTask>,
+    violations: Vec<PendingViolation>,
     monitor_queued: bool,
     finish: Option<HdlFinishRequest>,
     severities: SeverityCounts,
@@ -203,6 +212,7 @@ impl Clone for HdlEffects {
             time_format,
             monitor,
             queue,
+            violations,
             monitor_queued,
             finish,
             severities,
@@ -222,6 +232,7 @@ impl Clone for HdlEffects {
             time_format: time_format.clone(),
             monitor: monitor.clone(),
             queue: queue.clone(),
+            violations: violations.clone(),
             monitor_queued: *monitor_queued,
             finish: finish.clone(),
             severities: *severities,
@@ -244,6 +255,7 @@ impl Clone for HdlEffects {
             time_format,
             monitor,
             queue,
+            violations,
             monitor_queued,
             finish,
             severities,
@@ -262,6 +274,7 @@ impl Clone for HdlEffects {
         time_format.clone_from(&source.time_format);
         monitor.clone_from(&source.monitor);
         queue.clone_from(&source.queue);
+        violations.clone_from(&source.violations);
         *monitor_queued = source.monitor_queued;
         finish.clone_from(&source.finish);
         *severities = source.severities;
@@ -281,6 +294,7 @@ impl Clone for HdlEffects {
         debug_assert_eq!(*time_format, source.time_format);
         debug_assert_eq!(*monitor, source.monitor);
         debug_assert_eq!(*queue, source.queue);
+        debug_assert_eq!(*violations, source.violations);
         debug_assert_eq!(*monitor_queued, source.monitor_queued);
         debug_assert_eq!(*finish, source.finish);
         debug_assert_eq!(*severities, source.severities);
@@ -310,6 +324,7 @@ impl HdlEffects {
             time_format,
             monitor,
             queue,
+            violations,
             monitor_queued,
             finish,
             severities: _,
@@ -329,6 +344,7 @@ impl HdlEffects {
             && *time_format == saved.time_format
             && *monitor == saved.monitor
             && *queue == saved.queue
+            && *violations == saved.violations
             && *monitor_queued == saved.monitor_queued
             && *file_monitors == saved.file_monitors
             && *next_monitor_serial == saved.next_monitor_serial
@@ -350,6 +366,7 @@ impl HdlEffects {
             time_format: TimeFormat::default_for(design_precision),
             monitor: None,
             queue: Vec::new(),
+            violations: Vec::new(),
             monitor_queued: false,
             finish: None,
             severities: SeverityCounts::default(),
@@ -445,7 +462,46 @@ impl HdlEffects {
     }
 
     pub(crate) fn monitor_region_pending(&self) -> bool {
-        !self.queue.is_empty()
+        !self.queue.is_empty() || !self.violations.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn flush_violations(&mut self, thread: usize) {
+        if !self.violations.is_empty() {
+            self.violations
+                .retain(|report| report.thread != Some(thread));
+        }
+    }
+
+    pub(super) fn detach_violations(&mut self, thread: usize) {
+        for report in &mut self.violations {
+            if report.thread == Some(thread) {
+                report.thread = None;
+            }
+        }
+    }
+
+    /// Observed precedes the monitor region. A mixed trial retains both
+    /// queues until it accepts the tick, including across a checkpoint.
+    pub(super) fn publish_violations(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        clock: Option<DigitalClock>,
+    ) {
+        for index in 0..self.violations.len() {
+            let site = &plan.system_calls[self.violations[index].site.index()];
+            self.severities.warnings += 1;
+            self.record(
+                plan,
+                site,
+                clock,
+                HdlStream::Diagnostic {
+                    severity: HdlSeverity::Warning,
+                },
+                site.kind.name(),
+            );
+        }
+        self.violations.clear();
     }
 
     /// Take the monitor region's queue in scheduling order.
@@ -805,7 +861,7 @@ impl HdlEffects {
                         text.push('\n');
                         self.record(plan, site, clock, HdlStream::Stdout, text);
                     }
-                    CallOrigin::Process(_) => {
+                    CallOrigin::Process(..) => {
                         let observer = site.observer.ok_or(DigitalEvalError::SystemCallFailed {
                             site: site.id,
                             detail: "an observer call has no argument function".into(),
@@ -870,6 +926,26 @@ impl HdlEffects {
                     String::new(),
                 );
                 outcome.control = DigitalTaskControl::Halt;
+            }
+            DigitalSystemCallKind::DecisionViolation { .. } => {
+                if let CallOrigin::Process(_, thread) = origin {
+                    self.violations.push(PendingViolation {
+                        thread: Some(thread),
+                        site: site.id,
+                    });
+                } else {
+                    // A monitor argument is already executing after settling.
+                    self.severities.warnings += 1;
+                    self.record(
+                        plan,
+                        site,
+                        clock,
+                        HdlStream::Diagnostic {
+                            severity: HdlSeverity::Warning,
+                        },
+                        site.kind.name(),
+                    );
+                }
             }
             DigitalSystemCallKind::Info
             | DigitalSystemCallKind::Warning
@@ -940,7 +1016,7 @@ impl HdlEffects {
                 // A function enabled as a task: its value is discarded, its
                 // outputs still land.
                 let process = match origin {
-                    CallOrigin::Process(process) => Some(process),
+                    CallOrigin::Process(process, _) => Some(process),
                     CallOrigin::Observer => None,
                 };
                 let result = self.function(plan, site, args, process, clock, store)?;

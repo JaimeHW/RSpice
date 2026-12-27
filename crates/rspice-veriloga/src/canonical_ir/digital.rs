@@ -2013,6 +2013,13 @@ pub enum DigitalSystemCallKind {
     Dumplimit,
     Dumpflush,
     SdfAnnotate,
+    /// Internal, operand-free report. The host defers publication until the
+    /// active region set has settled (IEEE 1800-2017 12.4.2.1 and 12.5.3).
+    DecisionViolation {
+        qualifier: crate::ast::DecisionQualifier,
+        conditional: bool,
+        overlap: bool,
+    },
 }
 
 impl DigitalSystemCallKind {
@@ -2161,6 +2168,25 @@ impl DigitalSystemCallKind {
             Self::Dumplimit => "$dumplimit".into(),
             Self::Dumpflush => "$dumpflush".into(),
             Self::SdfAnnotate => "$sdf_annotate".into(),
+            Self::DecisionViolation {
+                qualifier,
+                conditional,
+                overlap,
+            } => {
+                use crate::ast::DecisionQualifier;
+                let qualifier = match qualifier {
+                    DecisionQualifier::Unique => "unique",
+                    DecisionQualifier::Unique0 => "unique0",
+                    DecisionQualifier::Priority => "priority",
+                };
+                let decision = if conditional { "if" } else { "case" };
+                let reason = if overlap {
+                    "multiple matching branches"
+                } else {
+                    "no matching branch"
+                };
+                format!("{qualifier} {decision} violation: {reason}")
+            }
         }
     }
 
@@ -2286,7 +2312,8 @@ impl DigitalSystemCallKind {
             | Self::Dumpon
             | Self::Dumpoff
             | Self::Dumpall
-            | Self::Dumpflush => (0, Some(0)),
+            | Self::Dumpflush
+            | Self::DecisionViolation { .. } => (0, Some(0)),
             Self::Finish | Self::Stop => (0, Some(1)),
             Self::TimeFormat => (0, Some(4)),
             Self::PrintTimeScale => (0, Some(1)),
