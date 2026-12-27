@@ -77,6 +77,12 @@ pub fn sum_products_div(terms: &[[f64; 2]], divisor: f64) -> f64 {
     sum_products_div_iter(terms.iter().copied(), divisor)
 }
 
+/// Sum finite values and divide with one final rounding, even when a
+/// normal partial sum loses a term later exposed by cancellation.
+pub fn exact_sum_div(terms: &[f64], divisor: f64) -> f64 {
+    exact_sum_products_div_iter(terms.iter().map(|&value| [value, 1.0]), divisor)
+}
+
 /// The integer quotient used by real remainder, rounded to binary64 *after*
 /// truncation. Its sign includes the sign of the divisor. Ordinary division
 /// may first round a ratio across a segment boundary, e.g. 1.0 / 0.1.

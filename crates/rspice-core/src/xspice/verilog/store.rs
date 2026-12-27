@@ -2092,7 +2092,19 @@ impl DigitalSignalStore {
 /// Sum a nonempty driver list with Neumaier compensation. Unscheduled
 /// drivers count toward the mean with their initial values.
 fn resolve_real_sum(mut drivers: impl Iterator<Item = f64>, average: bool) -> f64 {
-    use rspice_veriloga_runtime::arithmetic::sum_products_div;
+    use rspice_veriloga_runtime::arithmetic::exact_sum_div;
+
+    // FastTwoSum with the larger operand first. For a finite sum the
+    // residual is exactly the part lost to rounding.
+    let add = |a: f64, b: f64| {
+        let sum = a + b;
+        let error = if a.abs() >= b.abs() {
+            (a - sum) + b
+        } else {
+            (b - sum) + a
+        };
+        (sum, error)
+    };
 
     let mut sum = drivers.next().expect("nonempty real net");
     let mut count = 1usize;
@@ -2100,28 +2112,33 @@ fn resolve_real_sum(mut drivers: impl Iterator<Item = f64>, average: bool) -> f6
     let divisor = |count: usize| if average { count as f64 } else { 1.0 };
     while let Some(value) = drivers.next() {
         count += 1;
-        let next = sum + value;
-        if !next.is_finite() {
-            // An overflowing intermediate can have a finite mean or cancel
-            // later. Only this exceptional path needs the exact reducer.
-            let mut terms = vec![[sum, 1.0], [value, 1.0], [correction, 1.0]];
+        let (next, error) = add(sum, value);
+        let (corrected, lost) = if error == 0.0 || correction == 0.0 {
+            (correction + error, 0.0)
+        } else {
+            add(correction, error)
+        };
+        if !next.is_finite() || lost != 0.0 {
+            // Until this write, sum + correction represented every driver
+            // exactly. Recover before either component loses another bit.
+            let mut terms = vec![sum, correction, value];
             for driver in drivers {
-                terms.push([driver, 1.0]);
+                terms.push(driver);
                 count += 1;
             }
-            return sum_products_div(&terms, divisor(count));
+            return exact_sum_div(&terms, divisor(count));
         }
-        correction += if sum.abs() >= value.abs() {
-            (sum - next) + value
-        } else {
-            (value - next) + sum
-        };
+        correction = corrected;
         sum = next;
     }
-    if correction == 0.0 {
+    // With two drivers, halving the rounded finite sum is exact whenever
+    // the add rounded at all (spacing below twice MIN_POSITIVE is uniform).
+    if correction == 0.0 || count == 2 {
         sum / divisor(count)
+    } else if !average {
+        sum + correction
     } else {
-        sum_products_div(&[[sum, 1.0], [correction, 1.0]], divisor(count))
+        exact_sum_div(&[sum, correction], divisor(count))
     }
 }
 
@@ -2839,6 +2856,18 @@ mod tests {
         assert_eq!(
             resolve_real_sum([m, m, m, 1., -m, -m, -m].into_iter(), false),
             1.0
+        );
+        for values in [
+            [1e50, 1e24, 1., -1e24, -1e50],
+            [1e50, -1e50, 1e24, -1e24, 1.],
+        ] {
+            assert_eq!(resolve_real_sum(values.into_iter(), false), 1.0);
+            assert_eq!(resolve_real_sum(values.into_iter(), true), 0.2);
+        }
+        // Rounding the numerator to 1 before dividing loses one ulp.
+        assert_eq!(
+            resolve_real_sum([1., 1e-16, 0.].into_iter(), true),
+            (1.0f64 / 3.0).next_up()
         );
     }
 
