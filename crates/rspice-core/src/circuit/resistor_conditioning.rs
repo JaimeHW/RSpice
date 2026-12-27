@@ -189,12 +189,9 @@ impl CircuitData {
         }
     }
 
-    /// Nodes an ideal voltage element holds to ground, directly or through
-    /// other ideal voltage elements. Such an element carries whatever current
-    /// the circuit asks of it, so a weak conductance at one of these nodes
-    /// does not set the current of a link beside it, and a weak current that
-    /// arrives at one along a link ends there.
-    fn ground_held_nodes(&self) -> Vec<bool> {
+    /// Voltage sources tie their terminals into supernodes. Those held
+    /// to ground have representative zero and stop weak-load propagation.
+    fn voltage_groups(&self) -> Vec<usize> {
         let size = self.num_nodes() + 1;
         let mut parents: Vec<usize> = (0..size).collect();
         let mut join = |p: NodeId, n: NodeId| {
@@ -217,9 +214,7 @@ impl CircuitData {
         for source in &self.behavioral_sources.voltage_sources {
             join(source.node_pos, source.node_neg);
         }
-        (0..size)
-            .map(|node| root(&mut parents, node) == 0)
-            .collect()
+        parents
     }
 
     fn has_controlled_loads(&self) -> bool {
@@ -458,27 +453,33 @@ impl CircuitData {
         &self,
         excitation: Excitation<'_>,
         switches: &[SwitchLink],
-        held: &mut Option<Vec<bool>>,
         promote: &mut Vec<usize>,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         // GSHUNT belongs only to the large-signal equations, while
         // RSHUNT also appears on the AC diagonal.
         let r = &self.resistors;
-        let (conductances, shunt) = if matches!(excitation, Excitation::Ac { .. }) {
-            (
-                &r.small_signal_conductances,
-                self.global_shunt_conductance - self.large_signal_shunt_conductance,
-            )
-        } else {
-            (&r.conductances, self.global_shunt_conductance)
-        };
+        let (conductances, branch_resistances, shunt) =
+            if matches!(excitation, Excitation::Ac { .. }) {
+                (
+                    &r.small_signal_conductances,
+                    &self.resistor_branches.small_signal_resistances,
+                    self.global_shunt_conductance - self.large_signal_shunt_conductance,
+                )
+            } else {
+                (
+                    &r.conductances,
+                    &self.resistor_branches.resistances,
+                    self.global_shunt_conductance,
+                )
+            };
         let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
         let mut max = 0.0_f64;
         scan_magnitudes(conductances, abort, |g| {
             min = min.min(g);
             max = max.max(g);
         })?;
+        scan_magnitudes(branch_resistances, abort, |r| min = min.min(r.recip()))?;
         for i in 0..self.vccs.len() {
             if i.is_multiple_of(4096) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -505,119 +506,123 @@ impl CircuitData {
         if !at_risk(max, min) {
             return Ok(());
         }
-        let held = held.get_or_insert_with(|| self.ground_held_nodes());
-
-        // Build adjacency only for potentially strong links. Ground has
-        // no equation and a shunt has no mutual stamp to cancel.
-        weakest.resize(self.num_nodes() + 1, Value::INFINITY);
-        let mut links = rustc_hash::FxHashMap::<usize, Vec<usize>>::default();
+        // Elimination carries a weak load through series branches even
+        // when each intermediate link is itself well conditioned. Group
+        // the passive paths between held nodes. A held voltage supplies
+        // its own current, so risks on opposite sides are independent.
+        let mut group = self.voltage_groups();
+        weakest.resize(group.len(), Value::INFINITY);
+        let mut join = |p: usize, n: usize| {
+            let a = root(&mut group, p);
+            let b = root(&mut group, n);
+            if a != 0 && b != 0 {
+                group[a.max(b)] = a.min(b);
+            }
+        };
         for (i, stamp) in r.stamps.iter().enumerate() {
             if i.is_multiple_of(1024) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
             let (p, n) = (stamp.pp.row, stamp.nn.row);
             let g = conductances[i].abs();
-            if p == n || g == 0. || !g.is_finite() {
-                continue;
-            }
-            weakest[p] = weakest[p].min(g);
-            weakest[n] = weakest[n].min(g);
-            if p != 0 && n != 0 && at_risk(g, min) && self.can_promote_link(i) {
-                links.entry(p).or_default().push(i);
-                links.entry(n).or_default().push(i);
+            if p != n && g != 0. && g.is_finite() {
+                join(p, n);
+                weakest[p] = weakest[p].min(g);
+                weakest[n] = weakest[n].min(g);
             }
         }
+        // Resistors read as currents have their own branch equations.
+        // They can still be the weak arms of a divider, or a series short.
+        let branches = &self.resistor_branches;
+        for (i, &resistance) in branch_resistances.iter().enumerate() {
+            let (p, n) = (branches.node_pos[i], branches.node_neg[i]);
+            if p != n && resistance.is_finite() {
+                join(p, n);
+                let g = resistance.abs().recip();
+                weakest[p] = weakest[p].min(g);
+                weakest[n] = weakest[n].min(g);
+            }
+        }
+        for (&p, &n) in self.inductors.node_pos.iter().zip(&self.inductors.node_neg) {
+            join(p, n);
+        }
+        for sw in switches {
+            join(sw.p, sw.n);
+        }
+        for i in 0..self.vccs.len() {
+            if let Some((p, n, _)) = self.local_conductance(i) {
+                join(p, n);
+            }
+        }
+        for node in 1..group.len() {
+            if node.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let owner = root(&mut group, node);
+            group[node] = owner;
+            if owner != 0 {
+                weakest[owner] = weakest[owner].min(weakest[node]);
+                if shunt > 0. && self.has_global_shunt_at(node - 1) {
+                    weakest[owner] = weakest[owner].min(shunt);
+                }
+            }
+        }
+        // A link either joins one group to a held terminal (group zero)
+        // or has both ends in the same group. Held-to-held links need no
+        // promotion, and a shunt to ground has no mutual stamp to cancel.
+        let owner = |p: usize, n: usize| {
+            if p == n || p == 0 || n == 0 {
+                0
+            } else {
+                group[p].max(group[n])
+            }
+        };
+        weakest[0] = Value::INFINITY;
 
-        for (i, &SwitchLink { p, n, strong, .. }) in switches.iter().enumerate() {
-            if p != 0 && n != 0 && p != n && strong.is_finite() && at_risk(strong, min) {
-                let index = r.len() + i;
-                links.entry(p).or_default().push(index);
-                links.entry(n).or_default().push(index);
+        // A switch cannot be both ON and its own weak OFF load. When
+        // it supplies the weakest load, remember the next one for it.
+        let mut alternate = rustc_hash::FxHashMap::default();
+        for (i, sw) in switches.iter().enumerate() {
+            if sw.weak <= 0. || sw.p == sw.n || !at_risk(max, sw.weak) {
+                continue;
+            }
+            // A grounded switch can load the group too.
+            let id = group[sw.p].max(group[sw.n]);
+            if id == 0 {
+                continue;
+            }
+            if sw.weak < weakest[id] {
+                alternate.insert(id, (i, weakest[id]));
+                weakest[id] = sw.weak;
+            } else if let Some((_, next)) = alternate.get_mut(&id) {
+                *next = next.min(sw.weak);
+            }
+        }
+        for (i, stamp) in r.stamps.iter().enumerate() {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let id = owner(stamp.pp.row, stamp.nn.row);
+            if at_risk(conductances[i].abs(), weakest[id]) && self.can_promote_link(i) {
+                promote.push(i);
+            }
+        }
+        for (i, sw) in switches.iter().enumerate() {
+            let id = owner(sw.p, sw.n);
+            let load = match alternate.get(&id) {
+                Some(&(source, next)) if source == i => next,
+                _ => weakest[id],
+            };
+            if sw.strong.is_finite() && at_risk(sw.strong, load) {
+                promote.push(r.len() + i);
             }
         }
         let first_source = r.len() + switches.len();
         for i in 0..self.vccs.len() {
             if let Some((p, n, g)) = self.local_conductance(i)
-                && p != 0
-                && n != 0
-                && at_risk(g.abs(), min)
+                && at_risk(g.abs(), weakest[owner(p, n)])
             {
-                links.entry(p).or_default().push(first_source + i);
-                links.entry(n).or_default().push(first_source + i);
-            }
-        }
-
-        if shunt > 0.0 && at_risk(max, shunt) {
-            for &node in links.keys() {
-                if self.has_global_shunt_at(node - 1) {
-                    weakest[node] = weakest[node].min(shunt);
-                }
-            }
-        }
-
-        // Eliminating a chain of strong links transfers the weak conductance
-        // through the chain, up to a node held to ground. Visit the weakest
-        // incident conductances first: any link they cannot cross is also
-        // safe for all later visits.
-        let mut starts: Vec<_> = links
-            .keys()
-            .copied()
-            .filter(|&n| !held[n] && at_risk(max, weakest[n]))
-            .map(|n| (n, weakest[n], None))
-            .collect();
-        // The same switch cannot simultaneously be the weak OFF load
-        // and the strong ON link. Carry its identity while propagating
-        // leakage risk through all *other* strong edges.
-        for (i, sw) in switches.iter().enumerate() {
-            if sw.p != sw.n && sw.weak > 0. && at_risk(max, sw.weak) {
-                for node in [sw.p, sw.n] {
-                    if !held[node] && links.contains_key(&node) {
-                        starts.push((node, sw.weak, Some(r.len() + i)));
-                    }
-                }
-            }
-        }
-        starts.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
-        let mut stack = Vec::new();
-        for (start, weak, origin) in starts {
-            stack.push(start);
-            while let Some(node) = stack.pop() {
-                let Some(edges) = links.remove(&node) else {
-                    continue;
-                };
-                if abort.is_aborted() {
-                    return Err(SimulationError::Aborted);
-                }
-                for index in edges {
-                    if Some(index) == origin {
-                        // A different weak load may still need this edge.
-                        links.entry(node).or_default().push(index);
-                        continue;
-                    }
-                    let (p, n, g) = if index < r.len() {
-                        let stamp = r.stamps[index];
-                        (stamp.pp.row, stamp.nn.row, conductances[index].abs())
-                    } else if index < first_source {
-                        let switch = switches[index - r.len()];
-                        (switch.p, switch.n, switch.strong)
-                    } else {
-                        let (p, n, g) = self
-                            .local_conductance(index - first_source)
-                            .expect("self-sensing source");
-                        (p, n, g.abs())
-                    };
-                    if at_risk(g, weak) {
-                        let other = if p == node { n } else { p };
-                        if !links.contains_key(&other) {
-                            continue;
-                        }
-                        log::trace!("link {index} on nodes {p}/{n} has {g} S beside {weak} S");
-                        promote.push(index);
-                        if !held[other] {
-                            stack.push(other);
-                        }
-                    }
-                }
+                promote.push(first_source + i);
             }
         }
         Ok(())
@@ -656,6 +661,7 @@ impl CircuitData {
                 || n == 0
                 || p == n
                 || (self.voltage_sources.is_empty()
+                    && self.resistor_branches.is_empty()
                     && !self.has_global_shunt()
                     && !self.has_controlled_loads())
             {
@@ -664,7 +670,6 @@ impl CircuitData {
         }
         // Keep DC and AC scales separate. They never share a diagonal.
         let mut promote = Vec::new();
-        let mut held = None;
         self.vulnerable_links(
             Excitation::Dc {
                 elements,
@@ -672,12 +677,12 @@ impl CircuitData {
                 current_abstol,
             },
             &switches,
-            &mut held,
             &mut promote,
             abort,
         )?;
         // A lone link may still carry a small AC capacitive current.
         if r.len() > 1
+            || !self.resistor_branches.is_empty()
             || !switches.is_empty()
             || !self.current_sources.is_empty()
             || !self.capacitors.is_empty()
@@ -687,7 +692,6 @@ impl CircuitData {
             self.vulnerable_links(
                 Excitation::Ac { current_abstol },
                 &switches,
-                &mut held,
                 &mut promote,
                 abort,
             )?;

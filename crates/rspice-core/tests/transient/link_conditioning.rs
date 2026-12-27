@@ -1,6 +1,72 @@
 use rspice_core::{Engine, Netlist};
 
 #[test]
+fn weak_divider_arms_reach_a_strong_link_across_series_elements() {
+    let engine = Engine::default();
+    for (left, right, added) in [
+        ("VX a x 0", "VY y b 0", 0.),
+        ("RX a x 0", "RY y b 0", 0.),
+        ("LX a x 1u", "LY y b 1u", 0.),
+        ("RX a x 10", "RY y b 10", 20.),
+    ] {
+        // The intermediate 10-ohm links themselves meet the accuracy
+        // budget. Eliminating them can still put 1 nS beside 8 MS.
+        let current = 12. / (2e9 + added + 125e-9);
+        for link in ["Rlink x y 125n", "Glink x y x y 8Meg", "Slink x y in 0 sw"] {
+            let deck = Netlist::parse(&format!(
+                "guarded divider\nV1 in 0 12 AC 12\nR1 in a 1G\n{left}\n{link}\n{right}\nR2 b 0 1G\n\
+                 .model sw SW(Ron=125n Roff=1T Vt=1)\n.end"
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&deck).unwrap();
+            let name = link.split_whitespace().next().unwrap();
+            let check = |amps: f64| {
+                assert!((amps - current).abs() < 1e-14, "{left} {link}: {amps:e}");
+            };
+            check(op.try_voltage_named("b").unwrap() / 1e9);
+            check(-op.branch_current_named("V1").unwrap());
+            check(op.branch_current_named(name).unwrap());
+            let ac = engine.run_ac(&deck, &[1e3]).unwrap().pop().unwrap();
+            let branch = ac
+                .branch_names
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(name))
+                .unwrap();
+            check(ac.currents[branch].re);
+            assert!(ac.currents[branch].im.abs() < 1e-14);
+            if left.starts_with('V') {
+                let result = engine.run_tran(&deck, 1e-9, 1e-11).unwrap();
+                for source in ["VX", "VY"] {
+                    for &i in result.try_branch_current_waveform_named(source).unwrap() {
+                        check(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn reading_both_weak_currents_keeps_the_same_divider() {
+    let deck = Netlist::parse(
+        "metered arms\nV1 in 0 12 AC 12\nR1 in a 1G\nRlink a b 125n\nR2 b 0 1G\n\
+         B1 mismatch 0 V={1G*(I(R1)-I(R2))}\n.end",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let op = engine.run_dc_op(&deck).unwrap();
+    assert!((op.try_voltage_named("b").unwrap() - 6.).abs() < 1e-10);
+    assert!(op.try_voltage_named("mismatch").unwrap().abs() < 1e-10);
+    let ac = engine.run_ac(&deck, &[1e3]).unwrap().pop().unwrap();
+    let index = ac
+        .node_names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("mismatch"))
+        .unwrap();
+    assert!(ac.voltages[index].norm() < 1e-10);
+}
+
+#[test]
 fn self_sensing_g_keeps_weak_divider_arms_in_dc_and_ac() {
     let engine = Engine::default();
     for (link, sign) in [
