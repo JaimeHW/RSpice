@@ -303,7 +303,10 @@ unsafe extern "C" fn emulated_a64(
         .downcast_ref::<crate::native::aarch64::digital_emulator::EmulatedKernels>()
         .expect("an emulated program keeps its emulated kernels");
     // Safety: the caller's contract.
-    unsafe { image.run(index, context, cells, entry) }
+    let result = unsafe { image.run(index, context, cells, entry) };
+    #[cfg(test)]
+    oracle::EMULATED.set(oracle::EMULATED.get() + 1);
+    result
 }
 
 /// The browser's module, run in an independent engine on the host: the

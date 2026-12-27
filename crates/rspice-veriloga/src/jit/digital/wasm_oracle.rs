@@ -147,7 +147,10 @@ unsafe extern "C" fn hosted(context: *mut c_void, cells: *mut Cell, entry: u32) 
         cells,
         count: program.kernels[index].layout.cells as usize,
     };
-    kernels.run(index, frame, entry)
+    let result = kernels.run(index, frame, entry);
+    #[cfg(test)]
+    super::oracle::WASMI.set(super::oracle::WASMI.get() + 1);
+    result
 }
 
 impl WasmKernels {

@@ -37,6 +37,10 @@ use super::runtime::{DigitalKernelScratch, DigitalProgram, Start};
 thread_local! {
     #[cfg(test)]
     static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    #[cfg(all(test, feature = "digital-oracle-a64", not(feature = "digital-oracle-wasm")))]
+    pub(super) static EMULATED: Cell<usize> = const { Cell::new(0) };
+    #[cfg(all(test, feature = "digital-oracle-wasm"))]
+    pub(super) static WASMI: Cell<usize> = const { Cell::new(0) };
 
     /// The answers the run's abort hook gave the compiled kernel, in order,
     /// while it runs under the oracle.
@@ -548,6 +552,126 @@ fn digital_oracle_rejects_an_incorrect_interpreted_write() {
         DigitalSignalId::from(0usize),
         FourStateValue::from_u64(1, 0),
     );
+}
+
+#[cfg(test)]
+mod typed {
+    use super::*;
+    use crate::canonical_ir::digital::DigitalSensitivityTerm;
+    use crate::canonical_ir::digital_eval::{DigitalWaitRequest, checkpoint::*};
+    use crate::four_state::FourStateBit;
+
+    fn fixture() -> CanonicalDigitalPlan {
+        let source = "`begin_keywords \"1800-2017\"\nmodule dut;
+            logic signed [3:0] raw; bit signed [7:0] q;
+            always_comb q = raw;
+        endmodule\n`end_keywords\n";
+        crate::VerilogACompiler::default()
+            .compile_canonical_ir_module(source, None)
+            .unwrap()
+            .digital
+    }
+
+    fn expected(plan: &CanonicalDigitalPlan, negative: bool) -> Replay {
+        let mut raw = FourStateValue::from_u64(4, if negative { 9 } else { 1 });
+        raw.set_bit(2, FourStateBit::Unknown);
+        raw.set_bit(1, FourStateBit::HighImpedance);
+        let extended = FourStateValue::from_u64(8, if negative { 0xf9 } else { 1 });
+        Replay {
+            journal: vec![
+                Call::ReadSignal(plan.signals[0].id, Some(raw)),
+                Call::WriteSignal(plan.signals[1].id, extended),
+            ],
+            next: Cell::new(0),
+            process: "typed signed extension".into(),
+        }
+    }
+
+    #[test]
+    fn digital_oracle_typed_entry_warm_resume_and_retry() {
+        let plan = fixture();
+        let program = super::super::compile(&plan).unwrap();
+        let mut kernel = DigitalKernelScratch::default();
+        let comparisons = COMPARISONS.get();
+        #[cfg(all(feature = "digital-oracle-a64", not(feature = "digital-oracle-wasm")))]
+        let before = EMULATED.get();
+        #[cfg(feature = "digital-oracle-wasm")]
+        let before = WASMI.get();
+        let mut checkpoint = None;
+        for negative in [true, false, true] {
+            let mut store = expected(&plan, negative);
+            let begin = match checkpoint.as_ref() {
+                None => Begin::Entry,
+                Some(image) => Begin::Resume(
+                    DigitalCheckpointReader::new(&plan, DigitalCheckpointLimits::default())
+                        .unwrap()
+                        .restore_thread_resume(image, false)
+                        .unwrap(),
+                ),
+            };
+            let outcome = run(
+                &program,
+                &plan,
+                &plan.processes[0],
+                begin,
+                &mut store,
+                &mut kernel,
+                &mut DigitalEvalScratch::new(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(store.next.get(), store.journal.len());
+            let DigitalProcessOutcome::Suspended(stop) = outcome else {
+                panic!("the process did not wait for raw");
+            };
+            let DigitalWaitRequest::Event(terms) = stop.wait() else {
+                panic!("expected an event wait");
+            };
+            assert_eq!(
+                terms.as_slice(),
+                [DigitalSensitivityTerm::whole(plan.signals[0].id, None)]
+            );
+            checkpoint.get_or_insert_with(|| DigitalResumeCheckpoint::capture(stop.resume_state()));
+        }
+        assert_eq!(COMPARISONS.get() - comparisons, 3);
+        #[cfg(all(feature = "digital-oracle-a64", not(feature = "digital-oracle-wasm")))]
+        assert!(EMULATED.get() - before >= 3);
+        #[cfg(feature = "digital-oracle-wasm")]
+        assert!(WASMI.get() - before >= 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "bad typed result: call 1 differs")]
+    fn digital_oracle_detects_a_corrupted_compiled_sign_bit() {
+        let plan = fixture();
+        let program = super::super::compile(&plan).unwrap();
+        let process = &plan.processes[0];
+        compare(
+            "bad typed result".into(),
+            &mut expected(&plan, true),
+            |recording| {
+                let result = program.run_unchecked(
+                    &plan,
+                    process,
+                    Start::Entry,
+                    recording,
+                    &mut DigitalKernelScratch::default(),
+                    None,
+                );
+                // Corrupt the real compiled journal before interpreter replay.
+                let mut calls = recording.journal.borrow_mut();
+                let Call::WriteSignal(_, value) = &mut calls[1] else {
+                    panic!("expected a typed write");
+                };
+                value.set_bit(7, FourStateBit::Zero);
+                result
+            },
+            |replay| {
+                start_interpreted(&plan, process, replay, &mut DigitalEvalScratch::new(), None)
+            },
+        )
+        .unwrap();
+    }
 }
 
 /// The compiled entry points' check: this program against the interpreter.
