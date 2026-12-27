@@ -148,6 +148,7 @@ fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
         | LoadPriorCurrent(i)
         | LoadInternalVoltage(i)
         | LoadVariable(i)
+        | LoadFixedGuard(i)
         | LoadBranchUnknown(i)
         | LoadPreludeSlot(i)
         | LoadEvaluationState(i)

@@ -467,6 +467,26 @@ pub(crate) enum NativeOp {
     /// postfix programs concatenate without renumbering.
     SaveTop,
     Recall(usize),
+    /// A variable load whose reaching assignment was proven to be a fixed
+    /// guard snapshot in this phase. Used only for JIT history scheduling.
+    LoadFixedGuard(usize),
+}
+
+impl NativeOp {
+    /// Input-independent parameter arithmetic includes checked integer
+    /// operations. An invalid guard still reports its error before either arm.
+    pub(super) fn fixed_guard_op(self) -> bool {
+        match self {
+            Self::LoadParam(_)
+            | Self::LoadParamGiven(_)
+            | Self::LoadPortConnected(_)
+            | Self::LoadFixedGuard(_)
+            | Self::Const(_)
+            | Self::Recall(_) => true,
+            Self::Analysis(id) => super::ssa::fixed_analysis(id),
+            _ => native_op_stack_effect(&self).0 > 0 && is_parameter_default_op(&self),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2971,6 +2991,24 @@ impl NativeProgram {
 
     pub(crate) fn ops(&self) -> &[NativeOp] {
         &self.ops
+    }
+
+    pub(super) fn mark_fixed_guard_reads(&mut self, fixed: &std::collections::HashSet<usize>) {
+        if !self.ops.iter().any(|op| {
+            matches!(
+                op,
+                NativeOp::DdtState(_) | NativeOp::IdtState(_) | NativeOp::IdtModState(_)
+            )
+        }) {
+            return;
+        }
+        for op in &mut self.ops {
+            if let NativeOp::LoadVariable(slot) = *op
+                && fixed.contains(&slot)
+            {
+                *op = NativeOp::LoadFixedGuard(slot);
+            }
+        }
     }
 
     pub(crate) fn needs_guarded_conditionals(&self) -> bool {
@@ -9534,7 +9572,7 @@ fn validate_entry_ops(model: SmolStr, entry_kind: EntryKind, ops: &[NativeOp]) -
     Ok(())
 }
 
-pub(super) fn is_parameter_default_op(op: &NativeOp) -> bool {
+fn is_parameter_default_op(op: &NativeOp) -> bool {
     matches!(
         op,
         NativeOp::Const(_)
@@ -9612,6 +9650,7 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::LoadPriorCurrent(_) => "LoadPriorCurrent",
         NativeOp::LoadInternalVoltage(_) => "LoadInternalVoltage",
         NativeOp::LoadVariable(_) => "LoadVariable",
+        NativeOp::LoadFixedGuard(_) => "LoadFixedGuard",
         NativeOp::LoadVariableDyn { .. } => "LoadVariableDyn",
         NativeOp::LoadDiscreteVariableDyn { .. } => "LoadDiscreteVariableDyn",
         NativeOp::LoadPackedVariableDyn { .. } => "LoadPackedVariableDyn",
@@ -10639,6 +10678,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::LoadPriorCurrent(_)
         | NativeOp::LoadInternalVoltage(_)
         | NativeOp::LoadVariable(_)
+        | NativeOp::LoadFixedGuard(_)
         | NativeOp::LoadBranchUnknown(_)
         | NativeOp::LoadTemperature
         | NativeOp::LoadThermalVoltage

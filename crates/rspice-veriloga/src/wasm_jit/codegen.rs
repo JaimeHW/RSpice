@@ -1723,7 +1723,7 @@ fn emit_instruction(
             FRAME_INTERNAL_VOLTAGES_LEN_OFFSET,
             index,
         )?,
-        NativeOp::LoadVariable(index) => emit_f64_array_load(
+        NativeOp::LoadVariable(index) | NativeOp::LoadFixedGuard(index) => emit_f64_array_load(
             body,
             checked,
             FRAME_VARIABLES_PTR_OFFSET,

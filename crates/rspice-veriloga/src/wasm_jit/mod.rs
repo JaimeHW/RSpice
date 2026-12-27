@@ -5549,19 +5549,26 @@ endmodule
 
     #[test]
     fn wasm_parameter_gate_skips_invalid_inactive_modulus_in_both_plans() {
-        let source = "module gated(p); inout p; electrical p; parameter integer on=0;
-                      analog I(p)<+(on ? idtmod(V(p),0.25,0) : 3.0); endmodule";
-        for postfix in [false, true] {
-            let mut h = FusedKernelHarness::for_source_with_plan(source, "gated", postfix);
-            assert_eq!(h.artifact.prelude_export().is_some(), !postfix);
-            h.reset();
-            h.write_f64(FusedKernelHarness::PARAMETERS as usize, 0.);
-            let value = h.stamp_value_export(0);
-            h.store.data_mut().context_mut().analysis_type = 1;
-            h.call_assignments();
-            h.call_prelude();
-            assert_eq!(h.call(&value), 0);
-            assert_eq!(h.read_f64(super::abi::FRAME_RESULT_OFFSET as usize), 3.);
+        for body in [
+            "I(p)<+(on ? idtmod(V(p),0.25,0) : 3.0);",
+            "if(on) x=idtmod(V(p),0.25,0); else x=3.0; I(p)<+x;",
+        ] {
+            let source = format!(
+                "module gated(p); inout p; electrical p; parameter integer on=0;
+                      real x; analog begin {body} end endmodule"
+            );
+            for postfix in [false, true] {
+                let mut h = FusedKernelHarness::for_source_with_plan(&source, "gated", postfix);
+                assert_eq!(h.artifact.prelude_export().is_some(), !postfix);
+                h.reset();
+                h.write_f64(FusedKernelHarness::PARAMETERS as usize, 0.);
+                let value = h.stamp_value_export(0);
+                h.store.data_mut().context_mut().analysis_type = 1;
+                h.call_assignments();
+                h.call_prelude();
+                assert_eq!(h.call(&value), 0);
+                assert_eq!(h.read_f64(super::abi::FRAME_RESULT_OFFSET as usize), 3.);
+            }
         }
     }
 

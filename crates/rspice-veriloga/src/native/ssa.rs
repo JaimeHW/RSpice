@@ -1951,20 +1951,7 @@ impl Program {
                 pending.extend(inputs);
                 continue;
             };
-            if matches!(
-                inst.op,
-                NativeOp::LoadParam(_)
-                    | NativeOp::LoadParamGiven(_)
-                    | NativeOp::LoadPortConnected(_)
-                    | NativeOp::Const(_)
-            ) || matches!(inst.op, NativeOp::Analysis(id) if fixed_analysis(id))
-            {
-                continue;
-            }
-            // Parameter arithmetic, including checked integer operations,
-            // remains fixed. The guard itself still runs and can report an
-            // invalid operand before executing either arm.
-            if inst.operands.is_empty() || !super::expr::is_parameter_default_op(&inst.op) {
+            if !inst.op.fixed_guard_op() {
                 return false;
             }
             pending.extend_from_slice(&inst.operands);
@@ -4489,6 +4476,7 @@ fn op_preserves_context_pointer_cache(op: NativeOp) -> bool {
                 | NativeOp::LoadInternalVoltage(_)
                 | NativeOp::LoadBranchUnknown(_)
                 | NativeOp::LoadVariable(_)
+                | NativeOp::LoadFixedGuard(_)
                 | NativeOp::LoadPreludeSlot(_)
                 | NativeOp::StorePreludeSlot(_)
                 | NativeOp::StoreVariable(_)

@@ -2574,7 +2574,7 @@ fn lower_assignment_phases(
     AssignmentDependencies,
     AssignmentDependencies,
 )> {
-    let (assignments, post_assignments) = match canonical_artifact {
+    let (mut assignments, mut post_assignments) = match canonical_artifact {
         Some(artifact) => {
             refuse_pre_current_variable_produced_after_a_current(model, &artifact.mir, limits)?;
             let mut assignments = lower_live_canonical_assignment_statements(
@@ -2606,6 +2606,13 @@ fn lower_assignment_phases(
             (assignments, Vec::new())
         }
     };
+    for phase in [&mut assignments, &mut post_assignments] {
+        super::assignment::mark_fixed_guards(
+            phase,
+            &model.variable_names,
+            &model.event_state_variables,
+        );
+    }
     let mut assignment_dependencies = AssignmentDependencies::default();
     collect_assignment_dependencies(&assignments, &mut assignment_dependencies);
     let mut post_assignment_dependencies = AssignmentDependencies::default();
@@ -4656,7 +4663,9 @@ fn mark_canonical_entry_variable_roots(
 fn mark_native_program_variable_reads(program: &NativeProgram, live: &mut [bool]) {
     for op in program.ops() {
         match op {
-            NativeOp::LoadVariable(index) if *index < live.len() => {
+            NativeOp::LoadVariable(index) | NativeOp::LoadFixedGuard(index)
+                if *index < live.len() =>
+            {
                 live[*index] = true;
             }
             NativeOp::LoadDiscreteVariableDyn {

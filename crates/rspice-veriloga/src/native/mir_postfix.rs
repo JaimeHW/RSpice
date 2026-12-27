@@ -462,7 +462,7 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
                 let value = self.read(self.point.internal_voltages, index, name)?;
                 stack.push(S::from_f64(value));
             }
-            NativeOp::LoadVariable(index) => {
+            NativeOp::LoadVariable(index) | NativeOp::LoadFixedGuard(index) => {
                 let value = *self
                     .variables
                     .get(index)

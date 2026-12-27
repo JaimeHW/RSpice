@@ -1170,7 +1170,7 @@ impl FunctionCompiler {
                                 byte_disp(index)?,
                             );
                         }
-                        NativeOp::LoadVariable(index) => {
+                        NativeOp::LoadVariable(index) | NativeOp::LoadFixedGuard(index) => {
                             let dst = self.push_register()?;
                             self.encoder.movsd_xmm_m64_base_disp32(
                                 dst,

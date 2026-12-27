@@ -30,6 +30,39 @@ pub(crate) enum NativeAssignment {
     Task(crate::analog_tasks::AnalogTaskCall<NativeProgram, crate::canonical_ir::SourceSpanRef>),
 }
 
+/// The postfix assignment stream flattens procedural branches to reads of
+/// synthetic guard snapshots. Prove each reaching write in the final phase,
+/// including both arms of selects. A name alone can never certify a value.
+/// Indexed writes, loops and tasks end the proof conservatively.
+pub(super) fn mark_fixed_guards(
+    assignments: &mut [NativeAssignment],
+    names: &[smol_str::SmolStr],
+    event_state: &[usize],
+) {
+    let mut fixed = HashSet::new();
+    for assignment in assignments {
+        let NativeAssignment::Direct { var_index, program } = assignment else {
+            fixed.clear();
+            continue;
+        };
+        fixed.remove(var_index);
+        if !fixed.is_empty() {
+            program.mark_fixed_guard_reads(&fixed);
+        }
+        if names
+            .get(*var_index)
+            .is_some_and(|name| crate::derivative_rules::guard_snapshot(name))
+            && event_state.binary_search(var_index).is_err()
+            && program.ops().iter().all(|&op| match op {
+                NativeOp::LoadVariable(input) => fixed.contains(&input),
+                _ => op.fixed_guard_op(),
+            })
+        {
+            fixed.insert(*var_index);
+        }
+    }
+}
+
 pub(crate) fn operation_count(assignment: &NativeAssignment) -> usize {
     match assignment {
         NativeAssignment::Task(task) => task
@@ -116,7 +149,9 @@ pub(crate) fn shareable_batch_ranges(
 
 fn program_reads_any_variable(program: &NativeProgram, variables: &HashSet<usize>) -> bool {
     program.ops().iter().any(|op| match *op {
-        NativeOp::LoadVariable(index) => variables.contains(&index),
+        NativeOp::LoadVariable(index) | NativeOp::LoadFixedGuard(index) => {
+            variables.contains(&index)
+        }
         NativeOp::LoadDiscreteVariableDyn {
             base,
             validity_base,
@@ -161,6 +196,55 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
             ),
+        }
+    }
+
+    #[test]
+    fn fixed_guard_reads_require_a_reaching_fixed_snapshot_in_this_phase() {
+        use NativeOp::*;
+
+        let direct = |var_index, ops| NativeAssignment::Direct {
+            var_index,
+            program: NativeProgram::from_ops_for_test(ops, 3, vec![], vec![]),
+        };
+        for (name, op, retained, fixed) in [
+            ("__guard 1", LoadParam(0), false, true),
+            ("__guard 1", LoadVariable(1), false, false),
+            ("__guard 1", Analysis(5), false, false),
+            ("__guard 1", LoadParam(0), true, false),
+            ("__guard1", LoadParam(0), false, false),
+        ] {
+            let mut phase = [
+                direct(0, vec![LoadParam(0)]),
+                direct(0, vec![op, Const(1.), Const(0.), IfElse]),
+                direct(
+                    2,
+                    vec![
+                        LoadVariable(0),
+                        LoadVariable(1),
+                        DdtState(0),
+                        Const(0.),
+                        IfElse,
+                    ],
+                ),
+            ];
+            super::mark_fixed_guards(
+                &mut phase,
+                &[name.into(), "x".into(), "y".into()],
+                if retained { &[0] } else { &[] },
+            );
+            let NativeAssignment::Direct { program, .. } = &phase[2] else {
+                unreachable!()
+            };
+            assert_eq!(
+                program.ops()[0],
+                if fixed {
+                    LoadFixedGuard(0)
+                } else {
+                    LoadVariable(0)
+                }
+            );
+            assert_eq!(program.ops()[1], LoadVariable(1));
         }
     }
 

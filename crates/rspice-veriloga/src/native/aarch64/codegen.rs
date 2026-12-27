@@ -1665,7 +1665,7 @@ impl FunctionCompiler {
             NativeOp::StorePreludeSlot(index) => {
                 self.emit_context_array_store(result, PRELUDE_SLOTS_OFFSET, index)?
             }
-            NativeOp::LoadVariable(index) => {
+            NativeOp::LoadVariable(index) | NativeOp::LoadFixedGuard(index) => {
                 self.emit_array_load(result, self.variables_register(), index)?
             }
             NativeOp::StoreVariable(index) => {

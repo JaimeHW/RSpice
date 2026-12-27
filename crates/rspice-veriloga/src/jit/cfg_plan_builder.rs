@@ -2769,10 +2769,13 @@ endmodule
             r#"I(p)<+ (analysis("tran") || on ? idtmod(V(p),0.25,m) : 3.0);"#,
             "I(p)<+ (!$port_connected(p) || on ? idtmod(V(p),0.25,m) : 3.0);",
             "I(p)<+ (on ? idtmod(rev ? V(p) : -V(p),0.25,m) : 0);",
+            "if(on) begin if(rev) x=V(p); else x=-V(p);
+             y=idtmod(x,0.25,m); end else y=0; I(p)<+y;",
+            "if(on && rev>0) y=idtmod(V(p),0.25,m); else y=0; I(p)<+y;",
         ] {
             for tail in ["", r#"I(q)<+$limit(V(q),"pnjlim",0.026,0.65);"#] {
                 let (model, artifact) = compile(&format!(
-                    "module gated(p,q); inout p,q; electrical p,q; real x;
+                    "module gated(p,q); inout p,q; electrical p,q; real x,y;
                      parameter integer on=0,rev=1; parameter real m=0;
                      analog begin {body} {tail} end endmodule"
                 ));
