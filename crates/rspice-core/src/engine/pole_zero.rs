@@ -748,6 +748,10 @@ impl Engine {
         study: &mut StudyContext,
         abort: &dyn AbortSignal,
     ) -> Result<PoleZeroResult, SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
         let PzPorts {
             input_pos,
             input_neg,
@@ -756,11 +760,7 @@ impl Engine {
             input_is_current,
             compute_poles,
             compute_zeros,
-        } = ports;
-        if abort.is_aborted() {
-            return Err(SimulationError::Aborted);
-        }
-        let circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
+        } = ports.numbered_in(&circuit, self, netlist, abort)?;
 
         let source = study.bias_source();
         Self::ensure_pz_circuit(&circuit, source)?;
@@ -989,6 +989,46 @@ struct PzPorts {
 }
 
 impl PzPorts {
+    /// These ports by `circuit`'s numbers for their nodes.
+    ///
+    /// Callers number nodes as [`Engine::build_circuit_with_abort`] does,
+    /// which is what [`super::NodeResolver`] gives them. The circuit whose
+    /// poles are taken holds its N-ports, and its transistors with excess
+    /// phase, as finite states, and the nodes of those stand among the
+    /// others: every node after them has another number there.
+    fn numbered_in(
+        self,
+        circuit: &crate::CircuitData,
+        engine: &Engine,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, SimulationError> {
+        let has_nodes_of_its_own = circuit.nports.iter().any(|port| port.time_domain.is_some())
+            || (circuit.bjts.devices.iter()).any(|bjt| bjt.carries_legacy_excess_phase_network());
+        if !has_nodes_of_its_own {
+            return Ok(self);
+        }
+        let named = engine.build_circuit_with_abort(netlist, abort)?;
+        let number = |node: usize| {
+            named
+                .node_name_by_id(node)
+                .and_then(|name| circuit.get_node_by_name(name))
+                .ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "Invalid node for PZ analysis: {node} (max={})",
+                        named.num_nodes()
+                    ))
+                })
+        };
+        Ok(Self {
+            input_pos: number(self.input_pos)?,
+            input_neg: self.input_neg.map(number).transpose()?,
+            output_pos: number(self.output_pos)?,
+            output_neg: self.output_neg.map(number).transpose()?,
+            ..self
+        })
+    }
+
     fn resolve(
         engine: &Engine,
         netlist: &Netlist,

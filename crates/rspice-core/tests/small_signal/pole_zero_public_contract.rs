@@ -268,6 +268,18 @@ fn numeric_and_hierarchical_differential_ports_keep_their_circuit_names() {
             ["in", "ref", "x1.mid", "ref"],
             ["V(IN,REF)", "V(X1.MID,REF)"],
         ),
+        // The strip's end and the transistor's excess phase are states of the
+        // circuit that is solved, with nodes ahead of the output's.
+        (
+            "Open end\nV1 in 0 1\nR1 in a 50\nX1 a 0 RSPICE_FN_MSOPEN\nR2 a out 100\nR3 out 0 100\n.pz in 0 out 0 vol pz\n.end\n",
+            ["in", "0", "out", "0"],
+            ["V(IN,0)", "V(OUT,0)"],
+        ),
+        (
+            "Excess phase\nV1 in 0 0.65\nVCC cc 0 5\nR1 in b 1k\nQ1 c b 0 q\nRC cc c 1k\nR2 c out 1k\nC2 out 0 1p\n.model q npn(is=1e-15 bf=100 tf=1n ptf=30 cje=1p cjc=1p)\n.pz in 0 out 0 vol pz\n.end\n",
+            ["in", "0", "out", "0"],
+            ["V(IN,0)", "V(OUT,0)"],
+        ),
     ] {
         let netlist = Netlist::parse(source).unwrap();
         let engine = Engine::default();
