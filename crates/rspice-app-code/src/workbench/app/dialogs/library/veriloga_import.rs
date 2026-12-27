@@ -1260,6 +1260,75 @@ mod tests {
         assert_eq!(source.root().content(), root);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn ordered_unit_picked_profile_reads_only_active_files_once_inside_its_tree() {
+        use rspice_simulation::project_veriloga::build_profile::{
+            VerilogABuildProfile, VerilogAUnitRoot,
+        };
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        let tree = std::env::temp_dir().join(format!("rspice-hdl-unit-{}", uuid::Uuid::new_v4()));
+        let base = tree.join("src");
+        for dir in [".rspice", "pkg", "rtl", "inc"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        let mut profile = VerilogABuildProfile::starter("chip");
+        profile.unit_roots = ["pkg/settings.sv", "rtl/top.sv"]
+            .map(|path| VerilogAUnitRoot {
+                path: path.into(),
+                language: None,
+            })
+            .to_vec();
+        profile.include_paths.push("inc".into());
+        let manifest = base.join(".rspice/veriloga-build.toml");
+        std::fs::write(&manifest, profile.to_toml().unwrap()).unwrap();
+        let picked = || vec![read_source(&manifest).unwrap()];
+        let settings = base.join("pkg/settings.sv");
+        std::fs::write(
+            &settings,
+            "`define SELECT\npackage settings; localparam int CODE=1; endpackage\n",
+        )
+        .unwrap();
+        let top = base.join("rtl/top.sv");
+        let source = "module chip(output wire q); import settings::*;\n\
+                      `ifdef SELECT\n`include \"drive.svh\"\n`else\n\
+                      `include \"inactive.svh\"\n`endif\nendmodule\n";
+        std::fs::write(&top, source).unwrap();
+        std::fs::write(base.join("rtl/inactive.svh"), [0xff]).unwrap();
+        let active = base.join("inc/drive.svh");
+        std::fs::write(&active, "`include \"../../outside.svh\"\n").unwrap();
+        std::fs::write(tree.join("outside.svh"), "assign q=CODE;\n").unwrap();
+        assert!(import_dropped_veriloga_sources(&h.model, editor, picked()).is_err());
+        assert!(editor.import_form.is_none());
+        std::fs::write(&active, "assign q=CODE;\n").unwrap();
+        import_dropped_veriloga_sources(&h.model, editor, picked()).unwrap();
+        close_veriloga_import_form(editor);
+        assert!(editor.import_form.is_none());
+        assert!(h.model.workspace.content.project_sources.is_empty());
+        import_dropped_veriloga_sources(&h.model, editor, picked()).unwrap();
+        let form = editor.import_form.as_ref().unwrap();
+        assert_eq!(form.chosen, ["chip"], "{:?}", form.closure);
+        assert_eq!(form.files.len(), 3);
+        assert_eq!(form.files["inc/drive.svh"], "assign q=CODE;\n");
+        assert_eq!(form.files["rtl/top.sv"], source);
+        // The original directory is absent at publication.
+        std::fs::remove_dir_all(&tree).unwrap();
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        let bundle = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(bundle.root().logical_path(), "rtl/top.sv");
+        assert_eq!(
+            bundle.file_content("inc/drive.svh"),
+            Some("assign q=CODE;\n")
+        );
+    }
+
     #[test]
     fn ordered_unit_import_preserves_sibling_headers_entry_owner_and_mode() {
         use rspice_simulation::project_veriloga::build_profile::{

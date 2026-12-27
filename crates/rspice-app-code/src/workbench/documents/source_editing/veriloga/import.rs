@@ -2,6 +2,9 @@
 //! roots and the files their includes reach, and a Locate for an include the
 //! import form misses.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod unit;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -443,6 +446,14 @@ fn ordered_import(
         }
         files.insert(path, file.contents);
     }
+    // A native picker cannot select every file across multiple folders.
+    // Only a profile selected on its own authorizes reading its source tree.
+    #[cfg(not(target_arch = "wasm32"))]
+    if files.is_empty()
+        && let Some(folder) = base
+    {
+        files = unit::capture(folder, &profile)?;
+    }
     let first = profile.unit_roots[0].path.clone();
     Ok(VerilogAImportFormState::read(
         model,
@@ -711,8 +722,9 @@ impl VerilogAImportFormState {
                 self.folder.is_some(),
             );
         }
-        if crate::state::ViewType::of_hdl_root(&self.file_name)
-            == Some(crate::state::ViewType::SystemVerilog)
+        if self.unit_profile.is_none()
+            && crate::state::ViewType::of_hdl_root(&self.file_name)
+                == Some(crate::state::ViewType::SystemVerilog)
             && self.closure.modules.is_err()
             && self.closure.missing().next().is_none()
             && let Some(reason) =
@@ -757,6 +769,7 @@ impl VerilogAImportFormState {
         }
         let mut found = Vec::new();
         let mut edges = Vec::new();
+        let roots: BTreeSet<_> = profile.unit_roots.iter().map(|r| r.path.as_str()).collect();
         let mut parents = BTreeMap::new();
         for edge in &closure.include_graph {
             parents
@@ -774,7 +787,7 @@ impl VerilogAImportFormState {
                     // Roots are direct project dependencies, regardless of
                     // any includes naming them. Include-only files retain
                     // the edge by which the compiler first reached them.
-                    let parent = if profile.unit_roots.iter().any(|root| root.path == path) {
+                    let parent = if roots.contains(path.as_str()) {
                         &self.file_name
                     } else {
                         parents
