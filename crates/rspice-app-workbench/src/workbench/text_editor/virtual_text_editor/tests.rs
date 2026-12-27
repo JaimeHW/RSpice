@@ -1341,6 +1341,35 @@ fn a_closed_document_releases_its_editor_session() {
     );
 }
 
+/// A document opened again under the id it had shows the text its owner holds
+/// now, not the one the editor kept from before, and a closed one keeps none.
+#[test]
+fn a_document_opened_again_shows_its_owners_text() {
+    let context = egui::Context::default();
+    let (owner, editor) = (egui::Id::new("reopened-owner"), egui::Id::new("reopened"));
+    retain_sessions(&context, owner, &[editor]);
+    let first = string_owner_text(&context, editor, "// first\n");
+    let revision = first.revision();
+    keep_string_owner_text(&context, editor, first);
+    let unchanged = string_owner_text(&context, editor, "// first\n");
+    assert_eq!(
+        unchanged.revision(),
+        revision,
+        "the same text is not copied"
+    );
+    keep_string_owner_text(&context, editor, unchanged);
+    let changed = string_owner_text(&context, editor, "// other\n");
+    assert!(changed == "// other\n");
+
+    keep_string_owner_text(&context, editor, changed);
+    retain_sessions(&context, owner, &[]);
+    assert_eq!(
+        context.data(|data| data.count::<TextSnapshot>()),
+        0,
+        "a closed document's text is dropped"
+    );
+}
+
 /// A structural command read over the whole text: the reference the editor's
 /// reading of only the lines a command touches must match.
 fn structural_over_whole_text(

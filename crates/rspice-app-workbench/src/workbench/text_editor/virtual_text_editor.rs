@@ -423,7 +423,7 @@ pub fn shown_line_count(ctx: &egui::Context, editor_id: egui::Id) -> Option<usiz
 pub(crate) fn release(ctx: &egui::Context, editor_id: egui::Id) {
     ctx.data_mut(|data| {
         data.remove::<VirtualEditorSession>(editor_id.with("virtual-session"));
-        data.remove::<(u64, TextSnapshot)>(editor_id.with("owner-text"));
+        data.remove::<TextSnapshot>(editor_id.with("owner-text"));
         data.remove::<f64>(editor_id.with("tab-mode-announced-at"));
     });
 }
@@ -449,42 +449,22 @@ pub fn retain_sessions(ctx: &egui::Context, owner: egui::Id, open: &[egui::Id]) 
     closed
 }
 
-/// The text of an owner that keeps it as a string, at the owner's
-/// `revision`, as the editor `editor_id` takes it. The snapshot is kept
-/// between frames: it is built again only when the owner's text is not the
-/// one kept, so a revision the owner moved on for an edit the editor made
-/// itself costs a comparison, not a copy, and an edit the owner refused
-/// gives way to the text the owner kept.
-pub fn string_owner_text(
-    ctx: &egui::Context,
-    editor_id: egui::Id,
-    revision: u64,
-    source: &str,
-) -> TextSnapshot {
-    let kept = ctx.data_mut(|data| {
-        data.remove_temp::<(Option<u64>, TextSnapshot)>(editor_id.with("owner-text"))
-    });
-    match kept {
-        Some((kept_revision, text))
-            if kept_revision == Some(revision) || text.equals_str(source) =>
-        {
-            text
-        }
-        _ => TextSnapshot::new(source),
-    }
+/// The text of an owner that keeps it as a string, as the editor
+/// `editor_id` takes it. The snapshot is kept between frames and built again
+/// only when it is not the owner's text, so an edit the editor made itself
+/// costs a comparison, not a copy, and an edit the owner refused gives way to
+/// the text the owner kept. The texts are compared, never their revisions:
+/// the same document opened again counts its revisions again.
+pub fn string_owner_text(ctx: &egui::Context, editor_id: egui::Id, source: &str) -> TextSnapshot {
+    ctx.data_mut(|data| data.remove_temp::<TextSnapshot>(editor_id.with("owner-text")))
+        .filter(|text| text.equals_str(source))
+        .unwrap_or_else(|| TextSnapshot::new(source))
 }
 
 /// Keep `text`, the editor's text after a frame, for [`string_owner_text`]
-/// to take next frame. `revision` is the owner's revision the text is known
-/// to be: the one it was taken at when the frame changed nothing, or `None`
-/// when the frame changed it, since the owner may yet refuse the change.
-pub fn keep_string_owner_text(
-    ctx: &egui::Context,
-    editor_id: egui::Id,
-    revision: Option<u64>,
-    text: TextSnapshot,
-) {
-    ctx.data_mut(|data| data.insert_temp(editor_id.with("owner-text"), (revision, text)));
+/// to take next frame.
+pub fn keep_string_owner_text(ctx: &egui::Context, editor_id: egui::Id, text: TextSnapshot) {
+    ctx.data_mut(|data| data.insert_temp(editor_id.with("owner-text"), text));
 }
 
 /// Whether the editor takes `key` held with `modifiers` on `os` for an

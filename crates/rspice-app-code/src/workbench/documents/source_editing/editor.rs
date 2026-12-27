@@ -615,7 +615,6 @@ fn show_code_document_impl(
     let mut text = crate::workbench::text_editor::virtual_text_editor::string_owner_text(
         ui.ctx(),
         editor_id,
-        source_revision,
         source,
     );
     let output = crate::workbench::text_editor::virtual_text_editor::show_virtual_text_editor(
@@ -689,7 +688,6 @@ fn show_code_document_impl(
     crate::workbench::text_editor::virtual_text_editor::keep_string_owner_text(
         ui.ctx(),
         editor_id,
-        (!output.changed).then_some(source_revision),
         text,
     );
     // The findings under the pointer, while the text they were placed in
