@@ -964,11 +964,29 @@ impl<'a> Emitter<'a> {
                     nodes = MAX_INLINED_EXPRESSION_NODES + 1;
                     break;
                 }
-                nodes = nodes.saturating_add(if self.inlined.contains_key(&operand) {
+                // Count textual substitutions, not just CFG edges. The
+                // NaN-aware min/max template spells both operands three
+                // times, so a chain of single-use maxima can otherwise
+                // triple the emitted source at every step.
+                let copies = match value.kind {
+                    CfgValueKind::Binary {
+                        op: CfgBinaryOp::Min | CfgBinaryOp::Max,
+                        ..
+                    } => 3,
+                    CfgValueKind::Binary {
+                        op: CfgBinaryOp::ExpTail,
+                        left,
+                        ..
+                    } if left == operand => 2,
+                    CfgValueKind::PeriodicSiteOutput { .. } => 2,
+                    _ => 1,
+                };
+                let cost = if self.inlined.contains_key(&operand) {
                     expanded_nodes[operand_index]
                 } else {
                     1
-                });
+                };
+                nodes = nodes.saturating_add(cost.saturating_mul(copies));
             }
             if nodes > MAX_INLINED_EXPRESSION_NODES {
                 self.inlined.remove(&value.id);

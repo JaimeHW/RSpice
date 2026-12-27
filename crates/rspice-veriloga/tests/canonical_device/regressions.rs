@@ -358,6 +358,29 @@ fn model_defaults_follow_effective_geometry_atomically() {
 }
 
 #[test]
+fn nested_extrema_in_a_stamp_grow_linearly() {
+    // Check a short chain first so a regression fails before trying to
+    // generate a long chain of triply substituted operands.
+    let mut expr = "p".to_owned();
+    for depth in 1..=64 {
+        expr = if depth % 2 == 1 {
+            format!("min({expr},2.0)")
+        } else {
+            format!("max(0.5,{expr})")
+        };
+        if matches!(depth, 4 | 8 | 32 | 64) {
+            let source = format!(
+                "module dut(x,y); inout x,y; electrical x,y;
+                parameter real p=1.3; analog I(y)<+{expr}*V(x); endmodule"
+            );
+            let (_, stamp, _) = generated_parts(&source, "stamp extrema");
+            let checks = stamp.matches(".is_nan()").count();
+            assert!(checks <= 10 * depth, "{checks} NaN checks at depth {depth}");
+        }
+    }
+}
+
+#[test]
 fn extrema_growth() {
     let mut expr = "p".to_owned();
     let mut baseline = 0;
