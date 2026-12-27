@@ -3497,9 +3497,16 @@ fn analog_monitor_and_strobe_read_settled_values_across_a_checkpoint() {
 module sampled(a);
   input a; electrical a;
   real held=0;
+  reg pulse=0;
   analog @(timer(200p,250p)) held=1;
-  initial $monitor("M %g %0d", held, V(a)>0.5);
-  always @(held) $strobe("S %g", held);
+  initial begin
+    $monitor("M %g %0d %b", held, V(a)>0.5, pulse);
+    #0.6 pulse=1; pulse=0;
+  end
+  always @(held) begin
+    $strobe("tick");
+    $strobe("S %g", held);
+  end
 endmodule"#,
     );
     let deck = Netlist::parse(&format!(
@@ -3522,10 +3529,12 @@ endmodule"#,
         )
         .unwrap();
     // Repeated equal assignments strobe, but only a changed argument
-    // prints the monitor. The ramp changes it without a digital event.
+    // prints the monitor. Both the ramp and a zero-delay pulse change it.
     assert_eq!(
         printed_lines(&output.take()),
-        ["M 0 0", "S 1", "M 1 0", "M 1 1", "S 1", "S 1"]
+        [
+            "M 0 0 0", "tick", "S 1", "M 1 0 0", "M 1 1 0", "tick", "S 1", "M 1 1 0", "tick", "S 1"
+        ]
     );
     let checkpoint = TransientCheckpoint::from_bytes(
         &saved[0]
@@ -3537,7 +3546,10 @@ endmodule"#,
     engine
         .run_tran_resume_with_abort(&deck, &checkpoint, stop, step, &NoAbort)
         .unwrap();
-    assert_eq!(printed_lines(&output.take()), ["M 1 1", "S 1", "S 1"]);
+    assert_eq!(
+        printed_lines(&output.take()),
+        ["M 1 1 0", "tick", "S 1", "M 1 1 0", "tick", "S 1"]
+    );
 }
 
 /// A register stepped at 5 ns and back at 10 ns, monitored.

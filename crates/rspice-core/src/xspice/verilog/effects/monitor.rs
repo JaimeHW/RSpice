@@ -11,22 +11,26 @@ use rspice_veriloga::canonical_ir::digital_evaluator::DigitalEvaluatorScratch;
 use rspice_veriloga::canonical_ir::ids::DigitalAnalogProbeId;
 use std::collections::BTreeMap;
 
-fn reads_analog(plan: &CanonicalDigitalPlan, observer: u32) -> bool {
-    plan.observers[observer as usize]
-        .function
-        .values
-        .iter()
-        .any(|value| {
-            matches!(
-                value.kind,
-                CfgValueKind::DigitalAnalogVariable { .. }
-                    | CfgValueKind::DigitalAnalogPotential { .. }
-                    | CfgValueKind::DigitalAnalogFlow { .. }
-            )
-        })
+fn reads_analog(function: &CfgFunction) -> bool {
+    function.values.iter().any(|value| {
+        matches!(
+            value.kind,
+            CfgValueKind::DigitalAnalogVariable { .. }
+                | CfgValueKind::DigitalAnalogPotential { .. }
+                | CfgValueKind::DigitalAnalogFlow { .. }
+        )
+    })
 }
 
 impl HdlEffects {
+    pub(crate) fn has_analog_observers(plan: &CanonicalDigitalPlan) -> bool {
+        !plan.analog_probes.is_empty()
+            && plan
+                .observers
+                .iter()
+                .any(|observer| reads_analog(&observer.function))
+    }
+
     pub(crate) fn needs_analog_observation(&self, plan: &CanonicalDigitalPlan) -> bool {
         !plan.observers.is_empty()
             && !plan.analog_probes.is_empty()
@@ -39,28 +43,30 @@ impl HdlEffects {
                         .iter()
                         .filter_map(|&task| self.task_observer(task)),
                 )
-                .any(|observer| reads_analog(plan, observer))
+                .any(|observer| reads_analog(&plan.observers[observer as usize].function))
     }
 
     /// A monitor reading an analog quantity compares its arguments at
-    /// accepted points (Verilog-AMS 2.4 §9.4). Pure digital observers stay
-    /// queued until the end of the digital tick, which can span many points.
+    /// accepted points (Verilog-AMS 2.4 §9.4). Keep a mixed batch in
+    /// scheduling order. When only the comparison itself needs an analog
+    /// sample, leave any digital-only batch for the end of its tick.
     pub(crate) fn take_analog_observers(
         &mut self,
         plan: &CanonicalDigitalPlan,
         accepted_point: bool,
     ) -> Vec<MonitorTask> {
+        let reads = |observer: u32| reads_analog(&plan.observers[observer as usize].function);
+        let pending = self.queue.len();
         if accepted_point {
-            self.queue_matching_monitors(|observer| reads_analog(plan, observer));
+            self.queue_matching_monitors(reads);
         }
-        let mut queue = std::mem::take(&mut self.queue);
-        let tasks = queue
-            .extract_if(.., |&mut task| {
-                self.task_observer(task)
-                    .is_some_and(|observer| reads_analog(plan, observer))
-            })
-            .collect();
-        self.queue = queue;
+        if self.queue[..pending]
+            .iter()
+            .any(|&task| self.task_observer(task).is_some_and(reads))
+        {
+            return self.take_monitor_region();
+        }
+        let tasks = self.queue.split_off(pending);
         self.monitor_queued = self.queue.contains(&MonitorTask::Monitor);
         for monitor in &mut self.file_monitors {
             monitor.queued = self
@@ -111,11 +117,11 @@ fn observe(
     let Some(previous) = shown.as_ref() else {
         return false;
     };
-    let dependencies = &plan.observers[observer as usize].dependencies;
+    let site = &plan.observers[observer as usize];
     let mut relevant = changes
         .iter()
         .rev()
-        .filter(|change| dependencies.binary_search(&change.signal).is_ok())
+        .filter(|change| site.dependencies.binary_search(&change.signal).is_ok())
         .peekable();
     if relevant.peek().is_none() {
         return false;
@@ -132,6 +138,22 @@ fn observe(
     // At each point read the value immediately after this transition. Undo
     // it for the next iteration, including earlier writes of the same bit.
     while let Some(change) = relevant.next() {
+        // A whole signal is itself an argument. Its transition is enough
+        // even when another argument needs an analog variable that is not
+        // available until acceptance. Selections still need evaluation.
+        if !plan.analog_probes.is_empty()
+            && observer_operands(&site.function).iter().any(|&operand| {
+                matches!(
+                    site.function.value(operand).kind,
+                    CfgValueKind::DigitalSignalRead { signal }
+                        | CfgValueKind::DigitalRealSignalRead { signal }
+                        if signal == change.signal
+                )
+            })
+        {
+            *shown = None;
+            break;
+        }
         // A speculative read never performs effects. Unsupported operations
         // and diagnostics belong to the ordinary end-of-step evaluation.
         if store

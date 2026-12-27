@@ -59,6 +59,15 @@ impl DigitalActiveParticipant for StandaloneInputs {
 
 impl StandaloneExecution {
     #[cfg(test)]
+    pub(super) fn test_schedule_and_output(
+        &mut self,
+        reverse: bool,
+        sink: Arc<crate::config::HdlOutputCollector>,
+    ) {
+        self.coordinator.test_schedule_and_output(reverse, sink);
+    }
+
+    #[cfg(test)]
     pub(super) fn end_hdl_step(&mut self, time: f64) -> Result<(), MixedSignalError> {
         self.coordinator.end_hdl_step(time)
     }

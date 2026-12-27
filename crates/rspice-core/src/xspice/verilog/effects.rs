@@ -1296,6 +1296,18 @@ impl HdlEffects {
     }
 }
 
+fn observer_operands(function: &CfgFunction) -> &[ValueId] {
+    function
+        .values
+        .iter()
+        .rev()
+        .find_map(|value| match &value.kind {
+            CfgValueKind::DigitalSystemTask { args, .. } => Some(args.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// The values of observer `observer`'s operands that read a signal, from the
 /// operands `args` its system task node received.
 fn watched_values(
@@ -1310,19 +1322,8 @@ fn watched_values(
     else {
         return Vec::new();
     };
-    let Some(operands) = function
-        .values
-        .iter()
-        .rev()
-        .find_map(|value| match &value.kind {
-            CfgValueKind::DigitalSystemTask { args, .. } => Some(args),
-            _ => None,
-        })
-    else {
-        return Vec::new();
-    };
     let mut memo = vec![None; function.values.len()];
-    operands
+    observer_operands(function)
         .iter()
         .zip(args)
         .filter(|(operand, _)| reads_signal(function, **operand, &mut memo))

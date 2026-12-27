@@ -2481,7 +2481,11 @@ impl MixedSignalHost {
             });
         }
         if !self.digital_started {
-            if !self.state.digital.is_view() && !self.state.digital.plan().absdelta.is_empty() {
+            let plan = self.state.digital.plan();
+            if !self.state.digital.is_view()
+                && (!plan.absdelta.is_empty()
+                    || super::effects::HdlEffects::has_analog_observers(plan))
+            {
                 let mut coordinator = shared::MixedDigitalCoordinator::enroll(
                     std::slice::from_mut(self),
                     &Default::default(),
@@ -7564,14 +7568,10 @@ endmodule"#;
                 MixedSignalHost::compile(source, None, "sample", &[1], SchedulerLimits::default())
                     .unwrap();
             host.begin_analog_analysis(2).unwrap();
-            let mut coordinator = shared::MixedDigitalCoordinator::enroll(
-                std::slice::from_mut(&mut host),
-                &Default::default(),
-                &rspice_veriloga::NoPipelineControl,
-            )
-            .unwrap();
-            coordinator.test_schedule_and_output(reverse, output.clone());
-            host.standalone = Some(Box::new(StandaloneExecution::new(coordinator)));
+            host.standalone
+                .as_mut()
+                .expect("the analog strobe needs the observation coordinator")
+                .test_schedule_and_output(reverse, output.clone());
             host.start_digital_execution().unwrap();
             begin(&mut host, 0);
             current(&mut host);
