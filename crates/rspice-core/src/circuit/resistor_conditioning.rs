@@ -52,6 +52,15 @@ enum Excitation<'a> {
     },
 }
 
+// Index the G sources first and the behavioral current sources second.
+#[derive(Clone, Copy)]
+struct LocalConductance {
+    index: usize,
+    p: NodeId,
+    n: NodeId,
+    g: Value,
+}
+
 // Append switch edges after the ordinary resistor indices in the
 // preflight graph. Their device order is voltage then current controls.
 #[derive(Clone, Copy)]
@@ -167,26 +176,62 @@ impl CircuitData {
                 .all(|x| x.is_finite() && x.recip().is_finite())
     }
 
-    // A G source sensing its own two terminals stamps exactly the same
-    // mutual entries as a noiseless conductance, including reversed sense.
-    fn local_conductance(&self, i: usize) -> Option<(NodeId, NodeId, Value)> {
-        let g = &self.vccs;
-        // A lead-current meter inserts a zero-volt source between the
-        // physical terminal and the node named by the control.
+    // An ordinary G and a static, offset-free B sensing their own
+    // terminals stamp the same mutual entries, including reversed sense.
+    // Classify once before checking the two excitation scales.
+    fn local_conductances(
+        &self,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<LocalConductance>, SimulationError> {
+        let mut local = Vec::new();
+        // A lead meter may separate the physical terminal from the
+        // external node that the expression still reads.
         let external = |n| self.terminal_probe_nodes.get(&n).copied().unwrap_or(n);
-        let (p, n) = (external(g.node_pos[i]), external(g.node_neg[i]));
-        let sense = (g.ctrl_pos[i], g.ctrl_neg[i]);
-        let gm = g.transconductances[i];
-        if p == n || !gm.is_finite() || !gm.recip().is_finite() {
-            return None;
+        let mut record = |index, p, n, sense, gm: Value| {
+            let (p, n) = (external(p), external(n));
+            if p == n || !gm.is_finite() || !gm.recip().is_finite() {
+                return;
+            }
+            let g = if sense == (p, n) {
+                gm
+            } else if sense == (n, p) {
+                -gm
+            } else {
+                return;
+            };
+            local.push(LocalConductance { index, p, n, g });
+        };
+        let sources = &self.vccs;
+        for i in 0..sources.len() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            record(
+                i,
+                sources.node_pos[i],
+                sources.node_neg[i],
+                (sources.ctrl_pos[i], sources.ctrl_neg[i]),
+                sources.transconductances[i],
+            );
         }
-        if (p, n) == sense {
-            Some((p, n, gm))
-        } else if (n, p) == sense {
-            Some((p, n, -gm))
-        } else {
-            None
+        let node = |name: &str| {
+            if Self::is_ground_name(name) {
+                Some(0)
+            } else {
+                self.get_node_by_name(name)
+            }
+        };
+        for (i, b) in self.behavioral_sources.current_sources.iter().enumerate() {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            if let Some((a, z, gain)) = b.static_differential_conductance()
+                && let (Some(a), Some(z)) = (node(a), node(z))
+            {
+                record(sources.len() + i, b.node_pos, b.node_neg, (a, z), gain);
+            }
         }
+        Ok(local)
     }
 
     /// Voltage sources tie their terminals into supernodes. Those held
@@ -320,6 +365,7 @@ impl CircuitData {
     fn weak_current_loads(
         &self,
         excitation: Excitation<'_>,
+        local: &[LocalConductance],
         max: Value,
         min: &mut Value,
         weakest: &mut Vec<Value>,
@@ -396,17 +442,16 @@ impl CircuitData {
                 }
             };
             let g = &self.vccs;
+            let mut local = local.iter().peekable();
             for (i, &gm) in g.transconductances.iter().enumerate() {
-                if gm != 0. && gm.is_finite() {
-                    if let Some((p, n, g)) = self.local_conductance(i) {
-                        record(p, n, g.abs());
-                    } else {
-                        record(g.node_pos[i], g.node_neg[i], gm.abs().min(floor));
-                    }
+                if local.next_if(|link| link.index == i).is_none() && gm != 0. && gm.is_finite() {
+                    record(g.node_pos[i], g.node_neg[i], gm.abs().min(floor));
                 }
             }
-            for source in &self.behavioral_sources.current_sources {
-                record(source.node_pos, source.node_neg, floor);
+            for (i, source) in self.behavioral_sources.current_sources.iter().enumerate() {
+                if local.next_if(|link| link.index == g.len() + i).is_none() {
+                    record(source.node_pos, source.node_neg, floor);
+                }
             }
             for (&p, &n) in self.cccs.node_pos.iter().zip(&self.cccs.node_neg) {
                 record(p, n, floor);
@@ -543,6 +588,7 @@ impl CircuitData {
         &self,
         excitation: Excitation<'_>,
         switches: &[SwitchLink],
+        local: &[LocalConductance],
         promote: &mut Vec<usize>,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
@@ -570,14 +616,9 @@ impl CircuitData {
             max = max.max(g);
         })?;
         scan_magnitudes(branch_resistances, abort, |r| min = min.min(r.recip()))?;
-        for i in 0..self.vccs.len() {
-            if i.is_multiple_of(4096) && abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            if let Some((_, _, g)) = self.local_conductance(i) {
-                min = min.min(g.abs());
-                max = max.max(g.abs());
-            }
+        for link in local {
+            min = min.min(link.g.abs());
+            max = max.max(link.g.abs());
         }
         for link in switches {
             if link.strong.is_finite() {
@@ -592,7 +633,7 @@ impl CircuitData {
         }
 
         let mut weakest = Vec::new();
-        self.weak_current_loads(excitation, max, &mut min, &mut weakest, abort)?;
+        self.weak_current_loads(excitation, local, max, &mut min, &mut weakest, abort)?;
         if !at_risk(max, min) {
             return Ok(());
         }
@@ -639,10 +680,10 @@ impl CircuitData {
         for sw in switches {
             join(sw.p, sw.n);
         }
-        for i in 0..self.vccs.len() {
-            if let Some((p, n, _)) = self.local_conductance(i) {
-                join(p, n);
-            }
+        for &LocalConductance { p, n, g, .. } in local {
+            join(p, n);
+            weakest[p] = weakest[p].min(g.abs());
+            weakest[n] = weakest[n].min(g.abs());
         }
         for node in 1..group.len() {
             if node.is_multiple_of(4096) && abort.is_aborted() {
@@ -708,10 +749,8 @@ impl CircuitData {
             }
         }
         let first_source = r.len() + switches.len();
-        for i in 0..self.vccs.len() {
-            if let Some((p, n, g)) = self.local_conductance(i)
-                && at_risk(g.abs(), weakest[owner(p, n)])
-            {
+        for (i, link) in local.iter().enumerate() {
+            if at_risk(link.g.abs(), weakest[owner(link.p, link.n)]) {
                 promote.push(first_source + i);
             }
         }
@@ -737,13 +776,14 @@ impl CircuitData {
                     .map(|sw| SwitchLink::new(sw.node_pos, sw.node_neg, sw.ron, sw.roff)),
             )
             .collect::<Vec<_>>();
-        if switches.is_empty() && r.is_empty() && self.vccs.is_empty() {
+        let local = self.local_conductances(abort)?;
+        if switches.is_empty() && r.is_empty() && local.is_empty() {
             return Ok(());
         }
         // A grounded resistor has no mutual stamp. With just one resistor
         // we can exclude it before inspecting any source or sweep columns.
         if switches.is_empty()
-            && self.vccs.is_empty()
+            && local.is_empty()
             && let [stamp] = r.stamps.as_slice()
         {
             let (p, n) = (stamp.pp.row, stamp.nn.row);
@@ -767,6 +807,7 @@ impl CircuitData {
                 current_abstol,
             },
             &switches,
+            &local,
             &mut promote,
             abort,
         )?;
@@ -782,11 +823,12 @@ impl CircuitData {
             self.vulnerable_links(
                 Excitation::Ac { current_abstol },
                 &switches,
+                &local,
                 &mut promote,
                 abort,
             )?;
         }
-        self.reserve_resistive_links(promote, max_unknowns)
+        self.reserve_resistive_links(promote, &local, max_unknowns)
     }
 
     /// Bridges and machine internals can add nodes after link conditioning.
@@ -811,6 +853,7 @@ impl CircuitData {
     fn reserve_resistive_links(
         &mut self,
         mut promote: Vec<usize>,
+        local: &[LocalConductance],
         max_unknowns: usize,
     ) -> Result<(), SimulationError> {
         let r = &self.resistors;
@@ -834,24 +877,35 @@ impl CircuitData {
         if split < promote.len() {
             let sources = &mut promote[split..];
             let start = self.resistor_branches.len();
+            let first_behavioral = self.vccs.len();
             for index in sources.iter_mut() {
-                *index -= first_source;
-                let i = *index;
-                let (_, _, g) = self.local_conductance(i).expect("self-sensing source");
-                let r = g.recip();
-                let name = std::mem::take(&mut self.vccs.names[i]);
+                let link = local[*index - first_source];
+                let r = link.g.recip();
+                *index = link.index;
+                let (name, p, n) = if link.index < first_behavioral {
+                    let g = &mut self.vccs;
+                    let i = link.index;
+                    (
+                        std::mem::take(&mut g.names[i]),
+                        g.node_pos[i],
+                        g.node_neg[i],
+                    )
+                } else {
+                    let b =
+                        &mut self.behavioral_sources.current_sources[link.index - first_behavioral];
+                    (std::mem::take(&mut b.name), b.node_pos, b.node_neg)
+                };
                 let branch = self.allocate_branch_named(&name);
-                self.resistor_branches.add(
-                    name,
-                    self.vccs.node_pos[i],
-                    self.vccs.node_neg[i],
-                    branch,
-                    r,
-                    r,
-                );
+                self.resistor_branches.add(name, p, n, branch, r, r);
                 self.resistor_branches.set_last_noisy(false);
             }
             self.resistor_branches.conditioned_vccs = start..self.resistor_branches.len();
+            let split_sources = sources.partition_point(|&i| i < first_behavioral);
+            let (sources, behavioral) = sources.split_at_mut(split_sources);
+            for index in behavioral.iter_mut() {
+                *index -= first_behavioral;
+            }
+            remove(&mut self.behavioral_sources.current_sources, behavioral);
             let g = &mut self.vccs;
             remove(&mut g.names, sources);
             remove(&mut g.node_pos, sources);

@@ -156,7 +156,7 @@ impl CircuitData {
             return Ok(None);
         }
         audit.watched = failures;
-        self.reserve_resistive_links(candidates, max_unknowns)?;
+        self.reserve_resistive_links(candidates, &[], max_unknowns)?;
         Ok(Some(audit))
     }
 }

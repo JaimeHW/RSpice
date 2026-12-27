@@ -1,6 +1,83 @@
 use rspice_core::{Engine, Netlist};
 
 #[test]
+fn static_self_sensing_currents_keep_their_signal_and_noiseless_branch() {
+    let engine = Engine::default();
+    for law in [
+        "8Meg*V(x,y)",
+        "V(x,y)/125n",
+        "8Meg*V(x)-8Meg*V(y)",
+        "-8Meg*V(y,x)",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "behavioral divider\n.param supply=12\nV1 in 0 {{supply}} AC {{supply}}\n\
+             R1 in a 1G\nVX a x 0\nB1 x y I={{ {law} }}\nVY y b 0\nR2 b 0 1G\n\
+             B2 read 0 V={{1G*I(B1)}}\n.end"
+        ))
+        .unwrap();
+        let op = engine.run_dc_op(&deck).unwrap();
+        let ac = engine.run_ac(&deck, &[1e3]).unwrap().pop().unwrap();
+        let tran = engine.run_tran(&deck, 1e-9, 1e-11).unwrap();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        for signal in ["b", "read"] {
+            let index = circuit.get_node_by_name(signal).unwrap() - 1;
+            assert!(
+                (op.try_voltage_named(signal).unwrap() - 6.).abs() < 1e-7,
+                "{law}"
+            );
+            assert!(
+                (ac.voltages[index].re - 6.).abs() < 1e-7,
+                "{law}: {:?}",
+                ac.voltages[index]
+            );
+            assert!(
+                tran.try_voltage_waveform_named(signal)
+                    .unwrap()
+                    .iter()
+                    .all(|v| (v - 6.).abs() < 1e-5),
+                "{law}"
+            );
+        }
+        let b = circuit.get_node_by_name("b").unwrap();
+        let density = engine.run_noise(&deck, b, &[1e3], 300.).unwrap()[0].output_noise_density;
+        let expected = 4. * rspice_core::constants::K_BOLTZMANN * 300. * 5e8;
+        assert!((density / expected - 1.).abs() < 1e-9, "{law}: {density:e}");
+        let slope = engine
+            .run_sensitivity(&deck, b, "supply", 12., None)
+            .unwrap();
+        assert!((slope - 0.5).abs() < 1e-6, "{law}: {slope:e}");
+    }
+}
+
+#[test]
+fn static_current_conditioning_preserves_scaling_and_excludes_other_laws() {
+    let engine = Engine::default();
+    let deck = Netlist::parse(
+        "M and temperature\n.options temp=37 tnom=27\n\
+        V1 in 0 1u AC 1u\nB1 in x I={2Meg*V(in,x)} M=2 TC1=.1\nR1 x 0 125n\nRweak x 0 1G\n.end",
+    )
+    .unwrap();
+    let op = engine.run_dc_op(&deck).unwrap();
+    assert!((op.branch_current_named("B1").unwrap() - 4.).abs() < 1e-9);
+    for law in [
+        "{8Meg*V(a,b)} nojacob",
+        "{8Meg*V(a,b)+1p}",
+        "{8Meg*V(a,b)+time}",
+        "{8Meg*V(a,b)*smallsig()}",
+        "{8Meg*V(a,b)^2}",
+        "{8Meg*V(in,b)}",
+        "{V(a,b)}",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "other laws\nV1 in 0 12 AC 12\nR1 in a 1G\nB1 a b I={law}\nR2 b 0 1G\n.end"
+        ))
+        .unwrap();
+        let circuit = engine.build_circuit(&deck).unwrap();
+        assert!(circuit.get_branch_by_name("B1").is_none(), "{law}");
+    }
+}
+
+#[test]
 fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
     let engine = Engine::default();
     for value in ["1", "PWL(0 0 1n 1)"] {

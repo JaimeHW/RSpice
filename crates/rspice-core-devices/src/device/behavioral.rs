@@ -2383,6 +2383,55 @@ impl BehavioralCurrentSource {
         self.two_terminal_observables
     }
 
+    /// Identify a time-independent, offset-free voltage difference with
+    /// a constant gain, before the circuit binds its branch references.
+    /// Dynamic instructions and independent device models retain their
+    /// own evaluations. Only an affine proof permits using the derivatives
+    /// at zero as the coefficients over the whole operating range.
+    #[doc(hidden)]
+    pub fn static_differential_conductance(&self) -> Option<(&str, &str, Value)> {
+        use Instruction::*;
+        if !self.jacobian
+            || self.two_terminal_observables
+            || !(1..=2).contains(&self.program.node_map.len())
+            || !self.program.small_signal_constants.is_empty()
+            || !self.program.instructions.iter().all(|op| {
+                matches!(
+                    op,
+                    PushConst(_) | LoadVoltage(_) | Add | Sub | Mul | Div | Neg | Dup
+                )
+            })
+            || unknown_dependence(&self.ast) != UnknownDependence::Affine
+        {
+            return None;
+        }
+        let coefficient = |index| {
+            let context = BehavioralDerivativeContext {
+                program: &self.program,
+                node_values: &[0.; 2],
+                branch_values: &[],
+                time: 0.,
+                frequency: 0.,
+                temperature: self.temperature,
+                gmin: self.gmin,
+                expression_dialect: self.expression_dialect,
+                logarithm_domain: LogarithmDomain::Ieee,
+                target: DerivativeTarget::Node(index),
+            };
+            let (offset, derivative) = eval_behavioral_expr_with_derivative(&self.ast, &context)?;
+            (offset == 0.).then_some(derivative.binary64())
+        };
+        let mut nodes = self.program.node_map.iter();
+        let (first, &i) = nodes.next()?;
+        let gain = coefficient(i)?;
+        let second = match nodes.next() {
+            Some((name, &j)) if coefficient(j)? == -gain => name.as_str(),
+            Some(_) => return None,
+            None => "0",
+        };
+        (gain.is_finite() && gain.recip().is_finite()).then_some((first, second, gain))
+    }
+
     #[inline]
     fn derivative_step(base: Value) -> Value {
         DERIVATIVE_ABS_STEP + DERIVATIVE_REL_STEP * base.abs().max(1.0)
