@@ -901,6 +901,53 @@ impl Engine {
         }
         .with_params(params_map, spice_dialect)
         .with_instance_params(params_map, instance_params);
+        for (name, value) in instance_params {
+            let positive = match name.as_str() {
+                "M" | "MULT" | "PARALLEL" | "W" | "WIDTH" | "L" | "LENGTH" => true,
+                "AD" | "AS" | "PD" | "PS" | "NRD" | "NRS" => false,
+                _ => continue,
+            };
+            if !value.is_finite() || *value < 0.0 || (positive && *value == 0.0) {
+                return Err(SimulationError::Circuit(format!(
+                    "VDMOS '{}' requires {name}={value} to be finite and {}",
+                    element.name,
+                    if positive { "positive" } else { "nonnegative" }
+                )));
+            }
+        }
+        if vdmos.xyce_level18 {
+            if params_map
+                .get("RSH")
+                .is_some_and(|r| !r.is_finite() || *r < 0.0)
+                || !vdmos.rd.is_finite()
+                || !vdmos.rs.is_finite()
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "VDMOS '{}' requires nonnegative finite RSH and finite series resistances",
+                    element.name
+                )));
+            }
+            if let Some(&js) = params_map.get("JS")
+                && (!js.is_finite()
+                    || js < 0.0
+                    || (vdmos.source_area > 0.0
+                        && vdmos.drain_area > 0.0
+                        && !(js * vdmos.source_area.max(vdmos.drain_area)).is_finite()))
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "VDMOS '{}' requires nonnegative finite JS and bulk junction currents",
+                    element.name
+                )));
+            }
+            for (dimension, value) in [("W*M", vdmos.xyce_width), ("L-2*LD", vdmos.xyce_length)] {
+                if !value.is_finite() || value <= 0.0 {
+                    return Err(SimulationError::Circuit(format!(
+                        "VDMOS '{}' requires finite positive {dimension}, got {value}",
+                        element.name
+                    )));
+                }
+            }
+        }
         let (family, unsupported): (&str, &[&str]) = if vdmos.xyce_level18 {
             ("Xyce MOS LEVEL=18", &["CGS", "CGS0", "CGD", "CGD0", "CDS"])
         } else {

@@ -1538,6 +1538,51 @@ fn xyce_level18_bare_deck(
     )
 }
 
+#[test]
+fn vdmos_validates_parallel_count_and_level18_dimensions() {
+    for (card, instance) in [
+        ("VDMOS", "PARALLEL=0"),
+        ("NMOS LEVEL=18", "M=-1"),
+        ("NMOS LEVEL=18", "MULT=1e400"),
+        ("NMOS LEVEL=18", "WIDTH=0"),
+        ("NMOS LEVEL=18 LD=2u", "L=3u"),
+        ("NMOS LEVEL=18", "AD=-1"),
+    ] {
+        let net = Netlist::parse(&format!(
+            "VDMOS geometry\nM1 d g 0 0 mx {instance}\n.model mx {card}\n.end"
+        ))
+        .unwrap();
+        let error = Engine::default().build_circuit(&net).err().unwrap();
+        assert!(error.to_string().contains("M1"), "{error}");
+    }
+}
+
+#[test]
+fn xyce_level18_uses_drawn_length_and_parallel_width_for_body_effect() {
+    let drain = |size: &str, model: &str| {
+        let deck =
+            xyce_level18_bare_deck(10.0, 4.5, Some(-0.5), "", model).replace("W=0.25 L=3u", size);
+        xyce_level18_currents(&deck, ["vd"])[0]
+    };
+    // XyceNF 7.10.0 defaults W to 100 µm.
+    assert!((drain("L=3u", "") + 2.685_352_798_119_362e-4).abs() < 1e-10);
+    // L0=W0=100u. LGAMMAS*(1-L0/L) and WGAMMAS*(1-W0/(W*M)) cancel.
+    let size = "W=40u L=200u M=2";
+    let scaled = drain(size, "LD=10u LGAMMAS=.1 WGAMMAS=.2");
+    assert!((scaled / drain(size, "LD=10u") - 1.0).abs() < 1e-8);
+}
+
+#[test]
+fn xyce_level18_sheet_resistance_scales_only_the_external_series_arms() {
+    let deck = |model| xyce_level18_bare_deck(10.0, 4.5, None, "M=2 NRD=2 NRS=4", model);
+    let current = |text: &str| xyce_level18_currents(text, ["vd"])[0];
+    let explicit = deck("").replace("M1 d g 0 0", "Rd d di .5\nRs si 0 1\nM1 di g si 0");
+    let actual = current(&deck("RSH=.5"));
+    assert!((actual / current(&explicit) - 1.0).abs() < 1e-6);
+    let overrides = current(&deck("RSH=.5 RD=1 RS=2"));
+    assert!((overrides / current(&deck("RD=1 RS=2")) - 1.0).abs() < 1e-8);
+}
+
 /// Xyce's RD and RS default to zero on a LEVEL=18 card: at VG=4.5 V and
 /// VD=10 V the device draws Xyce 7.10's 0.88322517738 A, where the
 /// constructor's 0.1 and 0.01 ohm left it at 0.84372 A.
@@ -1549,6 +1594,28 @@ fn xyce_level18_series_resistances_default_to_zero_as_xyce_does() {
         (current / expected - 1.0).abs() < 1e-8,
         "{current:.12e} vs Xyce {expected:.12e}"
     );
+}
+
+#[test]
+fn xyce_level18_uses_both_diffusion_areas_or_falls_back_to_is() {
+    // XyceNF 7.10.0. The default 80 mΩ drift arm makes the drain
+    // junction voltage slightly different from the source's.
+    for (temp, areas, vd, vb) in [
+        (27, "AD=1p AS=3p", 1.485349072722e-3, -5.961916222488e-3),
+        (65, "AD=1p AS=3p", 2.87150087587e-2, -1.21929061150e-1),
+        (27, "AD=1p AS=0", 7.46077307707e-6, -1.49217183267e-5),
+    ] {
+        let deck = xyce_level18_bare_deck(
+            0.0,
+            0.0,
+            Some(0.5),
+            &format!("M=3 TEMP={temp} {areas}"),
+            "IS=1e-14 JS=2",
+        );
+        let [drain, bulk] = xyce_level18_currents(&deck, ["vd", "vb"]);
+        assert!((drain / vd - 1.0).abs() < 1e-6, "{temp}: {drain} vs {vd}");
+        assert!((bulk / vb - 1.0).abs() < 1e-6, "{temp}: {bulk} vs {vb}");
+    }
 }
 
 /// Xyce loads a LEVEL=18 card's bulk-source and bulk-drain junctions

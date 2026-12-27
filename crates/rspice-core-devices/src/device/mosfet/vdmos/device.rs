@@ -279,6 +279,8 @@ pub struct Vdmos {
     /// Xyce LEVEL=18's bulk-junction emission factor N2, which multiplies
     /// the junction voltage over Vt.
     xyce_bulk_n2: Value,
+    /// LEVEL=18 bulk saturation current per unit diffusion area (A/m²).
+    xyce_bulk_js: Value,
     /// Instance M. Xyce LEVEL=18 scales its bulk junctions and GMIN but not D1.
     parallel: Value,
     flicker_per_channel: bool,
@@ -565,6 +567,7 @@ impl Vdmos {
             xyce_drift_param_a: 0.08,
             xyce_drift_param_b: 0.013,
             xyce_bulk_n2: 1.0,
+            xyce_bulk_js: 0.0,
             parallel: 1.0,
             flicker_per_channel: true,
             phi: 0.6,
@@ -785,6 +788,7 @@ impl Vdmos {
             if let Some(&v) = params.get("N2") {
                 self.xyce_bulk_n2 = v;
             }
+            self.xyce_bulk_js = params.get("JS").copied().unwrap_or(0.0);
         } else {
             // A `.model ... VDMOS` card takes its dialect's documented defaults
             // for omitted parameters rather than the convenience values used
@@ -1269,14 +1273,23 @@ impl Vdmos {
             })
         }
 
+        // Xyce's L0 and W0 default to DeviceOptions::defl and defw.
+        let default_size = if self.xyce_level18 { 1.0e-4 } else { 0.0 };
+        let l0 = model_params.get("L0").copied().unwrap_or(default_size);
+        let w0 = model_params.get("W0").copied().unwrap_or(default_size);
+        let fallback = |size| {
+            if self.xyce_level18 || size > 0.0 {
+                size
+            } else {
+                1.0
+            }
+        };
         let width = instance_value(instance_params, "W")
             .or_else(|| instance_value(instance_params, "WIDTH"))
-            .or_else(|| model_params.get("W0").copied().filter(|v| *v > 0.0))
-            .unwrap_or(1.0);
+            .unwrap_or(fallback(w0));
         let length = instance_value(instance_params, "L")
             .or_else(|| instance_value(instance_params, "LENGTH"))
-            .or_else(|| model_params.get("L0").copied().filter(|v| *v > 0.0))
-            .unwrap_or(1.0);
+            .unwrap_or(fallback(l0));
         let multiplier = instance_value(instance_params, "M")
             .or_else(|| instance_value(instance_params, "MULT"))
             .or_else(|| instance_value(instance_params, "PARALLEL"))
@@ -1299,15 +1312,17 @@ impl Vdmos {
         );
 
         let lateral_diffusion = model_params.get("LD").copied().unwrap_or(0.0);
-        let effective_length = (length - 2.0 * lateral_diffusion).max(1.0e-12);
-        if width.is_finite() && width > 0.0 {
+        let raw_length = length - 2.0 * lateral_diffusion;
+        let effective_length = raw_length.max(1.0e-12);
+        if self.xyce_level18 || (width.is_finite() && width > 0.0) {
             self.xyce_width = width * multiplier;
         }
-        if effective_length.is_finite() && effective_length > 0.0 {
+        if self.xyce_level18 {
+            // Expose the unclamped length for the builder's domain check.
+            self.xyce_length = raw_length;
+        } else if effective_length.is_finite() {
             self.xyce_length = effective_length;
         }
-        let l0 = model_params.get("L0").copied().unwrap_or(0.0);
-        let w0 = model_params.get("W0").copied().unwrap_or(0.0);
         let gammas0 = model_params
             .get("GAMMAS0")
             .copied()
@@ -1322,12 +1337,14 @@ impl Vdmos {
         let wgammas = model_params.get("WGAMMAS").copied().unwrap_or(0.0);
         let lgammal = model_params.get("LGAMMAL").copied().unwrap_or(0.0);
         let wgammal = model_params.get("WGAMMAL").copied().unwrap_or(0.0);
-        self.xyce_gammas = gammas0
-            + lgammas * (1.0 - l0 / effective_length)
-            + wgammas * (1.0 - w0 / width.max(1.0e-12));
-        self.xyce_gammal = gammal0
-            + lgammal * (1.0 - l0 / effective_length)
-            + wgammal * (1.0 - w0 / width.max(1.0e-12));
+        // N_DEV_VDMOS.C uses drawn L and the full parallel width here.
+        let (dl, dw) = if self.xyce_level18 {
+            (1.0 - l0 / length, 1.0 - w0 / self.xyce_width)
+        } else {
+            (1.0 - l0 / effective_length, 1.0 - w0 / width.max(1.0e-12))
+        };
+        self.xyce_gammas = gammas0 + lgammas * dl + wgammas * dw;
+        self.xyce_gammal = gammal0 + lgammal * dl + wgammal * dw;
 
         if self.xyce_level18 && !model_params.contains_key("KP") {
             let mobility_cm2 = model_params
@@ -1384,8 +1401,23 @@ impl Vdmos {
             // numberParallel/RD`, `sourceCond`, `gateCond` alike). Xyce
             // leaves its body diode, drift resistance and RDS shunt per
             // device.
-            self.rd /= multiplier;
-            self.rs /= multiplier;
+            // N_DEV_VDMOS.C::processParams uses RSH only for the external
+            // series branches. UCCM retains the model's own RD and RS.
+            let series = |resistance: Value, squares: &str| {
+                if self.xyce_level18
+                    && resistance == 0.0
+                    && let Some(&sheet) = model_params.get("RSH")
+                {
+                    let count = instance_value(instance_params, squares).unwrap_or(1.0);
+                    rspice_veriloga_runtime::arithmetic::product_ratio(
+                        sheet, count, multiplier, 1.0,
+                    )
+                } else {
+                    resistance / multiplier
+                }
+            };
+            self.rd = series(self.rd, "NRD");
+            self.rs = series(self.rs, "NRS");
             self.rg /= multiplier;
             self.is *= multiplier;
             self.source_area = source_area * multiplier;
@@ -1602,16 +1634,27 @@ impl Vdmos {
         vt * arg.ln()
     }
 
+    /// Xyce uses JS only when *both* areas are given. The areas and IS
+    /// already include M, while D1 is independent of the bulk junctions.
+    fn xyce_bulk_reference_current(&self, area: Value) -> Value {
+        if self.xyce_bulk_js > 0.0 && self.source_area > 0.0 && self.drain_area > 0.0 {
+            self.xyce_bulk_js * area
+        } else {
+            self.is
+        }
+    }
+
     /// Xyce LEVEL=18's bulk saturation current at the device temperature:
     /// `IS*exp(-Eg(T)/Vt + Eg(TNOM)/Vt(TNOM))` with the silicon gap
     /// `1.16 - 7.02e-4*T^2/(T+1108)` (N_DEV_VDMOS.C, `tSatCur`).
-    fn xyce_level18_bulk_saturation_current(&self) -> Value {
+    fn xyce_level18_bulk_saturation_current(&self, area: Value) -> Value {
         let gap = |t: Value| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
         let temperature = self.d1_temperature_kelvin.max(1.0e-12);
         let nominal = self.d1_tnom_kelvin.max(1.0e-12);
         let vt = self.physical_constants.thermal_voltage(temperature);
         let vt_nominal = self.physical_constants.thermal_voltage(nominal);
-        self.is * (gap(nominal) / vt_nominal - gap(temperature) / vt).exp()
+        self.xyce_bulk_reference_current(area)
+            * (gap(nominal) / vt_nominal - gap(temperature) / vt).exp()
     }
 
     /// Xyce LEVEL=18's bulk-source and bulk-drain junctions (N_DEV_VDMOS.C,
@@ -1619,9 +1662,9 @@ impl Vdmos {
     /// `M*IS*(exp(N2*V/Vt) - 1)` with GMIN in the conductance alone, the
     /// exponent held at 100. `v` is the polarity-normalized bulk voltage;
     /// the instance setup has already scaled IS by M.
-    fn xyce_level18_bulk_junction(&self, v: Value) -> (Value, Value) {
+    fn xyce_level18_bulk_junction(&self, v: Value, area: Value) -> (Value, Value) {
         let vt = self.body_junction_thermal_voltage();
-        let isat = self.xyce_level18_bulk_saturation_current();
+        let isat = self.xyce_level18_bulk_saturation_current(area);
         let gmin = self.parallel * self.junction_gmin;
         let n2 = self.xyce_bulk_n2;
         if v <= 0.0 {
@@ -1650,15 +1693,23 @@ impl Vdmos {
         }
         let b = self.bulk;
         let p = self.polarity();
-        let branch = |node: NodeId, v: Value| {
+        let branch = |node: NodeId, v: Value, area: Value| {
             (node != b).then(|| {
-                let (current, conductance) = self.xyce_level18_bulk_junction(p * v);
+                let (current, conductance) = self.xyce_level18_bulk_junction(p * v, area);
                 (b, node, p * current, conductance, v)
             })
         };
         [
-            branch(self.source_int.unwrap_or(self.source), eval_vbs),
-            branch(self.drain_int.unwrap_or(self.drain), eval_vbs - eval_vds),
+            branch(
+                self.source_int.unwrap_or(self.source),
+                eval_vbs,
+                self.source_area,
+            ),
+            branch(
+                self.drain_int.unwrap_or(self.drain),
+                eval_vbs - eval_vds,
+                self.drain_area,
+            ),
         ]
     }
 
@@ -1675,15 +1726,16 @@ impl Vdmos {
             Self::follows_tangent(criteria, (old, law(old)), (new, law(new).0))
         };
         let p = self.polarity();
-        let bulk = |v| self.xyce_level18_bulk_junction(v);
+        let bs = |v| self.xyce_level18_bulk_junction(v, self.source_area);
+        let bd = |v| self.xyce_level18_bulk_junction(v, self.drain_area);
         let conduction = self.body_conduction();
         let d1 = |v| conduction.at(v);
         let vbd = |vbs: Value, vds: Value| p * (vbs - vds);
         (!self.d1_current_enabled || agrees(&d1, self.d1_vd_prev, self.d1_vd))
             && (!self.xyce_level18
-                || agrees(&bulk, p * self.eval_vbs_prev, p * self.eval_vbs)
+                || agrees(&bs, p * self.eval_vbs_prev, p * self.eval_vbs)
                     && agrees(
-                        &bulk,
+                        &bd,
                         vbd(self.eval_vbs_prev, self.eval_vds_prev),
                         vbd(self.eval_vbs, self.eval_vds),
                     ))
@@ -1691,12 +1743,12 @@ impl Vdmos {
 
     #[inline]
     fn source_body_vcrit(&self) -> Value {
-        self.body_junction_vcrit(self.is.max(0.0))
+        self.body_junction_vcrit(self.xyce_bulk_reference_current(self.source_area) / self.parallel)
     }
 
     #[inline]
     fn drain_body_vcrit(&self) -> Value {
-        self.body_junction_vcrit(self.is.max(0.0))
+        self.body_junction_vcrit(self.xyce_bulk_reference_current(self.drain_area) / self.parallel)
     }
 
     #[inline]
