@@ -10757,6 +10757,20 @@ impl Engine {
                     &solution
                 });
             }
+            if t == 0. && uic_requested {
+                // The reported initial current can be finite even if R*I
+                // overflows. Voltage projection uses zero drop in that case.
+                // Match it in the Newton guess only, never in accepted history.
+                let r = &circuit.resistor_branches;
+                for (&branch, &resistance) in r.branch_indices.iter().zip(&r.resistances) {
+                    if branch != 0 {
+                        let current = &mut new_solution[num_nodes + branch - 1];
+                        if (resistance * *current).is_infinite() {
+                            *current = 0.;
+                        }
+                    }
+                }
+            }
             if let Some(load) = network_load.as_ref() {
                 circuit.enforce_ideal_voltage_constraint_values(
                     &mut new_solution,
