@@ -2354,6 +2354,24 @@ fn bsim_diffusion_resistors_validate_the_scaled_path() {
             );
         }
     }
+    // ACM=1 also adds (LD / W) RD and RDC before scaling by M.
+    for (model, instance, expected) in [
+        (
+            "RSH=20 LD=1u RD=1e308 RDC=1e307",
+            "NRD=1e308 M=1e307",
+            202.0,
+        ),
+        ("RSH=1e308 RDC=1e308", "NRD=1 M=1e308", 2.0),
+        ("RSH=1e-310 RDC=1e-310", "NRD=1 M=1e-310", 2.0),
+    ] {
+        let net = Netlist::parse(&format!(
+            "* scaled ACM\nVd d 0 1\nVg g 0 1\nM1 d g 0 0 mx W=10u L=1u {instance}\n\
+             .model mx NMOS(level=49 ACM=1 {model})\n.end\n"
+        ))
+        .unwrap();
+        let circuit = engine.build_circuit(&net).unwrap();
+        assert!((circuit.resistor_storage().conductances[0] * expected - 1.0).abs() < 1e-13);
+    }
 }
 
 #[test]

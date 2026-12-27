@@ -1,6 +1,7 @@
 //! Advanced native MOS-family builders used by circuit construction.
 
 use super::*;
+use crate::numerics::scaled_product::ScaledProduct;
 
 /// Everything a device builder needs about the model card behind an element:
 /// which model to look up, its resolved numeric parameters, the instance
@@ -62,8 +63,8 @@ impl BsimTemperature {
     }
 }
 
-/// Preserve the usual product/division order unless its intermediate overflows
-/// or loses precision. Either division order can rescue a finite final R and G.
+/// Preserve ordinary model arithmetic. Keep an extended binary exponent
+/// if a sheet product overflows or loses precision before division by M.
 pub(super) fn scaled_mos_series_resistance(
     resistance: Value,
     scale: Value,
@@ -72,21 +73,22 @@ pub(super) fn scaled_mos_series_resistance(
     if resistance == 0.0 || scale == 0.0 {
         return Some(0.0);
     }
-    if !resistance.is_finite() || !scale.is_finite() {
-        return None;
-    }
-    let valid = |r: Value| r.is_finite() && r > 0.0 && r.recip().is_finite();
     let product = resistance * scale;
-    let mut resolved = product / multiplicity;
-    if !product.is_normal() || !valid(resolved) {
-        let large = resistance.max(scale);
-        let small = resistance.min(scale);
-        resolved = (large / multiplicity) * small;
-        if !valid(resolved) {
-            resolved = (small / multiplicity) * large;
-        }
+    if product.is_normal() {
+        return checked_resistance(product / multiplicity);
     }
-    valid(resolved).then_some(resolved)
+    scaled_resistance(
+        ScaledProduct::ONE.multiply(resistance).multiply(scale),
+        multiplicity,
+    )
+}
+
+fn checked_resistance(r: Value) -> Option<Value> {
+    (r.is_finite() && r > 0.0 && r.recip().is_finite()).then_some(r)
+}
+
+fn scaled_resistance(product: ScaledProduct, multiplier: Value) -> Option<Value> {
+    checked_resistance(product.without_factor(multiplier).value())
 }
 
 fn bsim_sheet_resistance(sheet: Value, squares: Value, multiplier: Value) -> Option<Value> {
@@ -879,8 +881,47 @@ impl Engine {
             [geom.drain_squares, geom.source_squares]
                 .map(|n| bsim_sheet_resistance(core.model.sheet_resistance, n, multiplier))
         } else {
-            [core.inst.drain_conductance, core.inst.source_conductance]
-                .map(|g| bsim_fixed_resistance(g, multiplier))
+            let m = &core.model;
+            let lead = |squares: Value, diffusion: Value, contact: Value, g: Value| {
+                let sheet = m.sheet_resistance;
+                let has_sheet = sheet > 0.0 && squares > 0.0;
+                let has_extension = diffusion > 0.0 && m.ld + m.ldif > 0.0;
+                if g == 0.0 && !has_sheet && !has_extension && contact <= 0.0 {
+                    return Some(0.0);
+                }
+                if g.is_normal() && (!has_sheet || (sheet * squares).is_normal()) {
+                    return bsim_fixed_resistance(g, multiplier);
+                }
+                // ACM=1 includes a diffusion term and a contact. If any raw
+                // term or sum was unrepresentable, retain all three until / M.
+                let width = geom.w * m.wmlt + m.xw;
+                let one = ScaledProduct::ONE;
+                let channel = one
+                    .multiply(m.ld)
+                    .add_scaled(one.multiply(m.ldif))
+                    .multiply(diffusion)
+                    .without_factor(width);
+                let total = one
+                    .multiply(sheet)
+                    .multiply(squares)
+                    .add_scaled(channel)
+                    .add_scaled(one.multiply(contact));
+                if total.value() <= 0.0
+                    && (sheet < 0.0 || squares < 0.0 || diffusion < 0.0 || contact < 0.0)
+                {
+                    return Some(0.0);
+                }
+                scaled_resistance(total, multiplier)
+            };
+            [
+                lead(geom.drain_squares, m.rd, m.rdc, core.inst.drain_conductance),
+                lead(
+                    geom.source_squares,
+                    m.rs,
+                    m.rsc,
+                    core.inst.source_conductance,
+                ),
+            ]
         };
         let [drain, source] = temperature.diffusion_nodes(
             circuit,
