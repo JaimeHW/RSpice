@@ -1289,23 +1289,40 @@ fn run_recorded_deck(
     if let Some(mode) = requested_mode_name(args).filter(|mode| *mode != "--corners") {
         ctx.checks.borrow_mut().supersede(mode);
     }
-    let requested_mode = match run_requested_mode(&ctx) {
-        Ok(outcome) => outcome.ran(),
-        Err(error) => {
+    // ModelFinished before the first result is normal control flow. Preserve
+    // the reason for skipped outputs without serializing it as a run failure.
+    let mut model_end = None;
+    let mut conclude = |error: Option<CliError>| -> Result<(), CliError> {
+        if let Some(error) = error {
             if is_run_setup_or_output_error(&error) {
                 return Err(error);
             }
-            simulation_error_details = Some(error.details());
-            simulation_error = Some(simulation_error_message(&error));
-            // The requested mode supersedes the deck even when it fails.
-            // Retain the failure for reporting without falling back to cards.
-            true
+            if matches!(
+                error,
+                CliError::CoreSimulationError {
+                    source: rspice_core::SimulationError::ModelFinished(_),
+                    ..
+                }
+            ) {
+                model_end = Some(simulation_error_message(&error));
+            } else {
+                simulation_error_details = Some(error.details());
+                simulation_error = Some(simulation_error_message(&error));
+            }
         }
-    };
-
-    if requested_mode {
         ctx.finish_checks(simulation_error.clone());
-        ctx.checks.borrow_mut().capture_hdl(&hdl_console);
+        let mut checks = ctx.checks.borrow_mut();
+        if let Some(reason) = &model_end {
+            checks.ended_before_result(reason);
+        }
+        checks.capture_hdl(&hdl_console);
+        Ok(())
+    };
+    let requested = run_requested_mode(&ctx);
+    // A requested mode supersedes authored cards even when it fails.
+    let requested_mode = requested.as_ref().map_or(true, |outcome| outcome.ran());
+    if requested_mode {
+        conclude(requested.err())?;
     } else {
         let mut ran_analysis = false;
         for (idx, analysis) in analyses.iter().copied().enumerate() {
@@ -1337,19 +1354,14 @@ fn run_recorded_deck(
                 naming::analysis_output_tag(analysis).unwrap_or("other"),
                 || ctx.run_analysis(analysis),
             );
-            ctx.finish_checks(ran.as_ref().err().map(simulation_error_message));
-            ctx.checks.borrow_mut().capture_hdl(&hdl_console);
-            if let Err(e) = ran {
-                if is_run_setup_or_output_error(&e) {
-                    return Err(e);
-                }
-                simulation_error_details = Some(e.details());
-                simulation_error = Some(simulation_error_message(&e));
+            let stopped = ran.is_err();
+            conclude(ran.err())?;
+            if stopped {
                 break;
             }
         }
 
-        if !ran_analysis && simulation_error.is_none() {
+        if !ran_analysis {
             if !quiet {
                 crate::console::line(format_args!(
                     "No analysis commands - running default DC OP..."
@@ -1358,38 +1370,19 @@ fn run_recorded_deck(
             let ran = crate::timings::analysis(args.phase_timings.as_deref(), "op", || {
                 basic::run_dc_op(&ctx)
             });
-            ctx.finish_checks(ran.as_ref().err().map(simulation_error_message));
-            ctx.checks.borrow_mut().capture_hdl(&hdl_console);
-            if let Err(e) = ran {
-                if is_run_setup_or_output_error(&e) {
-                    return Err(e);
-                }
-                simulation_error_details = Some(e.details());
-                simulation_error = Some(simulation_error_message(&e));
-            }
+            conclude(ran.err())?;
         }
     }
 
     ctx.checks.borrow_mut().finish_hdl(&hdl_console);
     let fatal = hdl_console.fatals() > 0;
-    if fatal {
-        // Only this design's early stop is an HDL verification failure.
-        // Retain unrelated simulation errors, including a sibling's failures.
-        if simulation_error_details
-            .as_ref()
-            .is_some_and(|details| details.category == "model_control")
-        {
-            simulation_error = None;
-            simulation_error_details = None;
-        }
-    }
     let stopped = if fatal {
         Some("design reported $fatal")
     } else {
-        simulation_error.as_deref()
+        simulation_error.as_deref().or(model_end.as_deref())
     };
     ctx.checks.borrow_mut().close(stopped);
-    if fatal {
+    if fatal || model_end.is_some() {
         ctx.release_unrun_namespaces();
     }
     ctx.record_unevaluated_measurements()?;

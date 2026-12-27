@@ -185,6 +185,18 @@ impl RunChecks {
         self.missing.extend(missing);
     }
 
+    /// The solver accepted a model termination before producing a dataset.
+    /// Keep any failed measurement or assertion recorded during finalization.
+    pub fn ended_before_result(&mut self, reason: &str) {
+        if let Some(index) = self.next.checked_sub(1)
+            && let Some(item) = self.analyses.get_mut(index)
+            && item.status == Status::Completed
+        {
+            item.status = Status::Skipped;
+            item.reason = Some(reason.to_owned());
+        }
+    }
+
     /// Take only this analysis's messages, including errors emitted before
     /// the solver produced its first point. The cap on diagnostic retention
     /// must never cap the failure count.

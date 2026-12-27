@@ -9,6 +9,51 @@ use common::test_dir;
 use std::process::Command;
 
 #[test]
+fn bias_finish_skips_frequency_results_without_an_internal_error() {
+    let directory = test_dir("frequency_bias_finish");
+    let root = directory.path();
+    for digital in ["", "integer d; initial d=0;"] {
+        std::fs::write(
+            root.join("early.va"),
+            format!(
+                "`timescale 1ns/1ps\nmodule early(p); inout p; electrical p;\n\
+             {digital}\nanalog begin @(initial_step) $finish(1); I(p)<+V(p)*1m; end endmodule"
+            ),
+        )
+        .unwrap();
+        for analysis in [".ac lin 3 1k 3k", ".noise V(out) V1 lin 3 1k 3k"] {
+            std::fs::write(
+                root.join("early.cir"),
+                format!(
+                    "* finish at bias\n.va \"early.va\" early\nV1 in 0 dc 0 ac 1\n\
+                 R1 in out 1k\nX1 out early\n{analysis}\n.end\n"
+                ),
+            )
+            .unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+                .current_dir(root)
+                .args([
+                    "--isolated",
+                    "-q",
+                    "run",
+                    "early.cir",
+                    "--no-store",
+                    "-o",
+                    "early.csv",
+                    "-f",
+                    "csv",
+                ])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{analysis}: {stderr}");
+            assert!(stderr.contains("finished by $finish"), "{stderr}");
+            assert!(!root.join("early.csv").exists());
+        }
+    }
+}
+
+#[test]
 fn accepted_frequency_finish_publishes_the_completed_prefix() {
     let directory = test_dir("frequency_finish");
     let model = directory.path().join("finish.va");
