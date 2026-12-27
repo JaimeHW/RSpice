@@ -1468,6 +1468,125 @@ pub fn operator_operands(arena: &ExprArena, node: &Node) -> Vec<NodeId> {
     operands
 }
 
+/// Reuse references to the same arithmetic node within one program.
+/// Repeated differentiation of a variable exponent otherwise turns a
+/// small graph into tens of thousands of bytecode instructions per lane.
+/// A value becomes available only after its first ordinary evaluation.
+/// Leaving a conditional arm removes all definitions made inside that arm.
+#[derive(Default)]
+pub(crate) struct ArithmeticSharing {
+    repeated: rustc_hash::FxHashMap<NodeId, Option<usize>>,
+    live: Vec<NodeId>,
+    next: usize,
+}
+
+impl ArithmeticSharing {
+    pub(crate) fn lookup(&self, id: NodeId) -> Option<usize> {
+        self.repeated.get(&id).copied().flatten()
+    }
+
+    #[cfg(any(feature = "native", feature = "wasm-jit"))]
+    pub(crate) fn distance(&self, id: NodeId) -> Option<usize> {
+        self.lookup(id).map(|slot| self.next - slot)
+    }
+
+    pub(crate) fn remember(&mut self, id: NodeId) -> Option<usize> {
+        let slot = self.repeated.get_mut(&id)?;
+        let saved = self.next;
+        *slot = Some(saved);
+        self.next += 1;
+        self.live.push(id);
+        Some(saved)
+    }
+
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.live.len()
+    }
+
+    pub(crate) fn restore(&mut self, mark: usize) {
+        for id in self.live.drain(mark..) {
+            *self.repeated.get_mut(&id).unwrap() = None;
+        }
+    }
+
+    pub(crate) fn prepare(arena: &ExprArena, root: NodeId) -> Option<Self> {
+        // Skip small programs before allocating either table. The first
+        // walk is bounded even when the input graph has deep fanout.
+        if !matches!(
+            arena.node(root),
+            Node::Binary(..)
+                | Node::Unary(..)
+                | Node::Conditional(..)
+                | Node::Call { .. }
+                | Node::CallSpilled { .. }
+                | Node::FreezeDerivative(_)
+        ) {
+            return None;
+        }
+        let mut pending = vec![root];
+        for _ in 0..64 {
+            let id = pending.pop()?;
+            for_each_child(arena, arena.node(id), &mut |child| pending.push(child));
+        }
+        if pending.is_empty() {
+            return None;
+        }
+        // Reject the whole program if any operand could change state,
+        // allocate a site, call out to a host, or depend on a mutable read.
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut shared = Self::default();
+        pending.clear();
+        pending.push(root);
+        while let Some(id) = pending.pop() {
+            let node = arena.node(id);
+            match *node {
+                Node::Const(_)
+                | Node::Var(_)
+                | Node::Param(_)
+                | Node::ParamGiven(_)
+                | Node::Voltage(..)
+                | Node::Temperature
+                | Node::Vt
+                | Node::VtPerKelvin
+                | Node::Mfactor
+                | Node::Time => continue,
+                Node::Binary(
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Pow
+                    | BinaryOp::Gt
+                    | BinaryOp::Lt
+                    | BinaryOp::Ge
+                    | BinaryOp::Le
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Mod
+                    | BinaryOp::And
+                    | BinaryOp::Or,
+                    ..,
+                )
+                | Node::FreezeDerivative(_)
+                | Node::Unary(
+                    IrUnaryOp::Neg | IrUnaryOp::Not | IrUnaryOp::Pos | IrUnaryOp::ToReal,
+                    _,
+                )
+                | Node::Call { .. }
+                | Node::CallSpilled { .. }
+                | Node::Conditional(..) => {}
+                _ => return None,
+            }
+            if !seen.insert(id) {
+                shared.repeated.insert(id, None);
+                continue;
+            }
+            for_each_child(arena, node, &mut |child| pending.push(child));
+        }
+        (!shared.repeated.is_empty()).then_some(shared)
+    }
+}
+
 /// Walk the tree rooted at `id` in preorder, node before children.
 ///
 /// A shared subtree is visited once per path, which is what makes the
