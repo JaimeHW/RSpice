@@ -388,7 +388,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 185];
+pub(crate) type CanonicalModelValues = [f64; 172];
 pub struct Instance {
 	pub nodes: [usize; 26],
 	pub branches: [usize; 0],
@@ -408,7 +408,7 @@ pub struct Instance {
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 153]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 331]>,
+	pub(crate) canonical_staged: Box<[f64; 308]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,
@@ -917,6 +917,7 @@ impl Instance {
 	}
 
 	fn prepare_parameters(params: &mut Parameters, model_params: &mut Parameters, param_given: &mut [bool; Self::PARAMETER_COUNT], model_param_given: &mut [bool; Self::PARAMETER_COUNT], assignments: &[GeneratedParameterAssignment<'_>]) -> Result<(), String> {
+		let mut overrides = rspice_veriloga_runtime::ParameterOverrideNames::default();
 		for assignment in assignments {
 			let lower = assignment.name.to_ascii_lowercase();
 			let Some(index) = parameter_index_for_name(lower.as_str()) else {
@@ -927,6 +928,10 @@ impl Instance {
 			validate_parameter_scalar_metadata(index, value)?;
 			let is_model = PARAMETER_MODEL_FLAGS[index];
 			let is_dual_scope = PARAMETER_DUAL_SCOPE_FLAGS[index];
+			if assignments.len() > 1 && matches!(index, 0) {
+				let model_storage = is_model || assignment.origin == GeneratedParameterOrigin::ModelCard;
+				overrides.record(index, model_storage, PARAMETER_DISPLAY_NAMES[index], assignment.name)?;
+			}
 			match assignment.origin {
 				GeneratedParameterOrigin::DeclaredScope if is_model => {
 					params.values[index] = value;

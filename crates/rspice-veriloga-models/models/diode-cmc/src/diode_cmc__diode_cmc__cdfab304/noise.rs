@@ -17,7 +17,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 971];
+		let mut prepared = [0.0; 960];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -66,15 +66,15 @@ impl Instance {
 	let CS=staged[226];let Ar=staged[50];let As=staged[51];let At=staged[183];let U=staged[182];
 	let BV=staged[43];let BW=staged[45];let BX=staged[46];let R=staged[181];
 	let K=230.25850929940458f64;let L=1e-100f64;let F=0.3333333333333333f64;let S=1e100f64;
-	let D9=staged[444]!=0.0;let EA=staged[445]!=0.0;let EB=staged[446]!=0.0;let CT=staged[188];
-	let N=4f64;let ED=staged[455]!=0.0;let D=parameters[85];let O=parameters[86];let BY=0.375f64;
-	let CV=staged[155];let CW=staged[159];let ET=staged[910]!=0.0;let CY=staged[162];
-	let CZ=staged[164];let Ef=staged[919]!=0.0;let G5=staged[922];let DC=staged[923]!=0.0;
-	let HC=staged[924]!=0.0;let HF=staged[925]!=0.0;let HY=staged[926]!=0.0;let HZ=staged[927]!=0.0;
-	let Hl=staged[929];let Hy=staged[932];let DS=staged[933]!=0.0;let H5=staged[934]!=0.0;
-	let H8=staged[935]!=0.0;let IR=staged[936]!=0.0;let IS=staged[937]!=0.0;let Ie=staged[939];
-	let Ir=staged[942];let Di=staged[943]!=0.0;let Iy=staged[944]!=0.0;let I1=staged[945]!=0.0;
-	let JK=staged[946]!=0.0;let JL=staged[947]!=0.0;let JX=staged[949];
+	let D9=staged[433]!=0.0;let EA=staged[434]!=0.0;let EB=staged[435]!=0.0;let CT=staged[188];
+	let N=4f64;let ED=staged[444]!=0.0;let D=parameters[85];let O=parameters[86];let BY=0.375f64;
+	let CV=staged[155];let CW=staged[159];let ET=staged[899]!=0.0;let CY=staged[162];
+	let CZ=staged[164];let Ef=staged[908]!=0.0;let G5=staged[911];let DC=staged[912]!=0.0;
+	let HC=staged[913]!=0.0;let HF=staged[914]!=0.0;let HY=staged[915]!=0.0;let HZ=staged[916]!=0.0;
+	let Hl=staged[918];let Hy=staged[921];let DS=staged[922]!=0.0;let H5=staged[923]!=0.0;
+	let H8=staged[924]!=0.0;let IR=staged[925]!=0.0;let IS=staged[926]!=0.0;let Ie=staged[928];
+	let Ir=staged[931];let Di=staged[932]!=0.0;let Iy=staged[933]!=0.0;let I1=staged[934]!=0.0;
+	let JK=staged[935]!=0.0;let JL=staged[936]!=0.0;let JX=staged[938];
 	let D2=CK>CG;
 	let D3=if D2{
 	CK

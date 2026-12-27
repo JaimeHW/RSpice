@@ -16,7 +16,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 678];
+		let mut prepared = [0.0; 661];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -60,16 +60,16 @@ impl Instance {
 	let Ak=0.43792457880372104f64;let Al=staged[32];let BB=parameters[53];let BC=parameters[54];
 	let BD=parameters[55];let BE=staged[33];let BF=staged[45];let BG=staged[57];let BH=staged[16];
 	let AK=staged[12];let Am=staged[165];let An=staged[175];let Ao=staged[185];let CE=parameters[6];
-	let CF=staged[348]!=0.0;let BI=staged[152];let I=230.25850929940458f64;let F=1e-100f64;
-	let E=0.3333333333333333f64;let AL=1e100f64;let CH=staged[354]!=0.0;let CI=staged[355]!=0.0;
-	let CJ=staged[356]!=0.0;let BJ=staged[156];let CK=staged[357]!=0.0;let Ap=0.375f64;
-	let Aq=parameters[10];let BK=staged[126];let BL=staged[130];let Cb=staged[637]!=0.0;
-	let BM=staged[133];let BN=staged[135];let Cn=staged[645]!=0.0;let C6=staged[647];
-	let BV=staged[648]!=0.0;let DD=staged[649]!=0.0;let DE=staged[650]!=0.0;let DW=staged[651]!=0.0;
-	let DX=staged[652]!=0.0;let Dj=staged[653]!=0.0;let Dy=staged[656];let Bj=staged[657]!=0.0;
-	let D5=staged[658]!=0.0;let D6=staged[659]!=0.0;let EO=staged[660]!=0.0;let EP=staged[661]!=0.0;
-	let Eb=staged[662]!=0.0;let Eq=staged[665];let B1=staged[666]!=0.0;let Ex=staged[667]!=0.0;
-	let E2=staged[668]!=0.0;let FN=staged[669]!=0.0;let FO=staged[670]!=0.0;let Fa=staged[671]!=0.0;
+	let CF=staged[331]!=0.0;let BI=staged[152];let I=230.25850929940458f64;let F=1e-100f64;
+	let E=0.3333333333333333f64;let AL=1e100f64;let CH=staged[337]!=0.0;let CI=staged[338]!=0.0;
+	let CJ=staged[339]!=0.0;let BJ=staged[156];let CK=staged[340]!=0.0;let Ap=0.375f64;
+	let Aq=parameters[10];let BK=staged[126];let BL=staged[130];let Cb=staged[620]!=0.0;
+	let BM=staged[133];let BN=staged[135];let Cn=staged[628]!=0.0;let C6=staged[630];
+	let BV=staged[631]!=0.0;let DD=staged[632]!=0.0;let DE=staged[633]!=0.0;let DW=staged[634]!=0.0;
+	let DX=staged[635]!=0.0;let Dj=staged[636]!=0.0;let Dy=staged[639];let Bj=staged[640]!=0.0;
+	let D5=staged[641]!=0.0;let D6=staged[642]!=0.0;let EO=staged[643]!=0.0;let EP=staged[644]!=0.0;
+	let Eb=staged[645]!=0.0;let Eq=staged[648];let B1=staged[649]!=0.0;let Ex=staged[650]!=0.0;
+	let E2=staged[651]!=0.0;let FN=staged[652]!=0.0;let FO=staged[653]!=0.0;let Fa=staged[654]!=0.0;
 	let CG=if CF{
 	CE
 	}else{

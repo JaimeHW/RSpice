@@ -36,7 +36,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 194];
+		let mut prepared = [0.0; 187];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -68,16 +68,16 @@ impl Instance {
 	let AX=staged[58];let AY=0.1f64;let Q=staged[25];let F=staged[23];let I=staged[24];
 	let AZ=staged[32];let R=4f64;let E=0.5f64;let Aa=staged[59];let AG=staged[44];let Ab=staged[43];
 	let BE=staged[45];let BF=staged[47];let J=staged[27];let BG=staged[78];let BH=staged[76];
-	let BI=staged[70];let AH=staged[26];let C9=staged[150]!=0.0;let Ac=staged[151]!=0.0;
-	let AI=staged[152]!=0.0;let AJ=node_potentials[5];let S=node_potentials[6];
+	let BI=staged[70];let AH=staged[26];let C9=staged[143]!=0.0;let Ac=staged[144]!=0.0;
+	let AI=staged[145]!=0.0;let AJ=node_potentials[5];let S=node_potentials[6];
 	let BJ=node_potentials[7];let BK=node_potentials[3];let Ae=node_potentials[4];
 	let BM=node_potentials[1];let Af=node_potentials[9];let BO=node_potentials[8];let C=400f64;
 	let Aq=100f64;let U=parameters[30];let Au=staged[30];let Av=staged[31];let Ay=staged[36];
-	let N=staged[42];let EL=staged[153]!=0.0;let Bw=0.010000000000000002f64;let EU=staged[154]!=0.0;
-	let AT=parameters[13];let B1=parameters[79];let Ei=staged[155]!=0.0;let Ej=staged[156]!=0.0;
-	let A6=parameters[3];let Ew=staged[157]!=0.0;let Ex=staged[158];let CB=0.010000000000000002f64;
+	let N=staged[42];let EL=staged[146]!=0.0;let Bw=0.010000000000000002f64;let EU=staged[147]!=0.0;
+	let AT=parameters[13];let B1=parameters[79];let Ei=staged[148]!=0.0;let Ej=staged[149]!=0.0;
+	let A6=parameters[3];let Ew=staged[150]!=0.0;let Ex=staged[151];let CB=0.010000000000000002f64;
 	let AU=parameters[20];let CM=parameters[22];let CS=staged[74];let A9=staged[75];
-	let FT=staged[160]!=0.0;
+	let FT=staged[153]!=0.0;
 	let O=parameters[71]*BB.va_powf((A-M));let BC=(D*(AW-A))+(M*(D-AW));
 	let C4=parameters[72]*BB.va_powf((A-BC));let C5=temperature+parameters[2];
 	let BD=C5+B;let C6=(BD/staged[0]).va_ln();
