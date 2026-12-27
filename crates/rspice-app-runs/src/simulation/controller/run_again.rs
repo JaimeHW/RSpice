@@ -247,12 +247,18 @@ impl SimulationController {
 
     /// Settle the run its tasks ran again in: it succeeded when every task
     /// has a result and every result succeeded, and it keeps which tasks ran
-    /// again and when. True when the reader stopped them, which puts the
-    /// run back as it was, whatever finished before the stop took.
-    pub(super) fn finish_filling(&mut self, model: &mut Model, run_sequence: Option<u64>) -> bool {
+    /// again and when. True when they were `stopped`, which puts the run
+    /// back as it was, whatever finished before the stop took.
+    pub(super) fn finish_filling(
+        &mut self,
+        model: &mut Model,
+        run_sequence: Option<u64>,
+        stopped: bool,
+    ) -> bool {
         let run = run_sequence.and_then(|run| model.simulation.retained.run_by_sequence(run));
         if self.filling.is_some()
-            && run.is_some_and(|run| run.lifecycle == SimulationRunLifecycle::Cancelling)
+            && (stopped
+                || run.is_some_and(|run| run.lifecycle == SimulationRunLifecycle::Cancelling))
         {
             return self.put_filled_run_back(model);
         }

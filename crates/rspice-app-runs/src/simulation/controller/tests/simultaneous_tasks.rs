@@ -452,6 +452,178 @@ fn a_run_whose_memory_holds_two_tasks_solves_at_most_two_at_once() {
     }
 }
 
+/// A result that waits for its turn is held in memory until then, so it
+/// counts against the memory the run started with: behind a slow first task,
+/// memory for three holds two more, solving or finished.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn finished_results_waiting_for_their_turn_count_against_the_memory() {
+    let mut state = deck_host(UNEVEN, 0);
+    let mut controller = SimulationController::new();
+    let task = task_peak_bytes(4);
+    pretend_machine_memory_here(MachineMemory {
+        installed_bytes: 64 << 30,
+        free_bytes: 3 * task + task / 2,
+    });
+    run_to_end(&mut state, &mut controller);
+    forget_machine_memory_here();
+
+    let record = &state.model.simulation.execution.started_tasks;
+    assert_eq!(record.len(), 6, "every task ran");
+    let first = record[0].finished.expect("the first task finished");
+    let beside_it = record[1..]
+        .iter()
+        .filter(|task| task.started < first)
+        .count();
+    assert!(beside_it <= 2, "{beside_it} tasks were held: {record:?}");
+}
+
+/// The run `state` holds, checked to hold its tasks' results in the tasks'
+/// order.
+fn stopped_run(state: &RunTestHost) -> &crate::state::SimulationRun {
+    let run = &state.model.simulation.retained.runs[0];
+    run.prepared_receipt()
+        .expect("the run was prepared")
+        .validate_result_prefix(run.analyses.iter().map(|analysis| &analysis.data))
+        .expect("the results are in the tasks' order");
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Aborted);
+    assert!(!run.success);
+    assert_eq!(
+        state
+            .model
+            .simulation
+            .execution
+            .ended
+            .map(|ended| ended.run),
+        Some(run.id),
+        "the stopped run is the last to have ended"
+    );
+    run
+}
+
+/// Stop keeps every task that had finished, in the tasks' order: one stopped
+/// before a finished one is noted in its place, and those after the last
+/// finished one are left out.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_keeps_the_tasks_that_had_finished_in_their_order() {
+    const MIXED: &str = "* quick tasks among endless ones
+        V1 in 0 DC 1 SIN(0 1 1k)
+        R1 in out 1k
+        C1 out 0 100n
+        R2 out 0 1k
+        .tran 10u 20
+        .op
+        .dc V1 0 1 0.05
+        .tran 10u 20
+        .ac dec 20 1 1meg
+        .tran 10u 20
+        .end
+";
+    if cores() < 3 {
+        return;
+    }
+    let mut state = deck_host(MIXED, 3);
+    let mut controller = SimulationController::new();
+    press_run(&mut state, &mut controller);
+    frames_until(&mut state, &mut controller, |state, _| {
+        let record = &state.model.simulation.execution.started_tasks;
+        record.len() == 6 && solving(state) == 3
+    });
+    state
+        .model
+        .simulation
+        .request_abort_active_run()
+        .expect("the run is stoppable");
+    frames_until(&mut state, &mut controller, |_, controller| {
+        !controller.has_active_batch()
+    });
+
+    let run = stopped_run(&state);
+    let kept: Vec<_> = run
+        .analyses
+        .iter()
+        .map(|analysis| (analysis.analysis_type, analysis.success))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (AnalysisType::Transient, false),
+            (AnalysisType::DcOp, true),
+            (AnalysisType::DcSweep, true),
+            (AnalysisType::Transient, false),
+            (AnalysisType::Ac, true),
+        ]
+    );
+    assert_eq!(
+        run.analyses[3].error_message.as_deref(),
+        Some("Stopped before it finished")
+    );
+}
+
+/// Stop pressed between a task's end and its result being kept, whether the
+/// result has not been read or is being converted, keeps that result and
+/// ends the run as stopped, because tasks were left. A run whose last task
+/// had finished has nothing to stop and completes.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_after_a_task_finished_keeps_it_and_ends_the_run_as_stopped() {
+    const THREE: &str = "* three quick tasks
+        V1 in 0 DC 1 AC 1
+        R1 in out 1k
+        R2 out 0 1k
+        .op
+        .dc V1 0 1 0.05
+        .ac dec 20 1 1meg
+        .end
+";
+    const ONE: &str = "* one task
+V1 in 0 DC 1
+R1 in 0 1k
+.op
+.end
+";
+    let export_io = MockExportWorkflowIo::default();
+    for (deck, converting) in [(THREE, false), (THREE, true), (ONE, false), (ONE, true)] {
+        let mut state = deck_host(deck, 1);
+        let mut controller = SimulationController::new();
+        press_run(&mut state, &mut controller);
+        frames_until(&mut state, &mut controller, |_, controller| {
+            controller.current_task_clock.is_some()
+        });
+        if controller.finishing.is_none() {
+            crate::simulation::controller::test_execution::wait_until_finished_unpolled(
+                &controller.runner,
+            );
+            if converting {
+                controller.update(&mut state, &export_io);
+            }
+        }
+        assert_eq!(controller.finishing.is_some(), converting);
+        state
+            .model
+            .simulation
+            .request_abort_active_run()
+            .expect("the run is stoppable");
+        frames_until(&mut state, &mut controller, |_, controller| {
+            !controller.has_active_batch()
+        });
+        let run = if deck == THREE {
+            stopped_run(&state)
+        } else {
+            let run = &state.model.simulation.retained.runs[0];
+            assert_eq!(run.lifecycle, SimulationRunLifecycle::Completed);
+            run
+        };
+        assert_eq!(run.analyses.len(), 1);
+        assert!(
+            run.analyses[0].success,
+            "{:?}",
+            run.analyses[0].error_message
+        );
+    }
+}
+
 /// Stop ends every task solving, the followed one and those started before
 /// their turn, and starts none of those still waiting.
 #[cfg(not(target_arch = "wasm32"))]

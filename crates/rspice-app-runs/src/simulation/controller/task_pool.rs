@@ -25,6 +25,10 @@ pub(super) enum PendingTask {
     Queued(AuthorizedTaskDispatch),
     /// Started before its turn, on a runner of its own.
     Started(Box<StartedEarly>),
+    /// Ended by Stop before it finished, with a finished task after it: a
+    /// run keeps its results in the order of its tasks without a gap, so at
+    /// its turn the run notes that it was stopped.
+    Stopped(Box<TaskTurn>),
 }
 
 impl PendingTask {
@@ -32,7 +36,7 @@ impl PendingTask {
     pub(super) const fn queued(&self) -> Option<&AuthorizedTaskDispatch> {
         match self {
             Self::Queued(task) => Some(task),
-            Self::Started(_) => None,
+            Self::Started(_) | Self::Stopped(_) => None,
         }
     }
 }
@@ -168,6 +172,9 @@ impl TaskTurn {
 pub(super) struct TaskPool {
     /// How many of the running run's tasks may solve at once.
     pub(super) width: usize,
+    /// How many of its tasks the memory free as the run started holds,
+    /// solving or finished and waiting for their turn.
+    pub(super) held: usize,
     /// Runners free to take a task.
     pub(super) idle: Vec<SimulationRunner>,
     /// Runners whose task was stopped, until their threads end.
@@ -215,15 +222,31 @@ impl TaskPool {
     }
 }
 
-/// How many tasks of a run may solve at once on this machine: one a core,
-/// no more than the reader's preference, and no more than the memory free as
-/// the run starts holds tasks of `task_bytes` each. At least one: a run the
-/// memory free cannot hold two tasks of runs them one at a time and still
-/// finishes. A browser runs one task at a time.
-pub(super) fn pool_width(preference: Option<usize>, task_bytes: u64) -> usize {
+/// How many tasks of `task_bytes` each the memory free now holds. A browser
+/// runs one task at a time.
+pub(super) fn tasks_memory_holds(task_bytes: u64) -> usize {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (preference, task_bytes);
+        let _ = task_bytes;
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        super::machine_memory().map_or(usize::MAX, |memory| {
+            usize::try_from(memory.free_bytes / task_bytes.max(1)).unwrap_or(usize::MAX)
+        })
+    }
+}
+
+/// How many tasks of a run may solve at once on this machine: one a core,
+/// no more than the reader's preference, and no more than the `held` the
+/// memory free as the run starts holds. At least one: a run the memory free
+/// cannot hold two tasks of runs them one at a time and still finishes. A
+/// browser runs one task at a time.
+pub(super) fn pool_width(preference: Option<usize>, held: usize) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (preference, held);
         1
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -233,13 +256,7 @@ pub(super) fn pool_width(preference: Option<usize>, task_bytes: u64) -> usize {
                 .max_parallel_tasks(),
         )
         .unwrap_or(usize::MAX);
-        let memory = super::machine_memory().map_or(usize::MAX, |memory| {
-            usize::try_from(memory.free_bytes / task_bytes.max(1)).unwrap_or(usize::MAX)
-        });
-        cores
-            .min(preference.unwrap_or(usize::MAX))
-            .min(memory)
-            .max(1)
+        cores.min(preference.unwrap_or(usize::MAX)).min(held).max(1)
     }
 }
 
@@ -252,7 +269,9 @@ impl SimulationController {
     /// linearized at a transient's state) until that result is kept; when it
     /// runs a Verilog-A or Verilog design, whose file writes are ordered
     /// across the run; and when it is a sweep's family, assembled from its
-    /// points' results at its turn.
+    /// points' results at its turn. A task that finished before its turn
+    /// holds its result until then, so it counts against the memory the run
+    /// started with as one solving does.
     pub(super) fn fill_pool(&mut self, state: &impl RunHost) {
         if self.pool.width <= 1
             || self.current_run_id.is_none()
@@ -263,20 +282,21 @@ impl SimulationController {
         // A task this frame finds ended is noted ended before another takes
         // its core, so no two clocks say more solved at once than did.
         self.note_finished_tasks();
-        let mut solving = usize::from(self.runner.is_running())
-            + self
-                .pending_analyses
-                .iter()
-                .filter(|task| match task {
-                    PendingTask::Started(early) => early
-                        .start
-                        .as_ref()
-                        .is_ok_and(|run| run.runner.is_running()),
-                    PendingTask::Queued(_) => false,
-                })
-                .count();
+        let mut solving = usize::from(self.runner.is_running());
+        let mut held = 1;
+        for task in &self.pending_analyses {
+            if let PendingTask::Started(early) = task
+                && let Ok(run) = &early.start
+            {
+                held += 1;
+                solving += usize::from(run.runner.is_running());
+            }
+        }
         let mut index = 0;
-        while solving < self.pool.width && index < self.pending_analyses.len() {
+        while solving < self.pool.width
+            && held < self.pool.held
+            && index < self.pending_analyses.len()
+        {
             let ready = self.pending_analyses[index]
                 .queued()
                 .is_some_and(|task| self.may_start_early(task));
@@ -291,6 +311,7 @@ impl SimulationController {
             self.pending_analyses
                 .insert(index, PendingTask::Started(Box::new(started)));
             solving += 1;
+            held += 1;
             index += 1;
         }
     }
@@ -394,6 +415,58 @@ impl SimulationController {
         }
     }
 
+    /// End the run on Stop: every task that has finished is kept, for the
+    /// run to take at its turn, and every other is stopped or never starts.
+    /// A sweep's family is kept where every point of it finished. A task
+    /// stopped before a kept one keeps its place, for the run to note.
+    pub(super) fn stop_unfinished_tasks(&mut self) {
+        let mut unfinished = std::collections::HashSet::new();
+        // A runner told to stop says its task was stopped even where the
+        // task had finished, so one that finished is not told.
+        if self.runner.is_running() {
+            self.runner.abort();
+            self.stopped_short = true;
+            unfinished.extend(self.running_task);
+        }
+        let mut kept = 0;
+        let mut tasks = VecDeque::with_capacity(self.pending_analyses.len());
+        for task in std::mem::take(&mut self.pending_analyses) {
+            let turn = match task {
+                PendingTask::Queued(task)
+                    if self.point_families.declares(task.instance_id())
+                        && !unfinished.contains(&task.authored_instance_id()) =>
+                {
+                    tasks.push_back(PendingTask::Queued(task));
+                    kept = tasks.len();
+                    continue;
+                }
+                PendingTask::Queued(task) => TaskTurn::of(&task),
+                PendingTask::Started(early) => match *early {
+                    StartedEarly {
+                        turn,
+                        start: Ok(mut run),
+                    } if run.runner.is_running() => {
+                        run.clock.finish();
+                        self.ended_tasks.push(run.clock.row());
+                        self.pool.stop(run.runner);
+                        turn
+                    }
+                    ended => {
+                        tasks.push_back(PendingTask::Started(Box::new(ended)));
+                        kept = tasks.len();
+                        continue;
+                    }
+                },
+                PendingTask::Stopped(turn) => *turn,
+            };
+            self.stopped_short = true;
+            unfinished.insert(turn.authored_instance_id);
+            tasks.push_back(PendingTask::Stopped(Box::new(turn)));
+        }
+        tasks.truncate(kept);
+        self.pending_analyses = tasks;
+    }
+
     /// Note the task followed until now among the run's ended tasks, as its
     /// turn passes or the run ends.
     pub(super) fn retire_followed_task(&mut self) {
@@ -412,7 +485,7 @@ impl SimulationController {
                     .start
                     .as_ref()
                     .is_ok_and(|run| run.runner.is_running()),
-                PendingTask::Queued(_) => false,
+                PendingTask::Queued(_) | PendingTask::Stopped(_) => false,
             })
     }
 
@@ -457,7 +530,7 @@ impl SimulationController {
                 .as_ref()
                 .ok()
                 .map(|run| run.clock.row_on(&run.runner)),
-            PendingTask::Queued(_) => None,
+            PendingTask::Queued(_) | PendingTask::Stopped(_) => None,
         });
         self.ended_tasks
             .iter()

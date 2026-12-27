@@ -1789,14 +1789,17 @@ fn sealing_an_aborted_run_declares_a_new_dataset_generation() {
         .dataset_content_digest()
         .to_string();
 
-    controller.seal_aborted_run(
+    let errors = controller.seal_failed_run(
         &mut state.model,
+        Some(run_sequence),
         Some(AnalysisResult::new(
             1,
             AnalysisType::Transient,
             "aborted TRAN",
         )),
+        Some(SimulationRunLifecycle::Aborted),
     );
+    assert_eq!(errors, Vec::<String>::new());
 
     assert!(!state.model.simulation.retained.runs[0].success);
     assert_eq!(

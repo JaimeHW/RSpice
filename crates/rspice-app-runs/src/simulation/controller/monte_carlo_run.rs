@@ -119,6 +119,7 @@ fn pending_trial(task: &task_pool::PendingTask) -> Option<u64> {
     trial_of(match task {
         task_pool::PendingTask::Queued(task) => task.pvt_point(),
         task_pool::PendingTask::Started(early) => early.turn.pvt_point.as_ref(),
+        task_pool::PendingTask::Stopped(turn) => turn.pvt_point.as_ref(),
     })
 }
 

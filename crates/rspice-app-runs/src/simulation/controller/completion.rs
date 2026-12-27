@@ -332,6 +332,7 @@ impl SimulationController {
             }
             Err(SimulationError::Aborted) => {
                 log::info!("Analysis aborted; retaining any accepted transient prefix");
+                self.stopped_short = true;
                 let partial = if self.live_transient.is_empty()
                     || !self.current_save_policy.retain_failure_diagnostics()
                 {
@@ -370,55 +371,21 @@ impl SimulationController {
                         )
                     })
                 };
-                let mut partial = partial.map(|mut analysis| {
+                let partial = partial.map(|mut analysis| {
                     self.materialize_current_saved_outputs(&mut analysis);
                     analysis
                 });
-                // A run whose tasks were running again in it is put back as
-                // it was; any other is sealed with what it kept.
-                if !self.put_filled_run_back(state.model_mut()) {
-                    self.seal_aborted_run(state.model_mut(), partial.take());
-                    if let Some(run_sequence) = self.current_run_id {
-                        super::run_lines::announce_run_end(state.model_mut(), run_sequence);
-                    }
+                // The finished tasks after this one are kept behind it, so
+                // it keeps its place in the run even with nothing to keep.
+                let kept = partial.or_else(|| self.stopped_in_its_place());
+                let errors =
+                    self.seal_failed_run(state.model_mut(), self.target_run_id(), kept, None);
+                self.report_seal_errors(state.model_mut(), errors);
+                if self.pending_analyses.is_empty() {
+                    self.finish_simulation_batch(state);
+                } else {
+                    self.start_next_analysis(state);
                 }
-                let aborted_run = self.current_run_id;
-                self.clear_pending_tasks();
-                self.successful_analysis_instances.clear();
-                self.execution_artifacts.clear();
-                self.point_families.clear();
-                self.cached_netlist = None;
-                self.current_config = None;
-                self.current_spec = None;
-                self.current_analysis_label = None;
-                self.current_spec_options = None;
-                self.current_execution_limits = None;
-                self.current_transient_checkpoint_error = None;
-                self.current_periodic_carrier_hz = None;
-                self.current_artifact_producer = None;
-                self.current_provenance = None;
-                self.current_config_digest = None;
-                self.current_op_effective_source_content_digest = None;
-                self.current_saved_output_contracts.clear();
-                self.current_save_policy =
-                    crate::simulation::execution::SavePolicy::RetainEngineProducedResults;
-                self.live_transient.clear();
-                self.retire_followed_task();
-                self.current_source_domain = AnalysisResultSourceDomain::SimulationPlan;
-                self.current_deck_outputs = Default::default();
-                self.current_run_id = None;
-                self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
-                self.current_analysis_idx = 0;
-                self.total_analyses = 0;
-                let execution = &mut state.model_mut().simulation.execution;
-                execution.active_execution = None;
-                execution.abort_request = None;
-                let manual_run = &mut state.runs_mut().manual_run;
-                manual_run.pending_manual_run_id = None;
-                manual_run.pending_run_buffer = None;
-                state.model_mut().simulation.execution.status = "Aborted".to_string();
-                self.complete_campaign_member(state, false);
-                self.complete_optimization_candidate(state, aborted_run);
             }
             Err(e) => {
                 let attribution = e.attribution().cloned();

@@ -369,6 +369,9 @@ pub struct SimulationController {
     /// The Monte Carlo run a Run press started, where it stops once its
     /// yield is known.
     active_monte_carlo: Option<monte_carlo_run::ActiveMonteCarlo>,
+    /// Whether Stop left tasks of the running run unfinished: the run ends
+    /// as stopped, whatever it kept.
+    stopped_short: bool,
 }
 
 impl Default for SimulationController {
@@ -390,6 +393,18 @@ fn task_result<'a>(
             .provenance()
             .is_some_and(|held| held.source_instance_id() == provenance.source_instance_id())
     })
+}
+
+/// What a run keeps in the place of a task Stop ended with nothing to keep,
+/// where a finished task follows it. It has no value for any of the test's
+/// outputs, so a specification does not count it as a point that failed.
+fn stopped_analysis(
+    analysis_type: AnalysisType,
+    label: String,
+    provenance: AnalysisResultProvenance,
+) -> AnalysisResult {
+    AnalysisResult::failed(1, analysis_type, label, "Stopped before it finished")
+        .with_provenance(provenance)
 }
 
 impl SimulationController {
@@ -458,6 +473,7 @@ impl SimulationController {
             active_campaign: None,
             active_optimization: None,
             active_monte_carlo: None,
+            stopped_short: false,
         }
     }
 
@@ -515,13 +531,17 @@ impl SimulationController {
                         format!("Cancellation was refused: {error}"),
                     );
                 } else {
-                    self.runner.abort();
-                    // Stop the batch from dispatching any additional task, and
-                    // every task started before its turn, but retain the
-                    // followed task's metadata until its runner returns its
-                    // abort acknowledgement. That acknowledgement is the
-                    // authority for the terminal lifecycle and duration.
-                    self.clear_pending_tasks();
+                    // Nothing more of the run starts, and every task that
+                    // has not finished ends. The followed task keeps its
+                    // metadata until its runner says it ended, and the tasks
+                    // that had finished follow it into the run; the run is
+                    // sealed after the last of them. Tasks running again in
+                    // a run leave it as it was, so none of them is kept.
+                    self.stop_unfinished_tasks();
+                    if self.filling.is_some() {
+                        self.clear_pending_tasks();
+                    }
+                    self.active_monte_carlo = None;
                     if let Some(campaign) = self.active_campaign.as_mut() {
                         campaign.pending.clear();
                         campaign.cancelled = true;
@@ -810,6 +830,7 @@ impl SimulationController {
             .expect("current simulation runs always allocate job identity");
 
         self.clear_pending_tasks();
+        self.stopped_short = false;
         self.successful_analysis_instances.clear();
         self.execution_artifacts.clear();
         self.current_source_domain = source_domain;
@@ -985,9 +1006,10 @@ impl SimulationController {
         self.keep_task_times(state.model_mut(), &started);
         self.ended_tasks.clear();
         self.clock_run = Some(run_id);
+        self.pool.held = task_pool::tasks_memory_holds(dispatch.task_memory_bytes());
         self.pool.width = task_pool::pool_width(
             state.model().preferences.simultaneous_tasks(),
-            dispatch.task_memory_bytes(),
+            self.pool.held,
         );
         self.runner.run_in_shared_pool(self.pool.width > 1);
         self.pending_analyses = dispatch
@@ -1127,6 +1149,7 @@ impl SimulationController {
         self.active_campaign = None;
         self.active_optimization = None;
         self.active_monte_carlo = None;
+        self.stopped_short = false;
     }
 
     fn start_manual_deck_simulation(&mut self, state: &mut impl RunHost) {
@@ -1173,10 +1196,10 @@ impl SimulationController {
         self.clear_live_preview();
         self.touchstone_export_policy = TouchstoneExportPolicy::disabled();
 
-        let mut skipped_blocked_task = false;
+        let mut skipped_task = false;
         let next = loop {
             let Some(candidate) = self.pending_analyses.pop_front() else {
-                if skipped_blocked_task {
+                if skipped_task {
                     self.finish_simulation_batch(state);
                 } else {
                     log::warn!("start_next_analysis called with empty queue");
@@ -1187,6 +1210,27 @@ impl SimulationController {
             let candidate = match candidate {
                 task_pool::PendingTask::Started(early) => break NextTask::Early(early),
                 task_pool::PendingTask::Queued(task) => task,
+                task_pool::PendingTask::Stopped(turn) => {
+                    skipped_task = true;
+                    self.current_analysis_idx += 1;
+                    let provenance = match self.provenance_of(&turn) {
+                        Ok(provenance) => provenance,
+                        Err(error) => {
+                            self.end_unidentified(state, &turn.label, &error);
+                            return;
+                        }
+                    };
+                    let stopped = stopped_analysis(
+                        self.spec_to_analysis_type(&turn.spec),
+                        turn.label,
+                        provenance,
+                    );
+                    let target_run_id = self.target_run_id();
+                    let errors =
+                        self.seal_failed_run(state.model_mut(), target_run_id, Some(stopped), None);
+                    self.report_seal_errors(state.model_mut(), errors);
+                    continue;
+                }
             };
             let unavailable_dependencies = candidate
                 .dependencies()
@@ -1198,7 +1242,7 @@ impl SimulationController {
                 break NextTask::Waiting(candidate);
             }
 
-            skipped_blocked_task = true;
+            skipped_task = true;
             self.current_analysis_idx += 1;
             let analysis_name = candidate.label().to_owned();
             // Named by the results the run retained for them, which a failed
@@ -1224,34 +1268,10 @@ impl SimulationController {
             let message = format!(
                 "Skipped {analysis_name}: it depends on {unavailable}, which did not complete"
             );
-            let provenance = match AnalysisResultProvenance::new_with_authored_source_domain(
-                self.current_source_domain,
-                candidate.instance_id(),
-                candidate.authored_instance_id(),
-                candidate.source_revision(),
-                candidate.snapshot_digest(),
-                candidate.dependencies().to_vec(),
-            )
-            .and_then(|provenance| {
-                provenance
-                    .with_pvt_point(candidate.pvt_point().cloned())
-                    .with_family_member(candidate.family_member().cloned())
-            }) {
+            let provenance = match self.provenance_of(&task_pool::TaskTurn::of(&candidate)) {
                 Ok(provenance) => provenance,
                 Err(error) => {
-                    self.run_line(
-                        state.model_mut(),
-                        LogSeverity::Error,
-                        format!("{analysis_name} could not be identified: {error}"),
-                    );
-                    // Nothing to retain — the provenance the result would have
-                    // carried is what failed — but the verdict still flips,
-                    // and that is a new generation of the run all the same.
-                    let target_run_id = self.target_run_id();
-                    let errors = self.seal_failed_run(state.model_mut(), target_run_id, None, None);
-                    self.report_seal_errors(state.model_mut(), errors);
-                    self.clear_pending_tasks();
-                    self.finish_simulation_batch(state);
+                    self.end_unidentified(state, &analysis_name, &error);
                     return;
                 }
             };
@@ -1282,59 +1302,29 @@ impl SimulationController {
             turn.config_digest,
             turn.snapshot_digest,
         );
+        let provenance = match self.provenance_of(&turn) {
+            Ok(provenance) => provenance,
+            Err(error) => {
+                self.end_unidentified(state, &turn.label, &error);
+                return;
+            }
+        };
         let task_pool::TaskTurn {
             label: analysis_name,
             spec,
             config,
             instance_id,
             authored_instance_id,
-            source_revision,
-            snapshot_digest,
-            dependencies,
             pvt_point,
-            family_member,
-            transient_state,
             touchstone_export,
             config_digest,
             spec_options,
             execution_limits,
             executable_netlist_digest,
             saved_output_contracts,
+            ..
         } = turn;
         self.touchstone_export_policy = touchstone_export;
-        let provenance = match AnalysisResultProvenance::new_with_authored_source_domain(
-            self.current_source_domain,
-            instance_id,
-            authored_instance_id,
-            source_revision,
-            snapshot_digest,
-            dependencies,
-        )
-        .and_then(|provenance| {
-            provenance
-                .with_pvt_point(pvt_point.clone())
-                .with_family_member(family_member)
-        })
-        .and_then(|provenance| provenance.with_transient_state(transient_state))
-        {
-            Ok(provenance) => provenance,
-            Err(error) => {
-                self.run_line(
-                    state.model_mut(),
-                    LogSeverity::Error,
-                    format!("{analysis_name} could not be identified: {error}"),
-                );
-                // Nothing to retain — the provenance the result would have
-                // carried is what failed — but the verdict still flips, and
-                // that is a new generation of the run all the same.
-                let target_run_id = self.target_run_id();
-                let errors = self.seal_failed_run(state.model_mut(), target_run_id, None, None);
-                self.report_seal_errors(state.model_mut(), errors);
-                self.clear_pending_tasks();
-                self.finish_simulation_batch(state);
-                return;
-            }
-        };
 
         self.current_analysis_idx += 1;
         // The engine solves every task but a family's, which gathers its
@@ -1393,20 +1383,23 @@ impl SimulationController {
             .task_progress
             .as_ref()
             .map_or_else(|| analysis_name.clone(), TaskProgress::line);
-        state.model_mut().simulation.execution.status = status_msg.clone();
-
-        self.run_line(
-            state.model_mut(),
-            LogSeverity::Info,
-            if self.total_analyses > 1 {
-                format!(
-                    "Starting {analysis_name} (analysis {} of {})",
-                    self.current_analysis_idx, self.total_analyses
-                )
-            } else {
-                format!("Starting {analysis_name}")
-            },
-        );
+        // A stopped run starts nothing: this task had finished before Stop.
+        let stopping = state.model().simulation.cancellation_is_pending();
+        if !stopping {
+            state.model_mut().simulation.execution.status = status_msg.clone();
+            self.run_line(
+                state.model_mut(),
+                LogSeverity::Info,
+                if self.total_analyses > 1 {
+                    format!(
+                        "Starting {analysis_name} (analysis {} of {})",
+                        self.current_analysis_idx, self.total_analyses
+                    )
+                } else {
+                    format!("Starting {analysis_name}")
+                },
+            );
+        }
 
         // Use cached netlist. If this is unexpectedly missing, fail gracefully
         // instead of panicking so the UI can recover.
@@ -1458,7 +1451,8 @@ impl SimulationController {
                 self.current_task_clock = Some(clock);
                 // The runner numbers each task's lines from zero again.
                 self.current_engine_lines.clear();
-                if let Some(run_id) = self.target_run_id()
+                if !stopping
+                    && let Some(run_id) = self.target_run_id()
                     && let Some(run) = state
                         .model_mut()
                         .simulation
@@ -1519,6 +1513,56 @@ impl SimulationController {
                 }
             }
         }
+    }
+
+    /// The identity `turn`'s result carries in its run.
+    fn provenance_of(
+        &self,
+        turn: &task_pool::TaskTurn,
+    ) -> Result<AnalysisResultProvenance, String> {
+        AnalysisResultProvenance::new_with_authored_source_domain(
+            self.current_source_domain,
+            turn.instance_id,
+            turn.authored_instance_id,
+            turn.source_revision,
+            turn.snapshot_digest,
+            turn.dependencies.clone(),
+        )?
+        .with_pvt_point(turn.pvt_point.clone())
+        .with_family_member(turn.family_member.clone())?
+        .with_transient_state(turn.transient_state)
+    }
+
+    /// End the run at a task whose result could not be identified. There is
+    /// nothing to retain, since the identity the result would have carried is
+    /// what failed, but the verdict still flips, and that is a new generation
+    /// of the run all the same.
+    fn end_unidentified(&mut self, state: &mut impl RunHost, name: &str, error: &str) {
+        self.run_line(
+            state.model_mut(),
+            LogSeverity::Error,
+            format!("{name} could not be identified: {error}"),
+        );
+        let target_run_id = self.target_run_id();
+        let errors = self.seal_failed_run(state.model_mut(), target_run_id, None, None);
+        self.report_seal_errors(state.model_mut(), errors);
+        self.clear_pending_tasks();
+        self.finish_simulation_batch(state);
+    }
+
+    /// The followed task as a task stopped with nothing to keep, where the
+    /// run keeps a finished task after it.
+    fn stopped_in_its_place(&mut self) -> Option<AnalysisResult> {
+        if self.pending_analyses.is_empty() {
+            return None;
+        }
+        let analysis_type = self.spec_to_analysis_type(self.current_spec.as_ref()?);
+        let label = self.current_analysis_label.clone()?;
+        Some(stopped_analysis(
+            analysis_type,
+            label,
+            self.current_provenance.take()?,
+        ))
     }
 
     /// Complete a PVT declaration's task without an engine call.
@@ -1639,23 +1683,6 @@ impl SimulationController {
         Ok(succeeded)
     }
 
-    /// Seal the aborted run, keeping whatever prefix the save policy admits.
-    ///
-    /// The run the reader may already be looking at is mutated three ways
-    /// here: a partial analysis is appended to it, its verdict flips to
-    /// failed, and its lifecycle is sealed as `Aborted`. That is one new
-    /// generation of the retained evidence, which is exactly what
-    /// [`Self::seal_failed_run`] is for.
-    fn seal_aborted_run(&mut self, model: &mut Model, partial: Option<AnalysisResult>) {
-        let errors = self.seal_failed_run(
-            model,
-            self.current_run_id,
-            partial,
-            Some(SimulationRunLifecycle::Aborted),
-        );
-        self.report_seal_errors(model, errors);
-    }
-
     /// Seal a run's failure, as one event.
     ///
     /// Whatever prefix the save policy admits is retained, the run's verdict
@@ -1704,7 +1731,7 @@ impl SimulationController {
         for analysis in &mut run.analyses {
             if analysis.is_live_partial() && analysis.transient_checkpoint.is_some() {
                 analysis.error_message = Some(
-                    if terminal == Some(SimulationRunLifecycle::Aborted) {
+                    if self.stopped_short || terminal == Some(SimulationRunLifecycle::Aborted) {
                         "Simulation aborted by user"
                     } else {
                         "Transient ended before its result could be retained"
@@ -2234,17 +2261,29 @@ impl SimulationController {
         analysis
     }
 
-    /// Finish the simulation batch and clean up state
+    /// End the run, however it ended, and clean up state: a run Stop left
+    /// tasks of unfinished is sealed as stopped with what it kept, any other
+    /// by whether its tasks succeeded.
     fn finish_simulation_batch(&mut self, state: &mut impl RunHost) {
         let completed_run_id = self.target_run_id();
+        let stopped = std::mem::take(&mut self.stopped_short);
         self.point_families.clear();
         let model = state.model_mut();
-        // A run its tasks were running again in, stopped as the last of them
-        // finished, is put back as it was.
-        let put_back = self.finish_filling(model, completed_run_id);
+        // A run its tasks were running again in, stopped before the last of
+        // them was kept, is put back as it was.
+        let put_back = self.finish_filling(model, completed_run_id, stopped);
+        if stopped && !put_back {
+            let errors = self.seal_failed_run(
+                model,
+                completed_run_id,
+                None,
+                Some(SimulationRunLifecycle::Aborted),
+            );
+            self.report_seal_errors(model, errors);
+        }
         let completed_run =
             completed_run_id.and_then(|run_id| model.simulation.retained.run_by_sequence(run_id));
-        let run_success = completed_run.is_some_and(|run| run.success);
+        let run_success = !stopped && completed_run.is_some_and(|run| run.success);
         // Whether the run's results storage stopped it, and whether its plan's budget did.
         let storage_stop = completed_run
             .and_then(|run| run.results_storage_stop())
@@ -2268,6 +2307,7 @@ impl SimulationController {
 
         if let Some(run_id) = completed_run_id
             && !put_back
+            && !stopped
             && let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id)
         {
             let terminal = if run_success {
@@ -2344,7 +2384,7 @@ impl SimulationController {
         execution.abort_request = None;
 
         execution.status = match storage_stop {
-            _ if put_back => "Aborted".to_string(),
+            _ if put_back || stopped => "Aborted".to_string(),
             Some(true) => "Stopped: storage limit reached".to_string(),
             Some(false) => "Stopped: results storage full".to_string(),
             None if run_success => "Complete".to_string(),
@@ -2602,6 +2642,8 @@ impl SimulationController {
                         solved_early += run.clock.elapsed();
                     }
                 }
+                // Stop ended it: nothing of it is left to run.
+                task_pool::PendingTask::Stopped(_) => {}
             }
         }
         let tasks = usize::from(followed.is_some()) + waiting.len();

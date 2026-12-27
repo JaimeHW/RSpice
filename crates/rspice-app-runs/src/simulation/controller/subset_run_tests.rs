@@ -318,6 +318,38 @@ fn running_one_point_again_runs_that_task_alone_and_leaves_the_test_as_it_stood(
     history_is_valid(&state);
 }
 
+/// Stop pressed when the first of the tasks running again has finished puts
+/// the run back too: none of them is kept without the others.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stopping_after_one_task_ran_again_puts_the_run_back_as_it_was() {
+    let mut state = sweep(&["2k", "3k", "4k"]);
+    let mut controller = run_the_sweep(&mut state);
+    fail_once(&mut state, 0);
+    stamp(&mut state);
+    let before = the_run(&state).clone();
+
+    let export_io = MockExportWorkflowIo::default();
+    ask(&mut state, tasks_of(&before), "3 points");
+    controller.update(&mut state, &export_io);
+    crate::simulation::controller::test_execution::wait_until_finished_unpolled(&controller.runner);
+    state
+        .model
+        .simulation
+        .request_abort_active_run()
+        .expect("the tasks run");
+    settle(&mut controller, &mut state);
+
+    assert_eq!(state.model.simulation.retained.runs.len(), 1);
+    let run = the_run(&state);
+    assert_eq!(run.lifecycle, before.lifecycle);
+    assert_eq!(run.success, before.success);
+    assert!(run.reruns.is_empty());
+    assert_eq!(stamps(run), stamps(&before));
+    assert!(!run.analyses[0].success);
+    history_is_valid(&state);
+}
+
 /// When each of `tasks` started and ended in `run`.
 fn times(
     run: &crate::state::SimulationRun,
