@@ -144,8 +144,7 @@ fn malformed_record_declarations_and_patterns_are_rejected() {
         let error = VerilogACompiler::default()
             .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
             .and_then(|unit| unit.compile(Some("m")))
-            .err()
-            .expect("invalid record")
+            .expect_err("invalid record")
             .to_string();
         assert!(error.contains(message), "{decl}: {error}");
     }
