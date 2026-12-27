@@ -3137,10 +3137,10 @@ impl VmContext {
         }
     }
 
-    /// The outgoing side of a delayed edge is an observation after all
+    /// The outgoing side of an edge is an observation after all
     /// event regions. Carry their assignments and any rebased integrals,
     /// without running their detectors or explicit edge bodies again.
-    pub(crate) fn begin_outgoing_delay_sample(&mut self) {
+    pub(crate) fn begin_outgoing_sample(&mut self) {
         self.continue_event_pass();
         self.analysis_initial_step = false;
         self.analysis_final_step = false;

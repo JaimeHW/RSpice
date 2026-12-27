@@ -15,6 +15,38 @@ fn evaluate(device: &mut VerilogADevice, time: f64, voltage: f64) -> f64 {
 }
 
 #[test]
+fn a_crossing_cannot_be_dated_after_the_solved_point() {
+    let model = DeviceFixture::compile(
+        "module bounded(p,n); inout p,n; electrical p,n; real lc; integer count;
+         analog begin
+           lc=last_crossing(V(p,n),1);
+           @(cross(V(p,n),1)) count=count+1;
+           I(p,n)<+count+(lc>$abstime);
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    evaluate(&mut device, 0.0, -1.0);
+    device.advance_state();
+    evaluate(&mut device, 0.03, -1.0);
+    device.advance_state();
+    // The root rounds to the point itself, but 0.03 + (0.29 - 0.03)
+    // rounds one float beyond it. The comparison must still be false.
+    assert_eq!(evaluate(&mut device, 0.29, 1.0e-20), 0.0);
+    device.advance_state();
+    assert_eq!(device.variable("count"), Some(1.0));
+    let saved = device.checkpoint_state().unwrap();
+    assert_eq!(saved.accepted.cross_detectors.len(), 2);
+    for detector in &saved.accepted.cross_detectors {
+        assert_eq!(detector.last_crossing_time, saved.accepted.time);
+        assert!(detector.last_event_time <= saved.accepted.time);
+    }
+    let mut invalid = saved.clone();
+    invalid.accepted.cross_detectors[0].last_crossing_time = 1.0;
+    assert!(device.validate_checkpoint_state(&invalid).is_err());
+    device.validate_checkpoint_state(&saved).unwrap();
+}
+
+#[test]
 fn last_crossing_interpolates_rising_crossing_time() {
     let model = DeviceFixture::compile(
         r#"

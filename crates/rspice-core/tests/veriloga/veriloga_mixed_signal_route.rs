@@ -7581,6 +7581,27 @@ fn discrete_edge_run(name: &str, body: &str, netlist: &str, tstop: f64) -> Trans
     )
 }
 
+/// A timer newly enabled by a digital edge can be due before the step
+/// that completes that edge. Its clock is an analog instant, even between ticks.
+#[test]
+fn a_digital_edge_can_arm_a_timer_within_the_same_hdl_tick() {
+    for (name, body) in [
+        (
+            "direct_arm",
+            "@(timer(10.0001e-9,0,0,d)) v=$abstime*1e9; V(out)<+v;",
+        ),
+        (
+            "held_arm",
+            "@(timer(10.0001e-9,0,0,v)) v=$abstime*1e9; @(posedge d) v=1; V(out)<+v;",
+        ),
+    ] {
+        let result = discrete_edge_run(name, body, "rout out 0 1k", 11e-9);
+        let out = waveform(&result, "out");
+        assert_eq!(at_discrete_edge(&result, &out), 0.0);
+        assert!((out.last().unwrap() - 10.0001).abs() < 1e-10, "{name}");
+    }
+}
+
 /// The sample at exactly [`DISCRETE_EDGE`], which every run lands on.
 fn at_discrete_edge(result: &TransientResult, values: &[f64]) -> f64 {
     let index = result

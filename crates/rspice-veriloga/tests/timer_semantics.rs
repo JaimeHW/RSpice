@@ -291,6 +291,95 @@ fn sampled_currents(body: &str) -> [f64; 3] {
 }
 
 #[test]
+fn a_timer_can_book_its_successor_before_the_next_solve() {
+    for origin in [0.0, 4e-9] {
+        let model = DeviceFixture::compile(&format!(
+            "module clock(p,n); inout p,n; electrical p,n; real edge_time,alias_time; integer ticks;
+             analog begin
+               @(initial_step) edge_time={origin:e};
+               alias_time=edge_time;
+               @(timer(alias_time)) begin
+                 ticks=ticks+1;
+                 edge_time=edge_time+1e-13;
+               end
+               I(p,n)<+ticks;
+             end endmodule"
+        ));
+        let mut device = model.device("A", &[1, 0]);
+        device.set_analysis_step(true, false);
+        evaluate(&mut device, 0.0, 0.0);
+        device.advance_state();
+        device.set_analysis_step(false, false);
+        let mut expected = if origin == 0.0 { 1e-13 } else { origin };
+        let first = i32::from(origin == 0.0);
+        for count in first..first + 4 {
+            let saved = device.checkpoint_state().unwrap();
+            assert_eq!(saved.accepted.timer_event_bound, Some(expected));
+            let mut resumed = model.device("A", &[1, 0]);
+            resumed.validate_checkpoint_state(&saved).unwrap();
+            resumed.apply_validated_checkpoint_state(&saved);
+            let width = expected - saved.accepted.time;
+            // A rejected proposal cannot advance the schedule or run a body twice.
+            evaluate(&mut resumed, expected + 1e-12, width + 1e-12);
+            for _ in 0..2 {
+                assert_eq!(evaluate(&mut resumed, expected, width), f64::from(count));
+                assert_eq!(
+                    resumed.variable_after_events("ticks"),
+                    Some(f64::from(count + 1))
+                );
+            }
+            resumed.advance_state();
+            expected += 1e-13;
+            assert_eq!(resumed.try_transient_event_time().unwrap(), Some(expected));
+            device = resumed;
+        }
+    }
+}
+
+#[test]
+fn cancelled_and_postponed_timers_leave_other_clocks_intact() {
+    let model = DeviceFixture::compile(
+        "module timers(p,n); inout p,n; electrical p,n; real later; integer enabled,ticks;
+         analog begin
+           @(initial_step) begin enabled=1; later=1.125; end
+           @(timer(later)) ticks=ticks+10;
+           @(timer(1,0.125,0,enabled)) begin enabled=0; later=2; ticks=ticks+1; end
+           @(timer(1.5)) ticks=ticks+2;
+           $bound_step(0.0625);
+           I(p,n)<+absdelay(ticks,0.25);
+         end endmodule",
+    );
+    let mut device = model.device("A", &[1, 0]);
+    for i in 0..=32 {
+        let time = f64::from(i) / 16.0;
+        device.set_analysis_step(i == 0, false);
+        let current = evaluate(&mut device, time, time.min(0.0625));
+        device.advance_state();
+        let delivered = if i <= 20 {
+            0.0
+        } else if i <= 28 {
+            1.0
+        } else {
+            3.0
+        };
+        assert_eq!(current, delivered, "delayed current at {time}");
+        assert_eq!(device.transient_bound_step(), Some(0.0625));
+        if i == 16 {
+            assert_eq!(device.try_transient_event_time().unwrap(), Some(1.25));
+        }
+        let (ticks, next) = match i {
+            16 => (1.0, Some(1.5)),
+            24 => (3.0, Some(2.0)),
+            32 => (13.0, None),
+            _ => continue,
+        };
+        assert_eq!(device.variable("ticks"), Some(ticks));
+        let saved = device.checkpoint_state().unwrap();
+        assert_eq!(saved.accepted.timer_event_bound, next);
+    }
+}
+
+#[test]
 fn periodic_timer_schedules_each_future_event() {
     let model = DeviceFixture::compile(
         r#"

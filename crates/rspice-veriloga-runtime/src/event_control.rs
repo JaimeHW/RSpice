@@ -183,13 +183,17 @@ fn generated_event_side(value: Value) -> i8 {
 }
 
 pub fn validate_generated_cross_state(state: GeneratedCrossState) -> Result<(), String> {
+    // An exact zero may keep the incoming side across an entire plateau.
+    // Every recorded event must belong to the accepted history.
+    let recorded = |time, missing| time == missing || (0.0..=state.time).contains(&time);
     if !(-1..=1).contains(&state.side)
         || !state.value.is_finite()
         || !state.time.is_finite()
         || state.time < 0.0
-        || !(state.last_event_time.is_finite() || state.last_event_time == Value::NEG_INFINITY)
-        || !state.last_crossing_time.is_finite()
-        || state.last_crossing_time < -1.0
+        || !recorded(state.last_event_time, Value::NEG_INFINITY)
+        || !recorded(state.last_crossing_time, -1.0)
+        || (state.value != 0.0 && state.side != generated_event_side(state.value))
+        || (!state.initialized && state != GeneratedCrossState::INITIAL)
     {
         return Err("generated accepted crossing state is malformed".to_string());
     }
@@ -270,7 +274,14 @@ pub fn generated_crossing_time_between(
     let accepted_scaled = accepted_magnitude / scale;
     let candidate_scaled = candidate_magnitude / scale;
     let fraction = (accepted_scaled / (accepted_scaled + candidate_scaled)).clamp(0.0, 1.0);
-    accepted_time + fraction * (time - accepted_time)
+    // Subtracting the times and adding the interval back can round past
+    // the candidate even when the fraction is exactly one.
+    let estimate = accepted_time + fraction * (time - accepted_time);
+    if accepted_time <= time {
+        estimate.clamp(accepted_time, time)
+    } else {
+        estimate
+    }
 }
 
 /// The accepted detector state a candidate is judged against.
@@ -711,6 +722,28 @@ mod tests {
                 falling
             );
             assert_eq!(positive.last_event_time, Value::NEG_INFINITY);
+        }
+    }
+
+    #[test]
+    fn crossing_history_respects_the_accepted_clock_and_side() {
+        let mut lanes = Vec::new();
+        let state = evaluate_generated_last_crossing(GeneratedCrossState::INITIAL, -1.0, 0.03, 1.0)
+            .unwrap();
+        let state = evaluate_generated_last_crossing(state, 1.0e-20, 0.29, 1.0).unwrap();
+        assert_eq!(state.last_crossing_time, state.time);
+        state.append_checkpoint_lanes(&mut lanes);
+        for (index, value) in [
+            (1, -1.0),
+            (2, -1.0),
+            (3, 0.3),
+            (4, -0.5),
+            (4, 0.3),
+            (5, 0.0),
+        ] {
+            let mut invalid = lanes.clone();
+            invalid[index] = value;
+            assert!(GeneratedCrossState::from_checkpoint_lanes(&invalid).is_err());
         }
     }
 

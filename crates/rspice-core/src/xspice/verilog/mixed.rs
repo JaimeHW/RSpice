@@ -5171,7 +5171,7 @@ impl MixedSignalHost {
             });
         }
         let mut validate = || {
-            if self.analog.delay_may_read_discrete()
+            if self.analog.needs_settled_discrete_inputs()
                 && let Some(left) = left_limit_image(Some(trial))
             {
                 let inputs = self
@@ -5187,7 +5187,9 @@ impl MixedSignalHost {
                             DiscreteAnalogInput::lanes(read_discrete_input(&self.state, input));
                         [input.variable, input.validity].into_iter().zip(lanes)
                     });
-                    self.analog.make_mut().stage_discrete_delay_steps(samples)?;
+                    self.analog
+                        .make_mut()
+                        .stage_settled_discrete_inputs(samples)?;
                 }
             }
             self.analog.validate_advance_state()

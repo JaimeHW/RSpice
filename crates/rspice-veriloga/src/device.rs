@@ -112,7 +112,14 @@ impl IntegralReset {
     }
 }
 
-/// Bytecode slot indices only. Accepted values, origins, and histories belong
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventImage {
+    Deferred,
+    Outgoing,
+    TimerSchedule,
+}
+
+/// Static bytecode facts only. Accepted values, origins, and histories belong
 /// to the individual instance, including when it reuses a checked artifact.
 #[derive(Debug)]
 struct RuntimeStateLayout {
@@ -121,6 +128,7 @@ struct RuntimeStateLayout {
     max_transition_filter: Option<usize>,
     max_slew_filter: Option<usize>,
     max_cross_detector: Option<usize>,
+    timer_reads_variables: bool,
     integral_slots: Box<[usize]>,
     integral_resets: Box<[IntegralReset]>,
     idtmod_slots: Box<[usize]>,
@@ -140,8 +148,10 @@ impl RuntimeStateLayout {
         let mut max_transition_filter = None;
         let mut max_slew_filter = None;
         let mut max_cross_detector = None;
+        let mut timer_reads_variables = false;
 
         let mut scan_program = |program: &crate::codegen::BytecodeProgram| {
+            let mut has_timer = false;
             for instruction in &program.instructions {
                 match instruction {
                     Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot) => {
@@ -183,8 +193,23 @@ impl RuntimeStateLayout {
                     | Instruction::LastCrossingState(idx) => {
                         update_max(&mut max_cross_detector, *idx)
                     }
+                    Instruction::TimerState(_) => has_timer = true,
                     _ => {}
                 }
+            }
+            // A timer whose operands are constants or instance parameters
+            // has already advertised its next event. Scan an OR of many
+            // timers only once.
+            if has_timer && !timer_reads_variables {
+                timer_reads_variables = program.instructions.iter().any(|op| {
+                    matches!(
+                        op,
+                        Instruction::PushVariable(_)
+                            | Instruction::PushVariableDyn { .. }
+                            | Instruction::PushDiscreteVariableDyn { .. }
+                            | Instruction::PushPackedVariableDyn { .. }
+                    )
+                });
             }
         };
 
@@ -256,6 +281,7 @@ impl RuntimeStateLayout {
             max_transition_filter,
             max_slew_filter,
             max_cross_detector,
+            timer_reads_variables,
             integral_slots: integral_slots.into_iter().collect(),
             integral_resets: model
                 .evaluation_input_variables
@@ -4720,6 +4746,9 @@ impl VerilogADevice {
                 }
             }
         }
+        if result.is_ok() {
+            self.stage_startup_timer_bound()?;
+        }
         result
     }
 
@@ -4779,9 +4808,12 @@ impl VerilogADevice {
         self.rebase_held_integrals();
         if !self.context.deferred_an_event() {
             self.context.event_newton_retry = None;
+            if !self.takes_time_step() {
+                self.stage_startup_timer_bound()?;
+            }
             return Ok(());
         }
-        let mut pass = self.event_image(false, |pass| {
+        let mut pass = self.event_image(EventImage::Deferred, |pass| {
             let mut round = |pass: &mut Self| {
                 evaluate(pass)?;
                 pass.rebase_held_integrals();
@@ -4807,6 +4839,63 @@ impl VerilogADevice {
             self.facts.bound_step_slot,
             &self.facts.runtime_layout(&self.model).integral_slots,
         );
+        if self.context.event_lane_stepped && self.timer_may_rearm() {
+            self.stage_rearmed_timer_bound(std::iter::empty())?;
+        }
+        Ok(())
+    }
+
+    fn timer_may_rearm(&self) -> bool {
+        self.context.analysis_type == 2
+            && self.context.periodic_frame.is_none()
+            && self.context.evaluation_mode.dynamic_operators_enabled()
+            && !self.context.previewing_explicit_events()
+            && self.facts.runtime_layout(&self.model).timer_reads_variables
+    }
+
+    fn stage_startup_timer_bound(&mut self) -> Result<(), VmError> {
+        // At time zero event bodies run in place, without a deferred lane.
+        if self.timer_may_rearm()
+            && self
+                .model
+                .event_state_variables
+                .iter()
+                .zip(self.context.accepted_event_variables())
+                .any(|(&slot, &value)| self.context.variables[slot].to_bits() != value.to_bits())
+        {
+            self.stage_rearmed_timer_bound(std::iter::empty())?;
+        }
+        Ok(())
+    }
+
+    /// A timer body may assign the next time of its own site, or enable
+    /// another site that the assignment pass has already visited. Even the
+    /// first step after the event can overshoot it. Recompute the schedule
+    /// on the outgoing values, suppressing event bodies and task effects.
+    /// Only the bound is retained, including on a speculative Newton trial.
+    fn stage_rearmed_timer_bound(
+        &mut self,
+        samples: impl Iterator<Item = (usize, f64)>,
+    ) -> Result<(), VmError> {
+        let pass = self.event_image(EventImage::TimerSchedule, |pass| {
+            pass.context.begin_outgoing_sample();
+            for (slot, value) in samples {
+                pass.sample_discrete_state(slot, value)?;
+            }
+            pass.begin_evaluation_with_tasks(pass.context.evaluation_mode, false);
+            pass.context.clear_currents();
+            Self::run_assignment_pass(
+                &mut Vm::new(&mut pass.context),
+                &pass.model,
+                #[cfg(feature = "native")]
+                &pass.native_model,
+                #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
+                &pass.wasm_jit_model,
+            )
+        })?;
+        // This is the complete outgoing schedule. The incoming minimum
+        // may have been postponed or disabled by an event at this point.
+        self.context.timer_event_bound = pass.context.timer_event_bound;
         Ok(())
     }
 
@@ -6104,6 +6193,26 @@ impl VerilogADevice {
         !self.context.delay_buffers.is_empty()
     }
 
+    /// Whether the mixed host must supply the settled discrete levels at
+    /// acceptance, even if no analog event body ran.
+    pub fn needs_settled_discrete_inputs(&self) -> bool {
+        self.delay_may_read_discrete() || self.timer_may_rearm()
+    }
+
+    /// A direct digital read can arm a timer before the next analog solve.
+    pub fn stage_settled_discrete_inputs(
+        &mut self,
+        samples: impl Iterator<Item = (usize, f64)>,
+    ) -> Result<(), VmError> {
+        if self.delay_may_read_discrete() {
+            self.stage_discrete_delay_steps(samples)
+        } else if self.timer_may_rearm() {
+            self.stage_rearmed_timer_bound(samples)
+        } else {
+            Ok(())
+        }
+    }
+
     /// During the acceptance barrier the analog equations still hold the
     /// incoming discrete samples. Evaluate once with the final settled samples
     /// on an isolated copy. This captures expressions combining an ordinary
@@ -6113,9 +6222,9 @@ impl VerilogADevice {
         &mut self,
         samples: impl Iterator<Item = (usize, f64)>,
     ) -> Result<(), VmError> {
-        let mut pass = self.event_image(true, |pass| {
+        let mut pass = self.event_image(EventImage::Outgoing, |pass| {
             if pass.takes_time_step() && pass.context.periodic_frame.is_none() {
-                pass.context.begin_outgoing_delay_sample();
+                pass.context.begin_outgoing_sample();
             }
             for (slot, value) in samples {
                 pass.sample_discrete_state(slot, value)?;
@@ -6125,6 +6234,9 @@ impl VerilogADevice {
             Ok(())
         })?;
         if pass.context.samples_landing() {
+            if self.timer_may_rearm() {
+                self.context.timer_event_bound = pass.context.timer_event_bound;
+            }
             self.context.take_event_companions(
                 &mut pass.context,
                 &self.facts.runtime_layout(&self.model).integral_slots,
@@ -6138,7 +6250,7 @@ impl VerilogADevice {
     /// of the delay horizon. Restore all proposals before propagating errors.
     fn event_image(
         &mut self,
-        outgoing: bool,
+        image: EventImage,
         evaluate: impl FnOnce(&mut Self) -> Result<(), VmError>,
     ) -> Result<Self, VmError> {
         let buffers = std::mem::take(&mut self.context.delay_buffers);
@@ -6149,7 +6261,7 @@ impl VerilogADevice {
             .context
             .delay_buffers
             .iter_mut()
-            .map(|buffer| buffer.begin_event_probe(outgoing))
+            .map(|buffer| buffer.begin_event_probe(image != EventImage::Deferred))
             .collect::<Vec<_>>();
         let mut result = evaluate(&mut pass);
         self.context.delay_buffers = std::mem::take(&mut pass.context.delay_buffers);
@@ -6161,7 +6273,8 @@ impl VerilogADevice {
             .enumerate()
         {
             let right = buffer.end_event_probe(proposal);
-            if result.is_ok()
+            if image != EventImage::TimerSchedule
+                && result.is_ok()
                 && let Some(value) = right
             {
                 result = buffer.declare_candidate_step(value).map_err(|error| {

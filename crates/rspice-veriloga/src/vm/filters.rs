@@ -501,7 +501,7 @@ mod tests {
     }
 }
 
-use rspice_veriloga_runtime::GeneratedCrossState as CrossState;
+use rspice_veriloga_runtime::{GeneratedCrossState as CrossState, validate_generated_cross_state};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CrossCheckpoint {
@@ -511,6 +511,19 @@ pub struct CrossCheckpoint {
     pub last_event_time: f64,
     pub last_crossing_time: f64,
     pub initialized: bool,
+}
+
+impl CrossCheckpoint {
+    fn state(self) -> CrossState {
+        CrossState {
+            value: self.value,
+            time: self.time,
+            side: self.side,
+            last_event_time: self.last_event_time,
+            last_crossing_time: self.last_crossing_time,
+            initialized: self.initialized,
+        }
+    }
 }
 
 /// Cross detector for threshold crossing events.
@@ -798,14 +811,7 @@ impl CrossDetector {
         if !self.candidate_valid {
             return Ok(());
         }
-        Self::validate_checkpoint(&CrossCheckpoint {
-            value: self.candidate.value,
-            time: self.candidate.time,
-            side: self.candidate.side,
-            last_event_time: self.candidate.last_event_time,
-            last_crossing_time: self.candidate.last_crossing_time,
-            initialized: self.candidate.initialized,
-        })?;
+        validate_generated_cross_state(self.candidate)?;
         if self.candidate.initialized && self.candidate.time != accepted_time {
             return Err(format!(
                 "cross candidate time {} does not equal accepted time {accepted_time}",
@@ -839,32 +845,11 @@ impl CrossDetector {
     }
 
     pub(crate) fn validate_checkpoint(checkpoint: &CrossCheckpoint) -> Result<(), String> {
-        if !(-1..=1).contains(&checkpoint.side) {
-            return Err("cross side is outside -1..=1".into());
-        }
-        if !checkpoint.value.is_finite()
-            || !checkpoint.time.is_finite()
-            || !(checkpoint.last_event_time.is_finite()
-                || checkpoint.last_event_time == f64::NEG_INFINITY)
-            || !checkpoint.last_crossing_time.is_finite()
-        {
-            return Err("cross accepted state is malformed".into());
-        }
-        if checkpoint.last_crossing_time < -1.0 {
-            return Err("cross last-crossing sentinel is invalid".into());
-        }
-        Ok(())
+        validate_generated_cross_state(checkpoint.state())
     }
 
     pub(crate) fn restore_checkpoint(&mut self, checkpoint: &CrossCheckpoint) {
-        self.committed = CrossState {
-            value: checkpoint.value,
-            time: checkpoint.time,
-            side: checkpoint.side,
-            last_event_time: checkpoint.last_event_time,
-            last_crossing_time: checkpoint.last_crossing_time,
-            initialized: checkpoint.initialized,
-        };
+        self.committed = checkpoint.state();
         self.candidate = self.committed;
         self.begin_evaluation();
     }
