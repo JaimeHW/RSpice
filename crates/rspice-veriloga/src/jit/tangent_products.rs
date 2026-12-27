@@ -2,7 +2,7 @@
 //! `ddx` can multiply two such actions (or an action and a solver seed).
 //! Publish just those products to the AC tape, on both executable routes.
 
-use super::expr::{CompareOp, NativeOp, constant_compare, native_op_stack_effect};
+use super::expr::{NativeOp, native_op_stack_effect};
 use crate::derivative_rules::SHADOW_MARKER;
 use crate::small_signal::Product;
 use smol_str::SmolStr;
@@ -20,8 +20,9 @@ pub(crate) fn from_count(n: usize) -> Option<Product> {
 }
 
 /// Shared by the native and browser helper ABIs.
+#[cfg(any(feature = "native", target_arch = "wasm32", test))]
 pub(crate) fn compare(code: usize, left: f64, right: f64) -> Option<f64> {
-    use CompareOp::*;
+    use super::expr::{CompareOp::*, constant_compare};
     let op = *[Gt, Lt, Ge, Le, Eq, Ne].get(code)?;
     Some(u8::from(constant_compare(op, left, right)).into())
 }
