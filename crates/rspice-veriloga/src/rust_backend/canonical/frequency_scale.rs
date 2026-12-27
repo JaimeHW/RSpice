@@ -6,8 +6,9 @@
 use super::{
     BTreeMap, CfgBinaryOp as Op, CfgFunction, CfgTerminator, CfgUnaryOp, CfgValueKind as Kind,
     CfgValueType, DynamicPower, FrequencyEntry, HashMap, HashSet, MirEquationKind, StampPlan,
-    ValueId,
+    ValueId, back_edge_targets,
 };
+use crate::canonical_ir::schedule::immediate_post_dominators;
 use rspice_veriloga_runtime::arithmetic::ScaledValue;
 
 #[derive(Clone)]
@@ -21,7 +22,7 @@ enum Factor {
 struct Term {
     negative: bool,
     factors: Vec<(Factor, bool)>,
-    guard: Option<(Factor, bool)>,
+    guards: Vec<(Factor, bool)>,
 }
 
 /// A scalar or an individual packed derivative lane.
@@ -47,12 +48,17 @@ impl Part {
     }
 }
 
-/// A simple diamond's result can be recovered using the same condition.
-/// Loop parameters, nested joins and unrelated branch arguments stay opaque.
+/// Recover a diamond's result using the original condition. Its arms may
+/// themselves contain diamonds. Leave loop-carried parameters opaque.
 type Choices = HashMap<ValueId, (ValueId, ValueId, ValueId)>;
 
 fn choices(function: &CfgFunction) -> Choices {
     let mut choices = Choices::new();
+    if function.blocks.len() == 1 {
+        return choices;
+    }
+    let joins = immediate_post_dominators(function);
+    let headers = back_edge_targets(function);
     let mut incoming = vec![0; function.blocks.len()];
     for block in &function.blocks {
         for target in block.successors() {
@@ -70,27 +76,44 @@ fn choices(function: &CfgFunction) -> Choices {
         else {
             continue;
         };
-        if then_target == else_target {
+        let Some(join) = joins[usize::from(block.id)] else {
+            continue;
+        };
+        if then_target == else_target
+            || join == block.id
+            || incoming[usize::from(join)] != 2
+            || headers.contains(&join)
+        {
             continue;
         }
-        let arm = |start| {
-            if incoming[usize::from(start)] != 1 {
+        let arm = |mut current, direct| {
+            if current == join {
+                return Some(direct);
+            }
+            if incoming[usize::from(current)] != 1 {
                 return None;
             }
-            match &function.block(start).terminator {
-                CfgTerminator::Jump { target, args } => Some((*target, args)),
-                _ => None,
+            // Skip over nested control flow to the edge actually supplying
+            // this arm's argument. No arm is replayed at AC stamp time.
+            while current != block.id && !headers.contains(&current) {
+                let next = joins[usize::from(current)]?;
+                if next == current {
+                    return None;
+                }
+                if next == join {
+                    return match &function.block(current).terminator {
+                        CfgTerminator::Jump { target, args } if *target == join => Some(args),
+                        _ => None,
+                    };
+                }
+                current = next;
             }
+            None
         };
-        let (join, yes, no) = match (arm(*then_target), arm(*else_target)) {
-            (Some((a, yes)), Some((b, no))) if a == b => (a, yes, no),
-            (Some((a, yes)), _) if a == *else_target => (a, yes, else_args),
-            (_, Some((b, no))) if b == *then_target => (b, then_args, no),
-            _ => continue,
-        };
-        if incoming[usize::from(join)] != 2 || join == block.id {
+        let (Some(yes), Some(no)) = (arm(*then_target, then_args), arm(*else_target, else_args))
+        else {
             continue;
-        }
+        };
         for ((&param, &a), &b) in function.block(join).params.iter().zip(yes).zip(no) {
             choices.insert(param, (*condition, a, b));
         }
@@ -128,6 +151,7 @@ impl Coefficient {
             .collect();
         let mut dynamic = false;
         let mut product = false;
+        let mut addends = roots.len();
         // Bound both DAG unfolding and duplication of partially built terms.
         // Recovery is optional and never expands a product of sums unboundedly.
         let mut remaining = function
@@ -185,8 +209,10 @@ impl Coefficient {
                         } else if part.at(right).absent(function) {
                             operands.push((part.at(left), false));
                         } else {
-                            remaining =
-                                remaining.checked_sub(operands.len() + term.factors.len())?;
+                            remaining = remaining.checked_sub(
+                                operands.len() + term.factors.len() + term.guards.len(),
+                            )?;
+                            addends += 1;
                             let mut rhs = operands.clone();
                             rhs.push((part.at(right), false));
                             let mut other = term.clone();
@@ -254,14 +280,14 @@ impl Coefficient {
                         if !divide
                             && operands.is_empty()
                             && term.factors.is_empty()
-                            && term.guard.is_none()
                             && let Some(&(condition, yes, no)) = choices.get(&part.id) =>
                     {
                         dynamic = true;
+                        remaining = remaining.checked_sub(term.guards.len())?;
                         let mut other = term.clone();
-                        other.guard = Some((Factor::Input(condition), false));
+                        other.guards.push((Factor::Input(condition), false));
                         pending.push((vec![(part.at(no), false)], other));
-                        term.guard = Some((Factor::Input(condition), true));
+                        term.guards.push((Factor::Input(condition), true));
                         operands.push((part.at(yes), false));
                         continue;
                     }
@@ -298,11 +324,18 @@ impl Coefficient {
                 };
                 term.factors.push((factor, divide));
             }
+            // A disabled contribution is often the literal zero on the
+            // other edge of each nested join. Do not emit those products.
+            if !term.guards.is_empty()
+                && matches!(term.factors.as_slice(), [(Factor::Number(v), false)] if *v == 0.)
+            {
+                continue;
+            }
             // A lone reciprocal can also exceed binary64 before stamping.
             product |= term.factors.len() > 1 || matches!(term.factors.as_slice(), [(_, true)]);
             terms.push(term);
         }
-        if !product && terms.len() < 3 {
+        if !product && (addends < 3 || terms.len() < 3) {
             return None;
         }
         let constant = if dynamic {
@@ -320,7 +353,7 @@ impl Coefficient {
     pub(super) fn place(&mut self, outputs: &mut Vec<ValueId>, slot: usize) {
         self.slot = slot;
         for term in &mut self.terms {
-            for (factor, _) in term.factors.iter_mut().chain(&mut term.guard) {
+            for (factor, _) in term.factors.iter_mut().chain(&mut term.guards) {
                 if let Factor::Input(id) = *factor {
                     *factor = Factor::Output(outputs.len());
                     outputs.push(id);
@@ -355,12 +388,17 @@ impl Coefficient {
             if !bindings.is_empty() {
                 expr = format!("{{{bindings}{expr}}}");
             }
-            if let Some((guard, positive)) = &term.guard {
-                let op = if *positive { "!=" } else { "==" };
-                expr = format!(
-                    "if {} {op} 0. {{ {expr} }} else {{ AcScale::new(0.) }}",
-                    input(guard)
-                );
+            if !term.guards.is_empty() {
+                let guard = term
+                    .guards
+                    .iter()
+                    .map(|(factor, positive)| {
+                        let op = if *positive { "!=" } else { "==" };
+                        format!("{} {op} 0.", input(factor))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                expr = format!("if {guard} {{ {expr} }} else {{ AcScale::new(0.) }}");
             }
             terms.push(expr);
         }
@@ -422,11 +460,7 @@ pub(super) fn plan(
         primal[usize::from(id)] = true;
     }
     let mut checks = Vec::new();
-    let choices = if general {
-        choices(function)
-    } else {
-        Choices::new()
-    };
+    let choices = choices(function);
     let mut entries = std::mem::take(frequency);
     for (equation, row) in reactive.rows.iter().enumerate() {
         for &(unknown, value) in &row.derivatives {

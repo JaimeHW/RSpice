@@ -2494,6 +2494,31 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
             -1e-200,
             false,
         ),
+        ("if(a>0) I(p,n)<+a*ddt(b*V(p,n))", 1e300, 1e-200, true),
+        (
+            "if(a>0) begin if(b>0) I(p,n)<+a*ddt(b*ddt(V(p,n))); end",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "I(p,n)<+(a>0 ? (b>0 ? a*ddt(b*ddt(V(p,n))) : 0) : 0)",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
+            "if(a<0) begin if(b>0) I(p,n)<+a*ddt(b*ddt(V(p,n))); end",
+            1e150,
+            0.,
+            false,
+        ),
+        (
+            "if(a>0) begin if(b<0) I(p,n)<+a*ddt(b*ddt(V(p,n))); end",
+            1e150,
+            0.,
+            false,
+        ),
         (
             "I(p,n)<+a*ddt((a>0?b:0)*ddt(V(p,n)))",
             1e150,
