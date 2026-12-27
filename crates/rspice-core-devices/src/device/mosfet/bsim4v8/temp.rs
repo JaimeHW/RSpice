@@ -95,6 +95,8 @@ pub struct Bsim4v8ModelTemp {
     pub ijthdrev: Value,
     pub bvs: Value,
     pub bvd: Value,
+    pub xjbvs: Value,
+    pub xjbvd: Value,
 
     // Junction emission coefficients and grading coefficients after the
     // b4check.c clamps (njs/njd < 0.1, mj* >= 0.99).
@@ -333,6 +335,16 @@ impl Bsim4v8ModelTemp {
         let ijthdrev = reset0(m.ijthdrev, "ijthdrev");
         let bvs = reset0(m.bvs, "bvs");
         let bvd = reset0(m.bvd, "bvd");
+        // XJBV=0 disables breakdown. Keep disabled diodes silent in both modes.
+        let xjbv = |v, name| {
+            if m.dio_mod != 1 && v < 0.0 {
+                reset0(v, name)
+            } else {
+                v
+            }
+        };
+        let xjbvs = xjbv(m.xjbvs, "xjbvs");
+        let xjbvd = xjbv(m.xjbvd, "xjbvd");
 
         // GEDL trap-assisted tunneling temperature scaling (b4temp.c
         // lines 2227-2247; model-level even though the C computes it inside
@@ -389,6 +401,8 @@ impl Bsim4v8ModelTemp {
             ijthdrev,
             bvs,
             bvd,
+            xjbvs,
+            xjbvd,
             njs,
             njd,
             mjs,
@@ -2462,9 +2476,9 @@ impl Bsim4v8InstTemp {
             match m.dio_mod {
                 0 => {
                     xexp_bvs = if mt.bvs / nvtms > EXP_THRESHOLD {
-                        m.xjbvs * MIN_EXP
+                        mt.xjbvs * MIN_EXP
                     } else {
-                        m.xjbvs * (-mt.bvs / nvtms).exp()
+                        mt.xjbvs * (-mt.bvs / nvtms).exp()
                     };
                 }
                 1 => {
@@ -2476,7 +2490,7 @@ impl Bsim4v8InstTemp {
                     } else {
                         (-mt.bvs / nvtms).exp()
                     };
-                    xexp_bvs *= m.xjbvs;
+                    xexp_bvs *= mt.xjbvs;
 
                     let (forward, slope) =
                         forward_anchor(nvtms, mt.ijthsfwd, source_sat_current, xexp_bvs);
@@ -2487,7 +2501,7 @@ impl Bsim4v8InstTemp {
                         mt.ijthsrev,
                         source_sat_current,
                         mt.bvs,
-                        m.xjbvs,
+                        mt.xjbvs,
                         "ijthsrev",
                     );
                 }
@@ -2513,9 +2527,9 @@ impl Bsim4v8InstTemp {
             match m.dio_mod {
                 0 => {
                     xexp_bvd = if mt.bvd / nvtmd > EXP_THRESHOLD {
-                        m.xjbvd * MIN_EXP
+                        mt.xjbvd * MIN_EXP
                     } else {
-                        m.xjbvd * (-mt.bvd / nvtmd).exp()
+                        mt.xjbvd * (-mt.bvd / nvtmd).exp()
                     };
                 }
                 1 => {
@@ -2527,7 +2541,7 @@ impl Bsim4v8InstTemp {
                     } else {
                         (-mt.bvd / nvtmd).exp()
                     };
-                    xexp_bvd *= m.xjbvd;
+                    xexp_bvd *= mt.xjbvd;
 
                     let (forward, slope) =
                         forward_anchor(nvtmd, mt.ijthdfwd, drain_sat_current, xexp_bvd);
@@ -2538,7 +2552,7 @@ impl Bsim4v8InstTemp {
                         mt.ijthdrev,
                         drain_sat_current,
                         mt.bvd,
-                        m.xjbvd,
+                        mt.xjbvd,
                         "ijthdrev",
                     );
                 }

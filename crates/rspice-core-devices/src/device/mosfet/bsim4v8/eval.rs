@@ -315,9 +315,9 @@ fn poly_depletion(
     }
 }
 
-/// The exponential region between the two DIOMOD=2 linearizations.
+/// DIOMOD=0 and the exponential region between the DIOMOD=2 linearizations.
 #[inline]
-fn diode2_current(
+fn diode_exponential<const LIMIT: bool>(
     v: Value,
     nvt: Value,
     isat: Value,
@@ -332,7 +332,7 @@ fn diode2_current(
         -(bv + v) / nvt
     };
     let term = |x: Value| {
-        if x < -EXP_THRESHOLD {
+        if LIMIT && x < -EXP_THRESHOLD {
             (MIN_EXP, 0.0)
         } else {
             let e = x.exp();
@@ -341,17 +341,26 @@ fn diode2_current(
     };
     let (ef, df) = term(f);
     let (er, dr) = term(r);
-    let g = isat * (df + xjbv * dr);
+    let g = if LIMIT {
+        isat * (df + xjbv * dr)
+    } else {
+        isat * (ef + xjbv * er) / nvt
+    };
     if g.is_finite() {
         if xexp_bv > 1.0 && bv / nvt <= EXP_THRESHOLD && r >= -EXP_THRESHOLD {
             // Avoid subtracting nearly equal breakdown currents at low bias.
             return (isat * (f.exp_m1() - xexp_bv * (-f).exp_m1()), g);
         }
-        return (isat * (ef + xexp_bv - 1.0 - xjbv * er), g);
+        let current = if LIMIT {
+            ef + xexp_bv - 1.0 - xjbv * er
+        } else {
+            ef + xexp_bv - xjbv * er - 1.0
+        };
+        return (isat * current, g);
     }
     // Avoid an overflowing exp or exp / nVt before scaling by tiny Is.
     let scaled = |x: Value| {
-        if x < -EXP_THRESHOLD {
+        if LIMIT && x < -EXP_THRESHOLD {
             (isat * MIN_EXP, 0.0)
         } else {
             let y = bsim_forward_current(isat, x).1;
@@ -454,10 +463,16 @@ pub(crate) fn eval_with_dc_output_vdsat(
     } else {
         match model.dio_mod {
             0 => {
-                let evbs = (vbs_jct / nvtms).exp();
-                let t1 = model.xjbvs * (-(mt.bvs + vbs_jct) / nvtms).exp();
-                op.gbs = source_sat_current * (evbs + t1) / nvtms + gmin;
-                op.cbs = source_sat_current * (evbs + inst.xexp_bvs - t1 - 1.0) + gmin * vbs_jct;
+                let (i, g) = diode_exponential::<false>(
+                    vbs_jct,
+                    nvtms,
+                    source_sat_current,
+                    mt.bvs,
+                    mt.xjbvs,
+                    inst.xexp_bvs,
+                );
+                op.gbs = g + gmin;
+                op.cbs = i + gmin * vbs_jct;
             }
             1 => {
                 let t2 = vbs_jct / nvtms;
@@ -494,12 +509,12 @@ pub(crate) fn eval_with_dc_output_vdsat(
                     op.gbs = devbs_dvb * t2 + t1 * inst.s_slp_rev + gmin;
                     op.cbs = t1 * t2 + gmin * vbs_jct;
                 } else if vbs_jct <= vjsm_fwd {
-                    let (i, g) = diode2_current(
+                    let (i, g) = diode_exponential::<true>(
                         vbs_jct,
                         nvtms,
                         source_sat_current,
                         mt.bvs,
-                        model.xjbvs,
+                        mt.xjbvs,
                         inst.xexp_bvs,
                     );
                     op.gbs = g + gmin;
@@ -521,10 +536,16 @@ pub(crate) fn eval_with_dc_output_vdsat(
     } else {
         match model.dio_mod {
             0 => {
-                let evbd = (vbd_jct / nvtmd).exp();
-                let t1 = model.xjbvd * (-(mt.bvd + vbd_jct) / nvtmd).exp();
-                op.gbd = drain_sat_current * (evbd + t1) / nvtmd + gmin;
-                op.cbd = drain_sat_current * (evbd + inst.xexp_bvd - t1 - 1.0) + gmin * vbd_jct;
+                let (i, g) = diode_exponential::<false>(
+                    vbd_jct,
+                    nvtmd,
+                    drain_sat_current,
+                    mt.bvd,
+                    mt.xjbvd,
+                    inst.xexp_bvd,
+                );
+                op.gbd = g + gmin;
+                op.cbd = i + gmin * vbd_jct;
             }
             1 => {
                 let t2 = vbd_jct / nvtmd;
@@ -561,12 +582,12 @@ pub(crate) fn eval_with_dc_output_vdsat(
                     op.gbd = devbd_dvb * t2 + t1 * inst.d_slp_rev + gmin;
                     op.cbd = t1 * t2 + gmin * vbd_jct;
                 } else if vbd_jct <= vjdm_fwd {
-                    let (i, g) = diode2_current(
+                    let (i, g) = diode_exponential::<true>(
                         vbd_jct,
                         nvtmd,
                         drain_sat_current,
                         mt.bvd,
-                        model.xjbvd,
+                        mt.xjbvd,
                         inst.xexp_bvd,
                     );
                     op.gbd = g + gmin;

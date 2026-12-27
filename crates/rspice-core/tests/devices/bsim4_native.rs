@@ -668,12 +668,23 @@ fn bsim4_diode_limits_stay_finite_at_low_temperature_and_equal_thresholds() {
             .unwrap();
         (op.branch_current_named("vd").unwrap(), ac.currents[i].re)
     };
+    // Negative XJBV resets to zero. The disabled exponential stays off even
+    // when exp(-(BV+V)/Vt) alone overflows. XJBVD defaults from XJBVS.
+    for mode in [0, 2] {
+        for (bias, extras) in [(-1.7, "BVS=1 XJBVS=-1"), (-25.0, "BVS=1 XJBVS=0")] {
+            let (i, g) = probe(mode, 27.0, bias, extras);
+            assert!((i - (bias * 1e-12 - 1e-16)).abs() < 1e-19 && (g - 1e-12).abs() < 1e-18);
+        }
+    }
     // At 30 K, Is=8.69859e-196 A and Vlim=Vt*ln(1+0.1/Is).
     // Beyond Vlim the 0.1 A tangent has slope (0.1 + Is)/Vt.
     for mode in [1, 2] {
         let (i, g) = probe(mode, -243.15, 1.165, "");
         assert!((i - 0.4814067224).abs() < 1e-8 && (g - 38.68283253).abs() < 1e-6);
     }
+    // DIOMOD=0 has no tangent, but must also scale before overflow.
+    let (i, g) = probe(0, -254.25, -11.158, "");
+    assert!((i + 0.044382004).abs() < 1e-8 && (g - 27.25113692).abs() < 1e-6);
     // At 18.9 K even IJTH / Is overflows. Exercise both exponential regions.
     for mode in [1, 2] {
         let (i, g) = probe(mode, -254.25, 1.158, "");
