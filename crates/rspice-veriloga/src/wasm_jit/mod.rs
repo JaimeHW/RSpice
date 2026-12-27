@@ -5512,6 +5512,42 @@ endmodule
     }
 
     #[test]
+    fn wasm_only_records_the_active_integrator_tangent() {
+        use crate::small_signal::{Cut, Replay, Seed};
+
+        let source = "module gated(p); inout p; electrical p; parameter integer on=0;
+                      analog I(p)<+(on ? idt(V(p),0) : 0); endmodule";
+        for postfix in [false, true] {
+            let mut h = FusedKernelHarness::for_source_with_plan(source, "gated", postfix);
+            assert_eq!(h.artifact.prelude_export().is_some(), !postfix);
+            let jacobian = h.jacobian_export(0, 0);
+            for on in [false, true, false] {
+                h.reset();
+                h.write_f64(FusedKernelHarness::PARAMETERS as usize, f64::from(on));
+                let context = h.store.data_mut().context_mut();
+                context.analysis_type = 1;
+                context.small_signal_tape = Some(Replay::default().begin(Seed::Zero));
+                h.call_assignments();
+                h.call_prelude();
+                assert_eq!(h.call(&jacobian), 0);
+                let tape = h
+                    .store
+                    .data_mut()
+                    .context_mut()
+                    .small_signal_tape
+                    .take()
+                    .unwrap();
+                assert!(tape.error.is_none(), "{:?}", tape.error);
+                let recorded = tape
+                    .cuts
+                    .iter()
+                    .any(|(kind, gain)| matches!(kind, Cut::Integral(_)) && *gain != 0.);
+                assert_eq!(recorded, on, "postfix={postfix}");
+            }
+        }
+    }
+
+    #[test]
     fn wasm_circular_integrators_share_exact_history_in_both_plans() {
         use super::abi::FRAME_RESULT_OFFSET;
         use crate::vm::{PeriodicOperatorAxis::Node, PeriodicOperatorFrame};

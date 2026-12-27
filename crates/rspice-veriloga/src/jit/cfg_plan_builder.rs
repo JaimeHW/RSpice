@@ -2712,6 +2712,50 @@ endmodule
     }
 
     #[test]
+    fn inactive_integrator_arms_do_not_publish_zero_frequency_poles() {
+        use crate::device::VerilogADevice;
+
+        for body in [
+            "I(p)<+ (on ? idt(V(p),0) : 0);",
+            "if(on) x=idt(V(p),0); else x=0; I(p)<+x;",
+            "x=on ? idt(V(p),0) : 0; I(p)<+x;",
+            "I(p)<+ (!on ? 0 : idtmod(V(p),0.25,1));",
+            "I(p)<+ (on ? ddt(idt(V(p),0)) : 0);",
+        ] {
+            let source = format!(
+                "module gated(p); inout p; electrical p; real x; parameter integer on=0;
+                 analog begin {body} end endmodule"
+            );
+            let (model, artifact) = compile(&source);
+            let (_, refusal) = build_default_model_plan_reported(&model, &artifact).unwrap();
+            assert!(refusal.is_none(), "{body}: {refusal:?}");
+            for on in [false, true] {
+                let mut device = VerilogADevice::try_new_with_canonical_ir(
+                    "GATE",
+                    model.clone(),
+                    &artifact,
+                    &[1],
+                )
+                .unwrap();
+                assert!(device.is_using_native());
+                assert!(device.set_parameter("on", f64::from(on)));
+                device.try_begin_analysis(1).unwrap();
+                let signal = device.try_small_signal_model(&[0.]).unwrap();
+                let dc = signal.stamp(0., |_, _, g, b| assert_eq!((g, b), (0., 0.), "{body}"));
+                if on {
+                    let error = dc.unwrap_err();
+                    assert!(
+                        error.to_string().contains("zero frequency"),
+                        "{body}: {error}"
+                    );
+                } else {
+                    dc.unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn guarded_ddt_jacobians_reuse_the_hoisted_primal() {
         use crate::jit::expr::{FramedOperator, NativeOp};
         use crate::jit::plan_program::PlanProgram;

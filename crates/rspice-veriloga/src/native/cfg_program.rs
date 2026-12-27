@@ -720,12 +720,18 @@ impl Lowerer<'_> {
             }
             for instruction in &self.function.block(*block).instructions {
                 let value = self.function.value(instruction.result);
-                // Unlike a time integrator, a limiter must not advance Newton
-                // history on an inactive path. Keep the read and store together.
+                // Only the primal ddt/idt/idtmod advances history. A tangent
+                // reads that record and publishes an AC cut or frame partial
+                // only when its source arm runs. Hoisting the read can put
+                // an inactive integrator's pole on the zero-frequency tape.
+                // A limiter likewise owns only the active Newton history.
                 if value.kind.state_site().is_none()
                     || matches!(
                         value.kind,
-                        CfgValueKind::LimitPrevious { .. } | CfgValueKind::Limit { .. }
+                        CfgValueKind::DdtDerivative { .. }
+                            | CfgValueKind::IntegralDerivative { .. }
+                            | CfgValueKind::LimitPrevious { .. }
+                            | CfgValueKind::Limit { .. }
                     )
                 {
                     continue;
