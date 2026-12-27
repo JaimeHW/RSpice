@@ -570,6 +570,83 @@ fn resume_one_port(model: &DeviceFixture, device: &VerilogADevice) -> VerilogADe
 }
 
 #[test]
+fn delayed_jumps_update_outgoing_rates_without_replaying_a_timer() {
+    let model = DeviceFixture::compile(
+        "module delayed(p,n); inout p,n; electrical p,n;
+         integer level, hits;
+         real d,held,shadow,twice,smooth,total,low;
+         analog begin
+            @(timer(1)) level=1;
+            @(timer(2)) level=0;
+            d=absdelay(level,0.5);
+            @(timer(1.5,1)) begin held=d; hits=hits+1; end
+            shadow=absdelay(held,0.5);
+            twice=absdelay(d,0.5);
+            smooth=absdelay(slew(level,0.5,-0.5),0.5);
+            total=idt(d,0);
+            low=laplace_nd(d,'{1},'{1,1});
+            I(p,n)<+shadow+twice+smooth+total+low;
+         end endmodule",
+    );
+    for staged in [false, true] {
+        let mut device = model.device("A", &[1, 0]);
+        device.set_analysis_type(2);
+        device.update_voltages(&[0.0]);
+        device.try_evaluate().unwrap();
+        device.advance_state();
+        let mut previous = 0.0;
+        let mut low = 0.0;
+        for time in [0.5, 1., 1.5, 1.75, 2., 2.125, 2.5, 2.75, 3., 3.125, 3.5] {
+            let dt = time - previous;
+            let evaluate = |device: &mut VerilogADevice, time: f64, dt: f64| {
+                device.set_time(time);
+                device.set_timestep(dt);
+                device.set_integration_coefficients(IntegrationCoefficients {
+                    derivative_scale: 2. / dt,
+                    previous_value_scale: 2. / dt,
+                    ..unit_trapezoid()
+                });
+                device.update_voltages(&[0.0]);
+                device.try_evaluate().unwrap();
+            };
+            evaluate(&mut device, time + 0.01, dt + 0.01);
+            evaluate(&mut device, time, dt);
+            if staged && time >= 1.5 && (time * 2.0).fract() == 0.0 {
+                device.stage_delay_corners(false, true).unwrap();
+            }
+            let input = f64::from(time > 1.5 && time <= 2.5);
+            low = ((2. - dt) * low + 2. * dt * input) / (2. + dt);
+            // The first timer reads d=0 on the incoming side at 1.5.
+            // Its held sample stays zero until 2.5, so its delay cannot
+            // create a pulse between 2 and 2.25.
+            for (name, expected) in [
+                ("held", f64::from((2.5..3.5).contains(&time))),
+                ("hits", (time - 0.5).floor()),
+                ("shadow", f64::from(time > 3.0)),
+                ("twice", f64::from(time > 2.0 && time <= 3.0)),
+                ("smooth", (1.0 - (time - 2.5).abs()).max(0.0) * 0.5),
+                ("total", (time - 1.5).clamp(0., 1.)),
+                ("low", low),
+            ] {
+                assert_close(
+                    device.variable_after_events(name).unwrap(),
+                    expected,
+                    &format!("{name} t={time} staged={staged}"),
+                );
+            }
+            if staged {
+                device.validate_advance_state().unwrap();
+                device.apply_validated_advance_state();
+                device = resume_one_port(&model, &device);
+            } else {
+                device.advance_state();
+            }
+            previous = time;
+        }
+    }
+}
+
+#[test]
 fn consecutive_events_sample_the_transition_already_in_flight() {
     let model = DeviceFixture::compile(
         "`default_transition 0

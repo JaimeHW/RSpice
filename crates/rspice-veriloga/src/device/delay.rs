@@ -401,7 +401,26 @@ impl VerilogADevice {
                 nested |= matches!(input, Input::Local(_) | Input::Circuit);
             }
         }
-        if nested && arrival && buffers.len() > 1 && self.context.delay_step_arrives() {
+        if arrival {
+            let cascaded = nested && buffers.len() > 1;
+            self.stage_delay_arrival(cascaded)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage_delay_arrival(&mut self, cascaded: bool) -> Result<(), VmError> {
+        // A jump also changes a downstream integral's or local Laplace
+        // filter's outgoing rate. The event bodies already sampled the
+        // incoming side, while the next interval starts on the other side.
+        if (cascaded
+            || !self.context.laplace_filters.is_empty()
+            || !self
+                .facts
+                .runtime_layout(&self.model)
+                .integral_slots
+                .is_empty())
+            && self.context.delay_step_arrives()
+        {
             self.stage_discrete_delay_steps(std::iter::empty())?;
         }
         Ok(())

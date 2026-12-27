@@ -1858,11 +1858,7 @@ impl VmContext {
         self.event_newton_retry = None;
         let arrival = self.delay_step_arrives();
         self.accepted_event_step = (lane_stepped || arrival).then_some(time);
-        for change in self.event_integrals.drain(..) {
-            self.state_values[change.slot] = change.value;
-            self.state_older_candidate[change.slot] = change.older;
-            self.state_derivatives[change.slot] = change.rate;
-        }
+        self.apply_event_integrals();
         for index in 0..self.state_candidate_valid.len() {
             match self.state_candidate_valid[index] {
                 INTEGRATION_CANDIDATE_NONE => continue,
@@ -3104,23 +3100,28 @@ impl VmContext {
         }
     }
 
-    /// Keep what the deferred events left on `pass`, the copy that ran them
-    /// at this evaluation's point: its event-state lane, committed in place of
-    /// this evaluation's own, and its task and assignment journals, which hold
-    /// the event bodies' effects and this point's other tasks once.
-    pub(crate) fn take_event_pass(
-        &mut self,
-        pass: &mut VmContext,
-        bound_slot: Option<usize>,
-        integrals: &[usize],
-    ) {
-        // Keep the left-limit equations. Both passes constrain the *next*
-        // interval. The lowering encodes an invalid request as a negative
-        // value so it also survives the minimum across the two passes.
-        if let Some(index) = bound_slot {
-            let bound = self.variables[index].min(pass.variables[index]);
-            self.variables.write_evaluated(index, bound);
+    /// The outgoing side of a delayed edge is an observation after all
+    /// event regions. Carry their assignments and any rebased integrals,
+    /// without running their detectors or explicit edge bodies again.
+    pub(crate) fn begin_outgoing_delay_sample(&mut self) {
+        self.continue_event_pass();
+        self.analysis_initial_step = false;
+        self.analysis_final_step = false;
+        for &slot in &self.event_slots.digital {
+            self.accepted_event_variables[slot] = 0.0;
         }
+        self.apply_event_integrals();
+    }
+
+    fn apply_event_integrals(&mut self) {
+        for change in self.event_integrals.drain(..) {
+            self.state_values[change.slot] = change.value;
+            self.state_older_candidate[change.slot] = change.older;
+            self.state_derivatives[change.slot] = change.rate;
+        }
+    }
+
+    pub(crate) fn take_event_companions(&mut self, pass: &mut VmContext, integrals: &[usize]) {
         // A reset can have been released in a later region at the same
         // instant. Keep any rebase and the final outgoing trapezoid rate
         // without changing the solved interval's truncation estimate.
@@ -3153,6 +3154,26 @@ impl VmContext {
                 }
             }
         }
+    }
+
+    /// Keep what the deferred events left on `pass`, the copy that ran them
+    /// at this evaluation's point: its event-state lane, committed in place of
+    /// this evaluation's own, and its task and assignment journals, which hold
+    /// the event bodies' effects and this point's other tasks once.
+    pub(crate) fn take_event_pass(
+        &mut self,
+        pass: &mut VmContext,
+        bound_slot: Option<usize>,
+        integrals: &[usize],
+    ) {
+        // Keep the left-limit equations. Both passes constrain the *next*
+        // interval. The lowering encodes an invalid request as a negative
+        // value so it also survives the minimum across the two passes.
+        if let Some(index) = bound_slot {
+            let bound = self.variables[index].min(pass.variables[index]);
+            self.variables.write_evaluated(index, bound);
+        }
+        self.take_event_companions(pass, integrals);
         self.event_lane_after.clear();
         let mut stepped = false;
         // Edge flags are trial inputs. A task-only wake must neither

@@ -6070,6 +6070,11 @@ impl VerilogADevice {
     /// Checked accepted-state commit. Sampled filters refuse a commit that
     /// crossed or failed to evaluate a required sample edge.
     pub fn try_advance_state(&mut self) -> Result<(), VmError> {
+        // A circuit stages delayed arrivals before its global acceptance
+        // barrier. A stand-alone device has no host to do that for it.
+        if self.context.numerical_evaluation_valid && self.has_delays() {
+            self.stage_delay_arrival(self.context.delay_buffers.len() > 1)?;
+        }
         self.validate_advance_state()?;
         self.apply_validated_advance_state();
         Ok(())
@@ -6101,13 +6106,23 @@ impl VerilogADevice {
         &mut self,
         samples: impl Iterator<Item = (usize, f64)>,
     ) -> Result<(), VmError> {
-        self.event_image(true, |pass| {
+        let mut pass = self.event_image(true, |pass| {
+            if pass.takes_time_step() && pass.context.periodic_frame.is_none() {
+                pass.context.begin_outgoing_delay_sample();
+            }
             for (slot, value) in samples {
                 pass.sample_discrete_state(slot, value)?;
             }
             pass.try_evaluate_with_task_recording(pass.context.evaluation_mode, false)?;
+            pass.rebase_held_integrals();
             Ok(())
         })?;
+        if pass.context.samples_landing() {
+            self.context.take_event_companions(
+                &mut pass.context,
+                &self.facts.runtime_layout(&self.model).integral_slots,
+            );
+        }
         Ok(())
     }
 
