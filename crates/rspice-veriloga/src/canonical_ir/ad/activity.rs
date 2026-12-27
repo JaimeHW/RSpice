@@ -347,16 +347,17 @@ impl Proof<'_> {
             && op == CfgBinaryOp::Eq
             && let CfgValueKind::ArrayIndex { input, .. } = source.value(left).kind
         {
-            // A parameter is immutable during differentiation but can
-            // select a different member after an instance override.
-            if !matches!(source.value(input).kind, CfgValueKind::Parameter(_)) {
+            // The index can come from a parameter or a branch. Even
+            // for single-lane AD, establish stability on every axis.
+            let stable = self.visit(input, None, budget, at);
+            if matches!(stable, Flat::Never) {
                 return Flat::Never;
             }
             let yes = self.visit(a, live, budget, at);
             let no = self.visit(b, live, budget, at);
             let taken = Flat::Predicate(condition).both(yes);
             if matches!(no, Flat::Never) {
-                return taken;
+                return stable.both(taken);
             }
             let skipped = self.emit(
                 at,
@@ -365,7 +366,7 @@ impl Proof<'_> {
                     input: condition,
                 },
             );
-            return taken.either(Flat::Predicate(skipped).both(no));
+            return stable.both(taken.either(Flat::Predicate(skipped).both(no)));
         }
         let stable = Flat::Unequal(left, right);
         let lane = if live.is_some() {

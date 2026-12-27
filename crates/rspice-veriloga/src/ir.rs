@@ -3407,7 +3407,9 @@ pub mod autodiff {
         let mut slot = assign.var_index;
         let expr = assign.expr;
         if let Some(indexed) = &assign.index {
-            let index = snapshot(arena, reads, indexed.index);
+            let index = reaching(arena, reads, indexed.index)
+                .and_then(Selection::subscript)
+                .unwrap_or(indexed.index);
             if let Node::Const(value) = *arena.node(index)
                 && let Ok(hit) =
                     crate::array_index::checked_array_slot(value, slot, indexed.len, indexed.lower)
@@ -3419,9 +3421,7 @@ pub mod autodiff {
                         .selections
                         .remove(&var.name)
                         .and_then(Selection::value);
-                    if matches!(arena.node(index), Node::Param(_))
-                        && let Ok(len) = u32::try_from(indexed.len)
-                    {
+                    if let Ok(len) = u32::try_from(indexed.len) {
                         let member = Member {
                             index,
                             lower: indexed.lower,
@@ -3467,6 +3467,7 @@ pub mod autodiff {
                         .map_or(Condition::Test(capture(id)), Condition::Compare)
                 };
                 Selection::guarded(
+                    expr,
                     guard,
                     negated,
                     arm(yes),
@@ -5240,7 +5241,9 @@ pub mod autodiff {
             }
             Node::VarIndexed { payload, index } => {
                 let read = arena.indexed(payload);
-                let index = snapshot(arena, shadows, index);
+                // A copied literal has a known slot. For anything else
+                // use the actual index at the read, not a replay of its RHS.
+                let captured = snapshot(arena, shadows, index);
                 let array = arena.name(read.array);
                 let member = |offset: usize, budget: &mut usize| {
                     let key = format!("{array}[{}]", i128::from(read.lower) + offset as i128);
@@ -5251,13 +5254,17 @@ pub mod autodiff {
                             selection_path(arena, selection, wrt, shadows, budget)
                         })
                 };
-                if let Node::Const(value) = *arena.node(index)
+                if let Node::Const(value) = *arena.node(captured)
                     && let Ok(offset) =
                         crate::array_index::checked_array_slot(value, 0, read.len, read.lower)
                 {
                     return member(offset, budget);
                 }
-                if !matches!(arena.node(index), Node::Param(_)) || read.len > *budget {
+                if read.len > *budget {
+                    return Flat::Never;
+                }
+                let stable = visit_flat_path(arena, index, None, shadows, budget);
+                if matches!(stable, Flat::Never) || read.len > *budget {
                     return Flat::Never;
                 }
                 let mut flat = Flat::Never;
@@ -5271,7 +5278,7 @@ pub mod autodiff {
                     };
                     flat = Flat::indexed(test, member(offset, budget), flat);
                 }
-                flat
+                stable.both(flat)
             }
             Node::Voltage(..) | Node::BranchCurrent(_)
                 if let Some(wrt) = wrt

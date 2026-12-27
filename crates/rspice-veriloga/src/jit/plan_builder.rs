@@ -237,7 +237,7 @@ fn build_model_plan_inner(
         .collect::<JitResult<Vec<_>>>()?;
 
     let selections =
-        canonical_artifact.map(|artifact| base_limits.equation_selections(&artifact.hir));
+        canonical_artifact.map(|artifact| base_limits.equation_selections(&artifact.hir, model));
     let base_limits = match &selections {
         Some(selections) => base_limits.with_equation_selections(selections),
         None => base_limits,

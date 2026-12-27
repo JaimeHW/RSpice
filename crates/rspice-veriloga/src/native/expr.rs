@@ -841,6 +841,7 @@ impl<'a> NativeLoweringLimits<'a> {
     pub(crate) fn equation_selections(
         self,
         hir: &crate::canonical_ir::HirModel,
+        model: &CompiledModel,
     ) -> HashMap<usize, EquationSelection> {
         let mut selections = HashMap::<usize, EquationSelection>::new();
         let Some(index) = self.identifier_index else {
@@ -855,7 +856,37 @@ impl<'a> NativeLoweringLimits<'a> {
                 .get(usize::from(id))
                 .map(|expression| &expression.kind)
         };
-        for statement in &hir.statements {
+        // A later assignment can redirect reads of either the index or
+        // the array itself. Copy the proof at the very same HIR boundary
+        // as the compiled value and shadow snapshot.
+        let mut copies = HashMap::<usize, Vec<(usize, usize)>>::new();
+        if !model.reaching_snapshots.copies.is_empty() {
+            let sites: HashMap<_, _> = model
+                .reaching_snapshots
+                .copies
+                .iter()
+                .filter_map(|c| Some((c.slot, c.definition_statement?)))
+                .collect();
+            for step in &model.assignment_steps {
+                if let crate::codegen::AssignmentStep::Assign(a) = step
+                    && let Some(&site) = sites.get(&a.var_index)
+                    && let [Instruction::PushVariable(source)] = a.program.instructions.as_slice()
+                {
+                    copies
+                        .entry(site + 1)
+                        .or_default()
+                        .push((*source, a.var_index));
+                }
+            }
+        }
+        for (site, statement) in hir.statements.iter().enumerate() {
+            if let Some(group) = copies.get(&site) {
+                for &(source, target) in group {
+                    if let Some(&value) = selections.get(&source) {
+                        selections.insert(target, value);
+                    }
+                }
+            }
             let crate::canonical_ir::HirStatement::Assignment(write) = statement else {
                 selections.clear();
                 continue;
@@ -866,8 +897,8 @@ impl<'a> NativeLoweringLimits<'a> {
             };
             let snapshot = |id: ExprId| previous(id).and_then(Selection::value).unwrap_or(id);
             let slot = if let Some(subscript) = &write.index {
-                // Resolve a literal or constant local directly. A parameter
-                // needs a runtime test, every other write may alias any slot.
+                // Resolve a literal or constant local directly. Other writes
+                // require a stable subscript and a runtime membership test.
                 let Some(array) = hir.arrays.iter().find(|a| a.name == write.target_name) else {
                     selections.clear();
                     continue;
@@ -875,7 +906,9 @@ impl<'a> NativeLoweringLimits<'a> {
                 let base = usize::from(array.base);
                 let len = array.len as usize;
                 let slot = |member: usize| variable(&hir.variables.get(member)?.name);
-                let id = snapshot(subscript.id);
+                let id = previous(subscript.id)
+                    .and_then(Selection::subscript)
+                    .unwrap_or(subscript.id);
                 let hit = match kind(id) {
                     Some(HirExprKind::Number { value, .. }) => {
                         checked_array_slot(*value, base, len, array.lower)
@@ -885,16 +918,12 @@ impl<'a> NativeLoweringLimits<'a> {
                     _ => None,
                 };
                 let Some(hit) = hit else {
-                    let immutable = matches!(
-                        kind(id), Some(HirExprKind::Identifier { name })
-                            if matches!(index.get(name), Some(NativeIdentifierSlot::Parameter(_)))
-                    );
                     for offset in 0..array.len {
                         let Some(candidate) = slot(base + offset as usize) else {
                             continue;
                         };
                         let old = selections.remove(&candidate).and_then(Selection::value);
-                        if immutable && write.unfiltered_initial_step_guard.is_none() {
+                        if write.unfiltered_initial_step_guard.is_none() {
                             let member = Member {
                                 index: id,
                                 offset,
@@ -950,6 +979,7 @@ impl<'a> NativeLoweringLimits<'a> {
                             .map_or(Condition::Test(snapshot(id)), Condition::Compare)
                     };
                     Selection::guarded(
+                        id,
                         guard,
                         negated,
                         arm(*then_expr),
@@ -5179,6 +5209,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                         self.limits.identifier_slot(self.mir, name)
                     && let Some(Selection::Value(value)) =
                         self.limits.selections.and_then(|s| s.get(&slot))
+                    && matches!(self.expression(*value)?.kind, HirExprKind::Number { .. })
                 {
                     id = *value;
                 }
@@ -5188,13 +5219,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                             return self.selection_path(slot, axis, budget);
                         }
                     }
-                    HirExprKind::Identifier { name }
-                        if len <= *budget
-                            && matches!(
-                                self.limits.identifier_slot(self.mir, name),
-                                Some(NativeIdentifierSlot::Parameter(_))
-                            ) =>
-                    {
+                    _ if len <= *budget => {
+                        let stable = self.visit_flat_path(id, None, budget)?;
+                        if matches!(stable, Flat::Never) || len > *budget {
+                            return Ok(Flat::Never);
+                        }
                         let mut flat = Flat::Never;
                         *budget -= len;
                         for offset in 0..len {
@@ -5210,7 +5239,7 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                                 flat,
                             );
                         }
-                        return Ok(flat);
+                        return Ok(stable.both(flat));
                     }
                     _ => {}
                 }

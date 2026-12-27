@@ -1225,6 +1225,32 @@ mod derivative_domains {
     }
 
     #[test]
+    fn selected_array_members_keep_their_reaching_flat_definition() {
+        for (before, read, after) in [
+            ("i=V(a)>-2?0:1; t[0]=max(V(a),0);", "t[i]", ""),
+            ("i=V(a)>-2?0:1; t[i]=max(V(a),0);", "t[0]", "i=1;"),
+            ("i=V(a)>-2?0:1; t[i]=max(V(a),0);", "t[i]", ""),
+            ("i=0; t[0]=max(V(a),0);", "t[i]", "i=1; t[0]=V(y);"),
+        ] {
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                let source = format!(
+                    "module dut(a,y); inout a,y; electrical a,y; real t[0:1]; integer i;
+                     analog begin t[0]=V(a); t[1]=V(y); {before}
+                     I(y)<+sqrt({read}); {after} {extra} end endmodule"
+                );
+                let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                check(&mut dev, -1.0, 0.0, 0.0, &source);
+                check(&mut dev, 4.0, 2.0, 0.25, &source);
+                dev.set_analysis_type(0);
+                assert!(
+                    dev.try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {}).is_err(),
+                    "cusp: {source}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn guarded_and_indexed_flat_writes_preserve_selected_slopes() {
         for (expression, kink) in [
             ("max(0,V(a)-2.0)", 2.0),

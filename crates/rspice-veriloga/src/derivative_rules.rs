@@ -54,7 +54,7 @@ pub(crate) enum Condition<T> {
 pub(crate) enum Selection<T> {
     Value(T),
     Comparison(Guard<T>),
-    Branch(Condition<T>, Condition<T>, Condition<T>),
+    Branch(T, Condition<T>, Condition<T>, Condition<T>),
     Product(T, T),
     Composed(T, Option<T>),
     Extreme(Relation, T, T),
@@ -66,6 +66,15 @@ impl<T: Copy + Eq> Selection<T> {
         match self {
             Self::Value(id) => Some(id),
             _ => None,
+        }
+    }
+
+    /// A replayed subscript also requires stability of the original
+    /// expression on every axis. Check that in try_path before use.
+    pub(crate) fn subscript(self) -> Option<T> {
+        match self {
+            Self::Branch(expr, ..) => Some(expr),
+            _ => self.value(),
         }
     }
 
@@ -105,6 +114,7 @@ impl<T: Copy + Eq> Selection<T> {
     }
 
     pub(crate) fn guarded(
+        expr: T,
         condition: Condition<T>,
         negated: bool,
         written: Condition<T>,
@@ -113,7 +123,7 @@ impl<T: Copy + Eq> Selection<T> {
     ) -> Self {
         let old = match prior {
             Some(Self::Value(id)) => Condition::Test(id),
-            Some(Self::Branch(c, y, n)) if c == condition => {
+            Some(Self::Branch(_, c, y, n)) if c == condition => {
                 if negated {
                     y
                 } else {
@@ -123,9 +133,9 @@ impl<T: Copy + Eq> Selection<T> {
             _ => retained,
         };
         if negated {
-            Self::Branch(condition, old, written)
+            Self::Branch(expr, condition, old, written)
         } else {
-            Self::Branch(condition, written, old)
+            Self::Branch(expr, condition, written, old)
         }
     }
 
@@ -165,10 +175,10 @@ impl<T: Copy + Eq> Selection<T> {
                     Some(b) => left.both(operand(b, axis, budget)?),
                 }
             }
-            Self::Branch(Condition::Test(c), y, n) => {
+            Self::Branch(_, Condition::Test(c), y, n) => {
                 Flat::selected(c, arm(Condition::Test(c))?, arm(y)?, arm(n)?)
             }
-            Self::Branch(Condition::Compare(g), y, n) => {
+            Self::Branch(_, Condition::Compare(g), y, n) => {
                 let (yes, no) = (arm(y)?, arm(n)?);
                 if !guard_ok(g, budget)? {
                     return Ok(Flat::Never);
@@ -179,13 +189,15 @@ impl<T: Copy + Eq> Selection<T> {
                 Flat::extreme(op, a, b, visit(a, axis, budget)?, visit(b, axis, budget)?)
             }
             Self::Extreme(..) => Flat::Never,
-            Self::Indexed(member, value, old) => Flat::indexed(
-                member,
-                operand(value, axis, budget)?,
-                old.map(|v| operand(v, axis, budget))
-                    .transpose()?
-                    .unwrap_or(Flat::Never),
-            ),
+            Self::Indexed(member, value, old) => {
+                operand(member.index, None, budget)?.both(Flat::indexed(
+                    member,
+                    operand(value, axis, budget)?,
+                    old.map(|v| operand(v, axis, budget))
+                        .transpose()?
+                        .unwrap_or(Flat::Never),
+                ))
+            }
         })
     }
 }
