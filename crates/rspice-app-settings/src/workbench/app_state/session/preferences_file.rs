@@ -384,27 +384,18 @@ impl PreferencesStore {
 
     /// Move a file that will not parse out of the way, and say where it went.
     fn set_aside(&self, bytes: &[u8]) -> Result<String, String> {
-        let stamp = crate::time_compat::unix_epoch().as_secs();
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Self::File(path) => {
                 let _ = bytes;
-                let name = path
-                    .file_name()
-                    .and_then(std::ffi::OsStr::to_str)
-                    .unwrap_or(FILE_NAME);
-                let mut backup = path.with_file_name(format!("{name}.bad-{stamp}"));
-                let mut attempt = 1;
-                while backup.exists() {
-                    attempt += 1;
-                    backup = path.with_file_name(format!("{name}.bad-{stamp}-{attempt}"));
-                }
-                std::fs::rename(path, &backup).map_err(|error| error.to_string())?;
-                Ok(backup.display().to_string())
+                rspice_app_services::services::open_windows::set_aside(path)
+                    .map(|aside| aside.display().to_string())
+                    .map_err(|error| error.to_string())
             }
             #[cfg(target_arch = "wasm32")]
             Self::Browser => {
                 let storage = browser_storage()?;
+                let stamp = crate::time_compat::unix_epoch().as_secs();
                 let backup = format!("{BROWSER_KEY}.bad-{stamp}");
                 storage
                     .set_item(&backup, &String::from_utf8_lossy(bytes))

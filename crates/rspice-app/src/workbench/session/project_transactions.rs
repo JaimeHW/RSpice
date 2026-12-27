@@ -601,11 +601,21 @@ impl AppState {
     /// files ▸ On startup. Called once the session and preferences are
     /// restored, because the choice is read from them. A session saved after
     /// Close Project starts with no project whichever is chosen.
+    /// The project RSpice ended with, when it ended without closing, is opened
+    /// in place of the session's, whichever is chosen.
     pub(crate) fn open_session_project(&mut self) {
-        services_access::initialize_from_session(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        let left_open = self.open_project_left_open();
+        #[cfg(target_arch = "wasm32")]
+        let left_open = false;
+        if !left_open {
+            services_access::initialize_from_session(self);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.apply_startup_project_choice();
+            if !left_open {
+                self.apply_startup_project_choice();
+            }
             rspice_app_services::workbench::app_state::session::autosave::start_left_project_search(
                 self, None,
             );
@@ -640,6 +650,58 @@ impl AppState {
             autosave::recovered_work_kept(&mut self.platform, left.autosave);
         }
         opened
+    }
+
+    /// Open the project a window had open when RSpice ended without closing,
+    /// which looks for the work that window left. Returns whether it is open.
+    /// One RSpice ended with again right after it was opened so is left
+    /// closed, since it may be what ends RSpice, and so is the session's older
+    /// project.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_project_left_open(&mut self) -> bool {
+        use rspice_app_services::services::open_windows::LeftOpen;
+
+        match self.platform.left_open.take() {
+            None => false,
+            Some(LeftOpen::Open(path)) => {
+                let window = self.platform.open_window.clone();
+                let opening_again = |opening| {
+                    if let Some(window) = &window {
+                        window.opening_again(opening);
+                    }
+                };
+                opening_again(true);
+                let opened = self.load_project_from_path(&path);
+                opening_again(false);
+                if opened {
+                    self.record(
+                        LogSeverity::Warning,
+                        LogSource::Studio,
+                        format!(
+                            "RSpice did not close properly last time. It opened {} again, which \
+                             was open then.",
+                            path.display()
+                        ),
+                    );
+                }
+                opened
+            }
+            Some(LeftOpen::LeaveClosed(path)) => {
+                self.record(
+                    LogSeverity::Warning,
+                    LogSource::Studio,
+                    format!(
+                        "RSpice ended twice without closing properly while {} was open, so it was \
+                         not opened this time. It is still in the recent files.",
+                        path.display()
+                    ),
+                );
+                if self.model.workspace.content.project.path.is_some() {
+                    close_project_discard(self, ProjectCloseDestination::EmptyWorkbench);
+                }
+                false
+            }
+        }
     }
 
     /// "Start with no project" closes the reopened project when that loses

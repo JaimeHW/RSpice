@@ -12,6 +12,63 @@ use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use super::wire::{UiSessionWire, WorkbenchWire, WorkbenchWireRef};
 
 impl AppState {
+    /// The session kept in the file at `path`. One that will not decode is
+    /// moved aside, where the next close does not write over it, and the
+    /// Console of the session started in its place says where.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn restore_session_file(path: &std::path::Path) -> Option<Self> {
+        use rspice_app_services::io::{durable_file, result_segments};
+
+        if let Err(error) = durable_file::reconcile_publication(path) {
+            log::warn!("an interrupted write of the session was not settled: {error}");
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => return Some(Self::in_place_of_a_session(&error, "")),
+        };
+        result_segments::read_stored_session_segments();
+        let state = serde_json::from_slice::<Self>(&bytes).unwrap_or_else(|error| {
+            let kept = rspice_app_services::services::open_windows::set_aside(path).map_or_else(
+                |error| format!(" It could not be moved aside: {error}."),
+                |aside| format!(" It is kept as {}.", aside.display()),
+            );
+            Self::in_place_of_a_session(&error, &kept)
+        });
+        state.keep_restored_results();
+        Some(state)
+    }
+
+    /// A new session in place of one that could not be restored.
+    fn in_place_of_a_session(error: &dyn std::fmt::Display, kept: &str) -> Self {
+        log::warn!("the stored session did not decode: {error}");
+        let mut state = Self::default();
+        state.record(
+            LogSeverity::Warning,
+            LogSource::Studio,
+            format!(
+                "The previous session could not be restored, so a new one was started. Saved \
+                 projects are unchanged.{kept}"
+            ),
+        );
+        state
+    }
+
+    /// Keep the segments the restored runs read for as long as they are read.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_restored_results(&self) {
+        rspice_app_services::io::result_segments::stored_session_reads(
+            &rspice_app_services::io::result_segments::file_segments(
+                &self
+                    .platform
+                    .project_lifecycle
+                    .result_cache
+                    .capture(&self.model.simulation),
+                &self.model.workspace.content.visualization_documents,
+            ),
+        );
+    }
+
     /// Restore the session the last run stored.
     ///
     /// `None` only when nothing was stored. A stored session that will not
@@ -31,28 +88,10 @@ impl AppState {
         // kept them in.
         #[cfg(not(target_arch = "wasm32"))]
         rspice_app_services::io::result_segments::read_stored_session_segments();
-        let state = serde_json::from_str::<Self>(&text).unwrap_or_else(|error| {
-            log::warn!("the stored session did not decode: {error}");
-            let mut state = Self::default();
-            state.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
-                "The previous session could not be restored, so a new one was started. \
-                 Saved projects are unchanged.",
-            );
-            state
-        });
+        let state = serde_json::from_str::<Self>(&text)
+            .unwrap_or_else(|error| Self::in_place_of_a_session(&error, ""));
         #[cfg(not(target_arch = "wasm32"))]
-        rspice_app_services::io::result_segments::stored_session_reads(
-            &rspice_app_services::io::result_segments::file_segments(
-                &state
-                    .platform
-                    .project_lifecycle
-                    .result_cache
-                    .capture(&state.model.simulation),
-                &state.model.workspace.content.visualization_documents,
-            ),
-        );
+        state.keep_restored_results();
         Some(state)
     }
 
@@ -286,7 +325,16 @@ impl AppState {
     {
         state.serialize_field("ui_session", &UiSessionWire::capture(self))?;
         state.serialize_field("workbench", &WorkbenchWireRef::capture(self))?;
-        state.serialize_field("recent_files", &self.platform.recent_files)?;
+        // The desktop's windows share one list, kept beside the session.
+        #[cfg(not(target_arch = "wasm32"))]
+        let shared = self.platform.open_window.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let shared = false;
+        if shared {
+            state.skip_field("recent_files")?;
+        } else {
+            state.serialize_field("recent_files", &self.platform.recent_files)?;
+        }
         state.serialize_field("license_key", &self.cloud.license_key)?;
         state.serialize_field(
             "native_project_binding_receipt",

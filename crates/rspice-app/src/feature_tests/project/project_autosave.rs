@@ -52,13 +52,13 @@ fn crash_points() -> rspice_model_library::DatasheetCurve {
     }
 }
 
-fn edit(app: &mut RSpiceApp, index: i32) {
+pub(super) fn edit(app: &mut RSpiceApp, index: i32) {
     app.state.model.schematic.with_undo("Place", |schematic| {
         schematic.add_component(ComponentType::Capacitor, Point::new(40 * index, 0));
     });
 }
 
-fn parts(app: &RSpiceApp) -> usize {
+pub(super) fn parts(app: &RSpiceApp) -> usize {
     app.state
         .model
         .schematic
@@ -388,7 +388,7 @@ fn a_kept_cell_never_saved_reads_unsaved_on_the_overview() {
 
 /// The session the store keeps, held in memory.
 #[derive(Default)]
-struct MemoryStorage(std::collections::HashMap<String, String>);
+pub(super) struct MemoryStorage(std::collections::HashMap<String, String>);
 
 impl eframe::Storage for MemoryStorage {
     fn get_string(&self, key: &str) -> Option<String> {
@@ -697,7 +697,7 @@ fn searched(ctx: &egui::Context, app: &mut RSpiceApp) {
 }
 
 /// Let the autosave interval pass and wait for the autosave it writes.
-fn autosave_now(ctx: &egui::Context, app: &mut RSpiceApp) {
+pub(super) fn autosave_now(ctx: &egui::Context, app: &mut RSpiceApp) {
     let before = app.state.platform.project_autosave.written().to_vec();
     app.state.platform.project_autosave.arm_due();
     frames_until(ctx, app, |app| {

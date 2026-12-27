@@ -636,6 +636,10 @@ pub fn at_exit(state: &mut dyn LifecycleSourceMut, answered: bool) {
         capture_autosave(parts).and_then(project_checkpoint::CheckpointCapture::publish)
     {
         log::warn!("the unsaved work was not autosaved at exit: {error}");
+        parts.platform.not_kept.push(format!(
+            "The unsaved work in {} could not be autosaved: {error}.",
+            parts.model.workspace.content.project.name()
+        ));
     }
     parts.platform.project_autosave.let_go();
 }

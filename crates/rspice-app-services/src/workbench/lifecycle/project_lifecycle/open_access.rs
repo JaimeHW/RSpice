@@ -26,7 +26,9 @@ struct Access {
 /// Take the open lease of the project just opened or restored, or open it
 /// read-only and say why. A project with no file holds nothing.
 pub(super) fn claim(state: &mut LifecycleParts<'_>) {
-    let Some(path) = bound_path(state) else {
+    let bound = bound_path(state);
+    record_open(state, bound.as_deref());
+    let Some(path) = bound else {
         release(state);
         return;
     };
@@ -60,7 +62,9 @@ pub(super) fn release(state: &mut LifecycleParts<'_>) {
 /// reader chose.
 pub(super) fn follow_save(state: &mut LifecycleParts<'_>) {
     state.model.set_opened_read_only(None);
-    let Some(path) = bound_path(state) else {
+    let bound = bound_path(state);
+    record_open(state, bound.as_deref());
+    let Some(path) = bound else {
         state.platform.project_lifecycle.open_lease = None;
         return;
     };
@@ -113,6 +117,14 @@ pub(super) fn holder_of(path: &Path) -> Option<ProjectHolder> {
         .ok()
         .flatten()
         .map(project_holder)
+}
+
+/// Tell the record all RSpice windows share which project is open here, for
+/// the next start to open again if RSpice ends without closing it.
+fn record_open(state: &LifecycleParts<'_>, project: Option<&Path>) {
+    if let Some(window) = &state.platform.open_window {
+        window.project_is(project);
+    }
 }
 
 fn bound_path(state: &LifecycleParts<'_>) -> Option<PathBuf> {

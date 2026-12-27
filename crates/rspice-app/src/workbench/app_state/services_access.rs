@@ -504,9 +504,17 @@ fn restore_project_structure(
 }
 
 impl AppState {
-    /// Save the session under eframe's application key, as the desktop keeps
-    /// it when the application closes.
+    /// Save the session under eframe's application key.
     pub(crate) fn store_session(&mut self, storage: &mut dyn eframe::Storage) {
+        self.keep_session(|text| {
+            storage.set_string(eframe::APP_KEY, text);
+            Ok(())
+        });
+    }
+
+    /// Save the session with `write`, as the desktop keeps it when the
+    /// application closes. What cannot be kept is noted for the next start.
+    pub(crate) fn keep_session(&mut self, write: impl FnOnce(String) -> std::io::Result<()>) {
         // A stored run's results are kept in the session's own folder first: the session names
         // them, and this process's store is gone by the next launch. Without them the session
         // is kept without its runs.
@@ -522,7 +530,12 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         let results_kept =
             rspice_app_services::io::result_segments::keep_session_segments(segments.clone())
-                .inspect_err(|error| log::warn!("the session keeps no runs: {error}"))
+                .inspect_err(|error| {
+                    log::warn!("the session keeps no runs: {error}");
+                    self.platform.not_kept.push(format!(
+                        "The results of the last session's runs could not be kept: {error}."
+                    ));
+                })
                 .is_ok();
         #[cfg(target_arch = "wasm32")]
         let results_kept = true;
@@ -531,13 +544,14 @@ impl AppState {
         } else {
             serde_json::to_string(&WithoutRuns(self))
         };
-        match encoded {
-            Ok(text) => storage.set_string(eframe::APP_KEY, text),
-            Err(error) => {
-                // What eframe's own encoder does: the stored session stays.
-                log::error!("The session could not be encoded: {error}");
-                return;
-            }
+        // Where this fails the stored session stays, with the results it reads.
+        if let Err(error) = encoded.map_err(std::io::Error::from).and_then(write) {
+            log::error!("the session could not be stored: {error}");
+            #[cfg(not(target_arch = "wasm32"))]
+            self.platform.not_kept.push(format!(
+                "The layout and the open documents could not be kept: {error}."
+            ));
+            return;
         }
         // Safe mode stores the session it replaced, whose runs are not these.
         #[cfg(not(target_arch = "wasm32"))]

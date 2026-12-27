@@ -45,8 +45,21 @@ pub struct PlatformState {
         Box<crate::workbench::lifecycle::project_lifecycle::ProjectLifecycleState>,
     /// Recently opened/saved schematic and project files, most recent first
     /// (persisted across sessions). The projects are the start page's recent
-    /// list; the schematics are what crash recovery scans.
+    /// list; the schematics are what crash recovery scans. Changed through
+    /// [`Self::change_recent_files`].
     pub recent_files: Vec<crate::services::recent_files::RecentFile>,
+    /// This window's part in the record all RSpice windows share. `None`
+    /// where there is no settings folder to keep it in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub open_window: Option<std::sync::Arc<crate::services::open_windows::OpenWindow>>,
+    /// The project the last RSpice had open when it ended without closing,
+    /// until the start takes it up. Transient.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub left_open: Option<crate::services::open_windows::LeftOpen>,
+    /// What this close could not keep, in sentences for the next start to
+    /// say. Transient.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub not_kept: Vec<String>,
     /// Browser-only suggested filename for the next schematic download.
     pub browser_schematic_save_name: Option<String>,
     /// Browser-only suggested filename for the next project download.
@@ -75,6 +88,22 @@ pub struct PlatformState {
     pub project_pack: Option<crate::io::project_pack::ProjectPackJob>,
 }
 
+impl PlatformState {
+    /// Change the recent files, here and in the record all RSpice windows
+    /// share, where the change is made to what the other windows left there.
+    pub fn change_recent_files<T>(
+        &mut self,
+        change: impl Fn(&mut Vec<RecentFile>) -> T + Send + 'static,
+    ) -> T {
+        let changed = change(&mut self.recent_files);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(window) = &self.open_window {
+            window.change_recent_files(move |recent_files| drop(change(recent_files)));
+        }
+        changed
+    }
+}
+
 impl Default for PlatformState {
     fn default() -> Self {
         Self {
@@ -92,6 +121,12 @@ impl Default for PlatformState {
             recovery_catalog: Default::default(),
             project_lifecycle: Box::default(),
             recent_files: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            open_window: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            left_open: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            not_kept: Vec::new(),
             browser_schematic_save_name: None,
             browser_project_save_name: None,
             native_project_binding_receipt: None,
@@ -117,11 +152,6 @@ pub fn remember_recent_file(
     kind: RecentKind,
     path: &std::path::Path,
 ) {
-    let previous = platform
-        .recent_files
-        .iter()
-        .find(|recent| recent.path == path)
-        .cloned();
     let entry = RecentFile {
         kind,
         path: path.to_path_buf(),
@@ -129,14 +159,19 @@ pub fn remember_recent_file(
             .as_millis()
             .try_into()
             .unwrap_or(u64::MAX),
-        pinned: previous.is_some_and(|recent| recent.pinned),
+        pinned: false,
         missing: false,
     };
-    platform
-        .recent_files
-        .retain(|recent| recent.path != entry.path);
-    platform.recent_files.insert(0, entry);
-    trim_recent_files(model, platform);
+    let listed = model.preferences.recent_files_listed();
+    platform.change_recent_files(move |recent_files| {
+        let mut entry = entry.clone();
+        entry.pinned = recent_files
+            .iter()
+            .any(|recent| recent.path == entry.path && recent.pinned);
+        recent_files.retain(|recent| recent.path != entry.path);
+        recent_files.insert(0, entry);
+        keep_newest(recent_files, listed);
+    });
 }
 
 /// Drop the oldest recent projects beyond what Projects and files ▸ Recent
@@ -147,8 +182,12 @@ pub fn remember_recent_file(
 /// kept and not counted.
 pub fn trim_recent_files(model: &Model, platform: &mut PlatformState) {
     let listed = model.preferences.recent_files_listed();
+    platform.change_recent_files(move |recent_files| keep_newest(recent_files, listed));
+}
+
+fn keep_newest(recent_files: &mut Vec<RecentFile>, listed: usize) {
     let (mut projects, mut schematics) = (0, 0);
-    platform.recent_files.retain(|recent| {
+    recent_files.retain(|recent| {
         if recent.pinned {
             return true;
         }

@@ -327,16 +327,24 @@ impl RSpiceApp {
     /// Pin, unpin or remove a recent row. Locate… is the shell's, since it
     /// asks for a file: [`Self::pick_located_recent`].
     pub(crate) fn edit_recent_row(&mut self, action: &RecentRowAction) {
-        use rspice_app_services::services::recent_files::toggle_pin;
+        use rspice_app_services::services::recent_files::set_pinned;
+        let platform = &mut self.state.platform;
         match action {
             RecentRowAction::TogglePin(path) => {
-                toggle_pin(&mut self.state.platform.recent_files, path);
+                let pinned = platform
+                    .recent_files
+                    .iter()
+                    .any(|recent| &recent.path == path && recent.pinned);
+                let path = path.clone();
+                platform.change_recent_files(move |recent_files| {
+                    set_pinned(recent_files, &path, !pinned);
+                });
             }
             RecentRowAction::Remove(path) => {
-                self.state
-                    .platform
-                    .recent_files
-                    .retain(|recent| &recent.path != path);
+                let path = path.clone();
+                platform.change_recent_files(move |recent_files| {
+                    recent_files.retain(|recent| recent.path != path);
+                });
             }
             RecentRowAction::Locate(_) => {}
         }
@@ -350,11 +358,12 @@ impl RSpiceApp {
         from: &std::path::Path,
         to: &std::path::Path,
     ) -> Option<rspice_app_services::services::recent_files::RecentFile> {
-        rspice_app_services::services::recent_files::relocate(
-            &mut self.state.platform.recent_files,
-            from,
-            to,
-        )
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.state
+            .platform
+            .change_recent_files(move |recent_files| {
+                rspice_app_services::services::recent_files::relocate(recent_files, &from, &to)
+            })
     }
 
     /// Ask where `recent`'s file went and point its row there. `None` when

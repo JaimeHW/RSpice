@@ -114,13 +114,12 @@ pub fn location(recent: &RecentFile) -> String {
     )
 }
 
-/// Pin `path`'s entry, or unpin it when it is pinned. Returns whether an
-/// entry was found.
-pub fn toggle_pin(recent_files: &mut [RecentFile], path: &Path) -> bool {
+/// Pin `path`'s entry, or unpin it. Returns whether an entry was found.
+pub fn set_pinned(recent_files: &mut [RecentFile], path: &Path, pinned: bool) -> bool {
     let Some(recent) = recent_files.iter_mut().find(|recent| recent.path == path) else {
         return false;
     };
-    recent.pinned = !recent.pinned;
+    recent.pinned = pinned;
     true
 }
 
@@ -165,9 +164,10 @@ mod tests {
     #[test]
     fn a_pin_survives_the_session_and_a_missing_mark_does_not() {
         let mut list = vec![project("C:/Engineering/afe.rspiceproj")];
-        assert!(toggle_pin(
+        assert!(set_pinned(
             &mut list,
-            Path::new("C:/Engineering/afe.rspiceproj")
+            Path::new("C:/Engineering/afe.rspiceproj"),
+            true
         ));
         assert!(mark_missing(
             &mut list,

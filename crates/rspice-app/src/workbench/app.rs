@@ -1083,6 +1083,10 @@ impl eframe::App for RSpiceApp {
                 &mut self.state,
                 answered,
             );
+            let platform = &mut self.state.platform;
+            if let Some(window) = platform.open_window.take() {
+                window.close(std::mem::take(&mut platform.not_kept));
+            }
         }
         log::info!("eframe on_exit — application shutting down");
         #[cfg(target_arch = "wasm32")]
@@ -1112,7 +1116,7 @@ impl eframe::App for RSpiceApp {
         if rspice_app_services::workbench::lifecycle::durable_records::browser_records().is_some() {
             self.state.keep_browser_session(storage);
         } else {
-            self.state.store_session(storage);
+            self.keep_session(storage);
         }
         log::debug!("save: done");
     }
@@ -1128,6 +1132,20 @@ impl eframe::App for RSpiceApp {
 }
 
 impl RSpiceApp {
+    /// Write the session to its own file beside the preferences, whole or not
+    /// at all, or to `storage` where there is no settings folder.
+    fn keep_session(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(window) = &self.state.platform.open_window {
+            let file = window.session_file();
+            self.state.keep_session(|text| {
+                rspice_app_services::io::durable_file::atomic_write_bytes(&file, text.as_bytes())
+            });
+            return;
+        }
+        self.state.store_session(storage);
+    }
+
     /// The open project's autosave, written off the frame at the autosave
     /// interval, the recovered work an open or a start looked for, and what
     /// the browser's last session write kept.

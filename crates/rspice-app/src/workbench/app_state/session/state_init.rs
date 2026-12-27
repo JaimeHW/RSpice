@@ -11,18 +11,58 @@ use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 
 impl AppState {
     /// The state a launch starts from: the stored session, with the
-    /// preferences file read over it.
+    /// preferences file read over it. The desktop keeps the session, and the
+    /// record its windows share, beside the preferences.
     pub(in crate::workbench) fn restore_with_preferences_file(
         storage: Option<&dyn eframe::Storage>,
     ) -> Self {
-        Self::restore_with_store(storage, PreferencesStore::production())
+        let store = PreferencesStore::production();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(PreferencesStore::File(preferences)) = &store
+            && let Some(folder) = preferences.parent()
+        {
+            return Self::restore_from_folder(folder);
+        }
+        Self::restore_with_store(storage, store)
+    }
+
+    /// [`Self::restore_with_preferences_file`] for the settings in `folder`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn restore_from_folder(folder: &std::path::Path) -> Self {
+        use rspice_app_services::services::open_windows::{OpenWindow, session_file};
+        use rspice_app_settings::workbench::app_state::session::preferences_file::FILE_NAME;
+
+        let (window, found) = OpenWindow::start(folder);
+        let mut state = Self::start_from(
+            Self::restore_session_file(&session_file(folder)),
+            None,
+            Some(PreferencesStore::File(folder.join(FILE_NAME))),
+        );
+        state.platform.recent_files = found.recent_files;
+        state.platform.open_window = Some(window);
+        state.platform.left_open = found.left_open;
+        for sentence in found.not_kept {
+            state.record(LogSeverity::Warning, LogSource::Studio, sentence);
+        }
+        state
     }
 
     pub fn restore_with_store(
         storage: Option<&dyn eframe::Storage>,
         store: Option<PreferencesStore>,
     ) -> Self {
-        let restored = storage.and_then(Self::restore_eframe_session);
+        Self::start_from(
+            storage.and_then(Self::restore_eframe_session),
+            storage,
+            store,
+        )
+    }
+
+    fn start_from(
+        restored: Option<Self>,
+        storage: Option<&dyn eframe::Storage>,
+        store: Option<PreferencesStore>,
+    ) -> Self {
         let first_start = restored.is_none();
         let mut state = restored.unwrap_or_default();
         // The browser keeps the session's runs apart from it, in its durable
