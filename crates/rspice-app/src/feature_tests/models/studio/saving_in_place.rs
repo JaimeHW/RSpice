@@ -242,9 +242,16 @@ fn a_part_saved_in_a_linked_file_changes_only_its_own_lines() {
         "the run reads nch as saved: {cards}"
     );
 
+    // A program that has the file open while it is saved reads the version
+    // it opened to its end: the file is replaced whole, never written over.
+    let mut reader = std::fs::File::open(folder.0.join("alpha.lib")).expect("the file opens");
+    let before = std::fs::read(folder.0.join("alpha.lib")).expect("the file reads");
     type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.5)");
     studio.click(|label| label == "Save");
     assert_eq!(said(&studio), "Saved nch in alpha.lib.");
+    let mut read = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut read).expect("the open file reads");
+    assert_eq!(read, before);
     assert_eq!(
         std::fs::read(folder.0.join("alpha.lib")).expect("the file reads"),
         b"* alpha process\r\n.model nch NMOS (LEVEL=1 VTO=0.5)\r\n\n.model pch PMOS (LEVEL=1 VTO=-0.7)",
@@ -385,6 +392,37 @@ fn a_model_that_cannot_be_saved_keeps_its_project_open() {
             "{leaving} keeps the edit"
         );
     }
+}
+
+/// A linked file marked read-only is left as it is, and Save says why.
+#[test]
+fn a_linked_file_marked_read_only_is_not_replaced() {
+    let folder = Folder::new();
+    let file = "* alpha process\n.model nch NMOS (LEVEL=1 VTO=0.7)\n";
+    let (app, _) = linked_project(&folder.0, "alpha.lib", file.as_bytes());
+    let path = folder.0.join("alpha.lib");
+    let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions.clone()).expect("the file is marked");
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.55)");
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        studio.app.state.raised_notices(),
+        [(
+            "Model not saved".to_owned(),
+            "alpha.lib is marked read-only, so the model was not saved into it.".to_owned()
+        )]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file reads"),
+        file
+    );
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).expect("the mark is taken off");
 }
 
 /// A part of a model file copied into the project is saved into the

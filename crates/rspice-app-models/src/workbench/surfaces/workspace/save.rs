@@ -174,9 +174,6 @@ fn write_in_place(
             |name| name.to_string_lossy().into_owned(),
         )
     };
-    if linked {
-        unchanged_on_disk(held, &member, &file)?;
-    }
     let kept = held
         .source_contents
         .iter()
@@ -214,8 +211,14 @@ fn write_in_place(
         .find(|pin| pin.path == member)
         .cloned();
     if linked {
-        unchanged_on_disk(held, &member, &file)?;
-        write_file(&member, &bytes, &file)?;
+        let read = digest_read(held, &member, &file)?;
+        replace_linked_file(&member, &file, read, &bytes).map_err(|why| match why {
+            NotReplaced::Changed => format!(
+                "{file} changed on disk after the project read it. Read it again with Reload \
+                 model file, then save the model."
+            ),
+            NotReplaced::Failed(why) => why,
+        })?;
     }
     let description = format!("save model {part}");
     let published = if owned {
@@ -234,13 +237,13 @@ fn write_in_place(
         // The project keeps the file as it was read, so the file goes
         // back to that too.
         if linked {
-            #[cfg(not(target_arch = "wasm32"))]
-            if std::fs::read(&member).ok().as_deref() != Some(bytes.as_slice()) {
-                return Err(format!(
-                    "{refusal} {file} changed during save. Its newer contents were kept."
-                ));
-            }
-            write_file(&member, kept, &file)?;
+            let written = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
+            replace_linked_file(&member, &file, written, kept).map_err(|why| match why {
+                NotReplaced::Changed => {
+                    format!("{refusal} {file} changed during save. Its newer contents were kept.")
+                }
+                NotReplaced::Failed(why) => format!("{refusal} {why}"),
+            })?;
         }
         return Err(refusal);
     }
@@ -261,45 +264,61 @@ fn write_in_place(
     })
 }
 
-/// Refuse to write the linked file `member` of `held`, named `file`, when
-/// it holds other bytes than the project read: what changed there would be
-/// written over.
-#[cfg(not(target_arch = "wasm32"))]
-fn unchanged_on_disk(held: &ModelLibrary, member: &Path, file: &str) -> Result<(), String> {
-    let read = held
-        .source_closure
+/// The digest of the linked file `member` of `held`, named `file`, as the
+/// project read it.
+fn digest_read(held: &ModelLibrary, member: &Path, file: &str) -> Result<ContentDigest, String> {
+    held.source_closure
         .iter()
         .find(|read| read.path == member)
+        .map(|read| read.digest)
         .ok_or_else(|| {
             format!(
                 "The project keeps no record of {file}. Reload the model file, then save again."
             )
-        })?;
-    let on_disk =
-        std::fs::read(member).map_err(|error| format!("{file} cannot be read: {error}."))?;
-    if ContentDigest::from_bytes(Sha256::digest(&on_disk).into()) != read.digest {
-        return Err(format!(
-            "{file} changed on disk after the project read it. Read it again with Reload model \
-             file, then save the model."
-        ));
+        })
+}
+
+/// Why a linked model file was not replaced.
+enum NotReplaced {
+    /// It holds other bytes than those to be replaced.
+    Changed,
+    Failed(String),
+}
+
+/// Put `bytes` in place of the linked file `path`, named `file`, whole or not
+/// at all, provided it still holds the bytes of `read`: what changed there
+/// would be written over. A link is followed to the file it names.
+#[cfg(not(target_arch = "wasm32"))]
+fn replace_linked_file(
+    path: &Path,
+    file: &str,
+    read: ContentDigest,
+    bytes: &[u8],
+) -> Result<(), NotReplaced> {
+    use rspice_app_services::io::durable_file::{
+        CompareExchangeError, ExpectedContent, compare_exchange_bytes,
+    };
+    let access = std::fs::metadata(path)
+        .map_err(|error| NotReplaced::Failed(format!("{file} cannot be read: {error}.")))?;
+    if access.permissions().readonly() {
+        return Err(NotReplaced::Failed(format!(
+            "{file} is marked read-only, so the model was not saved into it."
+        )));
     }
-    Ok(())
+    compare_exchange_bytes(path, ExpectedContent::Digest(*read.as_bytes()), bytes).map_err(
+        |error| match error {
+            CompareExchangeError::Conflict { .. } => NotReplaced::Changed,
+            error => NotReplaced::Failed(format!("{file} could not be written: {error}.")),
+        },
+    )
 }
 
 /// A browser has no file of this computer to write.
 #[cfg(target_arch = "wasm32")]
-fn unchanged_on_disk(_: &ModelLibrary, _: &Path, _: &str) -> Result<(), String> {
-    Err("A browser cannot write a model file of this computer.".to_owned())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn write_file(path: &Path, bytes: &[u8], file: &str) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|error| format!("{file} could not be written: {error}."))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn write_file(_: &Path, _: &[u8], _: &str) -> Result<(), String> {
-    Err("A browser cannot write a model file of this computer.".to_owned())
+fn replace_linked_file(_: &Path, _: &str, _: ContentDigest, _: &[u8]) -> Result<(), NotReplaced> {
+    Err(NotReplaced::Failed(
+        "A browser cannot write a model file of this computer.".to_owned(),
+    ))
 }
 
 /// The name `text` defines, when it is a part's text as the project keeps
