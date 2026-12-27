@@ -782,36 +782,61 @@ impl CodeModel for SlewRateFollower {
 #[derive(Debug, Default)]
 pub struct AnalogDelayLine;
 
-const DELAY_WRITE_INDEX: usize = 0;
-const DELAY_COUNT: usize = 1;
-const DELAY_INITIALIZED: usize = 2;
-/// Two history samples closer than this are one, and a delay shorter than
-/// this is none. Neither is a test of the clock against a scheduled instant:
-/// accepted points are never this close together.
-const DELAY_TIME_EPSILON: Value = 1.0e-18;
+const DELAY_HISTORY: &str = "delay";
+const DELAY_CONTROL_PARTIAL: usize = 0;
+const DELAY_EVICTED: usize = 0;
 
 fn delay_buffer_size(ctx: &CmContext) -> CmResult<usize> {
-    let value = if ctx.param_was_provided("buffer_size") {
-        ctx.param("buffer_size")
-    } else if let (Some(tstop), Some(tstep)) =
-        (ctx.transient_stop_time(), ctx.transient_step_hint())
-    {
-        (tstop / tstep).trunc() + 1.0
-    } else {
-        ctx.param("buffer_size")
-    };
-    if !value.is_finite() {
-        return Err(CmError::EvaluationError(format!(
-            "delay: buffer_size must be finite, got {value}"
-        )));
+    if !ctx.param_was_provided("buffer_size") {
+        return Ok(usize::MAX);
     }
-    Ok(value.round().max(1.0) as usize)
+    Ok(finite_analog_scalar_param(ctx, "delay", "buffer_size")?
+        .round()
+        .max(1.0) as usize)
 }
 
-fn delay_state_count(buffer_size: usize) -> CmResult<usize> {
-    buffer_size
-        .checked_mul(2)
-        .ok_or_else(|| CmError::EvaluationError("delay: buffer_size is too large".to_string()))
+#[derive(Clone, Copy)]
+struct Delay {
+    seconds: Value,
+    maximum: Value,
+    control_slope: Value,
+}
+
+impl Delay {
+    /// Delay the signal and return the input and control partials. A trial
+    /// reads its own present input if it brackets the target, without
+    /// writing that trial point into accepted history.
+    fn interpolate(
+        self,
+        ctx: &CmContext,
+        input: Value,
+        capacity: usize,
+    ) -> CmResult<(Value, Value, Value)> {
+        if self.seconds == 0.0 || ctx.time == 0.0 {
+            return Ok((input, 1.0, 0.0));
+        }
+        let target = (ctx.time - self.seconds).max(0.0);
+        let [earlier, later] = ctx.delay_bracket(DELAY_HISTORY, target);
+        let Some((start, left)) = earlier else {
+            let Some((time, first)) = later else {
+                return Ok((input, 1.0, 0.0));
+            };
+            if ctx.int_state(DELAY_EVICTED) != 0 && time - target > Value::EPSILON * ctx.time.abs()
+            {
+                return Err(CmError::EvaluationError(format!(
+                    "delay: buffer_size={capacity} lost the sample at {target:e} s. \
+                     increase buffer_size or omit it to retain the full delay window"
+                )));
+            }
+            return Ok((first, 0.0, 0.0));
+        };
+        let (end, right) = later.unwrap_or((ctx.time, input));
+        let fraction = (target - start) / (end - start);
+        let output = left + fraction * (right - left);
+        let present = if end == ctx.time { fraction } else { 0.0 };
+        let control = -self.control_slope * (right - left) / (end - start);
+        Ok((output, present, control))
+    }
 }
 
 fn controlled_delay_bound(stop: Option<Value>, value: Value) -> Value {
@@ -824,119 +849,7 @@ fn controlled_delay_bound(stop: Option<Value>, value: Value) -> Value {
     bound
 }
 
-fn delay_time_slot(index: usize) -> usize {
-    index
-}
-
-fn delay_value_slot(buffer_size: usize, index: usize) -> usize {
-    buffer_size + index
-}
-
-fn newest_delay_index(write_index: usize, count: usize, buffer_size: usize) -> usize {
-    if count == 0 {
-        0
-    } else {
-        (write_index + buffer_size - 1) % buffer_size
-    }
-}
-
-fn oldest_delay_index(write_index: usize, count: usize, buffer_size: usize) -> usize {
-    if count < buffer_size { 0 } else { write_index }
-}
-
-fn delay_ring_index(oldest: usize, offset: usize, buffer_size: usize) -> usize {
-    (oldest + offset) % buffer_size
-}
-
-fn delay_bracketing_indices(
-    ctx: &CmContext,
-    buffer_size: usize,
-    oldest: usize,
-    count: usize,
-    target_time: Value,
-) -> (usize, usize) {
-    let mut low = 1;
-    let mut high = count - 1;
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let current = delay_ring_index(oldest, mid, buffer_size);
-        if target_time <= ctx.state(delay_time_slot(current)) {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-
-    (
-        delay_ring_index(oldest, low - 1, buffer_size),
-        delay_ring_index(oldest, low, buffer_size),
-    )
-}
-
-fn append_delay_sample(ctx: &mut CmContext, buffer_size: usize, value: Value) {
-    if ctx.int_state(DELAY_INITIALIZED) == 0 {
-        ctx.set_state(delay_time_slot(0), ctx.time);
-        ctx.set_state(delay_value_slot(buffer_size, 0), value);
-        ctx.set_int_state(DELAY_WRITE_INDEX, if buffer_size == 1 { 0 } else { 1 });
-        ctx.set_int_state(DELAY_COUNT, 1);
-        ctx.set_int_state(DELAY_INITIALIZED, 1);
-        return;
-    }
-
-    let write_index = ctx.int_state(DELAY_WRITE_INDEX) as usize;
-    let count = ctx.int_state(DELAY_COUNT) as usize;
-    let newest = newest_delay_index(write_index, count, buffer_size);
-    let newest_time = ctx.state(delay_time_slot(newest));
-
-    if (ctx.time - newest_time).abs() <= DELAY_TIME_EPSILON {
-        ctx.set_state(delay_value_slot(buffer_size, newest), value);
-    } else if ctx.time > newest_time {
-        ctx.set_state(delay_time_slot(write_index), ctx.time);
-        ctx.set_state(delay_value_slot(buffer_size, write_index), value);
-        ctx.set_int_state(DELAY_WRITE_INDEX, ((write_index + 1) % buffer_size) as i64);
-        ctx.set_int_state(DELAY_COUNT, count.saturating_add(1).min(buffer_size) as i64);
-    }
-}
-
-fn interpolate_delay_history(ctx: &CmContext, buffer_size: usize, target_time: Value) -> Value {
-    let count = ctx.int_state(DELAY_COUNT) as usize;
-    if count == 0 {
-        return 0.0;
-    }
-
-    let write_index = ctx.int_state(DELAY_WRITE_INDEX) as usize;
-    let oldest = oldest_delay_index(write_index, count, buffer_size);
-    let first = oldest;
-    let first_time = ctx.state(delay_time_slot(first));
-    let first_value = ctx.state(delay_value_slot(buffer_size, first));
-    if count == 1 || target_time <= first_time {
-        return first_value;
-    }
-
-    let newest = newest_delay_index(write_index, count, buffer_size);
-    let newest_time = ctx.state(delay_time_slot(newest));
-    let newest_value = ctx.state(delay_value_slot(buffer_size, newest));
-    if target_time >= newest_time {
-        return newest_value;
-    }
-    if !target_time.is_finite() {
-        return newest_value;
-    }
-
-    let (prev, current) = delay_bracketing_indices(ctx, buffer_size, oldest, count, target_time);
-    let prev_time = ctx.state(delay_time_slot(prev));
-    let current_time = ctx.state(delay_time_slot(current));
-    let prev_value = ctx.state(delay_value_slot(buffer_size, prev));
-    let current_value = ctx.state(delay_value_slot(buffer_size, current));
-    let span = current_time - prev_time;
-    if span.abs() <= Value::EPSILON {
-        return current_value;
-    }
-    let alpha = (target_time - prev_time) / span;
-    prev_value + alpha * (current_value - prev_value)
-}
-
-fn delay_seconds(ctx: &CmContext, stop: Option<Value>) -> CmResult<Value> {
+fn delay_seconds(ctx: &CmContext, stop: Option<Value>) -> CmResult<Delay> {
     let delay = if analog_boolean_param(ctx, "delay", "has_delay_cnt")? {
         let raw_delmax_provided = ctx.param_was_provided("delmax");
         let raw_delmax = if raw_delmax_provided {
@@ -959,25 +872,36 @@ fn delay_seconds(ctx: &CmContext, stop: Option<Value>) -> CmResult<Value> {
             controlled_delay_bound(stop, raw_delmin)
         };
         let delmax = controlled_delay_bound(stop, raw_delmax).max(delmin);
-        let control = ctx.input("cntrl").clamp(0.0, 1.0);
-        delmin + (delmax - delmin) * control
+        let control = ctx.input("cntrl");
+        let width = delmax - delmin;
+        Delay {
+            seconds: delmin + width * control.clamp(0.0, 1.0),
+            maximum: delmax,
+            control_slope: if control > 0.0 && control < 1.0 {
+                width
+            } else {
+                0.0
+            },
+        }
     } else {
-        finite_analog_scalar_param(ctx, "delay", "delay")?.max(0.0)
+        let seconds = finite_analog_scalar_param(ctx, "delay", "delay")?.max(0.0);
+        Delay {
+            seconds,
+            maximum: seconds,
+            control_slope: 0.0,
+        }
     };
 
     Ok(delay)
 }
 
-fn effective_delay(ctx: &CmContext) -> CmResult<Value> {
-    let delay = delay_seconds(ctx, ctx.transient_stop_time())?;
+fn effective_delay(ctx: &CmContext) -> CmResult<Delay> {
+    let mut delay = delay_seconds(ctx, ctx.transient_stop_time())?;
     let cutoff_step = ctx.transient_step_hint().unwrap_or(ctx.timestep);
-    Ok(
-        if cutoff_step.is_finite() && cutoff_step > 0.0 && delay < cutoff_step {
-            0.0
-        } else {
-            delay
-        },
-    )
+    if cutoff_step.is_finite() && cutoff_step > 0.0 && delay.seconds < cutoff_step {
+        delay.seconds = 0.0;
+    }
+    Ok(delay)
 }
 
 impl CodeModel for AnalogDelayLine {
@@ -1038,7 +962,7 @@ impl CodeModel for AnalogDelayLine {
             vec![
                 ParamSpec::real("delay", 0.0).with_description("Delay time"),
                 ParamSpec::integer("buffer_size", 1024)
-                    .with_description("Delay history buffer size, clamped to at least 1"),
+                    .with_description("Optional history sample limit, minimum 1. Omit to retain the full delay window"),
                 ParamSpec::boolean("has_delay_cnt", false)
                     .with_description("Use the control input for delay time"),
                 ParamSpec::real("delmin", 0.0)
@@ -1052,40 +976,32 @@ impl CodeModel for AnalogDelayLine {
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         validate_analog_scalar_params(ctx, "delay", &["delay", "delmin", "delmax"])?;
         analog_boolean_param(ctx, "delay", "has_delay_cnt")?;
-        let buffer_size = delay_buffer_size(ctx)?;
-        ctx.allocate_states(delay_state_count(buffer_size)?);
-        ctx.allocate_int_states(3);
-        ctx.set_int_state(DELAY_WRITE_INDEX, 0);
-        ctx.set_int_state(DELAY_COUNT, 0);
-        ctx.set_int_state(DELAY_INITIALIZED, 0);
+        delay_buffer_size(ctx)?;
+        ctx.allocate_states(1);
+        ctx.allocate_int_states(1);
         Ok(())
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let input = ctx.input("in");
         if ctx.is_dc() || ctx.is_ac() {
+            ctx.set_state(DELAY_CONTROL_PARTIAL, 0.0);
             ctx.set_output_with_partial("out", input, 1.0);
             return Ok(());
         }
 
-        let buffer_size = delay_buffer_size(ctx)?;
-        ctx.allocate_states(delay_state_count(buffer_size)?);
-        if ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
-            append_delay_sample(ctx, buffer_size, input);
-        }
-
         let delay = effective_delay(ctx)?;
-        let output = if delay <= DELAY_TIME_EPSILON {
-            input
-        } else {
-            interpolate_delay_history(ctx, buffer_size, ctx.time - delay)
-        };
-        let partial = if delay <= DELAY_TIME_EPSILON {
-            1.0
-        } else {
-            0.0
-        };
+        let capacity = delay_buffer_size(ctx)?;
+        if matches!(
+            ctx.evaluation_phase(),
+            EvaluationPhase::DirectEvaluation | EvaluationPhase::AcceptedStep
+        ) && ctx.record_delay_sample(DELAY_HISTORY, input, delay.maximum, capacity)
+        {
+            ctx.set_int_state(DELAY_EVICTED, 1);
+        }
+        let (output, partial, control) = delay.interpolate(ctx, input, capacity)?;
         ctx.set_output_with_partial("out", output, partial);
+        ctx.set_state(DELAY_CONTROL_PARTIAL, control);
         Ok(())
     }
 
@@ -1095,7 +1011,12 @@ impl CodeModel for AnalogDelayLine {
 
     fn output_input_partials(&self, ctx: &CmContext, output_port: &str) -> Vec<(String, Value)> {
         if output_port.eq_ignore_ascii_case("out") {
-            vec![("in".to_string(), ctx.partial("out"))]
+            let mut partials = vec![("in".to_string(), ctx.partial("out"))];
+            let control = ctx.state(DELAY_CONTROL_PARTIAL);
+            if control != 0.0 {
+                partials.push(("cntrl".to_string(), control));
+            }
+            partials
         } else {
             Vec::new()
         }
@@ -1112,8 +1033,8 @@ impl CodeModel for AnalogDelayLine {
         }
         // The DC input is constant, so varying the control alone contributes
         // no first-order term. AC has no transient step or stop-time cutoff.
-        let delay = delay_seconds(ctx, None).unwrap_or(Value::NAN);
-        let phase = if delay <= DELAY_TIME_EPSILON {
+        let delay = delay_seconds(ctx, None).map_or(Value::NAN, |delay| delay.seconds);
+        let phase = if delay == 0.0 {
             0.0
         } else {
             -std::f64::consts::TAU * (frequency * delay).fract()
@@ -3172,39 +3093,83 @@ mod tests {
             .evaluate(&mut ctx)
             .expect("record next accepted sample");
 
-        let recorded_time = ctx.state(delay_time_slot(1));
-        let recorded_value = ctx.state(delay_value_slot(8, 1));
-        assert!(
-            (recorded_time - 1.0e-9).abs() <= 1.0e-18,
-            "rollbackable probe poisoned delay history slot with time {recorded_time}"
-        );
-        assert!(
-            (recorded_value - 1.0).abs() <= 1.0e-12,
-            "rollbackable probe poisoned delay history slot with value {recorded_value}"
+        assert_eq!(
+            ctx.delay_bracket(DELAY_HISTORY, 2.0e-9),
+            [Some((1.0e-9, 1.0)), None]
         );
     }
 
     #[test]
-    fn delay_binary_history_lookup_interpolates_wrapped_ring_buffers() {
+    fn delay_keeps_the_interpolation_bracket_across_pruning_and_retries() {
         let mut ctx = CmContext::new();
         ctx.analysis = crate::xspice::AnalysisType::Transient;
         ctx.set_param("buffer_size", 4.0);
+        ctx.mark_param_provided("buffer_size");
+        ctx.set_param("delay", 1.5);
+        ctx.init_output("out", PortType::Voltage);
+        AnalogDelayLine.init(&mut ctx).unwrap();
 
-        AnalogDelayLine.init(&mut ctx).expect("delay init");
-        for index in 0..5 {
+        let step = |ctx: &mut CmContext, index: usize| {
             ctx.time = index as Value;
-            append_delay_sample(&mut ctx, 4, 10.0 * index as Value);
+            ctx.set_input_analog("in", 10.0 * ctx.time);
+            AnalogDelayLine.evaluate(ctx).unwrap();
+            ctx.output("out")
+        };
+        for index in 0..100 {
+            assert_eq!(
+                step(&mut ctx, index),
+                (10.0 * index as Value - 15.0).max(0.0)
+            );
         }
-
-        assert_eq!(ctx.int_state(DELAY_WRITE_INDEX), 1);
-        assert_eq!(ctx.int_state(DELAY_COUNT), 4);
-        assert_eq!(oldest_delay_index(1, 4, 4), 1);
-
-        let output = interpolate_delay_history(&ctx, 4, 2.5);
-        assert!(
-            (output - 25.0).abs() <= 1.0e-12,
-            "wrapped delay history should interpolate between ring slots 2 and 3, got {output}"
+        assert_eq!(
+            ctx.delay_bracket(DELAY_HISTORY, 0.0),
+            [None, Some((97.0, 970.0))]
         );
+        let mut retry = ctx.clone();
+        retry.set_evaluation_phase(EvaluationPhase::RollbackableProbe);
+        step(&mut retry, 101);
+        retry.set_evaluation_phase(EvaluationPhase::AcceptedStep);
+        for index in 100..112 {
+            assert_eq!(step(&mut ctx, index), step(&mut retry, index));
+        }
+    }
+
+    #[test]
+    fn controlled_delay_keeps_the_first_sample_and_differentiates_the_trial_interval() {
+        let mut ctx = CmContext::new();
+        ctx.analysis = crate::xspice::AnalysisType::Transient;
+        ctx.set_param("buffer_size", 4.0);
+        ctx.mark_param_provided("buffer_size");
+        ctx.set_param("has_delay_cnt", 1.0);
+        ctx.set_param("delmax", 1.0);
+        ctx.mark_param_provided("delmax");
+        ctx.init_output("out", PortType::Voltage);
+        AnalogDelayLine.init(&mut ctx).unwrap();
+        ctx.set_input_analog("cntrl", 0.75);
+        for t in [0.5, 1.0] {
+            ctx.time = t;
+            ctx.set_input_analog("in", 2.0 * t);
+            AnalogDelayLine.evaluate(&mut ctx).unwrap();
+            assert_eq!(ctx.output("out"), 1.0);
+        }
+        ctx.time = 1.5;
+        ctx.set_evaluation_phase(EvaluationPhase::RollbackableProbe);
+        let mut probe = |input, control| {
+            ctx.set_input_analog("in", input);
+            ctx.set_input_analog("cntrl", control);
+            AnalogDelayLine.evaluate(&mut ctx).unwrap();
+            (
+                ctx.output("out"),
+                ctx.partial("out"),
+                ctx.state(DELAY_CONTROL_PARTIAL),
+            )
+        };
+        let h = 1e-6;
+        let (value, di, dc) = probe(3.0, 0.25);
+        assert_eq!(value, 2.5);
+        let fd_in = (probe(3.0 + h, 0.25).0 - probe(3.0 - h, 0.25).0) / (2.0 * h);
+        let fd_control = (probe(3.0, 0.25 + h).0 - probe(3.0, 0.25 - h).0) / (2.0 * h);
+        assert!((di - fd_in).abs() < 1e-9 && (dc - fd_control).abs() < 1e-9);
     }
 
     #[test]
@@ -3263,7 +3228,7 @@ mod tests {
         let delay = effective_delay(&ctx).expect("finite negative delmax remains accepted");
 
         assert_eq!(
-            delay, 0.0,
+            delay.seconds, 0.0,
             "ngspice cm_delay resets tdelmin when a provided delmax is negative"
         );
     }

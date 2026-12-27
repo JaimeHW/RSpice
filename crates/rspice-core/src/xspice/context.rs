@@ -292,7 +292,7 @@ impl Default for OutputValue {
 }
 
 fn same_transient_time(a: Value, b: Value) -> bool {
-    let scale = a.abs().max(b.abs()).max(1.0);
+    let scale = a.abs().max(b.abs());
     (a - b).abs() <= f64::EPSILON * scale
 }
 
@@ -3302,17 +3302,14 @@ impl CmContext {
         let history = self.transient_histories.entry(key.to_string()).or_default();
 
         while let Some(last) = history.last() {
-            if last.time > time && !same_transient_time(last.time, time) {
+            if last.time > time {
                 history.pop();
             } else {
                 break;
             }
         }
 
-        if history
-            .last()
-            .is_some_and(|last| same_transient_time(last.time, time))
-        {
+        if history.last().is_some_and(|last| last.time == time) {
             if let Some(last) = history.last_mut() {
                 last.time = time;
                 last.values = values;
@@ -3321,6 +3318,40 @@ impl CmContext {
             history.push(TransientHistorySample { time, values });
         }
         prune_transient_history(history, time, retention_window);
+    }
+
+    /// Keep the full delay window and its left interpolation endpoint. A
+    /// supplied sample-count limit applies on top of the time bound.
+    pub(super) fn record_delay_sample(
+        &mut self,
+        key: &str,
+        input: Value,
+        maximum: Value,
+        capacity: usize,
+    ) -> bool {
+        self.record_transient_history(key, self.time, vec![input], Value::INFINITY);
+        if let Some(history) = self.transient_histories.get_mut(key) {
+            let cutoff = self.time - maximum;
+            let first = history.partition_point(|sample| sample.time < cutoff);
+            let expired = first.saturating_sub(1);
+            let overflow = history.len().saturating_sub(capacity);
+            history.drop_oldest(expired.max(overflow));
+            return overflow > expired;
+        }
+        false
+    }
+
+    /// Scalar samples immediately before and at or after the requested time.
+    pub(super) fn delay_bracket(&self, key: &str, time: Value) -> [Option<(Value, Value)>; 2] {
+        let Some(history) = self.transient_histories.get(key) else {
+            return [None; 2];
+        };
+        let index = history.partition_point(|sample| sample.time < time);
+        let point = |i| {
+            let sample = history.get(i)?;
+            Some((sample.time, *sample.values.first()?))
+        };
+        [index.checked_sub(1).and_then(point), point(index)]
     }
 
     /// Return the first recorded sample values at or after `time`.

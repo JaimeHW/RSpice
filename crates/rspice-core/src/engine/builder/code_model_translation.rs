@@ -1417,9 +1417,6 @@ const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 /// draws next to nothing through it.
 const DELAY_LINE_IMPEDANCE: f64 = 1.0;
 
-/// A delay the code model takes as none: the input passes straight through.
-const DELAY_NONE: f64 = 1.0e-18;
-
 /// `delay` with a fixed delay is a matched lossless line: the input, driven
 /// through a resistor equal to the line's impedance, reaches the open far
 /// end whole after the delay, and the output follows the far end. Before the
@@ -1446,7 +1443,7 @@ fn translate_delay(
     let output = ports.require(owner, "delay", "out", ports.output("out"))?;
     let delay = instance.param("delay").max(0.0);
     let control = emitter.control(&input);
-    if delay <= DELAY_NONE {
+    if delay == 0.0 {
         emitter.drive_linear(&output, &[(control, 1.0)], 0.0);
         return Ok(true);
     }

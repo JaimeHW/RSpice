@@ -2650,6 +2650,59 @@ Rload out 0 1k noiseless
 }
 
 #[test]
+fn controlled_delay_keeps_history_when_the_control_increases_after_adaptive_steps() {
+    let probe = |buffer: &str| {
+        let net = Netlist::parse(&format!(
+            "* delay after adaptive steps\n\
+             Vin in 0 PWL(0 0 100p .1 200p .2 300p .3 400p .4 500p .5 600p .6 700p .7 800p .8 900p .9 1n 1)\n\
+             Vctl ctl 0 PWL(0 0 700p 0 900p .9)\n\
+             A1 in out ctl dly\n.model dly delay(has_delay_cnt=true delmax=1n {buffer})\n\
+             R1 out 0 1k\n.tran 100p 1n\n.end\n"
+        )).unwrap();
+        Engine::default().run_tran(&net, 1e-9, 1e-10)
+    };
+    for buffer in ["", "buffer_size=1024"] {
+        let result = probe(buffer).unwrap();
+        let last = transient_node_series(&result, "out").last().unwrap();
+        assert!((last - 0.1).abs() < 1e-9, "{buffer}: {last}");
+    }
+    let err = probe("buffer_size=4").unwrap_err();
+    assert!(err.to_string().contains("buffer_size"), "{err}");
+}
+
+#[test]
+fn positive_delay_preserves_sub_femtosecond_phase_and_distinct_samples() {
+    let net = Netlist::parse(
+        "* Short delays\nVin in 0 AC 1 PWL(0 0 1e-18 1)\nVctl ctl 0 0.5\n\
+         A1 in controlled ctl dyn\n.model dyn delay(has_delay_cnt=true delmax=5e-19)\n\
+         A2 in fixed null stat\n.model stat delay(delay=2.5e-19)\n\
+         R1 controlled 0 1k\nR2 fixed 0 1k\n.tran 5e-20 1e-18\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::new(SimulationConfig {
+        min_timestep: 1e-24,
+        ..Default::default()
+    });
+    let ac = engine.run_ac(&net, &[1e18]).unwrap().remove(0);
+    let tran = engine.run_tran(&net, 1e-18, 5e-20).unwrap();
+    for name in ["controlled", "fixed"] {
+        let node = ac
+            .node_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(name))
+            .unwrap();
+        assert!((ac.voltages[node] - Complex64::new(0., -1.)).norm() < 1e-12);
+        for (&t, &v) in tran.time.iter().zip(transient_node_series(&tran, name)) {
+            let expected = (t * 1e18 - 0.25).max(0.);
+            assert!(
+                (v - expected).abs() < 1e-9,
+                "{name} {t:e}: {v} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn delay_outputs_time_shifted_analog_history() {
     let deck = "\
 * XSPICE analog delay-line oracle
