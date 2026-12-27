@@ -267,6 +267,39 @@ endmodule"#;
 }
 
 #[test]
+fn sv_header_localparams_follow_specialization_without_taking_override_slots() {
+    let dir = common::test_dir("SV header localparams");
+    let source = r#"module memory #(parameter integer DEPTH=256,
+                localparam integer AW=$clog2(DEPTH), LAST=DEPTH-1,
+                parameter integer EXTRA=1)
+                (output wire logic [AW+EXTRA-1:0] q);
+  assign q = {{EXTRA{1'b1}}, LAST[AW-1:0]};
+endmodule
+module tb;
+  wire logic [4:0] small_q;
+  wire logic [8:0] large_q;
+  memory #(5,2) small_mem(small_q);
+  memory #(.DEPTH(128),.EXTRA(2)) large_mem(large_q);
+  initial #1 $display("%b %b",small_q,large_q);
+endmodule"#;
+    fs::write(dir.join("tb.sv"), source).unwrap();
+    let out = invoke(&dir, &["--isolated", "--top", "tb", "tb.sv"], 0);
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        "11100 111111111"
+    );
+    fs::write(dir.join("bad.sv"), source.replace(".EXTRA(2)", ".AW(7)")).unwrap();
+    let rejected = invoke(&dir, &["--isolated", "--top", "tb", "bad.sv"], 65);
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("AW"));
+    fs::write(
+        dir.join("legacy.v"),
+        "module tb #(parameter A=1, localparam B=A) (); endmodule",
+    )
+    .unwrap();
+    invoke(&dir, &["--isolated", "--top", "tb", "legacy.v"], 65);
+}
+
+#[test]
 fn sv_pwm_visits_every_count_and_gate_value_at_each_duty() {
     let dir = common::test_dir("SV PWM trajectories");
     for (width, duties) in [

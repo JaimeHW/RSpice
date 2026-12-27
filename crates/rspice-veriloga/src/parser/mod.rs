@@ -2166,14 +2166,16 @@ impl<'a> Parser<'a> {
     /// Parse a parameter declaration (one or more comma-separated assignments)
     /// `module_parameter_port_list ::= # ( parameter_declaration { ,
     /// parameter_declaration } )` (IEEE 1364-2005 A.1.3). Each declaration
-    /// opens with `parameter` and gives every name its value, as one in the
-    /// module body does.
+    /// opens with `parameter` and gives every name its value. SystemVerilog
+    /// also permits localparam declarations in this list (IEEE 1800 6.20.4).
     fn parse_parameter_port_list(&mut self, module: &mut Module) -> Result<(), ParseError> {
         self.expect(TokenKind::Hash)?;
         self.expect(TokenKind::LParen)?;
         loop {
             let attributes = self.parse_attributes()?;
-            if !self.check(TokenKind::Parameter) {
+            let local = module.language == SourceLanguage::SystemVerilog
+                && self.check(TokenKind::Localparam);
+            if !local && !self.check(TokenKind::Parameter) {
                 return Err(ParseError::expected(
                     "`parameter`, which opens each declaration of a module parameter port list \
                      (IEEE 1364-2005 A.1.3)"
@@ -2197,7 +2199,12 @@ impl<'a> Parser<'a> {
                     declaration.span,
                 ));
             }
-            module.parameters.extend(declarations);
+            // Only overridable parameters consume ordered instance slots.
+            if local {
+                module.localparams.extend(declarations);
+            } else {
+                module.parameters.extend(declarations);
+            }
             if !self.match_token(TokenKind::Comma) {
                 break;
             }
@@ -2214,8 +2221,8 @@ impl<'a> Parser<'a> {
     }
 
     /// One `parameter` or `localparam` declaration. In a parameter port list
-    /// it ends at the comma before the next `parameter` or at the closing
-    /// parenthesis; in a module body, at its semicolon.
+    /// it ends before the next declaration or at the closing parenthesis.
+    /// In a module body it ends at its semicolon.
     fn parse_parameter_items(
         &mut self,
         attributes: &[Attribute],
@@ -2355,7 +2362,12 @@ impl<'a> Parser<'a> {
                 span: item_start.extend(self.previous_span()),
             });
 
-            if in_port_list && self.check(TokenKind::Comma) && self.peek_is(TokenKind::Parameter) {
+            if in_port_list
+                && self.check(TokenKind::Comma)
+                && (self.peek_is(TokenKind::Parameter)
+                    || (self.language == SourceLanguage::SystemVerilog
+                        && self.peek_is(TokenKind::Localparam)))
+            {
                 break;
             }
             if !self.match_token(TokenKind::Comma) {
