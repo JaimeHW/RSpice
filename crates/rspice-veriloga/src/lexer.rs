@@ -1290,6 +1290,15 @@ impl<'a> Lexer<'a> {
                 ch,
                 'T' | 'G' | 'M' | 'k' | 'K' | 'm' | 'u' | 'n' | 'p' | 'f' | 'a'
             )
+            // A bare delay can touch its next identifier, as in `#1next=0;`.
+            // Its first letter is not a Verilog-AMS scale factor.
+            && (self.keywords != crate::keyword_sets::KeywordSet::SystemVerilog2017
+                || !self.source.as_bytes().get(self.pos + 1).is_some_and(|c| {
+                    c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$'
+                })
+                || self.source.as_bytes()[self.pos..].get(..3).is_some_and(|suffix| {
+                    suffix.eq_ignore_ascii_case(b"meg")
+                }))
         {
             has_scale = true;
             self.advance();

@@ -215,6 +215,54 @@ fn sv_time_declarations_inherit_each_operand_and_reject_conflicts() {
 }
 
 #[test]
+fn sv_time_directives_override_compilation_defaults_until_resetall() {
+    let artifact = sv_time(
+        r#"timeunit 10ns/1ps;
+`timescale 1ns/100ps
+parameter real D=250ps;
+module directed; initial #1.25; endmodule
+`timescale 1ns/1ns
+module explicit_default; initial #1.25; endmodule
+`resetall
+module top;
+    directed a();
+    explicit_default b();
+    initial begin #D; #1.25; end
+endmodule
+timeunit 10ns;
+timeprecision 1ps;
+"#,
+    )
+    .unwrap();
+    assert_eq!(artifact.digital.timing.root.unit_exponent(), -8);
+    assert_eq!(artifact.digital.timing.precision_exponent, -12);
+    assert_eq!(delay_ticks(&artifact), [250, 12500, 1300, 1000]);
+    // The explicit compilation-unit precision contributes to the design
+    // tick even when the module declares both operands locally.
+    let artifact =
+        sv_time("timeprecision 1ps; module top; timeunit 1ns/100ps; initial #1.25; endmodule")
+            .unwrap();
+    assert_eq!(artifact.digital.timing.precision_exponent, -12);
+    assert_eq!(delay_ticks(&artifact), [1300]);
+}
+
+#[test]
+fn sv_time_literal_adjacency_and_header_diagnostics() {
+    let artifact =
+        sv_time("module top; timeunit 1ns/1ps; bit nticks; initial #1nticks=1; endmodule").unwrap();
+    assert_eq!(delay_ticks(&artifact), [1000]);
+    for invalid in [
+        "module top",
+        "module top endmodule timeunit 10ns;",
+        "module top; initial #1; endmodule timeprecision 1ps;",
+        "timeunit 1ns; module top; initial #1; endmodule timeunit 10ns;",
+        "timeunit 10ps/1ns; module top; initial #1; endmodule",
+    ] {
+        assert!(sv_time(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn timescale_include_scope_rounding_hierarchy_and_transport_share_one_contract() {
     let child = "`timescale 10ns/100ps\nmodule child(q); output q; reg q; initial begin q=0; #0.125 q=1; end endmodule\n";
     let root = "`include \"child.vh\"\n`ifdef NEVER_ACTIVE\n`timescale invalid\n`endif\n`timescale 1ns/1ps\nmodule top(q,c); output q; reg q; output c; wire c; child u(c); parameter real D=0.4505; initial begin q=0; #D q=1; end endmodule\n`resetall\nmodule legacy(q); output q; reg q; initial #1 q=1; endmodule\n";

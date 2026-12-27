@@ -356,6 +356,9 @@ pub struct Module {
     pub time_scale: crate::time_scale::ModuleTimeScale,
     /// Both operands were declared by the module itself.
     pub(crate) local_time_scale: bool,
+    /// An explicit compilation-unit precision still contributes to the
+    /// design tick when this module overrides it (IEEE 1800-2017 3.14.3).
+    pub(crate) compilation_precision: Option<i8>,
     /// Module name
     pub name: SmolStr,
     /// Module ports in declaration order
@@ -653,6 +656,7 @@ impl Module {
         Self {
             time_scale: crate::time_scale::ModuleTimeScale::default(),
             local_time_scale: false,
+            compilation_precision: None,
             name: name.into(),
             ports: Vec::new(),
             port_declarations: Vec::new(),

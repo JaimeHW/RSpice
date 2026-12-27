@@ -820,6 +820,7 @@ impl DigitalElaborator<'_> {
             immutable_analog_variables: child.digital.immutable_analog_variables.clone(),
             analog_variables: HashMap::new(),
             time_scale: child.digital.time_scale,
+            compilation_precision: child.digital.compilation_precision,
             elaboration_parameters: child.digital.elaboration_parameters.clone(),
             path: path.into(),
             // A library binding's `library.cell`, which `%l` prints.

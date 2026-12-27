@@ -121,7 +121,7 @@ impl Parser<'_> {
             span,
             declarations,
             overrides,
-            time_scale: self.time_scale,
+            time_scale: self.directive_time_scale.unwrap_or(self.time_scale),
         })
     }
 
@@ -222,7 +222,7 @@ impl Parser<'_> {
             let mut parser = Parser::new(&tokens);
             parser.time_scale = paramset.time_scale;
             parser.library = self.library.clone();
-            let mut module = parser.parse_module()?;
+            let mut module = parser.parse_module(None)?;
             let mut attributes = paramset.attributes.clone();
             attributes.append(&mut module.attributes);
             module.attributes = attributes;

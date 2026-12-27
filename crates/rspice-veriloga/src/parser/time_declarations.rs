@@ -5,16 +5,19 @@ use crate::time_scale::ModuleTimeScale;
 #[derive(Default)]
 pub(super) struct Declarations {
     unit: Option<i8>,
-    precision: Option<i8>,
-    pub after_prefix: usize,
+    pub(super) precision: Option<i8>,
+    start: Option<Span>,
+    pub(super) after_prefix: usize,
 }
 
 impl Declarations {
-    fn resolve(
+    pub(super) fn resolve(
         &self,
         inherited: ModuleTimeScale,
-        span: Span,
     ) -> Result<ModuleTimeScale, ParseError> {
+        let Some(span) = self.start else {
+            return Ok(inherited);
+        };
         ModuleTimeScale::new(
             self.unit.unwrap_or(inherited.unit_exponent()),
             self.precision.unwrap_or(inherited.precision_exponent()),
@@ -52,15 +55,16 @@ impl Parser<'_> {
         }) else {
             return Ok(declarations);
         };
+        if self.tokens[header + length].kind != TokenKind::Semicolon {
+            return Ok(declarations);
+        }
         self.pos = header + length + 1;
         if self.at_time_declaration() {
-            let start = self.current_span();
             while self.at_time_declaration() {
                 self.time_declaration(&mut declarations, false)?;
             }
             declarations.after_prefix = self.pos;
-            module.time_scale =
-                declarations.resolve(self.time_scale, start.extend(self.previous_span()))?;
+            module.time_scale = declarations.resolve(module.time_scale)?;
             module.local_time_scale =
                 declarations.unit.is_some() && declarations.precision.is_some();
         }
@@ -73,6 +77,7 @@ impl Parser<'_> {
         declarations: &mut Declarations,
         repeat: bool,
     ) -> Result<(), ParseError> {
+        declarations.start.get_or_insert(self.current_span());
         let unit = self.advance().text.as_deref() == Some("timeunit");
         if unit {
             self.time_operand("timeunit", &mut declarations.unit, repeat)?;

@@ -325,3 +325,63 @@ Rtimer timer 0 1k
     loaded(&first, "TIMER", 0.0, &[(0, "zero")], 750);
     loaded(&last, "TIMER", 0.0, &[(750, "zero"), (1000, "one")], 2000);
 }
+
+#[test]
+fn module_time_precision_rounds_locally_and_resumes_through_the_stop_tick() {
+    let dir = common::test_dir("module_time");
+    fs::write(
+        dir.join("clock.sv"),
+        r#"module fine(output bit q);
+    timeunit 1ps;
+    timeprecision 1ps;
+    initial begin
+        #1249.5 q=1;
+        $display("fine %g %b", $realtime, q);
+        #149.5ps q=0;
+        $display("fine %g %b", $realtime, q);
+    end
+endmodule
+module bridge(output bit coarse, output wire fast);
+    timeunit 1ns/100ps;
+    fine child(fast);
+    initial begin
+        #1.25 coarse=1;
+        $display("coarse %g %b", $realtime, coarse);
+        #249ps coarse=0;
+        $display("stop %g %b", $realtime, coarse);
+    end
+endmodule
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("test.cir"),
+        r#"* Module-local time precision
+.hdl "clock.sv"
+.param vcc=1.8
+X1 coarse fast bridge
+Rcoarse coarse 0 1k
+Rfine fast 0 1k
+.tran 10p 1.5n
+.end
+"#,
+    )
+    .unwrap();
+    // Checkpoint between two local roundings of nearly the same delay.
+    let (first, early) = run_logged(
+        &dir,
+        &["--tran-stop", "1275p", "--checkpoint", "mid.chk"],
+        "first.json",
+    );
+    let (last, late) = run_logged(&dir, &["--resume", "mid.chk"], "last.json");
+    assert_eq!(early, "fine 1250 1\n");
+    assert_eq!(late, "coarse 1.3 1\nfine 1400 0\nstop 1.5 0\n");
+    events(&first, "FAST", &[(0, "zero"), (1250, "one")]);
+    events(&first, "COARSE", &[(0, "zero")]);
+    events(&last, "FAST", &[(1275, "one"), (1400, "zero")]);
+    events(
+        &last,
+        "COARSE",
+        &[(1275, "zero"), (1300, "one"), (1500, "zero")],
+    );
+}

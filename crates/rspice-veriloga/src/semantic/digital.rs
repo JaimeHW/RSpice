@@ -47,6 +47,7 @@ pub struct AnalyzedDigital {
     pub event_assigned_variables: Vec<SmolStr>,
     pub immutable_analog_variables: Vec<SmolStr>,
     pub time_scale: crate::time_scale::ModuleTimeScale,
+    pub(crate) compilation_precision: Option<i8>,
     /// Exact scalar constants that cannot occupy a numeric runtime slot.
     pub elaboration_parameters: Vec<AnalyzedPackedParameter>,
     /// Declared nets and variables, in declaration order.
@@ -711,6 +712,7 @@ pub struct ElaboratedDigitalInstance {
     /// Local analog variable/array names mapped to their relocated storage.
     pub analog_variables: HashMap<SmolStr, SmolStr>,
     pub time_scale: crate::time_scale::ModuleTimeScale,
+    pub(crate) compilation_precision: Option<i8>,
     /// Exact constants retained in this instance's own specialization scope.
     pub elaboration_parameters: Vec<AnalyzedPackedParameter>,
     /// Instance path below the compiled module: `g1`, or `u1.g2` when nested.
@@ -910,6 +912,7 @@ impl SemanticAnalyzer {
     pub(super) fn analyze_digital(&mut self, module: &Module, analyzed: &mut AnalyzedModule) {
         self.digital_has_sdf = false;
         analyzed.digital.time_scale = module.time_scale;
+        analyzed.digital.compilation_precision = module.compilation_precision;
         let discrete_discipline = |name: &SmolStr| {
             self.disciplines
                 .get_discipline(name)
@@ -1071,6 +1074,7 @@ impl SemanticAnalyzer {
             event_assigned_variables: Vec::new(),
             immutable_analog_variables: Vec::new(),
             time_scale: module.time_scale,
+            compilation_precision: module.compilation_precision,
             elaboration_parameters: std::mem::take(&mut analyzed.digital.elaboration_parameters),
             signals,
             bit_aliases: Vec::new(),

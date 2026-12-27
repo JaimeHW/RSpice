@@ -51,6 +51,9 @@ pub struct Parser<'a> {
     /// [`DigitalProcessId`]s in declaration order.
     next_process_id: u32,
     time_scale: crate::time_scale::ModuleTimeScale,
+    /// An active directive overrides compilation-unit defaults in design
+    /// elements only, never the compilation unit's own expressions.
+    directive_time_scale: Option<crate::time_scale::ModuleTimeScale>,
     net_defaults: Vec<(u32, Option<DigitalNetKind>)>,
     hierarchical_names: std::collections::BTreeMap<SmolStr, HierarchicalName>,
     reserved_names: std::collections::HashSet<SmolStr>,
@@ -113,6 +116,7 @@ impl<'a> Parser<'a> {
             recovered: Vec::new(),
             next_process_id: 0,
             time_scale: crate::time_scale::ModuleTimeScale::default(),
+            directive_time_scale: None,
             net_defaults: Vec::new(),
             hierarchical_names: Default::default(),
             reserved_names: Default::default(),
@@ -308,6 +312,8 @@ impl<'a> Parser<'a> {
         let mut primitives = Vec::new();
         let mut paramsets = Vec::new();
         let mut spectra = crate::noise_spectrum::Resources::new();
+        let mut unit_time = time_declarations::Declarations::default();
+        let mut unit_started = false;
 
         while !self.at_end() {
             if self.check(TokenKind::KeywordSet) {
@@ -361,6 +367,7 @@ impl<'a> Parser<'a> {
                     )));
                 }
                 self.parse_time_scale()?;
+                continue;
             } else if self.check_identifier_text("__rspice_default_transition") {
                 if !attributes.is_empty() {
                     return Err(self.error(ParseErrorKind::UnexpectedToken(
@@ -370,6 +377,7 @@ impl<'a> Parser<'a> {
                 items.push(Item::DefaultTransition(
                     self.parse_default_transition_directive()?,
                 ));
+                continue;
             } else if self.check_identifier_text("__rspice_default_discipline") {
                 if !attributes.is_empty() {
                     return Err(self.error(ParseErrorKind::UnexpectedToken(
@@ -379,8 +387,21 @@ impl<'a> Parser<'a> {
                 items.push(Item::DefaultDiscipline(
                     self.parse_default_discipline_directive()?,
                 ));
-            } else if self.check(TokenKind::Package) {
+                continue;
+            }
+            if attributes.is_empty() && self.at_time_declaration() {
+                self.time_declaration(&mut unit_time, unit_started)?;
+                continue;
+            }
+            if !unit_started {
+                self.time_scale = unit_time.resolve(self.time_scale)?;
+                unit_started = true;
+            }
+            if self.check(TokenKind::Package) {
+                let unit = self.time_scale;
+                self.time_scale = self.directive_time_scale.unwrap_or(unit);
                 items.push(Item::Package(self.parse_package()?));
+                self.time_scale = unit;
             } else if self.check(TokenKind::Import) {
                 items.extend(
                     self.parse_import_declaration()?
@@ -403,7 +424,7 @@ impl<'a> Parser<'a> {
                         .map(|parameter| Item::UnitItem(UnitItem::Parameter(Box::new(parameter)))),
                 );
             } else if self.check(TokenKind::Module) || self.check(TokenKind::Macromodule) {
-                let mut module = self.parse_module()?;
+                let mut module = self.parse_module(unit_time.precision)?;
                 let mut combined_attributes = attributes;
                 combined_attributes.append(&mut module.attributes);
                 module.attributes = combined_attributes;
@@ -421,7 +442,7 @@ impl<'a> Parser<'a> {
                 // `module_keyword`, so the body and the `endmodule` terminator
                 // are a module's. Nothing here is specific to the connect
                 // module beyond which `Item` it lands in.
-                let mut module = self.parse_module()?;
+                let mut module = self.parse_module(unit_time.precision)?;
                 let mut combined_attributes = attributes;
                 combined_attributes.append(&mut module.attributes);
                 module.attributes = combined_attributes;
@@ -472,6 +493,9 @@ impl<'a> Parser<'a> {
             }
         }
 
+        if !unit_started {
+            unit_time.resolve(self.time_scale)?;
+        }
         // A primitive may be declared after the modules that instantiate it.
         udp::expand_instances(&mut items, &primitives)?;
         self.bind_paramsets(paramsets, &mut items)?;
@@ -656,13 +680,20 @@ impl<'a> Parser<'a> {
         }
         self.advance();
         self.expect(TokenKind::LParen)?;
+        if self.match_token(TokenKind::RParen) {
+            self.expect(TokenKind::Semicolon)?;
+            self.directive_time_scale = None;
+            return Ok(());
+        }
         let unit = exponent(self)?;
         self.expect(TokenKind::Comma)?;
         let precision = exponent(self)?;
         self.expect(TokenKind::RParen)?;
         self.expect(TokenKind::Semicolon)?;
-        self.time_scale = crate::time_scale::ModuleTimeScale::new(unit, precision)
-            .map_err(|detail| self.error(ParseErrorKind::UnexpectedToken(detail.into())))?;
+        self.directive_time_scale = Some(
+            crate::time_scale::ModuleTimeScale::new(unit, precision)
+                .map_err(|detail| self.error(ParseErrorKind::UnexpectedToken(detail.into())))?,
+        );
         Ok(())
     }
 
@@ -885,7 +916,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse a module definition
-    fn parse_module(&mut self) -> Result<Module, ParseError> {
+    fn parse_module(&mut self, compilation_precision: Option<i8>) -> Result<Module, ParseError> {
         let start = self.current_span();
         self.advance(); // consume 'module' or 'macromodule'
 
@@ -896,7 +927,8 @@ impl<'a> Parser<'a> {
         self.escaped_cell_names.clear();
         self.reference_symbols.clear();
         let mut module = Module::new(name, start);
-        module.time_scale = self.time_scale;
+        module.time_scale = self.directive_time_scale.unwrap_or(self.time_scale);
+        module.compilation_precision = compilation_precision;
         module.unconnected_drive = self.unconnected_drive;
         module.language = self.language;
         let first_token = self.pos;

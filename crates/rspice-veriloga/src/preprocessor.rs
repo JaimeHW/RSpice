@@ -1625,34 +1625,38 @@ impl Preprocessor {
                                         line_num + 1,
                                     ));
                                 }
-                                crate::time_scale::ModuleTimeScale::default()
+                                // A reset removes the directive, exposing any
+                                // SV compilation-unit time declarations.
+                                None
                             } else {
                                 let expanded = self.expand_macros_at(
                                     rest.trim(),
                                     line_num + 1,
                                     provider.limits().max_expanded_bytes,
                                 )?;
-                                crate::time_scale::ModuleTimeScale::parse(&expanded).map_err(
-                                    |message| {
-                                        PreprocessorError::new(
-                                            message,
-                                            self.current_file.clone(),
-                                            line_num + 1,
-                                        )
-                                    },
-                                )?
+                                Some(
+                                    crate::time_scale::ModuleTimeScale::parse(&expanded).map_err(
+                                        |message| {
+                                            PreprocessorError::new(
+                                                message,
+                                                self.current_file.clone(),
+                                                line_num + 1,
+                                            )
+                                        },
+                                    )?,
+                                )
                             };
                             // Retain stream position through nested includes. Parser
                             // state applies it to subsequent module declarations.
-                            output.push_source(
-                                &format!(
+                            let marker = match timing {
+                                Some(timing) => format!(
                                     "__rspice_timescale ({}, {});",
                                     timing.unit_exponent(),
                                     timing.precision_exponent()
                                 ),
-                                &current_path,
-                                line_num + 1,
-                            );
+                                None => "__rspice_timescale ();".into(),
+                            };
+                            output.push_source(&marker, &current_path, line_num + 1);
                             if directive == "resetall" {
                                 output.push_source(&format!("__rspice_default_nettype (wire); __rspice_default_discipline (); __rspice_default_transition ({}); __rspice_nounconnected_drive;", crate::semantic::SemanticAnalyzer::SIMULATOR_DEFAULT_TRANSITION), &current_path, line_num + 1);
                             }

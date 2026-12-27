@@ -482,11 +482,17 @@ fn lower_with_analog_variables(
     }
 
     let mut diagnostics = Vec::new();
+    let precision = |scale: crate::time_scale::ModuleTimeScale, unit: Option<i8>| {
+        let local = scale.precision_exponent();
+        local.min(unit.unwrap_or(local))
+    };
     let timing = crate::time_scale::DigitalTiming {
         root: digital.time_scale,
         precision_exponent: digital.instances.iter().fold(
-            digital.time_scale.precision_exponent(),
-            |precision, instance| precision.min(instance.time_scale.precision_exponent()),
+            precision(digital.time_scale, digital.compilation_precision),
+            |finest, instance| {
+                finest.min(precision(instance.time_scale, instance.compilation_precision))
+            },
         ),
     };
 
