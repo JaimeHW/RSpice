@@ -13442,8 +13442,10 @@ impl Engine {
                         && !analysis_final_step
                     {
                         let snapped = breakpoints.snap_to_breakpoint(t);
-                        // The endpoint needs its own final-step solve.
-                        if snapped != tstop {
+                        if snapped <= accepted_from {
+                            hit_breakpoint = false;
+                        } else if snapped != tstop {
+                            // The endpoint needs its own final-step solve.
                             t = snapped;
                         }
                     }
@@ -14505,8 +14507,11 @@ impl Engine {
                 && !analysis_final_step
             {
                 let snapped = breakpoints.snap_to_breakpoint(t);
-                // The endpoint needs its own final-step solve.
-                if snapped != tstop {
+                // A nearby clock already solved cannot own this interval.
+                if snapped <= accepted_from {
+                    hit_breakpoint = false;
+                } else if snapped != tstop {
+                    // The endpoint needs its own final-step solve.
                     t = snapped;
                 }
             }

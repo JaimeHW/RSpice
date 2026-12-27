@@ -6,6 +6,24 @@ const MAX_STEP: f64 = 100e-12;
 const STOP: f64 = 10e-9;
 
 #[test]
+fn leaving_coincident_source_edges_cannot_snap_back_to_their_start() {
+    let net = Netlist::parse(
+        "short edge on a long clock\nV1 a 0 PULSE(0 1 .5 25p 25p .1 3)\n\
+         V2 b 0 PWL(0 1 .5 1 .500000000025 0 2 0)\nR1 a 0 1k\nC1 a 0 1p\nC2 b 0 1p\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&net, 2.0, 1.0).unwrap();
+    assert!(result.time.windows(2).all(|w| w[0] < w[1]));
+    let a = result.try_voltage_waveform_named("a").unwrap();
+    let b = result.try_voltage_waveform_named("b").unwrap();
+    for (time, first, second) in [(0.5, 0.0, 1.0), (0.5 + 25e-12, 1.0, 0.0)] {
+        let i = result.time.iter().position(|&t| t == time).unwrap();
+        assert!((a[i] - first).abs() < 1e-12);
+        assert!((b[i] - second).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn behavioral_sines_resolve_even_exact_aliases_of_the_initial_step() {
     use rspice_core::analysis::evaluate_tran_measurements;
     for cycles in [100, 256, 512, 1000, 1024, 2048, 4096] {

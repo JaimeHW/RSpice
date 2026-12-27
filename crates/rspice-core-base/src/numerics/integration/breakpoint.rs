@@ -1354,7 +1354,10 @@ impl BreakpointManager {
     /// A pending one is dropped rather than merged behind the processed
     /// prefix, so passing one costs no more than its own removal.
     fn pass_through(&mut self, time: Value) {
-        let through = time + self.tolerance;
+        self.pass_permanent_until(time + self.tolerance);
+    }
+
+    fn pass_permanent_until(&mut self, through: Value) {
         while self.current_index < self.breakpoints.len()
             && self.breakpoints[self.current_index] <= through
         {
@@ -1522,10 +1525,19 @@ impl BreakpointManager {
     ///
     /// A root-refined device event may lie within the merge tolerance of a
     /// later source breakpoint without being the same time. Restarting must
-    /// therefore leave both the permanent/runtime schedules and any saved
-    /// approach step intact for the later breakpoint.
+    /// therefore keep every later deadline and its saved approach step.
+    /// Retire those already reached, or a short outgoing step can snap
+    /// back onto the accepted event.
     #[doc(hidden)]
     pub fn mark_external_breakpoint_solved(&mut self, time: Value, accepted_delta: Value) -> Value {
+        self.pass_permanent_until(time);
+        if self
+            .runtime_breakpoints
+            .first()
+            .is_some_and(|bp| bp.0 <= time)
+        {
+            self.remove_runtime_until(time);
+        }
         self.just_passed_breakpoint = true;
         self.restart_after(time, Some(accepted_delta))
             .filter(|restart| restart.is_finite() && *restart > 0.0)
@@ -1577,7 +1589,10 @@ impl BreakpointManager {
     }
 
     fn remove_runtime_through(&mut self, time: Value) {
-        let cutoff = time + self.tolerance;
+        self.remove_runtime_until(time + self.tolerance);
+    }
+
+    fn remove_runtime_until(&mut self, cutoff: Value) {
         let mut retained = self
             .runtime_breakpoints
             .split_off(&BreakpointTimeKey(cutoff));
@@ -2168,6 +2183,29 @@ mod breakpoint_manager_tests {
         breakpoints.extend([early, stop]);
         breakpoints.reconcile_onto_stop(stop, floor);
         assert_eq!(breakpoints.times(), &[early, stop]);
+    }
+
+    #[test]
+    fn external_event_retires_only_the_deadlines_it_has_reached() {
+        let event = 10.0_f64;
+        for kind in 0..3 {
+            let mut manager = BreakpointManager::new_with_tolerance(1e-6);
+            manager.extend([20.0, 30.0]);
+            match kind {
+                0 => assert!(manager.add(event)),
+                1 => manager.replace_runtime_breakpoints([event]),
+                _ => manager.replace_landings([event]),
+            }
+            // A proposed landing was superseded by a root one ulp earlier.
+            // It must still lie ahead when the root is accepted.
+            assert_eq!(manager.limit_step(8.0, 3.0), (2.0, true));
+            manager.mark_external_breakpoint_solved(event.next_down(), 2.0);
+            assert_eq!(manager.next_after(event.next_down()), Some(event));
+            manager.mark_external_breakpoint_solved(event, 1e-12);
+            assert_eq!(manager.next_after(event), Some(20.0));
+            assert!(!manager.at_breakpoint(event.next_up()));
+            assert_eq!(manager.snap_to_breakpoint(event.next_up()), event.next_up());
+        }
     }
 
     #[test]
