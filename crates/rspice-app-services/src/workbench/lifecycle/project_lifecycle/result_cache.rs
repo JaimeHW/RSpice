@@ -105,6 +105,8 @@ impl ResultKey {
                     // Runtime: the model restates it from the saved
                     // documents before anything that may prune.
                     held_by_documents: _,
+                    // Runtime: the Console says it on the next frame.
+                    dropped_by_limit: _,
                     // Runtime: restorable until the project closes, never saved.
                     deleted_left_out_runs: _,
                     deleted_runs: _,

@@ -58,7 +58,9 @@ fn every_mutable_history_access_invalidates_a_retained_revision() {
         },
         |runs| runs.retain(|run| run.id == 1),
         |runs| runs.clear(),
-        |runs| runs.prune_runs(1, &HashSet::new()),
+        |runs| {
+            runs.prune_runs(1, &HashSet::new());
+        },
         |runs| {
             let id = runs[0].run_id;
             assert!(runs.set_run_retention(id, RunRetention::GoldenBaseline));
@@ -95,10 +97,15 @@ fn pruning_keeps_a_run_a_saved_document_reads_and_discards_the_next_oldest() {
         .map(|id| SimulationRun::new(id, 0.0, ExecutionTarget::LocalDesktop))
         .collect();
     let read_by_a_document = HashSet::from([runs[3].dataset_id]);
-    runs.prune_runs(2, &read_by_a_document);
+    let pruned = runs.prune_runs(2, &read_by_a_document);
     assert_eq!(
         runs.iter().map(|run| run.id).collect::<Vec<_>>(),
         [4, 1],
         "the oldest run is read by a document, so the two after it go"
+    );
+    assert_eq!(
+        pruned.iter().map(|run| run.id).collect::<Vec<_>>(),
+        [2, 3],
+        "the runs dropped come back, oldest first"
     );
 }

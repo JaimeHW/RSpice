@@ -250,6 +250,31 @@ impl Model {
         self.log_buffer.log(severity, source, text)
     }
 
+    /// Say in the Console which runs the limit on kept runs dropped since it
+    /// last said so.
+    pub fn record_dropped_runs(&mut self) {
+        for dropped in std::mem::take(&mut self.simulation.retained.dropped_by_limit) {
+            let crate::state::DroppedRuns { test, limit, names } = dropped;
+            let latest = match limit {
+                1 => "latest run".to_owned(),
+                limit => format!("latest {limit} runs"),
+            };
+            let kept = match test.map(|test| self.sim_setup.plan_name(test)) {
+                Some(Some(test)) => format!("the test {} keeps its {latest}", test.as_str()),
+                Some(None) => format!("its test keeps the {latest}"),
+                None => format!("the project keeps the {latest} outside its tests"),
+            };
+            self.record(
+                crate::diagnostics::LogSeverity::Info,
+                crate::diagnostics::LogSource::Run,
+                format!(
+                    "Dropped {} from the run history: {kept}. The setting Runs kept says how many.",
+                    names.join(", ")
+                ),
+            );
+        }
+    }
+
     /// [`Self::record`], with a place the Console row jumps to.
     pub fn record_anchored(
         &mut self,

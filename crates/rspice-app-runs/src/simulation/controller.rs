@@ -924,6 +924,7 @@ impl SimulationController {
             model.hold_document_datasets();
             model.simulation.prune_plan_runs(plan_id, limit);
         }
+        state.model_mut().record_dropped_runs();
         // The new run supersedes the outcomes earlier runs reported, and the
         // pruning above may have retired a run whose failure still stood.
         state.model_mut().supersede_run_diagnostics(run_id);

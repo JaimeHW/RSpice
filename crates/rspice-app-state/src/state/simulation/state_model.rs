@@ -161,6 +161,17 @@ pub struct RunEnded {
     pub project: u64,
 }
 
+/// The runs the limit on kept runs dropped as another run started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedRuns {
+    /// The test they were runs of; none for runs that belong to no test.
+    pub test: Option<crate::product::SimulationPlanId>,
+    /// How many runs of it are kept.
+    pub limit: usize,
+    /// Their names, oldest first.
+    pub names: Vec<String>,
+}
+
 /// Retained run evidence, imported checkpoints and retention policy.
 #[derive(Debug, Clone, Default)]
 pub struct RetainedSimulationState {
@@ -180,6 +191,10 @@ pub struct RetainedSimulationState {
     /// Simulation run history (newest first, limited to
     /// [`Self::retained_dataset_limit`])
     pub runs: crate::state::RunHistory,
+
+    /// What the limit on kept runs dropped that the Console has not said
+    /// yet. Never saved.
+    pub dropped_by_limit: Vec<DroppedRuns>,
 
     /// The runs of the project's file that could not be read, each as the
     /// file wrote it. They are in no list of runs, and every save takes them
@@ -210,8 +225,8 @@ pub struct RetainedSimulationState {
     /// [`ExecutedDeckArchive`].
     pub executed_decks: ExecutedDeckArchive,
 
-    /// How many datasets the project keeps before the oldest unpinned one is
-    /// discarded.
+    /// How many datasets a test keeps before its oldest unpinned one is
+    /// discarded, and how many the runs that belong to no test keep.
     ///
     /// `None` means [`Self::preferred_dataset_limit`]. This is a real limit
     /// that silently destroyed work before it was surfaced: a project that

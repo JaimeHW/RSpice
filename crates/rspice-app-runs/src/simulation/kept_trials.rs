@@ -134,6 +134,7 @@ pub fn import(model: &mut Model, name: &str, text: &str) -> Result<String, Strin
         }
     };
     model.simulation.complete_run();
+    model.record_dropped_runs();
     Ok(format!(
         "Imported {} kept trials from {name} as Run {id}; the next run of this campaign adopts \
          them rather than solving them again.",

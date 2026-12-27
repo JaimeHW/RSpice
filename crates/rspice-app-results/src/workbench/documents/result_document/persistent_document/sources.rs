@@ -389,6 +389,7 @@ fn restore_archived_run(
     *slot = restored;
     slot.id = sequence;
     simulation.complete_run();
+    state.model.record_dropped_runs();
     Ok(())
 }
 

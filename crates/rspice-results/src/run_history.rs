@@ -111,42 +111,50 @@ impl<R> RunHistory<R> {
             .count()
     }
 
-    /// Prune oldest eligible runs, always keeping the newest, pinned
-    /// baselines, and the runs whose datasets are `held` (the ones a saved
-    /// result document reads).
+    /// Prune the oldest eligible of the runs that belong to no plan, a deck's
+    /// and imported ones, always keeping the newest, pinned baselines, and
+    /// the runs whose datasets are `held` (the ones a saved result document
+    /// reads). The plans' runs are neither counted nor pruned: each plan has
+    /// a limit of its own. Returns the runs pruned, oldest first.
     /// Selection repair and dependent-view cleanup belong to the caller.
-    pub fn prune_runs<A>(&mut self, limit: usize, held: &HashSet<DatasetId>)
+    pub fn prune_runs<A>(&mut self, limit: usize, held: &HashSet<DatasetId>) -> Vec<R>
     where
         R: AsRef<SimulationRun<A>>,
     {
         let limit = limit.max(1);
-        while self.len() > limit {
+        let mut pruned = Vec::new();
+        while self.iter().filter(|run| in_no_plan(run.as_ref())).count() > limit {
             // Oldest first among the pruneable, and never index 0: the head of
             // a newest-first history is the run that was just produced.
             let Some(oldest_pruneable) = self
                 .iter()
-                .rposition(|run| pruneable(run.as_ref(), held))
+                .rposition(|run| in_no_plan(run.as_ref()) && pruneable(run.as_ref(), held))
                 .filter(|index| *index > 0)
             else {
                 break;
             };
             let dropped = self.deref_mut().remove(oldest_pruneable);
             self.deleted.insert(dropped.as_ref().run_id);
+            pruned.push(dropped);
         }
+        pruned
     }
 
     /// Prune only this plan's oldest eligible datasets, preserving the
-    /// selected run and every run whose dataset is `held`.
+    /// selected run and every run whose dataset is `held`. Returns the runs
+    /// pruned, oldest first.
     pub fn prune_plan_runs<A>(
         &mut self,
         plan_id: SimulationPlanId,
         limit: usize,
         selected_run_id: Option<RunId>,
         held: &HashSet<DatasetId>,
-    ) where
+    ) -> Vec<R>
+    where
         R: AsRef<SimulationRun<A>>,
     {
         let limit = limit.max(1);
+        let mut pruned = Vec::new();
         while self.retained_plan_dataset_count(plan_id) > limit {
             let Some(index) = self.iter().rposition(|run| {
                 let run = run.as_ref();
@@ -161,7 +169,9 @@ impl<R> RunHistory<R> {
             };
             let dropped = self.deref_mut().remove(index);
             self.deleted.insert(dropped.as_ref().run_id);
+            pruned.push(dropped);
         }
+        pruned
     }
 
     /// Reclassify one stable run identity without pruning it.
@@ -180,6 +190,13 @@ impl<R> RunHistory<R> {
         run.as_mut().set_retention(retention);
         true
     }
+}
+
+/// Whether `run` belongs to no simulation plan: a deck's run, or an imported one.
+fn in_no_plan<A>(run: &SimulationRun<A>) -> bool {
+    run.prepared_receipt()
+        .and_then(PreparedRunReceipt::simulation_plan_id)
+        .is_none()
 }
 
 /// Whether pruning may discard `run`: it is not pinned and no saved result

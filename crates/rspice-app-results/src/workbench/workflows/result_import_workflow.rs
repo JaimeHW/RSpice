@@ -1077,6 +1077,7 @@ fn insert_kept_import(state: &mut ResultsParts<'_>, kept: KeptResultImport) -> R
             format!("{source_name}: {note}"),
         );
     }
+    state.model.record_dropped_runs();
     Ok(())
 }
 

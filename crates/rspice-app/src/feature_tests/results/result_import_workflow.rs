@@ -498,6 +498,45 @@ fn exhausted_run_sequence_retains_the_import_draft_and_existing_dataset() {
     }
 }
 
+/// An import past the limit on kept runs drops the oldest imported run, and
+/// the Console says which run went and what keeps more.
+#[test]
+fn an_import_that_drops_the_oldest_imported_run_says_so() {
+    let mut state = loaded_project_state();
+    state.model.simulation.retained.retained_dataset_limit = Some(1);
+    for name in ["first.csv", "second.csv"] {
+        apply_imported_result_dataset(
+            &mut state.results_parts(),
+            name,
+            b"time [s],V(out) [V]\n0,0\n1,1\n",
+        )
+        .expect("the file is imported");
+    }
+    let kept: Vec<_> = state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .map(|run| run.name())
+        .collect();
+    assert_eq!(kept, ["Imported \u{b7} second.csv"]);
+    let said: Vec<_> = state
+        .model
+        .log_buffer
+        .entries()
+        .filter(|entry| entry.message.starts_with("Dropped "))
+        .map(|entry| entry.message.clone())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Dropped Imported \u{b7} first.csv from the run history: the project keeps the latest \
+             run outside its tests. The setting Runs kept says how many."
+        ]
+    );
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn imported_dataset_is_unattributed_stable_immutable_and_saveable() {

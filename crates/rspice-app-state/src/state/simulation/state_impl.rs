@@ -1100,7 +1100,9 @@ impl SimulationState {
         self.sync_selected_analysis_waveforms();
     }
 
-    /// Prune runs history to stay within the project's retention limit.
+    /// Keep the runs that belong to no test within the project's limit on
+    /// kept runs. A test's runs are counted against its own limit, as its
+    /// next run starts.
     ///
     /// Three runs are never discarded: a golden baseline, a run a saved result
     /// document reads, and the newest run in the history. When those alone
@@ -1111,7 +1113,8 @@ impl SimulationState {
         let limit = self.retained.effective_retained_dataset_limit();
         let selected_run_id = self.active_run().map(|run| run.run_id);
         let held = &self.retained.held_by_documents;
-        self.retained.runs.prune_runs(limit, held);
+        let dropped = self.retained.runs.prune_runs(limit, held);
+        self.note_dropped(None, limit, dropped);
         // Pinning makes pruning remove from the middle, so the index-based
         // selection is re-resolved from the identity it pointed at rather than
         // left to land on whichever run shifted into that slot.
@@ -1129,12 +1132,29 @@ impl SimulationState {
         self.prune_yield_evidence_provenance();
     }
 
+    /// Keep for the Console which runs the limit on kept runs dropped.
+    fn note_dropped(
+        &mut self,
+        test: Option<crate::product::SimulationPlanId>,
+        limit: usize,
+        dropped: Vec<SimulationRun>,
+    ) {
+        if !dropped.is_empty() {
+            let names = dropped.iter().map(|run| run.name().to_owned()).collect();
+            self.retained
+                .dropped_by_limit
+                .push(crate::state::DroppedRuns { test, limit, names });
+        }
+    }
+
     pub fn prune_plan_runs(&mut self, plan_id: crate::product::SimulationPlanId, limit: usize) {
         let selected_run_id = self.active_run().map(|run| run.run_id);
         let held = &self.retained.held_by_documents;
-        self.retained
+        let dropped = self
+            .retained
             .runs
             .prune_plan_runs(plan_id, limit, selected_run_id, held);
+        self.note_dropped(Some(plan_id), limit.max(1), dropped);
         if let Some(run_id) = selected_run_id {
             self.view.active_run_idx = self
                 .retained
@@ -1427,6 +1447,49 @@ mod tests {
         assert_eq!(state.retained.retained_plan_dataset_count(plan_a), 2);
         assert_eq!(state.retained.retained_plan_dataset_count(plan_b), 2);
         assert_eq!(state.retained.runs.len(), 4);
+    }
+
+    /// A run outside every test, a deck's or an imported one, pushes out only
+    /// runs outside every test, and what a limit drops is named.
+    #[test]
+    fn a_run_outside_every_test_drops_no_run_of_a_test() {
+        let tests = [(); 2].map(|()| crate::product::SimulationPlanId::new());
+        let mut state = SimulationState::default();
+        state.retained.retained_dataset_limit = Some(3);
+        for byte in [1, 11, 21] {
+            for test in tests {
+                state.start_prepared_run(plan_receipt(test, byte)).unwrap();
+            }
+        }
+        let of_tests: Vec<_> = state.retained.runs.iter().map(|run| run.run_id).collect();
+        for _ in 0..3 {
+            state.start_imported_run().unwrap();
+        }
+        assert_eq!(state.retained.runs.len(), 9);
+        assert_eq!(state.retained.dropped_by_limit, []);
+
+        let oldest = state.retained.runs[2].name().to_owned();
+        state.start_imported_run().unwrap();
+        let kept: Vec<_> = state.retained.runs.iter().map(|run| run.run_id).collect();
+        assert_eq!(kept.len(), 9);
+        assert_eq!(kept[3..], of_tests, "every run of a test stays");
+        let dropped = |test, limit, name: String| crate::state::DroppedRuns {
+            test,
+            limit,
+            names: vec![name],
+        };
+        assert_eq!(
+            std::mem::take(&mut state.retained.dropped_by_limit),
+            [dropped(None, 3, oldest)]
+        );
+
+        let oldest = state.retained.runs.last().unwrap().name().to_owned();
+        state.prune_plan_runs(tests[0], 2);
+        assert_eq!(state.retained.retained_plan_dataset_count(tests[1]), 3);
+        assert_eq!(
+            state.retained.dropped_by_limit,
+            [dropped(Some(tests[0]), 2, oldest)]
+        );
     }
 
     #[test]
