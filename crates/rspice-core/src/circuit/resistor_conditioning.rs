@@ -253,6 +253,30 @@ impl CircuitData {
         Ok(local)
     }
 
+    /// A finite branch current can span an unrepresentable voltage
+    /// difference. Retry just that exceptional case as one exact ratio.
+    pub(crate) fn uic_link_current(
+        name: &str,
+        positive: Value,
+        negative: Value,
+        gain: Value,
+        resistance: Value,
+    ) -> Result<Value, SimulationError> {
+        let current = (positive - negative) * gain / resistance;
+        if current.is_finite() {
+            return Ok(current);
+        }
+        rspice_veriloga_runtime::arithmetic::sum_products_ratio(
+            [(positive, gain), (negative, -gain)].into_iter(),
+            [(resistance, 1.)].into_iter(),
+        )
+        .map_err(|error| {
+            SimulationError::Circuit(format!(
+                "non-finite UIC current through '{name}': {error:?}"
+            ))
+        })
+    }
+
     /// A control reading a branchless source inserts a zero-volt meter.
     /// UIC skips the equations that copy the external voltage onto the
     /// private pin and put the same current through both branches.
@@ -268,26 +292,25 @@ impl CircuitData {
         let mut seed =
             |name: &str, private: NodeId, n: NodeId, g: Value, physical: Option<NodeId>| {
                 let Some(&p) = self.terminal_probe_nodes.get(&private) else {
-                    return;
+                    return Ok(());
                 };
                 let Some(lead) = self.get_branch_by_name(name) else {
-                    return;
+                    return Ok(());
                 };
                 if lead == 0 || private == 0 || physical == Some(lead) {
-                    return;
+                    return Ok(());
                 }
                 let v = |node: NodeId| if node == 0 { 0. } else { voltages[node - 1] };
                 let positive = v(p);
-                let current = g * (positive - v(n));
-                if current.is_finite() {
-                    voltages[private - 1] = positive;
-                    branches[lead - 1] = current;
-                    if let Some(ordinal) = physical
-                        && ordinal != 0
-                    {
-                        branches[ordinal - 1] = current;
-                    }
+                let current = Self::uic_link_current(name, positive, v(n), g, 1.)?;
+                voltages[private - 1] = positive;
+                branches[lead - 1] = current;
+                if let Some(ordinal) = physical
+                    && ordinal != 0
+                {
+                    branches[ordinal - 1] = current;
                 }
+                Ok::<_, SimulationError>(())
             };
         let r = &self.resistor_branches;
         for i in r.conditioned_vccs.clone() {
@@ -297,7 +320,7 @@ impl CircuitData {
                 r.node_neg[i],
                 r.resistances[i].recip(),
                 Some(r.branch_indices[i]),
-            );
+            )?;
         }
         // Only static, offset-free laws can be evaluated without advancing
         // an expression or solving a control loop.
@@ -310,7 +333,7 @@ impl CircuitData {
                 let b = &self.behavioral_sources.current_sources[i - g.len()];
                 (&b.name, b.node_pos)
             };
-            seed(name, private, link.n, link.g, None);
+            seed(name, private, link.n, link.g, None)?;
         }
         Ok(())
     }

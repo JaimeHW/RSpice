@@ -3224,10 +3224,20 @@ impl Engine {
             .collect();
         for &branch in derived_branches {
             let current = if uic_requested
-                && matches!(
-                    branch.kind,
-                    DerivedTransientBranchCurrentKind::IndependentCurrentSource
-                ) {
+                && branch.kind == DerivedTransientBranchCurrentKind::LinearResistor
+            {
+                let r = &circuit.resistors;
+                let stamp = r.stamps[branch.index];
+                crate::circuit::CircuitData::uic_link_current(
+                    &r.names[branch.index],
+                    Self::solution_node_voltage(solution, stamp.pp.row),
+                    Self::solution_node_voltage(solution, stamp.nn.row),
+                    r.output_conductance(branch.index),
+                    1.,
+                )?
+            } else if uic_requested
+                && branch.kind == DerivedTransientBranchCurrentKind::IndependentCurrentSource
+            {
                 // Xyce's NOOP/UIC initialization emits the pre-source-load
                 // lead-current state at t=0.  The source value becomes
                 // observable on the first accepted transient step; ordinary
@@ -6130,12 +6140,13 @@ impl Engine {
                 {
                     continue;
                 }
-                let voltage = Self::solution_node_voltage(&solution, p)
-                    - Self::solution_node_voltage(&solution, n);
-                let current = voltage / resistance;
-                if current.is_finite() {
-                    solution[num_nodes + branch - 1] = current;
-                }
+                solution[num_nodes + branch - 1] = crate::circuit::CircuitData::uic_link_current(
+                    &links.names[i],
+                    Self::solution_node_voltage(&solution, p),
+                    Self::solution_node_voltage(&solution, n),
+                    1.,
+                    resistance,
+                )?;
             }
             circuit.seed_uic_link_meters(&mut solution, abort)?;
             for (ind_idx, ic) in circuit.inductors.ic.iter().enumerate() {

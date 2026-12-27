@@ -509,6 +509,35 @@ fn uic_resistor_current_starts_from_its_terminal_voltages() {
 }
 
 #[test]
+fn uic_currents_handle_overflow_before_reporting_the_initial_state() {
+    let engine = Engine::default();
+    let run = |link: &str| {
+        let deck = Netlist::parse(&format!(
+            "UIC range\n{link}\nRz z 0 1k\n.ic V(x)=1e308 V(z)=-1e308\n.end"
+        ))
+        .unwrap();
+        engine.run_tran_with_startup_mode_and_abort(
+            &deck,
+            1e-9,
+            1e-10,
+            TransientStartupMode::Uic,
+            &NoAbort,
+        )
+    };
+    let trace = run("R1 x z 1e100").unwrap();
+    let initial = trace.try_branch_current_waveform_named("R1").unwrap()[0];
+    assert!((initial / 2e208 - 1.).abs() < 1e-15);
+    for link in ["R1 x z 1m", "G1 x z x z 1k\nBaux out 0 V=I(G1)"] {
+        let error = run(link).unwrap_err();
+        assert!(
+            matches!(error, rspice_core::SimulationError::Circuit(ref message)
+            if message.contains("UIC current") && message.contains(&link[..2])),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn uic_honors_inductor_ic_branch_current() {
     let deck = "\
 * inductor IC under uic
