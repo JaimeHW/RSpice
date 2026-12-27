@@ -710,6 +710,15 @@ fn nested_transfers_keep_range_and_cancellation_to_the_final_entry() {
         ("1e-250*ddt(1e-150*V(a))+ddt(V(b))", 1e100, 0., TAU * 1e-300),
         ("1e308*ddt(V(a))+1e308*ddt(V(a))", 1e-100, 0., TAU * 2e208),
         ("1e-308*ddt(V(a))", 1e308, 0., TAU),
+        ("ddt(V(a))/1e-310", 1e-300, 0., TAU * (1e-300 / 1e-310)),
+        ("1e200*ddt(V(a))*1e120", 1e-300, 0., TAU * 1e20),
+        (
+            "ddt(ddt(V(a))/1e-310)",
+            1e-150,
+            -TAU * TAU * (1e-300 / 1e-310),
+            0.,
+        ),
+        ("ddt(1e-200*ddt(V(a))*1e-200)", 1e200, -TAU * TAU, 0.),
         ("1e-320*idt(V(a),0)", 1e-320, 0., -1. / TAU),
         (
             "ddt(ddt(V(a))+1e-20*ddt(V(a))-ddt(V(a)))",

@@ -490,6 +490,9 @@ enum Dynamics {
         transfers: Vec<Transfer>,
         /// The class of each call, indexing `transfers`.
         calls: Vec<usize>,
+        /// Reciprocal probe amplitudes for gains outside binary64. Empty
+        /// when every outgoing gain fit in a normal coefficient.
+        probe_factors: Vec<f64>,
         /// Each call's input with every cut output held at zero.
         inputs: Vec<f64>,
         /// Each call's dependence on earlier calls' outputs.
@@ -718,6 +721,7 @@ impl SmallSignalModel {
                 Dynamics::Nested {
                     transfers,
                     calls,
+                    probe_factors,
                     inputs,
                     feeds,
                     entries,
@@ -740,6 +744,12 @@ impl SmallSignalModel {
                                 }
                             };
                             response.multiply(total)
+                        };
+                        let output = match probe_factors.get(outputs.len()) {
+                            Some(&factor) if factor != 1. => output.scaled(
+                                rspice_veriloga_runtime::arithmetic::ScaledValue::new(factor),
+                            ),
+                            _ => output,
                         };
                         outputs.push(output);
                     }
@@ -1054,6 +1064,23 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    // Dividing a small coefficient by a large probe now could round it
+    // away before the rest of the frequency response is applied.
+    fn needs_wide_gain(&self, base: &Self, scale: f64) -> bool {
+        let tiny = f64::MIN_POSITIVE * scale;
+        let loses_bits = |after: f64, before: f64| after != before && (after - before).abs() < tiny;
+        self.entries
+            .iter()
+            .zip(&base.entries)
+            .any(|(&a, &b)| loses_bits(a, b))
+            || self
+                .tape
+                .cuts
+                .iter()
+                .zip(&base.tape.cuts)
+                .any(|(a, b)| loses_bits(a.1, b.1))
+    }
+
     fn moves_input(&self, base: &Self) -> bool {
         self.tape
             .cuts
@@ -1163,7 +1190,10 @@ impl SmallSignalDynamics {
             if !driven(cut) {
                 continue;
             }
-            let (probe, scale) = Self::probe_call(run, base, index)?;
+            let (probe, scale) = Self::probe_call(run, base, index, sweep)?;
+            if sweep && (scale < 1. || probe.needs_wide_gain(base, scale)) {
+                return Ok((Vec::new(), true));
+            }
             nested |= probe.moves_input(base);
             for (entry, gain) in Self::deltas(&base.entries, &probe.entries, scale) {
                 weights.push((entry, gain, cut.1));
@@ -1241,11 +1271,13 @@ impl SmallSignalDynamics {
             }));
         }
 
-        let mut calls = Calls::measure(base, run, transfer)?;
+        let mut probe_factors = Vec::new();
+        let mut calls = Calls::measure_with_probes(base, run, transfer, Some(&mut probe_factors))?;
         calls.entries.sort_unstable_by_key(|t| (t.0, t.1));
         Ok(Self(Dynamics::Nested {
             transfers: calls.transfers,
             calls: calls.cuts.iter().map(|&(_, class)| class).collect(),
+            probe_factors,
             inputs: calls.inputs,
             feeds: calls.feeds,
             entries: calls.entries,
@@ -1301,14 +1333,21 @@ impl SmallSignalDynamics {
     }
 
     /// A call probe drives one output independently of its input. Back off
-    /// only this call on overflow, all the way to the unscaled unit action.
+    /// only this call on overflow. A frequency sweep can carry even a gain
+    /// larger than binary64 until it has seen the transfer at that frequency.
     fn probe_call(
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
         base: &Run,
         index: usize,
+        sweep: bool,
     ) -> Result<(Run, f64), VmError> {
-        for exponent in [1016_u64, 960, 768, 512, 256, 64, 0] {
-            let value = f64::from_bits((1023 + exponent) << 52);
+        for exponent in [
+            1016_i32, 960, 768, 512, 256, 64, 0, -16, -64, -256, -512, -768, -1022,
+        ] {
+            if !sweep && exponent < 0 {
+                break;
+            }
+            let value = f64::from_bits(((1023 + exponent) as u64) << 52);
             if let Some(probe) = Self::probe(run, base, Seed::Call { index, value })? {
                 return Ok((probe, value));
             }
@@ -2027,8 +2066,17 @@ impl Calls {
     /// Measure every cut of `base` as its own call: one seeded run per call.
     pub(crate) fn measure(
         base: &Run,
+        run: impl FnMut(Seed) -> Result<Run, VmError>,
+        transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
+    ) -> Result<Self, VmError> {
+        Self::measure_with_probes(base, run, transfer, None)
+    }
+
+    fn measure_with_probes(
+        base: &Run,
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
         mut transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
+        mut probe_factors: Option<&mut Vec<f64>>,
     ) -> Result<Self, VmError> {
         let cuts = &base.tape.cuts;
         let mut classes: Vec<Cut> = Vec::new();
@@ -2055,7 +2103,17 @@ impl Calls {
         let mut feeds = vec![Vec::new(); cuts.len()];
         let mut entries = Vec::new();
         for index in 0..cuts.len() {
-            let (seeded, scale) = SmallSignalDynamics::probe_call(&mut run, base, index)?;
+            let (seeded, mut scale) =
+                SmallSignalDynamics::probe_call(&mut run, base, index, probe_factors.is_some())?;
+            if let Some(factors) = probe_factors.as_mut()
+                && (scale < 1. || seeded.needs_wide_gain(base, scale))
+            {
+                // Keep the measured differences on all outgoing edges and
+                // undo their common scale just once at this call's output.
+                factors.resize(cuts.len(), 1.);
+                factors[index] = 1. / scale;
+                scale = 1.;
+            }
             for (later, (&(_, after), &(_, before))) in
                 seeded.tape.cuts.iter().zip(cuts).enumerate()
             {
