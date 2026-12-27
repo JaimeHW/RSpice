@@ -2,11 +2,11 @@
 //!
 //! Implements fundamental analog behavioral blocks used in mixed-signal simulation.
 
-use crate::Value;
 use crate::xspice::{
     CmContext, CmError, CmResult, CodeModel, CodeModelDeclaration, EvaluationPhase, ParamSpec,
     PortDirection, PortSpec, PortType, XspiceCheckpointSupport,
 };
+use crate::{Complex64, Value};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -814,9 +814,9 @@ fn delay_state_count(buffer_size: usize) -> CmResult<usize> {
         .ok_or_else(|| CmError::EvaluationError("delay: buffer_size is too large".to_string()))
 }
 
-fn controlled_delay_bound(ctx: &CmContext, value: Value) -> Value {
+fn controlled_delay_bound(stop: Option<Value>, value: Value) -> Value {
     let mut bound = value.max(0.0);
-    if let Some(tstop) = ctx.transient_stop_time()
+    if let Some(tstop) = stop
         && bound > tstop
     {
         bound = tstop;
@@ -936,14 +936,13 @@ fn interpolate_delay_history(ctx: &CmContext, buffer_size: usize, target_time: V
     prev_value + alpha * (current_value - prev_value)
 }
 
-fn effective_delay(ctx: &CmContext) -> CmResult<Value> {
+fn delay_seconds(ctx: &CmContext, stop: Option<Value>) -> CmResult<Value> {
     let delay = if analog_boolean_param(ctx, "delay", "has_delay_cnt")? {
         let raw_delmax_provided = ctx.param_was_provided("delmax");
         let raw_delmax = if raw_delmax_provided {
             finite_analog_scalar_param(ctx, "delay", "delmax")?
         } else {
-            ctx.transient_stop_time()
-                .unwrap_or_else(|| ctx.param("delmax"))
+            stop.unwrap_or_else(|| ctx.param("delmax"))
         };
         if !raw_delmax.is_finite() {
             return Err(CmError::InvalidParameter {
@@ -957,15 +956,20 @@ fn effective_delay(ctx: &CmContext) -> CmResult<Value> {
             // reconciling max < min, so both bounds collapse to zero.
             0.0
         } else {
-            controlled_delay_bound(ctx, raw_delmin)
+            controlled_delay_bound(stop, raw_delmin)
         };
-        let delmax = controlled_delay_bound(ctx, raw_delmax).max(delmin);
+        let delmax = controlled_delay_bound(stop, raw_delmax).max(delmin);
         let control = ctx.input("cntrl").clamp(0.0, 1.0);
         delmin + (delmax - delmin) * control
     } else {
         finite_analog_scalar_param(ctx, "delay", "delay")?.max(0.0)
     };
 
+    Ok(delay)
+}
+
+fn effective_delay(ctx: &CmContext) -> CmResult<Value> {
+    let delay = delay_seconds(ctx, ctx.transient_stop_time())?;
     let cutoff_step = ctx.transient_step_hint().unwrap_or(ctx.timestep);
     Ok(
         if cutoff_step.is_finite() && cutoff_step > 0.0 && delay < cutoff_step {
@@ -1095,6 +1099,26 @@ impl CodeModel for AnalogDelayLine {
         } else {
             Vec::new()
         }
+    }
+
+    fn output_input_ac_partials(
+        &self,
+        ctx: &CmContext,
+        output_port: &str,
+        frequency: Value,
+    ) -> Vec<(String, Complex64)> {
+        if !output_port.eq_ignore_ascii_case("out") {
+            return Vec::new();
+        }
+        // The DC input is constant, so varying the control alone contributes
+        // no first-order term. AC has no transient step or stop-time cutoff.
+        let delay = delay_seconds(ctx, None).unwrap_or(Value::NAN);
+        let phase = if delay <= DELAY_TIME_EPSILON {
+            0.0
+        } else {
+            -std::f64::consts::TAU * (frequency * delay).fract()
+        };
+        vec![("in".to_string(), Complex64::from_polar(1.0, phase))]
     }
 }
 

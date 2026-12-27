@@ -2616,6 +2616,40 @@ rload out 0 1meg
 }
 
 #[test]
+fn controlled_delay_ac_and_noise_use_the_dc_delay() {
+    let deck = "* 0.625 control sets 2.5 ns even with an AC control perturbation
+Vin src 0 0.7 AC 1
+Rin src in 1k
+Vctrl ctrl 0 0.625 AC 2
+Adel in out ctrl dmod
+.model dmod delay(has_delay_cnt=true delmin=0 delmax=4n)
+Rload out 0 1k noiseless
+.end
+";
+    let delayed = ac_voltage_at(deck, "out", 1e8);
+    assert!(
+        (delayed - Complex64::new(0.0, -1.0)).norm() < 1e-12,
+        "{delayed}"
+    );
+
+    // The differential output sees the same resistor noise twice, with
+    // |1 - exp(-jωτ)|² = 2 at 100 MHz and 4 at 200 MHz.
+    let result = Engine::default()
+        .run_noise_named_with_input_source_and_abort(
+            &Netlist::parse(deck).unwrap(),
+            "out",
+            Some("in"),
+            "Vin",
+            &[1e8, 2e8],
+            300.15,
+            &NoAbort,
+        )
+        .unwrap();
+    let ratio = result[1].output_noise_density / result[0].output_noise_density;
+    assert!((ratio - 2.0).abs() < 1e-12, "{ratio}");
+}
+
+#[test]
 fn delay_outputs_time_shifted_analog_history() {
     let deck = "\
 * XSPICE analog delay-line oracle

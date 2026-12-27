@@ -1426,8 +1426,8 @@ const DELAY_NONE: f64 = 1.0e-18;
 /// delay has passed the line holds the operating point, so the output is the
 /// input's value at time zero, as the code model's is. At the operating
 /// point the output is the input; in AC it is the input times e^{-jωτ}, the
-/// delay's own response, where ngspice's code model sets no gain and this
-/// one's passes the input with no phase. Its transient reads the input's
+/// same response as the controlled code model at the DC control bias.
+/// The translated line's transient reads the input's
 /// history as the line does, not ngspice's samples held on the tstep grid,
 /// and it delays by any delay, where the code model takes one below the
 /// step as none; `buffer_size` sets nothing, as the line keeps the history
