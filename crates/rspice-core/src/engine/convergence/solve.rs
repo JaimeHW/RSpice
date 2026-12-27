@@ -1972,15 +1972,15 @@ impl Engine {
         }
         circuit.dc_floor_held_nodes.clear();
         let mut floating = Self::nodes_proven_without_dc_path(circuit);
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
         if !floating.is_empty() && !circuit.capacitors.is_empty() {
             // Component zero in this forest represents all DC-grounded paths.
-            fn root(parent: &mut [usize], mut i: usize) -> usize {
-                while parent[i] != i {
-                    parent[i] = parent[parent[i]];
-                    i = parent[i];
-                }
-                i
-            }
             let plate = |node: usize| match circuit.dc_floating_component_by_node.get(node)? {
                 None => Some(0),
                 Some(i) if circuit.dc_floating_component_is_certain[*i] => Some(i + 1),
@@ -2012,6 +2012,42 @@ impl Engine {
                     return true;
                 };
                 !coupled[group] || !std::mem::replace(&mut held[root(&mut parent, group)], true)
+            });
+        }
+        if floating.len() > 1 {
+            // Floating groups without a capacitor to another group can
+            // still have a prescribed voltage difference. Two references
+            // then pass a fictitious current through the voltage source.
+            // Keep the first per connected linear path, leaving uncertain
+            // nonlinear connections alone.
+            let mut parent: Vec<_> = (0..=circuit.num_nodes()).collect();
+            let mut join = |p, n| {
+                if p != 0 && n != 0 && p != n {
+                    let a = root(&mut parent, p);
+                    let b = root(&mut parent, n);
+                    parent[a.max(b)] = a.min(b);
+                }
+            };
+            let v = &circuit.voltage_sources;
+            for (&p, &n) in v.node_pos.iter().zip(&v.node_neg) {
+                join(p, n);
+            }
+            let r = &circuit.resistors;
+            for (stamp, &g) in r.stamps.iter().zip(&r.conductances) {
+                if g.is_finite() && g != 0. {
+                    join(stamp.pp.row, stamp.nn.row);
+                }
+            }
+            let b = &circuit.resistor_branches;
+            for (i, &r) in b.resistances.iter().enumerate() {
+                if r.is_finite() {
+                    join(b.node_pos[i], b.node_neg[i]);
+                }
+            }
+            floating.retain(|row| {
+                let group = root(&mut parent, row + 1);
+                parent[group] = 0;
+                group != 0
             });
         }
         Self::hold_alone_through_gmin(circuit, floating);

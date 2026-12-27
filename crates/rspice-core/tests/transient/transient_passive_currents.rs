@@ -339,6 +339,31 @@ r2 mid 0 1k
 }
 
 #[test]
+fn a_floating_supply_needs_only_one_transient_reference() {
+    // A second 1 fS hold would pass 50 nA through the source, changing
+    // even the DC reading on the first accepted transient step.
+    for (load, expected) in [
+        ("", 0.),
+        ("R1 x y 1e17", -1e-9),
+        ("I1 x y 1n", -1e-9),
+        ("R1 x a 4e16\nR2 a y 6e16", -1e-9),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "floating source\nVref ref 0 1\nVf x y 100Meg\n{load}\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, 1e-7, 1e-8).unwrap();
+        let current = result.try_branch_current_waveform_named("Vf").unwrap();
+        let x = result.try_voltage_waveform_named("x").unwrap();
+        let y = result.try_voltage_waveform_named("y").unwrap();
+        for ((&i, &x), &y) in current.iter().zip(x).zip(y) {
+            assert!((x - y - 1e8).abs() < 1e-6, "{load} {x} {y}");
+            assert!((i - expected).abs() < 1e-13, "{load} {i}");
+        }
+    }
+}
+
+#[test]
 fn a_balanced_bridge_retains_its_differential_current_on_every_step() {
     // The two dividers each have 0.5 ohm Thevenin resistance. A 1 nA
     // source between the taps splits equally between R5 and the dividers,
