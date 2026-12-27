@@ -232,6 +232,7 @@ struct VbicNonlinearBranchVoltages {
 struct LegacyNonlinearBranchVoltages {
     vbe: Value,
     vbc: Value,
+    vbcx: Value,
     vsub: Value,
 }
 

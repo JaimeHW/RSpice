@@ -648,9 +648,17 @@ impl Bjt {
     ) -> (Value, Value, Value, Value) {
         let vt = self.vt.max(1e-12);
         let factor = |v: Value| {
-            let scaled = self.gamm * (v / vt).min(crate::constants::MAX_EXP_ARG).exp();
+            let exponent = v / vt;
+            let scaled = self.gamm * exponent.min(crate::constants::MAX_EXP_ARG).exp();
             let k = (1.0 + scaled).sqrt();
-            (k, scaled / (2.0 * vt * k))
+            // The clipped exponential is constant. Carrying its former
+            // slope into J*V can swamp the physical current residual.
+            let slope = if exponent > crate::constants::MAX_EXP_ARG {
+                0.0
+            } else {
+                scaled / (2.0 * vt * k)
+            };
+            (k, slope)
         };
         let (kbci, kbci_vbci) = factor(vbci_eff);
         let (kbcx, kbcx_vbcx) = factor(vbcx_eff);
@@ -747,6 +755,16 @@ impl Bjt {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn gp_epi_doping_slopes_follow_the_clipped_exponential() {
+        let mut bjt = Bjt::new_npn("q".into(), 1, 2, 0);
+        bjt.gamm = 1e-5;
+        let high = (crate::constants::MAX_EXP_ARG + 1.0) * bjt.vt;
+        let (ki, di, kx, dx) = bjt.legacy_epi_doping_factors(high, high + 1.0);
+        assert!(ki.is_finite() && ki > 1.0 && ki == kx);
+        assert_eq!((di, dx), (0.0, 0.0));
+    }
 
     #[test]
     fn vbic_parasitic_base_charge_is_independent_of_parallel_instance_count() {

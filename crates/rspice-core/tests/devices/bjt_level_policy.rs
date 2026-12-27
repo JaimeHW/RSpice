@@ -735,6 +735,26 @@ fn the_xyce_dialect_ignores_the_gummel_poon_settings_xyce_lacks() {
 }
 
 #[test]
+fn hot_quasi_saturation_starts_with_a_consistent_epi_drop() {
+    // ngspice 46 gives 303.937 mA at the collector. A spurious initial
+    // epi drop used to send the internal collector past 1e20 V.
+    for (kind, p) in [("NPN", 1.0), ("PNP", -1.0)] {
+        let result = op_result(&format!(
+            "Hot GP\n.options temp=85\nVC c 0 {}\nVB b 0 {}\nVE e 0 0\nVS s 0 {}\n\
+             Q1 c b e s qx AREA=1.8 M=3\n\
+             .model qx {kind}(LEVEL=1 IS=1.2e-14 BR=2.7 NF=1.01 NR=1.07 VAF=60 \
+             IKF=25m IKR=15m RE=.31 RC=.49 RCO=.1 VO=.2)\n.op\n.end\n",
+            2.0 * p,
+            0.73 * p,
+            -0.5 * p
+        ));
+        let leads = ["VC", "VB", "VE", "VS"].map(|name| result.branch_current_named(name).unwrap());
+        assert!((leads[0] + p * 0.303_937).abs() < 3e-5, "{leads:?}");
+        assert!(leads.iter().sum::<f64>().abs() < 1e-9, "{leads:?}");
+    }
+}
+
+#[test]
 fn legacy_gummel_poon_quasi_saturation_matches_ngspice46() {
     // ngspice 46 (`set numdgt=12`): bjtload.c:504-561 adds the Kull epi
     // branch between the RC node and the intrinsic collector when RCO is

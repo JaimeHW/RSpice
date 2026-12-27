@@ -136,6 +136,11 @@ impl Bjt {
         LegacyNonlinearBranchVoltages {
             vbe: p * (internal[IDX_VBI] - internal[IDX_VEI]),
             vbc: p * (internal[IDX_VBI] - internal[IDX_VCI]),
+            vbcx: if self.legacy_quasi_saturation().is_some() {
+                p * (internal[IDX_VBI] - internal[IDX_VCX])
+            } else {
+                0.0
+            },
             vsub: match self.effective_substrate_topology() {
                 BjtSubstrateTopology::Vertical => p * (internal[IDX_VSI] - internal[IDX_VCI]),
                 BjtSubstrateTopology::Lateral => p * (internal[IDX_VBI] - internal[IDX_VSI]),
@@ -360,6 +365,11 @@ impl Bjt {
                 projected[internal[terminal]] = projected[internal[other]];
             }
         }
+        // The epi node is free in the three junction constraints above.
+        // Enforce Vrci = Vbc - Vbcx at the bias used to evaluate Kull's law.
+        if self.legacy_quasi_saturation().is_some() {
+            projected[IDX_VCX] = projected[IDX_VBI] - p * limited.vbcx;
+        }
         projected
     }
 
@@ -534,10 +544,9 @@ impl Bjt {
         // here without a previous iterate keeps the incoming collector bias,
         // which is real information ngspice would be reading out of
         // MODEINITFLOAT.
-        // `vbcx` and `vrci` have no counterpart to zero: the epi node of a
-        // quasi-saturation branch and the promoted topology's extrinsic base
-        // node are matrix unknowns rather than junction states, so the legacy
-        // branch set is exactly `vbe`, `vbc`, `vsub`.
+        // For RCO, bjtload.c also starts Vbcx and Vrci at zero. Leaving
+        // the outer collector at the presolve voltage while projecting Vbc
+        // to zero can open the epi resistor deep into velocity saturation.
         if !previous_iterate_available {
             let raw_branches = self.legacy_nonlinear_branch_voltages(raw);
             let (_vt, vcrit, _sub_vcrit) = self.legacy_limiting_parameters(state.vrth);
@@ -548,6 +557,11 @@ impl Bjt {
                     0.0
                 } else {
                     raw_branches.vbc
+                },
+                vbcx: if self.initial_off || initial_junction {
+                    0.0
+                } else {
+                    raw_branches.vbcx
                 },
                 vsub: if initial_junction {
                     0.0
@@ -603,13 +617,16 @@ impl Bjt {
         let limited_branches = LegacyNonlinearBranchVoltages {
             vbe: limit_junction(raw_branches.vbe, previous_branches.vbe, vcrit),
             vbc: limit_junction(raw_branches.vbc, previous_branches.vbc, vcrit),
+            // The outer end of the epi resistor contains a second
+            // exponential of the base-collector voltage.
+            vbcx: limit_junction(raw_branches.vbcx, previous_branches.vbcx, vcrit),
             vsub: if self.xyce_compatibility {
                 raw_branches.vsub
             } else {
                 limit_junction(raw_branches.vsub, previous_branches.vsub, sub_vcrit)
             },
         };
-        let branches = |b: LegacyNonlinearBranchVoltages| [b.vbe, b.vbc, b.vsub];
+        let branches = |b: LegacyNonlinearBranchVoltages| [b.vbe, b.vbc, b.vbcx, b.vsub];
         if untouched(&branches(limited_branches), &branches(raw_branches)) {
             return raw;
         }

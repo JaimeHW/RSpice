@@ -1202,11 +1202,15 @@ impl Bjt {
                 let after = self.legacy_nonlinear_branch_voltages(state);
                 self.legacy_junction_limited = (before.vbe - after.vbe).abs() > 1e-12
                     || (before.vbc - after.vbc).abs() > 1e-12
+                    || (before.vbcx - after.vbcx).abs() > 1e-12
                     || (before.vsub - after.vsub).abs() > 1e-12;
                 // Collapsed intrinsic and terminal coordinates share the limited
                 // anchor; the correction stamp retains the raw matrix candidate.
                 if !Self::series_active(self.rcx) && !Self::series_active(self.rci) {
                     vc = state[IDX_VCI];
+                } else if !Self::series_active(self.rcx) && self.legacy_quasi_saturation().is_some()
+                {
+                    vc = state[IDX_VCX];
                 }
                 if !Self::series_active(self.rbx) && !Self::series_active(self.rbi) {
                     vb = state[IDX_VBI];
