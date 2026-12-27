@@ -1152,6 +1152,57 @@ mod tests {
     }
 
     #[test]
+    fn current_source_directions_scale_levels_but_not_phase() {
+        let engine = Engine::default();
+        let filters = ["PARAM:p".to_string()];
+        for (fields, dc, re, im) in [
+            ("DC {p} AC {p} M=3", 3., 3., 0.),
+            ("DC 2 AC 3 M={p}", 2., 3., 0.),
+            ("DC {p} AC {2*p} M={p}", 4., 8., 0.),
+            ("DC {p} AC {p} M=0", 0., 0., 0.),
+            ("DC 2 AC 3 M={p-2}", 2., 3., 0.),
+            ("DC {p} AC 1 M={p} M=2", 2., 0., 0.),
+            (
+                "AC 1 {90*(p-2)} M=3",
+                0.,
+                0.,
+                3. * std::f64::consts::FRAC_PI_2,
+            ),
+        ] {
+            let source = format!("I1 0 out {fields}");
+            for body in [
+                source.clone(),
+                format!("X1 out cell p={{p}}\n.subckt cell out p=1\n{source}\n.ends"),
+            ] {
+                let deck = format!("Source directions\n.param p=2\n{body}\nR1 out 0 1\n.end");
+                let netlist = parse(&deck, ExpressionDialect::Ngspice);
+                let output = AcSensitivityOutput::Voltage {
+                    positive: 1,
+                    negative: None,
+                };
+                let bias = engine
+                    .run_sensitivity_dc_complete_with_abort(
+                        &netlist,
+                        output.clone(),
+                        &filters,
+                        &NoAbort,
+                    )
+                    .unwrap();
+                let sweep = engine
+                    .run_sensitivity_ac_complete(&netlist, output, &[1000.], &filters)
+                    .unwrap();
+                let actual_dc = bias.sensitivities[0].absolute;
+                let actual_ac = sweep.sensitivities[0].absolute[0];
+                assert!((actual_dc - dc).abs() < 1e-12, "{body}: DC {actual_dc}");
+                assert!(
+                    (actual_ac - Complex64::new(re, im)).norm() < 1e-12,
+                    "{body}: AC {actual_ac}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn vccs_sensitivity_includes_multiplicity_without_resampling() {
         let engine = Engine::default();
         for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {

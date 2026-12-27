@@ -138,6 +138,7 @@ fn parse_source_spec_impl(
     let mut distortion_f1: Option<SourceDistortionTone> = None;
     let mut distortion_f2: Option<SourceDistortionTone> = None;
     let mut multiplier: Option<Value> = None;
+    let mut multiplier_direction = Ok(Derivative::from(0.0));
 
     loop {
         skip_commas(stream);
@@ -315,9 +316,22 @@ fn parse_source_spec_impl(
                     // (isrc.c, isrcload.c, isrcacld.c). Its voltage source
                     // has no `m`, and the V card refuses one before its
                     // specification is read.
-                    multiplier = Some(expect_finite_source_value(
-                        stream, line_num, params, "M", "value",
-                    )?);
+                    multiplier = Some(if params.direction.is_some() {
+                        let value = super::expect_value_capturing_direction(
+                            stream,
+                            line_num,
+                            params.params,
+                            Some(&mut multiplier_direction),
+                        )?;
+                        if !value.is_finite() {
+                            return Err(non_finite_source_value_error(
+                                line_num, "M", "value", value,
+                            ));
+                        }
+                        value
+                    } else {
+                        expect_finite_source_value(stream, line_num, params, "M", "value")?
+                    });
                 }
             }
             _ if (dc_value.is_some() || ac_terms.is_some() || transient.is_some())
@@ -410,6 +424,15 @@ fn parse_source_spec_impl(
         source
     };
     let provenance = if let Some(multiplier) = multiplier {
+        // The stored source owns effective levels. Differentiate the product
+        // before scaling so a zero multiplier still has its own direction.
+        if let Some(directions) = params.direction {
+            let dm = multiplier_direction
+                .map_err(|error| ParseError::InvalidValue(error.to_string()))?;
+            let mut levels = directions.borrow_mut();
+            levels[0] = levels[0] * multiplier + dm * dc_value.unwrap_or(0.0);
+            levels[1] = levels[1] * multiplier + dm * ac_terms.map_or(0.0, |(mag, _)| mag);
+        }
         crate::netlist::flattener::scale_source_amplitudes(&mut source, multiplier);
         ElementProvenance::MultipliedCurrentSource(crate::netlist::CurrentSourceScale {
             authored_dc: dc_value,
