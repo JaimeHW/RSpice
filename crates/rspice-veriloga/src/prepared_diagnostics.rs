@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct PreparedSourceMap {
     paths: Vec<PathBuf>,
     segments: Vec<SourceSegment>,
+    locations: crate::preprocessor::Locations,
 }
 
 #[derive(Debug)]
@@ -70,6 +71,7 @@ impl PreparedSourceMap {
         Self {
             paths: vec![format!("{path} (preprocessed)").into()],
             segments,
+            locations: Default::default(),
         }
     }
 
@@ -81,8 +83,10 @@ impl PreparedSourceMap {
             .partition_point(|segment| segment.expanded.start <= offset)
             .checked_sub(1)?;
         let segment = &self.segments[index];
-        (segment.expanded.contains(&offset) || segment.expanded.end == offset)
-            .then(|| (self.paths[segment.path].as_path(), segment.line))
+        (segment.expanded.contains(&offset) || segment.expanded.end == offset).then(|| {
+            self.locations
+                .locate(offset, &self.paths[segment.path], segment.line)
+        })
     }
 
     pub(crate) fn warnings(
@@ -100,7 +104,10 @@ impl PreparedSourceMap {
         preprocessed: &PreprocessedSource,
         source_for_path: impl Fn(&Path) -> Option<&'a str>,
     ) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            locations: preprocessed.locations.clone(),
+            ..Self::default()
+        };
         let mut files = Vec::<(String, &'a str)>::new();
         for segment in &preprocessed.segments {
             let shown = crate::source::display_path(&segment.logical_path);

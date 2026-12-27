@@ -15,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod admission;
+mod line;
+pub(crate) use line::Locations;
 mod noise;
 pub use noise::SpectrumParameters;
 mod origins;
@@ -243,6 +245,7 @@ pub(crate) struct PreprocessedSourceSegment {
 pub(crate) struct PreprocessedSource {
     pub source: String,
     pub segments: Vec<PreprocessedSourceSegment>,
+    pub locations: Locations,
 }
 
 impl PreprocessedSource {
@@ -272,6 +275,7 @@ impl PreprocessedSource {
     fn prepend_source(&mut self, source: &str, logical_path: &Path, source_line: usize) {
         let length = source.len();
         self.source.insert_str(0, source);
+        self.locations.shift(length);
         for segment in &mut self.segments {
             segment.expanded_start += length;
             segment.expanded_end += length;
@@ -291,6 +295,7 @@ impl PreprocessedSource {
     fn append(&mut self, mut nested: Self) {
         let offset = self.source.len();
         self.source.push_str(&nested.source);
+        self.locations.append(nested.locations, offset);
         for segment in &mut nested.segments {
             segment.expanded_start = segment.expanded_start.saturating_add(offset);
             segment.expanded_end = segment.expanded_end.saturating_add(offset);
@@ -693,6 +698,8 @@ pub struct Preprocessor {
     include_stack: HashSet<PathBuf>,
     /// Current file being processed
     current_file: Option<PathBuf>,
+    /// Presumed location of the current document, scoped to this include.
+    presumed: Option<std::sync::Arc<line::Directive>>,
     /// Canonical dependency set encountered during preprocessing.
     dependencies: BTreeSet<PathBuf>,
     /// Exact dependencies in first-load traversal order.
@@ -734,6 +741,7 @@ impl Preprocessor {
             selected_spectra: Default::default(),
             include_stack: HashSet::new(),
             current_file: None,
+            presumed: None,
             dependencies: BTreeSet::new(),
             dependency_documents: Vec::new(),
             include_graph: Vec::new(),
@@ -1116,7 +1124,9 @@ impl Preprocessor {
             self.keyword_stack.push(KeywordSet::SystemVerilog2017);
         }
         self.keyword_floor = self.keyword_stack.len();
+        let presumed = self.presumed.take();
         let result = self.preprocess_source_with_provider(source, provider, include_depth);
+        self.presumed = presumed;
         let after = self.keyword_set();
         self.keyword_stack.truncate(depth);
         self.keyword_floor = floor;
@@ -1339,6 +1349,7 @@ impl Preprocessor {
         );
         self.keyword_floor = depth;
         let result = self.preprocess_source_with_provider(source, provider, 0);
+        self.presumed = None;
         let after = self.keyword_set();
         self.keyword_stack.truncate(depth);
         self.keyword_floor = floor;
@@ -1392,6 +1403,7 @@ impl Preprocessor {
         let mut output = PreprocessedSource {
             source: String::with_capacity(source.len()),
             segments: Vec::new(),
+            locations: Locations::default(),
         };
         let current_path = self
             .current_file
@@ -1424,11 +1436,16 @@ impl Preprocessor {
 
             // Check if we're in a skipped conditional block
             let include_line = inline || pending.is_some() || active(&levels);
+            let mut location_start = output.source.len();
 
             // Handle directives
             let directive_parts = if trimmed.starts_with('`') {
                 let (directive, rest) = Self::split_directive(trimmed);
-                if Self::is_known_directive(directive) {
+                if Self::is_known_directive(directive)
+                    || (directive == "line"
+                        && self.keyword_set() == crate::keyword_sets::KeywordSet::SystemVerilog2017
+                        && !self.macros.contains_key(directive))
+                {
                     Some((directive, rest))
                 } else {
                     None
@@ -1459,6 +1476,33 @@ impl Preprocessor {
             }
             if let Some((directive, rest)) = directive_parts {
                 match directive {
+                    "line" => {
+                        if include_line {
+                            let operand = self.expand_macros_at(
+                                rest,
+                                line_num + 1,
+                                provider.limits().max_expanded_bytes,
+                            )?;
+                            let directive = line::Directive::parse(&operand, line_num + 2)
+                                .ok_or_else(|| {
+                                    PreprocessorError::new(
+                                        "expected `line NUMBER \"FILE\" LEVEL with level 0, 1 or 2",
+                                        self.current_file.clone(),
+                                        line_num + 1,
+                                    )
+                                })?;
+                            self.presumed = Some(directive);
+                            // Remapped call sites affect artifacts even where the
+                            // design never expands `__FILE__ or `__LINE__.
+                            output.push_source(
+                                &format!("// `line {operand}"),
+                                &current_path,
+                                line_num + 1,
+                            );
+                        }
+                        output.push_source("\n", &current_path, line_num + 1);
+                        location_start = output.source.len();
+                    }
                     "include" => {
                         let current_include_index = include_index;
                         include_index = include_index.saturating_add(1);
@@ -1491,6 +1535,7 @@ impl Preprocessor {
                                 );
                             }
                             output.append(included);
+                            location_start = output.source.len();
                         } else if let Some(recorder) = self.recorder.as_deref_mut() {
                             recorder.inactive(line_num);
                         }
@@ -1760,6 +1805,7 @@ impl Preprocessor {
                     && matches!(
                         directive,
                         "timescale"
+                            | "line"
                             | "resetall"
                             | "default_nettype"
                             | "default_transition"
@@ -1873,6 +1919,11 @@ impl Preprocessor {
                 }
             }
 
+            if let Some(presumed) = &self.presumed {
+                output
+                    .locations
+                    .record(location_start..output.source.len(), presumed);
+            }
             self.ensure_expanded_size(&output.source, provider)?;
         }
 
@@ -2874,8 +2925,10 @@ impl Preprocessor {
                 self.expanded_file_name
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 let path = self
-                    .current_file
-                    .as_deref()
+                    .presumed
+                    .as_ref()
+                    .map(|location| location.file.as_path())
+                    .or(self.current_file.as_deref())
                     .map(display_path)
                     .unwrap_or_default();
                 Some(format!(
@@ -2883,7 +2936,12 @@ impl Preprocessor {
                     path.replace('\\', "\\\\").replace('"', "\\\"")
                 ))
             }
-            "__LINE__" => Some(line_num.to_string()),
+            "__LINE__" => Some(
+                self.presumed
+                    .as_ref()
+                    .map_or(line_num, |p| p.line(line_num))
+                    .to_string(),
+            ),
             _ => None,
         }
     }

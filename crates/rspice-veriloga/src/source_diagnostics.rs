@@ -384,8 +384,12 @@ impl crate::runtime_report::SiteLines for PreprocessedSource {
         if span.source.raw() != 0 {
             return None;
         }
-        let segment = self.segment_at(usize::try_from(span.start).ok()?)?;
-        Some((Some(segment.logical_path.as_path()), segment.source_line))
+        let offset = usize::try_from(span.start).ok()?;
+        let segment = self.segment_at(offset)?;
+        let (path, line) =
+            self.locations
+                .locate(offset, &segment.logical_path, segment.source_line);
+        Some((Some(path), line))
     }
 }
 

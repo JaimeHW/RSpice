@@ -489,8 +489,11 @@ impl TestbenchUnit<'_> {
     pub fn origin(&self, offset: usize) -> Option<(&std::path::Path, usize)> {
         let lines = &self.expanded.segments;
         let segment = lines.get(lines.partition_point(|line| line.expanded_end <= offset))?;
-        (segment.expanded_start <= offset)
-            .then_some((segment.logical_path.as_path(), segment.source_line))
+        (segment.expanded_start <= offset).then(|| {
+            self.expanded
+                .locations
+                .locate(offset, &segment.logical_path, segment.source_line)
+        })
     }
 
     pub fn compile(

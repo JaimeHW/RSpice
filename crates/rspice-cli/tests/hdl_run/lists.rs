@@ -125,6 +125,83 @@ fn named_headers_remain_distinct_and_relocatable_with_relative_entry_paths() {
 }
 
 #[test]
+fn line_directives_change_reported_sites_without_redirecting_includes() {
+    let dir = common::test_dir("presumed HDL locations");
+    fs::create_dir(dir.join("authored")).unwrap();
+    fs::write(
+        dir.join("authored/defs.svh"),
+        r#"`ifndef DEFS
+`define DEFS
+`define JOIN(left,right) left``right
+`define TEXT(x) `"x`"
+`define MAP(n) `line n "generated/child.sv" 1
+`endif
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("authored/leaf.svh"),
+        "`MAP(71)\n$warning(\"%s %0d\",`__FILE__,`__LINE__);\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("authored/tb.sv"),
+        r#"`include "defs.svh"
+`include "defs.svh"
+`default_nettype none
+module tb;
+    logic `JOIN(si,g);
+    initial begin
+        sig = 1;
+`line 4_0 "generated/owner.sv" 0
+        $warning("%s %0d %s %b",`__FILE__,`__LINE__,`TEXT(valid),sig);
+`include "leaf.svh"
+        $warning("%s %0d",`__FILE__,`__LINE__);
+`ifdef NEVER
+`line bad
+`endif
+`line 8 "returned.sv" 2
+        $warning("%s %0d",`__FILE__,`__LINE__);
+    end
+endmodule
+`default_nettype wire
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("authored/inputs.f"), "tb.sv\n").unwrap();
+    let doc = summary(
+        &dir,
+        &["--isolated", "--top", "tb", "-f", "authored/inputs.f"],
+        0,
+    );
+    let logs = doc["hdl_diagnostics"].as_array().unwrap();
+    assert_eq!(logs.len(), 4, "{doc}");
+    for (log, (path, line, message)) in logs.iter().zip([
+        ("generated/owner.sv", 40, "generated/owner.sv 40 valid 1"),
+        ("generated/child.sv", 71, "generated/child.sv 71"),
+        ("generated/owner.sv", 42, "generated/owner.sv 42"),
+        ("returned.sv", 8, "returned.sv 8"),
+    ]) {
+        assert_eq!(log["file"], path, "{log}");
+        assert_eq!(log["line"], line, "{log}");
+        assert!(log.to_string().contains(message), "{log}");
+    }
+    for marker in [
+        "7 \"broken.sv\" 3",
+        "1 \"missing.sv\"",
+        "99999999999 \"huge\" 0",
+    ] {
+        fs::write(
+            dir.join("invalid.sv"),
+            format!("`line {marker}\nmodule tb; endmodule"),
+        )
+        .unwrap();
+        let doc = summary(&dir, &["--top", "tb", "invalid.sv"], 65);
+        assert!(doc["error"].as_str().unwrap().contains("`line"), "{doc}");
+    }
+}
+
+#[test]
 fn reject_bad_nested_entries_with_list_and_line_and_protect_every_list() {
     let dir = common::test_dir("invalid nested HDL entry");
     fs::create_dir(dir.join("lists")).unwrap();
