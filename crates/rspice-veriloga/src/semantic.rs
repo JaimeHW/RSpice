@@ -11334,6 +11334,8 @@ impl SemanticAnalyzer {
         operator: &str,
         limit: usize,
     ) -> CompileResult<()> {
+        use parameter_only_values::Binding;
+        let mut binding = Binding::Current;
         let mut element_type = ValueType::Real;
         if let Expression::Identifier(identifier) = &*argument
             && self.parameter_arrays.contains(&identifier.name)
@@ -11352,6 +11354,7 @@ impl SemanticAnalyzer {
             let Some(initializer) = declared.default.as_ref() else {
                 return Ok(());
             };
+            binding = Binding::Declaration;
             *argument = self.materialize_replication_expression(
                 initializer,
                 limit,
@@ -11372,7 +11375,7 @@ impl SemanticAnalyzer {
             {
                 continue;
             }
-            let Some(folded) = self.freeze_parameter_only_value(value, element_type) else {
+            let Some(folded) = self.freeze_bound_value(value, element_type, binding) else {
                 continue;
             };
             let span = value.span();

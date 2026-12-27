@@ -12,6 +12,53 @@ fn compiler() -> VerilogACompiler {
 }
 
 #[test]
+fn filter_array_initializers_keep_declaration_scope_and_indices_keep_use_scope() {
+    let compiler = compiler();
+    let source = r#"
+module scoped(p);
+    inout p; electrical p;
+    parameter integer k = 3, n = 1;
+    aliasparam external_k = k;
+    parameter integer taps[1:0] = '{k/2,1.5};
+    parameter real weights[1:0] = '{n{k/2},(2-n){5}};
+    parameter real den[1:0] = '{k,1};
+    analog begin : inner
+        real k, n;
+        k = V(p);
+        n = V(p);
+        I(p) <+ k + laplace_nd(V(p), '{weights[1]/2 + taps[1]/2 + taps[0]/2}, den);
+    end
+endmodule"#;
+    let original = compiler.compile_runtime(source, None).unwrap();
+    let changed = compiler
+        .specialize_mixed_runtime_typed(
+            &original.canonical_ir,
+            &[("external_k", ScalarParameterValue::Integer(4))],
+            &NoPipelineControl,
+        )
+        .unwrap();
+    for (report, expected) in [(original, 1.5), (changed, 1.75)] {
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "scoped",
+            report.model,
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        assert!(device.try_set_parameter("k", 5.).is_err());
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap(), [expected]);
+    }
+    // The block-local n is voltage dependent, even though the declaration
+    // uses the parameter n to determine the initializer layout.
+    assert!(
+        compiler
+            .compile_runtime(&source.replace("weights[1]", "weights[n]"), None)
+            .is_err()
+    );
+}
+
+#[test]
 fn changing_array_replication_counts_requires_new_elements_even_at_fixed_extent() {
     let compiler = compiler();
     for (storage, term) in [

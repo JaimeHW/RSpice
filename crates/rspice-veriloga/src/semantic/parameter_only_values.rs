@@ -21,6 +21,14 @@ use crate::canonical_ir::digital_lower;
 use crate::numeric_literal::NumericLiteralValue;
 use std::sync::Arc;
 
+/// An index is evaluated where the array is read. The selected initializer
+/// was bound at the declaration, outside any lexical blocks at the use site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Binding {
+    Current,
+    Declaration,
+}
+
 pub(super) struct StoredValue {
     literal: Expression,
     sources: Vec<Arc<Expression>>,
@@ -62,7 +70,8 @@ impl SemanticAnalyzer {
             && self.assignment_events.event_depth == 0
             && !self.in_analog_initial;
         let stored = unconditional.then(|| {
-            let (sources, folded) = self.parameter_only_value(value, target_type, 0)?;
+            let (sources, folded) =
+                self.parameter_only_value(value, target_type, Binding::Current, 0)?;
             let literal = stored_literal(folded, target_type, value.span())?;
             Some(StoredValue { literal, sources })
         });
@@ -80,7 +89,16 @@ impl SemanticAnalyzer {
         expression: &Expression,
         target_type: ValueType,
     ) -> Option<f64> {
-        let (sources, folded) = self.parameter_only_value(expression, target_type, 0)?;
+        self.freeze_bound_value(expression, target_type, Binding::Current)
+    }
+
+    pub(super) fn freeze_bound_value(
+        &self,
+        expression: &Expression,
+        target_type: ValueType,
+        binding: Binding,
+    ) -> Option<f64> {
+        let (sources, folded) = self.parameter_only_value(expression, target_type, binding, 0)?;
         self.physical_selectors
             .borrow_mut()
             .extend(sources.into_iter().map(Arc::unwrap_or_clone));
@@ -94,6 +112,7 @@ impl SemanticAnalyzer {
         &self,
         expression: &Expression,
         target_type: ValueType,
+        binding: Binding,
         depth: usize,
     ) -> Option<(Vec<Arc<Expression>>, f64)> {
         let mut expression = expression.clone();
@@ -124,7 +143,9 @@ impl SemanticAnalyzer {
             if let Some((name, indices)) = selection {
                 // Only nested index/default substitutions recurse. Use
                 // the same depth guard as other analog expression inlining.
-                if self.lookup_substitution(name).is_some() || depth >= Self::MAX_INLINE_DEPTH {
+                if (binding == Binding::Current && self.lookup_substitution(name).is_some())
+                    || depth >= Self::MAX_INLINE_DEPTH
+                {
                     return None;
                 }
                 // Both the address and the selected initializer can depend
@@ -132,17 +153,22 @@ impl SemanticAnalyzer {
                 let mut coordinates = Vec::with_capacity(indices.len());
                 for index in indices {
                     let (dependencies, value) =
-                        self.parameter_only_value(index, ValueType::Real, depth + 1)?;
+                        self.parameter_only_value(index, ValueType::Real, binding, depth + 1)?;
                     sources.extend(dependencies);
                     coordinates.push(checked_rounded_i64(value).ok()?);
                 }
                 let (element, kind) = self.constant_array_element(name, &coordinates)?;
-                let (dependencies, value) = self.parameter_only_value(&element, kind, depth + 1)?;
+                let (dependencies, value) =
+                    self.parameter_only_value(&element, kind, Binding::Declaration, depth + 1)?;
                 sources.extend(dependencies);
                 *node = stored_literal(value, kind, node.span())?;
                 continue;
             }
             if let Expression::Identifier(identifier) = node {
+                if binding == Binding::Declaration {
+                    has_references = true;
+                    continue;
+                }
                 if self.lookup_substitution(&identifier.name).is_some() {
                     return None;
                 }
@@ -177,7 +203,10 @@ impl SemanticAnalyzer {
             );
             flow_probes::for_child_mut(node, &mut |child| pending.push(child));
         }
-        let bound = constant_dependencies::bound_expression(self, &expression)?;
+        let bound = match binding {
+            Binding::Current => constant_dependencies::bound_expression(self, &expression)?,
+            Binding::Declaration => expression,
+        };
         let evaluate = if target_type == ValueType::Integer {
             digital_lower::integer_assignment_constant
         } else {
@@ -228,7 +257,7 @@ impl SemanticAnalyzer {
                 let elements = crate::array_values::initializer_elements(
                     declaration.default.as_ref()?,
                     &shape,
-                    |count| self.array_pattern_count(count),
+                    |count| self.declared_array_pattern_count(count),
                 )
                 .ok()?
                 .into_iter()
