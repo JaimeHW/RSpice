@@ -99,6 +99,11 @@ fn constant_bits(
             digital_value::bitwise(*op, &bits(*left)?, &bits(*right)?)
         }
         DigitalBitwiseNot { input } => digital_value::bitwise_not(&bits(*input)?),
+        DigitalToTwoState { input } => {
+            let mut value = bits(*input)?;
+            value.coerce_two_state();
+            value
+        }
         DigitalLogicalNot { input } => digital_value::logical_not(&bits(*input)?),
         DigitalEquality {
             left,

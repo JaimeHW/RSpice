@@ -1694,6 +1694,7 @@ impl<S: CfgScalar> Evaluator<'_, '_, S> {
             | CfgValueKind::DigitalRealToInteger { .. }
             | CfgValueKind::DigitalBitwise { .. }
             | CfgValueKind::DigitalBitwiseNot { .. }
+            | CfgValueKind::DigitalToTwoState { .. }
             | CfgValueKind::DigitalLogical { .. }
             | CfgValueKind::DigitalLogicalNot { .. }
             | CfgValueKind::DigitalEquality { .. }

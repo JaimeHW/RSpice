@@ -603,6 +603,18 @@ impl FourStateValue {
         self.plane_words().1.iter().any(|word| *word != 0)
     }
 
+    /// Convert packed X and Z to zero at a two-state assignment boundary.
+    /// In both encodings the b-plane is set. Clear the corresponding
+    /// a-plane bits before discarding it, preserving known bits in place.
+    #[inline]
+    pub fn coerce_two_state(&mut self) {
+        let (aval, bval) = self.plane_words_mut();
+        for (a, b) in aval.iter_mut().zip(bval) {
+            *a &= !*b;
+            *b = 0;
+        }
+    }
+
     /// Bit `index`, counting from the least significant.
     pub fn bit(&self, index: u32) -> FourStateBit {
         if index >= self.width {

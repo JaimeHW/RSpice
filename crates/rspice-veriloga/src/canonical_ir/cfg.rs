@@ -1486,6 +1486,12 @@ pub enum CfgValueKind {
         timing: [ValueId; 3],
         input_derivative: ValueId,
     },
+    /// SystemVerilog conversion to a two-state integral value. Width and
+    /// signed extension are settled before this node. Only X and Z change,
+    /// both to zero. Appended to preserve existing serialized kind indices.
+    DigitalToTwoState {
+        input: ValueId,
+    },
 }
 
 impl CfgValueKind {
@@ -1601,6 +1607,7 @@ impl CfgValueKind {
             | Self::DigitalRealToInteger { .. }
             | Self::DigitalBitwise { .. }
             | Self::DigitalBitwiseNot { .. }
+            | Self::DigitalToTwoState { .. }
             | Self::DigitalLogical { .. }
             | Self::DigitalLogicalNot { .. }
             | Self::DigitalEquality { .. }
@@ -1920,6 +1927,7 @@ impl CfgValueKind {
             } => vec![*proposed, *candidate],
 
             Self::DigitalBitwiseNot { input }
+            | Self::DigitalToTwoState { input }
             | Self::DigitalLogicalNot { input }
             | Self::DigitalRealNegate { input }
             | Self::DigitalRealToBits { input }
@@ -2315,6 +2323,7 @@ impl CfgValueKind {
             }
 
             Self::DigitalBitwiseNot { input }
+            | Self::DigitalToTwoState { input }
             | Self::DigitalLogicalNot { input }
             | Self::DigitalRealNegate { input }
             | Self::DigitalRealToBits { input }
@@ -2960,6 +2969,14 @@ impl CfgFunction {
                         return Err(CfgValidationError::DigitalRealNegateTypeMismatch(value.id));
                     }
                 }
+                CfgValueKind::DigitalToTwoState { input } => {
+                    if !matches!(value.value_type, CfgValueType::FourState { width }
+                        if width > 0 && width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH)
+                        || self.value(*input).value_type != value.value_type
+                    {
+                        return Err(CfgValidationError::DigitalToTwoStateTypeMismatch(value.id));
+                    }
+                }
                 CfgValueKind::DigitalPower { base, exponent, .. } => {
                     if !matches!(value.value_type, CfgValueType::FourState { width } if width > 0)
                         || self.value(*base).value_type != value.value_type
@@ -3372,6 +3389,7 @@ pub enum CfgValidationError {
     SelectionTypeMismatch(ValueId),
     DigitalPowerTypeMismatch(ValueId),
     DigitalRealNegateTypeMismatch(ValueId),
+    DigitalToTwoStateTypeMismatch(ValueId),
     /// A discrete-domain value reached the derivative pass.
     ///
     /// Not an unsupported model — a compiler bug. Nothing in a four-state
@@ -3418,6 +3436,10 @@ impl std::fmt::Display for CfgValidationError {
             Self::DigitalRealNegateTypeMismatch(value) => write!(
                 f,
                 "{value}: real negation requires a real operand and a real result"
+            ),
+            Self::DigitalToTwoStateTypeMismatch(value) => write!(
+                f,
+                "{value}: two-state conversion requires matching valid packed input and result widths"
             ),
             Self::DigitalPowerTypeMismatch(value) => write!(
                 f,

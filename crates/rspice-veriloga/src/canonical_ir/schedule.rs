@@ -2125,6 +2125,7 @@ fn leaf_class(kind: &CfgValueKind, parameter_scopes: &[ParameterScope]) -> Inval
             | CfgValueKind::DigitalRealToInteger { .. }
         | CfgValueKind::DigitalBitwise { .. }
         | CfgValueKind::DigitalBitwiseNot { .. }
+        | CfgValueKind::DigitalToTwoState { .. }
         | CfgValueKind::DigitalLogical { .. }
         | CfgValueKind::DigitalLogicalNot { .. }
         | CfgValueKind::DigitalEquality { .. }
@@ -2633,6 +2634,7 @@ mod digital_leaf_class {
                 right: value,
             },
             CfgValueKind::DigitalBitwiseNot { input: value },
+            CfgValueKind::DigitalToTwoState { input: value },
             CfgValueKind::DigitalLogical {
                 op: LogicalOp::Or,
                 left: value,

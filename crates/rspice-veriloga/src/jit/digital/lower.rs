@@ -902,6 +902,7 @@ impl<'p> Lowering<'p> {
                 self.bitwise(id, kind, *op, *left, *right)
             }
             CfgValueKind::DigitalBitwiseNot { input } => self.bitwise_not(id, *input),
+            CfgValueKind::DigitalToTwoState { input } => self.two_state(id, *input),
             CfgValueKind::DigitalLogicalNot { input } => self.logical_not(id, *input),
             CfgValueKind::DigitalLogical { op, left, right } => {
                 self.logical(id, kind, *op, *left, *right)
@@ -1197,6 +1198,23 @@ impl<'p> Lowering<'p> {
         self.mask(T0, T2, width);
         self.store(id, Half::A, T0);
         self.store(id, Half::B, T1);
+        true
+    }
+
+    /// A known one has A set and B clear. This handles X and Z inline
+    /// and preserves the zero padding of the original A plane.
+    fn two_state(&mut self, id: ValueId, input: ValueId) -> bool {
+        let Some(width) = self.narrow(input) else {
+            return false;
+        };
+        if !self.narrow_result(id, width) {
+            return false;
+        }
+        self.load(T0, input, Half::A);
+        self.load(T1, input, Half::B);
+        self.op(Op::Not { dst: T1, a: T1 });
+        self.bin(BinOp::And, T0, T0, T1);
+        self.store_known(id, T0, T1);
         true
     }
 
@@ -1920,6 +1938,9 @@ impl<'p> Lowering<'p> {
                 let input = cx.ops().four_state(input)?.into_owned();
                 Ok(DigitalScalar::FourState(digital_value::bitwise_not(&input)))
             }),
+            CfgValueKind::DigitalToTwoState { input } => {
+                self.node(id, move |cx| operands::to_two_state(&cx.ops(), input))
+            }
             CfgValueKind::DigitalLogical { op, left, right } => self.node(id, move |cx| {
                 let ops = cx.ops();
                 let left = ops.four_state(left)?;

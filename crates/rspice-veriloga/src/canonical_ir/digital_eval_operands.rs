@@ -919,6 +919,15 @@ pub(crate) fn pure<O: DigitalOperands + ?Sized>(
     }
 }
 
+pub(crate) fn to_two_state<O: DigitalOperands + ?Sized>(
+    ops: &O,
+    input: ValueId,
+) -> Result<DigitalScalar, DigitalEvalError> {
+    let mut bits = ops.four_state(input)?.into_owned();
+    bits.coerce_two_state();
+    Ok(DigitalScalar::FourState(bits))
+}
+
 pub(crate) fn bits_to_real<O: DigitalOperands + ?Sized>(
     ops: &O,
     input: ValueId,

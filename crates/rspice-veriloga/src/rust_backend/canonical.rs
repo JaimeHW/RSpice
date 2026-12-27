@@ -629,6 +629,7 @@ fn kernel_region_metrics(
             }
             CfgValueKind::DigitalBitwise { op, .. } => write!(out, "digital-bitwise:{op:?}"),
             CfgValueKind::DigitalBitwiseNot { .. } => write!(out, "digital-bitwise-not"),
+            CfgValueKind::DigitalToTwoState { .. } => write!(out, "digital-to-two-state"),
             CfgValueKind::DigitalLogical { op, .. } => write!(out, "digital-logical:{op:?}"),
             CfgValueKind::DigitalLogicalNot { .. } => write!(out, "digital-logical-not"),
             CfgValueKind::DigitalEquality { negate, .. } => {

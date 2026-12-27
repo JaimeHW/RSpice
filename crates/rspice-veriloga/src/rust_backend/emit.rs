@@ -3125,6 +3125,7 @@ impl<'a> Emitter<'a> {
             | CfgValueKind::DigitalRealToInteger { .. }
             | CfgValueKind::DigitalBitwise { .. }
             | CfgValueKind::DigitalBitwiseNot { .. }
+            | CfgValueKind::DigitalToTwoState { .. }
             | CfgValueKind::DigitalLogical { .. }
             | CfgValueKind::DigitalLogicalNot { .. }
             | CfgValueKind::DigitalEquality { .. }

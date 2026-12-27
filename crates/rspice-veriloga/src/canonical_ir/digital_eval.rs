@@ -3686,6 +3686,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 let input = self.four_state(*input)?;
                 Ok(DigitalScalar::FourState(digital_value::bitwise_not(&input)))
             }
+            CfgValueKind::DigitalToTwoState { input } => {
+                operands::to_two_state(&self.ops(), *input)
+            }
             CfgValueKind::DigitalLogical { op, left, right } => {
                 let (op, left, right) = (*op, *left, *right);
                 let left = self.four_state(left)?;
