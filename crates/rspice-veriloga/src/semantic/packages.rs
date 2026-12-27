@@ -24,6 +24,7 @@
 //! is referenced, and an explicitly imported name may not also be declared
 //! in the importing scope.
 
+mod functions;
 mod typedefs;
 
 use crate::ast::*;
@@ -68,10 +69,14 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
         // order check never sees a package that a later file declares as a
         // declaration below the use. Its expressions keep the package's
         // spans, which is where any error in them is written.
-        let start = Span {
-            end: module.span.start,
-            ..module.span
-        };
+        // An imported function can precede the importing module. Its
+        // qualified references already passed the package visibility check.
+        let first = bound
+            .functions
+            .iter()
+            .map(|f| f.span.start)
+            .fold(module.span.start, u32::min);
+        let start = Span::new(module.span.source, first, first);
         for parameter in &mut added {
             parameter.span = start;
         }
@@ -124,8 +129,7 @@ enum Declared<'u> {
     Nettype(&'u NettypeDecl),
     Typedef(&'u SvTypedef),
     Parameter(&'u ParameterDecl),
-    /// A package function, which exists here to be a nettype's resolution
-    /// function and for nothing else (section 6.6.7).
+    /// A callable function or a nettype resolver (section 6.6.7).
     Routine(&'u DigitalRoutine),
 }
 
@@ -588,21 +592,21 @@ impl Unit {
         }
 
         for (&name, &(scope, found)) in &bound {
-            if let Declared::Parameter(parameter) = found {
-                parameters.add(name.into(), scope, parameter)?;
-            }
+            parameters.import(name.into(), scope, found)?;
         }
-        // A name that binds to a package function stands for no parameter
-        // and is not rewritten. The only use of one this compiler reads is
-        // a nettype's `with` clause, bound above; a call is refused where
-        // it is written, by the pass that binds calls.
         for ((scope, found), _) in scoped {
-            if let Declared::Parameter(parameter) = found {
-                parameters.add(scope.qualify(&parameter.name), scope, parameter)?;
-            }
+            let name = match found {
+                Declared::Parameter(p) => &p.name,
+                Declared::Routine(f) => &f.name,
+                _ => continue,
+            };
+            parameters.import(scope.qualify(name), scope, found)?;
         }
         Ok(BoundModule {
             types,
+            functions: std::mem::take(&mut parameters.functions)
+                .into_values()
+                .collect(),
             parameters: parameters.finish(),
             resolvers: resolvers.finish(),
             net_resolutions,
@@ -613,6 +617,7 @@ impl Unit {
 /// What binding one module left to apply to it.
 struct BoundModule {
     types: Option<std::sync::Arc<SvTypes>>,
+    functions: Vec<DigitalRoutine>,
     /// The local parameters its uses of package and unit parameters stand
     /// for.
     parameters: Vec<ParameterDecl>,
@@ -630,6 +635,9 @@ impl BoundModule {
     /// Point each of `module`'s nettype nets at the resolution function its
     /// nettype names.
     fn apply_nets(&self, module: &mut Module) -> Result<(), SemanticError> {
+        module
+            .digital_routines
+            .extend(self.functions.iter().cloned());
         if let Some(types) = &self.types {
             types.apply(module)?;
             module.sv_types = Some(types.clone());
@@ -801,6 +809,8 @@ impl ModuleScope<'_, '_> {
 struct Parameters<'u> {
     unit: &'u Unit,
     added: BTreeMap<SmolStr, ParameterDecl>,
+    functions: BTreeMap<SmolStr, DigitalRoutine>,
+    binding_depth: usize,
     /// The added names, each after the ones its expressions use, which is
     /// the order a parameter default may refer back in.
     order: Vec<SmolStr>,
@@ -811,6 +821,8 @@ impl<'u> Parameters<'u> {
         Self {
             unit,
             added: BTreeMap::new(),
+            functions: BTreeMap::new(),
+            binding_depth: 0,
             order: Vec::new(),
         }
     }
@@ -832,30 +844,16 @@ impl<'u> Parameters<'u> {
         copy.is_given = true;
         // Reserve the name first, so a parameter that uses itself ends.
         self.added.insert(name.clone(), copy.clone());
-        let mut needed = Vec::new();
         let mut failure = None;
         for_each_expression(&mut copy, &mut |expression| {
-            rewrite(expression, &mut |identifier| {
-                if failure.is_some() {
-                    return;
-                }
-                match self.qualified(scope, identifier) {
-                    Ok(Some((qualified, scope, parameter))) => {
-                        identifier.name = qualified.clone();
-                        needed.push((qualified, scope, parameter));
-                    }
-                    Ok(None) => {}
-                    Err(error) => failure = Some(error),
-                }
-            });
+            if failure.is_none() {
+                failure = self.bind_constant(scope, expression).err();
+            }
         });
         if let Some(error) = failure {
             return Err(error);
         }
         self.added.insert(name.clone(), copy);
-        for (qualified, scope, parameter) in needed {
-            self.add(qualified, scope, parameter)?;
-        }
         self.order.push(name);
         Ok(())
     }

@@ -58,6 +58,7 @@ impl RoutineShape {
 #[derive(Debug, Clone)]
 pub(super) struct RoutineSignature {
     generated_path: Option<std::sync::Arc<[SmolStr]>>,
+    pub package_alias: bool,
     pub id: DigitalRoutineId,
     pub kind: DigitalRoutineKind,
     pub params: Vec<(PortDirection, RoutineShape)>,
@@ -142,6 +143,17 @@ pub(super) fn signatures(
     time_scale: crate::time_scale::ModuleTimeScale,
     diagnostics: &mut Vec<DigitalLoweringDiagnostic>,
 ) -> RoutineTable {
+    module_signatures(routines, next, constants, time_scale, diagnostics, None)
+}
+
+pub(super) fn module_signatures(
+    routines: &[AnalyzedDigitalRoutine],
+    next: &mut u32,
+    constants: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    diagnostics: &mut Vec<DigitalLoweringDiagnostic>,
+    mut packages: Option<&mut HashMap<SmolStr, DigitalRoutineId>>,
+) -> RoutineTable {
     let mut table = RoutineTable::new();
     for analyzed in routines {
         let routine = &analyzed.routine;
@@ -176,11 +188,25 @@ pub(super) fn signatures(
                 }
             }
         };
-        let id = DigitalRoutineId(*next);
-        *next += 1;
+        // Number definitions, not references. Constant evaluation and the
+        // nettype resolver each build their own isolated routine table.
+        let mut id = DigitalRoutineId(*next);
+        let mut package_alias = false;
+        if let (Some(packages), Some(origin)) = (packages.as_deref_mut(), &routine.package_origin) {
+            if let Some(&first) = packages.get(origin) {
+                id = first;
+                package_alias = true;
+            } else {
+                packages.insert(origin.clone(), id);
+            }
+        }
+        if !package_alias {
+            *next += 1;
+        }
         table.insert(
             routine.name.clone(),
             RoutineSignature {
+                package_alias,
                 generated_path: routine.generated_path.clone(),
                 id,
                 kind: if routine.is_function() {

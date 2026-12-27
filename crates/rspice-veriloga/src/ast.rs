@@ -3736,6 +3736,9 @@ pub struct DigitalRoutineArgument {
 #[derive(Debug, Clone)]
 pub struct DigitalRoutine {
     pub kind: DigitalRoutineKind,
+    /// A package function has one definition and one static store, even
+    /// when multiple modules import it under different spellings.
+    pub(crate) package_origin: Option<SmolStr>,
     /// The actual generate scope segments and terminal identifier,
     /// retained separately from the display name (which may contain dots).
     pub generated_path: Option<std::sync::Arc<[SmolStr]>>,

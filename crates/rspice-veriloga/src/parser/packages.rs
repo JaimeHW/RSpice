@@ -49,11 +49,6 @@ impl Parser<'_> {
                 TokenKind::Parameter | TokenKind::Localparam => {
                     package.parameters.extend(self.parse_parameter(&[])?);
                 }
-                // A package function is read so that a nettype of the
-                // package can name it as its resolution function (section
-                // 6.6.7). Nothing else may call it; `package_item_refusal`
-                // below says so for a task, and the package pass says so
-                // for a call.
                 TokenKind::Function => package.functions.push(self.parse_digital_routine()?),
                 TokenKind::Semicolon => {
                     self.advance();
@@ -98,8 +93,7 @@ impl Parser<'_> {
             ),
             (TokenKind::Task, _) => format!(
                 "a task in package `{package}`: a package task is not supported; a package \
-                 here holds nettypes, parameters, imports and the functions its nettypes \
-                 name as resolution functions (IEEE 1800-2017 section 6.6.7)"
+                 here holds types, parameters, imports and functions"
             ),
             _ => return self.unsupported_current("package item"),
         };
@@ -299,6 +293,15 @@ impl Parser<'_> {
     /// bind.
     pub(super) fn parse_scoped_identifier(&mut self) -> Result<Expression, ParseError> {
         let type_ref = self.parse_type_ref()?;
+        if self.check(TokenKind::LParen) {
+            let args = self.parse_arg_list()?;
+            return Ok(Expression::Call(CallExpr {
+                resolved_builtin: false,
+                name: type_ref.written().into(),
+                args,
+                span: type_ref.span.extend(self.previous_span()),
+            }));
+        }
         Ok(Expression::Identifier(Identifier {
             name: type_ref.written().into(),
             span: type_ref.span,

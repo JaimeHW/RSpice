@@ -1,5 +1,7 @@
 //! IEEE 1800-2017 11.6–11.8. Compare independently specified bit strings
 //! with typed local parameters, live signals and function results.
+#[path = "sv_expression_typing/packages.rs"]
+mod packages;
 #[path = "sv_expression_typing/queries.rs"]
 mod queries;
 

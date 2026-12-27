@@ -335,6 +335,7 @@ impl Parser<'_> {
         self.parameter_scopes.leave();
         Ok(DigitalRoutine {
             kind,
+            package_origin: None,
             generated_path: None,
             automatic,
             name,

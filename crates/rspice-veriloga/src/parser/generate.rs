@@ -343,6 +343,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     let constants = module_constants(module);
 
     let mut unroller = Unroller {
+        package_name: None,
         packed: Default::default(),
         packed_error: Default::default(),
         genvar_names: genvars
@@ -475,6 +476,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     hierarchy.authored.clear();
     let mut next_process_id = 0;
     let mut unroller = Unroller {
+        package_name: None,
         packed: Default::default(),
         packed_error: Default::default(),
         genvars: Vec::new(),
@@ -531,7 +533,35 @@ fn absorb(module: &mut Module, expanded: Module) {
     }
 }
 
+/// Use the same lexical scopes and lvalue traversal as generated routines.
+/// Only names free in the function need binding in the declaring package.
+pub(crate) fn bind_package_routine(
+    routine: &mut DigitalRoutine,
+    qualify: impl FnMut(&mut SmolStr),
+) {
+    let qualify = std::cell::RefCell::new(qualify);
+    let mut resolver = Unroller {
+        package_name: Some(&|name| qualify.borrow_mut()(name)),
+        packed: Default::default(),
+        packed_error: Default::default(),
+        genvars: Vec::new(),
+        genvar_names: HashMap::new(),
+        constants: Default::default(),
+        time_scale: Default::default(),
+        bindings: HashMap::new(),
+        strings: HashMap::new(),
+        module_name: None,
+        scoped_names: HashMap::new(),
+        scope_prefix: String::new(),
+        next_process_id: &mut 0,
+        hierarchy: Default::default(),
+        scope_path: Vec::new(),
+    };
+    resolver.substitute_routine(routine);
+}
+
 struct Unroller<'a> {
+    package_name: Option<&'a dyn Fn(&mut SmolStr)>,
     packed: HashMap<SmolStr, packed::Shape>,
     packed_error: std::cell::RefCell<Option<ParseError>>,
     /// Names declared `genvar`, so a loop over anything else is refused.
@@ -1093,6 +1123,8 @@ impl Unroller<'_> {
         }
         if let Some(qualified) = self.scoped_names.get(name) {
             *name = qualified.clone();
+        } else if let Some(qualify) = self.package_name {
+            qualify(name);
         }
     }
 

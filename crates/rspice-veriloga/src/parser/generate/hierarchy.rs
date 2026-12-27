@@ -32,6 +32,7 @@ impl State {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Bindings {
     pub authored: BTreeMap<SmolStr, HierarchicalName>,
     pub(super) scopes: HashMap<Vec<ScopeKey>, Scope>,

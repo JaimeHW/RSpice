@@ -184,6 +184,7 @@ impl Resolver {
                 }
             },
             automatic: routine.automatic,
+            package_origin: routine.package_origin.clone(),
             generated_path: routine.generated_path.clone(),
             name: routine.name.clone(),
             arguments: routine

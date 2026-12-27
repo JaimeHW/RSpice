@@ -31,6 +31,7 @@ mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
+pub(crate) use generate::bind_package_routine;
 pub(crate) use paramset::PARAMSET_OVERLOAD_MARK;
 
 /// Declared attributes carried forward to the bare names that follow a typed

@@ -1160,24 +1160,27 @@ fn lower_with_analog_variables(
             }
             plan_routines.push(lowered);
         };
-    let mut root_routines = routines::signatures(
+    let mut packages = HashMap::new();
+    let mut root_routines = routines::module_signatures(
         &digital.routines,
         &mut routine_count,
         &module_constants,
         digital.time_scale,
         &mut diagnostics,
+        Some(&mut packages),
     );
     let mut instance_routines: Vec<_> = digital
         .instances
         .iter()
         .zip(&instance_constants)
         .map(|(instance, constants)| {
-            routines::signatures(
+            routines::module_signatures(
                 &instance.routines,
                 &mut routine_count,
                 constants,
                 instance.time_scale,
                 &mut diagnostics,
+                Some(&mut packages),
             )
         })
         .collect();
@@ -1196,6 +1199,12 @@ fn lower_with_analog_variables(
         &mut diagnostics,
     );
     for routine in &digital.routines {
+        if root_routines
+            .get(&routine.routine.name)
+            .is_some_and(|s| s.package_alias)
+        {
+            continue;
+        }
         let start = signals.len();
         match routines::lower_routine(
             routine,
@@ -1341,6 +1350,12 @@ fn lower_with_analog_variables(
         );
         let prefix = format!("{}.", instance.path);
         for routine in &instance.routines {
+            if frame_routines
+                .get(&routine.routine.name)
+                .is_some_and(|s| s.package_alias)
+            {
+                continue;
+            }
             let start = signals.len();
             match routines::lower_routine(
                 routine,

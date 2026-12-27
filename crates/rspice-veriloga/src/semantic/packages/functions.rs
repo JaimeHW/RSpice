@@ -1,0 +1,124 @@
+//! Close each imported function over its own declarations. Only functions
+//! reached by this module become executable routines. They then go through
+//! the ordinary constant evaluator, effect analysis and compiled call path.
+use super::*;
+
+impl<'u> Parameters<'u> {
+    pub(super) fn import(
+        &mut self,
+        name: SmolStr,
+        scope: Scope<'u>,
+        declaration: Declared<'u>,
+    ) -> Result<(), SemanticError> {
+        let span = match declaration {
+            Declared::Parameter(p) if !self.added.contains_key(&name) => p.span,
+            // A resolver receives the driver's open array through its
+            // dedicated ABI. It cannot be called as a scalar function.
+            Declared::Routine(f)
+                if !self.functions.contains_key(&name)
+                    && !f.arguments.iter().any(|a| a.dynamic_array) =>
+            {
+                f.span
+            }
+            _ => return Ok(()),
+        };
+        if self.binding_depth >= 128 {
+            return Err(error(
+                format!("package dependency chain exceeds 128 at `{name}`"),
+                span,
+            ));
+        }
+        self.binding_depth += 1;
+        let result = match declaration {
+            Declared::Parameter(p) => self.add(name, scope, p),
+            Declared::Routine(f) => self.import_function(name, scope, f),
+            _ => unreachable!(),
+        };
+        self.binding_depth -= 1;
+        result
+    }
+
+    fn import_function(
+        &mut self,
+        name: SmolStr,
+        scope: Scope<'u>,
+        original: &DigitalRoutine,
+    ) -> Result<(), SemanticError> {
+        let mut function = original.clone();
+        function.name = name.clone();
+        function.package_origin = Some(scope.qualify(&original.name));
+        // Reserve the name before visiting mutual dependencies.
+        self.functions.insert(name.clone(), function.clone());
+        let mut result = Ok(());
+        crate::parser::bind_package_routine(&mut function, |symbol| {
+            if *symbol == original.name {
+                // Both a recursive call and a write to the function result
+                // must use the same name by which this copy was imported.
+                *symbol = name.clone();
+            } else if result.is_ok() {
+                result = self.bind_name(scope, symbol, original.span);
+            }
+        });
+        result?;
+        self.functions.insert(name, function);
+        Ok(())
+    }
+
+    fn bind_name(
+        &mut self,
+        scope: Scope<'u>,
+        name: &mut SmolStr,
+        span: Span,
+    ) -> Result<(), SemanticError> {
+        let resolved = match name.split_once("::") {
+            Some((package, member)) => Some(self.unit.scoped(package, member, span)?),
+            None => match self.unit.lookup(scope, name, span)? {
+                None if scope != Scope::Unit => self.unit.lookup(Scope::Unit, name, span)?,
+                found => found,
+            },
+        };
+        let Some((owner, declaration)) = resolved else {
+            return Err(error(
+                format!("no declaration of `{name}` visible in {}", scope.describe()),
+                span,
+            ));
+        };
+        let base = match declaration {
+            Declared::Routine(f) => &f.name,
+            Declared::Parameter(p) => &p.name,
+            _ => {
+                return Err(error(
+                    format!("`{name}` is {} rather than a value", declaration.describe()),
+                    span,
+                ));
+            }
+        };
+        *name = owner.qualify(base);
+        self.import(name.clone(), owner, declaration)
+    }
+
+    pub(super) fn bind_constant(
+        &mut self,
+        scope: Scope<'u>,
+        expression: &mut Expression,
+    ) -> Result<(), SemanticError> {
+        let mut pending = vec![expression];
+        while let Some(expr) = pending.pop() {
+            let span = expr.span();
+            let name = match expr {
+                Expression::Identifier(id) => Some(&mut id.name),
+                Expression::Call(call) if !call.resolved_builtin => Some(&mut call.name),
+                Expression::ArrayAccess(access) => Some(&mut access.array),
+                Expression::Digital(DigitalExpr::PartSelect(sel)) => Some(&mut sel.name),
+                Expression::Digital(DigitalExpr::IndexedPartSelect(sel)) => Some(&mut sel.name),
+                Expression::Digital(DigitalExpr::ArraySelect(sel)) => Some(&mut sel.name),
+                _ => None,
+            };
+            if let Some(name) = name {
+                self.bind_name(scope, name, span)?;
+            }
+            crate::semantic::flow_probes::for_child_mut(expr, &mut |child| pending.push(child));
+        }
+        Ok(())
+    }
+}
