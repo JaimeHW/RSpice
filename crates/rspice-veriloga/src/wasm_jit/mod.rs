@@ -232,7 +232,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 89 rebuilds guarded mixed partials and differential readbacks.
 /// Version 90 retains weak slopes between opposing uses of one value.
 /// Version 91 retains local parameter order and per-call initialization.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 91;
+/// Version 92 rebuilds filter coefficient vectors and their indexed reads.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 92;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),

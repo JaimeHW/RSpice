@@ -338,7 +338,8 @@ use smol_str::SmolStr;
 /// Version 224 preserves static block state and cancellation in shared derivatives.
 /// Version 225 preserves named storage across unrolling and resets function locals per call.
 /// Version 226 preserves the full unsigned tick range of digital delays.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 226;
+/// Version 227 records overrides that require rebuilding materialized array elements.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 227;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
