@@ -4,6 +4,17 @@ use super::*;
 use std::collections::HashSet;
 mod pxf;
 
+/// Whether `values` are the samples `expected`. A stored curve that cannot be read now, its
+/// store still being checked when a project opens say, is judged by its length: whoever shows
+/// the result validates it again once the curve reads.
+pub(super) fn holds_samples(values: &crate::waveform::WaveformValues, expected: &[f64]) -> bool {
+    if values.can_be_read() {
+        *values == *expected
+    } else {
+        values.len() == expected.len()
+    }
+}
+
 impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
     /// Whether `name` is a waveform a saved derived expression materialized.
     fn is_saved_expression(&self, name: &str) -> bool {
@@ -64,7 +75,8 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                 ));
             }
             // A stored run's rows were checked as its run ended; reading them here would read
-            // the whole run, and a segment deleted outside RSpice reads none.
+            // the whole run, and a segment deleted outside RSpice reads none. What compares a
+            // curve with the evidence beside it reads it, once it can be read.
             let stored = waveform.x.is_stored() || waveform.y.is_stored();
             if let (Some(x), Some(y)) = (waveform.x.in_memory(), waveform.y.in_memory())
                 && (x.iter().any(|value| !value.is_finite())
@@ -247,7 +259,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                         .waveforms
                         .iter()
                         .map(AsRef::as_ref)
-                        .any(|wave| wave.x.ends() != Some(noise.band))
+                        .any(|wave| wave.x.can_be_read() && wave.x.ends() != Some(noise.band))
                 {
                     return Err("Periodic-noise curves must cover their offset band".into());
                 }
@@ -261,8 +273,8 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
                     .filter(|wave| wave.name == "Noise figure (SSB)");
                 let matches = curves.next().is_some_and(|wave| {
                     wave.unit.as_deref() == Some("dB")
-                        && wave.x == figure.frequencies
-                        && wave.y == figure.decibels
+                        && holds_samples(&wave.x, &figure.frequencies)
+                        && holds_samples(&wave.y, &figure.decibels)
                 });
                 if self.analysis_type != AnalysisType::Hbnoise
                     || !matches

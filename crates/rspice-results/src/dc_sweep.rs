@@ -289,7 +289,7 @@ impl DcSweepEvidence {
 
     /// [`Self::validate_axis`] of a curve's axis, a retained one read a block at a time. A stored
     /// run's axis that ascends was checked strictly ascending as its run ended, and is not read
-    /// again.
+    /// again. One that cannot be read now is judged once it can.
     pub fn validate_curve_axis(&self, axis: DcAxis<'_>) -> Result<(), String> {
         let axis = match axis {
             DcAxis::Samples(samples) => return self.validate_axis(samples),
@@ -299,13 +299,16 @@ impl DcSweepEvidence {
             return self.validate_axis(samples);
         }
         if self.direction == DcSweepDirection::AsAuthored {
-            if axis.is_empty() || axis.samples(..).any(|value| !value.is_finite()) {
+            if axis.is_empty()
+                || (axis.can_be_read() && axis.samples(..).any(|value| !value.is_finite()))
+            {
                 return Err("DC list coordinates must be finite and nonempty".into());
             }
             return Ok(());
         }
         let mut previous = f64::NEG_INFINITY;
         let ascending = axis.is_ascending_axis()
+            || !axis.can_be_read()
             || axis.samples(..).all(|value| {
                 let ordered = value.is_finite() && value > previous;
                 previous = value;
@@ -480,7 +483,7 @@ impl DcAxis<'_> {
     }
 
     /// Whether both hold the same samples, compared without reading when they are the same
-    /// samples.
+    /// samples. An axis that cannot be read now is compared once it can: by its length here.
     pub fn same_as(self, other: DcAxis<'_>) -> bool {
         match (self, other) {
             (Self::Samples(left), DcAxis::Samples(right)) => {
@@ -488,7 +491,13 @@ impl DcAxis<'_> {
             }
             (Self::Samples(samples), DcAxis::Retained(values)) => *values == *samples,
             (Self::Retained(values), DcAxis::Samples(samples)) => *values == *samples,
-            (Self::Retained(left), DcAxis::Retained(right)) => left == right,
+            (Self::Retained(left), DcAxis::Retained(right)) => {
+                if left.can_be_read() && right.can_be_read() {
+                    left == right
+                } else {
+                    left.len() == right.len()
+                }
+            }
         }
     }
 }

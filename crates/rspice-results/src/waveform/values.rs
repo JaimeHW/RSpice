@@ -650,6 +650,15 @@ impl WaveformValues {
         matches!(self.0, Repr::Stored(_))
     }
 
+    /// Whether the samples can be read now. A window of a store still being checked
+    /// ([`CHECKING_READ`]), or gone from every folder, shows none of them, which says nothing
+    /// about what they are: a check that compares samples leaves it to the one made once they
+    /// read. Nothing waits, and no failure is reported.
+    pub fn can_be_read(&self) -> bool {
+        self.stored_window()
+            .is_none_or(|(source, _)| source.read(0, &mut []).is_ok())
+    }
+
     /// The stored column and the window of it these samples are, if they are one.
     pub fn stored_window(&self) -> Option<(&Arc<dyn ColumnSource>, StoredWindow)> {
         match &self.0 {

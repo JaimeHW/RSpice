@@ -70,6 +70,30 @@ impl AnalysisResultPayload {
         Ok(Some(waveforms))
     }
 }
+
+/// Whether `actual` is the curve `expected`, solved again from the evidence, with the samples
+/// that can be read now compared.
+fn draws(actual: &RetainedWaveform, expected: &RetainedWaveform) -> bool {
+    use crate::waveform::WaveformValues;
+    let same = |values: &WaveformValues, expected: &WaveformValues| {
+        expected
+            .in_memory()
+            .is_some_and(|expected| super::validation::holds_samples(values, expected))
+    };
+    actual.unit == expected.unit
+        && same(&actual.x, &expected.x)
+        && same(&actual.y, &expected.y)
+        && match (&actual.complex, &expected.complex) {
+            (None, None) => true,
+            (Some(actual), Some(expected)) => {
+                actual.source_name == expected.source_name
+                    && same(&actual.real, &expected.real)
+                    && same(&actual.imag, &expected.imag)
+            }
+            _ => false,
+        }
+}
+
 impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
     pub(super) fn validate_retained_display_basis(
         &self,
@@ -88,11 +112,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             .collect();
         for actual in self.waveforms.iter().map(AsRef::as_ref) {
             if let Some(expected) = canonical.get(actual.name.as_str()) {
-                if actual.x != expected.x
-                    || actual.y != expected.y
-                    || actual.unit != expected.unit
-                    || actual.complex != expected.complex
-                {
+                if !draws(actual, expected) {
                     return Err(format!(
                         "trace '{}' differs from its solved values",
                         actual.name
