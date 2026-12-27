@@ -339,6 +339,30 @@ r2 mid 0 1k
 }
 
 #[test]
+fn a_balanced_bridge_retains_its_differential_current_on_every_step() {
+    // The two dividers each have 0.5 ohm Thevenin resistance. A 1 nA
+    // source between the taps splits equally between R5 and the dividers,
+    // even when both 50 MV taps round to exactly the same voltage.
+    for source in ["I1 y x 1n", "G1 y x in 0 1n", "B1 y x I=1n*V(in)"] {
+        for drive in ["Vhigh rail 0 100Meg", "Ehigh rail 0 in 0 100Meg"] {
+            let deck = Netlist::parse(&format!(
+                "bridge\nV1 in 0 1\n{drive}\nR1 rail x 1\nR2 x 0 1\n\
+                 R3 rail y 1\nR4 y 0 1\nR5 x y 1\n{source}\n.end"
+            ))
+            .unwrap();
+            let trace = Engine::default().run_tran(&deck, 1e-7, 1e-8).unwrap();
+            let currents = trace.try_branch_current_waveform_named("R5").unwrap();
+            for (&time, &value) in trace.time.iter().zip(currents) {
+                assert!(
+                    (value - 0.5e-9).abs() < 1e-13,
+                    "{drive} {source} {time} {value}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn small_lead_currents_survive_a_large_differential_capacitance() {
     let deck = Netlist::parse(
         "floating plates\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC1 in x 1f\n\

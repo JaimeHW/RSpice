@@ -143,18 +143,14 @@ struct ExactValues {
 struct Passes {
     /// The row, the column and the value of the fixed matrix entries.
     fixed: Vec<(u32, (u32, Value))>,
-    /// The row of each term, and the term, in the rows without a behavioral
-    /// source.
+    /// Pure device rows, then those with a source or fixed product that
+    /// may cancel a large device current.
     terms: Vec<(u32, u32)>,
-    /// The other rows, and their terms.
-    behavioral_rows: Vec<u32>,
-    behavioral_terms: Vec<(u32, u32)>,
+    mixed_terms: Vec<(u32, u32)>,
     /// The offset of the matrix value and the source of what a device adds.
     entries: Vec<(u32, u32)>,
-    /// What the fixed products of each row lost to rounding, and that of each
-    /// of the behavioral ones.
+    /// The rounding left by each row's products and currents.
     tails: Vec<Value>,
-    behavioral_tails: Vec<Value>,
 }
 
 impl Passes {
@@ -182,34 +178,22 @@ impl Passes {
             }
             tails[row as usize] += remainder;
         }
-        self.behavioral_tails.clear();
-        for &row in &self.behavioral_rows {
-            let tail = std::mem::take(&mut tails[row as usize]);
-            let of_sources = source_tails.get(&(row as usize)).copied();
-            (self.behavioral_tails).push(tail + of_sources.unwrap_or_default());
-        }
-        for (residual, tail) in residual.iter_mut().zip(&*tails) {
-            *residual += *tail;
+        for (&row, &tail) in source_tails {
+            tails[row] += tail;
         }
         for &(row, term) in &self.terms {
             let current = currents[(term & !LEAVES) as usize];
             residual[row as usize] += negated_where_marked(current, term);
         }
-        if self.behavioral_rows.is_empty() {
-            return;
-        }
-        for (&row, &tail) in self.behavioral_rows.iter().zip(&self.behavioral_tails) {
-            tails[row as usize] = tail;
-        }
-        for &(row, term) in &self.behavioral_terms {
+        for &(row, term) in &self.mixed_terms {
             let current = currents[(term & !LEAVES) as usize];
             let current = negated_where_marked(current, term);
             let (total, remainder) = two_sum(residual[row as usize], current);
             residual[row as usize] = total;
             tails[row as usize] += remainder;
         }
-        for &row in &self.behavioral_rows {
-            residual[row as usize] += tails[row as usize];
+        for (residual, tail) in residual.iter_mut().zip(&*tails) {
+            *residual += *tail;
         }
     }
 }
@@ -296,6 +280,8 @@ pub(super) struct NetworkLoad {
     /// induced voltages, which the rows of the windings sum, the leads and the
     /// switches.
     terms: Rows<u32>,
+    /// The shared load's counterpart of [`Passes::mixed_terms`].
+    mixed_rows: Vec<bool>,
     /// Where one thread sums the rows and the matrix.
     passes: Option<Passes>,
     inductions: Vec<Induction>,
@@ -727,17 +713,30 @@ impl NetworkLoad {
         });
         let terms = Rows::of(row_terms);
         let entries = DeviceEntries::of(entries, fixed_values.values.len());
+        // E.g. a tiny current in parallel with a branch resistor can be
+        // swallowed by the branch current before a shunt cancels it. Keep
+        // these rows' tails through the last device current, in both paths.
+        let mut mixed_rows: Vec<_> = terms
+            .iter()
+            .map(|(row, own)| {
+                !fixed.row(row as usize).is_empty() || ends_behavioral(own, first_behavioral)
+            })
+            .collect();
+        let sources = &circuit.current_sources;
+        for &node in sources.node_pos.iter().chain(&sources.node_neg) {
+            if node > 0 {
+                mixed_rows[node - 1] = true;
+            }
+        }
         let passes = (!shares).then(|| {
-            let (of_behavioral, others): (Vec<_>, Vec<_>) =
-                (terms.iter()).partition(|(_, own)| ends_behavioral(own, first_behavioral));
+            let (mixed, others): (Vec<_>, Vec<_>) =
+                (terms.iter()).partition(|&(row, _)| mixed_rows[row as usize]);
             Passes {
                 fixed: in_rounds(fixed.iter()),
                 terms: in_rounds(others.into_iter()),
-                behavioral_rows: of_behavioral.iter().map(|&(row, _)| row).collect(),
-                behavioral_terms: in_rounds(of_behavioral.into_iter()),
+                mixed_terms: in_rounds(mixed.into_iter()),
                 entries: entries.in_rounds(),
                 tails: vec![0.0; size],
-                behavioral_tails: Vec::new(),
             }
         });
         // On each node the R and C terms come first. A diode or a
@@ -769,6 +768,7 @@ impl NetworkLoad {
             fixed_rhs: rhs.to_vec(),
             layout: stored_columns(size, &stored),
             terms,
+            mixed_rows: if shares { mixed_rows } else { Vec::new() },
             inductions,
             leads,
             switches,
@@ -871,7 +871,7 @@ impl NetworkLoad {
                 &mut self.sources,
                 time,
                 source_time_side,
-                !self.behavioral.is_empty(),
+                true,
             ));
         circuit.stamp_transient_injections(&mut self.sources, time);
 
@@ -1715,15 +1715,14 @@ impl NetworkLoad {
     }
 
     /// The sum of the currents of a row's `own` terms on top of what is `fixed`
-    /// of it. Those of the behavioral sources come last, and the linear part
-    /// keeps its rounding until they have canceled.
+    /// of it. Keep fixed and source rounding until the currents cancel.
     #[inline]
     fn add_currents_to(&self, row: usize, fixed: (Value, Value), own: &[u32]) -> Value {
-        if !ends_behavioral(own, self.first_behavioral) {
-            return add_currents(fixed.0 + fixed.1, own, &self.currents);
+        if !self.mixed_rows[row] {
+            return add_currents(fixed.0, own, &self.currents);
         }
         let tail = self.source_tails.get(&row).copied().unwrap_or_default();
-        with_behavioral_currents((fixed.0, fixed.1 + tail), own, &self.currents)
+        with_compensated_currents((fixed.0, fixed.1 + tail), own, &self.currents)
     }
 
     /// Sum the residual of every row at the evaluated iterate and judge the
@@ -2341,7 +2340,7 @@ fn ends_behavioral(terms: &[u32], first_behavioral: usize) -> bool {
 }
 
 #[inline]
-fn with_behavioral_currents(
+fn with_compensated_currents(
     (mut sum, mut tail): (Value, Value),
     terms: &[u32],
     currents: &[Value],
@@ -2371,12 +2370,12 @@ mod tests {
     fn behavioral_residual_keeps_the_linear_tail_across_large_opposing_currents() {
         let fixed = subtract_products(10., &[(0, 1e-14)], &[1.]);
         assert_eq!(
-            with_behavioral_currents(fixed, &[0, 1 | LEAVES], &[1e-14, 10.]),
+            with_compensated_currents(fixed, &[0, 1 | LEAVES], &[1e-14, 10.]),
             0.
         );
         let fixed = subtract_products(0., &[(0, 1e-14)], &[1.]);
         assert_eq!(
-            with_behavioral_currents(fixed, &[0, 1, 2 | LEAVES], &[10., 1e-14, 10.]),
+            with_compensated_currents(fixed, &[0, 1, 2 | LEAVES], &[10., 1e-14, 10.]),
             0.
         );
     }
