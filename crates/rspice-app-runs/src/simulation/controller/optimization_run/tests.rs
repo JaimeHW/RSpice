@@ -199,6 +199,52 @@ fn local_and_global_size_a_divider_to_its_analytic_answer() {
     }
 }
 
+/// The history an optimization keeps is saved and opened with its run, two
+/// goals on one output included: the reader finds the candidates and the best
+/// values as they were.
+#[test]
+fn a_projects_file_holds_the_history_of_an_optimization() {
+    for two_limits in [false, true] {
+        let (mut state, vout, isupply) = divider_to_size();
+        let setup = &mut state.model.sim_setup.run_set.optimization;
+        setup.steps = 12;
+        setup.goals = divider_goals(vout, isupply);
+        if two_limits {
+            for (goal, kind, limit) in [(0, GoalKind::AtLeast, 0.2), (1, GoalKind::AtMost, 0.3)] {
+                setup.goals[goal].output = vout;
+                setup.goals[goal].kind = kind;
+                setup.goals[goal].target = Some(limit);
+            }
+        }
+        optimize(&mut state, |_, _| {});
+        let (run, history) = kept(&state);
+        assert_eq!(
+            history
+                .waveforms
+                .iter()
+                .filter(|wave| wave.name.contains("vout"))
+                .count(),
+            1,
+            "vout has one signal"
+        );
+
+        let results = crate::io::capture_simulation_results(&state.model.simulation);
+        assert_eq!(results.validate(), Ok(()));
+        let text = serde_json::to_string(&results).expect("the results encode");
+        let opened = crate::io::simulation_state_from_results(
+            serde_json::from_str(&text).expect("the results read"),
+        )
+        .expect("the history opens");
+        assert_eq!(opened.retained.left_out_runs.len(), 0);
+        let again = &opened.retained.runs[0];
+        assert_eq!(again.run_id, run.run_id);
+        assert_eq!(again.analyses.len(), run.analyses.len());
+        let reopened = again.analyses.last().expect("the history");
+        assert_eq!(reopened.result_data_digest(), history.result_data_digest());
+        assert_eq!(best_variables(reopened), best_variables(history));
+    }
+}
+
 /// Stop at the third candidate ends the search with the best of the
 /// candidates scored so far kept, and the partial candidate scores nothing.
 #[test]

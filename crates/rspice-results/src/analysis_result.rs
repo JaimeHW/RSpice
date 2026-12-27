@@ -243,6 +243,16 @@ pub struct AnalysisResult<W = RetainedWaveform> {
 }
 
 impl<W> AnalysisResult<W> {
+    /// Whether this is the history of a search over many runs, one candidate
+    /// to a run, which the best one's run keeps: no task solved it, so it
+    /// names none.
+    #[must_use]
+    pub const fn is_search_history(&self) -> bool {
+        self.provenance.is_none()
+            && self.import_source.is_none()
+            && matches!(self.analysis_type, AnalysisType::Optimization)
+    }
+
     /// A copy of all but the waveforms, holding none, of any kind: what a
     /// copy made a share of the waveforms at a time starts from. Every field
     /// is named, so one added is copied here too.

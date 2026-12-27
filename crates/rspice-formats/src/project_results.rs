@@ -625,8 +625,12 @@ impl ProjectSimulationRun {
             | SimulationRunLifecycle::Interrupted => {}
         }
         let mut analysis_ids = HashSet::new();
-        let provenance_count = self
-            .analyses
+        // The history of a search is the result of none of the run's tasks.
+        let solved = match self.analyses.split_last() {
+            Some((last, solved)) if last.is_search_history() => solved,
+            _ => &self.analyses[..],
+        };
+        let provenance_count = solved
             .iter()
             .filter(|analysis| analysis.provenance.is_some())
             .count();
@@ -669,12 +673,12 @@ impl ProjectSimulationRun {
                 ));
             }
             Some(ProjectRunProvenanceMode::PreparedTaskBound)
-                if provenance_count != self.analyses.len() || legacy_domain_count != 0 =>
+                if provenance_count != solved.len() || legacy_domain_count != 0 =>
             {
                 return Err(format!(
                     "runs[{run_idx}] is prepared_task_bound but {} of {} analyses lack provenance",
-                    self.analyses.len() - provenance_count,
-                    self.analyses.len()
+                    solved.len() - provenance_count,
+                    solved.len()
                 ));
             }
             Some(ProjectRunProvenanceMode::LegacyUnattributed)
@@ -806,6 +810,12 @@ impl ProjectSimulationRun {
 }
 
 impl ProjectSimulationRun {
+    /// Whether a project file holds this run as one that opens again, or why
+    /// it does not.
+    pub fn check(&self) -> Result<(), String> {
+        self.validate(0)
+    }
+
     pub fn from_run<A, W: AsRef<RetainedWaveform>>(
         run: &SimulationRun<A>,
         mut waveform: impl FnMut(&W) -> ProjectWaveformData,
@@ -1181,6 +1191,13 @@ impl From<&AnalysisResultProvenance> for ProjectAnalysisResultProvenance {
 }
 
 impl ProjectAnalysisResult {
+    /// [`AnalysisResult::is_search_history`] of the result recorded.
+    fn is_search_history(&self) -> bool {
+        self.provenance.is_none()
+            && self.import_source.as_ref().is_none()
+            && analysis_type_from_key(&self.analysis_type) == Some(AnalysisType::Optimization)
+    }
+
     pub fn into_analysis(self) -> Result<AnalysisResult, String> {
         self.into_analysis_with_waveforms(ProjectWaveformData::into_waveform)
     }

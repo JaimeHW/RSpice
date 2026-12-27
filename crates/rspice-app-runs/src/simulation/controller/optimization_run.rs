@@ -330,7 +330,15 @@ impl ActiveOptimization {
             ));
             best_variables.insert(variable.name.clone(), best.values[position]);
         }
-        for (position, (_, name)) in self.outputs.iter().enumerate() {
+        // An output two goals ask of, a lower and an upper limit say, reads
+        // one number a candidate and has one signal.
+        for (position, (output, name)) in self.outputs.iter().enumerate() {
+            if self.outputs[..position]
+                .iter()
+                .any(|(earlier, _)| earlier == output)
+            {
+                continue;
+            }
             traces.push(RetainedTrace::new(
                 format!(
                     "{}{name}",
@@ -604,6 +612,11 @@ impl SimulationController {
             && let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id)
         {
             run.add_analysis(history);
+            debug_assert_eq!(
+                rspice_formats::project_results::ProjectSimulationRun::from(&*run).check(),
+                Ok(()),
+                "a project file holds the best candidate's run"
+            );
             let shown = run.analyses.len().saturating_sub(1);
             if model.simulation.select_run_by_sequence(run_id) {
                 let _ = model.simulation.select_analysis(shown);

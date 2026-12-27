@@ -725,10 +725,16 @@ impl PreparedRunReceipt {
         self.hierarchy_map.rows()
     }
 
+    /// Whether `analyses` are the results of the first of this run's tasks, in their order.
+    ///
+    /// The history of a search, which the best candidate's run keeps after its own results, is
+    /// the result of no task of this run: it is told from every candidate's.
     pub fn validate_result_prefix<'a, W: AsRef<RetainedWaveform> + 'a>(
         &self,
         analyses: impl ExactSizeIterator<Item = &'a AnalysisResult<W>>,
     ) -> Result<(), String> {
+        let mut analyses: Vec<_> = analyses.collect();
+        analyses.pop_if(|last| last.is_search_history());
         if analyses.len() > self.tasks.len() {
             return Err(format!(
                 "prepared run contains {} results for only {} authenticated tasks",
@@ -737,7 +743,7 @@ impl PreparedRunReceipt {
             ));
         }
 
-        for (index, (analysis, task)) in analyses.zip(&self.tasks).enumerate() {
+        for (index, (analysis, task)) in analyses.into_iter().zip(&self.tasks).enumerate() {
             let provenance = analysis.provenance.as_ref().ok_or_else(|| {
                 format!(
                     "prepared run result {index} for task {} has no analysis provenance",
