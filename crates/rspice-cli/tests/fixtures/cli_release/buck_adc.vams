@@ -1,0 +1,16 @@
+// C6 analog boundary. The controller reads this held sample one tick later.
+`include "disciplines.vams"
+`timescale 1ps/1ps
+module buck_adc(fb, sample, limit);
+  input fb;
+  electrical fb;
+  output sample, limit;
+  wreal sample, limit;
+  real vs, ov;
+  analog begin
+    @(timer(0, 2e-6)) vs = V(fb);
+  end
+  always @(absdelta(V(fb), 0.05)) ov = (V(fb) > 2.2) ? 1.0 : 0.0;
+  assign sample = vs;
+  assign limit = ov;
+endmodule
