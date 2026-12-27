@@ -1305,12 +1305,16 @@ impl StateSpaceFilter {
     /// through Hz. Rounding that conversion can move a pole or zero.
     #[doc(hidden)]
     pub fn transfer_at_scaled(&self, omega: f64) -> Result<Phasor, LaplaceError> {
+        self.evaluate_angular(omega, true)
+    }
+
+    fn evaluate_angular(&self, omega: f64, retain_range: bool) -> Result<Phasor, LaplaceError> {
         if !omega.is_finite() {
             return Err(LaplaceError::InvalidEvaluation(format!(
                 "angular frequency must be finite, got {omega}"
             )));
         }
-        let mut value = self.evaluate_frequency(omega.abs(), None, true)?;
+        let mut value = self.evaluate_frequency(omega.abs(), None, retain_range)?;
         if omega < 0. {
             value.im = value.im.negated();
         }
@@ -1397,17 +1401,8 @@ impl StateSpaceFilter {
     /// `H(jω)` at a signed angular frequency, as `(re, im)`. A real filter's
     /// response at `-ω` is the conjugate of its response at `ω`.
     pub fn transfer_at(&self, omega: f64) -> Result<(f64, f64), LaplaceError> {
-        if !omega.is_finite() {
-            return Err(LaplaceError::InvalidEvaluation(format!(
-                "angular frequency must be finite, got {omega}"
-            )));
-        }
-        let (real, imaginary) = self.frequency_response_rectangular(omega.abs() / (2.0 * PI))?;
-        Ok(if omega < 0.0 {
-            (real, -imaginary)
-        } else {
-            (real, imaginary)
-        })
+        let response = self.evaluate_angular(omega, false)?.finish(1.0);
+        Ok((response.re, response.im))
     }
 
     /// `(H(jω₁) - H(jω₀)) / (j(ω₁ - ω₀))`, or `dH/d(jω)` at `ω₀` when the two
@@ -2610,6 +2605,22 @@ mod tests {
             serde_json::json!({"numerator": [1.0], "denominator": [1.0]});
         let malformed: StateSpaceFilter = serde_json::from_value(serialized).unwrap();
         assert!(malformed.frequency_response_rectangular(0.125).is_err());
+    }
+
+    #[test]
+    fn signed_angular_frequency_does_not_round_through_hz() {
+        let pole = StateSpaceFilter::from_transfer_function(&[1.0], &[1.0, 0.0, 49.0]).unwrap();
+        let low_pass = StateSpaceFilter::from_transfer_function(&[1.0], &[1.0, 1.0]).unwrap();
+        for sign in [-1.0, 1.0] {
+            assert!(matches!(
+                pole.transfer_at(sign * 7.0),
+                Err(LaplaceError::SingularSystem(_))
+            ));
+            assert!(pole.transfer_at(sign * 7.0_f64.next_up()).is_ok());
+            let omega = sign * f64::from_bits(1);
+            assert_eq!(low_pass.transfer_at(omega).unwrap(), (1.0, -omega));
+        }
+        assert!(low_pass.transfer_at(f64::INFINITY).is_err());
     }
 
     #[test]
