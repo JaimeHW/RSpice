@@ -6013,6 +6013,9 @@ impl StaticMatrix {
         }
         let scaled_denominator_floor =
             denominator_floor.map(|_| ws.scaled_denominator_floor.as_slice());
+        // A preceding block solve may have left extra columns in either
+        // orientation. The scalar solve has scratch for one column only.
+        ws.rhs.resize_with(rhs.len(), 1, |_, _| 0.0);
         ws.rhs.col_as_slice_mut(0).copy_from_slice(&ws.scaled_rhs);
         match operation {
             RealSolveOp::Normal => lu_ref.solve_in_place_with_conj(
@@ -13135,6 +13138,31 @@ mod tests {
             assert!(!judge(&[0.25, odd, 0.5, 2.0], &[0.0, 3.0, 2.5, 2.75]).0);
             assert!(!judge(&[0.25, 3.0, 0.5, 2.0], &[0.0, odd, 2.5, 2.75]).0);
             assert!(!judge(&[0.25, 3.0, 0.5, 2.0], &[odd, 3.0, 2.5, 2.75]).0);
+        }
+    }
+
+    #[test]
+    fn scalar_solve_after_a_block_in_the_other_orientation() {
+        let a = [(0, 0, 4.0), (0, 1, 1.0), (1, 0, 2.0), (1, 1, 3.0)];
+        let options = SolverOptions {
+            real_backend: RealSolverBackend::Faer,
+            ..SolverOptions::default()
+        };
+        let mut block = Vec::new();
+        for transpose in [false, true] {
+            let mut matrix = StaticMatrix::from_triplets_with_options(2, 2, &a, options).unwrap();
+            let scalar = if transpose {
+                matrix
+                    .solve_many_transpose_into(&[8.0, 7.0, 1.0, 1.0], 2, &mut block)
+                    .unwrap();
+                matrix.solve(&[6.0, 8.0]).unwrap()
+            } else {
+                matrix
+                    .solve_many_into(&[6.0, 8.0, 1.0, 1.0], 2, &mut block)
+                    .unwrap();
+                matrix.solve_transpose(&[8.0, 7.0]).unwrap()
+            };
+            assert_relative_solution(&scalar, &[1.0, 2.0]);
         }
     }
 
