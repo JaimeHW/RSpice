@@ -926,27 +926,83 @@ impl AcStimulus {
         Ok(injections)
     }
 
-    /// Accumulate into the sweep's unpublished RHS without allocating a
-    /// process or injection vector per device. Discard the RHS on failure.
+    /// Add this stimulus to the sweep's unpublished RHS.
     pub fn add_to_rhs(&self, frequency_hz: f64, rhs: &mut [Complex64]) -> Result<(), VmError> {
-        self.visit(frequency_hz, |injection| {
-            if injection.node_pos == injection.node_neg {
-                return Ok(());
+        Self::add_sources_to_rhs(frequency_hz, rhs, std::iter::once(("", self)))
+    }
+
+    /// Accumulate coherent drives from the same or different instances.
+    /// Keep each signed injection until its row can be rounded once. The
+    /// buffer is reused on later points, including on parallel sweeps.
+    /// Discard the unpublished RHS on failure.
+    pub fn add_sources_to_rhs<'a>(
+        frequency_hz: f64,
+        rhs: &mut [Complex64],
+        sources: impl IntoIterator<Item = (&'a str, &'a Self)>,
+    ) -> Result<(), VmError> {
+        use rspice_veriloga_runtime::arithmetic::sum_products;
+        std::thread_local! {
+            static TERMS: std::cell::RefCell<Vec<(usize, Complex64)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        // A nested iterator may itself drive a second sweep.
+        TERMS.with(|terms| {
+            let mut local = Vec::new();
+            let mut shared = terms.try_borrow_mut().ok();
+            let terms = shared.as_deref_mut().unwrap_or(&mut local);
+            terms.clear();
+            for (name, source) in sources {
+                source
+                    .visit(frequency_hz, |injection| {
+                        if injection.node_pos != injection.node_neg {
+                            for (node, gain) in [
+                                (injection.node_pos, injection.gain),
+                                (injection.node_neg, -injection.gain),
+                            ] {
+                                if node > rhs.len() {
+                                    return Err(VmError::InvalidInstruction(
+                                        "ac_stim injection lies outside the solved system",
+                                    ));
+                                }
+                                if node != 0 {
+                                    terms.push((node, gain));
+                                }
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error| {
+                        if name.is_empty() {
+                            error
+                        } else {
+                            VmError::InvalidRuntimeOperation(format!(
+                                "Verilog-A device '{name}' could not drive its ac_stim: {error}"
+                            ))
+                        }
+                    })?;
             }
-            for (node, gain) in [
-                (injection.node_pos, injection.gain),
-                (injection.node_neg, -injection.gain),
-            ] {
-                if node != 0 {
-                    let row = rhs.get_mut(node - 1).ok_or(VmError::InvalidInstruction(
-                        "ac_stim injection lies outside the solved system",
-                    ))?;
-                    *row += gain;
-                    if !row.re.is_finite() || !row.im.is_finite() {
-                        return Err(VmError::InvalidNumericResult(format!(
-                            "ac_stim RHS row {node} is non-finite at {frequency_hz} Hz"
-                        )));
+            terms.sort_unstable_by_key(|&(node, _)| node);
+            for group in terms.chunk_by(|a, b| a.0 == b.0) {
+                let node = group[0].0;
+                let row = &mut rhs[node - 1];
+                let invalid = || {
+                    VmError::InvalidNumericResult(format!(
+                        "ac_stim RHS row {node} is non-finite at {frequency_hz} Hz"
+                    ))
+                };
+                *row = match group {
+                    [(_, only)] => *row + only,
+                    [(_, a), (_, b)] if *row == Complex64::default() => a + b,
+                    _ => {
+                        let sum = |part: fn(Complex64) -> f64| {
+                            let terms = std::iter::once((part(*row), 1.))
+                                .chain(group.iter().map(|&(_, gain)| (part(gain), 1.)));
+                            sum_products(terms).map_err(|_| invalid())
+                        };
+                        Complex64::new(sum(|v| v.re)?, sum(|v| v.im)?)
                     }
+                };
+                if !row.re.is_finite() || !row.im.is_finite() {
+                    return Err(invalid());
                 }
             }
             Ok(())

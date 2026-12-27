@@ -297,6 +297,28 @@ fn stimulus_multiplicity_is_applied_once_to_current_and_never_to_voltage() {
 }
 
 #[test]
+fn coherent_stimuli_sum_before_rounding_the_rhs() {
+    for (expr, expected) in [
+        ("1e308*ac_stim()+1e308*ac_stim()-1e308*ac_stim()", -1e308),
+        ("1e100*ac_stim()+ac_stim()-1e100*ac_stim()", -1.),
+    ] {
+        let fixture = Fixture::two_terminal(&format!("I(a,b)<+{expr};"));
+        let ac = fixture.device().try_ac_stimulus(fixture.bias).unwrap();
+        let mut rhs = [Complex64::default(); 2];
+        ac.add_to_rhs(1., &mut rhs).unwrap();
+        assert_eq!(
+            rhs,
+            [Complex64::new(expected, 0.), Complex64::new(-expected, 0.)]
+        );
+    }
+    let fixture = Fixture::two_terminal("I(a)<+1e99*ddt(ac_stim())-1e99*ddt(ac_stim());");
+    let ac = fixture.device().try_ac_stimulus(fixture.bias).unwrap();
+    let mut rhs = [Complex64::new(1., -1.)];
+    ac.add_to_rhs(1., &mut rhs).unwrap();
+    assert_eq!(rhs, [Complex64::new(1., -1.)]);
+}
+
+#[test]
 fn scaling_an_ac_stimulus_refuses_nonfinite_phasors_but_keeps_attenuated_ones() {
     let fixture = Fixture::two_terminal("I(a)<+1e109*ddt(ac_stim());");
     let mut device = fixture.device();

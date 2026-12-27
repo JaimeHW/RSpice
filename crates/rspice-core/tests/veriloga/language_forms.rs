@@ -778,6 +778,23 @@ endmodule
 }
 
 #[test]
+fn opposing_ac_stimuli_leave_the_smaller_source_on_the_same_node() {
+    let model = Model::new(
+        r#"module drive(p,n); inout p,n; electrical p,n;
+           parameter real gain=1;
+           analog I(p,n)<+gain*ac_stim();
+           endmodule"#,
+    );
+    let deck = netlist(
+        &model,
+        "X1 y 0 drive gain=1e100\nX2 y 0 drive gain=1m\nX3 0 y drive gain=1e100\nRy y 0 1k\n",
+    );
+    for y in ac(&deck, &[1., 1e3, 1e6], "y") {
+        assert!((y + 1.).norm() < 1e-12, "{y}");
+    }
+}
+
+#[test]
 fn mixed_ac_stimuli_add_to_runtime_and_external_sources_at_the_held_bias() {
     let analog = Model::new(
         r#"module plain(y); inout y; electrical y;

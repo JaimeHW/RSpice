@@ -65,13 +65,12 @@ fn ac_drive_rhs(
     size: usize,
 ) -> Result<Vec<Complex64>, SimulationError> {
     let mut rhs = vec![Complex64::new(0.0, 0.0); size];
-    for (name, stimulus) in drives {
-        stimulus.add_to_rhs(freq, &mut rhs).map_err(|error| {
-            SimulationError::Circuit(format!(
-                "Verilog-A device '{name}' could not drive its ac_stim: {error}"
-            ))
-        })?;
-    }
+    rspice_veriloga::small_signal::AcStimulus::add_sources_to_rhs(
+        freq,
+        &mut rhs,
+        drives.iter().map(|(name, drive)| (name.as_str(), drive)),
+    )
+    .map_err(|error| SimulationError::Circuit(error.to_string()))?;
     Ok(rhs)
 }
 
