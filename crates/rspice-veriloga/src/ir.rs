@@ -2362,7 +2362,7 @@ impl DeviceIR {
 pub mod autodiff {
     use super::*;
     use crate::derivative_rules::{
-        Condition, Flat, Guard, Member, Relation, Selection, guard_snapshot,
+        Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
     };
     use crate::ir::arena::{rewrite, visit};
     use std::collections::{BTreeSet, HashMap, HashSet};
@@ -3396,6 +3396,19 @@ pub mod autodiff {
         })
     }
 
+    fn guard_expr(
+        arena: &ExprArena,
+        id: NodeId,
+        capture: impl Fn(NodeId) -> NodeId,
+    ) -> Option<GuardExpr<NodeId>> {
+        Some(match *arena.node(id) {
+            Node::Const(v @ (0.0 | 1.0)) => GuardExpr::Literal(v == 1.0),
+            Node::Unary(IrUnaryOp::Not, inner) => GuardExpr::Not(inner),
+            Node::Conditional(c, y, n) => GuardExpr::Branch(c, y, n),
+            _ => GuardExpr::Compare(comparison(arena, id, capture)?),
+        })
+    }
+
     /// Bind the untaken arm and subscript at the time of the assignment.
     /// Dynamic writes with an unknown index invalidate all candidate slots.
     fn record_selection(
@@ -3438,6 +3451,7 @@ pub mod autodiff {
         }
         let target = &variables[slot].name;
         let capture = |id| snapshot(arena, reads, id);
+        let boolean = |id| Guard::boolean(id, |v| guard_expr(arena, v, capture));
         let selection = match *arena.node(expr) {
             Node::Var(_) => {
                 let Some(def) = reaching(arena, reads, expr) else {
@@ -3459,7 +3473,7 @@ pub mod autodiff {
                             Node::Unary(IrUnaryOp::Not, inner) => Some(inner),
                             _ => None,
                         },
-                        |id| comparison(arena, id, capture),
+                        boolean,
                     ) =>
             {
                 selection
@@ -3471,19 +3485,9 @@ pub mod autodiff {
                 };
                 let guard = match reaching(arena, reads, guard) {
                     Some(Selection::Comparison(g)) => Condition::Compare(g),
-                    _ => comparison(arena, guard, |id| snapshot(arena, reads, id))
-                        .map_or(Condition::Test(guard), Condition::Compare),
+                    _ => boolean(guard).map_or(Condition::Test(guard), Condition::Compare),
                 };
-                let arm = |id| {
-                    let mut test = id;
-                    for _ in 0..2 {
-                        if let Node::Unary(IrUnaryOp::Not, inner) = *arena.node(test) {
-                            test = inner;
-                        }
-                    }
-                    comparison(arena, test, capture)
-                        .map_or(Condition::Test(capture(id)), Condition::Compare)
-                };
+                let arm = |id| boolean(id).map_or(Condition::Test(capture(id)), Condition::Compare);
                 Selection::guarded(
                     expr,
                     guard,
@@ -5190,6 +5194,27 @@ pub mod autodiff {
         visit_flat_path(arena, expr, Some(wrt), shadows, &mut budget)
     }
 
+    fn guard_chain(
+        arena: &ExprArena,
+        g: Guard<NodeId>,
+        yes: Condition<NodeId>,
+        no: Condition<NodeId>,
+    ) -> Option<Flat<NodeId>> {
+        g.chain(
+            yes,
+            no,
+            |id| guard_expr(arena, id, |v| v),
+            |id| guard_leaf(arena, id),
+        )
+    }
+
+    fn guard_leaf(arena: &ExprArena, id: NodeId) -> bool {
+        matches!(
+            arena.node(id),
+            Node::Voltage(..) | Node::Const(_) | Node::Param(_) | Node::BranchCurrent(_)
+        )
+    }
+
     fn selection_path(
         arena: &ExprArena,
         selection: Selection<NodeId>,
@@ -5200,6 +5225,8 @@ pub mod autodiff {
         let Ok(proof) = selection.try_path(
             wrt,
             budget,
+            |g, y, n| guard_chain(arena, g, y, n),
+            |id| guard_leaf(arena, id),
             |id, budget| Ok::<_, std::convert::Infallible>(stable_selector(arena, id, budget)),
             |id, axis, budget| Ok(visit_flat_path(arena, id, axis, shadows, budget)),
         );
@@ -5232,10 +5259,13 @@ pub mod autodiff {
                 };
                 Flat::extreme(op, l, r, visit(l), visit(r))
             }
-            Node::Conditional(cond, a, b) => match comparison(arena, cond, |id| id) {
-                Some(guard) => Flat::branch(guard, visit(a), visit(b)),
-                None => Flat::selected(cond, visit(cond), visit(a), visit(b)),
-            },
+            Node::Conditional(cond, a, b) => {
+                match Guard::boolean(cond, |id| guard_expr(arena, id, |v| v)) {
+                    Some(g) => guard_chain(arena, g, Condition::Test(a), Condition::Test(b))
+                        .unwrap_or_else(|| Flat::branch(g, visit(a), visit(b))),
+                    None => Flat::selected(cond, visit(cond), visit(a), visit(b)),
+                }
+            }
             Node::Binary(BinaryOp::And | BinaryOp::Or, a, b) => visit(a).both(visit(b)),
             Node::Binary(BinaryOp::Mul, a, b) => Flat::product(a, b, wrt, |id, dir| {
                 visit_flat_path(arena, id, dir, shadows, budget)

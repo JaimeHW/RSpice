@@ -35,6 +35,112 @@ pub(crate) struct Guard<T> {
     pub right: T,
 }
 
+/// Common view of Boolean syntax in the expression arena, HIR and SSA.
+pub(crate) enum GuardExpr<T> {
+    Not(T),
+    Compare(Guard<T>),
+    Branch(T, T, T),
+    Literal(bool),
+}
+
+impl<T: Copy> Guard<T> {
+    fn read(
+        mut id: T,
+        inspect: impl Fn(T) -> Option<GuardExpr<T>>,
+    ) -> Option<(GuardExpr<T>, bool)> {
+        let mut invert = false;
+        for _ in 0..PROOF_BUDGET {
+            match inspect(id)? {
+                GuardExpr::Not(inner) => {
+                    invert = !invert;
+                    id = inner;
+                }
+                expr => return Some((expr, invert)),
+            }
+        }
+        None
+    }
+
+    /// Account for both the !! introduced by lowering and user negations.
+    pub(crate) fn boolean(id: T, inspect: impl Fn(T) -> Option<GuardExpr<T>>) -> Option<Self> {
+        let (GuardExpr::Compare(g), invert) = Self::read(id, inspect)? else {
+            return None;
+        };
+        Some(if invert { g.negated() } else { g })
+    }
+
+    fn negated(mut self) -> Self {
+        self.relation = match self.relation {
+            Relation::Greater => Relation::Less,
+            Relation::Less => Relation::Greater,
+            Relation::Equal => Relation::Unequal,
+            Relation::Unequal => Relation::Equal,
+        };
+        self
+    }
+
+    /// At a tie in A, A && B is still locally false if B is strictly
+    /// false. Likewise for A || B and true. Only compare leaves that are
+    /// available on both paths. Never hoist an untaken expression.
+    pub(crate) fn chain(
+        self,
+        yes: Condition<T>,
+        no: Condition<T>,
+        inspect: impl Fn(T) -> Option<GuardExpr<T>>,
+        leaf: impl Fn(T) -> bool,
+    ) -> Option<Flat<T>> {
+        let boolean = |arm| match arm {
+            Condition::Test(id) => match inspect(id)? {
+                GuardExpr::Literal(v) => Some(v),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (first, mut skip, mut rest) = if let Some(v) = boolean(yes) {
+            (self, v, no)
+        } else {
+            (self.negated(), boolean(no)?, yes)
+        };
+        // A chain is stable if one test strictly short-circuits it, or
+        // every test strictly continues. Walk the nested tail only once.
+        let mut any = first.strict(true);
+        let mut all = first.strict(false);
+        for _ in 0..PROOF_BUDGET {
+            let (guard, tail) = match rest {
+                Condition::Compare(g) => (g, None),
+                Condition::Test(id) => {
+                    let (expr, invert) = Self::read(id, &inspect)?;
+                    skip ^= invert;
+                    match expr {
+                        GuardExpr::Branch(c, y, n) if matches!(inspect(y), Some(GuardExpr::Literal(v)) if v==skip) => {
+                            (Self::boolean(c, &inspect)?, Some(n))
+                        }
+                        GuardExpr::Compare(g) => (g, None),
+                        _ => return None,
+                    }
+                }
+            };
+            if !leaf(guard.left) || !leaf(guard.right) {
+                return None;
+            }
+            let Some(tail) = tail else {
+                return Some(
+                    any.either(guard.strict(skip))
+                        .either(all.both(guard.strict(!skip))),
+                );
+            };
+            any = any.either(guard.strict(true));
+            all = all.both(guard.strict(false));
+            rest = Condition::Test(tail);
+        }
+        None
+    }
+
+    fn strict(self, truth: bool) -> Flat<T> {
+        Flat::choice(self.relation, self.left, self.right, truth, !truth)
+    }
+}
+
 /// semantic::capture_guard emits single-assignment condition snapshots.
 /// Their saved truth values can be reused but still need a strict proof.
 pub(crate) fn guard_snapshot(name: &str) -> bool {
@@ -200,6 +306,8 @@ impl<T: Copy + Eq> Selection<T> {
         self,
         axis: Option<A>,
         budget: &mut usize,
+        chain: impl Fn(Guard<T>, Condition<T>, Condition<T>) -> Option<Flat<T>>,
+        leaf: impl Fn(T) -> bool,
         stable: impl Fn(T, &mut usize) -> Result<bool, E>,
         visit: impl Fn(T, Option<A>, &mut usize) -> Result<Flat<T>, E>,
     ) -> Result<Flat<T>, E> {
@@ -226,16 +334,22 @@ impl<T: Copy + Eq> Selection<T> {
                     return Ok(Flat::Never);
                 }
                 let short = operand(if skip { yes } else { no }, axis, budget)?;
+                let same = if short.unconditional() && leaf(second.left) && leaf(second.right) {
+                    second.strict(skip)
+                } else {
+                    Flat::Never
+                };
                 let right = Flat::branch(
                     second,
                     operand(yes, axis, budget)?,
                     operand(no, axis, budget)?,
                 );
-                if skip {
+                let proof = if skip {
                     Flat::branch(first, short, right)
                 } else {
                     Flat::branch(first, right, short)
-                }
+                };
+                proof.either(same)
             }
             Self::Product(a, b, clamps) => {
                 let mut proof = Flat::try_product(a, b, axis, |v, dir| operand(v, dir, budget))?;
@@ -261,7 +375,7 @@ impl<T: Copy + Eq> Selection<T> {
                 if !guard_ok(g, budget)? {
                     return Ok(Flat::Never);
                 }
-                Flat::branch(g, yes, no)
+                chain(g, y, n).unwrap_or_else(|| Flat::branch(g, yes, no))
             }
             Self::Extreme(op, a, b) if stable(a, budget)? && stable(b, budget)? => {
                 Flat::extreme(op, a, b, visit(a, axis, budget)?, visit(b, axis, budget)?)

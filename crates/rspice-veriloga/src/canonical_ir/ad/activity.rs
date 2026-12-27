@@ -4,7 +4,7 @@ use super::{
     BlockId, CfgBinaryOp, CfgBlock, CfgFunction, CfgInstruction, CfgTerminator, CfgUnaryOp,
     CfgValue, CfgValueKind, CfgValueType, ValueId, reverse_postorder,
 };
-use crate::derivative_rules::{Flat, Relation};
+use crate::derivative_rules::{Condition, Flat, Guard, GuardExpr, Relation};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
@@ -109,6 +109,16 @@ pub(super) struct Proof<'a> {
     pub lane: usize,
 }
 
+fn relation(op: CfgBinaryOp) -> Option<Relation> {
+    Some(match op {
+        CfgBinaryOp::Lt | CfgBinaryOp::Le => Relation::Less,
+        CfgBinaryOp::Gt | CfgBinaryOp::Ge => Relation::Greater,
+        CfgBinaryOp::Ne => Relation::Unequal,
+        CfgBinaryOp::Eq => Relation::Equal,
+        _ => return None,
+    })
+}
+
 impl Proof<'_> {
     pub(super) fn path(&mut self, input: ValueId, live: impl Fn(ValueId) -> bool) -> Flat<ValueId> {
         // SSA expressions can share operands. Bound the search even on
@@ -145,9 +155,48 @@ impl Proof<'_> {
         }
     }
 
+    fn guard_chain(&self, d: Diamond) -> Option<Flat<ValueId>> {
+        let source = self.source;
+        let inspect = |id| {
+            Some(match source.value(id).kind {
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Not,
+                    input,
+                } => GuardExpr::Not(input),
+                CfgValueKind::Binary { op, left, right } => GuardExpr::Compare(Guard {
+                    relation: relation(op)?,
+                    left,
+                    right,
+                }),
+                CfgValueKind::RealConstant(v @ (0.0 | 1.0)) => GuardExpr::Literal(v == 1.0),
+                CfgValueKind::BooleanConstant(v) => GuardExpr::Literal(v),
+                CfgValueKind::BlockParameter => {
+                    let d = self.choices.diamonds.get()?.get(&id)?;
+                    GuardExpr::Branch(d.condition, d.arms[0].1, d.arms[1].1)
+                }
+                _ => return None,
+            })
+        };
+        // Only terminals dominate both arms when the comparison was skipped.
+        Guard::boolean(d.condition, inspect)?.chain(
+            Condition::Test(d.arms[0].1),
+            Condition::Test(d.arms[1].1),
+            inspect,
+            |id| {
+                matches!(
+                    source.value(id).kind,
+                    CfgValueKind::RealConstant(_)
+                        | CfgValueKind::NodePotential(_)
+                        | CfgValueKind::Parameter(_)
+                        | CfgValueKind::BranchUnknownFlow(_)
+                )
+            },
+        )
+    }
+
     /// A short-circuit condition is itself a diamond. Its Boolean tangent
     /// is zero even at a tie, so derivative liveness cannot prove stability.
-    /// Check only the comparisons reached along the selected path.
+    /// Use the reached comparisons or prove both arms agree.
     fn stable_condition(&mut self, id: ValueId, budget: &mut usize) -> Flat<ValueId> {
         if *budget == 0 {
             return Flat::Never;
@@ -159,17 +208,9 @@ impl Proof<'_> {
                 op: CfgUnaryOp::Not,
                 input,
             } => self.stable_condition(input, budget),
-            CfgValueKind::Binary {
-                op:
-                    CfgBinaryOp::Lt
-                    | CfgBinaryOp::Le
-                    | CfgBinaryOp::Gt
-                    | CfgBinaryOp::Ge
-                    | CfgBinaryOp::Eq
-                    | CfgBinaryOp::Ne,
-                left,
-                right,
-            } => Flat::Unequal(left, right),
+            CfgValueKind::Binary { op, left, right } if relation(op).is_some() => {
+                Flat::Unequal(left, right)
+            }
             CfgValueKind::BlockParameter => {
                 let Some(&d) = self
                     .choices
@@ -179,6 +220,9 @@ impl Proof<'_> {
                 else {
                     return Flat::Never;
                 };
+                if let Some(proof) = self.guard_chain(d) {
+                    return proof;
+                }
                 let stable = self.stable_condition(d.condition, budget);
                 let yes = self.stable_condition(d.arms[0].1, budget);
                 let no = self.stable_condition(d.arms[1].1, budget);
@@ -348,12 +392,8 @@ impl Proof<'_> {
             let no = self.visit(b, live, budget, Some(d.arms[1].0));
             return stable.both(self.join(d, yes, no));
         };
-        let cmp = match op {
-            CfgBinaryOp::Lt | CfgBinaryOp::Le => Relation::Less,
-            CfgBinaryOp::Gt | CfgBinaryOp::Ge => Relation::Greater,
-            CfgBinaryOp::Ne => Relation::Unequal,
-            CfgBinaryOp::Eq => Relation::Equal,
-            _ => return Flat::Never,
+        let Some(cmp) = relation(op) else {
+            return Flat::Never;
         };
         // A literal index chooses a slot even on exact equality. Use the
         // runtime bounds/rounding operation, without suppressing a bad index.

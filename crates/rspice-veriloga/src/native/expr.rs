@@ -23,7 +23,7 @@ use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
 use crate::derivative_rules::{
-    Condition, Flat, Guard, Member, Relation, Selection, guard_snapshot,
+    Condition, Flat, Guard, GuardExpr, Member, Relation, Selection, guard_snapshot,
 };
 use crate::integer_runtime::{
     IntegerArithmeticOperation, IntegerBinaryOperation as RuntimeIntegerBinaryOperation,
@@ -835,6 +835,25 @@ impl<'a> NativeLoweringLimits<'a> {
         })
     }
 
+    fn guard_expr(
+        kind: &HirExprKind,
+        capture: impl Fn(ExprId) -> ExprId,
+    ) -> Option<GuardExpr<ExprId>> {
+        Some(match kind {
+            HirExprKind::Number {
+                value: v @ (0.0 | 1.0),
+                ..
+            } => GuardExpr::Literal(*v == 1.0),
+            HirExprKind::Unary { op, operand } if op == "Not" => GuardExpr::Not(*operand),
+            HirExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => GuardExpr::Branch(*condition, *then_expr, *else_expr),
+            _ => GuardExpr::Compare(Self::comparison(kind, capture)?),
+        })
+    }
+
     // Only use final definitions while lowering equations, never while
     // lowering earlier assignment statements. Key by the resolved slot so
     // a snapshot cannot accidentally use a later assignment to its name.
@@ -947,6 +966,7 @@ impl<'a> NativeLoweringLimits<'a> {
                 selections.remove(&slot);
                 continue;
             }
+            let boolean = |id| Guard::boolean(id, |v| Self::guard_expr(kind(v)?, snapshot));
             let selected = match kind(id) {
                 Some(HirExprKind::Conditional {
                     condition,
@@ -971,7 +991,7 @@ impl<'a> NativeLoweringLimits<'a> {
                             HirExprKind::Unary { op, operand } if op == "Not" => Some(*operand),
                             _ => None,
                         },
-                        |id| Self::comparison(kind(id)?, snapshot),
+                        boolean,
                     ) =>
                 {
                     selected
@@ -989,23 +1009,10 @@ impl<'a> NativeLoweringLimits<'a> {
                     };
                     let guard = match previous(guard) {
                         Some(Selection::Comparison(g)) => Condition::Compare(g),
-                        _ => kind(guard)
-                            .and_then(|kind| Self::comparison(kind, snapshot))
-                            .map_or(Condition::Test(guard), Condition::Compare),
+                        _ => boolean(guard).map_or(Condition::Test(guard), Condition::Compare),
                     };
-                    let arm = |id| {
-                        let mut test = id;
-                        for _ in 0..2 {
-                            if let Some(HirExprKind::Unary { op, operand }) = kind(test)
-                                && op == "Not"
-                            {
-                                test = *operand;
-                            }
-                        }
-                        kind(test)
-                            .and_then(|k| Self::comparison(k, snapshot))
-                            .map_or(Condition::Test(snapshot(id)), Condition::Compare)
-                    };
+                    let arm =
+                        |id| boolean(id).map_or(Condition::Test(snapshot(id)), Condition::Compare);
                     Selection::guarded(
                         id,
                         guard,
@@ -5174,6 +5181,34 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         })
     }
 
+    fn guard_expr(&self, id: ExprId) -> Option<GuardExpr<ExprId>> {
+        NativeLoweringLimits::guard_expr(&self.expression(id).ok()?.kind, |v| v)
+    }
+
+    fn guard_chain(
+        &self,
+        g: Guard<ExprId>,
+        yes: Condition<ExprId>,
+        no: Condition<ExprId>,
+    ) -> Option<Flat<ExprId>> {
+        g.chain(yes, no, |id| self.guard_expr(id), |id| self.guard_leaf(id))
+    }
+
+    fn guard_leaf(&self, id: ExprId) -> bool {
+        let Ok(expr) = self.expression(id) else {
+            return false;
+        };
+        match &expr.kind {
+            HirExprKind::Number { .. } => true,
+            HirExprKind::BranchAccess { kind, .. } => !is_flow_access(kind),
+            HirExprKind::Identifier { name } => matches!(
+                self.limits.identifier_slot(self.mir, name),
+                Some(NativeIdentifierSlot::Parameter(_))
+            ),
+            _ => false,
+        }
+    }
+
     fn visit_flat_path(
         &self,
         id: ExprId,
@@ -5215,18 +5250,22 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
                 condition,
                 then_expr,
                 else_expr,
-            } => Ok(
-                match NativeLoweringLimits::comparison(&self.expression(*condition)?.kind, |id| id)
-                {
-                    Some(guard) => Flat::branch(guard, visit(*then_expr)?, visit(*else_expr)?),
-                    None => Flat::selected(
-                        *condition,
-                        visit(*condition)?,
-                        visit(*then_expr)?,
-                        visit(*else_expr)?,
-                    ),
+            } => match Guard::boolean(*condition, |id| self.guard_expr(id)) {
+                Some(g) => match self.guard_chain(
+                    g,
+                    Condition::Test(*then_expr),
+                    Condition::Test(*else_expr),
+                ) {
+                    Some(flat) => Ok(flat),
+                    None => Ok(Flat::branch(g, visit(*then_expr)?, visit(*else_expr)?)),
                 },
-            ),
+                None => Ok(Flat::selected(
+                    *condition,
+                    visit(*condition)?,
+                    visit(*then_expr)?,
+                    visit(*else_expr)?,
+                )),
+            },
             HirExprKind::Binary { op, left, right } if matches!(op.as_str(), "And" | "Or") => {
                 Ok(visit(*left)?.both(visit(*right)?))
             }
@@ -5363,6 +5402,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         selected.try_path(
             axis,
             budget,
+            |g, y, n| self.guard_chain(g, y, n),
+            |id| self.guard_leaf(id),
             |id, budget| self.stable_selector(id, budget),
             |id, axis, budget| self.visit_flat_path(id, axis, budget),
         )

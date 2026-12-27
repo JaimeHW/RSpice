@@ -1190,6 +1190,39 @@ mod derivative_domains {
     }
 
     #[test]
+    fn a_strict_second_guard_can_mask_a_first_comparison_tie() {
+        for body in [
+            "t=0; if(V(a)>0 && V(y)>1)t=V(a);",
+            "t=0; if(V(a)>=0 && V(y)>=1)t=V(a);",
+            "t=0; if(V(a)>0 && V(y)>1 && V(y)>-1)t=V(a);",
+            "t=0; if(V(a)>0 && V(y)>-1 && V(y)>1)t=V(a);",
+            "t=0; if(V(a)>0 && (V(y)>1 && V(y)>-1))t=V(a);",
+            "t=(V(a)>0 && V(y)>1)?V(a):0;",
+            "t=(V(a)<=0 || V(y)<=1)?0:V(a);",
+            "t=(!(V(a)>0) || !(V(y)>1))?0:V(a);",
+        ] {
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                for read in ["sqrt(t)", "ddx(sqrt(t),V(a))"] {
+                    let source = format!(
+                        "module dut(a,y); inout a,y; electrical a,y; real t;
+                         analog begin {body} I(y)<+{read}*(V(y)-3); {extra} end endmodule"
+                    );
+                    let mut dev =
+                        DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                    check(&mut dev, 0., 0., 0., &source);
+                    dev.set_analysis_type(0);
+                    for y in [1., 2.] {
+                        assert!(
+                            dev.try_stamp(&[0., y], |_, _, _| {}, |_, _| {}).is_err(),
+                            "masked singularity at {y}: {source}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_short_circuit_skips_an_unreached_comparison_tie() {
         for guard in ["if(V(a)>0 && V(y)>0)", "if(V(a)>0) if(V(y)>0)"] {
             let source = format!(
