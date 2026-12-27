@@ -279,6 +279,30 @@ fn two_projects_in_one_process_cannot_both_hold_one_cellview() {
     );
 }
 
+/// A computer that has no name cannot tell its own locks from those of
+/// another with none, so it takes over no lock but keeps its own.
+#[test]
+fn a_computer_with_no_name_takes_over_no_lock() {
+    let scratch = Scratch::new("unnamed");
+    let schematic = amplifier_schematic();
+    let unnamed = |process| LibraryFileLock {
+        computer: String::new(),
+        ..lock("jsmith", process, "design.rspiceproj")
+    };
+    let theirs = unnamed(std::process::id().wrapping_add(1));
+    let mine = unnamed(std::process::id());
+    take_library_lock(&scratch.0, &schematic, &theirs, &|_| Some(true)).unwrap();
+    assert_eq!(
+        take_library_lock(&scratch.0, &schematic, &mine, &|_| Some(false)).unwrap(),
+        LockOutcome::HeldBy(theirs.clone())
+    );
+    assert_eq!(theirs.holder(), "jsmith");
+    assert_eq!(
+        take_library_lock(&scratch.0, &schematic, &theirs, &|_| Some(false)).unwrap(),
+        LockOutcome::AlreadyHeld
+    );
+}
+
 #[test]
 fn a_lock_left_by_a_process_gone_from_this_computer_is_taken_over() {
     let scratch = Scratch::new("takeover");

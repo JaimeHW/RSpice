@@ -42,7 +42,7 @@ impl OpenLeaseHolder {
     pub fn this_process(since_unix_ms: u64) -> Self {
         Self {
             user: current_user(),
-            machine: current_machine(),
+            machine: this_machine(),
             since_unix_ms,
         }
     }
@@ -102,13 +102,15 @@ fn current_user() -> String {
         .unwrap_or_default()
 }
 
+/// The name of this computer on its network; empty when it has none.
 #[cfg(windows)]
-fn current_machine() -> String {
+pub fn this_machine() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 
+/// The name of this computer on its network; empty when it has none.
 #[cfg(unix)]
-fn current_machine() -> String {
+pub fn this_machine() -> String {
     rustix::system::uname()
         .nodename()
         .to_string_lossy()

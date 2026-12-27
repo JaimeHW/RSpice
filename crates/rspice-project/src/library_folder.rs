@@ -379,7 +379,9 @@ pub fn take_library_lock(
             since_unix_ms: 0,
         }));
     };
-    if held.is_on(&lock.computer) && held.process == lock.process && held.project == lock.project {
+    if (&held.computer, held.process, &held.project)
+        == (&lock.computer, lock.process, &lock.project)
+    {
         return Ok(LockOutcome::AlreadyHeld);
     }
     if held.is_on(&lock.computer)

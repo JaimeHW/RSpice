@@ -282,8 +282,15 @@ fn first_set(names: &[&str], otherwise: &str) -> String {
 }
 
 /// The name a lock gives this computer.
+#[cfg(not(target_arch = "wasm32"))]
 fn this_computer() -> String {
-    first_set(&["COMPUTERNAME", "HOSTNAME"], "this computer")
+    rspice_output::durable_file::open_lease::this_machine()
+}
+
+/// A browser takes no lock, and does not know the computer it runs on.
+#[cfg(target_arch = "wasm32")]
+fn this_computer() -> String {
+    String::new()
 }
 
 /// Someone else's lock on `file`, as its folder holds it now: none when
