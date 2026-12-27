@@ -4073,7 +4073,7 @@ C1 n 0 2p\n\
             vec![(voltage.to_bits(), current.to_bits())],
         );
 
-        circuit.capacitors.capacitances[0] = 0.0;
+        circuit.capacitors.capacitances[0] = Value::INFINITY;
         states.push(CapacitorAcceptedState {
             voltage: 1.0,
             current: 2.0,
