@@ -765,72 +765,19 @@ impl Engine {
         overrides: &[(String, String, Value)],
         abort: &dyn AbortSignal,
     ) -> Result<usize, SimulationError> {
-        let mut applied = 0;
         for (index, (device_name, param_name, value)) in overrides.iter().enumerate() {
             if index.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            if device_name.contains(':') {
-                // A device inside a subcircuit instance (`X1:MP`) is set in a
-                // specialized copy of its definition, as a hierarchical
-                // `.STEP` sets it.
-                let element = Self::resolve_hierarchical_step_element(netlist, device_name)?;
-                let canonical_parameter =
-                    Self::canonical_device_parameter(&element.kind, Some(param_name));
-                Self::apply_hierarchical_device_step_value(
-                    netlist,
-                    device_name,
-                    Some(&canonical_parameter),
-                    *value,
-                )?;
-                netlist.retain_device_parameter(
-                    (
-                        device_name.to_ascii_uppercase(),
-                        canonical_parameter.to_ascii_uppercase(),
-                    ),
-                    *value,
-                );
-                applied += 1;
-                continue;
-            }
-            let Some(index) = netlist
-                .elements
-                .iter()
-                .position(|element| element.name.eq_ignore_ascii_case(device_name))
-            else {
-                // A Xyce `.DC DMOD:IS` sweep sets a top-level model card's
-                // parameter; the overlay keeps it through source replay.
-                let model = netlist
-                    .models
-                    .iter_mut()
-                    .find(|model| model.name.eq_ignore_ascii_case(device_name))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            ".STEP DATA target '{}:{}' not found in netlist",
-                            device_name, param_name
-                        ))
-                    })?;
-                Self::apply_model_step_value(model, param_name, *value);
-                let key = (
-                    model.name.to_ascii_uppercase(),
-                    param_name.to_ascii_uppercase(),
-                );
-                netlist.retain_model_parameter(key, *value);
-                applied += 1;
-                continue;
-            };
-            let element = &mut netlist.elements[index];
-            let canonical_parameter =
-                Self::canonical_device_parameter(&element.kind, Some(param_name));
-            Self::apply_device_step_value(element, Some(&canonical_parameter), *value)?;
-            let key = (
-                element.name.to_ascii_uppercase(),
-                canonical_parameter.to_ascii_uppercase(),
-            );
-            netlist.retain_device_parameter(key, *value);
-            applied += 1;
+            Self::apply_step_target(
+                netlist,
+                crate::netlist::StepTarget::Device,
+                device_name,
+                Some(param_name),
+                *value,
+            )?;
         }
-        Ok(applied)
+        Ok(overrides.len())
     }
 
     pub(super) fn reapply_ast_overlay_with_abort(

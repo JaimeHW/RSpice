@@ -590,13 +590,6 @@ impl Engine {
             }
             Self::apply_ast_step_value_in_place(&mut netlist, step, value)?;
         }
-        if steps
-            .iter()
-            .any(|step| matches!(step.target, StepTarget::Device | StepTarget::Model))
-        {
-            Self::mark_ast_stepped_netlist(&mut netlist);
-        }
-
         Ok((step_values, netlist))
     }
 
@@ -1125,40 +1118,53 @@ impl Engine {
                     abort,
                 )?;
                 Self::apply_ast_step_value_in_place(&mut stepped, step_cmd, value)?;
-                Self::mark_ast_stepped_netlist(&mut stepped);
                 Ok((stepped, 1))
             }
             StepTarget::Temp => self.step_temperature_run_netlist(netlist, value, run_index, abort),
         }
     }
 
+    // An inner sweep must be able to replay all the other expressions from
+    // the source. Retain the outer assignment in the same overlay as .DC
+    // and alter, so it is reapplied after each such replay.
     fn apply_ast_step_value_in_place(
         netlist: &mut Netlist,
         step_cmd: &StepCommand,
         value: Value,
     ) -> Result<(), SimulationError> {
-        match step_cmd.target {
-            StepTarget::Device if step_cmd.name.contains(':') => {
-                Self::apply_hierarchical_device_step_value(
-                    netlist,
-                    &step_cmd.name,
-                    step_cmd.param_name.as_deref(),
-                    value,
-                )
+        Self::apply_step_target(
+            netlist,
+            step_cmd.target,
+            &step_cmd.name,
+            step_cmd.param_name.as_deref(),
+            value,
+        )
+    }
+
+    pub(super) fn apply_step_target(
+        netlist: &mut Netlist,
+        target: StepTarget,
+        name: &str,
+        param_name: Option<&str>,
+        value: Value,
+    ) -> Result<(), SimulationError> {
+        let model = match target {
+            StepTarget::Device if name.contains(':') => {
+                let element = Self::resolve_hierarchical_step_element(netlist, name)?;
+                let parameter = Self::canonical_device_parameter(&element.kind, param_name);
+                Self::apply_hierarchical_device_step_value(netlist, name, Some(&parameter), value)?;
+                netlist.retain_device_parameter((name.to_ascii_uppercase(), parameter), value);
+                return Ok(());
             }
             StepTarget::Device => {
-                match Self::resolve_device_or_model_step_target(
-                    netlist,
-                    &step_cmd.name,
-                    step_cmd.param_name.as_deref(),
-                )? {
+                match Self::resolve_device_or_model_step_target(netlist, name, param_name)? {
                     DeviceStepResolution::Device(device_idx) => {
                         // An electronic load's setpoint is the private source
                         // that carries its value and waveform.
                         let device_idx = match netlist.elements.get(device_idx) {
                             Some(element)
                                 if matches!(element.kind, ElementKind::ElectronicLoad { .. })
-                                    && step_cmd.param_name.as_deref().is_none_or(|name| {
+                                    && param_name.is_none_or(|name| {
                                         name.eq_ignore_ascii_case("DC")
                                             || name.eq_ignore_ascii_case("VALUE")
                                     }) =>
@@ -1175,42 +1181,36 @@ impl Engine {
                         let element = netlist.elements.get_mut(device_idx).ok_or_else(|| {
                             SimulationError::Circuit("Internal step device index error".to_string())
                         })?;
-                        Self::apply_device_step_value(
-                            element,
-                            step_cmd.param_name.as_deref(),
-                            value,
-                        )
+                        Self::apply_device_step_value(element, param_name, value)?;
+                        let key = (
+                            element.name.to_ascii_uppercase(),
+                            Self::canonical_device_parameter(&element.kind, param_name),
+                        );
+                        netlist.retain_device_parameter(key, value);
+                        return Ok(());
                     }
-                    DeviceStepResolution::Model(model_idx) => {
-                        let param_name = step_cmd.param_name.as_deref().ok_or_else(|| {
-                            SimulationError::Circuit(format!(
-                                ".STEP MODEL {} requires an explicit parameter name",
-                                step_cmd.name
-                            ))
-                        })?;
-                        let model = netlist.models.get_mut(model_idx).ok_or_else(|| {
-                            SimulationError::Circuit("Internal step model index error".to_string())
-                        })?;
-                        Self::apply_model_step_value(model, param_name, value);
-                        Ok(())
-                    }
+                    DeviceStepResolution::Model(index) => &mut netlist.models[index],
                 }
             }
-            StepTarget::Model => {
-                let param_name = step_cmd.param_name.as_deref().ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        ".STEP MODEL {} requires an explicit parameter name",
-                        step_cmd.name
-                    ))
-                })?;
-                let model = Self::find_step_model_mut(netlist, &step_cmd.name)?;
-                Self::apply_model_step_value(model, param_name, value);
-                Ok(())
+            StepTarget::Model => Self::find_step_model_mut(netlist, name)?,
+            StepTarget::Param | StepTarget::Temp => {
+                return Err(SimulationError::Circuit(
+                    "Internal non-AST .STEP binding reached AST materialization".to_string(),
+                ));
             }
-            StepTarget::Param | StepTarget::Temp => Err(SimulationError::Circuit(
-                "Internal non-AST .STEP binding reached AST materialization".to_string(),
-            )),
-        }
+        };
+        let param_name = param_name.ok_or_else(|| {
+            SimulationError::Circuit(format!(
+                ".STEP MODEL {name} requires an explicit parameter name"
+            ))
+        })?;
+        Self::apply_model_step_value(model, param_name, value);
+        let key = (
+            model.name.to_ascii_uppercase(),
+            param_name.to_ascii_uppercase(),
+        );
+        netlist.retain_model_parameter(key, value);
+        Ok(())
     }
 
     pub(super) fn step_temperature_netlist(
@@ -1479,11 +1479,6 @@ impl Engine {
         } else {
             model.params.push((param_upper, value));
         }
-    }
-
-    fn mark_ast_stepped_netlist(netlist: &mut Netlist) {
-        netlist.source_text = None;
-        netlist.source_path = None;
     }
 
     /// A sweep that names a device value SETS THE DEVICE'S VALUE.
@@ -3208,6 +3203,53 @@ I1 out 0 DC 0 SIN(0 1 1k 0 0 0)
     }
 
     #[test]
+    fn device_and_model_steps_keep_inner_dc_parameters_live() {
+        let engine = Engine::default();
+        for (element, target) in [
+            ("R1 in out 33", "R1"),
+            (
+                "R1 in out rm L=1u W=1u\n.model rm R(RSH=33)",
+                "model rm RSH",
+            ),
+            ("R1 in out rm L=1u W=1u\n.model rm R(RSH=33)", "rm:RSH"),
+            (
+                "X1 in out cell\n.subckt cell a b\nR1 a b 33\n.ends",
+                "X1:R1:R",
+            ),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "Nested sweep\n.param p=0.1\nV1 in 0 {{p}}\n{element}\nR2 out 0 1k\n\
+                 .step {target} list 1k 2k\n.dc p 1 3 1\n.end"
+            ))
+            .unwrap();
+            let steps = step_commands(&deck);
+            let plan = engine
+                .plan_step_commands_with_abort(&deck, &steps, plan_limits(2), &NoAbort)
+                .unwrap();
+            let single = engine
+                .step_netlists_for_command(&deck, &steps[0], &[1000., 2000.])
+                .unwrap();
+            for (index, (r, single)) in single.iter().enumerate() {
+                let run = engine
+                    .materialize_step_run_with_abort(&plan, index, &NoAbort)
+                    .unwrap();
+                for point in [single, run.netlist()] {
+                    let sweep = engine.run_dc_sweep(point, "p", 1., 3., 1.).unwrap();
+                    assert_eq!(sweep.len(), 3);
+                    for (p, solved) in sweep {
+                        let observed = solved.try_voltage_named("out").unwrap();
+                        let expected = p * 1000. / (r + 1000.);
+                        assert!(
+                            (observed - expected).abs() < 1e-10,
+                            "{target}={r}, p={p}: {observed} != {expected}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hierarchical_device_step_specializes_only_the_qualified_instance_path() {
         let netlist = Netlist::parse(
             "\
@@ -3254,7 +3296,15 @@ XINNER p LEAF
         };
         assert_eq!(resistance("XTOPA.XINNER.RLOCAL"), 2.0e3);
         assert_eq!(resistance("XTOPB.XINNER.RLOCAL"), 1.0e3);
-        assert!(stepped[0].1.source_text.is_none());
+        assert_eq!(stepped[0].1.source_text, netlist.source_text);
+        assert_eq!(
+            stepped[0]
+                .1
+                .ast_overlay()
+                .device_parameters
+                .get(&("XTOPA:XINNER:RLOCAL".into(), "R".into())),
+            Some(&2.0e3)
+        );
     }
 
     #[test]
