@@ -108,3 +108,67 @@ fn reject_bad_query_arguments_and_verilog_mode() {
             .is_err()
     );
 }
+
+#[test]
+fn dimensions_count_unpacked_then_packed_and_retain_direction() {
+    let source = r#"module m;
+        logic [3:0] array[3:-1][2];
+        logic [0:0] singleton;
+        logic scalar;
+        int atom;
+        logic [14:0] q;
+        localparam int FIRST=$left(array);
+        localparam int LAST=$right(array);
+        localparam int SIZE=$size(array,2);
+        localparam int RANK=$dimensions(array);
+        initial q={
+            FIRST===3, LAST===-1, SIZE===2, RANK===3,
+            $low(array)===-1, $high(array)===3, $increment(array)===1,
+            $dimensions(array[2])===2, $unpacked_dimensions(array)===2,
+            $increment(array,2)===-1, $size(array,3)===4,
+            $dimensions(scalar)===0, $dimensions(singleton)===1,
+            $increment(singleton)===1, $left(atom)===31
+        };
+    endmodule"#;
+    assert_eq!(execute(source, ["q"]), ["111111111111111"]);
+}
+
+#[test]
+fn dimensions_inspect_builtins_typedefs_and_packed_rows_before_flattening() {
+    let source = r#"module m;
+        typedef logic signed [2:7] word_t;
+        typedef int int_t;
+        localparam int TYPE_BITS=$bits(word_t);
+        localparam int ROWS=$size(logic [4:1][7:2]);
+        logic [1:3][7:2] matrix;
+        logic [13:0] q;
+        initial q={
+            TYPE_BITS===6, ROWS===4, $bits(int_t)===32,
+            $dimensions(matrix)===2, $left(matrix)===1, $right(matrix)===3,
+            $left(matrix,2)===7, $right(matrix,2)===2, $size(matrix,2)===6,
+            $left(word_t)===2, $increment(word_t)===-1, $high(word_t)===7,
+            $dimensions(logic)===0, $size(shortint)===16
+        };
+    endmodule"#;
+    assert_eq!(execute(source, ["q"]), ["11111111111111"]);
+}
+
+#[test]
+fn dynamic_dimensions_evaluate_only_the_index_and_return_x_out_of_range() {
+    let source = r#"module m;
+        logic [4:0] words[1:3];
+        logic [7:0] calls;
+        logic [6:0] q;
+        logic [64:0] dim;
+        function automatic [3:0] probe(input [3:0] v);
+            begin calls=calls+1; probe=v; end
+        endfunction
+        initial begin
+            calls=0;
+            dim=65'h10000000000000001;
+            q = {$size(words,probe(2))===5, $dimensions(words[probe(1)])===1,
+                $left(words,dim)===32'bx, $left(words,0)===32'bx, $left(words,3)===32'bx,
+                $left(words,1'bx)===32'bx, $size(words,probe(1))===3};
+        end endmodule"#;
+    assert_eq!(execute(source, ["q", "calls"]), ["1111111", "00000010"]);
+}

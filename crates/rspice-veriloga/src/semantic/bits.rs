@@ -1,4 +1,4 @@
-//! Static object declarations visible to `$bits` during specialization.
+//! Static object declarations visible to type queries during specialization.
 //! This scope has no initial values, drivers or runtime storage.
 use crate::ast::*;
 use smol_str::SmolStr;
@@ -27,6 +27,29 @@ impl ObjectTypes {
             return Self::default();
         }
         let mut types = HashMap::new();
+        // Packed rows are a single vector in signal storage. Preserve each
+        // declared range for dimension queries, including after specialization.
+        let mut rows = HashMap::new();
+        let original = module
+            .generate_template
+            .as_ref()
+            .map_or(module, |t| &t.module);
+        if !original.packed_rows.is_empty() {
+            let nets = original.digital_nets.iter().map(|d| (&d.items, &d.range));
+            let vars = original
+                .digital_variables
+                .iter()
+                .map(|d| (&d.items, &d.range));
+            for (items, outer) in nets.chain(vars) {
+                for item in items {
+                    if let (Some(outer), Some(inner)) =
+                        (outer, original.packed_rows.get(&item.name))
+                    {
+                        rows.insert(&item.name, [outer, inner]);
+                    }
+                }
+            }
+        }
         let mut add = |name: &SmolStr,
                        range: Option<&VectorRange>,
                        dims: &[ArrayDimension],
@@ -34,11 +57,10 @@ impl ObjectTypes {
                        signed,
                        real,
                        span| {
-            let packed = range
-                .into_iter()
-                .chain(module.packed_rows.get(name))
-                .cloned()
-                .collect();
+            let packed = match rows.get(name) {
+                Some([outer, inner]) => vec![(*outer).clone(), (*inner).clone()],
+                None => range.into_iter().cloned().collect(),
+            };
             types.insert(
                 name.clone(),
                 Object {
@@ -51,6 +73,19 @@ impl ObjectTypes {
                 },
             );
         };
+        if let Some(types) = &module.sv_types {
+            for (name, data) in &types.aliases {
+                add(
+                    name,
+                    data.range.as_ref(),
+                    &[],
+                    1,
+                    data.signedness.is_signed(),
+                    false,
+                    module.span,
+                );
+            }
+        }
         for port in &module.port_declarations {
             let real = matches!(
                 port.net_type,

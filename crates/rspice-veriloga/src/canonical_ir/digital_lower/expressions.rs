@@ -8,7 +8,7 @@ mod membership;
 
 use super::super::digital_value::{BitQuery, DigitalMathFunction, DigitalPureFunction};
 use super::*;
-use crate::ast::{DigitalExpr, IntegralCastTarget, PackedSelect};
+use crate::ast::{ArrayQuery, DigitalExpr, IntegralCastTarget, PackedSelect};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Shape {
@@ -506,6 +506,7 @@ fn system_function_shape(
         }
         // The static `$bits` query and driver array `$size` return integers.
         "$rtoi" | "$clog2" | "$size" | "$bits" | crate::ast::BITS_TYPE => integer(true),
+        name if ArrayQuery::from_name(name).is_some() => integer(true),
         "$countones" | "$countbits" => integer(true),
         "$isunknown" | "$onehot" | "$onehot0" => Shape {
             width: 1,
@@ -566,6 +567,7 @@ enum Work<'a> {
     Expression(BlockId, &'a Expression, Mode),
     Apply(BlockId, Operation),
     BitQuery(BlockId, BitQuery, usize),
+    Dimension(BlockId, &'a crate::ast::SystemFunction, ArrayQuery),
     Elements(BlockId, &'a [ArrayLiteralElement], u32),
     Element(BlockId, &'a ArrayLiteralElement),
     Concat(BlockId, usize, u32),
@@ -631,6 +633,18 @@ pub(super) fn lower_prepared(
             Work::Apply(block, operation) => {
                 let value = apply(lowerer, block, operation, &mut values);
                 values.push(value);
+                continue;
+            }
+            Work::Dimension(block, call, query) => {
+                let index = values.pop().expect("dimension expression");
+                values.push(bits::lower_dimensions(
+                    lowerer,
+                    shapes,
+                    block,
+                    call,
+                    query,
+                    Some(index),
+                ));
                 continue;
             }
             Work::BitQuery(block, query, start) => {
@@ -1241,6 +1255,21 @@ pub(super) fn lower_prepared(
                     CfgValueType::FourState { width: 32 },
                     CfgValueKind::DigitalResolverDriverCount,
                 ));
+            }
+            Expression::SystemFunction(call) if ArrayQuery::from_name(&call.name).is_some() => {
+                let query = ArrayQuery::from_name(&call.name).expect("matched dimension query");
+                if let Some(dimension) = call.args.get(1) {
+                    pending.push(Work::Dimension(block, call, query));
+                    pending.push(Work::Expression(
+                        block,
+                        dimension,
+                        Mode::Bits(Context::SELF_DETERMINED),
+                    ));
+                } else {
+                    values.push(bits::lower_dimensions(
+                        lowerer, shapes, block, call, query, None,
+                    ));
+                }
             }
             // The whole array has no value of its own: section 6.6.7 gives
             // the function the driver values to read, not an array to pass

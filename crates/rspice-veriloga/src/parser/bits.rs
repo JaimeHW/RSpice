@@ -1,14 +1,18 @@
-//! IEEE 1800-2017 20.6.2. A type argument has no value expression.
+//! IEEE 1800-2017 20.6.2 and 20.7. A type argument has no value expression.
 //! Keep parameterized packed dimensions until instance specialization.
 use super::*;
 
 impl Parser<'_> {
-    pub(super) fn parse_bits(&mut self, start: Span) -> Result<Expression, ParseError> {
+    pub(super) fn parse_type_query(
+        &mut self,
+        name: SmolStr,
+        start: Span,
+    ) -> Result<Expression, ParseError> {
         if self.language != SourceLanguage::SystemVerilog {
             return Err(ParseError::new(
                 ParseErrorKind::UnsupportedConstruct {
                     context: "SystemVerilog array query".into(),
-                    found: "$bits".into(),
+                    found: name.to_string(),
                 },
                 start,
             ));
@@ -31,12 +35,15 @@ impl Parser<'_> {
             .tokens
             .get(after + usize::from(signing))
             .is_some_and(|t| t.kind == TokenKind::CastQuote);
-        let (name, args) = if let Some(width) = width.filter(|_| !cast) {
+        let query = ArrayQuery::from_name(&name);
+        let operand = if let Some(width) = width.filter(|_| !cast) {
+            let real = self.current().kind == TokenKind::Real;
+            let span = self.current().span;
             self.advance();
             if signing {
                 self.advance();
             }
-            if width != 1 || !self.check(TokenKind::LBracket) {
+            if query.is_none() && (width != 1 || !self.check(TokenKind::LBracket)) {
                 let end = self.expect(TokenKind::RParen)?.span;
                 return Ok(Expression::Number(NumberLit {
                     raw: width.to_string().into(),
@@ -45,16 +52,41 @@ impl Parser<'_> {
                 }));
             }
             let mut bounds = Vec::new();
-            while let Some(range) = self.parse_optional_vector_range()? {
-                bounds.extend([range.msb, range.lsb]);
+            if width == 1 {
+                while let Some(range) = self.parse_optional_vector_range()? {
+                    bounds.extend([range.msb, range.lsb]);
+                }
+            } else if !real {
+                bounds.extend([width - 1, 0].map(|n| {
+                    Expression::Number(NumberLit {
+                        value: f64::from(n),
+                        raw: n.to_string().into(),
+                        span,
+                    })
+                }));
             }
-            (BITS_TYPE, bounds)
+            let mut ty = SystemFunction {
+                name: BITS_TYPE.into(),
+                args: bounds,
+                span: span.extend(self.previous_span()),
+            };
+            if query.is_none() {
+                let end = self.expect(TokenKind::RParen)?.span;
+                ty.span = start.extend(end);
+                return Ok(Expression::SystemFunction(ty));
+            }
+            Expression::SystemFunction(ty)
         } else {
-            ("$bits", vec![self.parse_expression()?])
+            self.parse_expression()?
         };
+        let mut args = vec![operand];
+        if query.is_some_and(ArrayQuery::accepts_dimension) && self.check(TokenKind::Comma) {
+            self.advance();
+            args.push(self.parse_expression()?);
+        }
         let end = self.expect(TokenKind::RParen)?.span;
         Ok(Expression::SystemFunction(SystemFunction {
-            name: name.into(),
+            name,
             args,
             span: start.extend(end),
         }))

@@ -846,6 +846,8 @@ pub struct SemanticAnalyzer {
     /// The module's tasks and functions by name, while its digital content
     /// is analyzed (IEEE 1364-2005 section 10).
     digital_routines: HashMap<SmolStr, digital_routines::RoutineSignature>,
+    /// Typedefs in the module being analyzed. Keep their defining scope.
+    sv_types: Option<std::sync::Arc<crate::ast::SvTypes>>,
     /// The module's digital functions, which a parameter may call as
     /// constant functions (IEEE 1364-2005 section 10.4.5) before its digital
     /// content is analyzed.
@@ -951,6 +953,7 @@ impl SemanticAnalyzer {
             warnings: Vec::new(),
             digital_scopes: Vec::new(),
             digital_routines: HashMap::new(),
+            sv_types: None,
             module_language: SourceLanguage::default(),
             digital_function_names: HashSet::new(),
             digital_scope_names: HashSet::new(),
@@ -14322,7 +14325,7 @@ impl SemanticAnalyzer {
             crate::ast::visit_expression_while(default, &mut |expression| {
                 // The digital type environment checks object names in a
                 // `$bits` operand, including nested arithmetic and casts.
-                if matches!(expression, Expression::SystemFunction(f) if f.name == "$bits") {
+                if matches!(expression, Expression::SystemFunction(f) if f.is_object_query()) {
                     return false;
                 }
                 if let Expression::Identifier(identifier) = expression

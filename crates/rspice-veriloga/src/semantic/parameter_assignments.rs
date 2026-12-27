@@ -3,8 +3,7 @@ use super::*;
 use crate::canonical_ir::digital_lower::ParameterAssignment;
 
 fn is_bits_query(expr: &Expression) -> bool {
-    matches!(expr, Expression::SystemFunction(call)
-        if matches!(call.name.as_str(), "$bits" | crate::ast::BITS_TYPE))
+    matches!(expr, Expression::SystemFunction(call) if call.is_object_query())
 }
 
 pub(super) struct ParameterAssignments {

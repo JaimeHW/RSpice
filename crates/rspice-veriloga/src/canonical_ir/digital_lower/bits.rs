@@ -1,4 +1,4 @@
-//! SystemVerilog fixed-size `$bits` queries. Elaboration resolves object
+//! SystemVerilog fixed-size type queries. Elaboration resolves object
 //! dimensions, while operators use the same self-determined shape as a
 //! process expression. No operand is evaluated or added to sensitivity.
 use super::expressions::{Shape, Shapes};
@@ -7,9 +7,13 @@ use crate::ast::{BITS_TYPE, DigitalExpr, SystemFunction};
 use crate::numeric_literal::NumericLiteralValue::Integer;
 use crate::semantic::bits::Object;
 
+mod dimensions;
+pub(super) use dimensions::lower as lower_dimensions;
+
 pub(super) struct Layout {
     element: Shape,
-    dimensions: Vec<u32>,
+    packed: Vec<VectorBounds>,
+    dimensions: Vec<VectorBounds>,
 }
 
 fn extent(left: i64, right: i64) -> Option<u32> {
@@ -34,8 +38,18 @@ impl Object {
             _ => None,
         };
         let mut width = self.width;
+        let mut packed = Vec::with_capacity(self.packed.len());
+        if width > 1 && !self.real {
+            packed.push(VectorBounds {
+                msb: i64::from(width) - 1,
+                lsb: 0,
+            });
+        }
         for range in &self.packed {
-            width = width.checked_mul(extent(bound(&range.msb)?, bound(&range.lsb)?)?)?;
+            let msb = bound(&range.msb)?;
+            let lsb = bound(&range.lsb)?;
+            width = width.checked_mul(extent(msb, lsb)?)?;
+            packed.push(VectorBounds { msb, lsb });
             if width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
                 return None;
             }
@@ -43,11 +57,14 @@ impl Object {
         let mut dimensions = Vec::with_capacity(self.unpacked.len());
         for dimension in &self.unpacked {
             let end = bound(&dimension.end)?;
-            dimensions.push(if dimension.by_size {
-                u32::try_from(end).ok().filter(|n| *n > 0)?
+            let (msb, lsb) = if dimension.by_size {
+                u32::try_from(end).ok().filter(|n| *n > 0)?;
+                (0, end - 1)
             } else {
-                extent(bound(&dimension.start)?, end)?
-            });
+                (bound(&dimension.start)?, end)
+            };
+            extent(msb, lsb)?;
+            dimensions.push(VectorBounds { msb, lsb });
         }
         Some(Layout {
             element: Shape {
@@ -55,6 +72,7 @@ impl Object {
                 signed: self.signed,
                 real: self.real,
             },
+            packed,
             dimensions,
         })
     }
@@ -188,7 +206,9 @@ fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -
     if !valid_operand(lowerer, shapes, operand) {
         return None;
     }
-    let shape = shapes.get(operand);
+    // A typedef has no executable signal slot. Its bound declaration
+    // supplies the same shape in live code as during specialization.
+    let shape = declared_shape(lowerer, operand).unwrap_or_else(|| shapes.get(operand));
     let mut width = if shape.real { 64 } else { shape.width };
     if let Some((name, consumed)) = object(operand) {
         if consumed == 0
@@ -202,8 +222,8 @@ fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -
         } else if lowerer.lookup_local(name).is_none()
             && let Some(layout) = lowerer.constants.layouts.get(name)
         {
-            for &length in layout.dimensions.iter().skip(consumed) {
-                width = width.checked_mul(length)?;
+            for dim in layout.dimensions.iter().skip(consumed) {
+                width = width.checked_mul(extent(dim.msb, dim.lsb)?)?;
             }
         }
     }

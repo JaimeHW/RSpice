@@ -487,7 +487,7 @@ pub struct Module {
     /// Inner packed ranges of module-scope two-dimensional digital
     /// declarations. The outer range remains on the net or reg.
     pub(crate) packed_rows: std::collections::HashMap<SmolStr, VectorRange>,
-    /// Only modules with a `$bits` query need object types in their constant scope.
+    /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
     /// Provider data carried through generate expansion and instance specialization.
     pub(crate) noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
@@ -872,6 +872,9 @@ pub(crate) const PACKED_ROW_INDEX: &str = "$rspice packed row index";
 
 /// Packed type bounds of a `$bits` query, paired in declaration order.
 pub(crate) const BITS_TYPE: &str = "$rspice bits type";
+
+mod array_query;
+pub(crate) use array_query::ArrayQuery;
 
 /// An authored path. Scope selectors are distinct from terminal vector/array selectors.
 #[derive(Debug, Clone)]

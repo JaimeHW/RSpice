@@ -891,6 +891,7 @@ impl SystemFunction {
             crate::ast::BITS_TYPE => Some(self.args.len()),
             "$countbits" => Some(self.args.len().max(2)),
             "$onehot" | "$onehot0" | "$isunknown" | "$countones" => Some(1),
+            name if crate::ast::ArrayQuery::from_name(name).is_some() => Some(self.args.len()),
             crate::ast::PACKED_ROW_INDEX
             | "$bits"
             | "$signed"
@@ -912,6 +913,7 @@ impl SemanticAnalyzer {
     /// branch is caught, and so a digital expression can read an analog
     /// `integer` or `real`.
     pub(super) fn analyze_digital(&mut self, module: &Module, analyzed: &mut AnalyzedModule) {
+        self.sv_types = module.sv_types.clone();
         self.digital_has_sdf = false;
         analyzed.digital.time_scale = module.time_scale;
         analyzed.digital.compilation_precision = module.compilation_precision;
@@ -4309,10 +4311,17 @@ impl SemanticAnalyzer {
                     call.span,
                 );
             }
-            for argument in &call.args {
+            for (position, argument) in call.args.iter().enumerate() {
                 // A fixed subarray is a valid type argument even where an
                 // ordinary expression would require a single element.
-                if name == "$bits"
+                let object = position == 0 && call.is_object_query();
+                if object
+                    && let Expression::Identifier(id) = argument
+                    && self.sv_types.as_ref().is_some_and(|types| types.aliases.contains_key(&id.name))
+                {
+                    continue;
+                }
+                if object
                     && let Expression::ArrayAccess(access) = argument
                     && self.unpacked_rank(&access.array, signals, index) > 1
                 {

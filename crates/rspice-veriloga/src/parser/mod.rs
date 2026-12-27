@@ -1012,7 +1012,10 @@ impl<'a> Parser<'a> {
         if module.language == SourceLanguage::SystemVerilog {
             module.identifier_uses = self.identifier_uses(first_token);
             module.queries_bits = self.tokens[first_token..self.pos].iter().any(|token| {
-                token.kind == TokenKind::SystemIdentifier && token.text.as_deref() == Some("$bits")
+                token.kind == TokenKind::SystemIdentifier
+                    && token.text.as_deref().is_some_and(|name| {
+                        name == "$bits" || ArrayQuery::from_name(name).is_some()
+                    })
             });
         }
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
@@ -4514,8 +4517,8 @@ impl<'a> Parser<'a> {
             TokenKind::SystemIdentifier if !self.is_root_reference() => {
                 let name: SmolStr = self.current().text.clone().unwrap_or_default().into();
                 self.advance();
-                if name == "$bits" {
-                    return self.parse_bits(start);
+                if name == "$bits" || ArrayQuery::from_name(&name).is_some() {
+                    return self.parse_type_query(name, start);
                 }
                 if self.language != SourceLanguage::SystemVerilog
                     && crate::canonical_ir::digital_value::BitQuery::from_name(&name).is_some()
