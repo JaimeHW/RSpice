@@ -505,6 +505,64 @@ fn deleting_an_unused_cell_or_library_keeps_every_run() {
     remove(&path);
 }
 
+/// Closing the project before its latest run was written to its file
+/// writes the run first: by Close project, by safe mode, and by a start
+/// that opens no project. The file and the folder beside it hold every run.
+#[test]
+fn closing_the_project_at_once_after_a_run_keeps_every_run() {
+    use rspice_app_state::state::write_policy::LocalSafeModeOptions;
+    use rspice_app_state::workbench::preferences::ChoicePreference;
+
+    type Leave = fn(&mut User);
+    let ways: [(&str, Leave); 3] = [
+        ("close", |user| {
+            user.app
+                .execute_command_key(ProjectCommand::CloseProject.key());
+        }),
+        ("safe-mode", |user| {
+            crate::workbench::session::project_transactions::start_local_safe_mode(
+                &mut user.app.state,
+                LocalSafeModeOptions {
+                    isolate_prior_documents: true,
+                    ..Default::default()
+                },
+            )
+            .expect("safe mode starts");
+        }),
+        ("no-project-start", |user| {
+            user.app
+                .state
+                .model
+                .preferences
+                .set_choice(ChoicePreference::StartupProject, 1)
+                .expect("a start without a project can be chosen");
+            user.app.state.apply_startup_project_choice();
+        }),
+    ];
+    for (name, leave) in ways {
+        let (mut user, path) = saved_example(&format!("run-results-{name}"));
+        run_at(&mut user, "2k");
+        written(&mut user);
+        run_at(&mut user, "3k");
+        let ran = run_ids(&user.app);
+        assert_eq!(ran.len(), 2);
+        leave(&mut user);
+        assert!(
+            !user.app.state.platform.project_lifecycle.is_open(),
+            "{name}: the project closes with nothing asked"
+        );
+        user.settle();
+        drop(user);
+        assert_eq!(
+            run_ids(&reopened(&path)),
+            ran,
+            "{name}: the file holds both"
+        );
+        assert_eq!(results_files(&path).len(), 2, "{name}");
+        remove(&path);
+    }
+}
+
 /// The project file changed on disk by another program, then a run: its
 /// results cannot be written, so they are unsaved work. Save asks which
 /// version to keep, and closing asks as well.

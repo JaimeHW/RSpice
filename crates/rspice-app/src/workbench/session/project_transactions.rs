@@ -631,8 +631,19 @@ impl AppState {
 /// project takes the session's first plan and model catalog, the features
 /// let go of what they kept of the closed project, and the reader lands on
 /// the no-project screen, or in the live session's mirror.
+///
+/// The latest runs go into the project's file first, while the project is
+/// whole. When they cannot, the project stays open and what is lost is asked
+/// about, as unsaved work, the next time.
 fn close_project_discard(state: &mut AppState, destination: ProjectCloseDestination) -> bool {
     if project_workflow::refuse_project_close(&mut state.model, &mut state.workbench) {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(error) = project_lifecycle::keep_results_before_leaving(state) {
+        state.prompt(format!(
+            "The project stays open because its latest results could not be written: {error}"
+        ));
         return false;
     }
     let ClosedProject {
@@ -1993,6 +2004,10 @@ fn enter_safe_mode(state: &mut AppState, options: LocalSafeModeOptions) -> Resul
 
     services::check_safe_mode_start(&state.model, options)?;
 
+    // Before the session is protected, which names the file as it is then.
+    #[cfg(not(target_arch = "wasm32"))]
+    project_lifecycle::keep_results_before_leaving(state)
+        .map_err(|error| format!("The latest results could not be written: {error}"))?;
     state.sync_active_schematic_to_workspace();
     let preserved_session = serde_json::to_string(&*state)
         .map_err(|error| format!("The current session could not be protected: {error}"))?;

@@ -1265,7 +1265,9 @@ impl RSpiceApp {
             rspice_app_services::workbench::app_state::session::autosave::note_reviewed_exit(
                 &mut self.state.platform,
             );
-            rspice_app_services::workbench::lifecycle::project_lifecycle::keep_results_before_leaving(
+            // Runs the file could not take stay in the session, and the next
+            // start puts them with the file's.
+            let _ = rspice_app_services::workbench::lifecycle::project_lifecycle::keep_results_before_leaving(
                 &mut self.state,
             );
         }
