@@ -644,8 +644,8 @@ fn located_term(
 }
 
 /// Where an A/D element's input crossed the band edge that changes its
-/// decision, on the chord from the accepted sample to `sample`, when no
-/// coupled run's root locates its crossings.
+/// decision or starts its timeout, on the chord from the accepted sample to
+/// `sample`, when no coupled run's root locates its crossings.
 ///
 /// A connect-rule converter is a Verilog-AMS connect module, and its edges
 /// are `@(cross(...))` events: the event occurs at the threshold crossing,
@@ -706,11 +706,22 @@ fn chord_crossing(
         if ahead < 0.0 || past <= 0.0 {
             continue;
         }
-        let Some((state, _)) = band.decision(sample, Some(accepted), held, low, high, false) else {
-            continue;
-        };
-        if Some(state) == held {
-            continue;
+        // Inside the band a timed input holds its old bit. Its deadline
+        // still starts at entry. Pure hysteresis has no such deadline:
+        // even a chord spanning both thresholds decides at the far edge.
+        let entering = low < high && edge == edges[0] && band.timeout > 0.0;
+        if entering {
+            if band.timeout.is_infinite() || held.is_none() {
+                continue;
+            }
+        } else {
+            let Some((state, _)) = band.decision(sample, Some(accepted), held, low, high, false)
+            else {
+                continue;
+            };
+            if Some(state) == held {
+                continue;
+            }
         }
         if crossing_below_resolution(accepted, sample, edge) {
             return None;
@@ -723,7 +734,7 @@ fn chord_crossing(
         };
         return Some(ChordCrossing {
             time,
-            land: ahead > 0.0 && ctx.time - time > window,
+            land: (ahead > 0.0 || entering) && ctx.time - time > window,
         });
     }
     None

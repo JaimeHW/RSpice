@@ -203,6 +203,48 @@ fn assert_times(published: &[Published], expected: &[(DigitalState, Value)], tol
     }
 }
 
+/// Probe coarse candidates directly so the test's own surface bisection
+/// in `run_adc` cannot supply a missed landing.
+#[test]
+fn an_uncoupled_band_dates_timeout_at_entry_and_hysteresis_at_exit() {
+    let model = ConnectAdc { tracking: false };
+    let probe = |ctx: &mut CmContext, time, value| {
+        ctx.time = time;
+        ctx.set_input("in", analog(&[value]));
+        ctx.set_evaluation_phase(EvaluationPhase::RollbackableProbe);
+        model.evaluate(ctx).unwrap();
+        model
+            .candidate_event_time(ctx)
+            .expect("land at the crossing")
+    };
+    for (from, slope) in [(0.0, 1.0e6), (3.0, -1.0e6)] {
+        let input = |t| from + slope * t;
+        let mut timed = context(
+            &model,
+            1,
+            &[("vtlo", 1.0), ("vthi", 2.0), ("txdel", 100.0e-9)],
+        );
+        adc_step(&model, &mut timed, "in", 0.0, &[from], None);
+        let mut on_edge = timed.clone();
+        adc_step(&model, &mut on_edge, "in", 1.0e-6, &[input(1.0e-6)], None);
+        assert!(probe(&mut on_edge, 1.5e-6, 1.5) < 1.1e-6);
+        let entry = probe(&mut timed, 1.5e-6, 1.5);
+        assert!((entry - 1.0e-6).abs() < 1.0e-18);
+        assert!(adc_step(&model, &mut timed, "in", entry, &[input(entry)], None).is_empty());
+        let deadlines = timed.take_requested_breakpoints();
+        assert_eq!(deadlines.len(), 1);
+        let deadline = deadlines[0];
+        assert!((deadline - 1.1e-6).abs() < 1.0e-18);
+        let x = adc_step(&model, &mut timed, "in", deadline, &[input(deadline)], None);
+        assert_times(&x, &[(DigitalState::Unknown, 1.1e-6)], 1.0e-18);
+
+        let mut held = context(&model, 1, &[("vtlo", 1.0), ("vthi", 2.0)]);
+        adc_step(&model, &mut held, "in", 0.0, &[from], None);
+        let exit = probe(&mut held, 3.0e-6, input(3.0e-6));
+        assert!((exit - 2.0e-6).abs() < 1.0e-18);
+    }
+}
+
 /// A band of 1 V to 2 V with no timeout holds: a triangle 0 → 3 → 0 V at
 /// 1 V/µs reads 1 where it rises through 2 V and 0 where it falls through
 /// 1 V, and nothing where it enters the band.
