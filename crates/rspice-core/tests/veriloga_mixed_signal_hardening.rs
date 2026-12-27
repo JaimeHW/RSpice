@@ -3597,6 +3597,59 @@ fn printed_lines(records: &[rspice_core::config::HdlOutputRecord]) -> Vec<String
         .collect()
 }
 
+/// The last two 1 fs ticks share a double whose exact value is past the
+/// integer clock's end. Reaching that double must still drain both ticks.
+#[test]
+fn the_last_hdl_instant_survives_a_packed_checkpoint() {
+    let model = ModelFile::new(
+        "clock_end",
+        r#"`timescale 1fs/1fs
+module clock_end(p);
+  inout p; electrical p; reg q = 0;
+  initial begin
+    #(64'hfffffffffffffffe) q=1;
+    $display("tick %0d", $time);
+    #1 q=0;
+    $display("tick %0d", $time);
+  end
+  analog V(p)<+q;
+endmodule"#,
+    );
+    let netlist = Netlist::parse(&format!(
+        "* last HDL instant\n.va \"{}\"\nX1 p clock_end\n.end\n",
+        model.deck_path()
+    ))
+    .unwrap();
+    let stop = TimeResolution::new(-15)
+        .unwrap()
+        .ticks_to_seconds(u64::MAX)
+        .unwrap();
+    let step = stop * 0.1;
+    let (outcome, printed) = recorded(|engine, abort| {
+        engine.run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[stop * 0.5],
+            abort,
+        )
+    });
+    let (baseline, scheduled) = completed(outcome);
+    assert_eq!(baseline.time.last(), Some(&stop));
+    assert_eq!(
+        printed_lines(&printed),
+        ["tick 18446744073709551614", "tick 18446744073709551615"]
+    );
+    let saved = through_disk(&scheduled[0].checkpoint);
+    let (outcome, resumed) = recorded(|engine, abort| {
+        engine.run_tran_resume_with_abort(&netlist, &saved, stop, step, abort)
+    });
+    let (suffix, _) = completed(outcome);
+    assert_resumes_bit_for_bit(&baseline, &suffix, saved.time);
+    assert_eq!(resumed, printed);
+}
+
 /// A monitor waiting at an accepted point for time to leave its tick prints
 /// once across a checkpoint there: the step at 5 ns is settled at the point
 /// the checkpoint is taken at, and prints when the run moves past it, so the

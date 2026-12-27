@@ -794,13 +794,33 @@ impl Instant {
             .ok_or(SchedulerError::SecondsNotRepresentable { seconds })
     }
 
+    /// Convert an analog instant to an HDL tick. The raw seconds conversion
+    /// refuses values outside the integer clock. At some scales the nearest
+    /// double to the last tick is itself just outside that range. A mixed
+    /// run must still be able to land on the breakpoint it was handed.
+    /// Keep every successful conversion and admit only that exact image on
+    /// failure. Even the next double remains outside the clock.
+    #[cfg(feature = "veriloga")]
+    fn hdl_tick(
+        self,
+        resolution: TimeResolution,
+        convert: impl FnOnce(TimeResolution, f64) -> Result<u64, SchedulerError>,
+    ) -> Result<u64, SchedulerError> {
+        let seconds = self.seconds();
+        convert(resolution, seconds).or_else(|error| {
+            (seconds == resolution.tick_instant(u64::MAX))
+                .then_some(u64::MAX)
+                .ok_or(error)
+        })
+    }
+
     /// The HDL tick at or before this instant.
     ///
     /// Crate-visible and gated with its callers, as [`Self::nearest_tick`]
     /// and [`Self::foreign_event_tick`] are.
     #[cfg(feature = "veriloga")]
     pub(crate) fn floor_tick(self, resolution: TimeResolution) -> Result<u64, SchedulerError> {
-        resolution.seconds_to_floor_ticks(self.seconds())
+        self.hdl_tick(resolution, TimeResolution::seconds_to_floor_ticks)
     }
 
     /// The HDL tick nearest this instant, ties going to the later one.
@@ -811,7 +831,7 @@ impl Instant {
     /// feature has no caller and `-D warnings` would report an orphan.
     #[cfg(feature = "veriloga")]
     pub(crate) fn nearest_tick(self, resolution: TimeResolution) -> Result<u64, SchedulerError> {
-        resolution.seconds_to_ticks(self.seconds())
+        self.hdl_tick(resolution, TimeResolution::seconds_to_ticks)
     }
 
     /// This instant as a coupled run keys it: the exact image of the tick it
@@ -869,7 +889,7 @@ impl Instant {
             ForeignEventTick::Nearest => self.nearest_tick(resolution),
             ForeignEventTick::Floor => {
                 let seconds = self.seconds();
-                let floor = resolution.seconds_to_floor_ticks(seconds)?;
+                let floor = self.floor_tick(resolution)?;
                 let window = lattice.window(seconds);
                 Ok(floor
                     .checked_add(1)
@@ -2773,6 +2793,31 @@ mod tests {
         for (seconds, nearest, floor) in [(10.4e-9, 10, 10), (20.6e-9, 21, 20), (2.5e-9, 3, 2)] {
             assert_eq!(wake(seconds, ForeignEventTick::Nearest), Ok(nearest));
             assert_eq!(wake(seconds, ForeignEventTick::Floor), Ok(floor));
+        }
+    }
+
+    #[test]
+    fn the_last_tick_image_is_reachable_and_the_next_double_is_out_of_range() {
+        for exponent in -21..=2 {
+            let resolution = TimeResolution::new(exponent).unwrap();
+            let last = resolution.ticks_to_seconds(u64::MAX).unwrap();
+            let before = instant(last.next_down());
+            let at = instant(last);
+            let after = instant(last.next_up());
+            assert!(before.floor_tick(resolution).unwrap() < u64::MAX);
+            assert!(before.nearest_tick(resolution).unwrap() < u64::MAX);
+            assert_eq!(at.floor_tick(resolution), Ok(u64::MAX));
+            assert_eq!(
+                at.nearest_tick(resolution).unwrap(),
+                resolution.seconds_to_ticks(last).unwrap_or(u64::MAX)
+            );
+            assert!(after.floor_tick(resolution).is_err());
+            assert!(after.nearest_tick(resolution).is_err());
+            let lattice = EventLattice::new(resolution, 0.0);
+            assert_eq!(
+                at.foreign_event_tick(lattice, ForeignEventTick::Floor),
+                Ok(u64::MAX)
+            );
         }
     }
 
