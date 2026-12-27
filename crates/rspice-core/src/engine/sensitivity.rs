@@ -741,6 +741,13 @@ impl Engine {
             })?;
         Self::reapply_ast_overlay_with_abort(&mut reparsed, netlist.ast_overlay(), abort)?;
         reparsed.retain_overlay_parameters(retained_parameters);
+        // API callers can bind a statistical plan after parsing a plain deck.
+        // In that case there is no statistics block for replay to recover.
+        if reparsed.spectre_statistics == Default::default() {
+            reparsed
+                .spectre_statistics
+                .clone_from(&netlist.spectre_statistics);
+        }
         // Parameter replay changes this trial's equations, not its random coordinate.
         reparsed.spectre_statistical_coordinate = netlist.spectre_statistical_coordinate.clone();
         let applied_device_overrides = Self::apply_device_parameter_overrides_with_abort(

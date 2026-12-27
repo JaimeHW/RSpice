@@ -102,6 +102,34 @@ impl ControlCircuit {
                 line: command.line,
                 source,
             })?;
+        // A source or .param can already have evaluated TEMPER, VT or
+        // TNOM. Re-read their dependents at the same statistical coordinate
+        // before publishing either the new circuit or the runtime options.
+        let mut temperatures = Vec::new();
+        if let Some(temp) = candidate.temp
+            && self.runtime_options.temp != Some(temp)
+        {
+            temperatures.push(("TEMP".to_owned(), temp));
+        }
+        if let Some(tnom) = candidate.tnom
+            && self.runtime_options.tnom != Some(tnom)
+            && self.authored.params.is_temperature_default("TNOM")
+        {
+            temperatures.push(("TNOM".to_owned(), tnom));
+        }
+        if !temperatures.is_empty() {
+            let (mut updated, _) = Engine::create_perturbed_netlist_multi_with_limits_and_abort(
+                &self.netlist,
+                &temperatures,
+                configured.resource_limits,
+                abort,
+            )
+            .map_err(|error| simulation_error(command.line, error))?;
+            if let Some(temp) = candidate.temp {
+                super::super::step::apply_temperature_scalars(&mut updated, temp);
+            }
+            self.netlist = updated;
+        }
         apply_runtime_options(&mut self.netlist.options, &candidate);
         self.runtime_options = candidate;
         self.netlist

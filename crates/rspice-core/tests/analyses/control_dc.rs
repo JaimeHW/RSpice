@@ -118,6 +118,51 @@ fn cancellation_after_work_and_runtime_options_preserve_the_session() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn temperature_commands_refresh_folded_expressions_and_keep_prior_alterations() {
+    let engine = Engine::default();
+    for shadow in [false, true] {
+        let declarations = if shadow { ".param tnom=52 vt=.1" } else { "" };
+        let deck = Netlist::parse(&format!(
+            "Live temperatures\n.options temp=28 tnom=30\n{declarations}\n\
+             .param p=1 sense={{temper+1}}\nV1 in 0 1\nB1 a 0 v={{temper}}\n\
+             V2 b 0 {{sense+p}}\nV3 c 0 {{tnom}}\nV4 d 0 {{vt}}\n.end"
+        ))
+        .unwrap();
+        let mut circuit = ControlCircuit::new(deck).unwrap();
+        execute(&mut circuit, &engine, "alter", "V1=3").unwrap();
+        for (run, (command, args, temp, nominal)) in [
+            ("option", "temp=77 tnom=71", 77., 71.),
+            ("set", "temp=57", 57., 71.),
+            ("option", "tnom=42", 57., 42.),
+            ("reset", "", 28., 30.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            execute(&mut circuit, &engine, command, args).unwrap();
+            execute(&mut circuit, &engine, "dc", "p 1 2 1").unwrap();
+            for point in &sweep(&circuit, run).points {
+                let vt = rspice_core::constants::thermal_voltage(temp + 273.15);
+                for (node, expected) in [
+                    ("in", if run == 3 { 1. } else { 3. }),
+                    ("a", temp),
+                    ("b", temp + 1. + point.sweep_value),
+                    ("c", if shadow { 52. } else { nominal }),
+                    ("d", if shadow { 0.1 } else { vt }),
+                ] {
+                    let got = point.result.try_voltage_named(node).unwrap();
+                    assert!(
+                        (got - expected).abs() < 1e-10,
+                        "{run} {node}: {got} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn parameter_sweeps_rebind_deck_options_below_runtime_and_temperature_coordinates() {
     let netlist = Netlist::parse(
         "Sweep options\n.param p=.1\n.options temp={27+10*p} rshunt={1000*p}\n\
