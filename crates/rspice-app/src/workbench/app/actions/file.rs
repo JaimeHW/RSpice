@@ -213,7 +213,7 @@ impl RSpiceApp {
                 self.state.record(
                     LogSeverity::Warning,
                     LogSource::Studio,
-                    "A project copy was downloaded, but Save all did not complete. The project remains open with its working changes.",
+                    "Downloaded a copy, but the project itself was not saved. It stays open with its unsaved changes.",
                 );
             }
             rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CopyPending

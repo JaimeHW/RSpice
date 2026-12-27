@@ -275,23 +275,16 @@ fn render_close_save_prompt(
         (false, 1) => "1 document has unsaved changes.".to_owned(),
         (false, count) => format!("{count} documents have unsaved changes."),
     };
-    let choice = Dialog::new(
-        &title,
-        if unsaved.len() > 1 {
-            "Save all"
-        } else {
-            "Save"
-        },
-    )
-    .description(format!("{summary} Save them or close without saving."))
-    .size(DialogSize::Confirmation)
-    .secondary("Don't save")
-    .secondary_leading()
-    .ghost("Cancel")
-    .show(ctx, |ui| {
-        prompt_sentence(ui, None, &summary);
-        unsaved_list(ui, unsaved);
-    });
+    let choice = Dialog::new(&title, "Save")
+        .description(format!("{summary} Save them or close without saving."))
+        .size(DialogSize::Confirmation)
+        .secondary("Don't save")
+        .secondary_leading()
+        .ghost("Cancel")
+        .show(ctx, |ui| {
+            prompt_sentence(ui, None, &summary);
+            unsaved_list(ui, unsaved);
+        });
     match choice {
         DialogChoice::Primary => app.close_project_after_save(destination),
         DialogChoice::Secondary => {

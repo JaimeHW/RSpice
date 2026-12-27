@@ -861,7 +861,7 @@ fn the_layout_saved_in_place_is_the_sheets() {
     fixture
         .replay
         .app
-        .execute_command_key(ProjectCommand::SaveAll.key());
+        .execute_command_key(ProjectCommand::Save.key());
     fixture.replay.frames(vec![]);
 
     let reopened = fixture.reopen(&path);

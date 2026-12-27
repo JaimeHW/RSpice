@@ -656,7 +656,6 @@ pub enum ProjectFileAction {
     SaveAs,
     SaveCopy,
     PackWithResults,
-    SaveAll,
     CloseProject,
 }
 

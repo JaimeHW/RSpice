@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 
 /// Stable identity of every project-owned document that participates in
-/// Save, Save all, Revert, and dirty-state decisions.
+/// Save, Revert, and dirty-state decisions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ProjectDocumentId {
     ProjectConfiguration,

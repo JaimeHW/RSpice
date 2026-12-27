@@ -173,13 +173,10 @@ fn a_project_open_read_only_greys_save_and_new_deck_saying_why() {
     assert!(app.state.load_project_from_path(&path));
     let reason = "the project is open read-only because its file is marked read-only";
     app.state.workbench.activate(Workspace::Design);
-    for key in [ProjectCommand::Save.key(), ProjectCommand::SaveAll.key()] {
-        assert_eq!(
-            app.command_availability(key),
-            CommandAvailability::Disabled(reason),
-            "{key:?}"
-        );
-    }
+    assert_eq!(
+        app.command_availability(ProjectCommand::Save.key()),
+        CommandAvailability::Disabled(reason),
+    );
     assert_eq!(
         app.command_availability(ProjectCommand::SaveAs.key()),
         CommandAvailability::Available,

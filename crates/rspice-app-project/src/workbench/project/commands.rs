@@ -41,7 +41,6 @@ pub enum ProjectCommand {
     /// Write the project, as saved, and its results folder as one archive to
     /// share, which Open project opens.
     PackWithResults,
-    SaveAll,
     CloseProject,
     NewCell,
     /// A cell view of another kind beside the views the selected cell has.
@@ -161,10 +160,6 @@ const SAVE_PROJECT_AS: &[ShortcutBinding] = &[primary(
     chord(Key::S, true, true, true, "Ctrl+Shift+Alt+S"),
     ALL,
 )];
-const SAVE_ALL: &[ShortcutBinding] = &[primary(
-    chord(Key::S, true, false, true, "Ctrl+Shift+S"),
-    ALL,
-)];
 const CLOSE_PROJECT: &[ShortcutBinding] = &[primary(
     chord(Key::W, true, false, true, "Ctrl+Shift+W"),
     DESKTOP,
@@ -178,7 +173,7 @@ const NEW_CELL: &[ShortcutBinding] = &[primary(
 
 impl ProjectCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 35] = [
         Self::ProjectLauncher,
         Self::OpenProject,
         Self::NewProject,
@@ -186,7 +181,6 @@ impl ProjectCommand {
         Self::SaveAs,
         Self::SaveCopy,
         Self::PackWithResults,
-        Self::SaveAll,
         Self::CloseProject,
         Self::NewCell,
         Self::NewView,
@@ -228,7 +222,6 @@ impl ProjectCommand {
             Self::SaveAs => CommandKey::new("save-project-as"),
             Self::SaveCopy => CommandKey::new("save-project-copy"),
             Self::PackWithResults => CommandKey::new("pack-project-with-results"),
-            Self::SaveAll => CommandKey::new("save-all"),
             Self::CloseProject => CommandKey::new("close-project"),
             Self::NewCell => ids::NEW_CELL,
             Self::NewView => CommandKey::new("new-view"),
@@ -313,7 +306,6 @@ impl ProjectCommand {
             Self::SaveAs => ("Save as…", "File", open, global, SAVE_PROJECT_AS),
             Self::SaveCopy => ("Save a copy…", "File", open, global, NONE),
             Self::PackWithResults => ("Pack with results…", "File", open, global, NONE),
-            Self::SaveAll => ("Save all", "File", waits, global, SAVE_ALL),
             Self::CloseProject => ("Close project…", "File", closes, global, CLOSE_PROJECT),
             Self::NewCell => ("New cell…", "File", open, global, NEW_CELL),
             Self::NewView => ("New cell view…", "File", open, global, NONE),

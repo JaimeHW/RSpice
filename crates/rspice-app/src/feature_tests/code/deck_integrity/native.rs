@@ -412,7 +412,7 @@ fn native_nested_file_timings() {
                 .unwrap();
             let draft = start.elapsed();
             let start = Instant::now();
-            app.execute_command_key(ProjectCommand::SaveAll.key());
+            app.execute_command_key(ProjectCommand::Save.key());
             let save = start.elapsed();
             while app.state.code.file_save.is_some() || app.state.shell.project_save.is_some() {
                 assert!(start.elapsed() < Duration::from_secs(60));
@@ -960,7 +960,7 @@ fn native_save_all_lands_for_the_decks_still_open_when_another_closes() {
     edit(&mut app, EDIT);
     deck_files::read_decks_away_here();
     let blocked = deck_files::hold_next_file_task();
-    app.execute_command_key(ProjectCommand::SaveAll.key());
+    app.execute_command_key(ProjectCommand::Save.key());
     assert!(app.state.code.file_save.is_some());
     assert!(root(&app).pending_save.is_some());
 

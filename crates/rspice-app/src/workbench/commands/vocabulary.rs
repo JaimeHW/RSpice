@@ -325,7 +325,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ProjectCommand::SaveAs.key(),
     ProjectCommand::SaveCopy.key(),
     ProjectCommand::PackWithResults.key(),
-    ProjectCommand::SaveAll.key(),
     ShellCommand::RevertActiveDocument.key(),
     ShellCommand::CloseActiveDocument.key(),
     ProjectCommand::CloseProject.key(),

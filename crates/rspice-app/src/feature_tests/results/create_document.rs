@@ -748,7 +748,7 @@ impl ResultsWindow {
         texts
     }
 
-    /// Save the whole project to a fresh file, as Save all does. Each save
+    /// Save the project to a fresh file. Each save
     /// takes a folder of its own: tests that start together can read the
     /// same clock, and two saves into one folder find each other's lease.
     fn save(&mut self) {

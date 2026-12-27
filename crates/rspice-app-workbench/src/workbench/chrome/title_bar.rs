@@ -709,7 +709,7 @@ pub fn paint_title_context(
     if dirty {
         status
             .clone()
-            .on_hover_text("You have unsaved changes. Save all to keep them.");
+            .on_hover_text("You have unsaved changes. Save the project to keep them.");
     }
     ui.ctx().accesskit_node_builder(status.id, |node| {
         node.set_role(egui::accesskit::Role::Status);

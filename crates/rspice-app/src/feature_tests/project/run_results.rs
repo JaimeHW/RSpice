@@ -74,7 +74,7 @@ fn run_at(user: &mut User, resistance: &str) {
         Ok(true)
     );
     user.settle();
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ProjectCommand::Save.key());
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     run(user);
 }
@@ -463,7 +463,7 @@ fn a_run_after_an_unsaved_model_file_is_written_without_it() {
     assert!(!holds(&again), "the model file is not");
     drop(again);
 
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ProjectCommand::Save.key());
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     drop(user);
     let again = reopened(&path);
@@ -492,7 +492,7 @@ fn runs_made_before_the_projects_settings_were_reverted_are_kept() {
     assert!(user.app.state.model.workspace.content.project.revision() > ran_at);
     run(&mut user);
     written(&mut user);
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ProjectCommand::Save.key());
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     assert!(!refused(&user.app), "nothing is said against the results");
     let ran = run_ids(&user.app);
@@ -510,7 +510,7 @@ fn runs_after_an_edit_of_a_two_sheet_drawing_are_written() {
     let (mut user, path) = saved_example("run-results-two-sheets");
     user.app.execute_command_key(SheetsCommand::NewSheet.key());
     user.settle();
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ProjectCommand::Save.key());
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     let saved = user.app.state.model.workspace.content.project.revision();
     user.place(ComponentType::Resistor, Point::new(400, 400));
@@ -543,7 +543,7 @@ fn deleting_an_unused_cell_or_library_keeps_every_run() {
     }
     user.app.state.model.library_manager.add_library(library);
     user.settle();
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ProjectCommand::Save.key());
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     for _ in 0..2 {
         run(&mut user);
@@ -584,7 +584,7 @@ fn deleting_an_unused_cell_or_library_keeps_every_run() {
     user.settle();
     assert_eq!(kept(&user.app), before, "after the library");
     assert_eq!(*user.app.state.model.sim_setup.active_plan_name(), test);
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ProjectCommand::Save.key());
     user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
     drop(user);
     assert_eq!(kept(&reopened(&path)), before, "in the file");

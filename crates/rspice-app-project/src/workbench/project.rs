@@ -37,9 +37,7 @@ use crate::workbench::framework::feature::{
     Reads,
 };
 use crate::workbench::framework::requests::{FocusProjectLauncherSearch, ProjectFileAction};
-use crate::workbench::lifecycle::project_lifecycle::{
-    LifecycleParts, LifecycleView, has_unsaved_changes,
-};
+use crate::workbench::lifecycle::project_lifecycle::{LifecycleParts, LifecycleView};
 use crate::workbench::slots::ProjectState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
@@ -482,17 +480,6 @@ fn schematic_in_front(reads: &Reads<'_, ProjectFeature>) -> bool {
         && !reads.model.is_netlist_first_without_schematic()
 }
 
-/// Whether the open project holds work a save would write, read as the
-/// project lifecycle reads the application.
-fn project_has_unsaved_changes(reads: &Reads<'_, ProjectFeature>) -> bool {
-    has_unsaved_changes(&LifecycleView {
-        model: reads.model,
-        platform: reads.platform,
-        workspace: reads.wb.workspace,
-        presentation: reads.results.saved_presentation(),
-    })
-}
-
 /// Why a save to where the open project saves, its own file or the
 /// browser's, is refused before anything is written, or `None` when it is
 /// not: a live session's mirror is never saved in place, and a project open
@@ -571,9 +558,9 @@ impl CommandSet for ProjectCommand {
 
     /// The launcher, the commands that open or start a project, New cell and
     /// the pages run whenever the shell lets them through. Save needs a
-    /// project or a standalone schematic to write, Save all unsaved project
-    /// work, and New view a cell in a writable library. Save, Save all and
-    /// Create symbol are refused while the project cannot be written in
+    /// project, a standalone schematic or an edited deck file to write, and
+    /// New view a cell in a writable library. Save and Create symbol are
+    /// refused while the project cannot be written in
     /// place, and Save as and Save a copy while no copy may be written,
     /// each saying why. The Library page's operations run when the page
     /// could carry them out.
@@ -582,7 +569,8 @@ impl CommandSet for ProjectCommand {
         let (enabled, reason) = match self {
             Self::Save if !open => (
                 reads.model.schematic.session.current_file.is_some()
-                    || reads.platform.browser_schematic_save_name.is_some(),
+                    || reads.platform.browser_schematic_save_name.is_some()
+                    || reads.unsaved_files,
                 "no project is open",
             ),
             // On the Netlist page Save may write the deck file shown there,
@@ -612,19 +600,6 @@ impl CommandSet for ProjectCommand {
                     && reads.platform.project_lifecycle.binding().is_some(),
                 "save the project to a file first",
             ),
-            Self::SaveAll if !open => (reads.unsaved_files, "no project is open"),
-            Self::SaveAll => match in_place_save_refusal(reads.model) {
-                Some(reason) => return refused(reason),
-                None => (
-                    project_has_unsaved_changes(reads)
-                        || reads.unsaved_files
-                        || reads
-                            .state
-                            .configuration
-                            .is_dirty(&reads.model.workspace.content.configuration_sets),
-                    "no unsaved project changes",
-                ),
-            },
             Self::NewView => (
                 new_view_target(reads.model).is_some(),
                 "select a cell in a writable library",
@@ -682,7 +657,6 @@ impl CommandSet for ProjectCommand {
             Self::SaveAs => cx.wb.outbox.push(ProjectFileAction::SaveAs),
             Self::SaveCopy => cx.wb.outbox.push(ProjectFileAction::SaveCopy),
             Self::PackWithResults => cx.wb.outbox.push(ProjectFileAction::PackWithResults),
-            Self::SaveAll => cx.wb.outbox.push(ProjectFileAction::SaveAll),
             Self::CloseProject => cx.wb.outbox.push(ProjectFileAction::CloseProject),
             Self::NewCell => open_new_cell_dialog(cx.state, cx.model),
             Self::NewView => open_new_view_dialog(cx.state, cx.model, cx.wb),

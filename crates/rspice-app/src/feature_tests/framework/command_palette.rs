@@ -242,8 +242,8 @@ fn palette_names_are_canonical_labels_without_ellipsis() {
         "Open project"
     );
     assert_eq!(
-        command_name(project_spec(ProjectCommand::SaveAll)),
-        "Save all"
+        command_name(project_spec(ProjectCommand::SaveCopy)),
+        "Save a copy"
     );
     assert_eq!(
         command_name(code_spec(SourceCommand::GenerateNetlist)),

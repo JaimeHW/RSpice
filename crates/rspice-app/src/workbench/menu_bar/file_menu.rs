@@ -15,7 +15,6 @@ pub(crate) enum FileMenuAction {
     SaveProjectAs,
     SaveProjectCopy,
     PackProjectWithResults,
-    SaveAll,
     RevertActiveDocument,
     CloseActiveDocument,
     CloseProject,
@@ -62,7 +61,7 @@ pub(crate) fn dispatch_file_menu_action(
                 "Pack with results needs RSpice for desktop: the browser keeps no results folder.",
             );
         }
-        FileMenuAction::Save | FileMenuAction::SaveAll => {
+        FileMenuAction::Save => {
             let _ = save_everything(state, file_workflow_io);
         }
         FileMenuAction::RevertActiveDocument => {

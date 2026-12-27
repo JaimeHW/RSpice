@@ -191,7 +191,7 @@ fn close_project_review_during_a_run_offers_stop_and_no_save_verbs() {
     ] {
         assert!(shows(expected), "{expected:?} missing: {painted:?}");
     }
-    for verb in ["Save", "Save all", "Don't save"] {
+    for verb in ["Save", "Don't save"] {
         assert!(!shows(verb), "{verb:?} offered during a run");
     }
 }

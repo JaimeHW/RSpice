@@ -209,7 +209,7 @@ fn a_shared_include_is_saved_once_and_neither_deck_finds_it_changed_on_disk() {
     show_models(&mut app, &folder, b);
     assert_eq!(models_held(&app, &folder), [MORE], "one copy, edited");
 
-    app.execute_command_key(ProjectCommand::SaveAll.key());
+    app.execute_command_key(ProjectCommand::Save.key());
     frame(&themed_context(), &mut app, DESKTOP);
 
     assert_eq!(

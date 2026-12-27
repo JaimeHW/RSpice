@@ -138,12 +138,12 @@ fn save_all_includes_disk_only_edits_and_close_waits_for_the_write() {
     let (mut app, folder) = setup(SOURCE);
     edit(&mut app, EDIT);
     assert!(!app.state.closing_loses_nothing());
-    assert!(app.command_key_enabled(ProjectCommand::SaveAll.key()));
+    assert!(app.command_key_enabled(ProjectCommand::Save.key()));
     app.execute_command_key(ProjectCommand::CloseProject.key());
     assert!(app.state.workbench.confirmation_dialog.visible);
     app.answer_confirmation(ConfirmationResponse::Cancel);
     assert_eq!(root(&app).text, EDIT);
-    app.execute_command_key(ProjectCommand::SaveAll.key());
+    app.execute_command_key(ProjectCommand::Save.key());
     assert_eq!(
         fs::read_to_string(folder.0.join("A/main.cir")).unwrap(),
         EDIT
@@ -188,7 +188,7 @@ fn save_all_writes_again_an_include_deleted_on_disk() {
     assert!(file.deleted && !file.dirty);
     assert!(!app.state.closing_loses_nothing());
 
-    app.execute_command_key(ProjectCommand::SaveAll.key());
+    app.execute_command_key(ProjectCommand::Save.key());
 
     assert_eq!(
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
@@ -291,7 +291,7 @@ fn edited_deck_files_guard_navigation_and_window_close() {
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
         MODEL
     );
-    app.execute_command_key(ProjectCommand::SaveAll.key());
+    app.execute_command_key(ProjectCommand::Save.key());
     assert_eq!(
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
         CHANGED
@@ -534,7 +534,7 @@ fn interrupted_session_offers_the_draft_without_overwriting_newer_disk_edits() {
     let inc = &deck.includes[0];
     assert!(inc.dirty && inc.disk_change.is_some());
     assert_eq!(inc.text, CHANGED);
-    app.execute_command_key(ProjectCommand::SaveAll.key());
+    app.execute_command_key(ProjectCommand::Save.key());
     assert_eq!(fs::read_to_string(original).unwrap(), LIB);
     assert_eq!(
         fs::read_to_string(folder.0.join("A/models.inc")).unwrap(),
