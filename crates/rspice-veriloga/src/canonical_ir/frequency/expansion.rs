@@ -507,17 +507,28 @@ fn append_activity(
         }
     };
     // Preserve the fact that a driven integral executed even if a later
-    // branch discards its result. A single flag suffices: every unfiltered
-    // integral is singular at the same point and its coefficient already
-    // follows the result's own routing. Never enable a skipped filter.
+    // branch discards its result. Each derivative lane has its own flag.
+    // Noise visitors can stop after any lane, so a pole on a later source
+    // cannot make an earlier source singular. Only allocate flags for
+    // unfiltered integrals carried by a requested lane.
     let plain = |p: &DynamicPower| p.idt > 0 && p.factors == 0;
-    let carry = roots
+    let root_lane = |root| match source.value(root).kind {
+        CfgValueKind::LaneExtract { lane, .. } => Some(lane),
+        _ => None,
+    };
+    let lanes = roots
         .iter()
-        .any(|r| powers[usize::from(*r)].iter().any(plain));
+        .copied()
+        .filter(|&r| powers[usize::from(r)].iter().any(plain))
+        .map(root_lane)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let carry = !lanes.is_empty();
     let mut returned = None;
     // Only joins need a block parameter. A single incoming edge's flag
     // dominates its target and can be used there directly.
-    let mut incoming = vec![(0usize, zero); source.blocks.len()];
+    let mut incoming = vec![(0usize, Vec::new()); source.blocks.len()];
     if carry {
         for block in &source.blocks {
             for next in block.successors() {
@@ -534,15 +545,23 @@ fn append_activity(
         }
         let mut instructions = Vec::new();
         let mut params = Vec::new();
-        let (edges, mut executed) = incoming[usize::from(id)];
-        if edges > 1 && block.id != source.entry {
-            executed = ValueId::from(function.values.len());
-            function.values.push(CfgValue {
-                id: executed,
-                value_type: CfgValueType::Real,
-                kind: CfgValueKind::BlockParameter,
-            });
-            params.push(executed);
+        // Later backedges still need the predecessor count to supply
+        // the loop header's activity parameters.
+        let (edges, initial) = &mut incoming[usize::from(id)];
+        let mut executed = std::mem::take(initial);
+        if *edges > 1 && block.id != source.entry {
+            for _ in &lanes {
+                let flag = ValueId::from(function.values.len());
+                function.values.push(CfgValue {
+                    id: flag,
+                    value_type: CfgValueType::Real,
+                    kind: CfgValueKind::BlockParameter,
+                });
+                executed.push(flag);
+            }
+            params.extend_from_slice(&executed);
+        } else {
+            executed.resize(lanes.len(), zero);
         }
         for param in &block.params {
             if tracked[usize::from(*param)] {
@@ -639,8 +658,10 @@ fn append_activity(
                                 lane,
                             )
                         });
-                        if carry && plain(&power) {
-                            executed = builder.binary(CfgBinaryOp::Max, executed, input);
+                        if plain(&power)
+                            && let Ok(i) = lanes.binary_search(&lane)
+                        {
+                            executed[i] = builder.binary(CfgBinaryOp::Max, executed[i], input);
                         }
                         let modulus = wrap
                             .as_ref()
@@ -704,17 +725,17 @@ fn append_activity(
             }
         }
         if carry && matches!(block.terminator, CfgTerminator::Return) {
-            returned = Some((block.id, executed));
+            returned = Some((block.id, std::mem::take(&mut executed)));
         }
         let mut additions = Vec::new();
         for (target, args) in block.terminator.edges() {
             let mut extra = Vec::new();
             if carry && target != source.entry {
-                let (edges, flag) = &mut incoming[usize::from(target)];
+                let (edges, flags) = &mut incoming[usize::from(target)];
                 if *edges > 1 {
-                    extra.push(executed);
+                    extra.extend_from_slice(&executed);
                 } else {
-                    *flag = executed;
+                    flags.clone_from(&executed);
                 }
             }
             for (&param, &arg) in source.block(target).params.iter().zip(args) {
@@ -752,9 +773,12 @@ fn append_activity(
             one,
         };
         for &root in roots {
+            let Ok(i) = lanes.binary_search(&root_lane(root)) else {
+                continue;
+            };
             for (&(power, lane), mask) in &mut masks[usize::from(root)] {
                 if lane.is_none() && plain(&power) {
-                    *mask = builder.binary(CfgBinaryOp::Max, *mask, executed);
+                    *mask = builder.binary(CfgBinaryOp::Max, *mask, executed[i]);
                 }
             }
         }

@@ -5201,7 +5201,14 @@ fn generated_inline_noise_reports_the_offline_table_limit() {
 
 #[test]
 fn generated_noise_integrator_activity_is_specific_to_each_packed_lane() {
-    let source = "module lane_integrator_noise(p,n); inout p,n; electrical p,n; real a,b; analog begin a=white_noise(1.0,\"a\"); b=white_noise(1.0,\"b\"); I(p,n)<+a+idt(b,0.0); end endmodule";
+    let source = r#"module lane_integrator_noise(p,n);
+        inout p,n; electrical p,n; real a,b,filtered;
+        parameter integer route=1;
+        analog begin
+            a=white_noise(1.0,"a"); b=white_noise(1.0,"b");
+            filtered=idt(b,0.0);
+            I(p,n)<+a+(route ? filtered : b);
+        end endmodule"#;
     let (state, stamp, noise) = generated_parts(source, "lane integrator noise");
     run_generated_main("lane integrator noise", &state, &stamp, &noise, r#"
 struct Capture { first_only:bool, gains:Vec<runtime::GeneratedNoiseComplex> }
@@ -5215,17 +5222,21 @@ impl runtime::GeneratedNoiseProcessVisitor for Capture {
 }
 
 let mut instance=device::state::Instance::new(&[0,1]);
-instance.finalize_parameters().unwrap();
-for (frequency,first_only) in [(0.0,true),(0.0,false),(1.0,false),(0.0,true)] {
-    runtime::clear_evaluation_error();
-    let ctx=runtime::GeneratedEvalContext {voltages:&[1.0,0.0],temperature:300.15};
-    let mut capture=Capture {first_only,gains:Vec::new()};
-    let result=instance.evaluate_noise_processes_at_frequency(&ctx,frequency,&mut capture);
-    assert_eq!(result.is_err(),frequency==0.0 && !first_only);
-    assert_eq!((capture.gains[0].re,capture.gains[0].im),(-1.0,0.0));
-    if frequency>0.0 {
-        assert_eq!(capture.gains.len(),2);
-        assert_eq!((capture.gains[1].re,capture.gains[1].im),(0.0,1.0/std::f64::consts::TAU));
+for route in [1.0,0.0] {
+    instance.set_parameter("route",route).unwrap();
+    instance.finalize_parameters().unwrap();
+    for (frequency,first_only) in [(0.0,true),(0.0,false),(1.0,false),(0.0,true)] {
+        runtime::clear_evaluation_error();
+        let ctx=runtime::GeneratedEvalContext {voltages:&[1.0,0.0],temperature:300.15};
+        let mut capture=Capture {first_only,gains:Vec::new()};
+        let result=instance.evaluate_noise_processes_at_frequency(&ctx,frequency,&mut capture);
+        assert_eq!(result.is_err(),frequency==0.0 && !first_only);
+        assert_eq!((capture.gains[0].re,capture.gains[0].im),(-1.0,0.0));
+        if frequency>0.0 {
+            assert_eq!(capture.gains.len(),2);
+            let expected=if route>0.0 {(0.0,1.0/std::f64::consts::TAU)} else {(-1.0,0.0)};
+            assert_eq!((capture.gains[1].re,capture.gains[1].im),expected);
+        }
     }
 }
 "#).unwrap_or_else(|report| panic!("{report}"));
