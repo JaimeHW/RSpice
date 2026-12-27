@@ -163,6 +163,7 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         if self.code.file_save.is_some()
             || self.code.save_as_task.is_some()
+            || self.code.held_source_save.is_some()
             || self.shell.project_save.is_some()
         {
             self.prompt(
