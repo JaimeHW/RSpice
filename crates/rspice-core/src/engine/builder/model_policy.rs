@@ -1401,6 +1401,36 @@ pub(super) fn validate_junction_scale(
     Ok(())
 }
 
+pub(super) fn validate_fet_scale(
+    jfet: &crate::device::Jfet,
+    params: &[(String, f64)],
+) -> Result<(), SimulationError> {
+    validate_effective_area(&jfet.name, jfet.area, jfet.m)?;
+    if jfet.params.channel_model == JfetChannelModel::Hfet1 {
+        // MESA and HFET use NF on width, and W*L in the gate and charge laws.
+        let wl = jfet.width.max(1e-12) * jfet.length.max(1e-12);
+        let gate = 0.5 * wl * jfet.area;
+        if jfet.width <= 0.0 || !wl.is_finite() || !gate.is_finite() || gate <= 0.0 {
+            return Err(SimulationError::Circuit(format!(
+                "Instance '{}' requires finite positive effective width and gate area",
+                jfet.name
+            )));
+        }
+        // TS and TD independently override TEMP (or ambient + DTEMP) in Celsius.
+        for key in ["TS", "TD"] {
+            if let Some(value) = instance_param(params, &[key])
+                && (!value.is_finite() || value <= -273.15)
+            {
+                return Err(SimulationError::Circuit(format!(
+                    "Instance '{}' requires {key}={value} to be finite and above absolute zero",
+                    jfet.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_effective_area(
     name: &str,
     area: f64,

@@ -113,9 +113,14 @@ impl Jfet {
             && let (Some(w), Some(l)) = (width, length)
         {
             let wl_scale = w / l;
-            if wl_scale.is_finite() && wl_scale > 0.0 {
-                self.area *= wl_scale * nf;
-            }
+            // An extreme W/L can still give a representable W*NF/L. Keep
+            // the usual rounding for normal ratios and let construction
+            // reject an unrepresentable final area instead of using 1.
+            self.area *= if wl_scale.is_normal() {
+                wl_scale * nf
+            } else {
+                rspice_veriloga_runtime::arithmetic::product_ratio(w, nf, l, 1.0)
+            };
         }
 
         if matches!(self.params.channel_model, JfetChannelModel::Hfet1)

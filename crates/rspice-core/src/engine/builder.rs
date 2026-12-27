@@ -10526,7 +10526,7 @@ impl Engine {
                         FET_INSTANCE_PARAMS,
                     );
                     jfet = jfet.with_instance_params(instance_params);
-                    validate_effective_area(&element.name, jfet.area, jfet.m)?;
+                    validate_fet_scale(&jfet, instance_params)?;
                     jfet.set_noise_absolute_temperature(explicit_temp_k);
                     jfet.set_analysis_temperature(self.config.temperature);
                     jfet.set_model_order(model_order);
@@ -10896,7 +10896,7 @@ impl Engine {
                         FET_INSTANCE_PARAMS,
                     );
                     jfet = jfet.with_instance_params(instance_params);
-                    validate_effective_area(&element.name, jfet.area, jfet.m)?;
+                    validate_fet_scale(&jfet, instance_params)?;
                     jfet.set_noise_absolute_temperature(explicit_temp_k);
                     jfet.set_analysis_temperature(self.config.temperature);
                     jfet.set_model_order(model_order);

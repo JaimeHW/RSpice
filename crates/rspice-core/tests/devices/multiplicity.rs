@@ -574,7 +574,7 @@ fn native_junction_devices_reject_invalid_instance_scaling_and_temperature() {
     for (instance, card) in [
         ("D1 d 0 dm", "dm D"),
         ("Q1 d g 0 qb", "qb NPN"),
-        ("J1 d g 0 jf", "jf NJF"),
+        ("J1 d g 0 jf", "jf NJF(RD=1e9)"),
         ("Z1 d g 0 zf", "zf NMF(LEVEL=5)"),
     ] {
         let build = |params: &str| {
@@ -604,6 +604,24 @@ fn native_junction_devices_reject_invalid_instance_scaling_and_temperature() {
             for param in ["W=0", "L=-1u", "NF=1e400"] {
                 assert!(build(param).is_err(), "{instance} accepted {param}");
             }
+        }
+        if instance.starts_with('J') {
+            assert!(build("W=1e300 L=1e-200").is_err());
+            assert!(build("W=1e-300 L=1e200").is_err());
+            // W/L alone overflows. W*NF/L is 1e9, making RD one ohm.
+            let circuit = build("W=1e200 L=1e-109 NF=1e-300").unwrap();
+            assert!((circuit.resistor_storage().conductances[0] - 1.0).abs() < 1e-12);
+        }
+        if instance.starts_with('Z') {
+            for param in [
+                "W=1e200 NF=1e200",
+                "W=1e200 L=1e200",
+                "TS=-273.15",
+                "TD=1e400",
+            ] {
+                assert!(build(param).is_err(), "{instance} accepted {param}");
+            }
+            build("TS=-40 TD=125 TEMP=30 DTEMP=5").unwrap();
         }
         // TEMP wins even when the unused offset alone would give a negative kelvin value.
         build("TEMP=27 DTEMP=-350 M=2").unwrap();
