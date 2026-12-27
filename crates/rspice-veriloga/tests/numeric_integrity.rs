@@ -1380,6 +1380,33 @@ mod derivative_domains {
     }
 
     #[test]
+    fn mixed_partials_require_a_locally_flat_direction() {
+        for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+            let compile = |input: &str| {
+                let source = format!(
+                    "module dut(a,y); inout a,y; electrical a,y;
+                     analog begin I(y)<+ddx(sin(sqrt({input})),V(a)); {extra} end endmodule"
+                );
+                DeviceFixture::compile_per_statement(&source).device("X", &[1, 2])
+            };
+            let mut dev = compile("max(0,V(a))+V(y)*V(y)");
+            check(&mut dev, -1., 0., 0., "inactive partial");
+            let (s, c) = 0.5_f64.sin_cos();
+            check(&mut dev, 0.25, c, -s - 2. * c, "active partial");
+            dev.set_analysis_type(0);
+            assert!(dev.try_stamp(&[0., 0.], |_, _, _| {}, |_, _| {}).is_err());
+            for (input, x) in [("V(a)*V(y)", 0.), ("V(a)*V(a)", 0.), ("max(-1,V(a))", -2.)] {
+                assert!(
+                    compile(input)
+                        .try_stamp(&[x, 0.], |_, _, _| {}, |_, _| {})
+                        .is_err(),
+                    "masked a singular or invalid operand: {input}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_zero_coordinate_held_fixed_on_one_axis_is_not_a_flat_factor() {
         for expr in [
             "sqrt(V(a)*V(y))",

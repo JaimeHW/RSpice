@@ -720,6 +720,24 @@ impl MirEquationLowerer<'_, '_> {
         }
     }
 
+    // The leading axis is the explicit ddx probe. Local constancy in
+    // that direction protects the entire mixed partial, including products
+    // with singular factors on other axes. Keep the primal check separate.
+    fn lower_ddx_partial(
+        &mut self,
+        expression: ExprId,
+        axes: &[CanonicalDerivativeAxis],
+    ) -> JitResult<()> {
+        let flat = self.flat_path(expression, axes[0])?;
+        if matches!(flat, Flat::Never) {
+            return self.lower_mixed_derivative(expression, axes);
+        }
+        self.lower_flat_predicate(&flat)?;
+        self.push(NativeOp::Const(0.0))?;
+        self.lower_mixed_derivative(expression, axes)?;
+        self.append_ifelse()
+    }
+
     pub(super) fn lower_ddx_projection_mixed(
         &mut self,
         expression: ExprId,
@@ -734,13 +752,13 @@ impl MirEquationLowerer<'_, '_> {
             DdxProjection::Potential(pos, neg) => {
                 if let Some(pos) = pos {
                     projected[0] = CanonicalDerivativeAxis::Node(pos);
-                    self.lower_mixed_derivative(expression, &projected)?;
+                    self.lower_ddx_partial(expression, &projected)?;
                 } else {
                     self.push(NativeOp::Const(0.0))?;
                 }
                 if let Some(neg) = neg {
                     projected[0] = CanonicalDerivativeAxis::Node(neg);
-                    self.lower_mixed_derivative(expression, &projected)?;
+                    self.lower_ddx_partial(expression, &projected)?;
                     self.append_arithmetic("Sub")?;
                     if pos.is_some() {
                         // Only two live endpoints move symmetrically.
@@ -755,7 +773,7 @@ impl MirEquationLowerer<'_, '_> {
                 inverted,
             } => {
                 projected[0] = CanonicalDerivativeAxis::Branch(runtime_index);
-                self.lower_mixed_derivative(expression, &projected)?;
+                self.lower_ddx_partial(expression, &projected)?;
                 if inverted {
                     self.append_unary(NativeOp::Neg)?;
                 }

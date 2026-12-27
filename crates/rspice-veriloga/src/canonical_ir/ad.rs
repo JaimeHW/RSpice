@@ -1558,7 +1558,18 @@ impl<'a> ScalarDdxBuilder<'a> {
             axis,
             |this, seed| {
                 let lane = *this.seed_indices.get(&seed)?;
-                this.derivative(value, lane)
+                let partial = this.derivative(value, lane)?;
+                // Further AD differentiates this scalar readback. Select
+                // zero only on a proven locally constant direction, before
+                // an unrelated singular partial can enter a product rule.
+                let flat = this.flat_path(value, lane);
+                if matches!(flat, crate::derivative_rules::Flat::Never) {
+                    return Some(partial);
+                }
+                let zero = this.constant(0.0);
+                Some(activity::protect(partial, zero, flat, |ty, kind| {
+                    this.push(ty, kind)
+                }))
             },
             |this, kind| this.push(CfgValueType::Real, kind),
         );

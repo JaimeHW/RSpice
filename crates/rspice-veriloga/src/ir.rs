@@ -4714,7 +4714,16 @@ pub mod autodiff {
             let axis = arena.ddx_axis(axis);
             let inner = resolve_ddx(arena, expr, shadows);
             let differentiate = |arena: &mut ExprArena, wrt: &DerivativeWrt| {
-                differentiate_with_shadows(arena, inner, wrt, shadows)
+                let partial = differentiate_with_shadows(arena, inner, wrt, shadows);
+                // If the operand is locally constant along the requested
+                // direction, the partial stays zero under further AD. A
+                // different direction can still be singular in an outer
+                // chain-rule factor, e.g. sin(sqrt(max(x,0)+y*y)) at x<0,
+                // y=0. Guard this partial before differentiating it again.
+                // A zero tangent alone is insufficient. The checked primal
+                // below still reports any error in the operand itself.
+                let flat = flat_path(arena, inner, wrt, shadows);
+                safe_factor_input(arena, partial, 0.0, flat)
             };
             let resolved = match axis {
                 DdxAxis::Potential {
