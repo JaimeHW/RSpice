@@ -4584,6 +4584,17 @@ impl VerilogADevice {
     /// Checked transient bound for callers that surface event-scheduling
     /// errors instead of panicking.
     pub fn try_transient_bound_step(&self) -> Result<Option<f64>, VmError> {
+        self.try_transient_bound_step_at_landing(None)
+    }
+
+    /// The stepper can deliver a timer, sample or transition corner on a
+    /// later representable instant. Move the event's bound to that landing
+    /// before comparing it with an independent `$bound_step` request.
+    #[doc(hidden)]
+    pub fn try_transient_bound_step_at_landing(
+        &self,
+        landing: Option<f64>,
+    ) -> Result<Option<f64>, VmError> {
         let model_bound = match self
             .facts
             .bound_step_slot
@@ -4600,6 +4611,7 @@ impl VerilogADevice {
         let event_bound = self
             .context
             .transient_event_time()?
+            .map(|target| landing.map_or(target, |time| time.max(target)))
             .map(|target| target - self.context.time)
             .filter(|bound| bound.is_finite() && *bound > 0.0);
         Ok([model_bound, event_bound]

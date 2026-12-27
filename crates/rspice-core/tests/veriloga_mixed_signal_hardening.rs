@@ -6436,6 +6436,183 @@ endmodule"#,
     }
 }
 
+/// A checkpoint before the first clock edge carries the floor at the
+/// accepted point, even when Xyce changes it at every transient advance.
+#[test]
+fn a_mixed_clock_restores_xyces_floor_at_the_accepted_time() {
+    let body = "integer n; analog begin @(q) if ($abstime>0) n=n+1; V(p)<+n; end";
+    check_xyce_clock(body, "1", 0.825);
+    // The 12 fs span's cap has already met the old hard floor. Its final
+    // step must still update the floor to the accepted 1 s clock.
+    check_xyce_clock(body, "0.999999999999988", 1.0);
+}
+
+/// A direct read finishes its edge on the first point after the change.
+/// The model withdraws its 1 ps completion there. Its 100 fs span limit
+/// must expire too, or the last half second alone takes 5 trillion steps.
+#[test]
+fn a_withdrawn_edge_completion_releases_xyces_active_span() {
+    check_xyce_clock("analog V(p)<+q;", "1", 1.0);
+}
+
+fn check_xyce_clock(body: &str, pulse: &str, checkpoint_at: f64) {
+    let model = ModelFile::new(
+        "xyce_clock",
+        &format!(
+            r#"`timescale 1fs/1fs
+module xyce_clock(p);
+  inout p; electrical p; reg q=0;
+  initial #(64'd1000000000000000) q=1;
+  {body}
+endmodule"#
+        ),
+    );
+    let deck = format!(
+        "* clock on a moving floor\n.va \"{}\"\nX1 p xyce_clock\n\
+         Vpulse m 0 PULSE(0 1 {pulse} 100m 100m 250m 2)\n.options TIMEINT ERROPTION=1\n.end\n",
+        model.deck_path()
+    );
+    let netlist = Netlist::parse(&deck).unwrap();
+    let mut config = SimulationConfig {
+        spice_dialect: rspice_core::engine::SpiceDialect::Xyce,
+        ..SimulationConfig::default()
+    };
+    config.resource_limits.max_result_values = 10_000;
+    let engine = Engine::new(config);
+    let (stop, step) = (1.5, 0.1);
+    let (result, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[checkpoint_at],
+            &NoAbort,
+        )
+        .unwrap();
+    let saved = through_disk(&scheduled[0].checkpoint);
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
+        .unwrap();
+    assert_resumes_bit_for_bit(&result, &resumed, saved.time);
+    assert!(result.time.contains(&1.0));
+    let p = result.node_index_named("p").unwrap();
+    assert_eq!(result.try_voltage_waveform(p).unwrap().last(), Some(&1.0));
+}
+
+/// With a 10 fs minimum step, a timer can overlap the first tick and a
+/// later pulse even though the tick and pulse are separately reachable.
+/// A nearby pulse can also hide the following tick in the breakpoint list.
+#[test]
+fn a_timer_between_a_clock_and_a_pulse_does_not_hide_a_resolvable_edge() {
+    let resolution = TimeResolution::new(-15).unwrap();
+    for (pulse, timer, gap, locked) in [
+        ("0.010000000000004", "0.010000000000008", 12, false),
+        ("0.010000000000004", "0.010000000000008", 12, true),
+        ("0.010000000000016", "0.010000000000008", 12, false),
+        ("0.010000000000028", "0.010000000000008", 12, false),
+        ("0.009999999999950", "0.010000000000017", 1, false),
+        ("0.009999999999950", "0.010000000000002", 1, true),
+        ("0.009999999999950", "0.010000000000017", 12, true),
+        ("0.009999999999950", "0.010000000000008", 12, false),
+    ] {
+        let model = ModelFile::new(
+            "edge_cluster",
+            &format!(
+                r#"`timescale 1fs/1fs
+module edge_cluster(p);
+  inout p; electrical p; reg q=0;
+  integer n, timers;
+  initial begin #(64'd10000000000000) q=1; #{gap} q=0; #{gap} q=1; end
+  analog begin
+    @(timer({timer})) timers=timers+1;
+    @(q) if ($abstime>0) n=n+1;
+    V(p)<+10*timers+n;
+  end
+endmodule"#
+            ),
+        );
+        let deck = format!(
+            "* overlapping clock, timer and pulse\n.va \"{}\"\n\
+             Vpulse m 0 PULSE(0 1 {pulse} 1m 1m 2.5m 20m)\nX1 p edge_cluster\n.end\n",
+            model.deck_path()
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let (stop, step) = (0.015, 0.001);
+        let engine = Engine::new(SimulationConfig {
+            locked_time_grid: locked
+                .then(|| std::sync::Arc::new((0..=15).map(|i| f64::from(i) * step).collect())),
+            ..SimulationConfig::default()
+        });
+        let (result, scheduled) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &netlist,
+                stop,
+                step,
+                TransientStartupMode::OperatingPoint,
+                &[0.01],
+                &NoAbort,
+            )
+            .unwrap();
+        let saved = through_disk(&scheduled[0].checkpoint);
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
+            .unwrap();
+        assert_resumes_bit_for_bit(&result, &resumed, saved.time);
+        let p = result.node_index_named("p").unwrap();
+        assert_eq!(result.try_voltage_waveform(p).unwrap().last(), Some(&13.0));
+        for offset in [0, gap, 2 * gap] {
+            let tick = 10_000_000_000_000 + offset;
+            let due = resolution.ticks_to_seconds(tick).unwrap();
+            let at = result.time.iter().copied().find(|&t| t >= due).unwrap();
+            assert!(
+                at <= due + 1.0e-14,
+                "tick {tick} landed at {at:e} with pulse at {pulse}"
+            );
+        }
+    }
+}
+
+/// The last activation and the horizon are less than one floor apart.
+/// A pulse can leave a separate copy of that activation in the breakpoint
+/// list. Fitting to that copy would leave an unsupported final interval.
+#[test]
+fn fitting_a_clock_next_to_a_source_preserves_its_horizon_landing() {
+    for (gap, stop) in [(8, 0.010000000000023), (19, 0.010000000000047)] {
+        let model = ModelFile::new(
+            "last_clock",
+            &format!(
+                r#"`timescale 1fs/1fs
+module last_clock(p,u);
+  inout p,u; electrical p,u; reg q=0; integer n;
+  initial begin #(64'd10000000000000) q=1; #{gap} q=0; #{gap} q=1; end
+  analog begin
+    @(q) if ($abstime>0) n=n+1;
+    V(p)<+n;
+    V(u)<+$abstime;
+  end
+endmodule"#
+            ),
+        );
+        let deck = format!(
+            "* clock beside the stop time\n.va \"{}\"\n\
+             Vpulse m 0 PULSE(0 1 10m 1m 1m 2.5m 20m)\nX1 p u last_clock\n.end\n",
+            model.deck_path()
+        );
+        let result = run(&deck, stop, 0.001);
+        assert_eq!(result.time.last(), Some(&stop));
+        let u = result.node_index_named("u").unwrap();
+        let stamps = result.try_voltage_waveform(u).unwrap();
+        let tolerance = 2.0 * f64::EPSILON * stop;
+        for (&at, &stamp) in result.time.iter().zip(stamps) {
+            assert!((at - stamp).abs() <= tolerance, "{at:e} vs {stamp:e}");
+        }
+        // The edge's own point still carries the incoming analog drive.
+        let p = result.node_index_named("p").unwrap();
+        assert_eq!(result.try_voltage_waveform(p).unwrap().last(), Some(&2.0));
+    }
+}
+
 /// Three activations 1 fs apart: `q` goes 1 at 1 us, 0 a femtosecond later
 /// and 1 again a femtosecond after that.
 const FEMTOSECOND_GLITCH: &str = "`timescale 1ns/1fs\n\

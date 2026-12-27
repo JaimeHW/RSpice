@@ -145,10 +145,19 @@ fn checkpoint_operation_result<T>(
     result.map_err(SimulationError::Circuit)
 }
 
-/// Only a checkpoint inside a run of device-event landings needs the
-/// restart record in version 70.
+/// A strict breakpoint cursor needs one extra record in version 71.
+/// Otherwise keep using version 70 for live device-event restarts and
+/// version 69 everywhere else.
+const STRICT_CURSOR_VERSION: u32 = 71;
 const EVENT_RESTART_VERSION: u32 = 70;
 const FORMAT_VERSION: u32 = 69;
+
+fn supported_checkpoint_version(version: u32) -> bool {
+    matches!(
+        version,
+        FORMAT_VERSION | EVENT_RESTART_VERSION | STRICT_CURSOR_VERSION
+    )
+}
 
 /// Canonical text header. One owner, so the writer, the parser, and the
 /// format-version gate below cannot drift apart.
@@ -253,6 +262,7 @@ pub(super) struct CheckpointIntegrationState<'a> {
     pub requested_landings: &'a [Value],
     pub floor_grid: super::FloorLandingGrid,
     pub event_restart: Option<super::EventRestart>,
+    pub strict_breakpoint_cursor: bool,
 }
 
 /// The accepted-step runtime a resumed run reseeds from.
@@ -556,6 +566,7 @@ pub struct TransientCheckpoint {
     floor_grid: super::FloorLandingGrid,
     /// The step interrupted by a device event and any unfinished root search.
     event_restart: Option<super::EventRestart>,
+    strict_breakpoint_cursor: bool,
     /// The row the run published at `time` where it did not come from
     /// `solution`, the restart state (see `published_row.rs`). `None` where
     /// the published row is the restart state.
@@ -5268,6 +5279,15 @@ impl TransientCheckpoint {
         )?;
         requested::validate(requested::LANDINGS, &self.requested_landings, self.time)?;
         floor_march::validate(&self.floor_grid, self.time)?;
+        if self.strict_breakpoint_cursor
+            && (self.time <= 0.0
+                || !matches!(
+                    self.integration_continuation,
+                    IntegrationContinuation::Proposed { .. }
+                ))
+        {
+            return Err("a strict breakpoint cursor requires an in-flight checkpoint".to_owned());
+        }
         if let Some(restart) = self.event_restart {
             event_restart::validate(restart, self.time, self.integration_continuation)?;
         }
@@ -5987,6 +6007,7 @@ impl TransientCheckpoint {
                 requested_landings: &[],
                 floor_grid: super::FloorLandingGrid::default(),
                 event_restart: None,
+                strict_breakpoint_cursor: false,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state: None,
@@ -6033,6 +6054,7 @@ impl TransientCheckpoint {
             requested_landings,
             floor_grid,
             event_restart,
+            strict_breakpoint_cursor,
         } = integration;
         let CheckpointState {
             time,
@@ -6172,6 +6194,7 @@ impl TransientCheckpoint {
             vcd_files: vcd::capture(circuit),
             floor_grid,
             event_restart,
+            strict_breakpoint_cursor,
             published_row: None,
             fft_history: None,
             cap_v_prev: circuit.capacitors.v_prev.clone(),
@@ -6248,6 +6271,7 @@ impl TransientCheckpoint {
             requested_landings,
             floor_grid,
             event_restart,
+            strict_breakpoint_cursor,
         } = integration;
         let CheckpointState {
             time,
@@ -6283,6 +6307,7 @@ impl TransientCheckpoint {
                 requested_landings,
                 floor_grid,
                 event_restart,
+                strict_breakpoint_cursor,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state,
@@ -7050,6 +7075,10 @@ impl TransientCheckpoint {
         self.event_restart
     }
 
+    pub(super) fn strict_breakpoint_cursor(&self) -> bool {
+        self.strict_breakpoint_cursor
+    }
+
     /// The row the run published at the checkpoint time where it did not come
     /// from the restart state. A resumed run publishes it as its first row.
     pub(super) fn published_row(&self) -> Option<&PublishedRow> {
@@ -7334,6 +7363,7 @@ impl TransientCheckpoint {
         count = count.saturating_add(requested::retained_values(&self.requested_landings));
         count = count.saturating_add(vcd::retained_values(&self.vcd_files));
         count = count.saturating_add(floor_march::retained_values(&self.floor_grid));
+        count = count.saturating_add(usize::from(self.strict_breakpoint_cursor));
         if self.event_restart.is_some() {
             count = count.saturating_add(4);
         }
@@ -7405,7 +7435,9 @@ impl TransientCheckpoint {
     pub fn to_text_with_abort(&self, abort: &dyn AbortSignal) -> Result<String, SimulationError> {
         check_checkpoint_abort(abort)?;
         let mut out = String::new();
-        let version = if self.event_restart.is_some() {
+        let version = if self.strict_breakpoint_cursor {
+            STRICT_CURSOR_VERSION
+        } else if self.event_restart.is_some() {
             EVENT_RESTART_VERSION
         } else {
             FORMAT_VERSION
@@ -8072,6 +8104,12 @@ impl TransientCheckpoint {
         )?;
         vcd::write(&mut out, &self.vcd_files, abort)?;
         floor_march::write(&mut out, &self.floor_grid);
+        if self.strict_breakpoint_cursor {
+            out.push_str(&format!(
+                "breakpoint_cursor strict {}\n",
+                u8::from(self.event_restart.is_some())
+            ));
+        }
         if let Some(restart) = self.event_restart {
             event_restart::write(&mut out, restart);
         }
@@ -8145,9 +8183,9 @@ impl TransientCheckpoint {
             .strip_prefix(TEXT_HEADER_PREFIX)
             .and_then(|v| v.trim().parse().ok())
             .ok_or_else(|| format!("not a checkpoint file (header: '{header}')"))?;
-        if !matches!(version, FORMAT_VERSION | EVENT_RESTART_VERSION) {
+        if !supported_checkpoint_version(version) {
             return Err(format!(
-                "unsupported checkpoint version {version} (this build reads {FORMAT_VERSION} through {EVENT_RESTART_VERSION})"
+                "unsupported checkpoint version {version} (this build reads {FORMAT_VERSION} through {STRICT_CURSOR_VERSION})"
             ));
         }
 
@@ -8494,7 +8532,19 @@ impl TransientCheckpoint {
         let requested_landings = requested::read(lines, requested::LANDINGS, budget)?;
         let vcd_files = vcd::read(lines, budget)?;
         let floor_grid = floor_march::read(lines)?;
-        let event_restart = (version == EVENT_RESTART_VERSION)
+        // Versions 69 and 70 had no cursor record. Keep their ordinary
+        // coincidence search and their original restart-record contract.
+        let strict_breakpoint_cursor = version == STRICT_CURSOR_VERSION;
+        let has_restart = if strict_breakpoint_cursor {
+            let flag = lines
+                .next()
+                .and_then(|line| line.strip_prefix("breakpoint_cursor strict "))
+                .ok_or("missing or malformed strict breakpoint cursor")?;
+            parse_checkpoint_bool(flag, "strict breakpoint cursor event restart")?
+        } else {
+            version == EVENT_RESTART_VERSION
+        };
+        let event_restart = has_restart
             .then(|| event_restart::read(lines))
             .transpose()?;
         let published_row = published_row::read(lines, budget)?;
@@ -8532,6 +8582,7 @@ impl TransientCheckpoint {
             vcd_files,
             floor_grid,
             event_restart,
+            strict_breakpoint_cursor,
             published_row,
             fft_history,
             cap_v_prev: cap_iter.next().unwrap(),
@@ -8800,11 +8851,11 @@ fn checkpoint_format_version_gate(bytes: &[u8]) -> Result<(), PersistenceIncompa
     else {
         return Ok(());
     };
-    if !matches!(version, FORMAT_VERSION | EVENT_RESTART_VERSION) {
+    if !supported_checkpoint_version(version) {
         return Err(PersistenceIncompatibleError::new(
             "transient checkpoint",
             Some(version),
-            format!("{FORMAT_VERSION} through {EVENT_RESTART_VERSION}"),
+            format!("{FORMAT_VERSION} through {STRICT_CURSOR_VERSION}"),
         ));
     }
     Ok(())
@@ -10206,6 +10257,38 @@ mod tests {
     }
 
     #[test]
+    fn strict_breakpoint_cursor_round_trips_with_and_without_a_device_restart() {
+        let mut checkpoint = sample();
+        let restart =
+            super::super::EventRestart::capture(checkpoint.time, Some(2.5e-9), None, 0, None);
+        assert!(restart.is_some());
+        checkpoint.strict_breakpoint_cursor = true;
+        for event in [None, restart] {
+            checkpoint.event_restart = event;
+            let text = checkpoint.to_text();
+            assert!(text.starts_with("RSPICE-CHECKPOINT 71\n"));
+            assert_eq!(TransientCheckpoint::from_text(&text).unwrap(), checkpoint);
+            for encoding in [
+                TransientCheckpointEncoding::Unpacked,
+                TransientCheckpointEncoding::Packed,
+            ] {
+                let bytes = checkpoint.to_bytes(encoding).unwrap();
+                let restored = TransientCheckpoint::from_bytes(&bytes).unwrap();
+                assert_eq!(restored, checkpoint);
+                assert_eq!(restored.to_bytes(encoding).unwrap(), bytes);
+            }
+            let line = format!("breakpoint_cursor strict {}\n", u8::from(event.is_some()));
+            let wrong = format!("breakpoint_cursor strict {}\n", u8::from(event.is_none()));
+            for bad in ["", "breakpoint_cursor strict 2\n", &wrong] {
+                assert!(TransientCheckpoint::from_text(&text.replace(&line, bad)).is_err());
+            }
+        }
+        checkpoint.event_restart = None;
+        checkpoint.integration_continuation = IntegrationContinuation::BreakpointRestart;
+        assert!(TransientCheckpoint::from_text(&checkpoint.to_text()).is_err());
+    }
+
+    #[test]
     fn device_event_restart_refuses_invalid_state() {
         let ordinary = sample().to_text();
         let missing = ordinary.replacen("RSPICE-CHECKPOINT 69", "RSPICE-CHECKPOINT 70", 1);
@@ -10492,6 +10575,7 @@ mod tests {
             fft_history: None,
             floor_grid: super::super::FloorLandingGrid::default(),
             event_restart: None,
+            strict_breakpoint_cursor: false,
             cap_v_prev: vec![0.1, -0.2],
             cap_v_prev_prev: vec![0.09, -0.19],
             cap_v_prev_prev_prev: vec![0.08, -0.18],
@@ -12490,6 +12574,7 @@ mod tests {
                 requested_landings: &[],
                 floor_grid: super::super::FloorLandingGrid::default(),
                 event_restart: None,
+                strict_breakpoint_cursor: false,
             },
             AcceptedTransientRuntime {
                 accepted_solver_state: None,

@@ -327,6 +327,51 @@ fn a_sub_minimum_analog_timer_marches_to_a_round_stop_time() {
     let _ = std::fs::remove_file(model);
 }
 
+/// The solver floor is 10 fs. The second timer can be delivered on the
+/// horizon 15 fs after the first, even if its original target was only 1 fs
+/// later. An explicit 11 fs cap cannot be stretched to that same horizon.
+#[test]
+fn coalescing_a_timer_at_the_horizon_preserves_explicit_step_limits() {
+    for (gap, limit, fits) in [
+        (1, "", true),
+        (14, "", true),
+        (14, "if ($abstime>=0.01) $bound_step(15f);", true),
+        (14, "if ($abstime>=0.01) $bound_step(11f);", false),
+    ] {
+        let model = write_model(
+            &format!(
+                "timer_bound_{}_{}_{fits}_{}.va",
+                std::process::id(),
+                gap,
+                limit.len()
+            ),
+            &format!(
+                "module timer_bound(p); inout p; electrical p; integer n; analog begin \
+                 @(timer(0.01)) n=1; @(timer(0.0100000000000{gap:02})) n=n+1; \
+                 {limit} V(p)<+n; end endmodule\n"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "timer bound\n.va \"{model}\"\nX1 out timer_bound\n.end\n"
+        ))
+        .unwrap();
+        let stop = 0.010000000000015;
+        let result = Engine::default().run_tran(&deck, stop, 0.001);
+        let _ = std::fs::remove_file(model);
+        if fits {
+            assert!(result.unwrap().time.ends_with(&[0.01, stop]));
+        } else {
+            let error = result.expect_err("two floor steps do not fit inside 15 fs");
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot integrate to mandatory time"),
+                "{error}"
+            );
+        }
+    }
+}
+
 #[test]
 fn bound_step_at_or_below_the_integration_floor_uses_the_minimum() {
     let model = write_model(

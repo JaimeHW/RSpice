@@ -360,6 +360,21 @@ fn check_interruptions(
     }
 }
 
+/// Two corners separated by 101 fs survive the 100 fs merge tolerance.
+/// An accepted point halfway between them must retain the second corner.
+/// A pair only 8 fs apart remains a single breakpoint after a restart.
+#[test]
+fn an_interrupted_step_between_close_source_corners_keeps_the_later_one() {
+    for offset in [101e-15, -101e-15, 8e-15] {
+        let deck = format!(
+            "* nearby pulse corners\nV1 n 0 PULSE(0 1 10m 1m 1m 2.5m 20m)\n\
+             V2 m 0 PULSE(0 1 {:.17e} 1m 1m 2.5m 20m)\n.end\n",
+            0.01 + offset
+        );
+        check_adaptive_interruptions(&deck, (0.015, 0.001), &[0.01 + offset * 0.5]);
+    }
+}
+
 #[test]
 fn native_source_limits_survive_interruptions_around_an_edge_and_burst_end() {
     check_adaptive_interruptions(

@@ -978,14 +978,25 @@ impl BreakpointManager {
     /// separate root landing has its own restart and must not call this.
     #[doc(hidden)]
     pub fn finish_withdrawn_edge(&mut self, time: Value, proposal: Value) {
-        if let Some(crossing) = self.edge_crossing
-            && time < crossing.completion
-            && !self.is_edge_completion(crossing.completion)
-        {
+        if self.take_withdrawn_edge(time).is_some() {
             self.edge_crossing = Some(EdgeCrossing {
                 completion: time,
                 resume: Some(proposal),
             });
+        }
+    }
+
+    /// The accepted point finished an edge early if the device no longer
+    /// requests its completion. Retire the crossing, but leave every
+    /// independently scheduled breakpoint untouched.
+    #[doc(hidden)]
+    pub fn take_withdrawn_edge(&mut self, time: Value) -> Option<Value> {
+        let crossing = self.edge_crossing?;
+        if time < crossing.completion && !self.is_edge_completion(crossing.completion) {
+            self.edge_crossing = None;
+            Some(crossing.completion)
+        } else {
+            None
         }
     }
 
@@ -1283,6 +1294,21 @@ impl BreakpointManager {
             })
     }
 
+    /// The locked grid may ignore the scheduler's duplicate of an HDL
+    /// activation already included in a later analog landing. Never ignore
+    /// another owner's request at the same clock.
+    #[doc(hidden)]
+    pub fn activation_only(&self, time: Value) -> bool {
+        self.runtime_breakpoints.contains(&BreakpointTimeKey(time))
+            && self.permanent_neighbour_within_tolerance(time).is_none()
+            && !self.is_edge_completion(time)
+            && !self
+                .model_requests
+                .iter()
+                .chain(&self.model_landings)
+                .any(|&requested| self.coincides(time, requested))
+    }
+
     /// Get next breakpoint after given time
     pub fn next_after(&self, time: Value) -> Option<Value> {
         if let Some(next) = self.next_out_of_reach(time) {
@@ -1530,6 +1556,25 @@ impl BreakpointManager {
     /// back onto the accepted event.
     #[doc(hidden)]
     pub fn mark_external_breakpoint_solved(&mut self, time: Value, accepted_delta: Value) -> Value {
+        self.restore_accepted_time(time, true);
+        self.restart_after(time, Some(accepted_delta))
+            .filter(|restart| restart.is_finite() && *restart > 0.0)
+            .unwrap_or(MIN_STEP_AFTER_BREAKPOINT)
+    }
+
+    /// After a landing, the next search must retain even a corner within
+    /// the coincidence tolerance. A locked grid can keep this mode active
+    /// across several accepted points without another breakpoint cut.
+    #[doc(hidden)]
+    pub fn strict_breakpoint_cursor(&self) -> bool {
+        self.just_passed_breakpoint
+    }
+
+    /// Restore the accepted cursor independently of the timestep proposal.
+    /// A pending corner inside the merge tolerance may still be unsolved.
+    #[doc(hidden)]
+    pub fn restore_accepted_time(&mut self, time: Value, strict: bool) {
+        self.just_passed_breakpoint = strict;
         self.pass_permanent_until(time);
         if self
             .runtime_breakpoints
@@ -1538,10 +1583,6 @@ impl BreakpointManager {
         {
             self.remove_runtime_until(time);
         }
-        self.just_passed_breakpoint = true;
-        self.restart_after(time, Some(accepted_delta))
-            .filter(|restart| restart.is_finite() && *restart > 0.0)
-            .unwrap_or(MIN_STEP_AFTER_BREAKPOINT)
     }
 
     /// Reset the manager for a new simulation

@@ -304,7 +304,19 @@ fn accepted_veriloga_event_time(
     // The scheduler answers for both lanes on one rule, which is where the
     // reachability filter and the coupling test now live: see
     // `circuit::ActivationLanes::landing`.
-    let lanes = if origin {
+    // A runtime breakpoint normally carries a follow-up tick inside the
+    // floor. A nearby permanent source breakpoint can absorb it during
+    // insertion, even while that source is being accepted. A competing
+    // analog event can also replace the breakpoint's cut. Step to the
+    // same floor landing whether the tick's own breakpoint was absorbed
+    // or survived, including when the queue is restored from a checkpoint.
+    let lanes = if origin
+        || analog_event.is_some()
+        || next_breakpoint.is_none_or(|time| time - accepted_time >= hard_min_dt)
+        || circuit
+            .next_hdl_activation()?
+            .is_some_and(|tick| Some(tick.seconds()) == next_breakpoint)
+    {
         crate::circuit::ActivationLanes::origin_landing(accepted_time)
     } else {
         crate::circuit::ActivationLanes::landing(accepted_time, hard_min_dt)
@@ -342,7 +354,7 @@ fn accepted_veriloga_event_time(
     // whether the fold reached the end from one of those outputs or the
     // output is only a breakpoint, as a dac_bridge ramp's end is.
     let members = [analog_event, activation, next_breakpoint];
-    let target = latest_coincident_instant(
+    let mut target = latest_coincident_instant(
         earliest,
         hard_min_dt,
         |_| false,
@@ -354,6 +366,15 @@ fn accepted_veriloga_event_time(
                 .reduce(Value::min))
         },
     )?;
+    // Pairwise coincidences need not describe one instant. An intervening
+    // timer can connect an HDL edge to a source corner a full step later.
+    // Land the first member separately and reconsider the rest from there.
+    if earliest > accepted_time
+        && activation.is_some_and(|time| time <= target)
+        && coalesced_with_horizon(target, stop_time, hard_min_dt) - earliest >= hard_min_dt
+    {
+        target = earliest;
+    }
     let landing =
         landed_veriloga_event_time(floor_grid, target, accepted_time, hard_min_dt, stop_time)?;
     let held = analog_event
@@ -631,6 +652,17 @@ fn hard_min_at_clock(policy_min_dt: Value, model_min_dt: Value, time: Value) -> 
         .max(crate::numerics::integration::clock_resolution(time))
 }
 
+/// Xyce's previous span may have capped the controller at exactly the
+/// previous hard floor. Let the floor grow before applying the new span,
+/// as the controller does when it sets a maximum after setting a minimum.
+fn xyce_floor_on_accept(time: Value, max_step: Value, timestep: &mut TimestepController) -> Value {
+    let floor = xyce_hard_min_timestep(time);
+    if floor > timestep.max_dt() && floor <= max_step {
+        timestep.set_max_dt(floor);
+    }
+    floor
+}
+
 /// Raise the floor `own` of the timestep policy and the models as the clock of an
 /// accepted point needs it.
 ///
@@ -639,8 +671,9 @@ fn hard_min_at_clock(policy_min_dt: Value, model_min_dt: Value, time: Value) -> 
 /// the floor moves with the clock's binade, as the startup floor was taken at
 /// the run's first time. It is raised as each point is accepted, so the floor
 /// at an accepted point, which its checkpoint carries in the mixed modules'
-/// copy, is the one a run resumed from that point starts with. Xyce's floor
-/// already spans ten machine epsilons of the clock and does not come here.
+/// copy, is the one a run resumed from that point starts with. Xyce's own
+/// floor moves with every advance, even within one binade. Publish it at
+/// acceptance too, before scheduling the next event and saving the point.
 fn raise_floor_to_accepted_clock(
     own: Value,
     time: Value,
@@ -653,6 +686,25 @@ fn raise_floor_to_accepted_clock(
         timestep.set_hard_min_dt(floor);
         circuit.set_analog_step_floor(timestep.hard_min_dt());
         breakpoints.set_step_floor(timestep.hard_min_dt());
+    }
+}
+
+/// A direct mixed read can finish its edge inside the realization without
+/// asking for a second restart. Its withdrawn completion then no longer ends
+/// the Xyce span. Keep the original cap if another event still ends it there.
+fn release_withdrawn_span(
+    span: &mut XyceBreakpointSpanCeiling,
+    breakpoints: &mut BreakpointManager,
+    time: Value,
+    stop: Value,
+) {
+    if span.ceiling().is_some()
+        && let Some(completion) = breakpoints.take_withdrawn_edge(time)
+    {
+        let next = breakpoints.next_after(time);
+        if next.is_none_or(|next| next > completion) {
+            span.anchor(time, next, stop);
+        }
     }
 }
 
@@ -676,45 +728,6 @@ fn publish_code_model_coincidence(
         floor,
         breakpoints.merge_tolerance(),
     ));
-}
-
-/// A Verilog-A step bound, carried onto the instant its event was reconciled
-/// onto.
-///
-/// A device bounds the next step so that it ends on the device's own next
-/// event — a timer, a `zi_*` sample, a transition corner — measured from the
-/// accepted time. The stepper takes that event as its pending event and
-/// reconciles it with the stop time ([`landed_veriloga_event_time`]): the
-/// twentieth sample of a 1 µs `zi_nd` filter, `20 * 1e-6`, rounds one ulp
-/// below a `2e-5` stop time and is delivered at the stop time. A bound still
-/// aimed at the unreconciled instant ends one ulp short of where the step has
-/// to land, and the breakpoint schedule then equalizes every step against it —
-/// the step is less than the interval and more than half of it, so it takes
-/// half — until the interval is under two floors and no step can cross it.
-///
-/// So a bound whose instant is less than one floor before `event`, the
-/// pending event as reconciled, aims at `event` instead. It widens by less
-/// than one floor, only to the instant the step is cut to anyway. A bound with
-/// no event behind it, a `$bound_step`, keeps its width: a march at the floor
-/// under it reaches the stop time by `fit_model_interval`'s floor count.
-fn reconciled_model_bound(
-    accepted_time: Value,
-    bound: Value,
-    event: Option<Value>,
-    hard_min_dt: Value,
-) -> Value {
-    match event {
-        Some(event)
-            if crate::numerics::integration::coincides_before(
-                accepted_time + bound,
-                event,
-                hard_min_dt,
-            ) =>
-        {
-            (event - accepted_time).max(bound)
-        }
-        _ => bound,
-    }
 }
 
 /// The history of a line keeps the time its equations were solved at.
@@ -5263,6 +5276,9 @@ impl Engine {
                 requested_breakpoints: &breakpoints.model_request_schedule(accepted_time),
                 requested_landings: &breakpoints.model_landing_schedule(accepted_time),
                 floor_grid,
+                strict_breakpoint_cursor: integration_continuation.is_some()
+                    && accepted_time > 0.0
+                    && breakpoints.strict_breakpoint_cursor(),
                 event_restart,
             },
             AcceptedTransientRuntime {
@@ -5745,6 +5761,7 @@ impl Engine {
                         requested_landings: &[],
                         floor_grid: FloorLandingGrid::default(),
                         event_restart: None,
+                        strict_breakpoint_cursor: false,
                     },
                     AcceptedTransientRuntime {
                         accepted_solver_state: None,
@@ -6564,7 +6581,14 @@ impl Engine {
                 }
             }
         }
-        breakpoints.discard_through(resume_time);
+        if resume_continuation.is_some() && resume_time > 0.0 {
+            breakpoints.restore_accepted_time(
+                resume_time,
+                resume.is_some_and(TransientCheckpoint::strict_breakpoint_cursor),
+            );
+        } else {
+            breakpoints.discard_through(resume_time);
+        }
         // A mixed module's discrete half starts running when its host is built,
         // so its first activation is already scheduled before the first step is
         // taken. Seeding it here is what keeps the first step from being the
@@ -7266,16 +7290,8 @@ impl Engine {
                 )?;
                 if circuit.has_any_veriloga_devices()
                     && let Some(bound) = circuit
-                        .veriloga_timestep_bound()
+                        .veriloga_timestep_bound(pending_veriloga_event_time)
                         .map_err(SimulationError::Circuit)?
-                        .map(|bound| {
-                            reconciled_model_bound(
-                                resume_time,
-                                bound,
-                                pending_veriloga_event_time,
-                                timestep.hard_min_dt(),
-                            )
-                        })
                     && bound.max(timestep.hard_min_dt()) < timestep.dt()
                 {
                     timestep.force_step(bound.max(timestep.hard_min_dt()).min(max_step));
@@ -7943,16 +7959,8 @@ impl Engine {
             )?;
             if circuit.has_any_veriloga_devices()
                 && let Some(bound) = circuit
-                    .veriloga_timestep_bound()
+                    .veriloga_timestep_bound(pending_veriloga_event_time)
                     .map_err(SimulationError::Circuit)?
-                    .map(|bound| {
-                        reconciled_model_bound(
-                            resume_time,
-                            bound,
-                            pending_veriloga_event_time,
-                            timestep.hard_min_dt(),
-                        )
-                    })
                 && bound.max(timestep.hard_min_dt()) < timestep.dt()
             {
                 timestep.force_step(bound.max(timestep.hard_min_dt()).min(max_step));
@@ -8891,7 +8899,7 @@ impl Engine {
                 let below_requested_max = (livelock_candidate || schedule.held_at_floor) && {
                     let requested_max_dt = timestep.max_dt();
                     let requested_max_dt = circuit
-                        .veriloga_timestep_bound()
+                        .veriloga_timestep_bound(None)
                         .map_err(SimulationError::Circuit)?
                         .map_or(requested_max_dt, |bound| {
                             requested_max_dt.min(bound.max(timestep.hard_min_dt()))
@@ -9489,22 +9497,6 @@ impl Engine {
             let attempt_top_start = DiagnosticTimer::start(diagnostic_timing_enabled);
             mosfet_caps_valid = false;
             capacitor_accepted_states_valid = false;
-            if numerical.timestep == TimestepPolicy::Xyce {
-                // Xyce 7.10 updates its machine-precision recovery floor from
-                // the current accepted time before every transient advance.
-                // Stiff state devices can legitimately require steps far below
-                // ngspice's max-step-derived `delmin` while crossing a narrow
-                // physical boundary layer.
-                // It spans ten machine epsilons of the clock, so it is never
-                // below the clock's resolution either.
-                policy_min_dt = xyce_hard_min_timestep(t);
-                timestep.set_hard_min_dt(policy_min_dt.max(model_min_dt));
-                // Xyce's floor moves with the clock, so the scheduler's copy
-                // of it, and the mixed modules', move with every accepted
-                // point.
-                circuit.set_analog_step_floor(timestep.hard_min_dt());
-                breakpoints.set_step_floor(timestep.hard_min_dt());
-            }
             if source_rules.dialect == SpiceDialect::Xyce {
                 // Xyce PULSE endpoint snapping is a source convention even
                 // when a different controller selects the accepted times.
@@ -9675,10 +9667,22 @@ impl Engine {
                             *event_time > t + tolerance && *event_time < target - tolerance
                         })
                         .unwrap_or(target);
-                    if let Some(breakpoint) = breakpoints
-                        .next_after(t)
-                        .filter(|breakpoint| *breakpoint < target - tolerance)
+                    let mut next = breakpoints.next_after(t);
+                    // A resumed queue can reinsert an HDL tick that an
+                    // earlier source corner absorbed. Its analog landing
+                    // already includes that tick. Preserve the locked grid
+                    // and every independent source or model request.
+                    if pending_landing_serves_activation
+                        && let Some(tick) = next
+                        && pending_veriloga_event_time.is_some_and(|landing| tick < landing)
+                        && circuit
+                            .next_hdl_activation()?
+                            .is_some_and(|at| at.seconds() == tick)
+                        && breakpoints.activation_only(tick)
                     {
+                        next = breakpoints.next_after(tick);
+                    }
+                    if let Some(breakpoint) = next.filter(|bp| *bp < target - tolerance) {
                         step_target = step_target.min(breakpoint);
                     }
                     // The step from a landing short of a switch's crossing
@@ -9932,23 +9936,21 @@ impl Engine {
                 let target = exact_device_event_time.unwrap_or_else(|| {
                     breakpoints
                         .next_after(t)
+                        // A runtime breakpoint can still carry the original
+                        // clock of an activation delivered on the horizon.
+                        // Fitting to that raw copy would strand a final step
+                        // shorter than the floor.
+                        .map(|time| coalesced_with_horizon(time, tstop, timestep.hard_min_dt()))
                         .into_iter()
                         .chain(pending_exact_event_time)
                         .filter(|target| *target > t)
                         .fold(tstop, Value::min)
                 });
                 let candidate_maximum = circuit
-                    .veriloga_timestep_bound()
+                    .veriloga_timestep_bound(pending_veriloga_event_time)
                     .map_err(SimulationError::Circuit)?
                     .map_or(timestep.max_dt(), |bound| {
-                        reconciled_model_bound(
-                            t,
-                            bound,
-                            pending_veriloga_event_time,
-                            timestep.hard_min_dt(),
-                        )
-                        .max(timestep.hard_min_dt())
-                        .min(timestep.max_dt())
+                        bound.max(timestep.hard_min_dt()).min(timestep.max_dt())
                     })
                     .min(max_step);
                 let fitted = breakpoints::fit_model_interval(
@@ -9960,10 +9962,12 @@ impl Engine {
                     candidate_maximum,
                     target == tstop && pending_exact_event_time != Some(target),
                 )?;
-                if fitted != dt {
+                let reached_event = pending_exact_event_time.filter(|event| {
+                    *event == target && (fitted >= target - t || t + fitted == target)
+                });
+                if fitted != dt || (reached_event.is_some() && exact_device_event_time.is_none()) {
                     dt = fitted;
-                    exact_device_event_time = pending_exact_event_time
-                        .filter(|event| *event == target && dt >= target - t);
+                    exact_device_event_time = reached_event;
                     candidate_step_time = canonical_transient_step_time_with_device_event(
                         t,
                         dt,
@@ -13556,15 +13560,16 @@ impl Engine {
                             .map_or(timestep.dt(), |step| step.max(timestep.dt()));
                         timestep.force_step(restart_dt.min(controller_dt).min(max_step));
                     }
-                    if numerical.timestep != TimestepPolicy::Xyce {
-                        raise_floor_to_accepted_clock(
-                            policy_min_dt.max(model_min_dt),
-                            t,
-                            &mut timestep,
-                            &mut circuit,
-                            &mut breakpoints,
-                        );
+                    if numerical.timestep == TimestepPolicy::Xyce {
+                        policy_min_dt = xyce_floor_on_accept(t, hinted_max_step, &mut timestep);
                     }
+                    raise_floor_to_accepted_clock(
+                        policy_min_dt.max(model_min_dt),
+                        t,
+                        &mut timestep,
+                        &mut circuit,
+                        &mut breakpoints,
+                    );
                     if !landed_device_event {
                         // A step that is not one of the chase's own landings
                         // ends it, whether or not it hit a breakpoint.
@@ -14029,6 +14034,14 @@ impl Engine {
                                 veriloga_refinement_approach_step.map_or(dt, |step| step.max(dt));
                             breakpoints.mark_external_breakpoint_solved(t, interrupted)
                         });
+                    if !hit_breakpoint && model_restart_dt.is_none() {
+                        release_withdrawn_span(
+                            &mut xyce_breakpoint_span_ceiling,
+                            &mut breakpoints,
+                            t,
+                            tstop,
+                        );
+                    }
                     hit_breakpoint |= model_discontinuity.restarts_integration();
                     (
                         pending_veriloga_event_time,
@@ -14581,8 +14594,13 @@ impl Engine {
                 // A nearby clock already solved cannot own this interval.
                 if snapped <= accepted_from {
                     hit_breakpoint = false;
-                } else if snapped != tstop {
-                    // The endpoint needs its own final-step solve.
+                } else if snapped != tstop
+                    && (model_min_dt == 0.0
+                        || coalesced_with_horizon(snapped, tstop, timestep.hard_min_dt()) != tstop)
+                {
+                    // The endpoint needs its own final-step solve. A raw
+                    // deadline coalesced with it cannot relabel this earlier
+                    // solve and leave a final interval below the floor.
                     t = snapped;
                 }
             }
@@ -14602,15 +14620,16 @@ impl Engine {
                 landing_resume = (sample_restart.is_none() && !physical_event)
                     .then_some(proposal_before_event_cut);
             }
-            if numerical.timestep != TimestepPolicy::Xyce {
-                raise_floor_to_accepted_clock(
-                    policy_min_dt.max(model_min_dt),
-                    t,
-                    &mut timestep,
-                    &mut circuit,
-                    &mut breakpoints,
-                );
+            if numerical.timestep == TimestepPolicy::Xyce {
+                policy_min_dt = xyce_floor_on_accept(t, hinted_max_step, &mut timestep);
             }
+            raise_floor_to_accepted_clock(
+                policy_min_dt.max(model_min_dt),
+                t,
+                &mut timestep,
+                &mut circuit,
+                &mut breakpoints,
+            );
             validate_solved_clock(has_exact_transient_history, step_time, t)?;
             let method_after_step = current_integration_method(&trapgear);
             if circuit.has_nonlinear_devices() && !nonlinear_state_matches_new_solution {
@@ -14927,6 +14946,14 @@ impl Engine {
             // (`ModelDiscontinuity::SampledHold`).
             let restarts_step =
                 hit_breakpoint || model_discontinuity == crate::circuit::ModelDiscontinuity::Step;
+            if !restarts_step {
+                release_withdrawn_span(
+                    &mut xyce_breakpoint_span_ceiling,
+                    &mut breakpoints,
+                    t,
+                    tstop,
+                );
+            }
             hit_breakpoint |= model_discontinuity.restarts_integration();
 
             if fixed_method.is_none() {
@@ -15385,16 +15412,8 @@ impl Engine {
             // the device API rather than disappearing here.
             if circuit.has_any_veriloga_devices()
                 && let Some(bound) = circuit
-                    .veriloga_timestep_bound()
+                    .veriloga_timestep_bound(pending_veriloga_event_time)
                     .map_err(SimulationError::Circuit)?
-                    .map(|bound| {
-                        reconciled_model_bound(
-                            t,
-                            bound,
-                            pending_veriloga_event_time,
-                            timestep.hard_min_dt(),
-                        )
-                    })
                 && bound.max(timestep.hard_min_dt()) < timestep.dt()
             {
                 timestep.force_step(bound.max(timestep.hard_min_dt()).min(max_step));
@@ -15921,6 +15940,7 @@ impl Engine {
                         requested_landings: &breakpoints.model_landing_schedule(t),
                         floor_grid: veriloga_floor_grid,
                         event_restart: None,
+                        strict_breakpoint_cursor: false,
                     },
                     AcceptedTransientRuntime {
                         accepted_solver_state: Some(
@@ -21116,6 +21136,29 @@ D1 D 0 DMOD
 
         assert_eq!(tight.time, loose.time);
         assert_eq!(tight.step_sizes, loose.step_sizes);
+    }
+
+    #[test]
+    fn xyce_releases_only_the_span_of_a_withdrawn_completion() {
+        for shares_source in [false, true] {
+            let mut clocks = BreakpointManager::new();
+            if shares_source {
+                clocks.add(2.0);
+            }
+            clocks.replace_runtime_breakpoints([2.0]);
+            clocks.replace_edge_completions([2.0]);
+            clocks.mark_external_breakpoint_solved(1.0, 0.5);
+            let mut span = XyceBreakpointSpanCeiling::new(Some(10));
+            span.anchor(1.0, clocks.next_after(1.0), 11.25);
+            release_withdrawn_span(&mut span, &mut clocks, 1.125, 11.25);
+            assert_eq!(span.ceiling(), Some(0.1));
+            assert_eq!(clocks.next_after(1.125), Some(2.0));
+            clocks.replace_runtime_breakpoints([]);
+            clocks.replace_edge_completions([]);
+            release_withdrawn_span(&mut span, &mut clocks, 1.25, 11.25);
+            assert_eq!(span.ceiling(), Some(if shares_source { 0.1 } else { 1.0 }));
+            assert_eq!(clocks.next_after(1.25), shares_source.then_some(2.0));
+        }
     }
 
     #[test]

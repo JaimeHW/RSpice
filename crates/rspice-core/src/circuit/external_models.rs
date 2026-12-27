@@ -5399,9 +5399,15 @@ impl CircuitData {
         discontinuity
     }
 
-    /// Tightest `$bound_step` request across Verilog-A devices at the
-    /// latest evaluation (None when nothing bounds the next step)
-    pub(crate) fn veriloga_timestep_bound(&self) -> Result<Option<Value>, String> {
+    /// Tightest explicit or event bound across Verilog-A devices. An event
+    /// may land on the solver floor and then move onto the stop time, so
+    /// its bound must follow the actual landing through both adjustments.
+    pub(crate) fn veriloga_timestep_bound(
+        &self,
+        landing: Option<Value>,
+    ) -> Result<Option<Value>, String> {
+        #[cfg(not(feature = "veriloga"))]
+        let _ = landing;
         #[cfg(not(any(feature = "veriloga", feature = "veriloga-builtins-base")))]
         return Ok(None);
 
@@ -5411,9 +5417,11 @@ impl CircuitData {
             #[cfg(feature = "veriloga")]
             for device in self.veriloga_waiting_devices() {
                 let instance = &device.name;
-                let Some(bound) = device.try_transient_bound_step().map_err(|error| {
-                    format!("Verilog-A device '{instance}' timestep bound failed: {error}")
-                })?
+                let Some(bound) = device
+                    .try_transient_bound_step_at_landing(landing)
+                    .map_err(|error| {
+                        format!("Verilog-A device '{instance}' timestep bound failed: {error}")
+                    })?
                 else {
                     continue;
                 };

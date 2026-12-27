@@ -138,6 +138,12 @@ pub(super) fn fit_model_interval(
         }
         return Ok(minimum);
     }
+    // Only one step fits. Subtracting two rounded absolute clocks can
+    // measure a gap above the cap even though adding the capped interval
+    // reaches the target exactly. Keep the capped integration interval.
+    if gap > candidate_maximum && gap - minimum < minimum && time + candidate_maximum == target {
+        return Ok(candidate_maximum);
+    }
     // One floor, overshooting the bound by the ulps the grid rounds by. The
     // stop time is excluded because its own rules above and below already cover
     // both sides of the floor, and because `gap` there is the whole remaining
@@ -1827,6 +1833,23 @@ mod tests {
             fit_model_interval(0.0, 1.01, 0.1, 1e-8, 2.0, 0.2, false).unwrap(),
             0.1,
         );
+    }
+
+    #[test]
+    fn a_capped_step_can_reach_the_clock_even_if_subtraction_rounds_up() {
+        let time = 0.01;
+        let target: f64 = 0.010000000000013;
+        let cap = 13e-15;
+        assert_eq!(time + cap, target);
+        assert!(target - time > cap);
+        for stop in [false, true] {
+            let fit = |end| fit_model_interval(time, end, 10e-15, 10e-15, 1e-3, cap, stop);
+            let shorter = fit(target.next_down()).unwrap();
+            assert!(shorter <= cap);
+            assert_eq!(time + shorter, target.next_down());
+            assert_eq!(fit(target).unwrap(), cap);
+            assert!(fit(target.next_up()).is_err());
+        }
     }
 
     #[test]
