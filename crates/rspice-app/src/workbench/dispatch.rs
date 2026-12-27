@@ -361,7 +361,8 @@ impl RSpiceApp {
         {
             return;
         }
-        let commits = flags.contains(CommandFlags::COMMITS_INSPECTOR_EDIT);
+        let takes = flags.contains(CommandFlags::TAKES_OPEN_FIELD);
+        let commits = takes || flags.contains(CommandFlags::COMMITS_INSPECTOR_EDIT);
         if commits {
             // The field being typed in lets go first, and the command waits
             // for its page to draw that: the frame's keystrokes land in it,
@@ -380,13 +381,44 @@ impl RSpiceApp {
         // A field typed in the Stimulus Library is in the stimulus before any
         // command runs, so the command acts on what the reader typed.
         self.state.commit_pending_stimulus_field();
-        if commits
-            && (!self.state.commit_pending_inspector_edit()
-                || !SimulateFeature::commit_open_drafts(&mut features::cx(self)))
-        {
-            return;
+        if commits {
+            let refusal = self.commit_fields(takes);
+            let stops = refusal.is_some() && !takes;
+            self.state.shell.left_out = refusal.filter(|_| takes);
+            if stops {
+                return;
+            }
         }
-        if flags.contains(CommandFlags::REPEATABLE) && self.command_key_enabled(spec.key) {
+        self.carry_out(spec, owner);
+        // A save under way says it once it is done.
+        if takes && !self.state.save_is_running() {
+            self.state.say_left_out();
+        }
+    }
+
+    /// Commit what the inspector and the pages of Simulate and Verify hold
+    /// typed. Returns the sentence that names a field whose text does not
+    /// read, which the status line now shows: one that was open, or, with
+    /// `every`, one that was refused earlier too.
+    fn commit_fields(&mut self, every: bool) -> Option<String> {
+        let cx = &mut features::cx(self);
+        let forms = if every {
+            SimulateFeature::commit_every_field(cx)
+        } else {
+            SimulateFeature::commit_open_drafts(cx)
+        };
+        let inspector = self.state.commit_pending_inspector_edit();
+        if forms && inspector {
+            return None;
+        }
+        let said = self.state.workbench.prompt.as_ref()?;
+        Some(said.text.trim_end_matches('\u{a0}').to_owned())
+    }
+
+    /// Carry out the command `spec` declares, which every guard has let
+    /// through.
+    fn carry_out(&mut self, spec: CommandSpec, owner: Owner) {
+        if spec.flags.contains(CommandFlags::REPEATABLE) && self.command_key_enabled(spec.key) {
             self.state.workbench.last_repeatable_command = Some(spec.key.as_str().to_owned());
         }
         match owner {

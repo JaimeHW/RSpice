@@ -277,8 +277,9 @@ impl ProjectCommand {
     /// that act on a project need one open, except Save, which also saves a
     /// standalone schematic, and the ones that open or start a project. The
     /// launcher, recent projects and the pages commit the field being typed in
-    /// before they navigate, and so does what opens, closes or saves a
-    /// project. The two design commands that edit the drawing are refused on a
+    /// before they navigate, and so does what opens or closes a project. A
+    /// save commits it too, and writes everything else when its text does not
+    /// read. The two design commands that edit the drawing are refused on a
     /// read-only one. Open project, New project and Save leave their primary
     /// chord to the browser.
     pub const fn declared_spec(self) -> CommandSpec {
@@ -288,6 +289,7 @@ impl ProjectCommand {
         let reserved = waits.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true);
         let replaces = reserved.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let open = waits.with(CommandFlags::REQUIRES_OPEN_PROJECT, true);
+        let writes = open.with(CommandFlags::TAKES_OPEN_FIELD, true);
         let closes = open.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let page = CommandFlags::PALETTE_VISIBLE
             .with(CommandFlags::REQUIRES_OPEN_PROJECT, true)
@@ -305,10 +307,16 @@ impl ProjectCommand {
 
             Self::OpenProject => ("Open project…", "File", replaces, global, OPEN_PROJECT),
             Self::NewProject => ("New project…", "File", replaces, global, NEW_PROJECT),
-            Self::Save => ("Save", "File", replaces, global, SAVE_PROJECT),
-            Self::SaveAs => ("Save as…", "File", closes, global, SAVE_PROJECT_AS),
-            Self::SaveCopy => ("Save a copy…", "File", closes, global, NONE),
-            Self::PackWithResults => ("Pack with results…", "File", closes, global, NONE),
+            Self::Save => (
+                "Save",
+                "File",
+                reserved.with(CommandFlags::TAKES_OPEN_FIELD, true),
+                global,
+                SAVE_PROJECT,
+            ),
+            Self::SaveAs => ("Save as…", "File", writes, global, SAVE_PROJECT_AS),
+            Self::SaveCopy => ("Save a copy…", "File", writes, global, NONE),
+            Self::PackWithResults => ("Pack with results…", "File", writes, global, NONE),
             Self::CloseProject => ("Close project…", "File", closes, global, CLOSE_PROJECT),
             Self::NewCell => ("New cell…", "File", open, global, NEW_CELL),
             Self::NewView => ("New cell view…", "File", open, global, NONE),

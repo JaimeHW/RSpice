@@ -70,6 +70,14 @@ pub(super) struct AxesTable {
     reveal: bool,
 }
 
+/// What the run set last refused in the table and why, while the cell still
+/// shows it.
+pub(super) fn refused_field(page: &AxesTable) -> Option<String> {
+    page.refused
+        .as_ref()
+        .map(|refused| super::super::drafts::not_taken(&refused.text, &refused.reason))
+}
+
 /// A cell of the table, by what it holds rather than where it stands, so it
 /// stays the same cell when rows move.
 #[derive(Debug, Clone, PartialEq, Eq)]

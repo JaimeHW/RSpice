@@ -5,18 +5,19 @@
 //! switch or tick commits at once. Run, Check, Save, and a switch of page,
 //! test or workspace first have the field with the keyboard let go of it,
 //! and wait for its page to draw that. Text that does not read is never
-//! committed: it stays in its field, outlined with the reason, whatever asked
-//! for the commit does not start, and the field takes the keyboard back.
+//! committed: it stays in its field, outlined with the reason. A run or a
+//! switch does not start then, and the status line names the field.
 
 use egui::{Id, Response, Stroke, Ui};
 
 use crate::product::AnalysisInstanceId;
 use crate::simulation::plan::{AnalysisDraft, NumericOverrideOption};
+use crate::state::SimulationPage;
 use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
-use crate::workbench::state::{DraftEdit, OpenDraft, OpenField};
+use crate::workbench::state::{DraftEdit, OpenDraft, OpenField, Workspace};
 
 use super::advanced_options::{self, OptionEdit};
 
@@ -266,14 +267,109 @@ pub(crate) fn escape_pressed(ui: &Ui) -> bool {
     })
 }
 
+/// Where a field stands, as the status line sends the reader to it, and why
+/// its text was refused.
+struct Refused {
+    place: String,
+    reason: String,
+}
+
+impl Refused {
+    /// A field of Simulate's `page`.
+    fn on(page: SimulationPage) -> impl FnOnce(String) -> Self {
+        move |reason| Self {
+            place: format!("on the {} page of Simulate", page.label()),
+            reason,
+        }
+    }
+
+    fn at(place: &str) -> impl FnOnce(String) -> Self {
+        move |reason| Self {
+            place: place.to_owned(),
+            reason,
+        }
+    }
+}
+
 /// Commit whatever field is open, before something that reads what it
-/// holds starts. A field whose text does not read keeps it, takes the
-/// keyboard back and is named in the error, which the status line states.
+/// holds starts, or another page takes its place. A field whose text does
+/// not read keeps it, takes the keyboard back and is named in the error. The
+/// status line says each time which field it is and where it stands.
 pub fn commit_open_drafts(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
-    super::page_variables::commit_open_cell(cx)?;
-    super::page_outputs::commit_open_cell(cx)?;
-    super::page_solver::commit_open_field(cx)?;
-    crate::workbench::docks::setup_panel::commit_open_cell(cx)?;
+    commit_open(cx).map_err(|refused| state(cx, refused))
+}
+
+/// [`commit_open_drafts`], before a run, a check or a save reads what every
+/// field holds: one refused earlier that still shows what was typed is in
+/// none of them, so it is named too, whichever page it stands on.
+pub fn commit_every_field(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
+    commit_open(cx)
+        .and_then(|()| refused_earlier(cx).map_or(Ok(()), Err))
+        .map_err(|refused| state(cx, refused))
+}
+
+/// Say on the status line which field was refused, why, and where it stands.
+fn state(cx: &mut Cx<'_, SimulateFeature>, refused: Refused) -> String {
+    cx.wb.prompt_refused_field(&refused.reason, &refused.place);
+    refused.reason
+}
+
+fn commit_open(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), Refused> {
+    const SETUP_PANEL: &str = "in the Setup panel of Design";
+    super::page_variables::commit_open_cell(cx).map_err(Refused::on(SimulationPage::Variables))?;
+    super::page_outputs::commit_open_cell(cx).map_err(Refused::on(SimulationPage::Outputs))?;
+    super::page_solver::commit_open_field(cx).map_err(Refused::on(SimulationPage::Solver))?;
+    crate::workbench::docks::setup_panel::commit_open_cell(cx).map_err(Refused::at(SETUP_PANEL))?;
+    let in_setup_panel = cx.wb.workspace == Workspace::Design;
+    commit_form_field(cx).map_err(|reason| {
+        if in_setup_panel {
+            Refused::at(SETUP_PANEL)(reason)
+        } else {
+            Refused::on(SimulationPage::Analyses)(reason)
+        }
+    })
+}
+
+/// A field or cell that has let go, was refused and still shows what was
+/// typed in it.
+fn refused_earlier(cx: &Cx<'_, SimulateFeature>) -> Option<Refused> {
+    super::page_outputs::refused_field(&cx.state.outputs)
+        .map(Refused::on(SimulationPage::Outputs))
+        .or_else(|| {
+            super::page_solver::refused_field(&cx.state.options)
+                .map(Refused::on(SimulationPage::Solver))
+        })
+        .or_else(|| {
+            super::page_runset::refused_field(&cx.state.run_set)
+                .map(|(page, reason)| Refused::on(page)(reason))
+        })
+        .or_else(|| {
+            super::page_connect_rules::refused_field(&cx.state.connect_rules)
+                .map(Refused::on(SimulationPage::ConnectRules))
+        })
+        .or_else(|| {
+            cx.state
+                .refused_wave_file
+                .as_ref()
+                .filter(|(instance, _)| committed_draft(cx.model, *instance).is_some())
+                .map(|(_, reason)| Refused::on(SimulationPage::Analyses)(reason.clone()))
+        })
+        .or_else(|| {
+            cx.state
+                .verification
+                .checks_soa_draft
+                .as_ref()
+                .and_then(|draft| draft.refusal.clone())
+                .map(Refused::at("on the Checks page of Verify"))
+        })
+        .or_else(|| {
+            crate::workbench::docks::inspector::verify::refused_field(cx.model, cx.state)
+                .map(Refused::at("in Verify\u{2019}s inspector"))
+        })
+}
+
+/// Commit the open field of an analysis's form.
+fn commit_form_field(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
     let Some(open) = cx.state.open_draft.take() else {
         return Ok(());
     };
@@ -304,7 +400,7 @@ pub fn commit_open_drafts(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String
     }
 }
 
-/// Keep `open` with `reason`, give it the keyboard back and say why.
+/// Keep `open` with `reason` and give it the keyboard back.
 fn refuse(
     cx: &mut Cx<'_, SimulateFeature>,
     mut open: OpenDraft,
@@ -313,8 +409,12 @@ fn refuse(
     open.refusal = Some(reason.clone());
     open.refocus = true;
     cx.state.open_draft = Some(open);
-    cx.wb.prompt(reason.clone());
     Err(reason)
+}
+
+/// `text`, which was typed and refused, and why.
+pub(crate) fn not_taken(text: &str, reason: &str) -> String {
+    format!("\u{201c}{}\u{201d} was not taken: {reason}", text.trim())
 }
 
 /// `reason` as the refusal of the field labelled `label`: the field's name,

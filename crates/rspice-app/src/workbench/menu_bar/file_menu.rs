@@ -31,7 +31,17 @@ pub(crate) fn dispatch_file_menu_action(
     action: FileMenuAction,
     file_workflow_io: &(impl FileWorkflowIo + ?Sized),
 ) {
-    if !state.commit_pending_inspector_edit() {
+    // A save writes everything else when the text of a field does not read,
+    // and an exit asks about it.
+    let goes_on = matches!(
+        action,
+        FileMenuAction::Save
+            | FileMenuAction::SaveProjectAs
+            | FileMenuAction::SaveProjectCopy
+            | FileMenuAction::PackProjectWithResults
+            | FileMenuAction::Exit
+    );
+    if !state.commit_pending_inspector_edit() && !goes_on {
         return;
     }
     match action {
@@ -131,7 +141,9 @@ fn request_exit(state: &mut AppState) {
     ) {
         return;
     }
-    if ModelsPort::has_unsaved_authoring_changes(&*state.models) {
+    // Text a field refused is in no save: the reader puts it right, gives it
+    // up, or exits without it.
+    if ModelsPort::has_unsaved_authoring_changes(&*state.models) || state.shell.left_out.is_some() {
         state
             .workbench
             .confirmation_dialog
@@ -354,8 +366,48 @@ mod tests {
         }
     }
 
+    /// A save the picker answers with no file: nothing is written.
+    struct NoFile;
+
+    impl rspice_app_services::io::FileWorkflowIo for NoFile {
+        #[cfg(not(target_arch = "wasm32"))]
+        fn show_open_dialog(
+            &self,
+        ) -> Result<std::path::PathBuf, rspice_app_services::io::SchematicIoError> {
+            NoIo.show_open_dialog()
+        }
+        fn show_save_dialog(
+            &self,
+            _: Option<&str>,
+        ) -> Result<std::path::PathBuf, rspice_app_services::io::SchematicIoError> {
+            Err(rspice_app_services::io::SchematicIoError::Io(
+                "no file".to_owned(),
+            ))
+        }
+        fn load_schematic(
+            &self,
+            path: &std::path::Path,
+        ) -> Result<
+            rspice_app_state::state::SchematicState,
+            rspice_app_services::io::SchematicIoError,
+        > {
+            NoIo.load_schematic(path)
+        }
+        fn save_schematic(
+            &self,
+            schematic: &rspice_app_state::state::SchematicState,
+            path: &std::path::Path,
+            overwrite: bool,
+        ) -> Result<(), rspice_app_services::io::SchematicIoError> {
+            NoIo.save_schematic(schematic, path, overwrite)
+        }
+    }
+
+    /// A save goes on without a value the inspector refused, which stays in
+    /// its field. A value that reads is in the design before the reader is
+    /// asked about unsaved changes.
     #[test]
-    fn file_actions_resolve_the_draft_before_saving_or_asking_about_unsaved_changes() {
+    fn a_save_leaves_a_refused_draft_out_and_new_project_takes_one_that_reads() {
         use rspice_app_workbench::workbench::state::console_views::{
             InlineEditField, InlineEditSession,
         };
@@ -389,7 +441,7 @@ mod tests {
         // Keep a regressed dispatch on the injectable standalone-file backend;
         // a failed assertion must never open a native project-save picker.
         state.close_project_session();
-        dispatch_file_menu_action(&mut state, FileMenuAction::Save, &NoIo);
+        dispatch_file_menu_action(&mut state, FileMenuAction::Save, &NoFile);
         assert_eq!(state.model.schematic.document().components[0].name, "V1");
         assert!(
             state

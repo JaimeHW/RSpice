@@ -88,6 +88,18 @@ pub(super) struct Grid {
     picker: Option<egui::Pos2>,
 }
 
+/// What one of the grids last refused and why, while its cell still shows
+/// it.
+pub(super) fn refused_field(grids: &[Grid; 2]) -> Option<String> {
+    [StartupKind::InitialCondition, StartupKind::NodeSet]
+        .into_iter()
+        .find_map(|kind| {
+            let refused = grids[slot(kind)].refused.as_ref()?;
+            let reason = super::super::drafts::not_taken(&refused.text, &refused.reason);
+            Some(format!("{}: {reason}", kind.label()))
+        })
+}
+
 /// Where a cell stands: a set row, by its place in the plan's list, or the
 /// Add node… row under them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

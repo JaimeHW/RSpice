@@ -11,7 +11,7 @@ mod point;
 mod reference;
 mod specification;
 
-pub(crate) use specification::SpecDraft;
+pub(crate) use specification::{SpecDraft, refused_field};
 
 use egui::Ui;
 

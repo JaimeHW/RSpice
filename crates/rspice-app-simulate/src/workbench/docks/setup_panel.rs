@@ -1006,9 +1006,10 @@ pub(crate) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), S
         cx.state.setup_panel.refused = None;
         return Ok(());
     };
-    let reason = format!("The value of {name} was not set: {}", refused.reason);
-    cx.wb.prompt(reason.clone());
-    Err(reason)
+    Err(format!(
+        "The value of {name} was not set: {}",
+        refused.reason
+    ))
 }
 
 /// Tick or clear output `id`'s Plot, as one step of Undo.

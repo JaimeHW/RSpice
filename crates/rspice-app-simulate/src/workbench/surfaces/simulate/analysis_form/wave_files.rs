@@ -109,6 +109,16 @@ struct Grid {
     listed_for: Option<String>,
 }
 
+/// What the table last refused and why, while its cell still shows it.
+pub(in crate::workbench::surfaces::simulate) fn refused_field(
+    ctx: &egui::Context,
+) -> Option<String> {
+    let grid = ctx.data(|data| data.get_temp::<Grid>(egui::Id::new(TABLE_ID)))?;
+    let refused = grid.refused?;
+    let reason = super::super::drafts::not_taken(&refused.text, &refused.reason);
+    Some(format!("WAV files: {reason}"))
+}
+
 /// The signals a cell lists, split at the commas outside brackets and
 /// braces, so `V(a, b)` stays one; a formula's braces are the card's to
 /// write.

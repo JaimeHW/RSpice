@@ -87,7 +87,7 @@ pub fn kept_sentence(sentence: &str) -> &'static str {
 
 /// The yes-or-no facts a command declares about itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommandFlags(u8);
+pub struct CommandFlags(u16);
 
 impl CommandFlags {
     pub const NONE: Self = Self(0);
@@ -112,6 +112,10 @@ impl CommandFlags {
     /// palette, which stays open while what it reaches can go, it runs and
     /// states why. Any other command is not run where it cannot run.
     pub const STATES_ITS_REFUSAL: Self = Self(1 << 7);
+    /// Has the field being typed in commit first, and runs all the same when
+    /// the text of one does not read, as a save does with everything else.
+    /// The status line then names that field.
+    pub const TAKES_OPEN_FIELD: Self = Self(1 << 8);
 
     /// These flags, with `flag` set when `set` holds.
     #[must_use]

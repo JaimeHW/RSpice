@@ -117,7 +117,7 @@ const fn reason(standing: Standing) -> Option<&'static str> {
 /// Give the test the run `run`'s setup back, its open drafts landing first
 /// as opening a test lands them, and say what happened.
 fn restore(cx: &mut Cx<'_, SimulateFeature>, run: RunId) {
-    if super::drafts::commit_open_drafts(cx).is_err() {
+    if super::drafts::commit_every_field(cx).is_err() {
         return;
     }
     let open = cx

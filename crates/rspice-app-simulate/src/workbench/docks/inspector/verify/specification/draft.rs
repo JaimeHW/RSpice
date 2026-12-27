@@ -144,6 +144,14 @@ impl SpecDraft {
         self.reference_import.await_exchange(exchange);
     }
 
+    /// Why the fields do not read, unless the specification they were taken
+    /// from does not read either: nothing typed here is at fault then.
+    pub(super) fn refusal(&self) -> Option<String> {
+        let problem = self.parse().err()?;
+        let original = Self::from_definition(self.original.as_ref()?);
+        original.parse().is_ok().then_some(problem)
+    }
+
     /// Parse into a complete governed definition. `Err` identifies the field
     /// or domain invariant that refused the draft.
     pub fn parse(&self) -> Result<Option<SpecificationDefinition>, String> {

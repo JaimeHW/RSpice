@@ -59,9 +59,15 @@ pub struct SimulateState {
     /// that edits the plan drops every check started in it, so a command that
     /// commits the open field first waits for the next frame.
     pub form_committed: bool,
+    /// What the WAV files of an analysis's form last refused, for which
+    /// analysis, and why, while the cell still shows it.
+    pub refused_wave_file: Option<(crate::product::AnalysisInstanceId, String)>,
     /// The page the reader asked for in Simulate's or Verify's navigator,
     /// until the field being typed in has let go.
     pub asked_page: Option<crate::workbench::surfaces::simulate::AskedPage>,
+    /// The Connect rules page: the cell of the run's block open for entry
+    /// and those it refused. Runtime-only.
+    pub connect_rules: crate::workbench::surfaces::simulate::page_connect_rules::ConnectRulesPage,
     /// Selected specification row in the verification matrix, by exact
     /// measurement name. That name is the specification's identity — it is the
     /// key the limit is joined to a result by, and it is unique within a plan.
@@ -129,7 +135,9 @@ impl Default for SimulateState {
             refused_name: None,
             open_option_sections: Default::default(),
             form_committed: false,
+            refused_wave_file: None,
             asked_page: None,
+            connect_rules: Default::default(),
             selected_specification: None,
             selected_design_variable: None,
             selected_saved_output: None,

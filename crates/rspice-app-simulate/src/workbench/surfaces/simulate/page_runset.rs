@@ -75,6 +75,20 @@ impl RunSetPage {
     }
 }
 
+/// What one of the run set's pages last refused and still shows, with why,
+/// and which page that is.
+pub(super) fn refused_field(page: &RunSetPage) -> Option<(SimulationPage, String)> {
+    let on = |page: SimulationPage| move |reason: String| (page, reason);
+    axes::refused_field(&page.axes)
+        .map(on(SimulationPage::RunSet))
+        .or_else(|| {
+            monte_carlo::refused_field(&page.monte_carlo).map(on(SimulationPage::MonteCarlo))
+        })
+        .or_else(|| {
+            optimization::refused_field(&page.optimization).map(on(SimulationPage::Optimization))
+        })
+}
+
 /// Corners & sweeps: the axes and corners, and the points they make,
 /// whichever mode Run uses.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {

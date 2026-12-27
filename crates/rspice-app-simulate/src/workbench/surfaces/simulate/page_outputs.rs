@@ -1017,6 +1017,16 @@ fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationP
     }
 }
 
+/// What the table last refused and why, while its cell still shows it.
+pub(super) fn refused_field(page: &OutputsPage) -> Option<String> {
+    let refused = page.refused.as_ref()?;
+    let reason = super::drafts::not_taken(&refused.text, &refused.reason);
+    Some(format!(
+        "The output's {}: {reason}",
+        refused.col.head().to_lowercase()
+    ))
+}
+
 /// Commit the open cell, before something that reads the test starts. A
 /// cell the test refuses keeps what was typed, takes the keyboard back and
 /// is named in the error.

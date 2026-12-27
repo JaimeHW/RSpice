@@ -29,6 +29,12 @@ mod form;
 mod startup;
 
 pub(crate) use form::commit_open_field;
+
+/// What one of the page's grids last refused and still shows, with why.
+pub(super) fn refused_field(page: &OptionsPage) -> Option<String> {
+    startup::refused_field(&page.grids)
+}
+
 #[cfg(test)]
 pub(crate) use form::{Field, apply_preset, commit_field, reset_field};
 pub(super) use startup::{from_run_picker, from_run_unavailable, open_from_run};

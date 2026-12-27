@@ -22,7 +22,9 @@ pub(super) use transient::AccuracyFacts;
 pub(super) use transient::checkpoint_sources as transient_checkpoint_sources;
 pub(super) use transient::noise_block as transient_noise;
 pub(super) use transient::window_fields as transient_window;
-pub(super) use wave_files::wave_files as transient_wave_files;
+pub(super) use wave_files::{
+    refused_field as refused_wave_file, wave_files as transient_wave_files,
+};
 mod name_domain;
 mod noise;
 mod operating_point;

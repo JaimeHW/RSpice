@@ -119,9 +119,9 @@ impl AppState {
 
         // New edits can exist even before the inspector writes them into
         // the model. They must never authorize a destructive continuation.
-        let mut newer = self.workbench.inline_edit.session().is_some()
-            || !self.workbench.inline_edit.refused().is_empty()
-            || self.external_work();
+        // Text a field refused when the save began is named by itself.
+        let typed = self.workbench.inline_edit.is_open();
+        let mut newer = (typed && self.shell.left_out.is_none()) || self.external_work();
         let result = published.map(|written| {
             newer |= written.adopt(self, &pending.stamp);
         });
@@ -140,7 +140,7 @@ impl AppState {
                 // saved here, so no library file is left unwritten.
                 result.map(|()| Vec::new()),
             ) {
-                Ok(()) if newer => SaveContinuationEvent::SavedWithNewerChanges(id),
+                Ok(()) if newer || typed => SaveContinuationEvent::SavedWithNewerChanges(id),
                 Ok(()) if cancelled => SaveContinuationEvent::Cancelled(id),
                 Ok(()) => SaveContinuationEvent::Saved(id),
                 Err(why) => SaveContinuationEvent::Failed(id, why),

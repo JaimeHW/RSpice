@@ -33,6 +33,7 @@ use crate::product::{AnalysisInstanceId, SavedOutputId};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
+use crate::workbench::slots::SimulateState;
 use crate::workbench::state::SpecificationInspectorDraft;
 use crate::workbench::surfaces::verify::specification_edit::{
     definition_index, edit_specifications, plan_definition,
@@ -58,6 +59,18 @@ const ROLES: [(SpecificationRole, &str); 3] = [
     (SpecificationRole::Review, "Review"),
     (SpecificationRole::Informational, "Informational"),
 ];
+
+/// Why the inspector's fields of a specification of the open test do not
+/// read, and which specification it is.
+pub(crate) fn refused_field(model: &Model, state: &SimulateState) -> Option<String> {
+    let held = state.verification.specification_draft.as_ref()?;
+    let plan = model.sim_setup.stable_analysis_plan().ok()?;
+    if held.revision != Some(plan.revision()) {
+        return None;
+    }
+    let problem = held.draft.refusal()?;
+    Some(format!("{}: {problem}", held.draft.requirement_name))
+}
 
 fn specification(
     ui: &mut Ui,

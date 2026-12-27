@@ -661,7 +661,7 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
             }
         }
         TestsAction::New => {
-            if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_err() {
+            if crate::workbench::surfaces::simulate::drafts::commit_every_field(cx).is_err() {
                 return;
             }
             let name = cx.model.sim_setup.unused_plan_name(NEW_TEST_NAME);
@@ -680,7 +680,7 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
             }
         }
         TestsAction::Duplicate(id) => {
-            if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_err() {
+            if crate::workbench::surfaces::simulate::drafts::commit_every_field(cx).is_err() {
                 return;
             }
             let source = cx
@@ -757,7 +757,7 @@ fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, action: TestsAct
         TestsAction::Compare(id) => super::tests_compare::open_compare(cx, id),
         TestsAction::Export(id) => super::tests_exchange::export_to_file(cx, id),
         TestsAction::Import => {
-            if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_ok() {
+            if crate::workbench::surfaces::simulate::drafts::commit_every_field(cx).is_ok() {
                 super::tests_exchange::import_from_file(ctx, cx);
             }
         }
@@ -819,10 +819,11 @@ fn delete(cx: &mut Cx<'_, SimulateFeature>, ids: &[SimulationPlanId]) {
 }
 
 /// Open `id` in place of the open test, as a click on its row does. The
-/// open field commits before the test it belongs to goes. A test that opens
+/// open field commits before the test it belongs to goes, and text a field
+/// refused stays with that test until it is put right. A test that opens
 /// says nothing; one that cannot says why.
 pub(crate) fn open_test(cx: &mut Cx<'_, SimulateFeature>, id: SimulationPlanId) {
-    if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_err() {
+    if crate::workbench::surfaces::simulate::drafts::commit_every_field(cx).is_err() {
         return;
     }
     match cx.model.open_test(id) {

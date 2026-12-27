@@ -244,7 +244,8 @@ impl ShellCommand {
                 .with(
                     CommandFlags::COMMITS_INSPECTOR_EDIT,
                     self.commits_inspector_edit(),
-                ),
+                )
+                .with(CommandFlags::TAKES_OPEN_FIELD, matches!(self, Self::Exit)),
             context: self.shortcut_context(),
             bindings: self.shortcut_bindings(),
             owner: self.owner(),

@@ -69,6 +69,14 @@ impl RSpiceApp {
                 let (state, io) = (&mut self.state, self.file_workflow_io.as_ref());
                 let outcome = crate::workbench::menu_bar::save_everything(state, io);
                 if outcome.authorizes_immediate_destructive_action() {
+                    if let Some(action) = pending
+                        && let Some(left_out) = self.left_out_of_exit(action)
+                    {
+                        let dialog = &mut self.state.workbench.confirmation_dialog;
+                        dialog.show(action);
+                        dialog.review_hint = Some(left_out);
+                        return;
+                    }
                     if let Some(action) = pending {
                         self.execute_pending_action(
                             action,
@@ -117,10 +125,25 @@ impl RSpiceApp {
         }
     }
 
+    /// The sentence that names a field whose text the save before an exit
+    /// left out: closing the window would lose it, so the question comes
+    /// back with it.
+    fn left_out_of_exit(&self, action: ConfirmationAction) -> Option<String> {
+        self.state
+            .shell
+            .left_out
+            .clone()
+            .filter(|_| action == ConfirmationAction::Exit)
+    }
+
     pub(in crate::workbench) fn handle_save_continuation_event(
         &mut self,
         event: rspice_project::lifecycle::SaveContinuationEvent,
     ) {
+        let saved = event.authorizes_destructive_action() || event.needs_another_save();
+        if saved {
+            self.state.say_left_out();
+        }
         let Some(pending) = self
             .state
             .workbench
@@ -129,7 +152,12 @@ impl RSpiceApp {
         else {
             return;
         };
-        if event.authorizes_destructive_action()
+        if saved && let Some(left_out) = self.left_out_of_exit(pending.action) {
+            self.state
+                .workbench
+                .confirmation_dialog
+                .restore_continuation_for_review_because(pending, left_out);
+        } else if event.authorizes_destructive_action()
             && ModelsPort::model_editor_has_unsaved_changes(&*self.state.models)
         {
             // The save could not write the model, or it was edited since.

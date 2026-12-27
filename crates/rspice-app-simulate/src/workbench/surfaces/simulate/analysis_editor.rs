@@ -596,6 +596,11 @@ fn settle_fields(
     open_field: Option<OpenField>,
     open_option: Option<(NumericOverrideOption, String)>,
 ) -> bool {
+    // The WAV files' table keeps what it refused; Run reads it from here.
+    if matches!(committed, AnalysisDraft::Transient(_)) {
+        cx.state.refused_wave_file =
+            analysis_form::refused_wave_file(ui.ctx()).map(|reason| (instance, reason));
+    }
     let held = if cx
         .state
         .open_draft

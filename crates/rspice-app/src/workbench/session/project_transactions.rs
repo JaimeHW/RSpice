@@ -1322,10 +1322,9 @@ impl AppState {
             self.prompt(message.clone());
             return SaveRequestOutcome::Failed(message);
         }
-        if let Err(error) = self.commit_inline_component_edit() {
-            self.prompt(format!("Inspector edit was not applied: {error}"));
-            return SaveRequestOutcome::Failed(error);
-        }
+        // Text the inspector refuses stays in its field, and everything else
+        // is saved. The command that saves names the field.
+        let _ = self.commit_inline_component_edit();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(asked) = self.hold_save_for_changed_sources() {
             return asked;
@@ -1349,6 +1348,32 @@ impl AppState {
             return self.save_after_files(scope, written);
         }
         self.save_after_files(scope, Ok(Vec::new()))
+    }
+
+    /// Whether a save is still being written, which says how it went once it
+    /// is done.
+    pub(crate) fn save_is_running(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.shell.project_save.is_some()
+            || self.code.file_save.is_some()
+            || self.platform.results_save.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// After what the status line says of a save, name the field whose text
+    /// it left out, if there is one.
+    pub(crate) fn say_left_out(&mut self) {
+        let Some(left_out) = self.shell.left_out.clone() else {
+            return;
+        };
+        let said = self.workbench.prompt.as_ref().map(|said| said.text.trim());
+        let text = match said {
+            Some(said) if said.contains(&left_out) => return,
+            Some(said) => format!("{}. {left_out}", said.trim_end_matches('.')),
+            None => left_out,
+        };
+        self.workbench.prompt_warning(text);
     }
 
     /// Save the project once the open decks' files are `written`: the paths
@@ -1388,12 +1413,10 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         if !external.is_empty() {
             self.log_saved_files(&external);
-            // The user can edit while a file worker runs. Recheck the
-            // inspector before even deciding whether the project is clean.
-            if let Err(error) = self.commit_inline_component_edit() {
-                self.prompt(format!("Inspector edit was not applied: {error}"));
-                return SaveRequestOutcome::Failed(error);
-            }
+            // The user can edit while a file worker runs. Take what the
+            // inspector holds before even deciding whether the project is
+            // clean.
+            let _ = self.commit_inline_component_edit();
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (external, all_written);
@@ -1596,9 +1619,7 @@ impl AppState {
     /// picker downloads it instead. Returns whether it saved, or, in the
     /// browser, whether the save started.
     pub(crate) fn save_project_as(&mut self) -> bool {
-        if !self.commit_pending_inspector_edit() {
-            return false;
-        }
+        let _ = self.commit_inline_component_edit();
         if let Some(message) = project_workflow::live_mirror_save_block(&self.model, true) {
             self.prompt(message);
             return false;
@@ -1659,9 +1680,7 @@ impl AppState {
     /// and carry on in this one, or download one in the browser. Returns
     /// whether it was written, or, in the browser, whether the save started.
     pub(crate) fn save_project_copy(&mut self) -> bool {
-        if !self.commit_pending_inspector_edit() {
-            return false;
-        }
+        let _ = self.commit_inline_component_edit();
         if let Some(message) = project_workflow::live_mirror_save_block(&self.model, true) {
             self.prompt(message);
             return false;
@@ -1812,7 +1831,7 @@ fn save_native_scope(
     path: &std::path::Path,
     authority: DestinationAuthority,
 ) -> Result<(), String> {
-    state.commit_inline_component_edit()?;
+    let _ = state.commit_inline_component_edit();
     let saved = project_workflow::save_native_scope(save_parts(state), scope, path, authority);
     // A save that left out a library file that changed on disk since its
     // edits began asks, for each such file, which version to keep.
@@ -2379,7 +2398,7 @@ mod tests {
         assert_runs_in_order(
             "save_native_scope",
             &[
-                "state.commit_inline_component_edit()?",
+                "state.commit_inline_component_edit()",
                 "project_workflow::save_native_scope(save_parts(state), scope, path, authority)",
             ],
         );

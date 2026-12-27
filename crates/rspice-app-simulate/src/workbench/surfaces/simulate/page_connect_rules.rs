@@ -473,7 +473,7 @@ fn selected<'a>(
 fn statements(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, declared: &[DeclaredConnectRules]) {
     let selection = selected(cx, declared);
     if !matches!(selection, Selected::Run(_)) {
-        ui.data_mut(|data| data.remove::<OpenCell>(open_id()));
+        cx.state.connect_rules.open = None;
     }
     let statements = match &selection {
         Selected::Run(_) => RUN_CONNECT_MODULES.len(),
@@ -674,8 +674,24 @@ fn declared_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, blocks: &[&Decl
     }
 }
 
+/// What the page keeps between frames: the cell of the run's block open for
+/// entry, and the cells whose text it refused.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectRulesPage {
+    open: Option<OpenCell>,
+    refused: Vec<RefusedCell>,
+}
+
+/// What the run's block last refused and why, while the cell still shows it.
+pub(super) fn refused_field(page: &ConnectRulesPage) -> Option<String> {
+    page.refused.first().map(|refused| {
+        let reason = super::drafts::not_taken(&refused.text, &refused.reason);
+        format!("{} of {}: {reason}", refused.column.label(), refused.module)
+    })
+}
+
 /// A cell of the run's block open for entry.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct OpenCell {
     row: usize,
     column: usize,
@@ -688,21 +704,24 @@ struct OpenCell {
     focus: bool,
 }
 
-/// Where the run's block keeps its open cell.
-fn open_id() -> egui::Id {
-    egui::Id::new((STATEMENTS, "open"))
-}
-
 /// A cell's typed text the block refused, and why.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct RefusedCell {
+    module: String,
+    column: ConnectRuleColumn,
     text: String,
     reason: String,
 }
 
-/// Where a cell keeps what it refused.
-fn refused_id(module: &str, column: ConnectRuleColumn) -> egui::Id {
-    egui::Id::new(("connect-rule-cell", module, column.label())).with("refused")
+/// What the cell of `module` in `column` last refused.
+fn refused_in<'a>(
+    refused: &'a [RefusedCell],
+    module: &str,
+    column: ConnectRuleColumn,
+) -> Option<&'a RefusedCell> {
+    refused
+        .iter()
+        .find(|cell| cell.module == module && cell.column == column)
 }
 
 /// The value column under the table's column `column`: the first two are
@@ -730,7 +749,7 @@ fn settable(
 /// the real ones while the block selects them, each value the run's own in
 /// the primary text and the set's faint, a refused one behind the failure's
 /// mark with why.
-fn run_cells(ui: &Ui, block: &RunConnectRules) -> Vec<Vec<Cell>> {
+fn run_cells(refused: &[RefusedCell], block: &RunConnectRules) -> Vec<Vec<Cell>> {
     RUN_CONNECT_MODULES
         .iter()
         .enumerate()
@@ -747,13 +766,14 @@ fn run_cells(ui: &Ui, block: &RunConnectRules) -> Vec<Vec<Cell>> {
                     cells.push(Cell::empty());
                     continue;
                 };
-                let refused =
-                    ui.data(|data| data.get_temp::<RefusedCell>(refused_id(module, column)));
                 cells.push(
-                    match (refused, connect_rules::cell(statement, column)) {
-                        (Some(refused), _) => Cell::code(refused.text)
+                    match (
+                        refused_in(refused, module, column),
+                        connect_rules::cell(statement, column),
+                    ) {
+                        (Some(refused), _) => Cell::code(refused.text.clone())
                             .marked(Problem::Failure)
-                            .hint(refused.reason),
+                            .hint(refused.reason.clone()),
                         (None, Some(cell)) if !cell.from_base => Cell::code(cell.text),
                         (None, Some(cell)) => Cell::code(cell.text).dimmed(),
                         (None, None) => Cell::code(default_text(column)).dimmed(),
@@ -768,16 +788,20 @@ fn run_cells(ui: &Ui, block: &RunConnectRules) -> Vec<Vec<Cell>> {
 
 /// The cell of `row`'s `column` opened for entry: the run's own value, or
 /// the refused text, with the set's value as the empty field's hint.
-fn opened(ui: &Ui, block: &RunConnectRules, row: usize, column: usize) -> Option<OpenCell> {
+fn opened(
+    refused: &[RefusedCell],
+    block: &RunConnectRules,
+    row: usize,
+    column: usize,
+) -> Option<OpenCell> {
     let (statement, value) = settable(block, row, column)?;
-    let refused =
-        ui.data(|data| data.get_temp::<RefusedCell>(refused_id(&statement.module, value)));
+    let refused = refused_in(refused, &statement.module, value);
     let (own, hint) = match connect_rules::cell(statement, value) {
         Some(cell) if !cell.from_base => (cell.text, String::new()),
         Some(cell) => (String::new(), cell.text),
         None => (String::new(), default_text(value).to_owned()),
     };
-    let text = refused.map_or(own, |refused| refused.text);
+    let text = refused.map_or(own, |refused| refused.text.clone());
     Some(OpenCell {
         row,
         column,
@@ -823,10 +847,12 @@ enum Edit {
 /// or Tab and takes what was typed when it closes; Tab walks the block row by
 /// row; a real converter's box selects it.
 fn run_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, block: &RunConnectRules) {
-    let mut open = ui
-        .data(|data| data.get_temp::<OpenCell>(open_id()))
+    let page = &mut cx.state.connect_rules;
+    let mut open = page
+        .open
+        .take()
         .filter(|open| settable(block, open.row, open.column).is_some());
-    let cells = run_cells(ui, block);
+    let cells = run_cells(&page.refused, block);
     let groups = [
         Group::new("electrical \u{2194} logic", 0).uncounted(),
         Group::new("electrical \u{2194} real", 3).uncounted(),
@@ -864,7 +890,17 @@ fn run_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, block: &RunConnectRu
                 edits.push((statement.module.clone(), Edit::Cell(column, closed.text)));
             }
         }
-        Some(EditOutcome::Cancel) => open = None,
+        Some(EditOutcome::Cancel) => {
+            // Escape gives up what the cell last refused with what it holds.
+            if let Some(closed) = open.take()
+                && let Some((statement, column)) = settable(block, closed.row, closed.column)
+            {
+                cx.state
+                    .connect_rules
+                    .refused
+                    .retain(|cell| cell.module != statement.module || cell.column != column);
+            }
+        }
         None => {}
     }
     if let Some((row, on)) = response.checked
@@ -874,7 +910,7 @@ fn run_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, block: &RunConnectRu
     }
     let mut carried = true;
     for (module, edit) in edits {
-        carried &= apply(ui, cx, &module, edit);
+        carried &= apply(cx, &module, edit);
     }
     // A refused cell stays shut: Tab does not carry the reader on past it.
     let next = response.edit.or_else(|| {
@@ -886,21 +922,15 @@ fn run_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, block: &RunConnectRu
         && open.is_none()
         && let Some((row, column)) = next
     {
-        open = opened(ui, block, row, column);
+        open = opened(&cx.state.connect_rules.refused, block, row, column);
     }
-    ui.data_mut(|data| {
-        if let Some(open) = open {
-            data.insert_temp(open_id(), open);
-        } else {
-            data.remove::<OpenCell>(open_id());
-        }
-    });
+    cx.state.connect_rules.open = open;
 }
 
 /// Apply one edit to the run's block, through the plan's one transaction.
 /// Refused text stays on its cell, behind the failure's mark, with why, until
 /// it is typed again. Returns whether the block took it.
-fn apply(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, module: &str, edit: Edit) -> bool {
+fn apply(cx: &mut Cx<'_, SimulateFeature>, module: &str, edit: Edit) -> bool {
     let draft = &mut cx.model.sim_setup.session.options_draft;
     let Some(block) = draft.connect_rule_block.as_mut() else {
         return false;
@@ -911,7 +941,10 @@ fn apply(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, module: &str, edit: Edit) ->
             Ok(())
         }
         Edit::Cell(column, text) => {
-            ui.data_mut(|data| data.remove::<RefusedCell>(refused_id(module, *column)));
+            cx.state
+                .connect_rules
+                .refused
+                .retain(|cell| cell.module != module || cell.column != *column);
             connect_rules::set_cell(block, module, *column, text)
         }
     };
@@ -922,14 +955,11 @@ fn apply(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, module: &str, edit: Edit) ->
         }
         Err(error) => {
             if let Edit::Cell(column, text) = edit {
-                ui.data_mut(|data| {
-                    data.insert_temp(
-                        refused_id(module, column),
-                        RefusedCell {
-                            text,
-                            reason: error.clone(),
-                        },
-                    );
+                cx.state.connect_rules.refused.push(RefusedCell {
+                    module: module.to_owned(),
+                    column,
+                    text,
+                    reason: error.clone(),
                 });
             }
             record_plan_refusal(cx, format!("Connect rules were not changed \u{b7} {error}"));

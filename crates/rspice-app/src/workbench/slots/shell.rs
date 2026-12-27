@@ -40,6 +40,10 @@ pub(crate) struct ShellState {
     /// the order they were raised once the field has let go and its page has
     /// taken what it held.
     pub(crate) field_commands: Vec<rspice_app_state::state::command_catalog::CommandKey>,
+    /// What the last save, or a question before an exit, leaves out: the
+    /// sentence that names the field whose text does not read. None when
+    /// every field read, and once a command that waits for them all ran.
+    pub(crate) left_out: Option<String>,
     /// A deck file opened from disk while it is read away from the frame,
     /// its tab in front saying it is reading.
     #[cfg(not(target_arch = "wasm32"))]

@@ -246,7 +246,7 @@ impl CommandSet for SimulateCommand {
             // words, before anything is prepared. A run held or still
             // starting already shows why beside Run.
             Self::Run => {
-                if drafts::commit_open_drafts(cx).is_err() {
+                if drafts::commit_every_field(cx).is_err() {
                     return;
                 }
                 match RunHeld::of(cx.model, cx.runs) {
@@ -295,12 +295,12 @@ impl CommandSet for SimulateCommand {
                 }
             }
             Self::RunEnabledTests => {
-                if drafts::commit_open_drafts(cx).is_ok() {
+                if drafts::commit_every_field(cx).is_ok() {
                     enabled_tests::run_enabled_tests(cx);
                 }
             }
             Self::Check => {
-                if drafts::commit_open_drafts(cx).is_err() {
+                if drafts::commit_every_field(cx).is_err() {
                     return;
                 }
                 let (mut host, controller) = run_host::run_host(cx);
@@ -392,6 +392,12 @@ impl SimulateFeature {
     /// and takes the keyboard back, and the status line names it.
     pub fn commit_open_drafts(cx: &mut Cx<'_, Self>) -> bool {
         drafts::commit_open_drafts(cx).is_ok()
+    }
+
+    /// [`Self::commit_open_drafts`] before a save: false too while a field
+    /// refused earlier still shows what was typed in it.
+    pub fn commit_every_field(cx: &mut Cx<'_, Self>) -> bool {
+        drafts::commit_every_field(cx).is_ok()
     }
 
     /// Select analysis instance `instance` on the Analyses page, or none, as

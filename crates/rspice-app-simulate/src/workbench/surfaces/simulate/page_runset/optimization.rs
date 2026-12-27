@@ -55,6 +55,14 @@ pub(crate) struct OptimizationPage {
     pub(super) focus_add_goal: bool,
 }
 
+/// Why the page's refused text was refused, while its field still holds it.
+pub(super) fn refused_field(page: &OptimizationPage) -> Option<String> {
+    page.steps
+        .as_ref()
+        .and_then(|(_, refused)| refused.clone())
+        .or_else(|| page.open.as_ref().and_then(OpenCell::refusal))
+}
+
 /// A goal's number cell open for entry.
 #[derive(Debug, Clone)]
 struct OpenCell {

@@ -77,6 +77,15 @@ struct TypedField {
     refused: Option<String>,
 }
 
+/// Why the page's first refused text was refused, while its field still
+/// holds it.
+pub(super) fn refused_field(page: &MonteCarloPage) -> Option<String> {
+    page.typing
+        .iter()
+        .find_map(|typed| typed.refused.clone())
+        .or_else(|| page.sigma.as_ref().and_then(OpenSigma::refusal))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     Trials,
