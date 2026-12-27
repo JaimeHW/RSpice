@@ -265,7 +265,7 @@ struct RowSource<'a> {
 
 impl RowSource<'_> {
     fn file(&self, path: &str, depth: usize, include: Option<(String, usize)>) -> FileRow {
-        let disk = self.bundle.disk_file(path).map(|disk| disk.path.clone());
+        let disk = self.bundle.disk_path(path);
         let whole = disk
             .as_ref()
             .map_or_else(|| path.to_owned(), |disk| disk.display().to_string());
@@ -327,10 +327,9 @@ impl RowSource<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         if let (Some(root), Some(disk)) = (
             self.bundle.file_path(self.project_folder),
-            self.bundle.disk_file(including),
+            self.bundle.disk_path(including),
         ) {
             return disk
-                .path
                 .parent()
                 .map(|folder| folder.join(requested))
                 .into_iter()

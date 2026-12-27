@@ -1137,8 +1137,8 @@ pub fn save_native(
                 .content
                 .project_sources;
             sources.rebase_files(folders.0.as_deref(), folders.1.as_deref());
-            for (id, logical_path, disk) in written {
-                sources.record_disk_file(id, &logical_path, disk);
+            for (id, logical_path, digest) in written {
+                sources.record_disk_text(id, &logical_path, digest);
             }
         }
         let published = destination

@@ -207,7 +207,7 @@ fn preview_modules(
         let mut sources =
             crate::state::workspace::ProjectSourceRegistry::try_from_bundles([preview])
                 .map_err(|e| e.to_string())?;
-        crate::state::workspace::read_source_file(&mut sources, id, project, true)?;
+        crate::state::workspace::read_source_file(&mut sources, id, project)?;
         return module_names(
             sources
                 .get_bundle(id)

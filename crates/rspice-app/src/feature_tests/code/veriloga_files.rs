@@ -1,0 +1,171 @@
+//! A Verilog-A source kept in a file of its own, through the ways a session
+//! ends and another begins: what the reader typed and had not saved is never
+//! replaced by the file, nor the file by what the reader has not seen.
+
+use std::path::{Path, PathBuf};
+
+use crate::workbench::RSpiceApp;
+use crate::workbench::app_state::services_access::restore_checkpoint_in_place;
+use rspice_app_code::workbench::documents::source_editing::read_veriloga_files;
+use rspice_app_services::workbench::lifecycle::project_checkpoint::{
+    ProjectCheckpointReason, create, load,
+};
+use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+use rspice_app_state::state::{
+    Cell, CellViewRef, ProjectSourceBundle, ProjectSourceOwner, View, ViewType,
+};
+
+const RESISTOR: &str = "`include \"disciplines.vams\"\nmodule vres(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) / 1k;\nendmodule\n";
+
+/// A saved project with one Verilog-A cell kept in `vres.va` beside it.
+struct Kept {
+    app: RSpiceApp,
+    folder: PathBuf,
+    view: CellViewRef,
+}
+
+impl Kept {
+    fn new(label: &str) -> Self {
+        let folder = unique_temp_dir(label);
+        let mut app = RSpiceApp::test_instance();
+        let library = app
+            .state
+            .model
+            .workspace
+            .content
+            .project
+            .root_library
+            .clone();
+        let view = CellViewRef::new(&library, "vres", "veriloga");
+        let mut cell = Cell::new("vres");
+        cell.add_view(View::new("veriloga", ViewType::VerilogA));
+        app.state
+            .model
+            .library_manager
+            .edit_library(&library)
+            .expect("the project's library")
+            .add_cell(cell);
+        let mut bundle = ProjectSourceBundle::try_new(
+            ProjectSourceOwner::cell_view(view.clone()),
+            "vres.va",
+            RESISTOR,
+            [],
+            [],
+        )
+        .expect("the source is made");
+        rspice_app_state::state::workspace::keep_bundle_in_file(&mut bundle, None, Some(&folder))
+            .expect("the source is kept in a file");
+        app.state
+            .model
+            .workspace
+            .content
+            .insert_project_source_bundle(bundle)
+            .expect("the source is held");
+        let mut kept = Self { app, folder, view };
+        kept.save();
+        kept
+    }
+
+    fn project(&self) -> PathBuf {
+        self.folder.join("vres.rspiceproj")
+    }
+
+    fn file(&self) -> PathBuf {
+        self.folder.join("vres.va")
+    }
+
+    fn on_disk(&self) -> String {
+        std::fs::read_to_string(self.file()).expect("the source's file")
+    }
+
+    fn save(&mut self) {
+        let project = self.project();
+        assert!(
+            self.app.state.save_project_to_path(&project),
+            "the project saves"
+        );
+    }
+
+    /// The program ends and starts again, and opens `project`.
+    fn restart_with(&mut self, project: &Path) {
+        self.app = RSpiceApp::test_instance();
+        assert!(
+            self.app.state.load_project_from_path(project),
+            "the project opens"
+        );
+    }
+
+    fn bundle(&self) -> &ProjectSourceBundle {
+        self.app
+            .state
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(self.view.clone()))
+            .expect("the cell's source")
+    }
+
+    fn text(&self) -> &str {
+        self.bundle().root().content()
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let (id, path) = {
+            let bundle = self.bundle();
+            (bundle.id(), bundle.root().logical_path().to_owned())
+        };
+        assert!(
+            self.app
+                .state
+                .model
+                .workspace
+                .content
+                .replace_project_source_bundle_file(id, &path, text.to_owned())
+                .expect("the text is typed")
+        );
+    }
+
+    /// What Compile, Run and a return to the window do.
+    fn read_files(&mut self) {
+        read_veriloga_files(
+            &mut self.app.state.model,
+            &mut self.app.state.code.source_editing,
+        );
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn with_line(line: &str) -> String {
+    format!("{RESISTOR}{line}\n")
+}
+
+/// The text a crash left unsaved is what the editor, a compile and Save use
+/// once the reader keeps the recovered changes.
+#[test]
+fn recovered_veriloga_text_is_kept_until_it_is_saved() {
+    let mut kept = Kept::new("veriloga-recovered");
+    let typed = with_line("// typed before the crash");
+    kept.type_text(&typed);
+    let autosave = create(
+        &mut kept.app.state,
+        ProjectCheckpointReason::LibraryDeletion,
+    )
+    .expect("the work is kept");
+    let project = kept.project();
+    kept.restart_with(&project);
+    assert_eq!(kept.text(), RESISTOR, "the saved project holds the file");
+
+    restore_checkpoint_in_place(&mut kept.app.state, load(&autosave).expect("read back"))
+        .expect("the changes are kept");
+    kept.read_files();
+    assert_eq!(kept.text(), typed);
+    assert_eq!(kept.on_disk(), RESISTOR, "nothing is saved yet");
+    kept.save();
+    assert_eq!(kept.on_disk(), typed);
+}

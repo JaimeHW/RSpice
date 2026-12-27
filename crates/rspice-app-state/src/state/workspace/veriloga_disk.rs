@@ -8,18 +8,21 @@
 //! between the held files exactly as it resolves between the files on disk.
 //!
 //! The text a bundle holds is what was last read, with any edit not yet
-//! saved. Reading again takes the disk's text for every file without an
-//! unsaved edit, and keeps the edit where there is one. A save writes each
-//! file whose text is not the disk's, and refuses one that changed on disk
-//! since it was read rather than write over that change.
+//! saved, and the digest of what was last read is kept with it: a text that
+//! is not that is an unsaved edit, whichever session made it. Reading again
+//! takes the disk's text for every file without an unsaved edit, and keeps
+//! the edit where there is one. A save writes each file whose text is not
+//! the disk's, and refuses one that changed on disk since it was read rather
+//! than write over that change.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::state::project_sources::{
-    ProjectSourceBundle, ProjectSourceDiskFile, ProjectSourceRegistry, disk_logical_path,
+    ProjectSourceBundle, ProjectSourceDiskText, ProjectSourceRegistry, disk_logical_path,
     source_text_digest,
 };
+use rspice_vocabulary::product::ContentDigest;
 
 /// How one include of a source kept in files resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +55,8 @@ pub struct DiskClosure {
     pub files: Vec<(String, String)>,
     /// For each file, the file whose include first reached it.
     pub edges: Vec<(String, String)>,
-    /// Where each file is on disk and what was read there.
-    pub disk: BTreeMap<String, ProjectSourceDiskFile>,
+    /// What each file was found to hold on disk.
+    pub disk: BTreeMap<String, ProjectSourceDiskText>,
     /// Every include, in the order the preprocessor reaches it.
     pub includes: Vec<DiskIncludeLine>,
 }
@@ -61,8 +64,8 @@ pub struct DiskClosure {
 /// Read the source whose main file is `root`, its includes looked for in
 /// `include_folders` after beside the including file, and its conditionals
 /// read under `defines` less `undefines`. A file `held` answers for keeps
-/// that text and what was last read of it, an edit not yet saved; every
-/// other file is read from disk.
+/// that text, an edit not yet saved, and what was known of the file then;
+/// every other file is read from disk.
 ///
 /// Refused, in the reader's words, when the main file cannot be read.
 pub fn read_disk_closure(
@@ -70,7 +73,7 @@ pub fn read_disk_closure(
     include_folders: &[PathBuf],
     defines: &[(String, String)],
     undefines: &[String],
-    held: &dyn Fn(&str) -> Option<(String, ProjectSourceDiskFile)>,
+    held: &dyn Fn(&str) -> Option<(String, ProjectSourceDiskText)>,
 ) -> Result<DiskClosure, String> {
     let root_logical = disk_logical_path(&root.to_string_lossy())
         .ok_or_else(|| format!("{} is not a whole path.", root.display()))?;
@@ -131,17 +134,17 @@ pub fn read_disk_closure(
 /// The files a walk has read, as the preprocessor's include provider.
 struct DiskFiles<'a> {
     include_folders: &'a [PathBuf],
-    held: &'a dyn Fn(&str) -> Option<(String, ProjectSourceDiskFile)>,
-    /// By folded logical path: the logical path, the text, and where it is.
-    read: std::cell::RefCell<BTreeMap<String, (String, String, ProjectSourceDiskFile)>>,
+    held: &'a dyn Fn(&str) -> Option<(String, ProjectSourceDiskText)>,
+    /// By folded logical path: the logical path, the text, and what the
+    /// file holds.
+    read: std::cell::RefCell<BTreeMap<String, (String, String, ProjectSourceDiskText)>>,
     includes: std::cell::RefCell<Vec<DiskIncludeLine>>,
 }
 
 impl DiskFiles<'_> {
-    /// The text of the file at `path`: what `held` keeps of it, with what
-    /// was last read of it, else what disk holds now, with its digest. A
-    /// held edit keeps the digest it was made over, so a save still tells a
-    /// change made on disk since.
+    /// The text of the file at `path`: what `held` keeps of it, else what
+    /// disk holds now. A held edit keeps the digest it was made over, so a
+    /// save still tells a change made on disk since.
     fn text(&self, path: &Path) -> Result<String, String> {
         let logical = disk_logical_path(&path.to_string_lossy())
             .ok_or_else(|| format!("{} is not a whole path.", path.display()))?;
@@ -149,19 +152,16 @@ impl DiskFiles<'_> {
             return Ok(text.clone());
         }
         let (text, disk) = match (self.held)(&logical) {
-            Some(held) => held,
+            Some((text, known)) => {
+                let disk = known.found(source_text_digest(&text), disk_digest(path));
+                (text, disk)
+            }
             None => {
                 let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
                 let text =
                     String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text.".to_owned())?;
-                let digest = source_text_digest(&text);
-                (
-                    text,
-                    ProjectSourceDiskFile {
-                        path: path.to_path_buf(),
-                        digest: Some(digest),
-                    },
-                )
+                let disk = ProjectSourceDiskText::holding(source_text_digest(&text));
+                (text, disk)
             }
         };
         self.read
@@ -252,6 +252,14 @@ impl rspice_veriloga::SourceProvider for DiskFiles<'_> {
     }
 }
 
+/// The digest of the text the file at `path` holds now, or none when there
+/// is no file to read there.
+fn disk_digest(path: &Path) -> Option<ContentDigest> {
+    std::fs::read(path)
+        .ok()
+        .map(|bytes| source_text_digest(&String::from_utf8_lossy(&bytes)))
+}
+
 /// The include folders of `bundle`'s build settings as folders on disk: a
 /// relative one from the main file's folder.
 pub fn disk_include_folders(bundle: &ProjectSourceBundle, root: &Path) -> Vec<PathBuf> {
@@ -276,14 +284,12 @@ fn profile_of(
 }
 
 /// Read again from disk each source of `sources` kept in files, the
-/// project's folder being `project_folder`. `keep_edits` keeps the text of
-/// each file with an edit not yet saved; without it, as when a project
-/// opens, the disk's text is taken for every file.
-///
+/// project's folder being `project_folder`. A file with an edit not yet
+/// saved keeps its text, in the session that made the edit and in every
+/// later one that opens it: a recovered project's edits are its reader's.
 pub fn read_source_files(
     sources: &mut ProjectSourceRegistry,
     project_folder: Option<&Path>,
-    keep_edits: bool,
 ) -> SourceFilesRead {
     let ids: Vec<_> = sources
         .iter_bundles()
@@ -292,7 +298,7 @@ pub fn read_source_files(
         .collect();
     let mut read = SourceFilesRead::default();
     for id in ids {
-        match read_source_file(sources, id, project_folder, keep_edits) {
+        match read_source_file(sources, id, project_folder) {
             Ok(true) => read.changed.push(id),
             Ok(false) => {}
             Err(problem) => read.problems.push(problem),
@@ -316,15 +322,44 @@ pub fn read_source_file(
     sources: &mut ProjectSourceRegistry,
     id: crate::state::ProjectSourceId,
     project_folder: Option<&Path>,
-    keep_edits: bool,
+) -> Result<bool, String> {
+    let Some(root) = sources
+        .get_bundle(id)
+        .and_then(|bundle| bundle.file_path(project_folder))
+    else {
+        return Ok(false);
+    };
+    sources.follow_moved_project(id, &root);
+    let edits = sources
+        .get_bundle(id)
+        .map(|bundle| {
+            bundle
+                .unsaved_disk_files()
+                .into_iter()
+                .map(|(logical, text)| {
+                    (
+                        logical.to_lowercase(),
+                        (text.to_owned(), bundle.disk_text(logical)),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    read_source_file_over(sources, id, &root, &edits)
+}
+
+/// Read the source `id`, whose main file is `root`, from disk, `edits`
+/// keeping by folded logical path the text of each file named there.
+fn read_source_file_over(
+    sources: &mut ProjectSourceRegistry,
+    id: crate::state::ProjectSourceId,
+    root: &Path,
+    edits: &BTreeMap<String, (String, ProjectSourceDiskText)>,
 ) -> Result<bool, String> {
     let Some(bundle) = sources.get_bundle(id) else {
         return Ok(false);
     };
-    let Some(root) = bundle.file_path(project_folder) else {
-        return Ok(false);
-    };
-    let folders = disk_include_folders(bundle, &root);
+    let folders = disk_include_folders(bundle, root);
     let profile = profile_of(bundle);
     let defines: Vec<(String, String)> = profile
         .iter()
@@ -334,21 +369,8 @@ pub fn read_source_file(
     let undefines: Vec<String> = profile
         .map(|profile| profile.preprocessor.undefines)
         .unwrap_or_default();
-    let edits: BTreeMap<String, (String, ProjectSourceDiskFile)> = if keep_edits {
-        bundle
-            .unsaved_disk_files()
-            .into_iter()
-            .filter_map(|(logical, text)| {
-                bundle
-                    .disk_file(logical)
-                    .map(|disk| (logical.to_lowercase(), (text.to_owned(), disk.clone())))
-            })
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
     let held = |logical: &str| edits.get(&logical.to_lowercase()).cloned();
-    let closure = read_disk_closure(&root, &folders, &defines, &undefines, &held)?;
+    let closure = read_disk_closure(root, &folders, &defines, &undefines, &held)?;
     sources
         .replace_bundle_from_disk(id, closure.root, closure.files, closure.edges, closure.disk)
         .map_err(|error| error.to_string())
@@ -362,65 +384,52 @@ pub fn read_source_file(
 /// each now has on disk.
 pub fn write_source_files(
     sources: &mut ProjectSourceRegistry,
-) -> Result<Vec<(crate::state::ProjectSourceId, String, ProjectSourceDiskFile)>, String> {
+) -> Result<Vec<(crate::state::ProjectSourceId, String, ContentDigest)>, String> {
     let mut written = Vec::new();
     let mut refusals = Vec::new();
     let unsaved: Vec<_> = sources
         .iter_bundles()
-        .filter(|bundle| bundle.file().is_some())
         .flat_map(|bundle| {
             bundle
                 .unsaved_disk_files()
                 .into_iter()
                 .filter_map(|(logical, text)| {
-                    bundle.disk_file(logical).map(|disk| {
-                        (
-                            bundle.id(),
-                            logical.to_owned(),
-                            text.to_owned(),
-                            disk.clone(),
-                        )
-                    })
+                    Some((
+                        bundle.id(),
+                        logical.to_owned(),
+                        bundle.disk_path(logical)?,
+                        text.to_owned(),
+                        bundle.disk_text(logical).known,
+                    ))
                 })
                 .collect::<Vec<_>>()
         })
         .collect();
     // Every file is looked at before any is written, so a refusal leaves
     // the disk as it was. A file that already holds the text to write is no
-    // conflict: a save that stopped part way wrote it.
-    for (_, _, text, disk) in &unsaved {
-        let on_disk = std::fs::read(&disk.path)
-            .ok()
-            .map(|bytes| source_text_digest(&String::from_utf8_lossy(&bytes)));
-        if on_disk != disk.digest && on_disk != Some(source_text_digest(text)) {
+    // conflict: a save that stopped part way wrote it. One that is gone is
+    // written again.
+    for (_, _, path, text, known) in &unsaved {
+        let on_disk = disk_digest(path);
+        if on_disk.is_some() && on_disk != *known && on_disk != Some(source_text_digest(text)) {
             refusals.push(format!(
                 "{} changed on disk since it was read. Nothing was saved over it.",
-                disk.path.display()
+                path.display()
             ));
         }
     }
     if !refusals.is_empty() {
         return Err(refusals.join(" "));
     }
-    for (id, logical, text, disk) in &unsaved {
-        if let Err(error) = write_through_temporary(&disk.path, text) {
-            refusals.push(format!(
-                "{} could not be written: {error}",
-                disk.path.display()
-            ));
+    for (id, logical, path, text, _) in unsaved {
+        if let Err(error) = write_through_temporary(&path, &text) {
+            refusals.push(format!("{} could not be written: {error}", path.display()));
             continue;
         }
-        written.push((
-            *id,
-            logical.clone(),
-            ProjectSourceDiskFile {
-                path: disk.path.clone(),
-                digest: Some(source_text_digest(text)),
-            },
-        ));
+        written.push((id, logical, source_text_digest(&text)));
     }
-    for (id, logical, disk) in &written {
-        sources.record_disk_file(*id, logical, disk.clone());
+    for (id, logical, digest) in &written {
+        sources.record_disk_text(*id, logical, *digest);
     }
     if refusals.is_empty() {
         Ok(written)
@@ -478,7 +487,13 @@ pub fn keep_bundle_in_file(
         .insert_bundle(bundle.clone())
         .map_err(|error| error.to_string())?;
     single.set_bundle_file(id, Some(&path), project_folder);
-    read_source_file(&mut single, id, project_folder, false)?;
+    // The file's text is what the source is made from, whatever text the
+    // bundle was made with.
+    let path = single
+        .get_bundle(id)
+        .and_then(|bundle| bundle.file_path(project_folder))
+        .unwrap_or(path);
+    read_source_file_over(&mut single, id, &path, &BTreeMap::new())?;
     *bundle = single
         .remove_bundle(id)
         .ok_or_else(|| "The source went while it was read.".to_owned())?;
@@ -486,8 +501,8 @@ pub fn keep_bundle_in_file(
 }
 
 /// Write a new file at `path` holding `text`, never over a file already
-/// there, and return what a source records of it.
-pub fn write_new_source_file(path: &Path, text: &str) -> Result<ProjectSourceDiskFile, String> {
+/// there, and return the digest a source records of it.
+pub fn write_new_source_file(path: &Path, text: &str) -> Result<ContentDigest, String> {
     use std::io::Write;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)
@@ -509,10 +524,7 @@ pub fn write_new_source_file(path: &Path, text: &str) -> Result<ProjectSourceDis
         })?;
     file.write_all(text.as_bytes())
         .map_err(|error| format!("{} could not be written: {error}", path.display()))?;
-    Ok(ProjectSourceDiskFile {
-        path: path.to_path_buf(),
-        digest: Some(source_text_digest(text)),
-    })
+    Ok(source_text_digest(text))
 }
 
 /// `name` in `folder`, or, when a file has that name already, the first
@@ -672,7 +684,7 @@ mod tests {
         let (project, mut sources, id) = kept_source("reread");
         let before = sources.clone();
         write(&project.join("params.inc"), "`define GAIN 3\n");
-        let read = read_source_files(&mut sources, Some(&project), true);
+        let read = read_source_files(&mut sources, Some(&project));
         assert!(read.problems.is_empty(), "{:?}", read.problems);
         assert_eq!(read.changed, [id]);
         let params = |sources: &ProjectSourceRegistry| {
@@ -706,7 +718,7 @@ mod tests {
             !sources.same_authored_content(&before),
             "an edit is unsaved"
         );
-        let read = read_source_files(&mut sources, Some(&project), true);
+        let read = read_source_files(&mut sources, Some(&project));
         assert!(read.changed.is_empty());
         assert_eq!(
             sources.get_bundle(id).expect("the source").root().content(),
@@ -751,6 +763,88 @@ mod tests {
                 .expect("the source")
                 .unsaved_disk_files()
                 .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// What a project file, an autosave or a checkpoint keeps of `sources`,
+    /// read again in a later session.
+    fn kept(sources: &ProjectSourceRegistry) -> ProjectSourceRegistry {
+        serde_json::from_str(&serde_json::to_string(sources).expect("the sources are kept"))
+            .expect("the sources are read again")
+    }
+
+    /// An edit a session never saved is still one when a later session reads
+    /// it back, and a file with none takes what the disk holds.
+    #[test]
+    fn an_edit_brought_back_in_a_later_session_is_kept_and_saved() {
+        let (project, mut sources, id) = kept_source("recovered");
+        let root = sources
+            .get_bundle(id)
+            .expect("the source")
+            .root()
+            .logical_path()
+            .to_owned();
+        let edited = MAIN.replace("module amp", "// edited\nmodule amp");
+        sources
+            .replace_bundle_file_content(id, &root, edited.clone())
+            .expect("the edit is made");
+        let mut later = kept(&sources);
+        write(&project.join("params.inc"), "`define GAIN 3\n");
+        let read = read_source_files(&mut later, Some(&project));
+        assert!(read.problems.is_empty(), "{:?}", read.problems);
+        let bundle = later.get_bundle(id).expect("the source");
+        assert_eq!(bundle.root().content(), edited, "the edit is kept");
+        assert!(
+            bundle
+                .files()
+                .iter()
+                .any(|file| file.content() == "`define GAIN 3\n"),
+            "a file with no edit is read"
+        );
+        write_source_files(&mut later).expect("the save writes the edit");
+        assert_eq!(
+            std::fs::read_to_string(project.join("main.va")).expect("the file"),
+            edited
+        );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// A text whose file was never read here is compared with the disk, and
+    /// kept, never written over it, when they differ.
+    #[test]
+    fn a_text_never_compared_with_its_file_is_kept_and_not_written_over_it() {
+        let (project, mut sources, id) = kept_source("older");
+        // An older version of the project, brought back as one of its own.
+        let mut older = kept(&sources);
+        let root = sources
+            .get_bundle(id)
+            .expect("the source")
+            .root()
+            .logical_path()
+            .to_owned();
+        sources
+            .replace_bundle_file_content(id, &root, "// newer\n".to_owned())
+            .expect("the edit is made");
+        write_source_files(&mut sources).expect("the newer text is saved");
+        older.hold_texts_over_disk();
+        let mut older = kept(&older);
+        read_source_files(&mut older, Some(&project));
+        let bundle = older.get_bundle(id).expect("the source");
+        assert_eq!(bundle.root().content(), MAIN, "the older text is kept");
+        assert_eq!(
+            bundle.disk_text(&root).changed,
+            Some(source_text_digest("// newer\n"))
+        );
+        assert_eq!(
+            bundle.unsaved_disk_files().len(),
+            1,
+            "a file that holds the same text has nothing to save"
+        );
+        write_source_files(&mut older).expect_err("the save asks first");
+        assert_eq!(
+            std::fs::read_to_string(project.join("main.va")).expect("the file"),
+            "// newer\n"
         );
         let _ = std::fs::remove_dir_all(project);
     }

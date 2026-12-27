@@ -230,7 +230,7 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
     let disk = match new_file_on_disk(parts.model, bundle, proposed) {
         Some(path) => Some(
             crate::state::workspace::write_new_source_file(&path, &new_file_template())
-                .map(|disk| (path, disk))?,
+                .map(|digest| (path, digest))?,
         ),
         None => None,
     };
@@ -240,7 +240,7 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
         .content
         .add_project_source_bundle_file(draft.bundle_id, &draft.importer_path, file, line);
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((path, disk)) = disk {
+    if let Some((path, digest)) = disk {
         if added.is_err() {
             let _ = std::fs::remove_file(path);
         } else {
@@ -249,7 +249,7 @@ pub fn commit_source_file_dialog(parts: &mut SourceEditingParts<'_>) -> Result<S
                 .workspace
                 .content
                 .project_sources
-                .record_disk_file(draft.bundle_id, proposed, disk);
+                .record_disk_text(draft.bundle_id, proposed, digest);
         }
     }
     let changed = added.map_err(|error| error.to_string())?;

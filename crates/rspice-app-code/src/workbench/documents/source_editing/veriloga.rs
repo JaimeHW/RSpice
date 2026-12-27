@@ -683,7 +683,6 @@ pub fn read_veriloga_files(model: &mut Model, code: &mut SourceEditingState) {
         let read = crate::state::workspace::read_source_files(
             &mut model.workspace.content.project_sources,
             folder.as_deref(),
-            true,
         );
         for id in read.changed {
             code.veriloga.source_changed(id);

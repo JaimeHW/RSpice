@@ -556,13 +556,79 @@ impl ProjectSourceDependency {
     }
 }
 
-/// Where one file of a source kept in files is on disk, and the digest of
-/// the text last read from it or written to it: `None` for a file not yet
-/// written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectSourceDiskFile {
-    pub path: std::path::PathBuf,
-    pub digest: Option<ContentDigest>,
+/// What is known of the text one file of a source kept in files holds on
+/// disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectSourceDiskText {
+    /// The digest of the text last read from the file or written to it: the
+    /// text an unsaved edit of it started from. `None` for a file that has
+    /// not been compared with the disk, or is not there yet.
+    pub known: Option<ContentDigest>,
+    /// The digest of another text the file was found to hold since, under
+    /// an unsaved edit: Save writes over it only once the reader has seen it
+    /// and chosen to.
+    pub changed: Option<ContentDigest>,
+}
+
+impl ProjectSourceDiskText {
+    /// A file known to hold the text whose digest is `digest`.
+    #[must_use]
+    pub const fn holding(digest: ContentDigest) -> Self {
+        Self {
+            known: Some(digest),
+            changed: None,
+        }
+    }
+
+    /// What is known of the file under the unsaved text `held`, now that the
+    /// file holds `now`: `None` when there is no file, which Save writes.
+    #[must_use]
+    pub fn found(self, held: ContentDigest, now: Option<ContentDigest>) -> Self {
+        match now {
+            Some(now) if now == held => Self::holding(now),
+            Some(now) if self.known != Some(now) => Self {
+                known: self.known,
+                changed: Some(now),
+            },
+            _ => Self {
+                known: self.known,
+                changed: None,
+            },
+        }
+    }
+}
+
+/// How a project keeps what is known of its source files' texts on disk:
+/// the digest of each text last read or written, by the file's logical path.
+/// What was found on disk since is this session's, and is never kept.
+mod disk_digests {
+    use super::{BTreeMap, ContentDigest, ProjectSourceDiskText};
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    pub(super) fn is_empty(disk: &BTreeMap<String, ProjectSourceDiskText>) -> bool {
+        disk.values().all(|text| text.known.is_none())
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        disk: &BTreeMap<String, ProjectSourceDiskText>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            disk.iter()
+                .filter_map(|(path, text)| Some((path, text.known?))),
+        )
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, ProjectSourceDiskText>, D::Error> {
+        Ok(
+            BTreeMap::<String, ContentDigest>::deserialize(deserializer)?
+                .into_iter()
+                .map(|(path, digest)| (path, ProjectSourceDiskText::holding(digest)))
+                .collect(),
+        )
+    }
 }
 
 /// The name an `` `include `` written in `importer` gives `imported`: its
@@ -628,6 +694,21 @@ pub fn disk_logical_path(path: &str) -> Option<String> {
     (!components.is_empty()).then(|| components.join("/"))
 }
 
+/// The file on disk that `logical`, a logical path of a source kept in
+/// files, names: [`disk_logical_path`] read back.
+fn logical_disk_path(logical: &str) -> std::path::PathBuf {
+    if !cfg!(windows) {
+        return format!("/{logical}").into();
+    }
+    let path = logical.replace('/', "\\");
+    match path.as_bytes() {
+        [drive, b'\\', ..] if drive.is_ascii_alphabetic() => {
+            format!("{}:{}", &path[..1], &path[1..]).into()
+        }
+        _ => format!("\\\\{path}").into(),
+    }
+}
+
 /// The logical folder a build profile's include folder `folder` names for a
 /// source whose main file's logical folder is `root_folder`, as
 /// [`disk_logical_path`] names a whole path: a relative folder is taken
@@ -679,11 +760,16 @@ pub struct ProjectSourceBundle {
     /// browser's are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file: Option<std::path::PathBuf>,
-    /// Where each file of a source kept in files is on disk, and the text
-    /// last read from it or written to it, by the file's logical path.
-    /// Never saved: it is what this session has seen of the disk.
-    #[serde(skip)]
-    disk: BTreeMap<String, ProjectSourceDiskFile>,
+    /// What each file of a source kept in files holds on disk, as far as it
+    /// is known, by the file's logical path. A held text that is not what
+    /// the file is known to hold is an unsaved edit, whichever session made
+    /// it, so this is kept with the text.
+    #[serde(
+        default,
+        skip_serializing_if = "disk_digests::is_empty",
+        with = "disk_digests"
+    )]
+    disk: BTreeMap<String, ProjectSourceDiskText>,
     revision: ObjectRevision,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     validated_identity: Option<ProjectSourceValidationIdentity>,
@@ -1038,7 +1124,7 @@ impl ProjectSourceRegistry {
         root: (String, String),
         files: Vec<(String, String)>,
         edges: Vec<(String, String)>,
-        disk: BTreeMap<String, ProjectSourceDiskFile>,
+        disk: BTreeMap<String, ProjectSourceDiskText>,
     ) -> Result<bool, ProjectSourceError> {
         self.bundles
             .iter_mut()
@@ -1060,16 +1146,33 @@ impl ProjectSourceRegistry {
         }
     }
 
-    /// Record that the file at `logical_path` of the bundle `id` stands on
-    /// disk as `disk` says, as a save that wrote it does.
-    pub fn record_disk_file(
+    /// Record that the file at `logical_path` of the bundle `id` holds the
+    /// text of `digest` on disk, as a save that wrote it does.
+    pub fn record_disk_text(
         &mut self,
         id: ProjectSourceId,
         logical_path: &str,
-        disk: ProjectSourceDiskFile,
+        digest: ContentDigest,
     ) {
         if let Some(bundle) = self.bundles.iter_mut().find(|bundle| bundle.id == id) {
-            bundle.record_disk_file(logical_path, disk);
+            bundle.record_disk_text(logical_path, digest);
+        }
+    }
+
+    /// Name the files of the bundle `id` from where its main file is now;
+    /// see [`ProjectSourceBundle::follow_moved_project`].
+    pub fn follow_moved_project(&mut self, id: ProjectSourceId, root: &std::path::Path) {
+        if let Some(bundle) = self.bundles.iter_mut().find(|bundle| bundle.id == id) {
+            bundle.follow_moved_project(root);
+        }
+    }
+
+    /// Make every held text an edit over what the disk holds, whatever it
+    /// was when the text was kept; see
+    /// [`ProjectSourceBundle::hold_texts_over_disk`].
+    pub fn hold_texts_over_disk(&mut self) {
+        for bundle in self.bundles.iter_mut() {
+            bundle.hold_texts_over_disk();
         }
     }
 
@@ -2130,9 +2233,25 @@ fn rewrite_matching_include_lines(
     output
 }
 
+/// The files `root` reaches through `graph`, itself included.
+fn reached_files(root: &str, graph: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(node) = pending.pop() {
+        if !reached.insert(node.clone()) {
+            continue;
+        }
+        if let Some(children) = graph.get(&node) {
+            pending.extend(children.iter().cloned());
+        }
+    }
+    reached
+}
+
 fn validate_dependency_graph(
     root: &str,
     graph: &BTreeMap<String, Vec<String>>,
+    every_file_reached: bool,
 ) -> Result<(), ProjectSourceError> {
     fn visit(
         node: &str,
@@ -2170,16 +2289,10 @@ fn validate_dependency_graph(
         visit(node, 0, graph, &mut colors)?;
     }
 
-    let mut reachable = BTreeSet::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(node) = pending.pop() {
-        if !reachable.insert(node.clone()) {
-            continue;
-        }
-        if let Some(children) = graph.get(&node) {
-            pending.extend(children.iter().cloned());
-        }
+    if !every_file_reached {
+        return Ok(());
     }
+    let reachable = reached_files(root, graph);
     if let Some(unreachable) = graph.keys().find(|path| !reachable.contains(*path)) {
         return Err(ProjectSourceError::UnreachableFile {
             logical_path: unreachable.clone(),

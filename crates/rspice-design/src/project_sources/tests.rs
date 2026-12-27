@@ -968,20 +968,16 @@ fn an_added_include_goes_at_the_caret_or_under_the_other_includes() {
 /// edit in RSpice does.
 #[test]
 fn a_source_kept_in_files_is_unsaved_only_where_its_text_differs_from_disk() {
-    let disk = |text: &str| ProjectSourceDiskFile {
-        path: std::path::PathBuf::from("/work/amp.va"),
-        digest: Some(source_text_digest(text)),
-    };
     let mut saved = owned_bundle("user", "amp", "veriloga");
     saved.set_file(Some(std::path::Path::new("/work/amp.va")), None);
-    saved.record_disk_file("amp.va", disk("module device; endmodule\n"));
+    saved.record_disk_text("amp.va", source_text_digest("module device; endmodule\n"));
 
     let mut read_again = saved.clone();
     let outside = "module device; // changed outside\nendmodule\n";
     read_again
         .replace_file_content("amp.va", outside.to_owned())
         .unwrap();
-    read_again.record_disk_file("amp.va", disk(outside));
+    read_again.record_disk_text("amp.va", source_text_digest(outside));
     assert_eq!(
         read_again.authored_content(),
         saved.authored_content(),
@@ -994,6 +990,95 @@ fn a_source_kept_in_files_is_unsaved_only_where_its_text_differs_from_disk() {
         .unwrap();
     assert_ne!(edited.authored_content(), saved.authored_content());
     assert_eq!(edited.unsaved_disk_files().len(), 1);
+}
+
+/// What each file held when it was last read is kept with the source, so a
+/// text that is not it is still an unsaved edit in the next session.
+#[test]
+fn an_unsaved_edit_of_a_source_kept_in_files_outlives_the_session() {
+    let mut bundle = owned_bundle("user", "amp", "veriloga");
+    bundle.set_file(Some(std::path::Path::new("/work/amp.va")), None);
+    assert_eq!(
+        bundle.unsaved_disk_files().len(),
+        1,
+        "a text never compared with its file is held as an edit"
+    );
+    bundle.record_disk_text("amp.va", source_text_digest("module device; endmodule\n"));
+    assert!(bundle.unsaved_disk_files().is_empty());
+    let edited = "module device; endmodule // edited\n";
+    bundle
+        .replace_file_content("amp.va", edited.to_owned())
+        .unwrap();
+
+    let stored = serde_json::to_string(&bundle).unwrap();
+    let read: ProjectSourceBundle = serde_json::from_str(&stored).unwrap();
+    assert_eq!(read, bundle);
+    assert_eq!(read.unsaved_disk_files(), [("amp.va", edited)]);
+
+    let mut saved = read.clone();
+    saved.record_disk_text("amp.va", source_text_digest(edited));
+    saved.hold_texts_over_disk();
+    assert_eq!(
+        saved.unsaved_disk_files(),
+        [("amp.va", edited)],
+        "an older version brought back is held over what the file holds now"
+    );
+}
+
+/// Under an unsaved edit, a file that holds the text it was read with is
+/// unchanged, one that holds the edit is saved, one that holds anything else
+/// has changed, and one that is gone is there to be written.
+#[test]
+fn a_file_under_an_unsaved_edit_has_changed_only_when_it_holds_a_third_text() {
+    let [read, edit, outside] = ["read", "edit", "outside"].map(source_text_digest);
+    let under = ProjectSourceDiskText::holding(read);
+    assert_eq!(under.found(edit, Some(read)), under);
+    assert_eq!(under.found(edit, None), under);
+    assert_eq!(
+        under.found(edit, Some(edit)),
+        ProjectSourceDiskText::holding(edit)
+    );
+    let changed = under.found(edit, Some(outside));
+    assert_eq!(
+        (changed.known, changed.changed),
+        (Some(read), Some(outside))
+    );
+    assert_eq!(changed.found(edit, Some(read)), under);
+    let unknown = ProjectSourceDiskText::default();
+    assert_eq!(unknown.found(edit, Some(outside)).changed, Some(outside));
+}
+
+/// The files of a project whose folder has another place are found in the
+/// new one, with their unsaved edits.
+#[test]
+fn the_files_of_a_moved_project_keep_their_unsaved_edits() {
+    let (from, to) = if cfg!(windows) {
+        ("C:/old", "D:/new/place")
+    } else {
+        ("/C/old", "/D/new/place")
+    };
+    let mut bundle = owned_bundle("user", "amp", "veriloga");
+    bundle.set_file(Some(&std::path::Path::new(from).join("va/amp.va")), None);
+    let read = bundle.root().content().to_owned();
+    bundle
+        .replace_from_disk(
+            ("C/old/va/amp.va".to_owned(), "// edited\n".to_owned()),
+            Vec::new(),
+            Vec::new(),
+            BTreeMap::from([(
+                "C/old/va/amp.va".to_owned(),
+                ProjectSourceDiskText::holding(source_text_digest(&read)),
+            )]),
+        )
+        .unwrap();
+    bundle.set_file(Some(std::path::Path::new("va/amp.va")), None);
+    bundle.follow_moved_project(&std::path::Path::new(to).join("va/amp.va"));
+    assert_eq!(bundle.root().logical_path(), "D/new/place/va/amp.va");
+    assert_eq!(
+        bundle.disk_text("D/new/place/va/amp.va").known,
+        Some(source_text_digest(&read))
+    );
+    assert_eq!(bundle.unsaved_disk_files().len(), 1);
 }
 
 /// The desktop holds a source of any size; the browser, which keeps it in

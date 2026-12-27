@@ -51,6 +51,8 @@ mod stored_deck_typed;
 mod veriloga_build_settings;
 mod veriloga_cell_source;
 mod veriloga_design;
+#[cfg(not(target_arch = "wasm32"))]
+mod veriloga_files;
 mod veriloga_flow;
 mod veriloga_import;
 mod veriloga_interface;

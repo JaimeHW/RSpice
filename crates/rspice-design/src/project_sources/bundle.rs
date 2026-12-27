@@ -288,8 +288,7 @@ impl ProjectSourceBundle {
         authored.qualifications = Vec::new();
         if authored.file.is_some() {
             let on_disk = |path: &str, content: &str| {
-                self.disk_file(path)
-                    .is_some_and(|disk| disk.digest == Some(source_text_digest(content)))
+                self.disk_text(path).known == Some(source_text_digest(content))
             };
             authored.revision = ObjectRevision::INITIAL;
             authored.root.revision = ObjectRevision::INITIAL;
@@ -376,57 +375,153 @@ impl ProjectSourceBundle {
         {
             return inside.to_owned();
         }
-        self.disk_file(logical_path).map_or_else(
+        self.disk_path(logical_path).map_or_else(
             || logical_path.to_owned(),
-            |disk| disk.path.display().to_string(),
+            |path| path.display().to_string(),
         )
     }
 
     /// Where the file at `logical_path` of a source kept in files is on
-    /// disk, and what was last read there.
+    /// disk. The build profile is the project's, never a file on disk, and a
+    /// browser reaches no file by its path.
     #[must_use]
-    pub fn disk_file(&self, logical_path: &str) -> Option<&ProjectSourceDiskFile> {
-        self.disk.get(&path_key(logical_path))
-    }
-
-    /// Record where the file at `logical_path` is on disk and what it
-    /// holds there.
-    pub fn record_disk_file(&mut self, logical_path: &str, disk: ProjectSourceDiskFile) {
-        self.disk.insert(path_key(logical_path), disk);
-    }
-
-    /// Each file of a source kept in files whose text is not the disk's: an
-    /// edit not yet saved, or a file not yet written. The build profile is
-    /// the project's, never a file on disk.
-    #[must_use]
-    pub fn unsaved_disk_files(&self) -> Vec<(&str, &str)> {
-        if self.file.is_none() {
-            return Vec::new();
+    pub fn disk_path(&self, logical_path: &str) -> Option<std::path::PathBuf> {
+        if self.file.is_none()
+            || cfg!(target_arch = "wasm32")
+            || self.is_build_profile(logical_path)
+        {
+            return None;
         }
+        self.retained_logical_path(logical_path)
+            .map(super::logical_disk_path)
+    }
+
+    /// What is known of the text the file at `logical_path` holds on disk.
+    #[must_use]
+    pub fn disk_text(&self, logical_path: &str) -> ProjectSourceDiskText {
+        self.disk
+            .get(&path_key(logical_path))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Record that the file at `logical_path` holds the text of `digest` on
+    /// disk.
+    pub fn record_disk_text(&mut self, logical_path: &str, digest: ContentDigest) {
+        self.disk.insert(
+            path_key(logical_path),
+            ProjectSourceDiskText::holding(digest),
+        );
+    }
+
+    /// Each file of a source kept in files, its main file first, with its
+    /// text. The build profile is the project's, never a file on disk.
+    pub fn disk_files(&self) -> impl Iterator<Item = (&str, &str)> {
+        let kept = self.file.is_some();
         std::iter::once((self.root.file_name.as_str(), self.root.content.as_str()))
             .chain(
                 self.files
                     .iter()
                     .map(|file| (file.logical_path.as_str(), file.content.as_str())),
             )
+            .filter(move |(path, _)| kept && !self.is_build_profile(path))
+    }
+
+    /// Each file of a source kept in files whose text is not what the file
+    /// is known to hold on disk: an edit not yet saved, or a text that has
+    /// not been compared with the disk.
+    #[must_use]
+    pub fn unsaved_disk_files(&self) -> Vec<(&str, &str)> {
+        self.disk_files()
             .filter(|(path, content)| {
-                self.disk_file(path)
-                    .is_some_and(|disk| disk.digest != Some(source_text_digest(content)))
+                self.disk_text(path).known != Some(source_text_digest(content))
             })
             .collect()
     }
 
+    /// Make every held text an edit over what the disk holds, whatever was
+    /// on disk when the text was kept: an older version a reader brings back
+    /// is what they asked for, though its files hold newer text.
+    pub fn hold_texts_over_disk(&mut self) {
+        let unsaved = self
+            .unsaved_disk_files()
+            .into_iter()
+            .map(|(path, _)| path_key(path))
+            .collect::<BTreeSet<_>>();
+        self.disk.retain(|path, _| unsaved.contains(path));
+    }
+
+    /// Name the files from `root`, where the main file is now that the
+    /// project's folder has another place: every file in that folder is in
+    /// the new one, and a file elsewhere stays where it is.
+    pub fn follow_moved_project(&mut self, root: &std::path::Path) {
+        let moved = || {
+            let inside = self.file.as_ref().filter(|file| file.is_relative())?;
+            let inside = super::disk_logical_path(&format!("/{}", inside.to_string_lossy()))?;
+            let now = super::disk_logical_path(&root.to_string_lossy())?;
+            if path_key(&now) == path_key(&self.root.file_name) {
+                return None;
+            }
+            let from = self.root.file_name.strip_suffix(&inside)?;
+            let to = now.strip_suffix(&inside)?;
+            if !(from.ends_with('/') && to.ends_with('/')) {
+                return None;
+            }
+            let mut candidate = self.clone();
+            candidate
+                .rename_files(|path| {
+                    path.strip_prefix(from)
+                        .map_or_else(|| path.to_owned(), |rest| format!("{to}{rest}"))
+                })
+                .ok()?;
+            Some(candidate)
+        };
+        if let Some(moved) = moved() {
+            *self = moved;
+        }
+    }
+
+    /// Give each file the name `renamed` answers, the build profile aside.
+    fn rename_files(&mut self, renamed: impl Fn(&str) -> String) -> Result<(), ProjectSourceError> {
+        let profile = self.build_profile.as_deref().map(path_key);
+        let renamed = |path: &str| {
+            if profile.as_deref() == Some(path_key(path).as_str()) {
+                path.to_owned()
+            } else {
+                renamed(path)
+            }
+        };
+        self.disk = self
+            .disk_files()
+            .map(|(path, _)| (path_key(&renamed(path)), self.disk_text(path)))
+            .collect();
+        self.root.file_name = renamed(&self.root.file_name);
+        for file in &mut self.files {
+            file.logical_path = renamed(&file.logical_path);
+        }
+        for dependency in &mut self.dependencies {
+            dependency.importer = renamed(&dependency.importer);
+            dependency.imported = renamed(&dependency.imported);
+        }
+        self.advance_revision()?;
+        self.invalidate_validation();
+        self.canonicalize();
+        self.validate()
+    }
+
     /// Replace a source kept in files with what was read of its files from
     /// disk: its main file `root`, every other file `files` holds, the
-    /// include `edges` that reach them, and where each is on disk. The build
-    /// profile stays as it is. A file already held keeps its identity; a
-    /// file no longer reached goes. Returns whether the source changed.
+    /// include `edges` that reach them, and what is known of each on disk.
+    /// The build profile stays as it is. A file already held keeps its
+    /// identity; a file no longer reached goes, unless `disk` still names
+    /// it, as it does one with unsaved edits. Returns whether the source
+    /// changed.
     pub fn replace_from_disk(
         &mut self,
         root: (String, String),
         files: Vec<(String, String)>,
         edges: Vec<(String, String)>,
-        disk: BTreeMap<String, ProjectSourceDiskFile>,
+        disk: BTreeMap<String, ProjectSourceDiskText>,
     ) -> Result<bool, ProjectSourceError> {
         let before = self.closure_digest();
         let mut candidate = self.clone();
@@ -463,6 +558,14 @@ impl ProjectSourceBundle {
             };
             candidate.files.push(file);
         }
+        let disk = disk
+            .into_iter()
+            .map(|(path, text)| (path_key(&path), text))
+            .collect::<BTreeMap<_, _>>();
+        candidate.files.extend(
+            held.into_values()
+                .filter(|file| disk.contains_key(&path_key(&file.logical_path))),
+        );
         candidate.dependencies = edges
             .into_iter()
             .map(|(importer, imported)| ProjectSourceDependency::try_new(importer, imported))
@@ -476,10 +579,9 @@ impl ProjectSourceBundle {
                 )?);
             candidate.files.push(profile_file);
         }
-        candidate.disk = disk
-            .into_iter()
-            .map(|(path, file)| (path_key(&path), file))
-            .collect();
+        // What was known of a file no longer reached stays known: an undo
+        // that brings the file back brings back no unsaved edit with it.
+        candidate.disk.extend(disk);
         candidate.canonicalize();
         candidate
             .dependencies
@@ -1228,7 +1330,9 @@ impl ProjectSourceBundle {
                 });
             }
         }
-        validate_dependency_graph(&root_key, &graph)?;
+        // The disk decides which files a source kept in files includes, and
+        // one with unsaved edits stays held when no include reaches it.
+        validate_dependency_graph(&root_key, &graph, self.file.is_none())?;
         let mut previous_qualification_sequence = 0_u64;
         for record in &self.qualifications {
             record.validate()?;

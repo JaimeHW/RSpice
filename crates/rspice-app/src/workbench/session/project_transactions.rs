@@ -784,8 +784,9 @@ impl AppState {
         transaction: TransactionId,
     ) -> bool {
         // A Verilog-A source kept in files is read from them, so the project
-        // opens on what the disk holds; the text the project file keeps is
-        // what it holds when a file cannot be read.
+        // opens on what the disk holds. The text the project file keeps is
+        // what it holds where that text is an unsaved edit, as in a copy of
+        // recovered work, and when a file cannot be read.
         #[cfg(not(target_arch = "wasm32"))]
         let mut project = project;
         #[cfg(not(target_arch = "wasm32"))]
@@ -799,7 +800,6 @@ impl AppState {
             rspice_app_state::state::workspace::read_source_files(
                 &mut project.file.workspace.project_sources,
                 folder.as_deref(),
-                false,
             )
             .problems
         };
