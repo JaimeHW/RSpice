@@ -9,7 +9,7 @@
 use super::*;
 
 pub(super) fn read_windows_recovery_record(path: &Path) -> io::Result<Option<RecoveryRecord>> {
-    let mut file = match File::open(path) {
+    let mut file = match past_other_readers(|| File::open(path)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -152,7 +152,7 @@ pub(super) fn seal_file_image(
     expected_len: u64,
     expected_digest: [u8; 32],
 ) -> io::Result<()> {
-    let mut source = File::open(source_path)?;
+    let mut source = past_other_readers(|| File::open(source_path))?;
     let mut total = 0_u64;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -221,6 +221,11 @@ fn accepted_target_bindings(target: &Path) -> Vec<[u8; 32]> {
 pub(super) fn select_active_windows_recovery(
     target: &Path,
 ) -> Result<Option<ActiveRecoveryRecord>, PublicationFailure> {
+    recovery_records(target).map(|mut records| records.pop())
+}
+
+/// The publications of `target` its journal holds, the newest last.
+fn recovery_records(target: &Path) -> Result<Vec<ActiveRecoveryRecord>, PublicationFailure> {
     let bindings = accepted_target_bindings(target);
     let slots = recovery_slot_paths(target);
     let mut valid = Vec::new();
@@ -254,33 +259,21 @@ pub(super) fn select_active_windows_recovery(
         });
     }
 
-    match valid.len() {
-        0 => Ok(None),
-        1 => Ok(valid.pop()),
-        2 => {
-            let right = valid.pop().expect("two records have a right member");
-            let left = valid.pop().expect("two records have a left member");
-            if left.record.generation == right.record.generation {
-                if left.record == right.record {
-                    return Ok(Some(left));
-                }
-                return Err(PublicationFailure::Uncertain {
-                    message: format!(
-                        "recovery slots for '{}' contain ambiguous generation {} transactions",
-                        target.display(),
-                        left.record.generation
-                    ),
-                    recovery_paths: vec![left.path, right.path],
-                });
-            }
-            Ok(Some(if left.record.generation > right.record.generation {
-                left
-            } else {
-                right
-            }))
-        }
-        _ => unreachable!("there are exactly two recovery slots"),
+    if let [left, right] = valid.as_slice()
+        && left.record.generation == right.record.generation
+        && left.record != right.record
+    {
+        return Err(PublicationFailure::Uncertain {
+            message: format!(
+                "recovery slots for '{}' contain ambiguous generation {} transactions",
+                target.display(),
+                left.record.generation
+            ),
+            recovery_paths: valid.into_iter().map(|slot| slot.path).collect(),
+        });
     }
+    valid.sort_by_key(|slot| slot.record.generation);
+    Ok(valid)
 }
 
 #[cfg(windows)]
@@ -485,10 +478,8 @@ pub(super) fn append_windows_recovery_resolution(
         })?;
     let trailer = encode_recovery_resolution(&active.record, resolution);
     let write_result = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&active.path)?;
+        let mut file =
+            past_other_readers(|| OpenOptions::new().read(true).write(true).open(&active.path))?;
         file.set_len(payload_end)?;
         file.seek(std::io::SeekFrom::Start(payload_end))?;
         file.write_all(&trailer)?;
@@ -512,28 +503,6 @@ pub(super) fn append_windows_recovery_resolution(
             recovery_paths: vec![active.path.clone()],
         }),
     }
-}
-
-#[cfg(windows)]
-pub(super) fn recovery_sidecar_roles(
-    target: &Path,
-    record: &RecoveryRecord,
-) -> (PathBuf, ObservedFileRole, PathBuf, ObservedFileRole) {
-    let backup = recovery_backup_path(target, record.backup_id);
-    let rollback = recovery_rollback_path(target, record.backup_id);
-    let backup_role =
-        observe_file_role(&backup, record.predecessor_digest, record.successor_digest);
-    let rollback_role = observe_file_role(
-        &rollback,
-        record.predecessor_digest,
-        record.successor_digest,
-    );
-    (backup, backup_role, rollback, rollback_role)
-}
-
-#[cfg(windows)]
-pub(super) fn exact_or_missing(role: ObservedFileRole, exact: ObservedFileRole) -> bool {
-    matches!(role, ObservedFileRole::Missing | ObservedFileRole::Both) || role == exact
 }
 
 #[cfg(windows)]
@@ -569,43 +538,10 @@ pub(super) fn resolve_windows_recovery_slot(
             "active recovery generation does not describe the staged successor",
         ));
     }
-    let target_role = observe_file_role(
-        target,
-        active.record.predecessor_digest,
-        active.record.successor_digest,
-    );
-    let (_backup, backup_role, _rollback, rollback_role) =
-        recovery_sidecar_roles(target, &active.record);
-    let endpoint_is_valid = match resolution {
-        PublicationResolution::Committed => {
-            matches!(
-                target_role,
-                ObservedFileRole::Replacement | ObservedFileRole::Both
-            ) && exact_or_missing(backup_role, ObservedFileRole::Replaced)
-                && matches!(rollback_role, ObservedFileRole::Missing)
-        }
-        PublicationResolution::Aborted => {
-            (matches!(
-                target_role,
-                ObservedFileRole::Replaced | ObservedFileRole::Both
-            ) || (!active.record.before_present
-                && matches!(target_role, ObservedFileRole::Missing)))
-                && exact_or_missing(backup_role, ObservedFileRole::Replaced)
-                && exact_or_missing(rollback_role, ObservedFileRole::Replacement)
-        }
-    };
-    if !endpoint_is_valid {
-        return Err(recovery_blocked(
-            target,
-            &active,
-            format!(
-                "recovery resolution {resolution:?} is inconsistent with target {target_role:?}, backup {backup_role:?}, and rollback evidence {rollback_role:?}"
-            ),
-        ));
-    }
     append_windows_recovery_resolution(&active, resolution)
 }
 
+#[cfg(unix)]
 pub(super) fn remove_verified_recovery_sidecar(
     path: &Path,
     expected_role: ObservedFileRole,
@@ -626,317 +562,137 @@ pub(super) fn remove_verified_recovery_sidecar(
     sync_parent_of(path)
 }
 
+/// Settle what an interrupted publication of `target` left, by the exact
+/// bytes in place: `target` keeps, or gets back, one whole version of the
+/// file, and what lies beside it goes.
 #[cfg(windows)]
 pub(super) fn reconcile_windows_recovery_slots(target: &Path) -> Result<(), PublicationFailure> {
     let Some(active) = select_active_windows_recovery(target)? else {
-        return retire_settled_windows_recovery(target);
+        return Ok(());
     };
-    let target_role = observe_file_role(
-        target,
-        active.record.predecessor_digest,
-        active.record.successor_digest,
-    );
-    let (backup, backup_role, rollback, rollback_role) =
-        recovery_sidecar_roles(target, &active.record);
-    let action = recovery_reconciliation(
-        active.record.state,
-        target_role,
-        active.record.before_present,
-    );
-    match action {
-        RecoveryReconciliation::PreserveAndBlock => Err(recovery_blocked(
-            target,
-            &active,
-            format!(
-                "recovery generation {} ({:?}) cannot be reconciled with target state {target_role:?}; no pathname was changed",
-                active.record.generation, active.record.state
-            ),
-        )),
-        RecoveryReconciliation::Resolve(PublicationResolution::Aborted) => {
-            if !exact_or_missing(backup_role, ObservedFileRole::Replaced)
-                || !exact_or_missing(rollback_role, ObservedFileRole::Replacement)
-            {
-                return Err(recovery_blocked(
-                    target,
-                    &active,
-                    format!(
-                        "prepared abort has foreign backup evidence ({backup_role:?}, {rollback_role:?})"
-                    ),
-                ));
+    if matches!(active.record.state, RecoveryRecordState::Prepared) {
+        let observed = current_digest(target).map_err(PublicationFailure::Safe)?;
+        match file_role(
+            &Ok(observed),
+            active.record.predecessor_digest,
+            active.record.successor_digest,
+        ) {
+            // The new version is in place, whole: it was published, and only
+            // the marker that says so is missing.
+            ObservedFileRole::Replacement | ObservedFileRole::Both => {}
+            // The version it was to replace was never moved, or was put back.
+            ObservedFileRole::Replaced => {}
+            ObservedFileRole::Missing => restore_file_moved_aside(target, &active)?,
+            ObservedFileRole::Other | ObservedFileRole::Unreadable => {
+                return set_recovery_aside(target, &active);
             }
-            append_windows_recovery_resolution(&active, PublicationResolution::Aborted)?;
-            remove_verified_recovery_sidecar(
-                &backup,
-                ObservedFileRole::Replaced,
-                active.record.predecessor_digest,
-                active.record.successor_digest,
-            )
-            .and_then(|()| {
-                remove_verified_recovery_sidecar(
-                    &rollback,
-                    ObservedFileRole::Replacement,
-                    active.record.predecessor_digest,
-                    active.record.successor_digest,
-                )
-            })
-            .map_err(|error| recovery_blocked(target, &active, error.to_string()))?;
-            retire_settled_windows_recovery(target)
-        }
-        RecoveryReconciliation::Resolve(PublicationResolution::Committed) => {
-            unreachable!("Prepared recovery is never inferred committed")
-        }
-        RecoveryReconciliation::AcceptResolved => {
-            let evidence_is_valid = match active.record.state {
-                RecoveryRecordState::Resolved(PublicationResolution::Committed) => {
-                    exact_or_missing(backup_role, ObservedFileRole::Replaced)
-                        && matches!(rollback_role, ObservedFileRole::Missing)
-                }
-                RecoveryRecordState::Resolved(PublicationResolution::Aborted) => {
-                    exact_or_missing(backup_role, ObservedFileRole::Replaced)
-                        && exact_or_missing(rollback_role, ObservedFileRole::Replacement)
-                }
-                RecoveryRecordState::Prepared => false,
-            };
-            if !evidence_is_valid {
-                return Err(recovery_blocked(
-                    target,
-                    &active,
-                    format!(
-                        "resolved recovery has foreign backup evidence ({backup_role:?}, {rollback_role:?})"
-                    ),
-                ));
-            }
-            remove_verified_recovery_sidecar(
-                &backup,
-                ObservedFileRole::Replaced,
-                active.record.predecessor_digest,
-                active.record.successor_digest,
-            )
-            .and_then(|()| {
-                remove_verified_recovery_sidecar(
-                    &rollback,
-                    ObservedFileRole::Replacement,
-                    active.record.predecessor_digest,
-                    active.record.successor_digest,
-                )
-            })
-            .map_err(|error| recovery_blocked(target, &active, error.to_string()))?;
-            retire_settled_windows_recovery(target)
         }
     }
+    // A publication marked as ended says nothing of what was written to the
+    // file since: that is what the file holds now.
+    if let Err(error) = clean_up_windows_recovery(target) {
+        log::warn!(
+            "what an earlier save of '{}' left beside it stays until the next one: {error}",
+            target.display()
+        );
+    }
+    Ok(())
 }
 
+/// Put back the file a publication moved aside before it was interrupted.
+/// Nothing but that publication gives a file its backup name, so what is
+/// there is what stood at `target`. With nothing there, somebody has taken
+/// the file away since, and it stays away.
 #[cfg(windows)]
-pub(super) fn remove_windows_retirement_tombstone(
+fn restore_file_moved_aside(
     target: &Path,
-    path: &Path,
-    expected: Option<&RecoveryRecord>,
+    active: &ActiveRecoveryRecord,
 ) -> Result<(), PublicationFailure> {
-    let record = match read_windows_recovery_record(path) {
-        Ok(Some(record)) => record,
-        Ok(None) => return Ok(()),
-        Err(error) => {
-            return Err(PublicationFailure::Uncertain {
-                message: format!(
-                    "retirement tombstone '{}' is foreign or corrupted: {error}",
-                    path.display()
-                ),
-                recovery_paths: vec![path.to_path_buf()],
-            });
+    let backup = recovery_backup_path(target, active.record.backup_id);
+    match move_no_replace_raw(&backup, target) {
+        Ok(()) => {
+            log::warn!(
+                "'{}' is back as it was before a save of it was interrupted",
+                target.display()
+            );
+            Ok(())
         }
-    };
-    if !accepted_target_bindings(target).contains(&record.target_binding)
-        || expected.is_some_and(|expected| expected != &record)
-    {
-        return Err(PublicationFailure::Uncertain {
-            message: format!(
-                "retirement tombstone '{}' is not owned by the recovery generation being retired",
-                path.display()
-            ),
-            recovery_paths: vec![path.to_path_buf()],
-        });
-    }
-    let target_role = observe_file_role(target, record.predecessor_digest, record.successor_digest);
-    let (backup, backup_role, rollback, rollback_role) = recovery_sidecar_roles(target, &record);
-    if recovery_reconciliation(record.state, target_role, record.before_present)
-        != RecoveryReconciliation::AcceptResolved
-        || !matches!(backup_role, ObservedFileRole::Missing)
-        || !matches!(rollback_role, ObservedFileRole::Missing)
-    {
-        return Err(PublicationFailure::Uncertain {
-            message: format!(
-                "retirement tombstone '{}' is not settled against the exact canonical endpoint ({target_role:?}, {backup_role:?}, {rollback_role:?})",
-                path.display()
-            ),
-            recovery_paths: recovery_paths(&[path, target, &backup, &rollback]),
-        });
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => sync_parent_of(path).map_err(PublicationFailure::Safe),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(PublicationFailure::Safe(error)),
     }
 }
 
+/// Remove the evidence of the settled publications of `target`, the oldest
+/// first, so no record is left to be read as the newest. A record stays while
+/// a file it names cannot be removed, for the next publication to try again.
 #[cfg(windows)]
-pub(super) fn retire_windows_recovery_slot(
-    target: &Path,
-    slot: &Path,
-    expected: &RecoveryRecord,
-) -> Result<(), PublicationFailure> {
-    let tombstone = recovery_retired_path(slot);
-    if matches!(slot.try_exists(), Ok(false)) {
-        return remove_windows_retirement_tombstone(target, &tombstone, Some(expected));
+pub(super) fn clean_up_windows_recovery(target: &Path) -> Result<(), PublicationFailure> {
+    for ActiveRecoveryRecord { path, record, .. } in recovery_records(target)? {
+        remove_recovery_sidecars(target, &record)
+            .and_then(|()| remove_transaction_temp(&path))
+            .map_err(PublicationFailure::Safe)?;
     }
-    match read_windows_recovery_record(slot) {
-        Ok(Some(record)) if &record == expected => {}
-        observation => {
-            return Err(PublicationFailure::Uncertain {
-                message: format!(
-                    "recovery slot '{}' changed before authenticated retirement: {observation:?}",
-                    slot.display()
-                ),
-                recovery_paths: recovery_paths(&[slot, &tombstone]),
-            });
-        }
-    }
-    remove_windows_retirement_tombstone(target, &tombstone, None)?;
-
-    let raw_result = move_no_replace_raw(slot, &tombstone);
-    match slot.try_exists() {
-        Ok(false) => {}
-        Ok(true) => {
-            return Err(PublicationFailure::Safe(raw_result.err().unwrap_or_else(
-                || {
-                    io::Error::other(format!(
-                        "recovery retirement move reported success without consuming '{}'",
-                        slot.display()
-                    ))
-                },
-            )));
-        }
-        Err(error) => {
-            return Err(PublicationFailure::Uncertain {
-                message: format!(
-                    "could not verify removal of recovery slot '{}': {error}",
-                    slot.display()
-                ),
-                recovery_paths: recovery_paths(&[slot, &tombstone]),
-            });
-        }
-    }
-
-    match read_windows_recovery_record(&tombstone) {
-        Ok(Some(record)) if &record == expected => {}
-        Ok(None) => {
-            return Err(PublicationFailure::Safe(raw_result.err().unwrap_or_else(
-                || {
-                    io::Error::other(format!(
-                        "resolved recovery slot '{}' disappeared during retirement",
-                        slot.display()
-                    ))
-                },
-            )));
-        }
-        observation => {
-            return Err(PublicationFailure::Uncertain {
-                message: format!(
-                    "resolved recovery slot changed while being retired: {observation:?}"
-                ),
-                recovery_paths: recovery_paths(&[&tombstone]),
-            });
-        }
-    }
-
-    remove_windows_retirement_tombstone(target, &tombstone, Some(expected))
+    Ok(())
 }
 
-#[cfg(windows)]
-pub(super) fn retire_settled_windows_recovery(target: &Path) -> Result<(), PublicationFailure> {
-    let Some(active) = select_active_windows_recovery(target)? else {
-        for slot in recovery_slot_paths(target) {
-            remove_windows_retirement_tombstone(target, &recovery_retired_path(&slot), None)?;
-        }
-        return Ok(());
-    };
-    let target_role = observe_file_role(
-        target,
-        active.record.predecessor_digest,
-        active.record.successor_digest,
-    );
-    if recovery_reconciliation(
-        active.record.state,
-        target_role,
-        active.record.before_present,
-    ) != RecoveryReconciliation::AcceptResolved
-    {
-        return Err(recovery_blocked(
-            target,
-            &active,
-            "Prepared or unsettled recovery evidence cannot be retired",
-        ));
-    }
-    let (_backup, backup_role, _rollback, rollback_role) =
-        recovery_sidecar_roles(target, &active.record);
-    if !matches!(backup_role, ObservedFileRole::Missing)
-        || !matches!(rollback_role, ObservedFileRole::Missing)
-    {
-        return Err(recovery_blocked(
-            target,
-            &active,
-            format!(
-                "resolved recovery cannot be retired before sidecar cleanup ({backup_role:?}, {rollback_role:?})"
+/// Remove the files the publication `record` describes moved aside. The
+/// record holds what each of them holds; one that holds anything else is what
+/// another program wrote at the last instant, and stays.
+fn remove_recovery_sidecars(target: &Path, record: &RecoveryRecord) -> io::Result<()> {
+    for sidecar in [
+        recovery_backup_path(target, record.backup_id),
+        recovery_rollback_path(target, record.backup_id),
+    ] {
+        match current_digest(&sidecar)? {
+            None => {}
+            Some(digest)
+                if digest == record.predecessor_digest || digest == record.successor_digest =>
+            {
+                remove_transaction_temp(&sidecar)?;
+            }
+            Some(_) => log::warn!(
+                "'{}' holds a version of '{}' another program wrote while it was being saved, and is kept",
+                sidecar.display(),
+                target.display()
             ),
-        ));
-    }
-
-    let slots = recovery_slot_paths(target);
-    let inactive_index = 1 - active.slot_index;
-    match read_windows_recovery_record(&slots[inactive_index]) {
-        Ok(Some(inactive)) => {
-            retire_windows_recovery_slot(target, &slots[inactive_index], &inactive)?;
-            sync_parent_of(&slots[inactive_index]).map_err(PublicationFailure::Safe)?;
-        }
-        Ok(None) => remove_windows_retirement_tombstone(
-            target,
-            &recovery_retired_path(&slots[inactive_index]),
-            None,
-        )?,
-        Err(error) => {
-            return Err(PublicationFailure::Uncertain {
-                message: format!(
-                    "inactive recovery slot '{}' is foreign or corrupted: {error}",
-                    slots[inactive_index].display()
-                ),
-                recovery_paths: vec![slots[inactive_index].clone()],
-            });
         }
     }
+    Ok(())
+}
 
-    let verified =
-        select_active_windows_recovery(target)?.ok_or_else(|| PublicationFailure::Uncertain {
-            message: "newest recovery generation disappeared before final retirement".to_owned(),
-            recovery_paths: recovery_paths(&[target, &slots[active.slot_index]]),
-        })?;
-    if verified.path != active.path || verified.record != active.record {
-        return Err(recovery_blocked(
-            target,
-            &verified,
-            "newest recovery generation changed during retirement",
-        ));
-    }
-    retire_windows_recovery_slot(target, &slots[active.slot_index], &active.record)?;
-    sync_parent_of(&slots[active.slot_index]).map_err(PublicationFailure::Safe)
+/// Another program wrote `target` after a publication of it was interrupted.
+/// The file stays as that program left it, and the journal, which holds both
+/// versions of the interrupted publication, is kept under a name no
+/// publication reads.
+pub(super) fn set_recovery_aside(
+    target: &Path,
+    active: &ActiveRecoveryRecord,
+) -> Result<(), PublicationFailure> {
+    let aside = path_with_suffix(
+        target,
+        &format!("{RECOVERY_INTERRUPTED_SUFFIX}{}", active.record.transaction),
+    );
+    remove_recovery_sidecars(target, &active.record)
+        .and_then(|()| move_no_replace_raw(&active.path, &aside))
+        .and_then(|()| sync_parent_of(target))
+        .map_err(PublicationFailure::Safe)?;
+    log::warn!(
+        "'{}' changed after a save of it was interrupted and stays as it is; both versions of \
+         that save are kept in '{}'",
+        target.display(),
+        aside.display()
+    );
+    Ok(())
 }
 
 #[cfg(windows)]
 pub(super) fn publish_retaining_predecessor(
     staged: &Path,
     target: &Path,
+    predecessor: Option<[u8; 32]>,
     staged_digest: [u8; 32],
-) -> Result<Option<PathBuf>, PublicationFailure> {
-    let predecessor_digest = current_digest(target).map_err(PublicationFailure::Safe)?;
-    let Some(predecessor_digest) = predecessor_digest else {
+) -> Result<Option<Displaced>, PublicationFailure> {
+    let Some(predecessor_digest) = predecessor else {
         move_no_replace_checked(staged, target, staged_digest)?;
         return Ok(None);
     };
@@ -951,29 +707,17 @@ pub(super) fn publish_retaining_predecessor(
         predecessor_digest,
         staged_digest,
     ) {
-        Ok(()) => match current_digest(&displaced) {
-            Ok(Some(digest)) if digest == predecessor_digest => Ok(Some(displaced)),
-            observation => Err(recovery_blocked(
-                target,
-                &recovery,
-                format!(
-                    "ReplaceFileW successor is visible, but its actual backup does not match the bundled predecessor: {observation:?}"
-                ),
-            )),
-        },
+        Ok(digest) => Ok(Some(Displaced {
+            path: displaced,
+            digest,
+        })),
         Err(PublicationFailure::Safe(error)) => {
-            resolve_windows_recovery_slot(
+            resolve_publication_recovery(
                 target,
+                Some(&displaced),
                 staged_digest,
                 PublicationResolution::Aborted,
-            )
-            .map_err(|failure| {
-                recovery_step_failure(
-                    "ReplaceFileW was rolled back, but the Prepared recovery generation could not be durably aborted",
-                    failure,
-                    &[target, staged, &displaced, &recovery.path],
-                )
-            })?;
+            )?;
             Err(PublicationFailure::Safe(error))
         }
         Err(PublicationFailure::Uncertain {
@@ -1052,7 +796,7 @@ pub(super) fn replace_file_checked(
     backup: &Path,
     replaced_digest: [u8; 32],
     replacement_digest: [u8; 32],
-) -> Result<(), PublicationFailure> {
+) -> Result<[u8; 32], PublicationFailure> {
     use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_ACL_ERRORS, ReplaceFileW};
 
     // ReplaceFileW asks for WRITE_DAC on the destination while merging its
@@ -1065,36 +809,47 @@ pub(super) fn replace_file_checked(
     // REPLACEFILE_WRITE_THROUGH is explicitly unsupported. Durability is
     // established by synchronizing both staged bytes and the parent metadata
     // boundary around this call instead of relying on that inert flag.
-    let result = unsafe {
-        ReplaceFileW(
-            replaced_w.as_ptr(),
-            replacement_w.as_ptr(),
-            backup_w.as_ptr(),
-            REPLACEFILE_IGNORE_ACL_ERRORS,
-            std::ptr::null(),
-            std::ptr::null(),
-        )
+    //
+    // Another program that has either file open makes the call fail with both
+    // still in place, so it can be made again.
+    let result = past_other_readers(|| {
+        let replaced = unsafe {
+            ReplaceFileW(
+                replaced_w.as_ptr(),
+                replacement_w.as_ptr(),
+                backup_w.as_ptr(),
+                REPLACEFILE_IGNORE_ACL_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if replaced == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    });
+    let moved_aside = current_digest(backup);
+    let observation = ReplaceObservation {
+        replaced: observe_file_role(replaced, replaced_digest, replacement_digest),
+        replacement: observe_file_role(replacement, replaced_digest, replacement_digest),
+        backup: file_role(&moved_aside, replaced_digest, replacement_digest),
     };
-    let reported_success = result != 0;
-    let call_error = if reported_success {
+    // The file moved aside is whatever was in place at that instant; the
+    // caller compares it with what it expected there.
+    if result.is_ok()
+        && observation.replaced.is_replacement()
+        && matches!(observation.replacement, ObservedFileRole::Missing)
+        && let Ok(Some(moved_aside)) = moved_aside
+    {
+        return Ok(moved_aside);
+    }
+    let call_error = result.err().unwrap_or_else(|| {
         io::Error::other(format!(
             "ReplaceFileW reported success without its verified postcondition for '{}'",
             replaced.display()
         ))
-    } else {
-        io::Error::last_os_error()
-    };
-    let observation = observe_replace(
-        replaced,
-        replacement,
-        backup,
-        replaced_digest,
-        replacement_digest,
-    );
-
-    if reported_success && observation.success_is_complete() {
-        return Ok(());
-    }
+    });
 
     match replacement_failure_recovery(observation) {
         ReplaceFailureRecovery::InputIntact => Err(PublicationFailure::Safe(call_error)),
@@ -1372,12 +1127,14 @@ pub(super) fn move_no_replace_raw(from: &Path, to: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let from = wide(from);
     let to = wide(to);
-    let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
-    if moved == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    past_other_readers(|| {
+        let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+        if moved == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
 }
 
 #[cfg(windows)]

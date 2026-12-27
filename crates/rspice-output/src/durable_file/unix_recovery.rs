@@ -50,12 +50,8 @@ pub(super) fn retire_unix_recovery_record_exact(
 }
 
 #[cfg(unix)]
-pub(super) fn unix_aborted_endpoint_is_settled(
-    role: ObservedFileRole,
-    _before_present: bool,
-) -> bool {
-    // The Aborted marker is appended only after the transaction verified that
-    // its successor was returned to staging (or removed from a new target).
+pub(super) fn unix_endpoint_is_settled(role: ObservedFileRole) -> bool {
+    // A marker is appended only after the transaction verified how it ended.
     // Any later readable/missing canonical state belongs to the outside world
     // and must be preserved while stale RSpice evidence is retired.
     !matches!(role, ObservedFileRole::Unreadable)
@@ -85,13 +81,7 @@ pub(super) fn retire_settled_unix_recovery(target: &Path) -> Result<(), Publicat
         active.record.successor_digest,
     );
     let endpoint_is_settled = match active.record.state {
-        RecoveryRecordState::Resolved(PublicationResolution::Committed) => matches!(
-            target_role,
-            ObservedFileRole::Replacement | ObservedFileRole::Both
-        ),
-        RecoveryRecordState::Resolved(PublicationResolution::Aborted) => {
-            unix_aborted_endpoint_is_settled(target_role, active.record.before_present)
-        }
+        RecoveryRecordState::Resolved(_) => unix_endpoint_is_settled(target_role),
         RecoveryRecordState::Prepared => false,
     };
     let backup = recovery_backup_path(target, active.record.backup_id);
@@ -228,21 +218,16 @@ pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), Publica
             active.record.predecessor_digest,
             active.record.successor_digest,
         );
-        let (endpoint_is_settled, expected_role) = match active.record.state {
-            RecoveryRecordState::Resolved(PublicationResolution::Committed) => (
-                matches!(
-                    target_role,
-                    ObservedFileRole::Replacement | ObservedFileRole::Both
-                ),
-                ObservedFileRole::Replaced,
-            ),
-            RecoveryRecordState::Resolved(PublicationResolution::Aborted) => (
-                unix_aborted_endpoint_is_settled(target_role, active.record.before_present),
-                ObservedFileRole::Replacement,
-            ),
+        let expected_role = match active.record.state {
+            RecoveryRecordState::Resolved(PublicationResolution::Committed) => {
+                ObservedFileRole::Replaced
+            }
+            RecoveryRecordState::Resolved(PublicationResolution::Aborted) => {
+                ObservedFileRole::Replacement
+            }
             RecoveryRecordState::Prepared => unreachable!(),
         };
-        if !endpoint_is_settled
+        if !unix_endpoint_is_settled(target_role)
             || (!matches!(backup_role, ObservedFileRole::Missing)
                 && backup_role != expected_role
                 && !matches!(backup_role, ObservedFileRole::Both))
@@ -327,6 +312,14 @@ pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), Publica
             return settle_prepared_unix_abort(target, &active);
         }
     }
+    // An exchange leaves a file at both names, so a file that is gone, or
+    // holds neither version, was removed or written by another program since.
+    if matches!(
+        target_role,
+        ObservedFileRole::Missing | ObservedFileRole::Other
+    ) {
+        return set_recovery_aside(target, &active);
+    }
     Err(unix_recovery_blocked(
         target,
         &active,
@@ -388,7 +381,7 @@ pub(super) fn abort_unpublished_unix_recovery(
     backup: &Path,
     successor_digest: [u8; 32],
     publication_error: io::Error,
-) -> Result<Option<PathBuf>, PublicationFailure> {
+) -> Result<Option<Displaced>, PublicationFailure> {
     move_no_replace_checked(backup, staged, successor_digest).map_err(|failure| {
         recovery_step_failure(
             "native publication failed before mutation and staging could not be restored",
@@ -411,15 +404,20 @@ pub(super) fn abort_unpublished_unix_recovery(
 pub(super) fn publish_retaining_predecessor(
     staged: &Path,
     target: &Path,
+    predecessor_digest: Option<[u8; 32]>,
     staged_digest: [u8; 32],
-) -> Result<Option<PathBuf>, PublicationFailure> {
-    let predecessor_digest = current_digest(target).map_err(PublicationFailure::Safe)?;
+) -> Result<Option<Displaced>, PublicationFailure> {
     let (active, backup) =
         prepare_unix_recovery(staged, target, predecessor_digest, staged_digest)?;
     let publication = match predecessor_digest {
         Some(predecessor_digest) => {
             exchange_paths_capturing_predecessor(&backup, target, staged_digest, predecessor_digest)
-                .map(|()| Some(backup.clone()))
+                .map(|digest| {
+                    Some(Displaced {
+                        path: backup.clone(),
+                        digest,
+                    })
+                })
         }
         None => move_no_replace_checked(&backup, target, staged_digest).map(|()| None),
     };
@@ -466,7 +464,7 @@ pub(super) fn exchange_paths_capturing_predecessor(
     target: &Path,
     staged_digest: [u8; 32],
     observed_predecessor_digest: [u8; 32],
-) -> Result<(), PublicationFailure> {
+) -> Result<[u8; 32], PublicationFailure> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
 
     let raw_result =
@@ -477,11 +475,11 @@ pub(super) fn exchange_paths_capturing_predecessor(
     // The canonical endpoint now contains the staged successor and the swap
     // pathname captured some complete predecessor. It may differ from the
     // earlier observation because a non-cooperating writer won the final race;
-    // the caller hashes these captured bytes and rolls them back as a conflict.
+    // the caller compares these captured bytes and rolls them back as a conflict.
     if matches!(observed_target, Ok(Some(digest)) if digest == staged_digest)
-        && matches!(observed_staged, Ok(Some(_)))
+        && let Ok(Some(captured)) = observed_staged
     {
-        return Ok(());
+        return Ok(captured);
     }
 
     // The staged inode is still named at its input path, so the exchange did

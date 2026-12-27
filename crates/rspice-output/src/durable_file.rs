@@ -21,8 +21,7 @@ const LEASE_HEADER_LEN: usize = 96;
 const RECOVERY_SLOT_A_SUFFIX: &str = ".rspice.recovery-v1.a";
 const RECOVERY_SLOT_B_SUFFIX: &str = ".rspice.recovery-v1.b";
 const RECOVERY_BACKUP_SUFFIX: &str = ".rspice.replace-backup-v1.";
-#[cfg(windows)]
-const RECOVERY_RETIRED_SUFFIX: &str = ".retired";
+const RECOVERY_INTERRUPTED_SUFFIX: &str = ".rspice.interrupted-save-v1.";
 const RECOVERY_HEADER_MAGIC: [u8; 16] = *b"RSPICE-RECOV-V1!";
 const RECOVERY_RESOLUTION_MAGIC: [u8; 16] = *b"RSPICE-RESOL-V1!";
 const RECOVERY_HEADER_PREFIX_LEN: usize = 176;
@@ -185,63 +184,6 @@ impl PublicationResolution {
 enum RecoveryRecordState {
     Prepared,
     Resolved(PublicationResolution),
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RecoveryReconciliation {
-    Resolve(PublicationResolution),
-    AcceptResolved,
-    PreserveAndBlock,
-}
-
-/// Decide restart reconciliation from durable journal state and exact bytes.
-/// Prepared means uncommitted: exact successor bytes are evidence, never
-/// permission to infer a commit. Recovery may settle only the predecessor
-/// endpoint. Existing foreign bytes and missing expected bytes are never
-/// overwritten or resurrected.
-#[cfg(windows)]
-const fn recovery_reconciliation(
-    state: RecoveryRecordState,
-    observed_target: ObservedFileRole,
-    before_present: bool,
-) -> RecoveryReconciliation {
-    match state {
-        RecoveryRecordState::Prepared => match observed_target {
-            ObservedFileRole::Replaced => {
-                RecoveryReconciliation::Resolve(PublicationResolution::Aborted)
-            }
-            ObservedFileRole::Both => {
-                RecoveryReconciliation::Resolve(PublicationResolution::Aborted)
-            }
-            ObservedFileRole::Missing if !before_present => {
-                RecoveryReconciliation::Resolve(PublicationResolution::Aborted)
-            }
-            ObservedFileRole::Missing
-            | ObservedFileRole::Replacement
-            | ObservedFileRole::Other
-            | ObservedFileRole::Unreadable => RecoveryReconciliation::PreserveAndBlock,
-        },
-        RecoveryRecordState::Resolved(PublicationResolution::Committed) => match observed_target {
-            ObservedFileRole::Replacement | ObservedFileRole::Both => {
-                RecoveryReconciliation::AcceptResolved
-            }
-            ObservedFileRole::Missing
-            | ObservedFileRole::Replaced
-            | ObservedFileRole::Other
-            | ObservedFileRole::Unreadable => RecoveryReconciliation::PreserveAndBlock,
-        },
-        RecoveryRecordState::Resolved(PublicationResolution::Aborted) => match observed_target {
-            ObservedFileRole::Replaced | ObservedFileRole::Both => {
-                RecoveryReconciliation::AcceptResolved
-            }
-            ObservedFileRole::Missing if !before_present => RecoveryReconciliation::AcceptResolved,
-            ObservedFileRole::Missing
-            | ObservedFileRole::Replacement
-            | ObservedFileRole::Other
-            | ObservedFileRole::Unreadable => RecoveryReconciliation::PreserveAndBlock,
-        },
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -493,13 +435,13 @@ where
     std::fs::create_dir_all(parent_directory(path)).map_err(E::from)?;
     let destination = resolved_destination(path);
     let path = destination.as_path();
-    let parent = parent_directory(path);
     let _lease = DestinationLease::acquire(path).map_err(|error| {
         E::from(io::Error::other(format!(
             "could not acquire publication lease for '{}': {error}",
             path.display()
         )))
     })?;
+    #[cfg(not(windows))]
     let predecessor_permissions = std::fs::metadata(path)
         .ok()
         .map(|metadata| metadata.permissions());
@@ -535,109 +477,14 @@ where
             return Err(E::from(error));
         }
     };
-    let displaced = match publish_retaining_predecessor(&temp, path, staged_digest) {
-        Ok(displaced) => displaced,
-        Err(PublicationFailure::Safe(error)) => {
-            if let Err(cleanup_error) = remove_transaction_temp(&temp) {
-                return Err(E::from(io::Error::new(
-                    cleanup_error.kind(),
-                    format!(
-                        "publication failed ({error}) and staged successor cleanup failed: {cleanup_error}"
-                    ),
-                )));
-            }
-            if let Err(retirement_error) = retire_publication_recovery(path) {
-                return Err(E::from(retirement_error.into_io()));
-            }
-            return Err(E::from(error));
-        }
-        Err(error @ PublicationFailure::Uncertain { .. }) => {
-            return Err(E::from(error.into_io()));
-        }
-    };
-
-    match current_digest(path) {
-        Ok(Some(digest)) if digest == staged_digest => {}
-        Ok(actual) => {
-            return Err(E::from(io::Error::other(format!(
-                "'{}' publication returned success, but the target digest is {actual:?} instead of the staged digest; preserved predecessor evidence: {displaced:?}",
-                path.display()
-            ))));
-        }
-        Err(error) => {
-            return Err(E::from(io::Error::new(
-                error.kind(),
-                format!(
-                    "'{}' publication returned success, but the target could not be verified: {error}; preserved predecessor evidence: {displaced:?}",
-                    path.display()
-                ),
-            )));
-        }
-    }
-
-    #[cfg(windows)]
-    if let Err(error) =
-        sync_windows_published_successor(path, staged_digest, predecessor_permissions.as_ref())
-    {
-        return Err(E::from(io::Error::new(
-            error.kind(),
-            format!(
-                "'{}' was published and verified, but its file handle could not be synchronized; preserved predecessor evidence: {displaced:?}: {error}",
-                path.display()
-            ),
-        )));
-    }
-
-    #[cfg(windows)]
-    if !matches!(current_digest(path), Ok(Some(digest)) if digest == staged_digest) {
-        return Err(E::from(io::Error::other(format!(
-            "'{}' changed while its published handle was being synchronized; preserved predecessor evidence: {displaced:?}",
-            path.display()
-        ))));
-    }
-
-    if let Err(error) = sync_parent_directory(parent) {
-        return Err(E::from(io::Error::new(
-            error.kind(),
-            format!(
-                "'{}' was published and verified, but its containing directory could not be synchronized; preserved predecessor evidence: {displaced:?}: {error}",
-                path.display()
-            ),
-        )));
-    }
-
-    if let Err(error) = resolve_publication_recovery(
-        path,
-        displaced.as_deref(),
-        staged_digest,
-        PublicationResolution::Committed,
-    ) {
-        return Err(E::from(error.into_io()));
-    }
-
-    if let Some(predecessor) = displaced {
-        if let Err(error) = std::fs::remove_file(&predecessor) {
-            return Err(E::from(io::Error::new(
-                error.kind(),
-                format!(
-                    "'{}' was published and verified, but predecessor cleanup failed; preserved '{}': {error}",
-                    path.display(),
-                    predecessor.display()
-                ),
-            )));
-        }
-        sync_parent_directory(parent).map_err(|error| {
-            E::from(io::Error::new(
-                error.kind(),
-                format!(
-                    "'{}' was published and predecessor cleanup completed, but cleanup durability is uncertain: {error}",
-                    path.display()
-                ),
-            ))
-        })?;
-    }
-    retire_publication_recovery(path).map_err(|error| E::from(error.into_io()))?;
-    Ok(())
+    publish_staged(&temp, path, None, staged_digest, false)
+        .map(|_| ())
+        .map_err(|error| {
+            E::from(match error {
+                CompareExchangeError::Io(error) => error,
+                error => io::Error::other(error.to_string()),
+            })
+        })
 }
 
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -722,23 +569,19 @@ fn compare_exchange_impl(
     }
     let destination = resolved_destination(path);
     let path = destination.as_path();
-    let parent = parent_directory(path);
     let _lease = DestinationLease::acquire(path)?;
     // Reject an already-stale caller before staging or touching the canonical
     // pathname. The durable lease serializes cooperating RSpice writers; the
     // post-publication predecessor check below remains necessary for a race
     // with an external writer after this inexpensive preflight observation.
     let initially_observed = current_digest(path)?;
-    let initially_matches = match expected {
-        ExpectedContent::Missing => initially_observed.is_none(),
-        ExpectedContent::Digest(digest) => initially_observed == Some(digest),
-    };
-    if !initially_matches {
+    if !as_expected(expected, initially_observed) {
         return Err(CompareExchangeError::Conflict {
             expected,
             actual: initially_observed,
         });
     }
+    #[cfg(not(windows))]
     let predecessor_permissions = std::fs::metadata(path)
         .ok()
         .map(|metadata| metadata.permissions());
@@ -788,19 +631,61 @@ fn compare_exchange_impl(
         }
     };
 
-    let displaced = match publish_retaining_predecessor(&temp, path, staged_digest) {
+    publish_staged(&temp, path, Some(expected), staged_digest, owner_only)
+}
+
+/// The file a publication moved aside, and the digest of what it holds.
+struct Displaced {
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
+/// Whether a destination holding `actual` is the one the caller expects.
+fn as_expected(expected: ExpectedContent, actual: Option<[u8; 32]>) -> bool {
+    match expected {
+        ExpectedContent::Missing => actual.is_none(),
+        ExpectedContent::Digest(digest) => actual == Some(digest),
+    }
+}
+
+/// Put the staged file at `path` in place of what is there, if that is still
+/// what the caller expects, and return its digest.
+///
+/// A failure leaves the destination as it was, or its journal beside it to
+/// settle before it is next read or written. Once the new content is in place
+/// for good the publication has succeeded: evidence of it that cannot be
+/// removed now is logged, and goes with the next publication.
+fn publish_staged(
+    temp: &Path,
+    path: &Path,
+    expected: Option<ExpectedContent>,
+    staged_digest: [u8; 32],
+    owner_only: bool,
+) -> Result<[u8; 32], CompareExchangeError> {
+    // The file may have changed while its successor was being written. Seen
+    // here, nothing has to be put back.
+    let predecessor = match current_digest(path) {
+        Ok(predecessor) => predecessor,
+        Err(error) => {
+            remove_unpublished_temp(temp);
+            return Err(error.into());
+        }
+    };
+    if let Some(expected) = expected
+        && !as_expected(expected, predecessor)
+    {
+        remove_unpublished_temp(temp);
+        return Err(CompareExchangeError::Conflict {
+            expected,
+            actual: predecessor,
+        });
+    }
+    let displaced = match publish_retaining_predecessor(temp, path, predecessor, staged_digest) {
         Ok(displaced) => displaced,
         Err(PublicationFailure::Safe(error)) => {
-            if let Err(cleanup_error) = remove_transaction_temp(&temp) {
-                return Err(CompareExchangeError::PublicationUncertain {
-                    message: format!(
-                        "publication failed ({error}) and staged successor cleanup failed: {cleanup_error}"
-                    ),
-                    recovery_paths: vec![temp],
-                });
-            }
-            retire_publication_recovery(path).map_err(PublicationFailure::into_compare_exchange)?;
-            if matches!(expected, ExpectedContent::Missing)
+            remove_unpublished_temp(temp);
+            clear_publication_evidence(path, None);
+            if let Some(expected @ ExpectedContent::Missing) = expected
                 && error.kind() == io::ErrorKind::AlreadyExists
             {
                 return Err(CompareExchangeError::Conflict {
@@ -815,58 +700,19 @@ fn compare_exchange_impl(
         }
     };
 
-    let actual = match displaced.as_deref() {
-        Some(predecessor) => match hash_file(predecessor) {
-            Ok(digest) => Some(digest),
-            Err(error) => {
-                return rollback_after_publication_failure(
-                    path,
-                    displaced,
-                    staged_digest,
-                    format!("displaced predecessor could not be verified: {error}"),
-                )
-                .map(|()| staged_digest);
-            }
-        },
-        None => None,
-    };
-    let matches = match expected {
-        ExpectedContent::Missing => actual.is_none(),
-        ExpectedContent::Digest(digest) => actual == Some(digest),
-    };
-    if !matches {
-        return rollback_conflict(path, displaced, expected, actual, staged_digest)
-            .map(|()| staged_digest);
+    if let (Some(expected), Some(displaced)) = (expected, &displaced)
+        && !as_expected(expected, Some(displaced.digest))
+    {
+        return Err(rollback_conflict(path, displaced, expected, staged_digest));
     }
 
-    if let Err(error) = sync_parent_directory(parent) {
-        return rollback_after_publication_failure(
+    if let Err(error) = sync_parent_of(path) {
+        return Err(rollback_after_publication_failure(
             path,
             displaced,
             staged_digest,
             format!("containing directory could not be synchronized: {error}"),
-        )
-        .map(|()| staged_digest);
-    }
-
-    match current_digest(path) {
-        Ok(Some(digest)) if digest == staged_digest => {}
-        Ok(actual_successor) => {
-            return Err(CompareExchangeError::PublicationUncertain {
-                message: format!(
-                    "published target changed before predecessor cleanup (expected staged digest {staged_digest:02x?}, found {actual_successor:02x?})"
-                ),
-                recovery_paths: displaced.into_iter().collect(),
-            });
-        }
-        Err(error) => {
-            return Err(CompareExchangeError::PublicationUncertain {
-                message: format!(
-                    "published target could not be verified before predecessor cleanup: {error}"
-                ),
-                recovery_paths: displaced.into_iter().collect(),
-            });
-        }
+        ));
     }
 
     #[cfg(unix)]
@@ -875,13 +721,12 @@ fn compare_exchange_impl(
 
         let mode = std::fs::symlink_metadata(path)?.permissions().mode() & 0o777;
         if mode != 0o600 {
-            return rollback_after_publication_failure(
+            return Err(rollback_after_publication_failure(
                 path,
                 displaced,
                 staged_digest,
                 format!("owner-only publication produced mode {mode:#05o} instead of 0o600"),
-            )
-            .map(|()| staged_digest);
+            ));
         }
     }
 
@@ -889,267 +734,196 @@ fn compare_exchange_impl(
     let _ = owner_only;
 
     #[cfg(windows)]
-    if let Err(error) =
-        sync_windows_published_successor(path, staged_digest, predecessor_permissions.as_ref())
-    {
-        return rollback_after_publication_failure(
-            path,
-            displaced,
-            staged_digest,
-            format!("published target file could not be synchronized: {error}"),
-        )
-        .map(|()| staged_digest);
+    match sync_windows_published_successor(path) {
+        Ok(()) => {}
+        // Its bytes were flushed before it was moved here, so a program that
+        // has it open now takes nothing from them.
+        Err(error) if is_held_elsewhere(&error) => {
+            log::warn!(
+                "'{}' is saved, and is in use by another program: {error}",
+                path.display()
+            );
+        }
+        Err(error) => {
+            return Err(rollback_after_publication_failure(
+                path,
+                displaced,
+                staged_digest,
+                format!("published target file could not be synchronized: {error}"),
+            ));
+        }
     }
 
-    #[cfg(windows)]
-    if !matches!(current_digest(path), Ok(Some(digest)) if digest == staged_digest) {
-        return Err(CompareExchangeError::PublicationUncertain {
-            message: "published target changed while its handle was being synchronized".to_owned(),
-            recovery_paths: displaced.into_iter().collect(),
-        });
-    }
-
-    if let Err(error) = resolve_publication_recovery(
+    resolve_publication_recovery(
         path,
-        displaced.as_deref(),
+        displaced.as_ref().map(|displaced| displaced.path.as_path()),
         staged_digest,
         PublicationResolution::Committed,
-    ) {
-        return Err(error.into_compare_exchange());
-    }
-
-    if let Some(predecessor) = displaced {
-        if let Err(error) = std::fs::remove_file(&predecessor) {
-            return Err(CompareExchangeError::PublicationUncertain {
-                message: format!(
-                    "successor is durable, but displaced predecessor cleanup failed: {error}"
-                ),
-                recovery_paths: vec![predecessor],
-            });
-        }
-        if let Err(error) = sync_parent_directory(parent) {
-            return Err(CompareExchangeError::PublicationUncertain {
-                message: format!(
-                    "successor is durable, but predecessor cleanup could not be synchronized: {error}"
-                ),
-                recovery_paths: Vec::new(),
-            });
-        }
-    }
-    retire_publication_recovery(path).map_err(PublicationFailure::into_compare_exchange)?;
+    )
+    .map_err(PublicationFailure::into_compare_exchange)?;
+    clear_publication_evidence(
+        path,
+        displaced.as_ref().map(|displaced| displaced.path.as_path()),
+    );
     Ok(staged_digest)
 }
 
-fn rollback_conflict(
-    target: &Path,
-    displaced: Option<PathBuf>,
-    expected: ExpectedContent,
-    actual: Option<[u8; 32]>,
-    staged_digest: [u8; 32],
-) -> Result<(), CompareExchangeError> {
-    let Some(predecessor) = displaced else {
-        return rollback_created_target(target, expected, actual, staged_digest);
-    };
-    match rollback_retaining_successor(target, &predecessor) {
-        Ok(successor) => {
-            let restored = match current_digest(target) {
-                Ok(restored) => restored,
-                Err(error) => {
-                    return Err(CompareExchangeError::PublicationUncertain {
-                        message: format!(
-                            "conflict rollback completed, but the restored target could not be verified: {error}; target itself and captured successor were retained"
-                        ),
-                        recovery_paths: vec![target.to_path_buf(), successor],
-                    });
-                }
-            };
-            if restored != actual {
-                return Err(CompareExchangeError::PublicationUncertain {
-                    message: "conflict rollback completed, but the restored predecessor no longer matches the displaced bytes".to_owned(),
-                    recovery_paths: vec![target.to_path_buf(), successor],
-                });
-            }
-            match hash_file(&successor) {
-                Ok(digest) if digest == staged_digest => {}
-                Ok(digest) => {
-                    return Err(CompareExchangeError::PublicationUncertain {
-                        message: format!(
-                            "conflict rollback captured bytes modified by an external writer (expected staged successor {staged_digest:02x?}, found {digest:02x?}); no evidence was deleted"
-                        ),
-                        recovery_paths: vec![target.to_path_buf(), successor],
-                    });
-                }
-                Err(error) => {
-                    return Err(CompareExchangeError::PublicationUncertain {
-                        message: format!(
-                            "conflict rollback captured successor could not be verified: {error}; no evidence was deleted"
-                        ),
-                        recovery_paths: vec![target.to_path_buf(), successor],
-                    });
-                }
-            }
-            if let Err(error) = sync_parent_of(target) {
-                return Err(CompareExchangeError::PublicationUncertain {
-                    message: format!("conflict rollback could not be synchronized: {error}"),
-                    recovery_paths: vec![target.to_path_buf(), successor],
-                });
-            }
-            if let Err(error) = resolve_publication_recovery(
-                target,
-                Some(&successor),
-                staged_digest,
-                PublicationResolution::Aborted,
-            ) {
-                return Err(rollback_failure(
-                    "conflict rollback restored the predecessor, but the recovery journal could not be resolved",
-                    error,
-                    vec![target.to_path_buf(), successor],
-                ));
-            }
-            if let Err(error) = remove_transaction_temp(&successor) {
-                return Err(CompareExchangeError::PublicationUncertain {
-                    message: format!(
-                        "conflict rollback was resolved, but captured successor cleanup failed: {error}"
-                    ),
-                    recovery_paths: vec![successor],
-                });
-            }
-            retire_publication_recovery(target)
-                .map_err(PublicationFailure::into_compare_exchange)?;
-            Err(CompareExchangeError::Conflict { expected, actual })
-        }
-        Err(error) => Err(rollback_failure(
-            "external-change conflict was detected, but rollback failed",
-            error,
-            vec![target.to_path_buf(), predecessor],
-        )),
+/// Remove what a settled publication of `target` leaves beside it: the file
+/// it moved aside, then its journal. Whatever another program holds open
+/// stays for the next publication to remove.
+fn clear_publication_evidence(target: &Path, moved_aside: Option<&Path>) {
+    let cleared = moved_aside
+        .map_or(Ok(()), remove_transaction_temp)
+        .map_err(PublicationFailure::Safe)
+        .and_then(|()| retire_publication_recovery(target));
+    if let Err(error) = cleared {
+        log::warn!(
+            "what the last save of '{}' left beside it stays until the next one: {error}",
+            target.display()
+        );
     }
 }
 
-fn rollback_created_target(
+/// Another program changed the file in the instant before it was replaced:
+/// put its version back and say so.
+fn rollback_conflict(
     target: &Path,
+    displaced: &Displaced,
     expected: ExpectedContent,
-    actual: Option<[u8; 32]>,
     staged_digest: [u8; 32],
-) -> Result<(), CompareExchangeError> {
-    let recovery = unique_sibling(target);
-    match move_no_replace_checked(target, &recovery, staged_digest) {
-        Ok(()) => {
-            match hash_file(&recovery) {
-                Ok(digest) if digest == staged_digest => {}
-                Ok(_) | Err(_) => {
-                    return Err(CompareExchangeError::PublicationUncertain {
-                        message: "new-target rollback captured bytes that could not be proven to be the staged successor".to_owned(),
-                        recovery_paths: vec![recovery],
-                    });
-                }
-            }
-            if let Err(error) = sync_parent_of(target) {
-                return Err(CompareExchangeError::PublicationUncertain {
-                    message: format!(
-                        "new-target conflict rollback could not be synchronized: {error}"
-                    ),
-                    recovery_paths: vec![recovery],
-                });
-            }
-            remove_unpublished_temp(&recovery);
-            Err(CompareExchangeError::Conflict { expected, actual })
+) -> CompareExchangeError {
+    let successor = match rollback_retaining_successor(target, &displaced.path) {
+        Ok(successor) => successor,
+        Err(error) => {
+            return rollback_failure(
+                "external-change conflict was detected, but rollback failed",
+                error,
+                vec![target.to_path_buf(), displaced.path.clone()],
+            );
         }
-        Err(error) => Err(rollback_failure(
-            "new-target conflict rollback failed",
+    };
+    let uncertain = |message: String| CompareExchangeError::PublicationUncertain {
+        message,
+        recovery_paths: vec![target.to_path_buf(), successor.clone()],
+    };
+    match current_digest(target) {
+        Ok(restored) if restored == Some(displaced.digest) => {}
+        Ok(_) => {
+            return uncertain("conflict rollback completed, but the restored predecessor no longer matches the displaced bytes".to_owned());
+        }
+        Err(error) => {
+            return uncertain(format!(
+                "conflict rollback completed, but the restored target could not be verified: {error}; target itself and captured successor were retained"
+            ));
+        }
+    }
+    match hash_file(&successor) {
+        Ok(digest) if digest == staged_digest => {}
+        Ok(digest) => {
+            return uncertain(format!(
+                "conflict rollback captured bytes modified by an external writer (expected staged successor {staged_digest:02x?}, found {digest:02x?}); no evidence was deleted"
+            ));
+        }
+        Err(error) => {
+            return uncertain(format!(
+                "conflict rollback captured successor could not be verified: {error}; no evidence was deleted"
+            ));
+        }
+    }
+    if let Err(error) = sync_parent_of(target) {
+        return uncertain(format!(
+            "conflict rollback could not be synchronized: {error}"
+        ));
+    }
+    if let Err(error) = resolve_publication_recovery(
+        target,
+        Some(&successor),
+        staged_digest,
+        PublicationResolution::Aborted,
+    ) {
+        return rollback_failure(
+            "conflict rollback restored the predecessor, but the recovery journal could not be resolved",
             error,
-            vec![target.to_path_buf(), recovery],
-        )),
+            vec![target.to_path_buf(), successor],
+        );
+    }
+    clear_publication_evidence(target, Some(&successor));
+    CompareExchangeError::Conflict {
+        expected,
+        actual: Some(displaced.digest),
     }
 }
 
 fn rollback_after_publication_failure(
     target: &Path,
-    displaced: Option<PathBuf>,
+    displaced: Option<Displaced>,
     staged_digest: [u8; 32],
     reason: String,
-) -> Result<(), CompareExchangeError> {
-    match displaced {
-        Some(predecessor) => match rollback_retaining_successor(target, &predecessor) {
-            Ok(successor) => {
-                match hash_file(&successor) {
-                    Ok(digest) if digest == staged_digest => {}
-                    Ok(digest) => {
-                        return Err(CompareExchangeError::PublicationUncertain {
-                            message: format!(
-                                "{reason}; rollback captured externally modified bytes (expected {staged_digest:02x?}, found {digest:02x?})"
-                            ),
-                            recovery_paths: vec![target.to_path_buf(), successor],
-                        });
-                    }
-                    Err(error) => {
-                        return Err(CompareExchangeError::PublicationUncertain {
-                            message: format!(
-                                "{reason}; rollback successor verification failed: {error}"
-                            ),
-                            recovery_paths: vec![target.to_path_buf(), successor],
-                        });
-                    }
-                }
-                match sync_parent_of(target) {
-                    Ok(()) => {
-                        if let Err(error) = resolve_publication_recovery(
-                            target,
-                            Some(&successor),
-                            staged_digest,
-                            PublicationResolution::Aborted,
-                        ) {
-                            return Err(rollback_failure(
-                                &format!(
-                                    "{reason}; predecessor was rolled back but the recovery journal could not be resolved"
-                                ),
-                                error,
-                                vec![target.to_path_buf(), successor],
-                            ));
-                        }
-                        if let Err(error) = remove_transaction_temp(&successor) {
-                            return Err(CompareExchangeError::PublicationUncertain {
-                                message: format!(
-                                    "{reason}; predecessor was rolled back, but captured successor cleanup failed: {error}"
-                                ),
-                                recovery_paths: vec![successor],
-                            });
-                        }
-                        retire_publication_recovery(target)
-                            .map_err(PublicationFailure::into_compare_exchange)?;
-                        Err(CompareExchangeError::PublicationUncertain {
-                            message: format!("{reason}; predecessor was rolled back"),
-                            recovery_paths: Vec::new(),
-                        })
-                    }
-                    Err(error) => Err(CompareExchangeError::PublicationUncertain {
-                        message: format!(
-                            "{reason}; predecessor was rolled back but rollback sync failed: {error}"
-                        ),
-                        recovery_paths: vec![target.to_path_buf(), successor],
-                    }),
-                }
-            }
-            Err(error) => Err(rollback_failure(
+) -> CompareExchangeError {
+    let Some(predecessor) = displaced.map(|displaced| displaced.path) else {
+        let recovery = unique_sibling(target);
+        return match move_no_replace_checked(target, &recovery, staged_digest) {
+            Ok(()) => CompareExchangeError::PublicationUncertain {
+                message: format!("{reason}; newly created target was removed from publication"),
+                recovery_paths: vec![recovery],
+            },
+            Err(error) => rollback_failure(
+                &format!("{reason}; new-target rollback failed"),
+                error,
+                vec![target.to_path_buf(), recovery],
+            ),
+        };
+    };
+    let successor = match rollback_retaining_successor(target, &predecessor) {
+        Ok(successor) => successor,
+        Err(error) => {
+            return rollback_failure(
                 &format!("{reason}; predecessor rollback failed"),
                 error,
                 vec![target.to_path_buf(), predecessor],
-            )),
-        },
-        None => {
-            let recovery = unique_sibling(target);
-            match move_no_replace_checked(target, &recovery, staged_digest) {
-                Ok(()) => Err(CompareExchangeError::PublicationUncertain {
-                    message: format!("{reason}; newly created target was removed from publication"),
-                    recovery_paths: vec![recovery],
-                }),
-                Err(error) => Err(rollback_failure(
-                    &format!("{reason}; new-target rollback failed"),
-                    error,
-                    vec![target.to_path_buf(), recovery],
-                )),
-            }
+            );
         }
+    };
+    let uncertain = |message: String| CompareExchangeError::PublicationUncertain {
+        message,
+        recovery_paths: vec![target.to_path_buf(), successor.clone()],
+    };
+    match hash_file(&successor) {
+        Ok(digest) if digest == staged_digest => {}
+        Ok(digest) => {
+            return uncertain(format!(
+                "{reason}; rollback captured externally modified bytes (expected {staged_digest:02x?}, found {digest:02x?})"
+            ));
+        }
+        Err(error) => {
+            return uncertain(format!(
+                "{reason}; rollback successor verification failed: {error}"
+            ));
+        }
+    }
+    if let Err(error) = sync_parent_of(target) {
+        return uncertain(format!(
+            "{reason}; predecessor was rolled back but rollback sync failed: {error}"
+        ));
+    }
+    if let Err(error) = resolve_publication_recovery(
+        target,
+        Some(&successor),
+        staged_digest,
+        PublicationResolution::Aborted,
+    ) {
+        return rollback_failure(
+            &format!(
+                "{reason}; predecessor was rolled back but the recovery journal could not be resolved"
+            ),
+            error,
+            vec![target.to_path_buf(), successor],
+        );
+    }
+    clear_publication_evidence(target, Some(&successor));
+    CompareExchangeError::PublicationUncertain {
+        message: format!("{reason}; predecessor was rolled back"),
+        recovery_paths: Vec::new(),
     }
 }
 
@@ -1173,6 +947,9 @@ fn rollback_failure(
     }
 }
 
+/// Mark in the journal how the publication ended. A marker that cannot be
+/// written is no failure: the bytes in place say the same when the journal is
+/// next settled.
 #[cfg(windows)]
 fn resolve_publication_recovery(
     target: &Path,
@@ -1180,10 +957,15 @@ fn resolve_publication_recovery(
     successor_digest: [u8; 32],
     resolution: PublicationResolution,
 ) -> Result<(), PublicationFailure> {
-    if displaced.is_none() {
-        return Ok(());
+    if displaced.is_some()
+        && let Err(error) = resolve_windows_recovery_slot(target, successor_digest, resolution)
+    {
+        log::warn!(
+            "the journal beside '{}' was not marked {resolution:?}: {error}",
+            target.display()
+        );
     }
-    resolve_windows_recovery_slot(target, successor_digest, resolution)
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1198,7 +980,7 @@ fn resolve_publication_recovery(
 
 #[cfg(windows)]
 fn retire_publication_recovery(target: &Path) -> Result<(), PublicationFailure> {
-    retire_settled_windows_recovery(target)
+    clean_up_windows_recovery(target)
 }
 
 #[cfg(unix)]
@@ -1215,8 +997,43 @@ fn current_digest(path: &Path) -> io::Result<Option<[u8; 32]>> {
 }
 
 fn hash_file(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = File::open(path)?;
-    hash_open_file(&mut file)
+    hash_open_file(&mut past_other_readers(|| File::open(path))?)
+}
+
+/// How long a save waits for another program to let go of a file.
+#[cfg(windows)]
+const OTHER_READERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Do `act`, and again for up to a second while another program that has the
+/// file open keeps it from being done: a virus scanner, an indexer, a backup
+/// or a sync tool opens a file for a moment as it appears or changes, and
+/// Windows then refuses whatever that program did not agree to share.
+#[cfg(windows)]
+fn past_other_readers<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let until = std::time::Instant::now() + OTHER_READERS_PATIENCE;
+    let mut pause = std::time::Duration::from_millis(5);
+    loop {
+        match act() {
+            Err(error) if is_held_elsewhere(&error) && std::time::Instant::now() < until => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(100));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// Elsewhere a file another program has open can be read, moved and removed.
+#[cfg(not(windows))]
+fn past_other_readers<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    act()
+}
+
+/// Whether Windows refused because another program has the file open: access
+/// denied, a sharing violation or a lock violation.
+#[cfg(windows)]
+fn is_held_elsewhere(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// The file's digest, read a buffer at a time, so a file of any size costs
@@ -1236,25 +1053,8 @@ fn hash_open_file(file: &mut File) -> io::Result<[u8; 32]> {
 }
 
 #[cfg(windows)]
-fn sync_windows_published_successor(
-    path: &Path,
-    expected_digest: [u8; 32],
-    permissions: Option<&std::fs::Permissions>,
-) -> io::Result<()> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let actual = hash_open_file(&mut file)?;
-    if actual != expected_digest {
-        return Err(io::Error::other(format!(
-            "published handle for '{}' does not contain the staged successor",
-            path.display()
-        )));
-    }
-    file.sync_all()?;
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions.clone())?;
-        file.sync_all()?;
-    }
-    Ok(())
+fn sync_windows_published_successor(path: &Path) -> io::Result<()> {
+    past_other_readers(|| OpenOptions::new().read(true).write(true).open(path))?.sync_all()
 }
 
 /// Copy `source` to `target` through the same durable publication boundary.
@@ -1609,13 +1409,15 @@ fn open_lease_nofollow(path: &Path) -> io::Result<File> {
         DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+    past_other_readers(|| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    })
 }
 
 #[cfg(unix)]
@@ -1707,17 +1509,11 @@ fn recovery_backup_path(path: &Path, backup_id: Uuid) -> PathBuf {
     path_with_suffix(path, &format!("{RECOVERY_BACKUP_SUFFIX}{backup_id}"))
 }
 
-#[cfg(windows)]
 fn recovery_rollback_path(path: &Path, backup_id: Uuid) -> PathBuf {
     path_with_suffix(
         path,
         &format!("{RECOVERY_BACKUP_SUFFIX}{backup_id}.rollback"),
     )
-}
-
-#[cfg(windows)]
-fn recovery_retired_path(slot: &Path) -> PathBuf {
-    path_with_suffix(slot, RECOVERY_RETIRED_SUFFIX)
 }
 
 fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -1819,7 +1615,7 @@ fn remove_unpublished_temp(path: &Path) {
 }
 
 fn remove_transaction_temp(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
+    match past_other_readers(|| std::fs::remove_file(path)) {
         Ok(()) => sync_parent_of(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -1831,7 +1627,16 @@ fn observe_file_role(
     replaced_digest: [u8; 32],
     replacement_digest: [u8; 32],
 ) -> ObservedFileRole {
-    match current_digest(path) {
+    file_role(&current_digest(path), replaced_digest, replacement_digest)
+}
+
+/// Which of the two files a publication moves an observed digest is of.
+fn file_role(
+    observed: &io::Result<Option<[u8; 32]>>,
+    replaced_digest: [u8; 32],
+    replacement_digest: [u8; 32],
+) -> ObservedFileRole {
+    match *observed {
         Ok(None) => ObservedFileRole::Missing,
         Ok(Some(digest)) if digest == replaced_digest && digest == replacement_digest => {
             ObservedFileRole::Both

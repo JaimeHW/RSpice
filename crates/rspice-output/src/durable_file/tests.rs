@@ -532,89 +532,370 @@ fn replace_failure_recovery_covers_every_documented_postcondition() {
     }
 }
 
+/// A publication ended at any point is settled by what the target holds: it
+/// keeps or gets back one whole version, a save goes through afterwards, and
+/// nothing the settlement understood is left beside it.
 #[cfg(windows)]
 #[test]
-fn recovery_reconciliation_exhaustively_refuses_inference_and_resurrection() {
-    use ObservedFileRole::{Both, Missing, Other, Replaced, Replacement, Unreadable};
+fn every_interrupted_publication_settles_and_the_next_save_goes_through() {
     use PublicationResolution::{Aborted, Committed};
-    use RecoveryReconciliation::{AcceptResolved, PreserveAndBlock, Resolve};
-    use RecoveryRecordState::{Prepared, Resolved};
 
-    let roles = [Missing, Replaced, Replacement, Both, Other, Unreadable];
-    let cases = [
-        (
-            Prepared,
-            [
-                PreserveAndBlock,
-                Resolve(Aborted),
-                PreserveAndBlock,
-                Resolve(Aborted),
-                PreserveAndBlock,
-                PreserveAndBlock,
-            ],
-            [
-                Resolve(Aborted),
-                Resolve(Aborted),
-                PreserveAndBlock,
-                Resolve(Aborted),
-                PreserveAndBlock,
-                PreserveAndBlock,
-            ],
-        ),
-        (
-            Resolved(Committed),
-            [
-                PreserveAndBlock,
-                PreserveAndBlock,
-                AcceptResolved,
-                AcceptResolved,
-                PreserveAndBlock,
-                PreserveAndBlock,
-            ],
-            [
-                PreserveAndBlock,
-                PreserveAndBlock,
-                AcceptResolved,
-                AcceptResolved,
-                PreserveAndBlock,
-                PreserveAndBlock,
-            ],
-        ),
-        (
-            Resolved(Aborted),
-            [
-                PreserveAndBlock,
-                AcceptResolved,
-                PreserveAndBlock,
-                AcceptResolved,
-                PreserveAndBlock,
-                PreserveAndBlock,
-            ],
-            [
-                AcceptResolved,
-                AcceptResolved,
-                PreserveAndBlock,
-                AcceptResolved,
-                PreserveAndBlock,
-                PreserveAndBlock,
-            ],
-        ),
-    ];
-
-    for (state, present_expectations, absent_expectations) in cases {
-        for (index, role) in roles.into_iter().enumerate() {
-            assert_eq!(
-                recovery_reconciliation(state, role, true),
-                present_expectations[index],
-                "present predecessor: {state:?}, {role:?}"
-            );
-            assert_eq!(
-                recovery_reconciliation(state, role, false),
-                absent_expectations[index],
-                "absent predecessor: {state:?}, {role:?}"
-            );
-        }
+    /// What the interrupted publication left at the target and under the two
+    /// names it moves files to, how its journal is marked, and what the
+    /// target holds once settled.
+    struct Interrupted {
+        when: &'static str,
+        marker: Option<PublicationResolution>,
+        target: Option<&'static [u8]>,
+        backup: Option<&'static [u8]>,
+        rollback: Option<&'static [u8]>,
+        settled: Option<&'static [u8]>,
     }
+    const OLD: &[u8] = b"the version before";
+    const NEW: &[u8] = b"the version being saved";
+    const OTHER: &[u8] = b"what git wrote since";
+    let point = |when, marker, target, backup, rollback, settled| Interrupted {
+        when,
+        marker,
+        target,
+        backup,
+        rollback,
+        settled,
+    };
+    let points = [
+        point(
+            "before the replacement",
+            None,
+            Some(OLD),
+            None,
+            None,
+            Some(OLD),
+        ),
+        point(
+            "with the old file moved aside",
+            None,
+            None,
+            Some(OLD),
+            None,
+            Some(OLD),
+        ),
+        point(
+            "after the replacement",
+            None,
+            Some(NEW),
+            Some(OLD),
+            None,
+            Some(NEW),
+        ),
+        point(
+            "once the backup is gone",
+            None,
+            Some(NEW),
+            None,
+            None,
+            Some(NEW),
+        ),
+        point(
+            "during a rollback",
+            None,
+            None,
+            Some(OLD),
+            Some(NEW),
+            Some(OLD),
+        ),
+        point(
+            "after a rollback",
+            None,
+            Some(OLD),
+            None,
+            Some(NEW),
+            Some(OLD),
+        ),
+        point(
+            "after a rollback is marked",
+            Some(Aborted),
+            Some(OLD),
+            None,
+            Some(NEW),
+            Some(OLD),
+        ),
+        point(
+            "once committed",
+            Some(Committed),
+            Some(NEW),
+            Some(OLD),
+            None,
+            Some(NEW),
+        ),
+        point(
+            "once cleaned up but for the journal",
+            Some(Committed),
+            Some(NEW),
+            None,
+            None,
+            Some(NEW),
+        ),
+        point(
+            "committed, then changed",
+            Some(Committed),
+            Some(OTHER),
+            Some(OLD),
+            None,
+            Some(OTHER),
+        ),
+        point(
+            "committed, then put back",
+            Some(Committed),
+            Some(OLD),
+            None,
+            None,
+            Some(OLD),
+        ),
+        point(
+            "committed, then deleted",
+            Some(Committed),
+            None,
+            None,
+            None,
+            None,
+        ),
+        point(
+            "rolled back, then changed",
+            Some(Aborted),
+            Some(OTHER),
+            None,
+            None,
+            Some(OTHER),
+        ),
+        point("prepared, then deleted", None, None, None, None, None),
+    ];
+    for Interrupted {
+        when,
+        marker,
+        target: left,
+        backup,
+        rollback,
+        settled,
+    } in points
+    {
+        let root = unique_temp_dir("interrupted-publication");
+        let target = internal_target(&root);
+        let staged = root.join("staged.json");
+        std::fs::write(&target, OLD).expect("write the version before");
+        std::fs::write(&staged, NEW).expect("write the version being saved");
+        let active = install_windows_recovery_bundle(
+            &target,
+            &staged,
+            Sha256::digest(OLD).into(),
+            Sha256::digest(NEW).into(),
+        )
+        .expect("the journal is written");
+        std::fs::remove_file(&staged).expect("the staged file is used up");
+        if let Some(marker) = marker {
+            append_windows_recovery_resolution(&active, marker).expect("the journal is marked");
+        }
+        for (path, held) in [
+            (target.clone(), left),
+            (
+                recovery_backup_path(&target, active.record.backup_id),
+                backup,
+            ),
+            (
+                recovery_rollback_path(&target, active.record.backup_id),
+                rollback,
+            ),
+        ] {
+            match held {
+                Some(bytes) => std::fs::write(&path, bytes).expect("lay out the crash"),
+                None => drop(std::fs::remove_file(&path)),
+            }
+        }
+
+        reconcile_publication(&target).unwrap_or_else(|error| panic!("{when}: {error}"));
+        assert_eq!(std::fs::read(&target).ok().as_deref(), settled, "{when}");
+        assert_no_windows_recovery_artifacts(&target);
+        let expected = settled.map_or(ExpectedContent::Missing, |bytes| {
+            ExpectedContent::Digest(Sha256::digest(bytes).into())
+        });
+        compare_exchange_bytes(&target, expected, b"the next save")
+            .unwrap_or_else(|error| panic!("{when}: {error}"));
+        assert_eq!(
+            std::fs::read(&target).expect("read"),
+            b"the next save",
+            "{when}"
+        );
+        assert_only_target(&root, &target);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// A file another program wrote after its save was interrupted is kept as it
+/// is, and both versions of that save stay, under a name no save reads.
+#[cfg(windows)]
+#[test]
+fn a_file_written_after_its_save_was_interrupted_is_kept_and_so_is_the_save() {
+    let root = unique_temp_dir("interrupted-then-written");
+    let target = internal_target(&root);
+    let staged = root.join("staged.json");
+    std::fs::write(&target, b"before").expect("write predecessor");
+    std::fs::write(&staged, b"after").expect("write successor");
+    let active = install_windows_recovery_bundle(
+        &target,
+        &staged,
+        Sha256::digest(b"before").into(),
+        Sha256::digest(b"after").into(),
+    )
+    .expect("install prepared bundle");
+    let journal = std::fs::read(&active.path).expect("read the journal");
+    std::fs::write(&target, b"from git").expect("another program writes the file");
+
+    reconcile_publication(&target).expect("the file opens");
+    assert_eq!(std::fs::read(&target).expect("read"), b"from git");
+    compare_exchange_bytes(
+        &target,
+        ExpectedContent::Digest(Sha256::digest(b"from git").into()),
+        b"the next save",
+    )
+    .expect("the file saves");
+    let aside = path_with_suffix(
+        &target,
+        &format!("{RECOVERY_INTERRUPTED_SUFFIX}{}", active.record.transaction),
+    );
+    assert_eq!(
+        std::fs::read(&aside).expect("both versions are kept"),
+        journal
+    );
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// Open `path` as a program that agrees to other readers and to nothing else.
+#[cfg(windows)]
+fn read_as_a_backup_program_does(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .expect("the file is opened for reading")
+}
+
+/// A backup program that has the project open for a moment delays a save and
+/// does not fail it. One that keeps it open fails the save with the file as it
+/// was, and the save goes through once the program lets go.
+#[cfg(windows)]
+#[test]
+fn a_save_waits_for_a_program_reading_the_file_and_can_be_repeated() {
+    let root = unique_temp_dir("save-while-read");
+    let target = root.join("amp.rspiceproj");
+    std::fs::write(&target, b"one").expect("write");
+    let digest = |bytes: &[u8]| ExpectedContent::Digest(Sha256::digest(bytes).into());
+
+    let reader = read_as_a_backup_program_does(&target);
+    let letting_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(reader);
+    });
+    compare_exchange_bytes(&target, digest(b"one"), b"two").expect("the save waits");
+    letting_go.join().expect("the reader ends");
+
+    let reader = read_as_a_backup_program_does(&target);
+    let error = compare_exchange_bytes(&target, digest(b"two"), b"three")
+        .expect_err("the file is still in use");
+    assert!(
+        matches!(&error, CompareExchangeError::Io(error) if is_held_elsewhere(error)),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&target).expect("read"), b"two");
+    drop(reader);
+    compare_exchange_bytes(&target, digest(b"two"), b"three").expect("the save is repeated");
+    assert_eq!(std::fs::read(&target).expect("read"), b"three");
+    assert_only_target(&root, &target);
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// Once the new version is in place the save has succeeded, whichever of its
+/// files another program is reading: what cannot be removed goes with the
+/// next save, and until then is never taken for a save that failed.
+#[cfg(windows)]
+#[test]
+fn a_program_reading_what_a_finished_save_leaves_does_not_fail_it() {
+    for held in ["the file", "the backup", "the journal"] {
+        let root = unique_temp_dir("cleanup-while-read");
+        let target = internal_target(&root);
+        let staged = root.join("staged.json");
+        std::fs::write(&target, b"before").expect("write predecessor");
+        std::fs::write(&staged, b"after").expect("write successor");
+        let after = Sha256::digest(b"after").into();
+        let displaced = publish_retaining_predecessor(
+            &staged,
+            &target,
+            Some(Sha256::digest(b"before").into()),
+            after,
+        )
+        .expect("the new version is in place")
+        .expect("the old one was moved aside");
+        let journal = select_active_windows_recovery(&target)
+            .expect("the journal reads")
+            .expect("the journal is there");
+        let reader = read_as_a_backup_program_does(match held {
+            "the file" => &target,
+            "the backup" => &displaced.path,
+            _ => &journal.path,
+        });
+
+        resolve_publication_recovery(
+            &target,
+            Some(&displaced.path),
+            after,
+            PublicationResolution::Committed,
+        )
+        .expect("a marker that cannot be written fails nothing");
+        clear_publication_evidence(&target, Some(&displaced.path));
+        reconcile_publication(&target).expect("the project opens while it is read");
+        assert_eq!(std::fs::read(&target).expect("read"), b"after", "{held}");
+
+        drop(reader);
+        compare_exchange_bytes(&target, ExpectedContent::Digest(after), b"next")
+            .unwrap_or_else(|error| panic!("{held}: {error}"));
+        assert_eq!(std::fs::read(&target).expect("read"), b"next", "{held}");
+        assert_only_target(&root, &target);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// A version another program wrote in the instant before the replacement is
+/// put back, and the save says the file changed.
+#[cfg(windows)]
+#[test]
+fn a_change_made_as_the_file_is_replaced_is_put_back() {
+    let root = unique_temp_dir("last-instant-change");
+    let target = internal_target(&root);
+    let staged = root.join("staged.json");
+    std::fs::write(&target, b"before").expect("write predecessor");
+    std::fs::write(&staged, b"after").expect("write successor");
+    let before = Sha256::digest(b"before").into();
+    let after = Sha256::digest(b"after").into();
+    let active = install_windows_recovery_bundle(&target, &staged, before, after)
+        .expect("install prepared bundle");
+    std::fs::write(&target, b"at the last instant").expect("another program writes the file");
+    let path = recovery_backup_path(&target, active.record.backup_id);
+    let digest = replace_file_checked(&target, &staged, &path, before, after)
+        .expect("the file is replaced, and what it held is known");
+    let displaced = Displaced { path, digest };
+
+    let error = rollback_conflict(&target, &displaced, ExpectedContent::Digest(before), after);
+    assert!(
+        matches!(error, CompareExchangeError::Conflict { actual, .. } if actual == Some(digest)),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("read"),
+        b"at the last instant"
+    );
+    assert_only_target(&root, &target);
+    std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
 #[cfg(windows)]
@@ -823,168 +1104,6 @@ fn evidence_bound_before_the_destination_was_resolved_is_still_owned() {
 
 #[cfg(windows)]
 #[test]
-fn prepared_successor_and_missing_target_are_preserved_without_replay() {
-    for (label, remove_target) in [("successor", false), ("missing", true)] {
-        let root = unique_temp_dir(label);
-        let target = internal_target(&root);
-        let staged = root.join("staged.json");
-        let before = b"before";
-        let after = b"after";
-        std::fs::write(&target, before).expect("write predecessor");
-        std::fs::write(&staged, after).expect("write successor");
-        install_windows_recovery_bundle(
-            &target,
-            &staged,
-            Sha256::digest(before).into(),
-            Sha256::digest(after).into(),
-        )
-        .expect("install prepared bundle");
-        if remove_target {
-            std::fs::remove_file(&target).expect("remove canonical target");
-        } else {
-            std::fs::write(&target, after).expect("expose uncommitted successor");
-        }
-
-        assert!(matches!(
-            reconcile_windows_recovery_slots(&target),
-            Err(PublicationFailure::Uncertain { .. })
-        ));
-        if remove_target {
-            assert!(!target.exists(), "missing target must not be resurrected");
-        } else {
-            assert_eq!(
-                std::fs::read(&target).expect("read preserved successor"),
-                after,
-                "existing successor must not be overwritten"
-            );
-        }
-        std::fs::remove_dir_all(root).expect("remove fixture");
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn prepared_predecessor_is_aborted_and_raced_backup_is_never_discarded() {
-    let root = unique_temp_dir("prepared-abort");
-    let target = internal_target(&root);
-    let staged = root.join("staged.json");
-    std::fs::write(&target, b"before").expect("write predecessor");
-    std::fs::write(&staged, b"after").expect("write successor");
-    let before_digest = Sha256::digest(b"before").into();
-    let after_digest = Sha256::digest(b"after").into();
-    let active = install_windows_recovery_bundle(&target, &staged, before_digest, after_digest)
-        .expect("install prepared bundle");
-
-    reconcile_windows_recovery_slots(&target).expect("settle exact predecessor as aborted");
-    assert!(
-        select_active_windows_recovery(&target)
-            .expect("read retired slots")
-            .is_none(),
-        "settled abort must retire its recovery generation"
-    );
-    assert!(!active.path.exists());
-
-    std::fs::write(&staged, b"after-two").expect("write next successor");
-    let next_after = Sha256::digest(b"after-two").into();
-    let next = install_windows_recovery_bundle(&target, &staged, before_digest, next_after)
-        .expect("install next prepared generation");
-    std::fs::write(&target, b"after-two").expect("expose successor");
-    let backup = recovery_backup_path(&target, next.record.backup_id);
-    std::fs::write(&backup, b"external raced backup").expect("write raced backup");
-    assert!(matches!(
-        resolve_windows_recovery_slot(&target, next_after, PublicationResolution::Committed),
-        Err(PublicationFailure::Uncertain { .. })
-    ));
-    assert_eq!(
-        std::fs::read(&backup).expect("raced evidence preserved"),
-        b"external raced backup"
-    );
-    assert_eq!(
-        read_windows_recovery_record(&next.path)
-            .expect("read prepared bundle")
-            .expect("bundle exists")
-            .state,
-        RecoveryRecordState::Prepared
-    );
-    std::fs::remove_dir_all(root).expect("remove fixture");
-}
-
-#[cfg(windows)]
-#[test]
-fn startup_settlement_retires_committed_records_and_retirement_is_idempotent() {
-    let root = unique_temp_dir("startup-retirement");
-    let target = internal_target(&root);
-    let staged = root.join("staged.json");
-    std::fs::write(&target, b"before").expect("write predecessor");
-    std::fs::write(&staged, b"after").expect("write successor");
-    let before_digest = Sha256::digest(b"before").into();
-    let after_digest = Sha256::digest(b"after").into();
-    let active = install_windows_recovery_bundle(&target, &staged, before_digest, after_digest)
-        .expect("install prepared bundle");
-    let backup = recovery_backup_path(&target, active.record.backup_id);
-    std::fs::write(&backup, b"before").expect("write displaced predecessor");
-    std::fs::write(&target, b"after").expect("publish successor");
-    resolve_windows_recovery_slot(&target, after_digest, PublicationResolution::Committed)
-        .expect("resolve committed generation");
-
-    reconcile_windows_recovery_slots(&target).expect("settle startup generation");
-    assert_no_windows_recovery_artifacts(&target);
-    retire_settled_windows_recovery(&target).expect("first idempotent retirement");
-    retire_settled_windows_recovery(&target).expect("second idempotent retirement");
-    reconcile_windows_recovery_slots(&target).expect("idempotent reconciliation");
-    assert_eq!(std::fs::read(&target).expect("read successor"), b"after");
-    std::fs::remove_dir_all(root).expect("remove fixture");
-}
-
-#[cfg(windows)]
-#[test]
-fn retirement_never_deletes_or_replaces_foreign_tombstones() {
-    let root = unique_temp_dir("foreign-retirement-tombstone");
-    let target = internal_target(&root);
-    std::fs::write(&target, b"before").expect("write target");
-    let inactive_tombstone = recovery_retired_path(&recovery_slot_paths(&target)[0]);
-    let foreign = b"unrelated user tombstone data";
-    std::fs::write(&inactive_tombstone, foreign).expect("write foreign tombstone");
-
-    assert!(matches!(
-        retire_settled_windows_recovery(&target),
-        Err(PublicationFailure::Uncertain { .. })
-    ));
-    assert_eq!(
-        std::fs::read(&inactive_tombstone).expect("read preserved tombstone"),
-        foreign
-    );
-
-    std::fs::remove_file(&inactive_tombstone).expect("remove first fixture tombstone");
-    let staged = root.join("staged.json");
-    std::fs::write(&staged, b"after").expect("write staged successor");
-    let active = install_windows_recovery_bundle(
-        &target,
-        &staged,
-        Sha256::digest(b"before").into(),
-        Sha256::digest(b"after").into(),
-    )
-    .expect("install recovery generation");
-    append_windows_recovery_resolution(&active, PublicationResolution::Aborted)
-        .expect("resolve aborted generation");
-    let active_tombstone = recovery_retired_path(&active.path);
-    std::fs::write(&active_tombstone, foreign).expect("write active foreign tombstone");
-
-    assert!(matches!(
-        retire_settled_windows_recovery(&target),
-        Err(PublicationFailure::Uncertain { .. })
-    ));
-    assert_eq!(
-        std::fs::read(&active_tombstone).expect("read active foreign tombstone"),
-        foreign
-    );
-    assert!(active.path.exists(), "owned slot must remain named");
-    assert_eq!(std::fs::read(&target).expect("target unchanged"), b"before");
-    std::fs::remove_dir_all(root).expect("remove fixture");
-}
-
-#[cfg(windows)]
-#[test]
 fn external_edit_after_successful_cas_reconciles_without_stale_record() {
     let root = unique_temp_dir("post-save-external-edit");
     let target = root.join("state.json");
@@ -1004,34 +1123,6 @@ fn external_edit_after_successful_cas_reconciles_without_stale_record() {
         b"legitimate external edit"
     );
     assert_no_windows_recovery_artifacts(&target);
-    std::fs::remove_dir_all(root).expect("remove fixture");
-}
-
-#[cfg(windows)]
-#[test]
-fn committed_generation_never_overwrites_an_external_predecessor_restore() {
-    let root = unique_temp_dir("committed-restore");
-    let target = internal_target(&root);
-    let staged = root.join("staged.json");
-    std::fs::write(&target, b"before").expect("write predecessor");
-    std::fs::write(&staged, b"after").expect("write successor");
-    let before_digest = Sha256::digest(b"before").into();
-    let after_digest = Sha256::digest(b"after").into();
-    let active = install_windows_recovery_bundle(&target, &staged, before_digest, after_digest)
-        .expect("install prepared bundle");
-    let backup = recovery_backup_path(&target, active.record.backup_id);
-    std::fs::write(&backup, b"before").expect("write exact displaced predecessor");
-    std::fs::write(&target, b"after").expect("publish successor");
-    resolve_windows_recovery_slot(&target, after_digest, PublicationResolution::Committed)
-        .expect("commit exact endpoint");
-    std::fs::remove_file(&backup).expect("simulate completed cleanup");
-    std::fs::write(&target, b"before").expect("externally restore predecessor");
-
-    assert!(matches!(
-        reconcile_windows_recovery_slots(&target),
-        Err(PublicationFailure::Uncertain { .. })
-    ));
-    assert_eq!(std::fs::read(&target).expect("read target"), b"before");
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
@@ -1392,33 +1483,69 @@ fn committed_unix_exchange_survives_restart_and_retires_both_evidence_paths() {
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
+/// A file another program wrote, or removed, after its save was interrupted
+/// is kept so, and both versions of that save stay under a name no save reads.
 #[cfg(unix)]
 #[test]
-fn unix_reconciliation_preserves_foreign_endpoint_and_all_recovery_evidence() {
-    let root = unique_temp_dir("unix-foreign-endpoint");
+fn a_file_changed_after_its_unix_save_was_interrupted_is_kept_and_so_is_the_save() {
+    for since in [Some(&b"foreign bytes"[..]), None] {
+        let root = unique_temp_dir("unix-foreign-endpoint");
+        let target = internal_target(&root);
+        let staged = root.join("staged.json");
+        let before = b"accepted predecessor";
+        let after = b"uncommitted successor";
+        std::fs::write(&target, before).expect("write predecessor");
+        std::fs::write(&staged, after).expect("write successor");
+        let (active, backup) = prepare_unix_recovery(
+            &staged,
+            &target,
+            Some(Sha256::digest(before).into()),
+            Sha256::digest(after).into(),
+        )
+        .expect("prepare durable recovery");
+        let journal = std::fs::read(&active.path).expect("read the journal");
+        match since {
+            Some(bytes) => std::fs::write(&target, bytes).expect("write external endpoint"),
+            None => std::fs::remove_file(&target).expect("remove external endpoint"),
+        }
+
+        reconcile_unix_recovery_slots(&target).expect("the file is settled");
+        assert_eq!(std::fs::read(&target).ok().as_deref(), since);
+        assert!(!backup.exists() && !active.path.exists());
+        let aside = path_with_suffix(
+            &target,
+            &format!("{RECOVERY_INTERRUPTED_SUFFIX}{}", active.record.transaction),
+        );
+        assert_eq!(
+            std::fs::read(&aside).expect("both versions are kept"),
+            journal
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// A committed save whose file another program has changed since is over: the
+/// file stays and the save's evidence goes.
+#[cfg(unix)]
+#[test]
+fn a_committed_unix_save_leaves_a_later_change_alone() {
+    let root = unique_temp_dir("unix-committed-then-changed");
     let target = internal_target(&root);
     let staged = root.join("staged.json");
-    let before = b"accepted predecessor";
-    let after = b"uncommitted successor";
-    std::fs::write(&target, before).expect("write predecessor");
-    std::fs::write(&staged, after).expect("write successor");
-    let before_digest = Sha256::digest(before).into();
-    let after_digest = Sha256::digest(after).into();
-    let (active, backup) =
-        prepare_unix_recovery(&staged, &target, Some(before_digest), after_digest)
-            .expect("prepare durable recovery");
-    std::fs::write(&target, b"foreign bytes").expect("write external endpoint");
+    std::fs::write(&target, b"before").expect("write predecessor");
+    std::fs::write(&staged, b"after").expect("write successor");
+    let before = Sha256::digest(b"before").into();
+    let after = Sha256::digest(b"after").into();
+    let (active, backup) = prepare_unix_recovery(&staged, &target, Some(before), after)
+        .expect("prepare durable recovery");
+    exchange_paths_checked(&backup, &target, after, before).expect("publish successor");
+    append_windows_recovery_resolution(&active, PublicationResolution::Committed)
+        .expect("commit recovery generation");
+    std::fs::write(&target, b"from git").expect("another program writes the file");
 
-    assert!(matches!(
-        reconcile_unix_recovery_slots(&target),
-        Err(PublicationFailure::Uncertain { .. })
-    ));
-    assert_eq!(
-        std::fs::read(&target).expect("read foreign endpoint"),
-        b"foreign bytes"
-    );
-    assert_eq!(std::fs::read(&backup).expect("read successor"), after);
-    assert!(active.path.exists());
+    reconcile_unix_recovery_slots(&target).expect("the file is settled");
+    assert_eq!(std::fs::read(&target).expect("read"), b"from git");
+    assert!(!backup.exists() && !active.path.exists());
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
@@ -1574,28 +1701,13 @@ fn assert_only_target(root: &Path, target: &Path) {
         .expect("read fixture")
         .map(|entry| entry.expect("entry").file_name())
         .collect::<Vec<_>>();
-    let mut expected = vec![entry_name(target)];
-    #[cfg(windows)]
-    expected.extend(
-        recovery_slot_paths(&resolved_destination(target))
-            .iter()
-            .filter(|path| path.exists())
-            .map(|path| entry_name(path)),
-    );
     actual.sort();
-    expected.sort();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, [entry_name(target)]);
 }
 
 #[cfg(windows)]
 fn assert_no_windows_recovery_artifacts(target: &Path) {
     for slot in recovery_slot_paths(&resolved_destination(target)) {
         assert!(!slot.exists(), "stale recovery slot: {}", slot.display());
-        let retired = recovery_retired_path(&slot);
-        assert!(
-            !retired.exists(),
-            "stale retirement tombstone: {}",
-            retired.display()
-        );
     }
 }
