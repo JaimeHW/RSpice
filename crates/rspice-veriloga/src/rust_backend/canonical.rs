@@ -1573,7 +1573,9 @@ impl ModelPlan {
                             artifact.mir.parameters[usize::from(id)].value_type
                                 == CanonicalValueType::Real
                         }
-                        _ => false,
+                        // Expressions involving a parameter (including
+                        // conditional choices) can also produce tiny values.
+                        _ => function.value(right).value_type == CfgValueType::Real,
                     };
                     if may_overflow {
                         readbacks.to_mut().push(left);

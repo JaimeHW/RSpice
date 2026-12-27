@@ -277,16 +277,19 @@ impl Coefficient {
                         continue;
                     }
                     Kind::BlockParameter
-                        if !divide
-                            && operands.is_empty()
-                            && term.factors.is_empty()
-                            && let Some(&(condition, yes, no)) = choices.get(&part.id) =>
+                        if !divide && let Some(&(condition, yes, no)) = choices.get(&part.id) =>
                     {
+                        // A join can sit inside a product or numerator.
+                        // Both arms still need the factors on either
+                        // side of that join, e.g. a*(s ? ddt(b*v) : 0).
                         dynamic = true;
-                        remaining = remaining.checked_sub(term.guards.len())?;
+                        remaining = remaining
+                            .checked_sub(operands.len() + term.factors.len() + term.guards.len())?;
+                        let mut otherwise = operands.clone();
+                        otherwise.push((part.at(no), false));
                         let mut other = term.clone();
                         other.guards.push((Factor::Input(condition), false));
-                        pending.push((vec![(part.at(no), false)], other));
+                        pending.push((otherwise, other));
                         term.guards.push((Factor::Input(condition), true));
                         operands.push((part.at(yes), false));
                         continue;
@@ -324,10 +327,18 @@ impl Coefficient {
                 };
                 term.factors.push((factor, divide));
             }
-            // A disabled contribution is often the literal zero on the
-            // other edge of each nested join. Do not emit those products.
+            // A disabled contribution is often zero times a literal
+            // capacitance. Drop that product without assuming anything
+            // about model inputs or discarding a possible division by zero.
             if !term.guards.is_empty()
-                && matches!(term.factors.as_slice(), [(Factor::Number(v), false)] if *v == 0.)
+                && term
+                    .factors
+                    .iter()
+                    .all(|f| matches!(f, (Factor::Number(_), false)))
+                && term
+                    .factors
+                    .iter()
+                    .any(|f| matches!(f, (Factor::Number(v), false) if *v == 0.))
             {
                 continue;
             }

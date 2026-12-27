@@ -2490,6 +2490,20 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
         ("I(p,n)<+a*ddt(b*ddt(V(p,n)))", 1e150, -1e-200, false),
         ("I(p,n)<+ddt(V(p,n))/1e-310", 1e-300, 1e-300 / 1e-310, true),
         (
+            "I(p,n)<+(a>0 ? ddt(V(p,n)) : 0)/1e-310",
+            1e-300,
+            1e-300 / 1e-310,
+            true,
+        ),
+        ("I(p,n)<+a*(a>0 ? ddt(b*V(p,n)) : 0)", 1e300, 1e-200, true),
+        ("I(p,n)<+(a<0 ? 0 : ddt(b*V(p,n)))*a", 1e300, 1e-200, true),
+        (
+            "I(p,n)<+a*ddt(a>0 ? b*ddt(V(p,n)) : 0)",
+            1e150,
+            -1e-200,
+            false,
+        ),
+        (
             "if(a>0) I(p,n)<+a*ddt(b*ddt(V(p,n)))",
             1e150,
             -1e-200,
@@ -2611,12 +2625,12 @@ assert!((actual-({expected:?}f64)).abs()<=1e-14*({expected:?}f64).abs(),"{{respo
 
 #[test]
 fn generated_tiny_divisor_preserves_the_authored_derivative_history() {
-    for default in ["2.0", "1e-310"] {
+    for (default, divisor) in [("2.0", "r"), ("1e-310", "r"), ("2.0", "(r+0.0)")] {
         let source = format!(
             "module rate(p,n); inout p,n; electrical p,n; parameter real r={default};
-            analog I(p,n)<+ddt(V(p,n))/r; endmodule"
+            analog I(p,n)<+ddt(V(p,n))/{divisor}; endmodule"
         );
-        let name = format!("divided rate {default}");
+        let name = format!("divided rate {default} {divisor}");
         let (state, stamp, noise) = generated_parts(&source, &name);
         let main = r#"
 for divisor in [None, Some(1e-310), Some(2.0)] {
