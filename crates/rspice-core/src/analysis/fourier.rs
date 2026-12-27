@@ -652,7 +652,7 @@ impl FourierAnalysis {
         let thd = if !resolved_fundamental(fundamental, scale, window_values.len()) {
             None
         } else {
-            let value = harmonic_norm / fundamental * 100.0;
+            let value = relative_percent(harmonic_norm, fundamental);
             if !value.is_finite() {
                 return Err(FourierError::NonFiniteThd { value });
             }
@@ -1863,14 +1863,7 @@ impl HarmonicComponent {
             return Ok(Some(0.0));
         }
 
-        let ratio = self.magnitude / fundamental_mag;
-        let mut percent = ratio * 100.0;
-        if ratio == 0.0 {
-            // Division can underflow even when the percentage remains
-            // representable. Scaling the necessarily-small numerator first
-            // recovers that range without risking overflow.
-            percent = (self.magnitude * 100.0) / fundamental_mag;
-        }
+        let percent = relative_percent(self.magnitude, fundamental_mag);
         if !percent.is_finite() || percent == 0.0 {
             return Err(FourierError::UnrepresentableRelativeSpectrum {
                 quantity: "normalized harmonic magnitude",
@@ -1894,15 +1887,35 @@ impl HarmonicComponent {
             return Ok(Some(Value::NEG_INFINITY));
         }
 
-        // Subtract logarithms rather than taking the ratio first so valid
-        // extreme finite magnitudes cannot overflow or underflow.
-        let value = 20.0 * (self.magnitude.log10() - fundamental_mag.log10());
+        let value = relative_db(self.magnitude, fundamental_mag);
         if !value.is_finite() {
             return Err(FourierError::UnrepresentableRelativeSpectrum {
                 quantity: "relative harmonic magnitude in dB",
             });
         }
         Ok(Some(value))
+    }
+}
+
+fn relative_percent(magnitude: Value, reference: Value) -> Value {
+    let ratio = magnitude / reference;
+    if ratio < Value::MIN_POSITIVE {
+        // Even a nonzero subnormal quotient may have only one bit left.
+        // Here the numerator is small enough to scale first.
+        (magnitude * 100.0) / reference
+    } else {
+        ratio * 100.0
+    }
+}
+
+fn relative_db(magnitude: Value, reference: Value) -> Value {
+    let difference = magnitude - reference;
+    if difference.abs() <= 0.5 * reference {
+        // Nearby magnitudes can have identical rounded logarithms.
+        (20.0 * std::f64::consts::LOG10_E) * (difference / reference).ln_1p()
+    } else {
+        // A direct ratio could overflow or underflow at the extremes.
+        20.0 * (magnitude.log10() - reference.log10())
     }
 }
 
@@ -1923,8 +1936,8 @@ pub struct FourierResult {
     pub dc_component: Value,
     /// All harmonic components (including DC and fundamental)
     pub harmonics: Vec<HarmonicComponent>,
-    /// Total Harmonic Distortion (%), or `None` when the fundamental is
-    /// exactly zero and the ratio is mathematically undefined.
+    /// Total harmonic distortion (%), or `None` when the fundamental
+    /// cannot be distinguished from transform roundoff.
     pub thd: Option<Value>,
 }
 
@@ -1954,9 +1967,7 @@ impl FourierResult {
             return Ok(Some(Value::NEG_INFINITY));
         }
 
-        // THD is stored in percent; subtract log10(100) without first
-        // dividing a potentially subnormal value.
-        let value = 20.0 * (thd.log10() - 2.0);
+        let value = relative_db(thd, 100.0);
         if !value.is_finite() {
             return Err(FourierError::UnrepresentableRelativeSpectrum {
                 quantity: "total harmonic distortion in dB",

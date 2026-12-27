@@ -54,6 +54,24 @@ fn normalized_and_db_preserve_ratios_without_an_absolute_cutoff() {
 }
 
 #[test]
+fn tiny_ratios_and_nearly_equal_magnitudes_keep_their_significance() {
+    assert_eq!(
+        harmonic(f64::from_bits(3)).normalized(2.0),
+        Ok(Some(f64::from_bits(150)))
+    );
+    for reference in [1e-300_f64, 100.0, 1e300] {
+        for magnitude in [reference.next_down(), reference.next_up()] {
+            let db = harmonic(magnitude).db(reference).unwrap().unwrap();
+            let linear = 20.0 * ((magnitude - reference) / reference) / std::f64::consts::LN_10;
+            assert!((db / linear - 1.0).abs() < 1e-14);
+            if reference == 100.0 {
+                assert_eq!(result_with_thd(Some(magnitude)).thd_db(), Ok(Some(db)));
+            }
+        }
+    }
+}
+
+#[test]
 fn zero_numerator_and_zero_reference_have_distinct_semantics() {
     let zero = harmonic(0.0);
     assert_eq!(zero.normalized(2.0), Ok(Some(0.0)));
