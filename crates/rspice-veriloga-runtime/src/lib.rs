@@ -2732,6 +2732,14 @@ pub trait GeneratedFrequencyResponse {
     fn response_at_hz(&self, frequency: f64) -> Result<(f64, f64), &'static str> {
         self.response_at(std::f64::consts::TAU * frequency)
     }
+
+    /// A transfer that may still be multiplied by filters, derivatives,
+    /// integrals and instance scaling before its components enter the matrix.
+    #[doc(hidden)]
+    fn response_scaled_at_hz(&self, frequency: f64) -> Result<arithmetic::Phasor, &'static str> {
+        self.response_at_hz(frequency)
+            .map(|(re, im)| arithmetic::Phasor::new(re, im))
+    }
 }
 
 pub struct GeneratedReactiveStamper<'a> {
@@ -2778,31 +2786,49 @@ impl<'a> GeneratedReactiveStamper<'a> {
         idt: u32,
         filters: &[&dyn GeneratedFrequencyResponse],
     ) -> Option<(Value, Value)> {
-        use num_complex::Complex64;
-        if ctx.evaluation_failed() {
-            return None;
-        }
-        let mut product = Complex64::new(coefficient, 0.0);
+        use arithmetic::Phasor;
+        let exponent = self.frequency_exponent(ctx, coefficient, scale, ddt, idt)?;
+        let mut product = Phasor::new(coefficient, 0.0);
         for filter in filters {
             let response = match self.hertz {
-                Some(frequency) => filter.response_at_hz(frequency),
-                None => filter.response_at(self.omega),
+                Some(frequency) => filter.response_scaled_at_hz(frequency),
+                None => filter
+                    .response_at(self.omega)
+                    .map(|(re, im)| Phasor::new(re, im)),
             };
-            let (re, im) = match response {
-                Ok(pair) => pair,
+            match response {
+                Ok(value) => product = product.multiply(value),
                 Err(reason) => {
                     ctx.report_small_signal_error(reason);
                     return None;
                 }
             };
-            product = crate::complex_arithmetic::multiply_complex(product, Complex64::new(re, im));
         }
-        let re = self.scaled_frequency_coefficient(ctx, product.re, scale, ddt, idt)?;
-        let im = self.scaled_frequency_coefficient(ctx, product.im, scale, ddt, idt)?;
-        Some(if ddt % 2 == idt % 2 {
-            (re, im)
-        } else {
-            (-im, re)
+        // A small attenuation or phase component may fall outside binary64
+        // until its derivative/integral and multiplicity are applied.
+        if exponent != 0 {
+            let power = self
+                .angular_magnitude()
+                .powu(exponent.unsigned_abs() as u32);
+            product = if exponent > 0 {
+                product.scaled(power)
+            } else {
+                Phasor {
+                    re: product.re.divide(power),
+                    im: product.im.divide(power),
+                }
+            };
+        }
+        let value = product.finish(scale);
+        if !value.re.is_finite() || !value.im.is_finite() {
+            ctx.report_small_signal_error("frequency response overflows");
+            return None;
+        }
+        Some(match exponent.rem_euclid(4) {
+            0 => (value.re, value.im),
+            1 => (-value.im, value.re),
+            2 => (-value.re, -value.im),
+            _ => (value.im, -value.re),
         })
     }
 
@@ -2822,6 +2848,27 @@ impl<'a> GeneratedReactiveStamper<'a> {
         ddt: u32,
         idt: u32,
     ) -> Option<Value> {
+        let exponent = self.frequency_exponent(ctx, coefficient, scale, ddt, idt)?;
+        let mut value = self.scale_frequency_coefficient(coefficient, scale, exponent);
+        if !value.is_finite() {
+            ctx.report_small_signal_error("frequency response overflows");
+            return None;
+        }
+        if exponent.rem_euclid(4) >= 2 {
+            value = -value;
+        }
+        Some(value)
+    }
+
+    #[inline]
+    fn frequency_exponent(
+        &self,
+        ctx: &GeneratedEvalContext<'_>,
+        coefficient: Value,
+        scale: Value,
+        ddt: u32,
+        idt: u32,
+    ) -> Option<i64> {
         if ctx.evaluation_failed() {
             return None;
         }
@@ -2847,16 +2894,7 @@ impl<'a> GeneratedReactiveStamper<'a> {
             ctx.report_small_signal_error(error);
             return None;
         }
-        let exponent = i64::from(ddt) - i64::from(idt);
-        let mut value = self.scale_frequency_coefficient(coefficient, scale, exponent);
-        if !value.is_finite() {
-            ctx.report_small_signal_error("frequency response overflows");
-            return None;
-        }
-        if exponent.rem_euclid(4) >= 2 {
-            value = -value;
-        }
-        Some(value)
+        Some(i64::from(ddt) - i64::from(idt))
     }
 
     #[inline]
@@ -3400,6 +3438,113 @@ mod fixed_lane_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn generated_filter_components_keep_their_range_until_the_final_stamp() {
+        struct Transfer(f64, f64);
+        impl GeneratedFrequencyResponse for Transfer {
+            fn response_at(&self, _: f64) -> Result<(f64, f64), &'static str> {
+                Ok((self.0, self.1))
+            }
+        }
+        let structure = StaticMatrix::from_triplets(1, 1, &[(0, 0, 0.)]).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&structure);
+        let cache = GeneratedStaticStampCache::default();
+        let ctx = GeneratedEvalContext::with_analysis(&[0.], 300.15, 1, GeneratedAnalysisKind::Ac);
+        // Values at the filter output can underflow or overflow on either
+        // component before the frequency action or instance multiplier.
+        for (omega, coefficient, scale, ddt, idt, filter, expected) in [
+            (
+                1e80,
+                1e-250,
+                1.,
+                2,
+                0,
+                Transfer(1e-160, -1e-80),
+                (-1e-250, 1e-170),
+            ),
+            (
+                1e-80,
+                1e-250,
+                1.,
+                0,
+                2,
+                Transfer(1., -1e-110),
+                (-1e-90, 1e-200),
+            ),
+            (
+                1e-80,
+                1e250,
+                1.,
+                2,
+                0,
+                Transfer(1e110, -1e30),
+                (-1e200, 1e120),
+            ),
+            (
+                1e200,
+                1e200,
+                1e-300,
+                0,
+                1,
+                Transfer(1e200, 1e200),
+                (1e-100, -1e-100),
+            ),
+            (
+                1e-200,
+                1e-200,
+                1e300,
+                1,
+                0,
+                Transfer(1e-200, -1e-200),
+                (1e-300, 1e-300),
+            ),
+        ] {
+            for frequency in [
+                GeneratedFrequency::from(omega),
+                GeneratedFrequency::from_hz(omega / std::f64::consts::TAU),
+            ] {
+                let stamper = GeneratedReactiveStamper::new_with_local_maps_and_static_cache(
+                    &mut matrix,
+                    &[],
+                    &[],
+                    1,
+                    frequency,
+                    &cache,
+                );
+                let actual = stamper
+                    .filtered_frequency_coefficient(&ctx, coefficient, scale, ddt, idt, &[&filter])
+                    .unwrap();
+                for (value, reference) in [(actual.0, expected.0), (actual.1, expected.1)] {
+                    assert!(
+                        (value / reference - 1.).abs() < 2e-15,
+                        "{actual:?} != {expected:?}"
+                    );
+                }
+            }
+        }
+        let stamper = GeneratedReactiveStamper::new_with_local_maps_and_static_cache(
+            &mut matrix,
+            &[],
+            &[],
+            1,
+            GeneratedFrequency::from_hz(1e308),
+            &cache,
+        );
+        let pair = stamper
+            .filtered_frequency_coefficient(
+                &ctx,
+                1e250,
+                1.,
+                0,
+                0,
+                &[&Transfer(1e110, 1e110), &Transfer(1e-160, -1e-160)],
+            )
+            .unwrap();
+        assert!((pair.0 / 2e200 - 1.).abs() < 2e-15);
+        assert_eq!(pair.1, 0.);
+        assert!(!ctx.evaluation_failed());
     }
 
     #[test]
