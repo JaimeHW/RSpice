@@ -248,7 +248,7 @@ mod host {
 mod host {
     use std::collections::HashMap;
 
-    use zbus::zvariant::Value;
+    use zbus::Variant;
 
     /// The notification service needs no identity; whether a session bus
     /// and a service answer is found out by posting.
@@ -263,31 +263,33 @@ mod host {
         let _ = std::thread::Builder::new()
             .name("rspice-notification".to_owned())
             .spawn(move || {
-                let _ = notify(&title, &body);
+                let _ = zbus::block_on(notify(&title, &body));
             });
     }
 
     /// The Desktop Notifications specification's `Notify`, as RSpice: no
     /// notification to replace, no actions, and the service's own timeout.
-    fn notify(title: &str, body: &str) -> zbus::Result<()> {
-        let connection = zbus::blocking::Connection::session()?;
-        let hints = HashMap::from([("desktop-entry", Value::from("rspice"))]);
-        connection.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "RSpice",
-                0_u32,
-                "rspice",
-                title,
-                body,
-                Vec::<&str>::new(),
-                hints,
-                -1_i32,
-            ),
-        )?;
+    async fn notify(title: &str, body: &str) -> zbus::Result<()> {
+        let connection = zbus::Connection::session().await?;
+        let hints = HashMap::from([("desktop-entry", Variant::from("rspice"))]);
+        connection
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(
+                    "RSpice",
+                    0_u32,
+                    "rspice",
+                    title,
+                    body,
+                    Vec::<&str>::new(),
+                    hints,
+                    -1_i32,
+                ),
+            )
+            .await?;
         Ok(())
     }
 }
