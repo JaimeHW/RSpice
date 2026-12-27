@@ -4333,7 +4333,7 @@ impl<'a> AdBuilder<'a> {
 
 /// Blocks in reverse postorder, which is an order in which every definition
 /// precedes the uses that are not carried by a block parameter.
-fn reverse_postorder(function: &CfgFunction) -> Vec<BlockId> {
+pub(super) fn reverse_postorder(function: &CfgFunction) -> Vec<BlockId> {
     let mut visited = vec![false; function.blocks.len()];
     let mut postorder = Vec::with_capacity(function.blocks.len());
     let mut stack = vec![(function.entry, 0usize)];

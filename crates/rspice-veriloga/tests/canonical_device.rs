@@ -4927,11 +4927,13 @@ for enabled in [0.0,1.0,0.0] {
     }
 }
 
-fn conditional_integrator_routes() -> [&'static str; 4] {
+fn conditional_integrator_routes() -> [&'static str; 5] {
     [
         "if(enabled>0) I(p,n)<+gain*idt(source,0.0); else I(p,n)<+source;",
         "if(enabled>0) routed=gain*idt(source,0.0); else routed=source; I(p,n)<+routed;",
         "routed=enabled>0 ? gain*idt(source,0.0) : source; I(p,n)<+routed;",
+        // The integral runs even when the inner branch discards its result.
+        "if(enabled>0) begin routed=idt(source,0.0); I(p,n)<+(gain>0?routed:0); end else I(p,n)<+source;",
         "if(enabled>0) routed=gain*idt(source,0.0); else routed=source; for(k=0;k<enabled;k=k+1) source=routed; I(p,n)<+source;",
     ]
 }

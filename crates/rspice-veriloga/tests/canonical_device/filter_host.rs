@@ -626,6 +626,9 @@ fn held_derivative_scales() {
                 let (_, _, re, im) = response!(undriven_integral);
                 check(re, 0.);
                 check(im, if w > 0. { -2. * x / w } else { 0. });
+                let (_, _, re, im) = response!(undriven_nested);
+                check(re, 2. * x);
+                check(im, 0.);
             }
             if w > 0. {
                 let (_, _, re, im) = response!(sqrt_subnormal);

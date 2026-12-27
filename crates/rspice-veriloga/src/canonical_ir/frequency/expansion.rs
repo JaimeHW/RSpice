@@ -365,7 +365,15 @@ pub(crate) fn expand(
             .iter()
             .any(|power| power.needs_guard())
     }) {
-        append_activity(function, &source, primal_count, &powers, &products, control)?
+        append_activity(
+            function,
+            &source,
+            primal_count,
+            &powers,
+            &products,
+            roots,
+            control,
+        )?
     } else {
         vec![Polynomial::new(); count]
     };
@@ -402,6 +410,7 @@ fn append_activity(
     primal_count: usize,
     powers: &[Powers],
     products: &Products,
+    roots: &[ValueId],
     control: &dyn PipelineControl,
 ) -> Result<Vec<Polynomial>, FrequencyError> {
     let mut masks = vec![BTreeMap::new(); source.values.len()];
@@ -486,7 +495,38 @@ fn append_activity(
             .copied()
             .unwrap_or(zero)
     };
-    for block in &source.blocks {
+    // A zero tangent before an integral leaves it undriven. In particular
+    // ddt(x) has no signal when dx=0, even though ddt itself remains in
+    // the graph. A zero gain *after* an integral cannot erase its pole.
+    let drive = |builder: &mut Activity<'_>, input, power, lane| {
+        let mask = get(input, power, lane);
+        if mask == zero || dynamic(&powers[usize::from(input)]) {
+            mask
+        } else {
+            builder.driven(input, lane)
+        }
+    };
+    // Preserve the fact that a driven integral executed even if a later
+    // branch discards its result. A single flag suffices: every unfiltered
+    // integral is singular at the same point and its coefficient already
+    // follows the result's own routing. Never enable a skipped filter.
+    let plain = |p: &DynamicPower| p.idt > 0 && p.factors == 0;
+    let carry = roots
+        .iter()
+        .any(|r| powers[usize::from(*r)].iter().any(plain));
+    let mut returned = None;
+    // Only joins need a block parameter. A single incoming edge's flag
+    // dominates its target and can be used there directly.
+    let mut incoming = vec![(0usize, zero); source.blocks.len()];
+    if carry {
+        for block in &source.blocks {
+            for next in block.successors() {
+                incoming[usize::from(next)].0 += 1;
+            }
+        }
+    }
+    for id in crate::canonical_ir::ad::reverse_postorder(source) {
+        let block = source.block(id);
         if control.is_cancelled() {
             return Err(FrequencyError::Cancelled(PipelineCancelled {
                 phase: PipelinePhase::DerivativeExtraction,
@@ -494,6 +534,16 @@ fn append_activity(
         }
         let mut instructions = Vec::new();
         let mut params = Vec::new();
+        let (edges, mut executed) = incoming[usize::from(id)];
+        if edges > 1 && block.id != source.entry {
+            executed = ValueId::from(function.values.len());
+            function.values.push(CfgValue {
+                id: executed,
+                value_type: CfgValueType::Real,
+                kind: CfgValueKind::BlockParameter,
+            });
+            params.push(executed);
+        }
         for param in &block.params {
             if tracked[usize::from(*param)] {
                 params.extend(masks[usize::from(*param)].values().copied());
@@ -517,11 +567,17 @@ fn append_activity(
                         for &a in &powers[usize::from(left)] {
                             for &b in &powers[usize::from(right)] {
                                 if products.product(a, b) == power {
-                                    let product = builder.binary(
-                                        CfgBinaryOp::Mul,
-                                        get(left, a, lane),
-                                        get(right, b, lane),
-                                    );
+                                    let (left_mask, right_mask) =
+                                        if power.idt == 0 && power.factors == 0 {
+                                            (
+                                                drive(&mut builder, left, a, lane),
+                                                drive(&mut builder, right, b, lane),
+                                            )
+                                        } else {
+                                            (get(left, a, lane), get(right, b, lane))
+                                        };
+                                    let product =
+                                        builder.binary(CfgBinaryOp::Mul, left_mask, right_mask);
                                     sum = builder.binary(CfgBinaryOp::Max, sum, product);
                                 }
                             }
@@ -563,7 +619,12 @@ fn append_activity(
                     CfgValueKind::DdtDerivative {
                         input_derivative, ..
                     } => power.ddt.checked_sub(1).map_or(zero, |ddt| {
-                        get(*input_derivative, DynamicPower { ddt, ..power }, lane)
+                        drive(
+                            &mut builder,
+                            *input_derivative,
+                            DynamicPower { ddt, ..power },
+                            lane,
+                        )
                     }),
                     CfgValueKind::IntegralDerivative {
                         input_derivative,
@@ -571,13 +632,16 @@ fn append_activity(
                         ..
                     } => {
                         let input = power.idt.checked_sub(1).map_or(zero, |idt| {
-                            let drive = get(*input_derivative, DynamicPower { idt, ..power }, lane);
-                            if drive == zero || dynamic(&powers[usize::from(*input_derivative)]) {
-                                drive
-                            } else {
-                                builder.driven(*input_derivative, lane)
-                            }
+                            drive(
+                                &mut builder,
+                                *input_derivative,
+                                DynamicPower { idt, ..power },
+                                lane,
+                            )
                         });
+                        if carry && plain(&power) {
+                            executed = builder.binary(CfgBinaryOp::Max, executed, input);
+                        }
                         let modulus = wrap
                             .as_ref()
                             .map_or(zero, |(_, _, derivative)| get(*derivative, power, lane));
@@ -639,9 +703,20 @@ fn append_activity(
                 builder.instructions.push(CfgInstruction { result: target });
             }
         }
+        if carry && matches!(block.terminator, CfgTerminator::Return) {
+            returned = Some((block.id, executed));
+        }
         let mut additions = Vec::new();
         for (target, args) in block.terminator.edges() {
             let mut extra = Vec::new();
+            if carry && target != source.entry {
+                let (edges, flag) = &mut incoming[usize::from(target)];
+                if *edges > 1 {
+                    extra.push(executed);
+                } else {
+                    *flag = executed;
+                }
+            }
             for (&param, &arg) in source.block(target).params.iter().zip(args) {
                 if tracked[usize::from(param)] {
                     for &(power, lane) in masks[usize::from(param)].keys() {
@@ -667,6 +742,25 @@ fn append_activity(
             }
             _ => {}
         }
+    }
+    if let Some((exit, executed)) = returned {
+        let mut instructions = Vec::new();
+        let mut builder = Activity {
+            function,
+            instructions: &mut instructions,
+            zero,
+            one,
+        };
+        for &root in roots {
+            for (&(power, lane), mask) in &mut masks[usize::from(root)] {
+                if lane.is_none() && plain(&power) {
+                    *mask = builder.binary(CfgBinaryOp::Max, *mask, executed);
+                }
+            }
+        }
+        function.blocks[usize::from(exit)]
+            .instructions
+            .extend(instructions);
     }
     function.blocks[usize::from(source.entry)]
         .instructions
