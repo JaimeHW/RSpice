@@ -120,29 +120,29 @@ pub(super) fn editor(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, request: Opt
     band(ui, &mut working);
     rules(ui, &mut working, request);
 
-    // A field holds the keyboard: what is typed stays here until it lets go.
-    if ui.ctx().memory(|memory| memory.focused().is_some()) {
-        let refusal = held
-            .filter(|draft| draft.limits == working)
-            .and_then(|draft| draft.refusal);
+    // What is typed stays here until its field lets go, to another field of
+    // the limits too: each is committed as it is left.
+    let typing = ui
+        .ctx()
+        .text_edit_focused()
+        .then(|| ui.memory(|memory| memory.focused()))
+        .flatten();
+    let still_typing =
+        typing.is_some() && held.as_ref().is_some_and(|draft| draft.typing == typing);
+    let refusal = held
+        .filter(|draft| draft.limits == working)
+        .and_then(|draft| draft.refusal);
+    // Refused once, and not changed since: not refused again every frame.
+    let refusal = if still_typing || refusal.is_some() || working == committed {
+        refusal
+    } else {
+        commit(cx, working.clone()).err()
+    };
+    if refusal.is_some() || typing.is_some() {
         cx.state.verification.checks_soa_draft = Some(SoaLimitsDraft {
             limits: working,
             refusal,
-        });
-        return;
-    }
-    // Refused once, and not changed since: not refused again every frame.
-    if let Some(draft) = held.filter(|draft| draft.refusal.is_some() && draft.limits == working) {
-        cx.state.verification.checks_soa_draft = Some(draft);
-        return;
-    }
-    if working == committed {
-        return;
-    }
-    if let Err(refusal) = commit(cx, working.clone()) {
-        cx.state.verification.checks_soa_draft = Some(SoaLimitsDraft {
-            limits: working,
-            refusal: Some(refusal),
+            typing,
         });
     }
 }

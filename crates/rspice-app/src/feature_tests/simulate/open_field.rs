@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use egui::accesskit::Role;
 use egui::{Key, Modifiers};
-use rspice_app_state::state::SimulationPage;
+use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
@@ -200,4 +201,36 @@ fn a_refused_value_is_named_by_every_run_and_save_until_it_is_put_right() {
     save(&mut replay);
     assert_eq!(saved_trials(&file), 59);
     assert!(!said(&replay.app).contains("Correct it"));
+}
+
+/// Each threshold of the safe operating area is the plan's as its field is
+/// left, and Ctrl+S takes the one being typed in.
+#[test]
+fn a_safe_operating_area_threshold_is_taken_as_it_is_left() {
+    let folder = Folder::new();
+    let mut replay = analyses_page();
+    folder.save(&mut replay.app);
+    let state = &mut replay.app.state;
+    state.workbench.activate(Workspace::Verify);
+    state.simulate.verification_page = VerificationPage::Checks;
+    replay.frames(Vec::new());
+    replay.click("SOA limits", Role::Button);
+    replay.click("Check each transient", Role::CheckBox);
+    let thresholds = |app: &RSpiceApp| {
+        let limits = app
+            .state
+            .model
+            .sim_setup
+            .soa_checks
+            .clone()
+            .expect("limits");
+        (limits.warning_percent, limits.critical_percent)
+    };
+    let critical = thresholds(&replay.app).1;
+    type_into(&mut replay, "Warning at", "61");
+    replay.click("Critical at", Role::TextInput);
+    assert_eq!(thresholds(&replay.app), ("61".to_owned(), critical));
+    type_into(&mut replay, "Critical at", "115");
+    save(&mut replay);
+    assert_eq!(thresholds(&replay.app), ("61".to_owned(), "115".to_owned()));
 }

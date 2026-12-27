@@ -367,6 +367,9 @@ pub struct SoaLimitsDraft {
     pub limits: Option<rspice_simulation_contract::soa_draft::SoaDialogState>,
     /// Why these limits were refused; `None` while they are still typed.
     pub refusal: Option<String>,
+    /// The field that had the keyboard when they were last drawn: they
+    /// commit once it has gone elsewhere, to another field of theirs too.
+    pub typing: Option<egui::Id>,
 }
 
 /// The Checks view's rows in the order it shows them: worst first, and only
