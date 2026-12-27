@@ -686,23 +686,49 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    /// Where each analog operator that owns a state record is emitted, indexed
-    /// by CFG block: the block it appears in, unless that block runs
-    /// conditionally.
-    ///
-    /// An operator's record must advance once per evaluation, whatever the
-    /// control flow does — that is the whole reason the block model's verifier
-    /// refuses a state write on a block that does not dominate the exit. The
-    /// shipped MIR route meets it accidentally, because its select form
-    /// evaluates both arms of every conditional, so a `ddt` written under an
-    /// `if` runs whichever way the condition goes. The block form keeps the
-    /// conditional, so it has to meet the rule deliberately: the operator moves
-    /// to the deepest block that dominates the exit and still follows every one
-    /// of its operands. Its *result* does not move — it is still read only
-    /// where the source read it, so the residual is unchanged and the reference
-    /// interpreter still agrees; what changes is only that the record advances
-    /// on the path the source did not take, which is what the shipped route
-    /// already does.
+    /// A direct arm controlled solely by parameters can omit its integration
+    /// site for the whole run. Keep the existing schedule for operand merges
+    /// and loops. The SSA verifier independently checks all enclosing guards.
+    fn parameter_arm(&self, layout: &Layout, mut block: usize) -> bool {
+        let mut pending = Vec::new();
+        while !dominates(&layout.idom, block, layout.exit) {
+            let [parent] = layout.predecessors[block].as_slice() else {
+                return false;
+            };
+            let CfgTerminator::Branch { condition, .. } = self.function.blocks[*parent].terminator
+            else {
+                return false;
+            };
+            if layout.in_loop[block] {
+                return false;
+            }
+            pending.push(condition);
+            block = *parent;
+        }
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            match self.function.value(value).kind {
+                CfgValueKind::Parameter(_)
+                | CfgValueKind::ParameterGiven(_)
+                | CfgValueKind::BooleanConstant(_)
+                | CfgValueKind::RealConstant(_) => {}
+                CfgValueKind::Unary { input, .. } => pending.push(input),
+                CfgValueKind::Binary { left, right, .. } => pending.extend([left, right]),
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Schedule history writes by CFG block. An enabled site's record must
+    /// advance once per evaluation, including when a mutable guard changes.
+    /// Move its operator to the deepest block that dominates the exit and
+    /// still follows each operand. The result is read only where the source
+    /// read it. A parameter guard can disable an integration site for the
+    /// whole run, in which case its operands may be undefined.
     ///
     /// When the operator's own operand is computed inside the conditional, the
     /// operand's cone is *speculated*: moved to the same block, so that it too
@@ -726,6 +752,12 @@ impl Lowerer<'_> {
                 // an inactive integrator's pole on the zero-frequency tape.
                 // A limiter likewise owns only the active Newton history.
                 if value.kind.state_site().is_none()
+                    || (matches!(
+                        value.kind,
+                        CfgValueKind::Ddt { .. }
+                            | CfgValueKind::Idt { .. }
+                            | CfgValueKind::IdtMod { .. }
+                    ) && self.parameter_arm(layout, index))
                     || matches!(
                         value.kind,
                         CfgValueKind::DdtDerivative { .. }
@@ -786,24 +818,9 @@ impl Lowerer<'_> {
     ///
     /// # What is speculated, and why that is the compatible answer
     ///
-    /// A state record must advance once per evaluation whatever the control
-    /// flow does. The operator itself therefore moves to a block that dominates
-    /// the exit — but an operand computed inside the conditional is not
-    /// available there, and the only way to make it so is to compute it there:
-    /// unconditionally, on the path the source did not take.
-    ///
-    /// That is not a new semantics. It is precisely what the shipped MIR route
-    /// already does, and not as an accident of its lowering but as the whole
-    /// shape of it: MIR dissolves every conditional into a select, which
-    /// evaluates *both* arms before choosing between them, so a `ddt` under an
-    /// `if` and everything feeding it are already evaluated on both paths in
-    /// every shipped native and bytecode image today. Speculating the cone here
-    /// reproduces the shipped behaviour exactly; refusing it would make this
-    /// route answer differently from the one it has to replace. The operator's
-    /// *result* still moves nowhere — it is read only where the source read it
-    /// — so the residual is unchanged and the reference interpreter still
-    /// agrees. What changes is only which side effects the untaken path has,
-    /// and this makes them the ones the shipped route already has.
+    /// Only records requiring unconditional advancement reach this step.
+    /// Their operands must also be available on the untaken path. This
+    /// preserves the select schedule for bias-dependent branches.
     ///
     /// Verilog-AMS LRM 2.4 section 4.4.1 restricts where an analog operator may
     /// appear at all, and a model putting one under a bias-dependent condition

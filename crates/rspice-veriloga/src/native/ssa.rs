@@ -307,7 +307,6 @@ impl Effects {
             && (!self.may_call() || self.contains(Self::PURE_MATH_CALL))
     }
 
-    #[cfg(test)]
     fn is_semantically_pure(self) -> bool {
         self.0
             & (Self::READ_CONTEXT
@@ -336,9 +335,17 @@ impl Instruction {
     /// Newton limiter history belongs to the active equation. Executing a
     /// disabled site's store can both reject convergence and evaluate an
     /// undefined proposal (for instance a disabled junction with zero scale).
-    /// Time-domain history still has to advance on every evaluation.
+    /// Time-domain history still has to advance on every evaluation of an
+    /// enabled site. Only a parameter-only guard can disable an integrator.
     fn requires_unconditional_write(&self) -> bool {
         self.effects.writes_state() && !matches!(self.op, NativeOp::LimiterStore(_))
+    }
+
+    fn writes_integration_history(&self) -> bool {
+        matches!(
+            self.op,
+            NativeOp::DdtState(_) | NativeOp::IdtState(_) | NativeOp::IdtModState(_)
+        )
     }
 
     pub(crate) fn result(&self) -> ValueId {
@@ -1247,8 +1254,8 @@ impl Program {
         let loops = self.natural_loops(&dominance, &predecessors)?;
         self.validate_reaches_exit(&predecessors)?;
         self.validate_dominance(&dominance)?;
-        self.validate_structured_regions(&dominance, &loops)?;
-        self.validate_effect_discipline(&dominance, &loops)
+        let joins = self.validate_structured_regions(&dominance, &loops)?;
+        self.validate_effect_discipline(&dominance, &loops, &idom, &joins)
     }
 
     /// This program with each value computed once where one computation of it
@@ -1592,7 +1599,7 @@ impl Program {
         &self,
         dominance: &DominatorTree,
         loops: &[LoopRange],
-    ) -> JitResult<()> {
+    ) -> JitResult<Vec<Option<BlockId>>> {
         // The region is what the branch *reaches* before its join, not what
         // the layout happens to place between the two. The distinction is
         // real: the CFG level splices out empty blocks, which collapses an
@@ -1651,7 +1658,7 @@ impl Program {
                 }
             }
         }
-        Ok(())
+        Ok(joins)
     }
 
     /// Structural identity rules: block ranges partition the instruction and
@@ -1917,10 +1924,40 @@ impl Program {
         Ok(())
     }
 
-    /// A time-domain state write must execute exactly once per evaluation.
+    /// A merge, a mutable load or a voltage-dependent branch cannot prove
+    /// that an integration site stays enabled for the entire simulation.
+    fn parameter_guard(&self, condition: ValueId) -> bool {
+        let mut pending = vec![condition];
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            let Some(inst) = self.instructions.get(value.index()) else {
+                return false;
+            };
+            if matches!(
+                inst.op,
+                NativeOp::LoadParam(_) | NativeOp::LoadParamGiven(_) | NativeOp::Const(_)
+            ) {
+                continue;
+            }
+            if inst.operands.is_empty()
+                || inst.op == NativeOp::IfElse
+                || !inst.effects.is_semantically_pure()
+            {
+                return false;
+            }
+            pending.extend_from_slice(&inst.operands);
+        }
+        true
+    }
+
+    /// A time-domain state write must execute exactly once per evaluation
+    /// unless a fixed parameter gate disables the entire site.
     ///
     /// Verilog-A analog operators carry per-evaluation state whose continuity
-    /// the solver depends on, so sinking one into a conditional arm silently
+    /// the solver depends on, so sinking one under a mutable guard silently
     /// desynchronizes it. Requiring its block to dominate the exit block is
     /// exactly the condition that it runs *at least* once, and it is the rule
     /// that keeps the conditional-splitting transform sound.
@@ -1942,7 +1979,27 @@ impl Program {
         &self,
         dominance: &DominatorTree,
         loops: &[LoopRange],
+        idom: &[Option<BlockId>],
+        joins: &[Option<BlockId>],
     ) -> JitResult<()> {
+        // Walk the enclosing regions, ignoring branches already rejoined
+        // before this operation. Check this on the final SSA from either
+        // route, independently of the decision to keep a conditional write.
+        let fixed_path = |mut cursor: BlockId| {
+            while !dominance.dominates(cursor, self.exit) {
+                let Some(parent) = idom[cursor.index()] else {
+                    return false;
+                };
+                if let Terminator::Branch { condition, .. } = self.blocks[parent.index()].terminator
+                    && joins[parent.index()] != Some(cursor)
+                    && !self.parameter_guard(condition)
+                {
+                    return false;
+                }
+                cursor = parent;
+            }
+            true
+        };
         for block in &self.blocks {
             let inside_loop = loops
                 .iter()
@@ -1955,6 +2012,12 @@ impl Program {
                 if instruction.effects.writes_state()
                     && (inside_loop.is_some() || instruction.requires_unconditional_write())
                 {
+                    if inside_loop.is_none()
+                        && instruction.writes_integration_history()
+                        && fixed_path(block.id)
+                    {
+                        continue;
+                    }
                     let detail = match inside_loop {
                         Some(header) => format!(
                             "SSA block {} runs once per iteration of the loop headed by block {} but writes state with {:?}",
@@ -2113,10 +2176,8 @@ impl Program {
     /// therefore executes only when the arm is taken. A `MAY_FAIL` operand —
     /// a bounds-checked dynamic array read, a table lookup — then raises a
     /// runtime error only on the path that actually reads it, which the select
-    /// form cannot express. Time-domain state writes never sink: the verifier's effect
-    /// discipline requires them to stay on a block that dominates the exit,
-    /// because analog operator state must advance on every evaluation whatever
-    /// the condition does.
+    /// form cannot express. Time-domain writes stay unconditional unless
+    /// every enclosing predicate fixes the integration site for the whole run.
     ///
     /// Values agree bit-for-bit with the select form whenever both arms are
     /// pure, and the conditional's own truthiness (nonzero, NaN included) is
@@ -2186,7 +2247,8 @@ impl Program {
                 self.instructions[index].op,
                 NativeOp::SystemCall { .. } | NativeOp::SystemOutput { .. }
             );
-            if self.instructions[index].requires_unconditional_write()
+            let integration = self.instructions[index].writes_integration_history();
+            if (self.instructions[index].requires_unconditional_write() && !integration)
                 || (self.instructions[index].effects.writes_journal() && !arm_call)
             {
                 continue;
@@ -2210,6 +2272,16 @@ impl Program {
                         exclusive = false;
                         break;
                     }
+                }
+            }
+            if exclusive && integration {
+                let mut gate = owner;
+                while let Some(arm) = gate {
+                    if !self.parameter_guard(self.instructions[arm.conditional].operands[0]) {
+                        exclusive = false;
+                        break;
+                    }
+                    gate = owners[arm.conditional];
                 }
             }
             if exclusive {
@@ -5487,7 +5559,7 @@ mod tests {
     }
 
     #[test]
-    fn conditional_splitting_never_sinks_a_state_write() {
+    fn conditional_splitting_never_sinks_a_state_write_under_a_mutable_guard() {
         let flat = Program::lower(&program(
             vec![
                 NativeOp::LoadVariable(0),
@@ -5508,6 +5580,40 @@ mod tests {
                 .iter()
                 .any(|instruction| instruction.effects().writes_state()),
             "analog state must advance whichever arm the condition selects"
+        );
+    }
+
+    #[test]
+    fn all_enclosing_guards_must_be_fixed_to_skip_an_integration_write() {
+        let flat = Program::lower(&program(
+            vec![
+                NativeOp::LoadParam(0),
+                NativeOp::LoadParam(1),
+                NativeOp::LoadVariable(1),
+                NativeOp::DdtState(0),
+                NativeOp::Const(0.0),
+                NativeOp::IfElse,
+                NativeOp::Const(0.0),
+                NativeOp::IfElse,
+            ],
+            4,
+        ))
+        .unwrap();
+        let mut split = flat.with_branching_conditionals().unwrap();
+        let entry = &split.blocks()[0];
+        assert!(
+            !split.instructions()[entry.instruction_start()..entry.instruction_end()]
+                .iter()
+                .any(|instruction| instruction.effects().writes_state())
+        );
+        split.instructions[0].op = NativeOp::LoadVariable(0);
+        split.instructions[0].effects = Effects::for_op(NativeOp::LoadVariable(0));
+        assert!(
+            split
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("writes state")
         );
     }
 

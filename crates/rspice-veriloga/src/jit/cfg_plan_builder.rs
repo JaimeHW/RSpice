@@ -2756,6 +2756,46 @@ endmodule
     }
 
     #[test]
+    fn fixed_integrator_guards_protect_invalid_operands_in_both_plans() {
+        use crate::device::VerilogADevice;
+
+        for body in [
+            "I(p)<+ (on ? idtmod(V(p),0.25,m) : 0);",
+            "I(p)<+ (!on ? 0 : idt(sqrt(V(p)),0));",
+            "x=on>0 ? ddt(sqrt(V(p))) : 0; I(p)<+x;",
+        ] {
+            for tail in ["", r#"I(q)<+$limit(V(q),"pnjlim",0.026,0.65);"#] {
+                let (model, artifact) = compile(&format!(
+                    "module gated(p,q); inout p,q; electrical p,q; real x;
+                     parameter integer on=0; parameter real m=0;
+                     analog begin {body} {tail} end endmodule"
+                ));
+                let (_, refusal) = build_default_model_plan_reported(&model, &artifact).unwrap();
+                assert_eq!(refusal.is_some(), !tail.is_empty(), "{body}: {refusal:?}");
+                for on in [false, true] {
+                    let mut device = VerilogADevice::try_new_with_canonical_ir(
+                        "GATE",
+                        model.clone(),
+                        &artifact,
+                        &[1, 2],
+                    )
+                    .unwrap();
+                    assert!(device.is_using_native());
+                    assert!(device.set_parameter("on", f64::from(on)));
+                    device.try_begin_analysis(1).unwrap();
+                    let result = device.try_small_signal_model(&[-1., 0.]);
+                    assert_eq!(
+                        result.is_err(),
+                        on,
+                        "{body} {tail}, on={on}: {:?}",
+                        result.err()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn guarded_ddt_jacobians_reuse_the_hoisted_primal() {
         use crate::jit::expr::{FramedOperator, NativeOp};
         use crate::jit::plan_program::PlanProgram;
