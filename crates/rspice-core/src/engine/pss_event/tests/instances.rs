@@ -898,7 +898,7 @@ type Unstated = (
 );
 
 /// Instances whose state the recurrence does not state.
-const UNSTATED: [Unstated; 7] = [
+const UNSTATED: [Unstated; 9] = [
     (
         "va_saw",
         "module va_saw(a);\ninout a;\nelectrical a;\n\
@@ -921,6 +921,24 @@ const UNSTATED: [Unstated; 7] = [
              analog V(b) <+ idt(0.0 * V(a), 0.0, V(r) > 0.5);\nendmodule\n",
         "xs b s r va_reset_at_rest\nrs s 0 1k\nvr r 0 pulse(0 1 0.2u 10n 10n 0.1u 1u)",
         &["'xs'", "restarts an `idt`", "its assert is nonzero at t = "],
+    ),
+    (
+        "va_child_reset",
+        "module child(a, b, r);\ninout a, b, r;\nelectrical a, b, r;\n\
+             analog V(b) <+ idt(0.0 * V(a), 0.0, V(r) > 0.5);\nendmodule\n\
+         module va_child_reset(a, b, r);\ninout a, b, r;\nelectrical a, b, r;\n\
+             child sub(a, b, r);\nendmodule\n",
+        "xs b s r va_child_reset\nrs s 0 1k\nvr r 0 pulse(0 1 0.2u 10n 10n 0.1u 1u)",
+        &["'xs'", "restarts an `idt`", "its assert is nonzero at t = "],
+    ),
+    (
+        "va_user_slot",
+        "module va_user_slot(a, b);\ninout a, b;\nelectrical a, b;\n\
+             real \\$rspice$idt_start$4 ;\nanalog begin\n\
+             if (V(a) > 0.0) \\$rspice$idt_start$4 = V(a);\n\
+             V(b) <+ \\$rspice$idt_start$4 ;\nend\nendmodule\n",
+        "xs in s va_user_slot\nrs s 0 1k",
+        &["'xs'", "changes `$rspice$idt_start$4`", "at t = "],
     ),
     (
         "va_keep",

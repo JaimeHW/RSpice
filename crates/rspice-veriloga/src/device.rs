@@ -7509,6 +7509,15 @@ impl VerilogADevice {
         self.model.limexp
     }
 
+    /// Whether this variable slot stores the integral at the most recent
+    /// reset of an `idt` operator. Includes operators in child modules.
+    pub fn is_integral_origin(&self, slot: usize) -> bool {
+        self.model
+            .variable_names
+            .get(slot)
+            .is_some_and(|name| crate::semantic::is_integral_origin(name))
+    }
+
     /// The variables some path of the analog block reads before assigning
     /// them, in storage order, an array once by its own name. Each keeps its
     /// value from the last accepted point (VAMS-2023 sections 4.5.10 and

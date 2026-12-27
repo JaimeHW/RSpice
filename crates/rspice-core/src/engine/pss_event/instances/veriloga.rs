@@ -20,10 +20,6 @@ use rspice_veriloga::vm::{
 };
 use std::collections::BTreeSet;
 
-/// The hidden variable an `idt(x, ic, assert)` keeps its restart in: the
-/// integral's value where the assert last held.
-const RESTART: &str = "$rspice$idt_start$";
-
 /// An operator with state whose output is an unknown.
 struct Site {
     site: PeriodicOperatorSite,
@@ -37,6 +33,8 @@ struct Site {
 struct Kept {
     slot: usize,
     name: String,
+    /// The restart value of a resettable integral.
+    restart: bool,
     /// Its value, the same at every point of the period.
     value: Value,
     /// Where it is a coordinate of `z`: its unknown, and the instance with
@@ -250,6 +248,7 @@ impl Instance {
             kept.push(Kept {
                 slot,
                 name: names.get(slot).copied().unwrap_or("?").to_owned(),
+                restart: live.is_integral_origin(slot),
                 value,
                 moved,
             });
@@ -579,7 +578,6 @@ impl Instance {
         outputs: &[Value],
         accepted: &VmAcceptedCheckpoint,
     ) -> Result<(), Declined> {
-        let restarts = |name: &str| name.starts_with(RESTART);
         for kept in &self.kept {
             let now = accepted
                 .variables
@@ -589,7 +587,7 @@ impl Instance {
             if now.to_bits() != kept.value.to_bits() {
                 return Err(declined(
                     &self.name,
-                    if restarts(&kept.name) {
+                    if kept.restart {
                         restarted(time)
                     } else {
                         format!(
@@ -604,7 +602,7 @@ impl Instance {
         // While its assert holds, a resettable `idt` writes its integral less
         // its initial value to the variable it restarts from. The integral
         // may equal what is there already, so ask with the integral moved.
-        if !self.kept.iter().any(|kept| restarts(&kept.name)) {
+        if !self.kept.iter().any(|kept| kept.restart) {
             return Ok(());
         }
         let moved: Vec<Value> = outputs
@@ -623,7 +621,7 @@ impl Instance {
                 .map(|(_, value)| value)
                 .collect();
             if self.kept.iter().any(|kept| {
-                restarts(&kept.name)
+                kept.restart
                     && variables
                         .get(kept.slot)
                         .is_none_or(|value| value.to_bits() != kept.value.to_bits())
