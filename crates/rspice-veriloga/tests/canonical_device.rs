@@ -2531,6 +2531,16 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
             true,
         ),
         (
+            "x=ddt(V(p,n)); I(p,n)<+x; I(p,n)<+1e-20*x-x",
+            1e9,
+            1e-11,
+            true,
+        ),
+        ("I(p,n)<+(a+b)*ddt(a*V(p,n))", 1e300, 2e-200, true),
+        // A separately evaluated real gain underflows before its use.
+        ("I(p,n)<+a*(a+b)*ddt(V(p,n))", 1e300, 0., true),
+        ("I(p,n)<+ddt(a*(a+b)*V(p,n))", 1e300, 0., true),
+        (
             "x=ddt(V(p,n)); I(p,n)<+x; I(p,n)<+a*x; I(n,p)<+x",
             1e9,
             1e-241,
@@ -2563,7 +2573,8 @@ runtime::FREQUENCY_OMEGA.store(({omega:?}f64).to_bits(), std::sync::atomic::Orde
 let mut response=[0.;6];
 instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper{{sink:Some(&mut response)}});
 assert!(!ctx.evaluation_failed());
-assert!((response[{}]/({expected:?}f64)-1.).abs()<1e-14,"{{response:?}}");
+let actual=response[{}];
+assert!((actual-({expected:?}f64)).abs()<=1e-14*({expected:?}f64).abs(),"{{response:?}}");
 "#,
             if imaginary { 0 } else { 3 }
         );

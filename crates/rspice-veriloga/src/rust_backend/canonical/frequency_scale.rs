@@ -139,6 +139,16 @@ impl Coefficient {
             while let Some((part, divide)) = operands.pop() {
                 remaining = remaining.checked_sub(1)?;
                 let factor = match function.value(part.id).kind {
+                    // An authored gain, e.g. (a*b)*ddt(q), has already
+                    // rounded to a real. Only work across multiplication
+                    // introduced by charge recovery or differentiation.
+                    Kind::Binary {
+                        op: Op::Add | Op::Sub | Op::Mul | Op::Div,
+                        ..
+                    } if primal[usize::from(part.id)] => {
+                        dynamic = true;
+                        Factor::Input(part.id)
+                    }
                     Kind::LaneExtract { input, lane } => {
                         operands.push((
                             Part {
@@ -166,7 +176,7 @@ impl Coefficient {
                         op: op @ (Op::Add | Op::Sub),
                         left,
                         right,
-                    } if !divide && !primal[usize::from(part.id)] => {
+                    } if !divide => {
                         // Differential probes subtract two widened unit vectors;
                         // only one contributes to each lane.
                         if part.at(left).absent(function) {
@@ -274,8 +284,6 @@ impl Coefficient {
                     }
                     // Reuse the actual bias-point value of a predicate's
                     // selected gain or a nonlinear derivative such as cos(V).
-                    // In particular, never distribute a gain through an
-                    // already evaluated subtraction like (1 - k) * width.
                     _ if (general
                         || matches!(
                             function.value(part.id).kind,
@@ -455,7 +463,9 @@ pub(super) fn plan(
     }
     let mut resolved = HashSet::new();
     let mut moved = HashSet::new();
-    for group in groups.values().filter(|group| group.len() >= 3) {
+    // Even two statements can contain three or more terms, as in
+    // `I(p)<+x; I(p)<+gain*x-x;`. Count terms after inspecting the roots.
+    for group in groups.values().filter(|group| group.len() >= 2) {
         let (first, reversed) = group[0];
         let roots: Vec<_> = group
             .iter()

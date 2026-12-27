@@ -1437,6 +1437,7 @@ impl ModelPlan {
         // proof below: the held coefficients this recovery adds would count
         // against it.
         let unrecovered = (!ddt_slots.is_empty()).then(|| cfg.clone());
+        let authored_values = cfg.function.values.len();
         let (charges, first_order_complete) = recover_stored_charges(&mut cfg.function, &residuals);
         let general_frequency = filters.active()
             || !first_order_complete
@@ -1973,7 +1974,7 @@ impl ModelPlan {
         let mut outputs = Vec::new();
         let coefficient_checks = frequency_scale::plan(
             &function,
-            &stamp_primal_values,
+            &stamp_primal_values[..authored_values],
             &conduction,
             &mut reactive,
             &mut frequency,
