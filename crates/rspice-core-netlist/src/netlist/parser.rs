@@ -181,7 +181,9 @@ mod deferred_transfer;
 mod dialect_instances;
 mod dynamic_operators;
 #[doc(hidden)]
-pub use dynamic_operators::ddt_operand_source;
+pub use dynamic_operators::{
+    IntegralNode, ddt_operand_source, integral_nodes, integrals_to_expressions,
+};
 mod elements;
 mod freq_synthesis;
 mod hb_card;

@@ -202,7 +202,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<QpssOperatingPoint, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         config.validate_configuration()?;
         let grid = Arc::new(
             QuasiPeriodicGrid::new_with_abort(
@@ -214,9 +214,8 @@ impl Engine {
         );
         let producer = state::Producer::capture(netlist, &engine.config, &config)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
-        if let Some(seed) = dc_seed {
-            seed.validate_for_circuit(&circuit)?;
-        }
+        let bound_seed = dc_seed.map(|seed| seed.for_circuit(&circuit)).transpose()?;
+        let dc_seed = bound_seed.as_deref();
         Self::ensure_analysis_capability(
             &circuit,
             crate::engine::CapabilityAnalysis::QuasiPeriodic,

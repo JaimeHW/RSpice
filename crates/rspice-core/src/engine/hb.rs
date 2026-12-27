@@ -1938,7 +1938,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let config = engine.hb_config_for_netlist(netlist, config)?;
         engine.hb_validate_config(&config)?;
         let producer_identity =
@@ -2232,7 +2232,9 @@ impl Engine {
         let mut settings = self.config.clone();
         settings.hdl.output = None;
         settings.hdl.run_files = None;
-        Self::new_with_resolved_config(settings).hb_seed_transient_assisted_with_dc_seed(
+        let mut seed_engine = Self::new_with_resolved_config(settings);
+        seed_engine.integrals_in_expressions = self.integrals_in_expressions;
+        seed_engine.hb_seed_transient_assisted_with_dc_seed(
             netlist,
             config,
             state,
@@ -2500,15 +2502,14 @@ impl Engine {
         })?;
         self.ensure_result_values(retained_scalar_values)?;
         let initial_state_strategy = self.hb_initial_state_strategy(netlist);
-        if let Some(seed) = dc_seed {
-            if initial_state_strategy == HbInitialStateStrategy::Direct {
-                return Err(HbError::InvalidConfig(
-                    "TAHB=0 direct initialization cannot consume a DC seed".into(),
-                )
-                .into());
-            }
-            seed.validate_for_circuit(&circuit)?;
+        if dc_seed.is_some() && initial_state_strategy == HbInitialStateStrategy::Direct {
+            return Err(HbError::InvalidConfig(
+                "TAHB=0 direct initialization cannot consume a DC seed".into(),
+            )
+            .into());
         }
+        let bound_seed = dc_seed.map(|seed| seed.for_circuit(&circuit)).transpose()?;
+        let dc_seed = bound_seed.as_deref();
         // The kernel's internal DC construction must not replace a bound OP.
         let dc_seed_policy = if dc_seed.is_some() {
             HbDcSeedPolicy::Disabled

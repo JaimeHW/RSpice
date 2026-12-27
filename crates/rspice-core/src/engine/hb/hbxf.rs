@@ -48,7 +48,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_hbxf_impl(
             netlist,
             card,
@@ -70,7 +70,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_hbxf_impl(
             netlist,
             card,

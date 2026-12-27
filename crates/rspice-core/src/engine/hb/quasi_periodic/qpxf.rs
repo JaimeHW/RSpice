@@ -30,7 +30,7 @@ impl Engine {
     ) -> Result<QpxfAnalysisResult, SimulationError> {
         check_abort(abort)?;
         request.validate()?;
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let producer = state::Producer::capture(netlist, &engine.config, point.config())?;
         let grid = engine.validate_qpss_operating_point_with_abort(netlist, point, abort)?;
         let output_index = grid

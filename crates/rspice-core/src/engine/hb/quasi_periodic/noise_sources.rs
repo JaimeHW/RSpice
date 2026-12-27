@@ -185,7 +185,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Source>, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let producer = state::Producer::capture(netlist, &engine.config, point.config())?;
         let grid = engine.validate_qpss_operating_point_with_abort(netlist, point, abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;

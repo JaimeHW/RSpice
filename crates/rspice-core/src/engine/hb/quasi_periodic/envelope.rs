@@ -214,7 +214,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<PreparedSpectralEnvelope, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let mut limits = engine.config.resource_limits;
         let grid = Arc::new(config.build_grid(&limits, abort)?);
         let mut circuit = engine.build_circuit_with_abort(netlist, abort)?;
@@ -488,7 +488,7 @@ impl PreparedSpectralEnvelope {
         seed: &PeriodicDcOperatingPointSeed,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Vec<Complex64>>, SimulationError> {
-        seed.validate_for_circuit(&self.circuit)?;
+        let seed = seed.for_circuit(&self.circuit)?;
         let mut guess = vec![vec![Complex64::ZERO; self.grid().len()]; self.carrier_sources.len()];
         let (voltages, currents) = seed.solution().split_at(seed.node_names().len());
         for (names, available, values, offset) in [

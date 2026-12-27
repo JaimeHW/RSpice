@@ -248,7 +248,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<QpnoiseAnalysisResult, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let request = QpnoiseRequest::from_qpnoise_card_with_abort(
             card,
             &engine.config.resource_limits,

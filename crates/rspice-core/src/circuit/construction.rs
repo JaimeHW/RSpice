@@ -102,6 +102,8 @@ impl CircuitData {
             dc_initial_condition_ties: Vec::new(),
             winding_bias_ties: Vec::new(),
             floating_startup_groups: Vec::new(),
+            integral_nodes: Vec::new(),
+            integrals_in_expressions: false,
             compact_model_dc_driven_nodes: HashSet::new(),
             compact_model_read_nodes: HashSet::new(),
             xyce_memristor_operating_point_mode: false,

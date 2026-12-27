@@ -760,7 +760,7 @@ impl Engine {
                  driven steady state; drive that tone with a source and remove OSCTONE=",
             ));
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let producer = state::Producer::capture(netlist, &engine.config, point.config())?;
         let grid = engine.validate_qpss_operating_point_with_abort(netlist, point, abort)?;
         let lattices = resolve_lattices(&request.lattices, &grid)?;

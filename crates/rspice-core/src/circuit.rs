@@ -789,6 +789,12 @@ pub struct CircuitData {
     /// that sum's positions in each of the group's rows, and those that tie
     /// the group's nodes to each other.
     pub(crate) floating_startup_groups: Vec<Vec<NodeId>>,
+    /// The `idt()` integrals of the behavioral sources, each with its
+    /// private node.
+    pub(crate) integral_nodes: Vec<crate::netlist::IntegralNode>,
+    /// Whether the expressions hold those integrals, as a periodic analysis
+    /// builds them, so the circuit has none of those nodes and elements.
+    pub(crate) integrals_in_expressions: bool,
     /// Of [`Self::compact_model_private_nodes`], those whose row some
     /// equation of the owning model can write a Jacobian entry into at DC,
     /// whatever its bias: the model's stamp pattern, not one evaluation.

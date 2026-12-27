@@ -75,7 +75,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_pac_impl(netlist, config, None, abort)
     }
 
@@ -92,7 +92,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         if operating_point.is_event_orbit() {
             return engine.run_event_pac(netlist, config, operating_point, abort);
         }
@@ -117,7 +117,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_pac_impl(
             netlist,
             config,
@@ -137,7 +137,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         if operating_point.is_event_orbit() {
             let pac =
                 engine.run_event_pac(netlist, PacConfig::from(card), operating_point, abort)?;
@@ -167,7 +167,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        self.resolved_for_netlist(netlist).run_pxf_impl(
+        self.resolved_for_periodic(netlist).run_pxf_impl(
             netlist,
             card,
             PacOperatingPoint::HarmonicBalance(operating_point),

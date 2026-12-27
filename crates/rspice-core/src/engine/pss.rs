@@ -1114,6 +1114,38 @@ impl PssDcOperatingPointSeed {
         Ok(())
     }
 
+    /// The seed in the unknowns of `circuit`, or a refusal when it belongs to
+    /// another circuit. An operating point has the private node of every
+    /// `idt()`, at zero; a circuit whose expressions hold those integrals
+    /// starts them from the same zero and has no such unknown.
+    pub(super) fn for_circuit(
+        &self,
+        circuit: &CircuitData,
+    ) -> Result<std::borrow::Cow<'_, Self>, SimulationError> {
+        if !circuit.integrals_in_expressions || circuit.integral_nodes.is_empty() {
+            self.validate_for_circuit(circuit)?;
+            return Ok(std::borrow::Cow::Borrowed(self));
+        }
+        let private: std::collections::HashSet<String> = circuit
+            .integral_nodes
+            .iter()
+            .flat_map(|integral| [&integral.node, &integral.elements[1]])
+            .map(|name| name.to_ascii_uppercase())
+            .collect();
+        let kept = |name: &String| !private.contains(&name.to_ascii_uppercase());
+        let (nodes, branches) = (&self.node_names, &self.branch_names);
+        let seed = Self {
+            node_names: nodes.iter().filter(|name| kept(name)).cloned().collect(),
+            branch_names: branches.iter().filter(|name| kept(name)).cloned().collect(),
+            solution: (nodes.iter().chain(branches).zip(&self.solution))
+                .filter(|(name, _)| kept(name))
+                .map(|(_, &value)| value)
+                .collect(),
+        };
+        seed.validate_for_circuit(circuit)?;
+        Ok(std::borrow::Cow::Owned(seed))
+    }
+
     pub(super) fn validate_for_circuit(
         &self,
         circuit: &CircuitData,
@@ -2080,7 +2112,7 @@ impl Engine {
         config: PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<PssAnalysisResult, SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
                 return engine
@@ -2115,7 +2147,7 @@ impl Engine {
         dc_seed: &PssDcOperatingPointSeed,
         abort: &dyn AbortSignal,
     ) -> Result<PssAnalysisResult, SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
                 return engine
@@ -2144,7 +2176,7 @@ impl Engine {
         config: PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<PssOperatingPoint, SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         config.validate().map_err(PssError::InvalidConfig)?;
         let retained_config = config.clone();
         let producer =
@@ -2192,7 +2224,7 @@ impl Engine {
         dc_seed: &PssDcOperatingPointSeed,
         abort: &dyn AbortSignal,
     ) -> Result<PssOperatingPoint, SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         config.validate().map_err(PssError::InvalidConfig)?;
         let retained_config = config.clone();
         let producer =
@@ -2251,7 +2283,7 @@ impl Engine {
         config: PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<(PssAnalysisResult, PssContinuationState), SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_pss_with_frozen_source_continuation_state_resolved(netlist, config, &[], abort)
     }
 
@@ -2272,7 +2304,7 @@ impl Engine {
         frozen_source_names: &[String],
         abort: &dyn AbortSignal,
     ) -> Result<(PssAnalysisResult, PssContinuationState), SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_pss_with_frozen_source_continuation_state_resolved(
             netlist,
             config,
@@ -2485,7 +2517,7 @@ impl Engine {
                 state.time_origin()
             )));
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         state
             .checkpoint
             .validate_for_with_config(netlist, &engine.config)
@@ -2514,6 +2546,12 @@ impl Engine {
         if !super::pss_event::takes_event_shooting(&circuit) {
             return Ok(PssRoute::Native(Box::new(circuit)));
         }
+        let circuit = if circuit.integrals_in_expressions && !circuit.integral_nodes.is_empty() {
+            self.resolved_for_event_shooting(netlist)
+                .build_time_domain_circuit_with_abort(netlist, abort)?
+        } else {
+            circuit
+        };
         match super::pss_event::admission_refusal(&circuit, config) {
             Some(refusal) => Err(refusal),
             None => Ok(PssRoute::Event(Box::new(circuit))),
@@ -2742,11 +2780,10 @@ impl Engine {
             .set_analysis_step(true, false);
         let initial_solution = match dc_seed {
             Some(seed) => {
-                seed.validate_for_circuit(&circuit)?;
+                let solution = seed.for_circuit(&circuit)?.into_owned().solution;
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                let solution = seed.solution.clone();
                 self.ensure_solved_dc_paths_to_ground(&mut circuit, &mut matrix, &solution)?;
                 solution
             }

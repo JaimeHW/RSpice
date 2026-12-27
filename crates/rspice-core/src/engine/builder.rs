@@ -5262,6 +5262,22 @@ fn add_generated_xspice_auto_bridge_capacitor(
     Ok(())
 }
 
+/// A periodic analysis takes no `idt()` with a reset. The integral jumps at
+/// the reset, which no spectrum holds, and whether anything resets it within
+/// a period, and so whether it repeats, is known only once it is solved.
+fn resetting_integral_refusal(owner: &str) -> SimulationError {
+    crate::engine::UnsupportedCapabilityError::new(
+        "analysis.periodic.integral_reset",
+        format!(
+            "behavioral source '{owner}' calls idt() with a reset argument, and a periodic \
+             analysis cannot follow an integral that is reset. Remove the reset argument, or \
+             run a transient analysis until the circuit has settled"
+        ),
+    )
+    .for_instance(owner.to_owned())
+    .into()
+}
+
 /// Whether an element's IC holds through every operating point, the DC
 /// solves included, not only the transient bias: every IC under Xyce, and a
 /// held state ([`Element::holds_initial_condition`]) in every dialect. A
@@ -7255,6 +7271,9 @@ impl Engine {
             && (request.is_none() || matches!(request, Some(BranchRequest::DcSweep(..)))
                 && built.circuit.resistor_branches.is_empty())
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))
+            // The deck as written has the private nodes.
+            && !(built.circuit.integrals_in_expressions
+                && !built.circuit.integral_nodes.is_empty())
         {
             self.record_built_topology(netlist, &built.circuit);
         }
@@ -7578,6 +7597,14 @@ impl Engine {
         abort.observe_phase(crate::abort_signal::EnginePhase::Preparing {
             devices: flat_elements.len(),
         });
+        circuit.integral_nodes = crate::netlist::integral_nodes(&flat_elements);
+        if self.integrals_in_expressions {
+            if let Some(integral) = circuit.integral_nodes.iter().find(|idt| idt.resets) {
+                return Err(resetting_integral_refusal(&integral.owner));
+            }
+            crate::netlist::integrals_to_expressions(&mut flat_elements, &circuit.integral_nodes);
+            circuit.integrals_in_expressions = true;
+        }
         let requires_statistical_materialization =
             !netlist.spectre_statistics.variations.is_empty();
         let mut effective_model_netlist;

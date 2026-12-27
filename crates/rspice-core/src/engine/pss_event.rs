@@ -1074,7 +1074,7 @@ impl Engine {
         // Forming the orbit again is the PSS's own work: it spends the limits
         // the PSS ran under, not this analysis's, and the engine it keeps for
         // the analyses after this one holds the PSS's limits too.
-        let mut engine = self.resolved_for_netlist(netlist);
+        let mut engine = self.resolved_for_event_shooting(netlist);
         if let Some(limits) = operating_point.producer_limits() {
             engine.config.resource_limits = limits;
         }
@@ -1101,7 +1101,7 @@ impl Engine {
         config
             .validate()
             .map_err(crate::engine::PssError::InvalidConfig)?;
-        let resolved = self.resolved_for_netlist(netlist);
+        let resolved = self.resolved_for_event_shooting(netlist);
         let traversals = {
             use crate::numerics::integration::IntegrationMethod;
             let mut traversal = resolved.config.clone();
@@ -1714,13 +1714,24 @@ impl Certified {
         // unknowns after an omitted digital port. A bridged output has an
         // analog trace and stays visible.
         let kinds = image.circuit.instance_unknown_kinds();
+        // The private node of an `idt()` and the currents of its elements are
+        // no signals of the deck.
+        let private = |name: &str| {
+            image.circuit.integral_nodes.iter().any(|integral| {
+                std::iter::once(&integral.node)
+                    .chain(&integral.elements)
+                    .any(|own| own.eq_ignore_ascii_case(name))
+            })
+        };
         for (index, (name, trace)) in waveform
             .node_names
             .iter()
             .zip(&waveform.voltages)
             .enumerate()
         {
-            if trace.is_empty() && image.circuit.event_only_net_kind(index + 1).is_some() {
+            if private(name)
+                || (trace.is_empty() && image.circuit.event_only_net_kind(index + 1).is_some())
+            {
                 continue;
             }
             if trace.len() != waveform.time.len() {
@@ -1744,7 +1755,7 @@ impl Certified {
             .branch_names
             .iter()
             .zip(&waveform.branch_currents)
-            .filter(|(_, trace)| !trace.is_empty())
+            .filter(|(name, trace)| !trace.is_empty() && !private(name))
             .map(|(name, trace)| (name.clone(), sampled(trace)))
             .unzip();
         result.branch_names = branch_names;

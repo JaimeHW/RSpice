@@ -156,6 +156,12 @@ pub struct Engine {
     /// is set on the private engine copy that runs one control `tran`, so no
     /// other run pays for the report.
     pub(super) final_device_state: Option<FinalDeviceState>,
+    /// Whether the circuits this engine builds hold the integral of an
+    /// `idt()` in the expression that reads it, as they hold an `sdt()`,
+    /// instead of on a private node. [`Self::resolved_for_periodic`] sets
+    /// it, and every engine derived from that one keeps it, so the operating
+    /// points and transients that start a periodic solve have its unknowns.
+    pub(super) integrals_in_expressions: bool,
     /// Where the first plain build of one netlist records its topology while
     /// [`Self::retain_built_topology`]'s guard lives.
     pub(super) retained_topology:
@@ -346,6 +352,7 @@ impl Engine {
             startup_directives: std::sync::Mutex::new(None),
             small_signal_state: None,
             final_device_state: None,
+            integrals_in_expressions: false,
             retained_topology: std::sync::Mutex::new(None),
         }
     }
@@ -840,9 +847,31 @@ impl Engine {
         }
         resolved_engine.small_signal_state = self.small_signal_state.clone();
         resolved_engine.final_device_state = self.final_device_state.clone();
+        resolved_engine.integrals_in_expressions = self.integrals_in_expressions;
         resolved_engine.retained_topology =
             std::sync::Mutex::new(self.built_topology_record(netlist));
         resolved_engine
+    }
+
+    /// [`Self::resolved_for_netlist`] for a periodic analysis.
+    ///
+    /// The integral of an `idt()` is known up to a constant that its start
+    /// gives. A periodic solve keeps that constant only where it knows the
+    /// integral as one, in an expression. On a private node nothing fixes it,
+    /// as nothing fixes the voltage of a capacitor that nothing discharges.
+    pub(super) fn resolved_for_periodic(&self, netlist: &Netlist) -> Self {
+        let mut engine = self.resolved_for_netlist(netlist);
+        engine.integrals_in_expressions = true;
+        engine
+    }
+
+    /// [`Self::resolved_for_netlist`] for event shooting, which carries every
+    /// node voltage from one period to the next and so keeps the integral of
+    /// an `idt()` on its private node.
+    pub(super) fn resolved_for_event_shooting(&self, netlist: &Netlist) -> Self {
+        let mut engine = self.resolved_for_netlist(netlist);
+        engine.integrals_in_expressions = false;
+        engine
     }
 
     /// Table coordinates select physical conditions even for a resolved caller.
@@ -917,6 +946,7 @@ impl Engine {
                 std::sync::Arc::clone(&self.compiler_diagnostics);
             resolved_engine.compiler_diagnostic_handler = self.compiler_diagnostic_handler.clone();
         }
+        resolved_engine.integrals_in_expressions = self.integrals_in_expressions;
         resolved_engine.retained_topology = std::sync::Mutex::new(
             self.retained_topology
                 .lock()

@@ -68,7 +68,7 @@ impl Engine {
         if !request.reference_temperature.is_finite() || request.reference_temperature <= 0.0 {
             return Err(invalid("reference temperature must be finite and positive"));
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.ensure_valid_configuration()?;
         let source_name = engine.validate_noise_figure_source(
             netlist,

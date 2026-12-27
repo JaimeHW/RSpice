@@ -84,7 +84,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         engine.run_periodic_stb(
             netlist,
             config,
@@ -111,7 +111,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let engine = self.resolved_for_periodic(netlist);
         if operating_point.is_event_orbit() {
             return engine.run_event_stb(netlist, config, operating_point, abort);
         }

@@ -12,6 +12,8 @@
 //!   zero initial condition is held through the operating point, so the
 //!   integral is `ic` at DC, `x/(jω)` in AC, and starts from `ic` in transient.
 //!   While `reset` exceeds 0.5 during a transient the capacitor is held at zero.
+//!   A periodic analysis takes the integral back into the expression, as
+//!   `sdt(x)`; see [`integrals_to_expressions`].
 //! - `delay(x,td[,tdmax])` launches `x` into a matched lossless line of delay
 //!   `td`. Its far end is `x(t-td)` with the operating point as the history
 //!   before time zero, `x·e^(-jω·td)` in AC; the line keeps the waveform
@@ -34,6 +36,7 @@ use super::{Element, ElementKind, ParseError, SourceMultiplicity};
 use crate::netlist::expr::DEFAULT_RANDOM_SEED;
 use crate::netlist::lexer::parse_spice_value_complete;
 use crate::netlist::{ElementProvenance, SynthesizedTransferForm};
+use std::collections::{HashMap, HashSet};
 
 /// Impedance of a delay line and of the resistor that matches it at its
 /// source. Its far end is open, so no current flows at DC and the far end is
@@ -215,6 +218,138 @@ fn varies_during_simulation(text: &str) -> bool {
 pub fn ddt_operand_source(inductor: &str) -> Option<String> {
     let (owner, ordinal) = inductor.rsplit_once(".__LDDT")?;
     Some(format!("{owner}.__GDDT{ordinal}"))
+}
+
+/// The private node of one `idt()`, with the elements that integrate on it.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegralNode {
+    /// The behavioral source that made the call.
+    pub owner: String,
+    pub node: String,
+    /// The source of the integrand and the capacitor that integrates it.
+    pub elements: [String; 2],
+    /// Whether the call has a reset argument.
+    pub resets: bool,
+}
+
+/// Every `idt()` that the flattened `elements` hold on a private node, an
+/// inner call before the call that reads it.
+#[doc(hidden)]
+pub fn integral_nodes(elements: &[Element]) -> Vec<IntegralNode> {
+    let mut integrands = HashMap::new();
+    let mut resets = HashSet::new();
+    for element in elements {
+        match (&element.provenance, &element.kind) {
+            (
+                ElementProvenance::GeneratedDynamicStateDerivative {
+                    form: SynthesizedTransferForm::Integral,
+                    ..
+                },
+                _,
+            ) => {
+                if let Some(node) = element.nodes.last() {
+                    integrands.insert(node.to_ascii_uppercase(), element.name.as_str());
+                }
+            }
+            (
+                ElementProvenance::GeneratedDynamicInternalNode {
+                    form: SynthesizedTransferForm::Integral,
+                    node,
+                    ..
+                },
+                ElementKind::BehavioralVoltage { .. },
+            ) => {
+                resets.insert(node.to_ascii_uppercase());
+            }
+            _ => {}
+        }
+    }
+    if integrands.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::with_capacity(integrands.len());
+    for element in elements {
+        if let ElementProvenance::GeneratedDynamicInternalNode {
+            owner,
+            form: SynthesizedTransferForm::Integral,
+            node,
+        } = &element.provenance
+            && matches!(element.kind, ElementKind::Capacitor { .. })
+            && let key = node.to_ascii_uppercase()
+            && let Some(source) = integrands.get(&key)
+        {
+            found.push(IntegralNode {
+                owner: owner.clone(),
+                node: node.clone(),
+                elements: [(*source).to_string(), element.name.clone()],
+                resets: resets.contains(&key),
+            });
+        }
+    }
+    found
+}
+
+/// Take every integral in `integrals`, none of which has a reset, back from
+/// its private node into the expressions that read it, as `sdt(x)`, and
+/// remove the elements that hold it.
+#[doc(hidden)]
+pub fn integrals_to_expressions(elements: &mut Vec<Element>, integrals: &[IntegralNode]) {
+    let held: HashSet<&str> = integrals
+        .iter()
+        .flat_map(|integral| &integral.elements)
+        .map(String::as_str)
+        .collect();
+    let mut integrands = HashMap::with_capacity(integrals.len());
+    elements.retain(|element| {
+        let removed = held.contains(element.name.as_str());
+        if removed && let ElementKind::BehavioralCurrent { expression, .. } = &element.kind {
+            integrands.insert(element.name.clone(), expression.clone());
+        }
+        !removed
+    });
+    let mut by_node = HashMap::with_capacity(integrals.len());
+    for integral in integrals {
+        if let Some(integrand) = integrands.get(&integral.elements[0]) {
+            // An inner integral is in the map before the call that reads it.
+            let call = format!("sdt({})", with_integrals(integrand, &by_node));
+            by_node.insert(integral.node.to_ascii_uppercase(), call);
+        }
+    }
+    for element in elements {
+        if let ElementKind::BehavioralVoltage { expression, .. }
+        | ElementKind::BehavioralCurrent { expression, .. } = &mut element.kind
+        {
+            *expression = with_integrals(expression, &by_node);
+        }
+    }
+}
+
+/// `text` with every `V(node)` of a node in `integrals`, whose names are in
+/// upper case, replaced by the expression given for it.
+fn with_integrals(text: &str, integrals: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, name, next) in identifiers(text) {
+        if start < copied
+            || !name.eq_ignore_ascii_case("V")
+            || text.as_bytes().get(next) != Some(&b'(')
+        {
+            continue;
+        }
+        let Some((nodes, end)) = call_arguments(text, next) else {
+            continue;
+        };
+        if let [node] = nodes.as_slice()
+            && let Some(integral) = integrals.get(&node.to_ascii_uppercase())
+        {
+            out.push_str(&text[copied..start]);
+            out.push_str(integral);
+            copied = end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// Lower every `ddt`, `idt` and `delay` call in a behavioral expression owned

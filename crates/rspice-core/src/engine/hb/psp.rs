@@ -140,7 +140,7 @@ impl Engine {
         point: &HbOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedPsp, SimulationError> {
-        self.resolved_for_netlist(netlist).prepare_psp(
+        self.resolved_for_periodic(netlist).prepare_psp(
             netlist,
             config,
             PacOperatingPoint::HarmonicBalance(point),
@@ -161,7 +161,7 @@ impl Engine {
         noise: bool,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedPsp, SimulationError> {
-        self.resolved_for_netlist(netlist).prepare_psp(
+        self.resolved_for_periodic(netlist).prepare_psp(
             netlist,
             config,
             PacOperatingPoint::Shooting(point),
@@ -179,7 +179,7 @@ impl Engine {
         noise: bool,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedPsp, SimulationError> {
-        self.resolved_for_netlist(netlist).prepare_psp(
+        self.resolved_for_periodic(netlist).prepare_psp(
             netlist,
             config,
             PacOperatingPoint::HarmonicBalance(point),
