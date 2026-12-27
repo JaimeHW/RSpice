@@ -132,6 +132,47 @@ fn negative_capacitance_and_inductance_match_ngspice46_in_ac_and_transient() {
 }
 
 #[test]
+fn a_finite_trapezoidal_conductance_preserves_the_ramp_response() {
+    use rspice_core::NoAbort;
+    use rspice_core::engine::TransientStartupMode;
+
+    // Scale the current and capacitance together. The shunt's time
+    // constant exceeds the 24 s run by at least nine orders of magnitude.
+    let run = |peak, capacitance| {
+        let deck = Netlist::parse(&format!(
+            "capacitor ramp\nI1 0 x PWL(0 0 24 {peak:e})\nC1 x 0 {capacitance:e}\n\
+             R1 x 0 1k\n.ic V(x)=0\n.end",
+        ))
+        .unwrap();
+        let engine = Engine::new(SimulationConfig {
+            integration_method: IntegrationMethod::Trapezoidal,
+            locked_time_grid: Some(std::sync::Arc::new(
+                (0..=12).map(|i| 2.0 * f64::from(i)).collect(),
+            )),
+            max_timestep: 2.0,
+            ..SimulationConfig::default()
+        });
+        let result = engine
+            .run_tran_with_startup_mode_and_abort(
+                &deck,
+                24.0,
+                2.0,
+                TransientStartupMode::Uic,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(engine.convergence_quality().timestep_reductions, 0);
+        result.try_voltage_waveform_named("x").unwrap().to_vec()
+    };
+    let reference = run(1e6, 1e8);
+    let scaled = run(1e306, 1e308);
+    assert_eq!(scaled.len(), reference.len());
+    for (v, expected) in scaled.iter().zip(reference) {
+        assert!((v - expected).abs() < 1e-9, "{v} vs {expected}");
+    }
+}
+
+#[test]
 fn tied_passive_and_diode_terminals_preserve_dc_and_transient_voltages() {
     for dialect in [
         SpiceDialect::BestAvailable,

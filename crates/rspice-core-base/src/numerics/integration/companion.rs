@@ -222,7 +222,12 @@ impl CompanionCoefficients {
     #[inline]
     #[doc(hidden)]
     pub fn capacitor_geq(&self, capacitance: Value, dt: Value) -> Value {
-        self.coeff_g * capacitance / dt
+        let scaled = self.coeff_g * capacitance;
+        if scaled.is_finite() {
+            scaled / dt
+        } else {
+            self.coeff_g * (capacitance / dt)
+        }
     }
 
     /// Calculate equivalent current source for a capacitor
@@ -237,14 +242,36 @@ impl CompanionCoefficients {
         v_n_minus_1: Value,
         i_n: Value,
     ) -> Value {
-        let mut ieq = self.coeff_v_n * capacitance * v_n / dt;
+        let recent = self.coeff_v_n * capacitance * v_n;
+        let mut ieq = recent / dt;
+        let mut in_range = recent.abs() >= Value::MIN_POSITIVE || v_n == 0.0 || capacitance == 0.0;
         if self.needs_two_history {
-            ieq += self.coeff_v_n_minus_1 * capacitance * v_n_minus_1 / dt;
+            let older = self.coeff_v_n_minus_1 * capacitance * v_n_minus_1;
+            ieq += older / dt;
+            in_range &=
+                older.abs() >= Value::MIN_POSITIVE || v_n_minus_1 == 0.0 || capacitance == 0.0;
         }
         if self.coeff_i_n != 0.0 {
             ieq += self.coeff_i_n * i_n;
         }
-        ieq
+        if in_range && ieq.is_finite() {
+            return ieq;
+        }
+        let older = if self.needs_two_history {
+            v_n_minus_1
+        } else {
+            0.0
+        };
+        let previous = if self.coeff_i_n != 0.0 { i_n } else { 0.0 };
+        scaled_companion(
+            [
+                [self.coeff_v_n, capacitance, v_n],
+                [self.coeff_v_n_minus_1, capacitance, older],
+                [self.coeff_i_n, dt, previous],
+            ],
+            dt,
+            ieq,
+        )
     }
 
     /// Evaluate capacitor current from voltage differences before timestep
@@ -264,25 +291,49 @@ impl CompanionCoefficients {
         if self.needs_two_history {
             difference += self.coeff_v_n_minus_1 * (voltage_prev - voltage_prev_prev);
         }
-        let scale = capacitance / dt;
-        let mut current = if capacitance == 0.0 || difference == 0.0 {
+        let prior = if self.coeff_i_n == 0.0 {
             0.0
-        } else if scale.is_finite() && scale != 0.0 {
-            scale * difference
         } else {
-            capacitance * (difference / dt)
+            self.coeff_i_n * current_prev
         };
-        if self.coeff_i_n != 0.0 {
-            current -= self.coeff_i_n * current_prev;
+        if difference == 0.0 || capacitance == 0.0 {
+            return 0.0 - prior;
         }
-        current
+        let scale = capacitance / dt;
+        let current = scale * difference - prior;
+        if current.is_finite() && scale.abs() >= Value::MIN_POSITIVE {
+            return current;
+        }
+        // Opposite finite endpoints can overflow their difference and
+        // derivative and history terms can cancel outside binary64 range.
+        let (weight, older) = if self.needs_two_history {
+            (self.coeff_v_n_minus_1, voltage_prev_prev)
+        } else {
+            (0.0, 0.0)
+        };
+        let previous = if self.coeff_i_n != 0.0 {
+            current_prev
+        } else {
+            0.0
+        };
+        scaled_companion(
+            [
+                [self.coeff_g, capacitance, voltage],
+                [-self.coeff_g, capacitance, voltage_prev],
+                [weight, capacitance, voltage_prev],
+                [-weight, capacitance, older],
+                [-self.coeff_i_n, dt, previous],
+            ],
+            dt,
+            current,
+        )
     }
 
     /// Calculate equivalent resistance for an inductor
     #[inline]
     #[doc(hidden)]
     pub fn inductor_req(&self, inductance: Value, dt: Value) -> Value {
-        self.coeff_g * inductance / dt
+        self.capacitor_geq(inductance, dt)
     }
 
     /// Evaluate the linear flux derivative from current differences before
@@ -300,41 +351,14 @@ impl CompanionCoefficients {
         current_prev: Value,
         current_prev_prev: Value,
     ) -> Value {
-        let derivative = self.capacitor_current(
+        self.capacitor_current(
             inductance,
             dt,
             current,
             current_prev,
             current_prev_prev,
             0.0,
-        );
-        if derivative.is_finite() {
-            return derivative;
-        }
-        // Opposite finite currents can overflow their difference even when
-        // the final flux derivative fits. Keep that cold path scaled.
-        use rspice_veriloga_runtime::arithmetic::ScaledValue as Scaled;
-        let difference = |a, b| {
-            Scaled::product_sum(
-                Scaled::new(a),
-                Scaled::new(1.0),
-                Scaled::new(b),
-                Scaled::new(-1.0),
-            )
-        };
-        let mut derivative = difference(current, current_prev).multiply(Scaled::new(self.coeff_g));
-        if self.needs_two_history {
-            derivative = Scaled::product_sum(
-                derivative,
-                Scaled::new(1.0),
-                difference(current_prev, current_prev_prev),
-                Scaled::new(self.coeff_v_n_minus_1),
-            );
-        }
-        derivative
-            .multiply(Scaled::new(inductance))
-            .divide(Scaled::new(dt))
-            .binary64()
+        )
     }
 
     /// Calculate the equivalent voltage-source magnitude for an inductor.
@@ -368,15 +392,20 @@ impl CompanionCoefficients {
         i_n_minus_1: Value,
         v_n: Value,
     ) -> Value {
-        let mut veq = self.coeff_v_n * inductance * i_n / dt;
-        if self.needs_two_history {
-            veq += self.coeff_v_n_minus_1 * inductance * i_n_minus_1 / dt;
-        }
-        if self.coeff_i_n != 0.0 {
-            veq += self.coeff_i_n * v_n;
-        }
-        veq
+        self.capacitor_ieq(inductance, dt, i_n, i_n_minus_1, v_n)
     }
+}
+
+/// Retain the exponents and signs through the whole history sum and timestep
+/// division. A legitimately out-of-range result remains non-finite.
+#[cold]
+fn scaled_companion<const N: usize>(terms: [[Value; 3]; N], dt: Value, fallback: Value) -> Value {
+    use rspice_veriloga_runtime::arithmetic::ScaledValue as Scaled;
+    Scaled::sum_triple_products_ratio(
+        terms.into_iter().map(|term| term.map(Scaled::new)),
+        [[dt, 1.0, 1.0].map(Scaled::new)].into_iter(),
+    )
+    .map_or(fallback, Scaled::binary64)
 }
 
 /// Decode an authored integration-method spelling.
@@ -474,6 +503,33 @@ mod companion_coefficients_tests {
                 .capacitor_current(1e200, 1e-200, 1.0, 1.0, 1.0, 0.125),
             -0.125
         );
+    }
+
+    #[test]
+    fn charge_and_flux_keep_the_scale_of_the_complete_history() {
+        let high = 2.0_f64.powi(1023);
+        let low = 2.0_f64.powi(-900);
+        let be = CompanionCoefficients::backward_euler();
+        let trap = CompanionCoefficients::trapezoidal();
+        let gear = CompanionCoefficients::gear2();
+        assert_eq!(
+            be.capacitor_current(0.25, 1.0, high, -high, -high, 0.0),
+            0.5 * high
+        );
+        assert_eq!(trap.capacitor_current(1.0, 1.0, high, 0.0, 0.0, high), high);
+        assert_eq!(trap.capacitor_geq(high, 2.0), high);
+        assert_eq!(trap.inductor_req(high, 2.0), high);
+        assert!(!trap.capacitor_geq(high, 1.0).is_finite());
+        // Gear weights have opposite signs. Neither a rounded difference
+        // nor the individual history products need fit before division.
+        assert_eq!(gear.capacitor_ieq(high, 2.0, 1.0, 1.0, 0.0), 0.75 * high);
+        assert_eq!(gear.inductor_veq(high, 2.0, 1.0, 1.0, 0.0), 0.75 * high);
+        assert_eq!(
+            gear.capacitor_current(0.25, 2.0, high, -high, high, 0.0),
+            0.5 * high
+        );
+        assert_eq!(be.capacitor_ieq(low, low, low, 0.0, 0.0), low);
+        assert_eq!(be.inductor_veq(low, low, low, 0.0, 0.0), low);
     }
 
     #[test]
