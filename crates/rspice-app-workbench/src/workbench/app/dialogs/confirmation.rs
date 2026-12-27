@@ -17,6 +17,7 @@ use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::lifecycle::project_lifecycle::{
     ProjectCloseDestination, ProjectDocumentId, RevertReviewToken,
 };
+use rspice_app_state::workbench::app_state::model::Model;
 
 /// The project's side of the confirmations: what the host does once a
 /// question is answered.
@@ -126,8 +127,20 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
     };
     let pending = app.workbench().confirmation_dialog.pending_action;
     let verb = pending.map_or("Save", |action| action.save_verb());
+    // Exiting ends the simulation too, so one question covers both.
+    let sentence = match (pending, running_simulation(app.model())) {
+        (Some(ConfirmationAction::Exit | ConfirmationAction::StopAndExit), Some(run)) => {
+            let run = format!("{run} is running. It stops first, and its results so far are kept.");
+            if pending == Some(ConfirmationAction::Exit) {
+                format!("{consequence} {run}")
+            } else {
+                run
+            }
+        }
+        _ => consequence.to_owned(),
+    };
     let dialog = Dialog::new(&title, verb)
-        .description(consequence)
+        .description(sentence.as_str())
         .size(DialogSize::Confirmation);
     // A pack holds the project as saved: it offers only to save and go on, or to stay.
     let dialog = if pending.is_none_or(|action| action.offers_discard()) {
@@ -141,7 +154,7 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
     };
     let choice = dialog
         .ghost("Cancel")
-        .show(ctx, |ui| prompt_sentence(ui, None, consequence));
+        .show(ctx, |ui| prompt_sentence(ui, None, &sentence));
 
     let response = match choice {
         DialogChoice::Primary => Some(ConfirmationResponse::Yes),
@@ -153,6 +166,22 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
         app.workbench_mut().confirmation_dialog.review_hint = None;
         app.answer_confirmation(r);
     }
+}
+
+/// The simulation running now, as a sentence names it: "Run 12".
+pub fn running_simulation(model: &Model) -> Option<String> {
+    let execution = &model.simulation.execution;
+    if !execution.has_active_execution() {
+        return None;
+    }
+    let run = execution.active_execution.and_then(|identity| {
+        let mut runs = model.simulation.retained.runs.iter();
+        runs.find(|run| run.execution_identity() == Some(identity))
+    });
+    Some(run.map_or_else(
+        || "A simulation".to_owned(),
+        |run| format!("Run {}", run.id),
+    ))
 }
 
 fn render_project_review_dialog(app: &mut impl ConfirmationHost, ctx: &Context) {

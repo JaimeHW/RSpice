@@ -115,7 +115,8 @@ fn require_save_confirmation_if_dirty(state: &mut AppState, action: Confirmation
 }
 
 fn request_exit(state: &mut AppState) {
-    if state.wait_for_deck_save() {
+    // An exit already answered is waiting for the simulation to stop.
+    if state.shell.exit_once_run_stops || state.wait_for_deck_save() {
         return;
     }
     // A save copying its results to another volume asks whether to wait for it first.
@@ -136,7 +137,14 @@ fn request_exit(state: &mut AppState) {
             .confirmation_dialog
             .show(ConfirmationAction::Exit);
     } else if !require_save_confirmation_if_dirty(state, ConfirmationAction::Exit) {
-        state.shell.exit_requested = true;
+        if state.model.simulation.execution.has_active_execution() {
+            state
+                .workbench
+                .confirmation_dialog
+                .show(ConfirmationAction::StopAndExit);
+        } else {
+            state.shell.exit_requested = true;
+        }
     }
 }
 

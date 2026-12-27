@@ -21,6 +21,9 @@ pub(crate) struct ShellState {
     /// up, so it goes through instead of asking again. Taken back when that
     /// close is called off; what it gave up goes once RSpice really closes.
     pub(crate) exit_answered: bool,
+    /// The exit was answered while a simulation ran: RSpice stops it and
+    /// exits once it has ended and its results so far are kept.
+    pub(crate) exit_once_run_stops: bool,
     /// Quitting asks whether to wait for the save copying its results to
     /// another volume, or to quit without saving.
     pub(crate) quit_while_saving: bool,

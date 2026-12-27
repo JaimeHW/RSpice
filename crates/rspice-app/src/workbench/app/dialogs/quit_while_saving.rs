@@ -31,6 +31,7 @@ impl AppState {
 
 impl RSpiceApp {
     pub(in crate::workbench) fn render_quit_while_saving_dialog(&mut self, ctx: &Context) {
+        self.render_exit_once_run_stops_dialog(ctx);
         // Closing that waits for the session's results asks in the same place.
         if self.state.shell.closing_for_session_results {
             self.render_close_while_keeping_results_dialog(ctx);

@@ -692,6 +692,67 @@ fn finished_run() -> rspice_app_state::state::SimulationRun {
     run
 }
 
+/// Exiting while a simulation runs asks once, unsaved work or not: it names
+/// the run, stops it, and closes when the run has ended.
+#[test]
+fn an_exit_during_a_simulation_asks_once_and_waits_for_it_to_stop() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+    use rspice_app_workbench::workbench::app::dialogs::confirmation_state::{
+        ConfirmationAction, ConfirmationResponse,
+    };
+
+    let folder = unique_temp_dir("exit-during-run");
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.save_project_to_path(&folder.join(PROJECT)));
+    let ctx = offscreen();
+    for (unsaved, asks, answer) in [
+        (
+            false,
+            ConfirmationAction::StopAndExit,
+            ConfirmationResponse::Yes,
+        ),
+        (true, ConfirmationAction::Exit, ConfirmationResponse::No),
+    ] {
+        if unsaved {
+            edit(&mut app, 3);
+        }
+        let run = app.state.model.simulation.start_run();
+        run.mark_running().expect("the run starts");
+        let named = format!("Run {} is running", run.id);
+        let identity = run.execution_identity();
+        app.state.model.simulation.execution.active_execution = identity;
+
+        app.execute_command_key(ShellCommand::Exit.key());
+        assert_eq!(
+            app.state.workbench.confirmation_dialog.pending_action,
+            Some(asks)
+        );
+        let shown = paint_until(&ctx, &mut app, |text| text.contains(&named));
+        drop(shown);
+        app.handle_confirmation_response(ConfirmationResponse::Cancel);
+        assert!(app.state.model.simulation.can_request_abort_active_run());
+
+        app.execute_command_key(ShellCommand::Exit.key());
+        app.handle_confirmation_response(answer);
+        app.exit_once_the_run_has_stopped(&ctx);
+        assert_eq!(
+            app.state.model.simulation.execution.abort_request, identity,
+            "the run is asked to stop"
+        );
+        assert!(!app.state.shell.exit_requested, "RSpice waits for it");
+        let waiting = paint_until(&ctx, &mut app, |text| text.contains("Stopping Run"));
+        app_frame(&ctx, &mut app, click_on(&waiting, "Keep RSpice open"));
+        assert!(!app.state.shell.exit_once_run_stops);
+
+        app.execute_command_key(ShellCommand::Exit.key());
+        app.handle_confirmation_response(answer);
+        app.state.model.simulation.execution.active_execution = None;
+        app.exit_once_the_run_has_stopped(&ctx);
+        assert!(app.state.shell.exit_requested, "the run has ended");
+        app.state.shell.exit_requested = false;
+    }
+}
+
 /// A save of the project removes the autosave this session wrote; closing
 /// the project after giving up its changes does too.
 #[test]

@@ -44,6 +44,9 @@ impl RSpiceApp {
 
         match response {
             ConfirmationResponse::Cancel => {}
+            ConfirmationResponse::Yes if pending == Some(ConfirmationAction::StopAndExit) => {
+                self.execute_pending_action(ConfirmationAction::StopAndExit, None, None, None);
+            }
             // A pack holds the project as saved: it never goes on unsaved.
             ConfirmationResponse::No if pending.is_some_and(|action| !action.offers_discard()) => {}
             ConfirmationResponse::No => {
@@ -273,8 +276,11 @@ impl RSpiceApp {
             }
             // The frame update closes the window. What was given up goes only
             // once RSpice really closes, since the close can still be called off.
-            ConfirmationAction::Exit => {
-                self.state.shell.exit_requested = true;
+            // A simulation is stopped first, so that what it has is kept.
+            ConfirmationAction::Exit | ConfirmationAction::StopAndExit => {
+                let running = self.state.model.simulation.execution.has_active_execution();
+                self.state.shell.exit_once_run_stops = running;
+                self.state.shell.exit_requested = !running;
             }
             // The browser never asks: it packs nothing, having no results folder.
             ConfirmationAction::PackWithResults => {

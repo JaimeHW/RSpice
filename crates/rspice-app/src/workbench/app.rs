@@ -607,6 +607,7 @@ impl RSpiceApp {
         );
         self.simulation_controller
             .update(&mut self.state, self.export_workflow_io.as_ref());
+        self.exit_once_the_run_has_stopped(ctx);
         // A finished run, a selected run or a limit edited by any route is
         // judged here, once, before anything reads the yield.
         let model = &mut self.state.model;

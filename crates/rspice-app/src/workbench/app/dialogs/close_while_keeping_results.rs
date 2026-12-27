@@ -10,12 +10,13 @@ use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_services::io::result_segments::{self, SessionResultsAtClose};
-#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::theme::{self, FontWeight};
-#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::tokens::{self, Tokens};
-#[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::ui::widgets::{Dialog, DialogChoice, DialogSize};
+use rspice_app_workbench::workbench::app::dialogs::confirmation::running_simulation;
+use rspice_app_workbench::workbench::app::dialogs::confirmation_state::{
+    ConfirmationAction, ConfirmationResponse,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AppState {
@@ -46,6 +47,71 @@ impl AppState {
 }
 
 impl RSpiceApp {
+    /// Stop the simulation the reader exits over, and exit once it has ended with its results so
+    /// far kept in its run, which the exit then writes to the project file. One that ends while
+    /// the question is open leaves nothing to ask.
+    pub(crate) fn exit_once_the_run_has_stopped(&mut self, ctx: &Context) {
+        let running = self.state.model.simulation.execution.has_active_execution();
+        let asked = &self.state.workbench.confirmation_dialog;
+        if asked.visible && asked.pending_action == Some(ConfirmationAction::StopAndExit) {
+            if !running {
+                self.handle_confirmation_response(ConfirmationResponse::Yes);
+            }
+            return;
+        }
+        if !self.state.shell.exit_once_run_stops {
+            return;
+        }
+        if !running {
+            self.state.shell.exit_once_run_stops = false;
+            self.state.shell.exit_requested = true;
+            return;
+        }
+        let simulation = &mut self.state.model.simulation;
+        simulation.execution.trigger_simulation = false;
+        if simulation.can_request_abort_active_run()
+            && let Err(error) = simulation.request_abort_active_run()
+        {
+            self.state.shell.exit_once_run_stops = false;
+            self.state
+                .prompt(format!("The run was not stopped: {error}."));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// What RSpice waits for while it stops the simulation it exits over, and the way to stay.
+    pub(in crate::workbench) fn render_exit_once_run_stops_dialog(&mut self, ctx: &Context) {
+        if !self.state.shell.exit_once_run_stops {
+            return;
+        }
+        let Some(run) = running_simulation(&self.state.model) else {
+            return;
+        };
+        let title = format!("Stopping {}", run.replacen("A sim", "a sim", 1));
+        let sentence = "RSpice exits once the simulation has stopped and its results so far are \
+                        kept.";
+        let choice = Dialog::new(&title, "Keep RSpice open")
+            .description(sentence)
+            .size(DialogSize::Confirmation)
+            .show(ctx, |ui| {
+                let t = Tokens::get(ui.ctx());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(sentence)
+                            .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                            .color(t.color.text),
+                    )
+                    .wrap(),
+                );
+            });
+        if matches!(
+            choice,
+            DialogChoice::Primary | DialogChoice::Ghost | DialogChoice::Cancelled
+        ) {
+            self.state.shell.exit_once_run_stops = false;
+        }
+    }
+
     /// Close once the session's results are kept, and keep frames coming until then.
     pub(in crate::workbench) fn close_once_session_results_are_kept(&mut self, ctx: &Context) {
         #[cfg(not(target_arch = "wasm32"))]

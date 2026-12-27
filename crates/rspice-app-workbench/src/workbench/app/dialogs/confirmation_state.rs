@@ -25,6 +25,9 @@ pub enum ConfirmationAction {
     OpenRecent,
     /// Close the application
     Exit,
+    /// Close the application, with nothing to save, while a simulation runs:
+    /// the question is whether to stop it.
+    StopAndExit,
     /// Pack the project with its results: a pack holds the project as saved, so its changes are
     /// saved first.
     PackWithResults,
@@ -48,6 +51,7 @@ impl ConfirmationAction {
                 "Save changes to the current design?".to_owned()
             }
             ConfirmationAction::Exit => "Save changes before exiting?".to_owned(),
+            ConfirmationAction::StopAndExit => "Stop the simulation and exit?".to_owned(),
             ConfirmationAction::PackWithResults => {
                 if project.is_empty() {
                     "Save changes and pack this project?".to_owned()
@@ -58,10 +62,11 @@ impl ConfirmationAction {
         }
     }
 
-    /// The verb that saves and goes on.
+    /// The verb that saves and goes on, or goes on where nothing is unsaved.
     pub fn save_verb(&self) -> &'static str {
         match self {
             ConfirmationAction::PackWithResults => "Save and pack",
+            ConfirmationAction::StopAndExit => "Stop and exit",
             ConfirmationAction::ProjectNew
             | ConfirmationAction::ProjectOpen
             | ConfirmationAction::CloseProject(_)
@@ -74,7 +79,10 @@ impl ConfirmationAction {
     /// Whether the prompt offers to go on without saving. A pack holds the project as saved, so
     /// packing without saving would leave the changes out of it.
     pub fn offers_discard(&self) -> bool {
-        !matches!(self, ConfirmationAction::PackWithResults)
+        !matches!(
+            self,
+            ConfirmationAction::PackWithResults | ConfirmationAction::StopAndExit
+        )
     }
 
     /// The one sentence under the question: what "Don't save" gives up.
@@ -88,6 +96,9 @@ impl ConfirmationAction {
             | ConfirmationAction::OpenRecent => "Your changes will be lost if you don't save them.",
             ConfirmationAction::PackWithResults => {
                 "A pack holds the project as saved, so its changes are saved first."
+            }
+            ConfirmationAction::StopAndExit => {
+                "The simulation that is running stops first, and its results so far are kept."
             }
         }
     }
