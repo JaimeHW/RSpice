@@ -1937,6 +1937,9 @@ pub fn ledger_counts(rows: &[Row]) -> String {
 }
 
 #[cfg(test)]
+mod c8_faults;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
