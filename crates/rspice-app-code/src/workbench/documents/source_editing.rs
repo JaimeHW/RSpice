@@ -46,8 +46,8 @@ pub use page::{
 pub use source_files::{beside_root, from_root_folder};
 pub use source_files::{
     commit_source_file_dialog, open_source_file_dialog, open_source_file_dialog_in_bundle,
-    source_bundle_contains_document, source_bundle_document_is_editable_in,
-    source_document_is_editable, source_file_mutation_block_reason,
+    read_only_reason, source_bundle_contains_document, source_bundle_document_is_editable_in,
+    source_bundle_takes_typing, source_document_is_editable, source_file_mutation_block_reason,
     source_file_mutation_block_reason_in, veriloga_include_hosts,
 };
 pub(crate) use source_navigation::{

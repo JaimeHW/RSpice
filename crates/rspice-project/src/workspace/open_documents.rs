@@ -135,9 +135,14 @@ impl ProjectWorkspace {
     /// Whether the active document was opened as a read-only hierarchy
     /// reference.
     pub fn active_read_only_reference(&self) -> bool {
+        self.is_read_only_reference(&self.active_view)
+    }
+
+    /// Whether `view` is open as a read-only hierarchy reference.
+    pub fn is_read_only_reference(&self, view: &CellViewRef) -> bool {
         self.open_views
             .iter()
-            .find(|open| open.reference == self.active_view)
+            .find(|open| open.reference == *view)
             .is_some_and(|open| open.read_only_reference)
     }
 

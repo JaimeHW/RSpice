@@ -448,6 +448,7 @@ pub(crate) fn replace_selected_veriloga_file_in(
             "The active Verilog-A source changed before this edit could be committed.".to_owned(),
         );
     }
+    refuse_read_only(model, current.bundle())?;
     let changed = model
         .workspace
         .content
@@ -458,6 +459,13 @@ pub(crate) fn replace_selected_veriloga_file_in(
         invalidate_veriloga_evidence_in(model, code, current.bundle().id());
     }
     Ok(changed)
+}
+
+/// Refuse an edit of `bundle` where its cell views are read-only.
+fn refuse_read_only(model: &Model, bundle: &ProjectSourceBundle) -> Result<(), String> {
+    super::source_files::read_only_reason(model, bundle).map_or(Ok(()), |reason| {
+        Err(crate::workbench::MessageCatalog::new(Default::default()).text(reason))
+    })
 }
 
 /// Ask for a compile of the module in front of the reader.
@@ -509,6 +517,7 @@ pub fn write_veriloga_build_profile(
                         .to_owned(),
                 );
             }
+            refuse_read_only(model, expected.bundle())?;
             add_build_profile_document(model, code, expected, profile).map(|_| true)
         }
     }

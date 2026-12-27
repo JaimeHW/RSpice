@@ -601,6 +601,14 @@ fn source_editor(
         editable,
     );
     super::netlist::publish_source_editor(ui.ctx(), cx.wb, editor);
+    // A source whose cell is read-only is read here as its drawings are; the
+    // banner over the page says why.
+    let writable = editable
+        && crate::workbench::documents::source_editing::source_bundle_takes_typing(
+            cx.model,
+            cx.platform,
+            selected.bundle(),
+        );
     // What an include in this file may name: the bundle's other sources.
     let include_files = selected
         .bundle()
@@ -670,7 +678,7 @@ fn source_editor(
                 editor_language,
                 diagnostics.map_or(EditorFindings::Outdated, EditorFindings::Current),
                 Some(active_path),
-                editable,
+                writable,
                 messages,
                 crate::workbench::documents::source_editing::VerilogASourceContext {
                     include_files: &include_files,
@@ -679,7 +687,7 @@ fn source_editor(
                     crosses_files,
                 },
             );
-            if editable && interaction.changed {
+            if writable && interaction.changed {
                 match crate::workbench::documents::source_editing::replace_selected_veriloga_file(
                     &mut SourceFeature::workspace_parts(cx),
                     selected,
@@ -754,7 +762,7 @@ fn source_editor(
             search,
         );
     }
-    if let Some(step) = interaction.unanswered_history {
+    if writable && let Some(step) = interaction.unanswered_history {
         match cx.state.source_editing.source_edit_history.step_in(
             cx.model,
             bundle_id,
@@ -914,6 +922,18 @@ fn interface_strip(
                 },
             )
         }
+    };
+    // A read-only cell is told what is wrong, and offered nothing that would
+    // write it.
+    let action = match action {
+        StripAction::CompileInstead(_)
+        | StripAction::UpdateSymbol
+        | StripAction::UpdateInstances
+            if cx.model.view_read_only_cause(reference).is_some() =>
+        {
+            StripAction::None
+        }
+        action => action,
     };
     let (strip, response) = ui.allocate_exact_size(
         Vec2::new(

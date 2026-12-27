@@ -8,6 +8,7 @@ use crate::diagnostics::{LogSeverity, LogSource};
 use crate::state::{ProjectSourceBundle, ProjectSourceFile};
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_services::workbench::slots::platform::PlatformState;
+use rspice_app_state::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use rspice_app_state::workbench::app_state::model::Model;
 
 use super::SourceEditingState;
@@ -30,24 +31,67 @@ pub fn source_file_mutation_block_reason_in(
     platform: &PlatformState,
     messages: MessageCatalog,
 ) -> Option<String> {
-    block_reason(model, code, platform).map(|reason| messages.text(reason))
+    block_reason(
+        model,
+        code,
+        platform,
+        model.workspace.active_source_bundle(),
+    )
+    .map(|reason| messages.text(reason))
 }
 
-/// Why no source file can change now, if one cannot.
+/// Why no file of `bundle` can change now, if none can.
 fn block_reason(
     model: &Model,
     code: &SourceEditingState,
     platform: &PlatformState,
+    bundle: Option<&ProjectSourceBundle>,
+) -> Option<MessageId> {
+    standing_block_reason(model, platform, bundle).or_else(|| {
+        super::front_veriloga_module(model)
+            .is_some_and(|key| code.veriloga.compiles.compiling(&key))
+            .then_some(MessageId::SourceWaitsForCompile)
+    })
+}
+
+/// Why no file of `bundle` can change whatever runs: no project is open, or
+/// the source is read-only.
+fn standing_block_reason(
+    model: &Model,
+    platform: &PlatformState,
+    bundle: Option<&ProjectSourceBundle>,
 ) -> Option<MessageId> {
     if !platform.project_lifecycle.is_open() {
         Some(MessageId::SourceNeedsProject)
     } else if model.safe_mode.project_read_only() {
         Some(MessageId::SourceProjectReadOnly)
     } else {
-        super::front_veriloga_module(model)
-            .is_some_and(|key| code.veriloga.compiles.compiling(&key))
-            .then_some(MessageId::SourceWaitsForCompile)
+        bundle.and_then(|bundle| read_only_reason(model, bundle))
     }
+}
+
+/// Why `bundle` takes no edit, if it takes none: a view that compiles it is
+/// read-only, for the reason its drawings would be.
+pub fn read_only_reason(model: &Model, bundle: &ProjectSourceBundle) -> Option<MessageId> {
+    bundle
+        .cell_views()
+        .find_map(|view| model.view_read_only_cause(view))
+        .map(|cause| match cause {
+            ReadOnlyCause::Project => MessageId::SourceProjectReadOnly,
+            ReadOnlyCause::HierarchyReference => MessageId::SourceReadOnlyReference,
+            ReadOnlyCause::LockedElsewhere => MessageId::SourceLockedElsewhere,
+            ReadOnlyCause::ReadOnlyLibrary => MessageId::SourceLibraryReadOnly,
+        })
+}
+
+/// Whether the editor of `bundle` takes typing. It does while a compile
+/// runs: the compile keeps the text it started from.
+pub fn source_bundle_takes_typing(
+    model: &Model,
+    platform: &PlatformState,
+    bundle: &ProjectSourceBundle,
+) -> bool {
+    standing_block_reason(model, platform, Some(bundle)).is_none()
 }
 
 /// Resolve edit authority from persisted document ownership and semantic
@@ -78,7 +122,12 @@ pub fn source_bundle_document_is_editable_in(
     bundle_id: crate::state::ProjectSourceId,
     logical_path: &str,
 ) -> bool {
-    if block_reason(model, code, platform).is_some() {
+    let bundle = model
+        .workspace
+        .content
+        .project_sources
+        .get_bundle(bundle_id);
+    if block_reason(model, code, platform, bundle).is_some() {
         return false;
     }
     source_bundle_contains_document_in(model, platform, bundle_id, logical_path)
@@ -491,6 +540,64 @@ mod tests {
             String::new(),
         );
         assert!(!editable(&harness, &verilog_root));
+    }
+
+    /// The source of a cell of a read-only library, or of one open as a
+    /// read-only reference, takes no typing and no edit, as its drawings
+    /// take none.
+    #[test]
+    fn the_source_of_a_read_only_cell_is_read_only() {
+        let mut harness = veriloga_view_app();
+        harness.open_project_session();
+        let selected = crate::workbench::documents::source_editing::selected_veriloga_source_in(
+            &harness.model,
+        )
+        .expect("the open source");
+        let root = selected.document().logical_path().to_owned();
+        let type_a_line = |harness: &mut SourceHarness| {
+            crate::workbench::documents::source_editing::veriloga::replace_selected_veriloga_file_in(
+                &mut harness.model,
+                &mut harness.state.source_editing,
+                &selected,
+                &root,
+                format!("{}// typed\n", selected.document().content()),
+            )
+        };
+        let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);
+        let read_only = |harness: &mut SourceHarness, reason: MessageId| {
+            assert!(!source_bundle_takes_typing(
+                &harness.model,
+                &harness.platform,
+                selected.bundle()
+            ));
+            assert!(!source_document_is_editable(
+                &harness.model,
+                &harness.state.source_editing,
+                &harness.platform,
+                &root
+            ));
+            assert_eq!(type_a_line(harness), Err(messages.text(reason)));
+        };
+        let set_library = |harness: &mut SourceHarness, read_only: bool| {
+            harness
+                .model
+                .library_manager
+                .get_library_mut("behavioral")
+                .expect("the library")
+                .read_only = read_only;
+        };
+        set_library(&mut harness, true);
+        read_only(&mut harness, MessageId::SourceLibraryReadOnly);
+        set_library(&mut harness, false);
+        let content = &mut harness.model.workspace.content;
+        content.set_active_read_only_reference(true);
+        read_only(&mut harness, MessageId::SourceReadOnlyReference);
+        harness
+            .model
+            .workspace
+            .content
+            .set_active_read_only_reference(false);
+        assert_eq!(type_a_line(&mut harness), Ok(true));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

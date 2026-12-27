@@ -24,6 +24,7 @@ use super::diagnostic_store::{
 };
 use super::model::Model;
 use crate::state::{CellViewRef, ViewType};
+use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 
 /// The producer every record about a stored waiver carries.
 const WAIVER_PRODUCER: &str = "rspice.design.waivers";
@@ -361,22 +362,25 @@ impl Model {
     /// The one answer to it: the page offers Waive and Remove by it, and
     /// [`Self::edit_held_waivers`] edits by it, so a verb is never offered
     /// that the edit then refuses. A waiver is an edit of the document that
-    /// stores it, so that document has to be one the workbench edits: the
-    /// view in front of the reader, or a schematic the project holds open. A
-    /// library the project borrows read-only is never edited from here.
+    /// stores it, so it is refused wherever any other edit of that document
+    /// is, and the document has to be one the workbench edits: the view in
+    /// front of the reader, or a schematic the project holds open.
     pub fn waiver_edit_refusal(&self, cell_view: &CellViewRef) -> Option<String> {
-        if self.safe_mode.project_read_only() {
-            return Some("The project is read-only".to_owned());
-        }
-        let borrowed = self
-            .library_manager
-            .catalog()
-            .libraries_by_key()
-            .any(|(_, library)| {
-                library.read_only && library.name.eq_ignore_ascii_case(&cell_view.library)
+        if let Some(cause) = self.view_read_only_cause(cell_view) {
+            let view = cell_view.display_path();
+            return Some(match cause {
+                ReadOnlyCause::Project => "The project is read-only".to_owned(),
+                ReadOnlyCause::HierarchyReference => {
+                    format!("{view} is open as a read-only reference")
+                }
+                ReadOnlyCause::LockedElsewhere => {
+                    self.view_locked_elsewhere(cell_view).map_or_else(
+                        || format!("{view} is being edited elsewhere"),
+                        |lock| format!("{view} is being edited by {}", lock.holder()),
+                    )
+                }
+                ReadOnlyCause::ReadOnlyLibrary => format!("{} is read-only", cell_view.library),
             });
-        if borrowed {
-            return Some(format!("{} is read-only", cell_view.library));
         }
         let key = cell_view.key();
         let active = self
@@ -408,6 +412,9 @@ impl Model {
         cell_view: &CellViewRef,
         edit: StoredWaiverEdit,
     ) -> Result<Option<StoredWaiverEdit>, String> {
+        if *cell_view != self.workspace.content.active_view {
+            self.read_lock(cell_view);
+        }
         if let Some(refusal) = self.waiver_edit_refusal(cell_view) {
             return Err(format!("{refusal}."));
         }

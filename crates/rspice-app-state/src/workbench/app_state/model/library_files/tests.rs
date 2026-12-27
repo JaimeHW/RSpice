@@ -663,3 +663,51 @@ fn a_new_device_of_a_shared_library_leaves_no_file_beside_its_project() {
     assert_eq!(source.root().logical_path(), "vres.va");
     assert!(!scratch.0.join("first").join("vres.va").exists());
 }
+
+/// The waivers of a drawing are refused where any other edit of it is: while
+/// someone else holds its library file, though the drawing is not in front,
+/// and while it is open as a read-only reference.
+#[test]
+fn a_waiver_is_refused_where_its_drawing_takes_no_edit() {
+    use crate::workbench::app_state::waivers::StoredWaiverEdit;
+
+    let scratch = Scratch::new("waiver-locks");
+    let (mut model, folder) = moved_out(&scratch);
+    let amp = CellViewRef::new(LIBRARY, "amp", "schematic");
+    assert_eq!(model.waiver_edit_refusal(&amp), None);
+    let holder = LibraryFileLock {
+        user: "jsmith".to_owned(),
+        computer: "LAB-PC3".to_owned(),
+        process: 4242,
+        project: "elsewhere.rspiceproj".to_owned(),
+        since_unix_ms: 0,
+    };
+    rspice_project::library_folder::take_library_lock(&folder, &schematic_file(), &holder, &|_| {
+        None
+    })
+    .unwrap();
+    assert_eq!(
+        model
+            .edit_held_waivers(
+                &amp,
+                StoredWaiverEdit::Remove {
+                    rule: "DRC-FLOATING-NODE".into(),
+                    object: "component:1".to_owned(),
+                }
+            )
+            .err(),
+        Some(format!(
+            "{} is being edited by jsmith on LAB-PC3.",
+            amp.display_path()
+        ))
+    );
+    model.workspace.open_view(amp.clone(), ViewType::Schematic);
+    model.workspace.content.set_active_read_only_reference(true);
+    assert_eq!(
+        model.waiver_edit_refusal(&amp),
+        Some(format!(
+            "{} is open as a read-only reference",
+            amp.display_path()
+        ))
+    );
+}

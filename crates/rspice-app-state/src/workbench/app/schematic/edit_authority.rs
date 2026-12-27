@@ -11,8 +11,8 @@ use crate::state::{CellViewRef, SchematicDocumentPolicy, SchematicSnapshot, Sele
 
 use crate::workbench::app_state::model::Model;
 
-/// Why the active cell view refuses writes: one of its four owners, each
-/// lifted a different way.
+/// Why a cell view refuses writes: one of its four owners, each lifted a
+/// different way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnlyCause {
     /// Safe mode, or this window, opened the whole project read-only.
@@ -33,8 +33,15 @@ impl Model {
         self.active_view_read_only_cause().is_some()
     }
 
-    /// Which owner makes the active cellview refuse writes, the first that
-    /// holds in the order a refusal names them.
+    /// Which owner makes the active cellview refuse writes.
+    pub fn active_view_read_only_cause(&self) -> Option<ReadOnlyCause> {
+        self.view_read_only_cause(&self.workspace.content.active_view)
+    }
+
+    /// Which owner makes the cellview at `view` refuse writes, the first that
+    /// holds in the order a refusal names them: the one answer for every
+    /// document a cellview stores, its Verilog-A source and its waivers
+    /// included.
     ///
     /// Safe mode is one of the four owners of that refusal, alongside a
     /// read-only library master, a read-only hierarchy reference and a
@@ -42,16 +49,16 @@ impl Model {
     /// rather than only in the schematic gate because every document class
     /// — symbol, layout, hierarchy reference — writes into
     /// the same project that safe mode opened read-only.
-    pub fn active_view_read_only_cause(&self) -> Option<ReadOnlyCause> {
+    pub fn view_read_only_cause(&self, view: &CellViewRef) -> Option<ReadOnlyCause> {
         if self.safe_mode.project_read_only() {
             Some(ReadOnlyCause::Project)
-        } else if self.workspace.content.active_read_only_reference() {
+        } else if self.workspace.content.is_read_only_reference(view) {
             Some(ReadOnlyCause::HierarchyReference)
-        } else if self.active_view_locked_elsewhere().is_some() {
+        } else if self.view_locked_elsewhere(view).is_some() {
             Some(ReadOnlyCause::LockedElsewhere)
         } else if self
             .library_manager
-            .get_library(&self.workspace.content.active_view.library)
+            .get_library(&view.library)
             .is_some_and(|library| library.read_only)
         {
             Some(ReadOnlyCause::ReadOnlyLibrary)

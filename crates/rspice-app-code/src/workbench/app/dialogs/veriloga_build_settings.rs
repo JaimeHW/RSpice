@@ -509,21 +509,21 @@ pub fn open_veriloga_build_settings(
 /// The profile and the module the view binds are written as one step, which
 /// one Undo takes back whole.
 ///
-/// Refused, with the form left open, on a read-only project, for an entry a
-/// list's field still holds that the list refuses, for a profile the build
-/// refuses, and for a source that moved since the form opened.
+/// Refused, with the form left open, where the source is read-only, for an
+/// entry a list's field still holds that the list refuses, for a profile the
+/// build refuses, and for a source that moved since the form opened.
 pub fn save_veriloga_build_settings(
     model: &mut Model,
     code: &mut SourceEditingState,
     form: &mut Option<VerilogABuildSettingsDraft>,
     messages: MessageCatalog,
 ) -> Result<bool, String> {
-    if model.safe_mode.project_read_only() {
-        return Err(messages.text(MessageId::VerilogABuildSettingsReadOnly));
-    }
     let draft = form
         .as_mut()
         .ok_or_else(|| "Build settings is not open.".to_owned())?;
+    if let Some(reason) = source_editing::read_only_reason(model, draft.source.bundle()) {
+        return Err(messages.text(reason));
+    }
     let profile = draft.profile(model, &messages)?;
     profile.to_toml()?;
     let rebind = module_rebind(model, draft)?;
@@ -692,7 +692,7 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         .content
         .project_sources
         .get_bundle(draft.source.bundle().id())?;
-    let read_only = model.safe_mode.project_read_only();
+    let read_only = source_editing::read_only_reason(model, draft.source.bundle());
     let refusals = FieldRefusals::of(&draft.preprocessing, messages);
     let now = ctx.input(|i| i.time);
     if draft.preprocessing == draft.surveyed {
@@ -709,10 +709,11 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
     } else {
         None
     };
-    let can_save = !read_only && !refusals.any() && (refusal.is_none() || draft.modules.is_empty());
+    let can_save =
+        read_only.is_none() && !refusals.any() && (refusal.is_none() || draft.modules.is_empty());
     let can_compile = can_save && refusal.is_none() && draft.refresh_after.is_none();
-    let status = if read_only {
-        Some(messages.text(MessageId::VerilogABuildSettingsReadOnly))
+    let status = if let Some(reason) = read_only {
+        Some(messages.text(reason))
     } else if refusals.any() {
         None
     } else {
@@ -730,7 +731,7 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         .label_column(LABEL_COLUMN)
         .primary_enabled(can_compile)
         .secondary_enabled(can_save)
-        .fields_enabled(!read_only)
+        .fields_enabled(read_only.is_none())
         .status(match status.as_deref() {
             Some(message) => Err(message),
             None => Ok(None),

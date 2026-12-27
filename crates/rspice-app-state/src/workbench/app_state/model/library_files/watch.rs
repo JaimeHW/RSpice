@@ -46,12 +46,18 @@ impl Model {
         }
     }
 
-    /// Someone else's lock on the cellview in front, when its library is
+    /// Someone else's lock on the cellview in front, as
+    /// [`Self::view_locked_elsewhere`] says.
+    pub fn active_view_locked_elsewhere(&self) -> Option<&LibraryFileLock> {
+        self.view_locked_elsewhere(&self.workspace.content.active_view)
+    }
+
+    /// Someone else's lock on the cellview at `view`, when its library is
     /// kept in a folder of its own and editable here: the view is read-only
     /// while it stands, and its banner and every refused edit name the
     /// holder.
-    pub fn active_view_locked_elsewhere(&self) -> Option<&LibraryFileLock> {
-        let (library, file) = self.editable_cellview_file(&self.workspace.content.active_view)?;
+    pub fn view_locked_elsewhere(&self, view: &CellViewRef) -> Option<&LibraryFileLock> {
+        let (library, file) = self.editable_cellview_file(view)?;
         let state = self.library_files.library(&library)?.files.get(&file)?;
         if state.lock.is_some() {
             return None;
@@ -135,9 +141,15 @@ impl Model {
             return;
         }
         let front = front.clone();
-        let file = self.editable_cellview_file(&front);
+        self.read_lock(&front);
         self.library_files.watch.front = Some((front, Instant::now()));
-        let Some((library, file)) = file else {
+    }
+
+    /// Read from disk who holds the lock of the cellview at `view`, as the
+    /// one in front has its lock read: for an edit of a cellview that is not
+    /// in front.
+    pub(in crate::workbench::app_state) fn read_lock(&mut self, view: &CellViewRef) {
+        let Some((library, file)) = self.editable_cellview_file(view) else {
             return;
         };
         let Some(folder) = self.library_folder(&library).map(Path::to_path_buf) else {
