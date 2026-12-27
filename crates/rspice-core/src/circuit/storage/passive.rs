@@ -2445,6 +2445,17 @@ mod capacitor_state_tests {
     }
 
     #[test]
+    fn projecting_a_finite_common_mode_does_not_overflow() {
+        let mut resistors = ResistorBranches::new();
+        resistors.add("R1".into(), 1, 2, 1, 1.0, 1.0);
+        for bias in [1e308, -1e308] {
+            let mut solution = [bias, bias, 0.0];
+            assert!(!resistors.enforce_voltage_constraints(&mut solution, 2));
+            assert_eq!(solution, [bias, bias, 0.0]);
+        }
+    }
+
+    #[test]
     fn tied_branch_passives_keep_their_current_equations() {
         let mut matrix = StaticMatrix::from_triplets(
             2,

@@ -235,7 +235,7 @@ fn project_two_terminal_voltage(
         return false;
     }
 
-    let midpoint = 0.5 * (vp + vn);
+    let midpoint = vp.midpoint(vn);
     let half_diff = 0.5 * target_voltage;
     let projected_vp = midpoint + half_diff;
     let projected_vn = midpoint - half_diff;
