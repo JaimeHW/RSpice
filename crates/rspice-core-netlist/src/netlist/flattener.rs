@@ -901,24 +901,46 @@ impl<'a> Flattener<'a> {
             flat_elements = filter_removeunused_elements_with_abort(&flat_elements, policy, abort)?;
         }
 
-        // A sweep of X1.I1 changes only this instance, after its own M
-        // and the multipliers of every enclosing instance have resolved.
-        for (name, &value) in &netlist.ast_overlay().flattened_dc_sources {
+        // Set the selected instance's fields after its own M and every
+        // enclosing multiplier have resolved. An inner .DC sets bias last.
+        let overlay = netlist.ast_overlay();
+        let fields = overlay
+            .flattened_source_parameters
+            .iter()
+            .map(|((name, field), &value)| {
+                (
+                    self.canonicalize_hierarchy_name(name),
+                    Some(field.as_str()),
+                    value,
+                )
+            });
+        let levels = overlay
+            .flattened_dc_sources
+            .iter()
+            .map(|(name, &value)| (name.clone(), None, value));
+        for (name, field, value) in fields.chain(levels) {
             let mut found = false;
             for (index, element) in flat_elements.iter_mut().enumerate() {
                 poll_parse_abort(abort, index)?;
-                if !element.name.eq_ignore_ascii_case(name)
+                if !element.name.eq_ignore_ascii_case(&name)
                     && !self
                         .parallel_sources
                         .get(&element.name)
-                        .is_some_and(|owner| owner.eq_ignore_ascii_case(name))
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(&name))
                 {
                     continue;
                 }
                 let multiplier = element.current_source_multiplier();
                 match &mut element.kind {
                     ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
-                        spec.set_dc_value(value * multiplier);
+                        if let Some(field) = field {
+                            spec.set_step_field(field, value, multiplier)
+                                .map_err(|error| {
+                                    ParseError::InvalidValue(format!("{name}: {error}"))
+                                })?;
+                        } else {
+                            spec.set_dc_value(value * multiplier);
+                        }
                     }
                     _ => {
                         return Err(ParseError::InvalidValue(format!(

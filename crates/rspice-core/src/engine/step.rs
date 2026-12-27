@@ -774,13 +774,15 @@ impl Engine {
             ElementKind::JilesAthertonInductor { .. } => {
                 alias!(&["L", "VALUE", "INDUCTANCE"], "L")
             }
-            ElementKind::VoltageSource(_) | ElementKind::CurrentSource(_) => {
-                alias!(&["DC", "VALUE"], "DC")
-                    .or_else(|| alias!(&["V0", "VO", "OFFSET"], "V0"))
-                    .or_else(|| alias!(&["VA", "AMPLITUDE"], "VA"))
-                    .or_else(|| alias!(&["F", "FREQ", "FREQUENCY"], "FREQ"))
-                    .or_else(|| alias!(&["THETA", "DAMPING"], "THETA"))
-            }
+            ElementKind::VoltageSource(_)
+            | ElementKind::CurrentSource(_)
+            | ElementKind::VoltageSourceDeferred(_)
+            | ElementKind::CurrentSourceDeferred(_) => alias!(&["DC", "VALUE"], "DC")
+                .or_else(|| alias!(&["AC", "ACMAG"], "AC"))
+                .or_else(|| alias!(&["V0", "VO", "OFFSET"], "V0"))
+                .or_else(|| alias!(&["VA", "AMPLITUDE"], "VA"))
+                .or_else(|| alias!(&["F", "FREQ", "FREQUENCY"], "FREQ"))
+                .or_else(|| alias!(&["THETA", "DAMPING"], "THETA")),
             ElementKind::Vcvs { .. } | ElementKind::Cccs { .. } => {
                 alias!(&["GAIN", "VALUE"], "GAIN")
             }
@@ -1152,6 +1154,19 @@ impl Engine {
             StepTarget::Device if name.contains(':') => {
                 let element = Self::resolve_hierarchical_step_element(netlist, name)?;
                 let parameter = Self::canonical_device_parameter(&element.kind, param_name);
+                if matches!(
+                    element.kind,
+                    ElementKind::VoltageSourceDeferred(_) | ElementKind::CurrentSourceDeferred(_)
+                ) {
+                    // The source still depends on its instance arguments. Bind
+                    // the selected field when the flattener knows those values.
+                    netlist.retain_flattened_source_parameter(
+                        name.to_ascii_uppercase(),
+                        parameter,
+                        value,
+                    );
+                    return Ok(());
+                }
                 Self::apply_hierarchical_device_step_value(netlist, name, Some(&parameter), value)?;
                 netlist.retain_device_parameter((name.to_ascii_uppercase(), parameter), value);
                 return Ok(());
@@ -1740,24 +1755,9 @@ impl Engine {
                 *l = value;
                 Ok(())
             }
-            ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => {
-                // SourceSpec holds effective levels. Overrides (and the replay
-                // overlay) carry the authored value, just like a .DC sweep.
-                let value = match param_upper.as_deref() {
-                    None | Some("DC" | "AC" | "ACMAG" | "V0" | "VA" | "VHI" | "VLO") => {
-                        let effective = value * multiplier;
-                        if !effective.is_finite() {
-                            return Err(SimulationError::Circuit(format!(
-                                "Source '{}' has a non-finite effective level after scaling {value:e} by {multiplier:e}",
-                                element.name
-                            )));
-                        }
-                        effective
-                    }
-                    _ => value,
-                };
-                Self::set_source_step_value(spec, param_upper.as_deref(), value)
-            }
+            ElementKind::VoltageSource(spec) | ElementKind::CurrentSource(spec) => spec
+                .set_step_field(param_upper.as_deref().unwrap_or("DC"), value, multiplier)
+                .map_err(SimulationError::Circuit),
             ElementKind::Vcvs {
                 gain, gain_expr, ..
             }
@@ -1977,243 +1977,12 @@ impl Engine {
         }
     }
 
-    fn set_source_step_value(
-        spec: &mut SourceSpec,
-        param_name: Option<&str>,
-        value: Value,
-    ) -> Result<(), SimulationError> {
-        match param_name {
-            None | Some("DC") | Some("VALUE") => Self::set_source_dc_value(spec, value),
-            Some(
-                "V0" | "VO" | "OFFSET" | "VA" | "AMPLITUDE" | "F" | "FREQ" | "FREQUENCY" | "THETA"
-                | "DAMPING" | "PHASE",
-            ) => Self::set_sin_source_parameter(spec, param_name.unwrap(), value),
-            Some("TD") => Self::set_transient_delay_source_parameter(spec, value),
-            Some("VHI" | "VLO" | "TR" | "TF" | "TSAMPLE") => {
-                Self::set_pat_source_parameter(spec, param_name.unwrap(), value)
-            }
-            // ngspice's `ac` and `acmag` set the AC magnitude and `acphase`
-            // its phase in degrees (spicelib/devices/vsrc/vsrcpar.c:59
-            // VSRC_AC), the other one kept; the phase is held in radians.
-            Some("AC" | "ACMAG" | "ACPHASE") => {
-                let (magnitude, phase) = Self::source_ac(spec).unwrap_or((0.0, 0.0));
-                let (magnitude, phase) = if param_name == Some("ACPHASE") {
-                    (magnitude, value.to_radians())
-                } else {
-                    (value, phase)
-                };
-                *spec = std::mem::replace(spec, SourceSpec::Dc(0.0)).with_ac(magnitude, phase);
-                Ok(())
-            }
-            Some(other) => Err(SimulationError::Circuit(format!(
-                "Unsupported source step parameter '{other}'; use DC, VALUE, AC, ACMAG, ACPHASE, SIN parameters V0, VO, VA, FREQ, TD, THETA, PHASE, or PAT parameters VHI, VLO, TD, TR, TF, TSAMPLE"
-            ))),
-        }
-    }
-
-    /// The AC magnitude and phase a source specification carries.
-    fn source_ac(spec: &SourceSpec) -> Option<(Value, Value)> {
-        match spec {
-            SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
-                Self::source_ac(inner)
-            }
-            SourceSpec::Ac { magnitude, phase } => Some((*magnitude, *phase)),
-            SourceSpec::DcAc {
-                ac_magnitude,
-                ac_phase,
-                ..
-            }
-            | SourceSpec::AcTransient {
-                ac_magnitude,
-                ac_phase,
-                ..
-            }
-            | SourceSpec::DcAcTransient {
-                ac_magnitude,
-                ac_phase,
-                ..
-            } => Some((*ac_magnitude, *ac_phase)),
-            _ => None,
-        }
-    }
-
-    fn set_transient_delay_source_parameter(
-        spec: &mut SourceSpec,
-        value: Value,
-    ) -> Result<(), SimulationError> {
-        match Self::set_sin_source_parameter(spec, "TD", value) {
-            Ok(()) => Ok(()),
-            Err(sin_error) => match Self::set_pat_source_parameter(spec, "TD", value) {
-                Ok(()) => Ok(()),
-                Err(_) => Err(sin_error),
-            },
-        }
-    }
-
-    fn set_sin_source_parameter(
-        spec: &mut SourceSpec,
-        param_name: &str,
-        value: Value,
-    ) -> Result<(), SimulationError> {
-        if !value.is_finite() {
-            return Err(SimulationError::Circuit(format!(
-                "SIN source step parameter '{param_name}' must be finite, got {value}"
-            )));
-        }
-        match spec {
-            SourceSpec::RfPort { inner, .. } => {
-                Self::set_sin_source_parameter(inner, param_name, value)
-            }
-            SourceSpec::DcTransient { transient, .. }
-            | SourceSpec::AcTransient { transient, .. }
-            | SourceSpec::DcAcTransient { transient, .. } => {
-                Self::set_sin_source_parameter(transient, param_name, value)
-            }
-            SourceSpec::Sin {
-                offset,
-                amplitude,
-                frequency,
-                delay,
-                damping,
-                phase,
-                ..
-            } => {
-                match param_name {
-                    "V0" | "VO" | "OFFSET" => *offset = value,
-                    "VA" | "AMPLITUDE" => *amplitude = value,
-                    "F" | "FREQ" | "FREQUENCY" => *frequency = value,
-                    "TD" => *delay = value,
-                    "THETA" | "DAMPING" => *damping = value,
-                    "PHASE" => *phase = value.to_radians(),
-                    _ => unreachable!("validated SIN parameter"),
-                }
-                Ok(())
-            }
-            // The shared fields belong to the whole source; the amplitude,
-            // frequency and phase are the SIN's own, its first tone's.
-            SourceSpec::MultiTone(source) => {
-                match param_name {
-                    "V0" | "VO" | "OFFSET" => source.offset = value,
-                    "TD" => source.delay = value,
-                    "THETA" | "DAMPING" => source.damping = value,
-                    "VA" | "AMPLITUDE" => source.tones_mut()[0].amplitude = value,
-                    "F" | "FREQ" | "FREQUENCY" if value > 0.0 => {
-                        source.tones_mut()[0].frequency = value
-                    }
-                    "F" | "FREQ" | "FREQUENCY" => {
-                        return Err(SimulationError::Circuit(format!(
-                            "a stepped tone frequency must be positive, got {value}"
-                        )));
-                    }
-                    "PHASE" => source.tones_mut()[0].phase = value.to_radians(),
-                    _ => unreachable!("validated SIN parameter"),
-                }
-                Ok(())
-            }
-            _ => Err(SimulationError::Circuit(format!(
-                "Source step parameter '{param_name}' requires a SIN source"
-            ))),
-        }
-    }
-
-    fn set_pat_source_parameter(
-        spec: &mut SourceSpec,
-        param_name: &str,
-        value: Value,
-    ) -> Result<(), SimulationError> {
-        if !value.is_finite() {
-            return Err(SimulationError::Circuit(format!(
-                "PAT source step parameter '{param_name}' must be finite, got {value}"
-            )));
-        }
-        match spec {
-            SourceSpec::RfPort { inner, .. } => {
-                Self::set_pat_source_parameter(inner, param_name, value)
-            }
-            SourceSpec::DcTransient { transient, .. }
-            | SourceSpec::AcTransient { transient, .. }
-            | SourceSpec::DcAcTransient { transient, .. } => {
-                Self::set_pat_source_parameter(transient, param_name, value)
-            }
-            SourceSpec::Pat {
-                vhi,
-                vlo,
-                delay,
-                rise,
-                fall,
-                sample,
-                ..
-            } => {
-                match param_name {
-                    "VHI" => *vhi = value,
-                    "VLO" => *vlo = value,
-                    "TD" => *delay = value,
-                    "TR" => {
-                        if value <= 0.0 {
-                            return Err(SimulationError::Circuit(
-                                "PAT TR must be positive".to_string(),
-                            ));
-                        }
-                        *rise = value;
-                    }
-                    "TF" => {
-                        if value <= 0.0 {
-                            return Err(SimulationError::Circuit(
-                                "PAT TF must be positive".to_string(),
-                            ));
-                        }
-                        *fall = value;
-                    }
-                    "TSAMPLE" => {
-                        if value <= 0.0 {
-                            return Err(SimulationError::Circuit(
-                                "PAT TSAMPLE must be positive".to_string(),
-                            ));
-                        }
-                        *sample = value;
-                    }
-                    _ => unreachable!("validated PAT parameter"),
-                }
-                Ok(())
-            }
-            _ => Err(SimulationError::Circuit(format!(
-                "Source step parameter '{param_name}' requires a PAT source"
-            ))),
-        }
-    }
-
     pub(in crate::engine) fn set_source_dc_value(
         spec: &mut SourceSpec,
         value: Value,
     ) -> Result<(), SimulationError> {
-        match spec {
-            SourceSpec::Distortion { inner, .. }
-            | SourceSpec::RfPort { inner, .. } => Self::set_source_dc_value(inner, value),
-            SourceSpec::AcTransient { .. } => {
-                *spec = std::mem::replace(spec, SourceSpec::Dc(0.0)).with_dc_value(value);
-                Ok(())
-            }
-            SourceSpec::Dc(v) => {
-                *v = value;
-                Ok(())
-            }
-            SourceSpec::DcAc { dc_value, .. } => {
-                *dc_value = value;
-                Ok(())
-            }
-            SourceSpec::DcTransient { dc_value, .. } => {
-                *dc_value = value;
-                Ok(())
-            }
-            SourceSpec::DcAcTransient { dc_value, .. } => {
-                *dc_value = value;
-                Ok(())
-            }
-            _ => Err(SimulationError::Circuit(
-                "Stepping source VALUE/DC is supported for DC, DC+AC, DC+transient, and DC+AC+transient source definitions only"
-                    .to_string(),
-            )),
-        }
+        spec.set_step_field("DC", value, 1.)
+            .map_err(SimulationError::Circuit)
     }
 }
 
@@ -3192,7 +2961,7 @@ I1 out 0 DC 0 SIN(0 1 1k 0 0 0)
             cycles: None,
         }
         .with_ac(2.0, 0.25);
-        Engine::set_sin_source_parameter(&mut spec, "PHASE", 90.0).unwrap();
+        spec.set_step_field("PHASE", 90.0, 1.).unwrap();
         assert!((crate::engine::extract_dc_value(&spec) - 0.70).abs() < 1e-15);
         Engine::set_source_dc_value(&mut spec, -0.2).unwrap();
         assert_eq!(crate::engine::extract_dc_value(&spec), -0.2);
@@ -3200,6 +2969,50 @@ I1 out 0 DC 0 SIN(0 1 1k 0 0 0)
         assert!(matches!(spec, SourceSpec::DcAcTransient { transient, .. }
             if matches!(transient.as_ref(), SourceSpec::Sin { phase, .. }
                 if (*phase - std::f64::consts::FRAC_PI_2).abs() < 1e-15)));
+    }
+
+    #[test]
+    fn deferred_source_steps_apply_only_to_the_selected_instance() {
+        let deck = Netlist::parse(
+            "Scoped current levels\n.param p=.1\nX1 a sub gain=3\nX2 b sub gain=4\n\
+             .subckt sub n gain=1\nI1 0 n DC {p} AC 2 60 SIN(1 1 1k) M={gain}\n\
+             R1 n 0 1\n.ends\n.step X1:I1:DC list 1 2\n.step X1:I1:ACMAG list 5 6\n\
+             .step X1:I1:VA list 7 8\n.dc p 1 3 1\n.end",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let plan = engine
+            .plan_step_commands_with_abort(&deck, &step_commands(&deck), plan_limits(8), &NoAbort)
+            .unwrap();
+        let run = engine
+            .materialize_step_run_with_abort(&plan, 0, &NoAbort)
+            .unwrap();
+        let flat = crate::netlist::flatten_netlist_with_models(run.netlist()).unwrap();
+        for (name, dc, mag, amp) in [("X1.I1", 3., 15., 21.), ("X2.I1", 0.4, 8., 4.)] {
+            let element = flat
+                .elements
+                .iter()
+                .find(|e| e.name.eq_ignore_ascii_case(name))
+                .unwrap();
+            let ElementKind::CurrentSource(SourceSpec::DcAcTransient {
+                dc_value,
+                ac_magnitude,
+                ac_phase,
+                transient,
+            }) = &element.kind
+            else {
+                panic!("missing fields on {name}");
+            };
+            assert_eq!((*dc_value, *ac_magnitude), (dc, mag));
+            assert!((*ac_phase - 60_f64.to_radians()).abs() < 1e-12);
+            assert!(
+                matches!(transient.as_ref(), SourceSpec::Sin { amplitude, .. } if *amplitude == amp)
+            );
+        }
+        for (p, point) in engine.run_dc_sweep(run.netlist(), "p", 1., 3., 1.).unwrap() {
+            assert!((point.try_voltage_named("a").unwrap() - 3.).abs() < 1e-10);
+            assert!((point.try_voltage_named("b").unwrap() - p * 4.).abs() < 1e-10);
+        }
     }
 
     #[test]

@@ -83,6 +83,7 @@ mod remove_unused;
 mod replay_source;
 mod source_defaults;
 pub mod source_map;
+mod source_step;
 pub(crate) mod spectre_adapter;
 pub use spectre_adapter::is_spectre_source;
 mod local_names;
@@ -1301,6 +1302,8 @@ pub struct NetlistAstOverlay {
     /// Per-copy DC levels for individual sources inside subcircuit instances.
     /// Scope and inherited multiplicity are known only after expansion.
     pub flattened_dc_sources: BTreeMap<String, Value>,
+    /// Fields on sources parsed in the scope of a particular instance.
+    pub flattened_source_parameters: BTreeMap<(String, String), Value>,
     /// Transient waveforms a control script's `alter @source[pulse] = [...]`
     /// gave a source, by source; replayed before `device_parameters`.
     pub device_waveforms: BTreeMap<String, SourceSpec>,
@@ -1857,6 +1860,14 @@ impl Netlist {
     #[doc(hidden)]
     pub fn retain_device_parameter(&mut self, key: (String, String), value: Value) {
         self.ast_overlay.device_parameters.insert(key, value);
+    }
+
+    /// Set an instance-local source field once its expressions resolve.
+    #[doc(hidden)]
+    pub fn retain_flattened_source_parameter(&mut self, name: String, field: String, value: Value) {
+        self.ast_overlay
+            .flattened_source_parameters
+            .insert((name, field), value);
     }
 
     /// Apply a DC level to a single source after its instance is expanded.
