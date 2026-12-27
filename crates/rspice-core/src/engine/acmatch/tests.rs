@@ -199,6 +199,50 @@ fn divider(u: Value) -> Netlist {
 }
 
 #[test]
+fn both_match_analyses_use_the_realized_parameter_span() {
+    // A contributes 1 V and B contributes 10 mV. If A's spread rounds
+    // away, reporting only B would silently understate the total.
+    let report = every_contributor(DcMatchCard {
+        process: true,
+        mismatch: false,
+        ..DcMatchCard::voltage_probe("out")
+    });
+    for sigma in ["1e-15", "1e-17"] {
+        let plan = SpectreStatisticsPlan {
+            variations: vec![
+                variation(SpectreVariationScope::Process, "a", sigma),
+                variation(SpectreVariationScope::Process, "b", "1"),
+            ],
+            ..Default::default()
+        };
+        let design = deck(
+            &plan,
+            &format!(
+                ".param a=1 b=0\nV1 in 0 DC 1 AC 1\nE1 out 0 in 0 {{(a-1)/{sigma}+0.01*b}}\nR1 out 0 1k"
+            ),
+        );
+        let dc = engine()
+            .run_dc_match_with_abort(&design, &report, &NoAbort)
+            .map(|r| r.sigma_total);
+        let ac = engine()
+            .run_ac_match_with_abort(&design, &at(1.0, report.clone()), &NoAbort)
+            .map(|r| r.points[0].sigma_deviation);
+        for result in [dc, ac] {
+            if sigma == "1e-15" {
+                assert!((result.unwrap() - 1.0_f64.hypot(0.01)).abs() < 1e-12);
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("distinct one-sigma")
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn far_below_its_pole_a_divider_reports_what_dcmatch_reports() {
     // The pole is at 1/(2 pi (R1 || R2) C1), about 239 kHz.
     let report = every_contributor(DcMatchCard::voltage_probe("OUT"));

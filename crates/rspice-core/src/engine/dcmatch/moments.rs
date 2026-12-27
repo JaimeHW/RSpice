@@ -41,17 +41,17 @@ fn sum(
 pub(super) fn central_difference(
     up: Value,
     down: Value,
-    sigma: Value,
+    half_span: Value,
 ) -> Result<Value, SimulationError> {
-    if !sigma.is_finite() || sigma <= 0.0 {
+    if !half_span.is_finite() || half_span <= 0.0 {
         return Err(SimulationError::Circuit(
-            ".DCMATCH derivative requires a finite positive parameter sigma".into(),
+            ".DCMATCH derivative requires a finite positive parameter step".into(),
         ));
     }
     let one = ScaledValue::new(1.0);
     let difference = ScaledValue::sum_products_div(
         [[ScaledValue::new(up), one], [ScaledValue::new(-down), one]].into_iter(),
-        ScaledValue::new(sigma).multiply(ScaledValue::new(2.0)),
+        ScaledValue::new(half_span).multiply(ScaledValue::new(2.0)),
     )
     .map_err(|error| {
         SimulationError::Circuit(format!(".DCMATCH derivative arithmetic: {error:?}"))

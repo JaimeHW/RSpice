@@ -121,9 +121,10 @@ impl Engine {
                     variable.displacement_error(CARD, "re-solve the AC response", error)
                 })
             };
-            let up = response(variable.nominal + variable.sigma)?;
-            let down = response(variable.nominal - variable.sigma)?;
-            contributions.push(central_difference(variable, &up, &down)?);
+            let (upper, lower, half_span) = variable.probe_points(CARD)?;
+            let up = response(upper)?;
+            let down = response(lower)?;
+            contributions.push(central_difference(variable, half_span, &up, &down)?);
         }
         if contributions
             .iter()
@@ -182,29 +183,33 @@ impl Engine {
     }
 }
 
-/// `(H(p + sigma) - H(p - sigma)) / 2` at every frequency: the displacement
-/// one standard deviation of the variable produces.
+/// Scale the complex secant by the requested standard deviation. Form the
+/// whole ratio before rounding so a small component survives rescaling.
 fn central_difference(
     variable: &StudyVariable,
+    half_span: Value,
     up: &[Complex64],
     down: &[Complex64],
 ) -> Result<Vec<Complex64>, SimulationError> {
+    let component = |up: Value, down: Value| {
+        rspice_veriloga_runtime::arithmetic::sum_products_ratio(
+            [(up, variable.sigma), (-down, variable.sigma)].into_iter(),
+            [(2.0, half_span)].into_iter(),
+        )
+        .ok()
+        .filter(|v| v.is_finite() && (*v != 0.0 || up == down))
+        .ok_or_else(|| SimulationError::Circuit(format!(
+            "{CARD} {} variable '{}' of '{}' displaces the AC response beyond finite representable precision",
+            variable.scope.tag(), variable.parameter, variable.instance
+        )))
+    };
     up.iter()
         .zip(down)
         .map(|(up, down)| {
-            let half = |up: Value, down: Value| 0.5 * up - 0.5 * down;
-            let contribution = Complex64::new(half(up.re, down.re), half(up.im, down.im));
-            if contribution.re.is_finite() && contribution.im.is_finite() {
-                Ok(contribution)
-            } else {
-                Err(SimulationError::Circuit(format!(
-                    "{CARD} {} variable '{}' of '{}' displaces the AC response by a \
-                     non-finite amount",
-                    variable.scope.tag(),
-                    variable.parameter,
-                    variable.instance
-                )))
-            }
+            Ok(Complex64::new(
+                component(up.re, down.re)?,
+                component(up.im, down.im)?,
+            ))
         })
         .collect()
 }

@@ -188,14 +188,15 @@ impl Engine {
                     &mut warm_start_solves,
                 )
             };
-            let up = displaced_output(variable.nominal + variable.sigma)?;
-            let down = displaced_output(variable.nominal - variable.sigma)?;
+            let (upper, lower, half_span) = variable.probe_points(CARD)?;
+            let up = displaced_output(upper)?;
+            let down = displaced_output(lower)?;
             contributors.push(contributor(
                 variable.scope,
                 variable.instance.clone(),
                 variable.parameter.clone(),
                 variable.sigma,
-                central_difference(up, down, variable.sigma)?,
+                central_difference(up, down, half_span)?,
             )?);
         }
 
@@ -565,6 +566,39 @@ pub(super) struct StudyVariable {
 }
 
 impl StudyVariable {
+    /// A one-sigma displacement can round to a different distance on either
+    /// side. Use the actual separation for the slope, keeping the declared
+    /// sigma for the variance. A collapsed probe cannot establish a slope.
+    pub fn probe_points(
+        &self,
+        card: &'static str,
+    ) -> Result<(Value, Value, Value), SimulationError> {
+        let upper = self.nominal + self.sigma;
+        let lower = self.nominal - self.sigma;
+        if !upper.is_finite()
+            || !lower.is_finite()
+            || lower >= self.nominal
+            || upper <= self.nominal
+        {
+            return Err(SimulationError::Circuit(format!(
+                "{card} cannot represent distinct one-sigma probes for {} variable '{}' of '{}' \
+                 at nominal {} with standard deviation {}",
+                self.scope.tag(),
+                self.parameter,
+                self.instance,
+                self.nominal,
+                self.sigma
+            )));
+        }
+        let span = upper - lower;
+        let half_span = if span.is_finite() {
+            0.5 * span
+        } else {
+            0.5 * upper - 0.5 * lower
+        };
+        Ok((upper, lower, half_span))
+    }
+
     /// The design with this one variable set to `value` and every other
     /// variable at its nominal value.
     pub fn displaced(&self, base: &Netlist, value: Value) -> Netlist {
