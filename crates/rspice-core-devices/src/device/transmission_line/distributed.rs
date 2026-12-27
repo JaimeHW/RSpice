@@ -139,8 +139,10 @@ fn bessel_i1_over_x_factor(x: Value) -> Value {
 
 #[inline]
 fn rlc_delayed_bessel(time: Value, delay: Value, alpha: Value, beta: Value) -> (Value, Value) {
-    let root = if time > delay {
-        (time * time - delay * delay).sqrt()
+    let root = if delay == 0.0 {
+        time
+    } else if time > delay {
+        ((time - delay) * (time + delay)).sqrt()
     } else {
         0.0
     };
@@ -153,6 +155,47 @@ fn rlc_delayed_bessel(time: Value, delay: Value, alpha: Value, beta: Value) -> (
         (alpha.abs() - beta) * time - (alpha.abs() * delay) * (delay / (time + root))
     };
     (x, exponent.exp())
+}
+
+impl DistributedRlcKernel {
+    /// Convolve one linear segment with the two smooth parts of the RLGC
+    /// impulse response. With q² = (s + beta)² - alpha² these are
+    /// exp(-delay*q) and (s + beta - alpha)/q times that propagation factor,
+    /// after removing the wavefront. At delay = 0 the latter is the local
+    /// admittance kernel. Each pair weights the near and far time samples.
+    pub(super) fn rlgc_weights(&self, delay: Value, lo: Value, hi: Value) -> [[Value; 2]; 2] {
+        // Four-point Gauss-Legendre on [0,1]. Subdivide on the kernel's
+        // time scale so a long solver step still resolves its initial decay.
+        const RULE: [(Value, Value); 4] = [
+            (0.06943184420297371, 0.17392742256872692),
+            (0.33000947820757187, 0.32607257743127305),
+            (0.6699905217924281, 0.32607257743127305),
+            (0.9305681557970262, 0.17392742256872692),
+        ];
+        let mut weights = [[0.0; 2]; 2];
+        let mut start = lo;
+        while start < hi {
+            let end = (start + 0.5 * (start + self.beta.recip())).min(hi);
+            if end <= start {
+                break;
+            }
+            for (u, w) in RULE {
+                let t = start + u * (end - start);
+                let f = (t - lo) / (hi - lo);
+                let (x, decay) = rlc_delayed_bessel(t, delay, self.alpha, self.beta);
+                let scale = self.alpha * (end - start) * w * decay;
+                let b1 = bessel_i1_over_x_factor(x);
+                let h2 = scale * (self.alpha * delay * b1);
+                let h3 = scale * (self.alpha * t * b1 - bessel_i0_factor(x));
+                for (pair, value) in weights.iter_mut().zip([h2, h3]) {
+                    pair[0] += value * (1.0 - f);
+                    pair[1] += value * f;
+                }
+            }
+            start = end;
+        }
+        weights
+    }
 }
 
 #[inline]

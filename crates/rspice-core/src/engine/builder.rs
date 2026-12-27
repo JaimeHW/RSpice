@@ -11912,7 +11912,12 @@ impl Engine {
 
                     let txl_lossless_branch = translated_line.is_none()
                         && model_params
-                            .map(|params| params.uses_txl_lossless_branch())
+                            .map(|params| {
+                                params.uses_txl_lossless_branch()
+                                    && (self.config.spice_dialect == SpiceDialect::Ngspice
+                                        || params.r == Some(0.0)
+                                            && params.g.unwrap_or_default() == 0.0)
+                            })
                             .unwrap_or(false);
                     let finite_rc_ltra = model_params
                         .map(|params| params.is_finite_rc())
@@ -12077,7 +12082,20 @@ impl Engine {
                             && let (Some(r), Some(l), Some(g), Some(c), Some(len)) =
                                 (params.r, params.l, params.g, params.c, params.len)
                         {
-                            tline.enable_txl_runtime(DistributedRlgc { r, l, g, c, len })
+                            let line = DistributedRlgc { r, l, g, c, len };
+                            if self.config.spice_dialect == SpiceDialect::Ngspice {
+                                tline.enable_txl_runtime(line)
+                            } else if tline
+                                .enable_txl_runtime_with_tolerance(line, self.voltage_reltol())
+                            {
+                                // Resolve the faster RLGC decay. A trapezoidal
+                                // convolution at h*rate = 0.1 incurs under
+                                // 0.1% steady-state error for a real pole.
+                                circuit.tighten_transient_max_step_hint(0.1 / (r / l).max(g / c));
+                                true
+                            } else {
+                                false
+                            }
                         } else {
                             false
                         };

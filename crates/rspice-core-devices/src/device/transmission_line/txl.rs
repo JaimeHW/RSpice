@@ -137,9 +137,30 @@ impl TxlRuntime {
 
         runtime.y_pade(r, l, g, c)?;
         runtime.if_img = runtime.exp_pade(r, l, g, c, len)?;
+        // A passive line has no growing convolution modes. The last term
+        // of a conjugate pair stores the imaginary part, not another pole.
+        let real_parts = if runtime.if_img { 2 } else { 3 };
+        if runtime
+            .h1_term
+            .iter()
+            .chain(&runtime.h2_term[..real_parts])
+            .any(|t| t.x >= 0.0)
+        {
+            return None;
+        }
         runtime.get_h3()?;
         runtime.update_h1c_c();
         Some(runtime)
+    }
+
+    /// Compare the fitted characteristic admittance with the exact line at
+    /// one inverse delay. Both DC and infinite frequency are fit constraints
+    /// and would miss a poor approximation between them.
+    pub(super) fn admittance_error(&self, line: DistributedRlgc) -> Value {
+        let s = 1.0 / self.taul;
+        let exact = ((s + line.g / line.c) / (s + line.r / line.l)).sqrt();
+        let fit = 1.0 + self.h1_term.iter().map(|t| t.c / (s - t.x)).sum::<Value>() / self.sqt_cd_l;
+        (fit / exact - 1.0).abs()
     }
 
     /// The line's delay, `len*sqrt(L*C)`, in seconds.

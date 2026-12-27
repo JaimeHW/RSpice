@@ -206,6 +206,41 @@ fn txl_transient_starts_from_its_operating_point_without_a_jump() {
     );
 }
 
+#[test]
+fn txl_dispersive_lines_are_passive_and_keep_their_dc_state() {
+    // Invert the RLGC two-port in exact_ac with s replacing jω, driven by
+    // (1 - exp(-2 ns s))/(2 ns s²). Euler-accelerated Bromwich inversion
+    // at four delays gives these voltages independently of either runtime.
+    for (r, g, want1, want2) in [
+        (500.0, 0.0, 0.907582626, 0.125399121),
+        (500.0, 4e-5, 0.907074219, 0.124915005),
+        (0.1, 0.2, 0.096426624, 0.077418307),
+        (0.1, 0.004, 0.588798129, 0.587710917),
+    ] {
+        let line = Line {
+            r,
+            l: 250e-9,
+            g,
+            c: 100e-12,
+            len: 1.0,
+        };
+        let drift = transient_drift(line, 0.2 * line.delay());
+        assert!(drift < 1e-4, "R={r} G={g} relative drift {drift:e}");
+        let netlist = Netlist::parse(&line.deck("pwl(0 0 2n 1)", "")).unwrap();
+        let result = engine()
+            .run_tran(&netlist, 4.0 * line.delay(), line.delay() / 100.0)
+            .unwrap();
+        for (port, want) in [("q1", want1), ("q2", want2)] {
+            let samples = &result.voltages[node(&result.node_names, port)];
+            let got = samples[result.time.len() - 1];
+            assert!(
+                (got - want).abs() < 2e-4,
+                "R={r} G={g} {port} {got} vs {want}"
+            );
+        }
+    }
+}
+
 /// TXL's recurrence reads the far end's history one delay back, so no step
 /// may span the delay: like ngspice, RSpice caps the step at 0.9 of it,
 /// whatever the analysis allows. Without the cap a slow ramp took 1.95 ns

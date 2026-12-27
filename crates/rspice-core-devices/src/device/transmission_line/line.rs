@@ -1137,8 +1137,19 @@ impl TransmissionLine {
     /// Configure the ngspice-style TXL runtime for a non-lossless scalar line.
     #[doc(hidden)]
     pub fn enable_txl_runtime(&mut self, rlgc: DistributedRlgc) -> bool {
+        self.enable_txl_runtime_with_tolerance(rlgc, Value::INFINITY)
+    }
+
+    #[doc(hidden)]
+    pub fn enable_txl_runtime_with_tolerance(
+        &mut self,
+        rlgc: DistributedRlgc,
+        reltol: Value,
+    ) -> bool {
         let DistributedRlgc { r, l, g, c, len } = rlgc;
-        if let Some(runtime) = txl::TxlRuntime::setup(r, l, g, c, len) {
+        if let Some(runtime) = txl::TxlRuntime::setup(r, l, g, c, len)
+            && runtime.admittance_error(rlgc) <= reltol
+        {
             self.txl = Some(runtime);
             self.distributed_rlc = None;
             self.distributed_rc = None;
@@ -1471,6 +1482,11 @@ impl TransmissionLine {
         compact_abstol: Value,
     ) {
         let DistributedRlgc { r, l, g, c, len } = rlgc;
+        // Only a TXL card may fall back to a conductive history kernel.
+        // Matched R/L = G/C already has the exact attenuated delay.
+        let conductive = self.txl_line.is_some() && g > 0.0;
+        let series = r / l;
+        let shunt = g / c;
         if !r.is_finite()
             || !l.is_finite()
             || !g.is_finite()
@@ -1479,7 +1495,8 @@ impl TransmissionLine {
             || l <= 0.0
             || c <= 0.0
             || len <= 0.0
-            || g != 0.0
+            || (g != 0.0 && !conductive)
+            || (conductive && (series - shunt).abs() <= 8.0 * Value::EPSILON * series.max(shunt))
         {
             self.distributed_rlc = None;
             self.distributed_rc = None;
@@ -1487,12 +1504,15 @@ impl TransmissionLine {
             return;
         }
 
-        let alpha = 0.5 * (r / l);
-        let beta = alpha;
+        let alpha = 0.5 * (series - shunt);
+        let beta = 0.5 * (series + shunt);
         let attenuation = (-beta * self.td).exp().min(1.0);
-        let max_safe_step =
+        let max_safe_step = if conductive {
+            0.9 * self.td
+        } else {
             distributed_rlc_max_safe_step(self.td, alpha, beta, compact_reltol, compact_abstol)
-                .unwrap_or(self.td);
+                .unwrap_or(self.td)
+        };
         self.distributed_rlc = Some(DistributedRlcKernel {
             alpha,
             beta,
@@ -1514,7 +1534,7 @@ impl TransmissionLine {
     /// Used by the exact small-signal load (ltraacld.c form).
     #[doc(hidden)]
     pub fn ltra_ac_total_rlc(&self) -> Option<(Value, Value, Value)> {
-        if self.txl.is_some() {
+        if self.txl.is_some() || self.txl_line.is_some_and(|line| line.g > 0.0) {
             return None;
         }
         if let Some(kernel) = self.distributed_rc {
@@ -2113,6 +2133,59 @@ impl TransmissionLine {
         )
     }
 
+    /// A conductive TXL with no stable, accurate Padé fit. Convolve deviations
+    /// from the exact DC two-port, so constant bias stays constant even if
+    /// the characteristic admittance at DC is singular.
+    fn conductive_txl_response(
+        &self,
+        kernel: &DistributedRlcKernel,
+        time: Value,
+    ) -> TlineTransientResponse {
+        let g = self.conductance();
+        let dc = self.initial_state();
+        let changes = |p: &TlineStateSample| {
+            [
+                [g * (p.v1 - dc.v1), g * (p.v2 - dc.v2)],
+                [p.i1 - dc.i1, p.i2 - dc.i2],
+            ]
+        };
+        let delayed = changes(&self.delayed_state(time));
+        let mut rhs = [0.0; 2];
+        for (k, value) in rhs.iter_mut().enumerate() {
+            *value = kernel.attenuation * (delayed[0][1 - k] + delayed[1][1 - k]);
+        }
+        let mut local = g;
+        let mut lo = 0.0;
+        let mut near = [[0.0; 2]; 2];
+        for sample in self.state_history.iter().rev() {
+            let hi = time - sample.time;
+            let far = changes(sample);
+            let [_, [a, b]] = kernel.rlgc_weights(0.0, lo, hi);
+            if lo == 0.0 {
+                local += g * a;
+            }
+            for (k, value) in rhs.iter_mut().enumerate() {
+                *value -= a * near[0][k] + b * far[0][k];
+            }
+            if hi > self.td {
+                let begin = lo.max(self.td);
+                let first = if lo <= self.td { delayed } else { near };
+                let [[a, b], [c, d]] = kernel.rlgc_weights(self.td, begin, hi);
+                for (k, value) in rhs.iter_mut().enumerate() {
+                    let j = 1 - k;
+                    *value += a * first[1][j] + b * far[1][j] + c * first[0][j] + d * far[0][j];
+                }
+            }
+            lo = hi;
+            near = far;
+        }
+        TlineTransientResponse::uncoupled(
+            local,
+            rhs[0] + local * dc.v1 - dc.i1,
+            rhs[1] + local * dc.v2 - dc.i2,
+        )
+    }
+
     fn distributed_rlc_response(
         &self,
         kernel: &DistributedRlcKernel,
@@ -2247,7 +2320,11 @@ impl TransmissionLine {
             {
                 return response;
             }
-            let response = self.distributed_rlc_response(kernel, time);
+            let response = if self.txl_line.is_some_and(|line| line.g > 0.0) {
+                self.conductive_txl_response(kernel, time)
+            } else {
+                self.distributed_rlc_response(kernel, time)
+            };
             self.distributed_rlc_cache.set(Some((time, response)));
             return response;
         }
@@ -2300,6 +2377,19 @@ impl TransmissionLine {
                 } else {
                     break;
                 }
+            }
+        } else if let Some(line) = self.txl_line
+            && line.g > 0.0
+        {
+            // All three kernels carry at least this much exponential decay.
+            // Keep one predecessor for interpolation and the full delay.
+            let horizon = self.td.max(48.0 / (line.r / line.l).min(line.g / line.c));
+            while self
+                .state_history
+                .get(1)
+                .is_some_and(|p| time - p.time > horizon)
+            {
+                self.state_history.pop_front();
             }
         }
         if let Some(first) = self.state_history.front() {
