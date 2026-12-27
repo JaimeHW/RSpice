@@ -7272,8 +7272,8 @@ impl Engine {
                 && built.circuit.resistor_branches.is_empty())
             && (transient_stop_time.is_none() || !stop_time_reshapes(&built.circuit))
             // The deck as written has the private nodes.
-            && !(built.circuit.integrals_in_expressions
-                && !built.circuit.integral_nodes.is_empty())
+            && (!built.circuit.integrals_in_expressions
+                || built.circuit.integral_nodes.is_empty())
         {
             self.record_built_topology(netlist, &built.circuit);
         }
