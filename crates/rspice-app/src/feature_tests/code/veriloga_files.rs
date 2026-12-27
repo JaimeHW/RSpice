@@ -8,7 +8,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::services_access::restore_checkpoint_in_place;
 use rspice_app_code::workbench::documents::source_editing::read_veriloga_files;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
-    ProjectCheckpointReason, create, load,
+    ProjectCheckpointReason, create, load, publish_recovery_copy,
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_state::state::{
@@ -168,4 +168,32 @@ fn recovered_veriloga_text_is_kept_until_it_is_saved() {
     assert_eq!(kept.on_disk(), RESISTOR, "nothing is saved yet");
     kept.save();
     assert_eq!(kept.on_disk(), typed);
+}
+
+/// An older version of a project, saved as one of its own beside it, holds
+/// its own text, and does not write it over the newer file unasked.
+#[test]
+fn an_older_version_opened_beside_its_project_holds_its_own_veriloga_text() {
+    let mut kept = Kept::new("veriloga-older");
+    let older = create(
+        &mut kept.app.state,
+        ProjectCheckpointReason::LibraryDeletion,
+    )
+    .expect("the older version is kept");
+    let newer = with_line("// newer");
+    kept.type_text(&newer);
+    kept.save();
+    assert_eq!(kept.on_disk(), newer);
+
+    let copy = kept.folder.join("older.rspiceproj");
+    publish_recovery_copy(&older, &copy).expect("the older version is saved");
+    kept.restart_with(&copy);
+    assert_eq!(kept.text(), RESISTOR);
+    kept.read_files();
+    assert_eq!(kept.text(), RESISTOR);
+    assert!(
+        !kept.app.state.save_project_to_path(&copy),
+        "the save asks before it writes over the newer text"
+    );
+    assert_eq!(kept.on_disk(), newer);
 }

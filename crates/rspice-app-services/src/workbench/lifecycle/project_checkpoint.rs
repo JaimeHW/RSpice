@@ -872,7 +872,9 @@ pub fn recovery_copy_file_name(summary: &ProjectCheckpointSummary) -> String {
 /// The checkpoint's project as a new project at `destination`. Each library
 /// path written relative to the project's folder is rewritten to name the
 /// same folder from the copy's, and the unsaved edits to those libraries
-/// come along, to be put back when the copy opens.
+/// come along, to be put back when the copy opens. The Verilog-A text it
+/// holds is what the reader asked for, so it is held over whatever its files
+/// hold now.
 #[cfg(not(target_arch = "wasm32"))]
 fn recovery_copy(
     summary: &ProjectCheckpointSummary,
@@ -890,6 +892,11 @@ fn recovery_copy(
         .workspace
         .project
         .fork_copy_at(destination.to_path_buf());
+    project
+        .file
+        .workspace
+        .project_sources
+        .hold_texts_over_disk();
     Ok(project)
 }
 
