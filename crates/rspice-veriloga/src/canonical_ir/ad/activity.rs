@@ -278,12 +278,7 @@ impl Proof<'_> {
                 left,
                 right,
             } => {
-                return Flat::product(
-                    left,
-                    right,
-                    self.visit(left, None, budget, at),
-                    self.visit(right, None, budget, at),
-                );
+                return Flat::product(left, right, live, |id, dir| self.visit(id, dir, budget, at));
             }
             CfgValueKind::Binary {
                 op: CfgBinaryOp::Add | CfgBinaryOp::Sub | CfgBinaryOp::Div,

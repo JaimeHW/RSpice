@@ -5118,21 +5118,17 @@ pub mod autodiff {
         {
             return Flat::Never;
         }
-        let wrt = if matches!(selection, Selection::Product(..)) {
-            None
-        } else {
-            wrt
-        };
-        let mut visit = |id| {
+        let mut operand = |id, wrt| {
             if stable_selector(arena, id, budget) {
                 visit_flat_path(arena, id, wrt, shadows, budget)
             } else {
                 Flat::Never
             }
         };
+        let mut visit = |id| operand(id, wrt);
         match selection {
             Selection::Value(value) => visit(value),
-            Selection::Product(a, b) => Flat::product(a, b, visit(a), visit(b)),
+            Selection::Product(a, b) => Flat::product(a, b, wrt, operand),
             Selection::Branch(Condition::Test(c), y, n) => {
                 Flat::selected(c, visit(c), visit(y), visit(n))
             }
@@ -5169,13 +5165,6 @@ pub mod autodiff {
             return Flat::Never;
         }
         *budget -= 1;
-        // A zero multiplier must be flat across all directions. Holding y
-        // fixed in sqrt(x*y) at (0,0) would otherwise hide the singularity.
-        let wrt = if matches!(arena.node(expr), Node::Binary(BinaryOp::Mul, ..)) {
-            None
-        } else {
-            wrt
-        };
         let mut visit = |x| visit_flat_path(arena, x, wrt, shadows, budget);
         match *arena.node(expr) {
             Node::Call {
@@ -5196,7 +5185,9 @@ pub mod autodiff {
                 None => Flat::selected(cond, visit(cond), visit(a), visit(b)),
             },
             Node::Binary(BinaryOp::And | BinaryOp::Or, a, b) => visit(a).both(visit(b)),
-            Node::Binary(BinaryOp::Mul, a, b) => Flat::product(a, b, visit(a), visit(b)),
+            Node::Binary(BinaryOp::Mul, a, b) => Flat::product(a, b, wrt, |id, dir| {
+                visit_flat_path(arena, id, dir, shadows, budget)
+            }),
             Node::Binary(
                 BinaryOp::Lt
                 | BinaryOp::Le

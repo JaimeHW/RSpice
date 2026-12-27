@@ -164,26 +164,61 @@ impl<T> Flat<T> {
         }
     }
 
-    /// A locally constant zero factor annihilates even a moving operand.
-    /// The zero test alone is insufficient at the cusp sqrt(x*x).
-    pub(crate) fn product(left: T, right: T, a: Self, b: Self) -> Self
+    /// If both factors are constant on this axis, so is their product.
+    /// To suppress a *moving* factor, the zero factor must instead be
+    /// locally constant on all axes, including in scalar differentiation.
+    /// Otherwise both partials of sqrt(x*y) could disappear at (0,0).
+    pub(crate) fn try_product<A: Copy, E>(
+        left: T,
+        right: T,
+        axis: Option<A>,
+        mut visit: impl FnMut(T, Option<A>) -> Result<Self, E>,
+    ) -> Result<Self, E>
     where
         T: Copy,
     {
-        match (a, b) {
-            (Self::Never, b) => b.both(Self::Zero(right)),
-            (a, Self::Never) => a.both(Self::Zero(left)),
-            (Self::Always, b) => b.either(Self::Zero(left)),
-            (a, Self::Always) => a.either(Self::Zero(right)),
-            // Duplicate only a single comparison, never a proof tree.
-            (a, Self::Less(x, y)) => a
-                .both(Self::Less(x, y).either(Self::Zero(left)))
-                .either(Self::Less(x, y).both(Self::Zero(right))),
-            (Self::Less(x, y), b) => b
-                .both(Self::Less(x, y).either(Self::Zero(right)))
-                .either(Self::Less(x, y).both(Self::Zero(left))),
-            (a, b) => a.both(b),
-        }
+        let directional = if axis.is_some() {
+            match (visit(left, axis)?, visit(right, axis)?) {
+                (Self::Always, Self::Always) => return Ok(Self::Always),
+                (Self::Never, Self::Never) => return Ok(Self::Never),
+                (Self::Never, _) => return Ok(visit(right, None)?.both(Self::Zero(right))),
+                (_, Self::Never) => return Ok(visit(left, None)?.both(Self::Zero(left))),
+                (a, b) => a.both(b),
+            }
+        } else {
+            Self::Never
+        };
+        Ok(
+            directional.either(match (visit(left, None)?, visit(right, None)?) {
+                (Self::Never, b) => b.both(Self::Zero(right)),
+                (a, Self::Never) => a.both(Self::Zero(left)),
+                (Self::Always, b) => b.either(Self::Zero(left)),
+                (a, Self::Always) => a.either(Self::Zero(right)),
+                // Duplicate only a single comparison, never a proof tree.
+                (a, Self::Less(x, y)) => a
+                    .both(Self::Less(x, y).either(Self::Zero(left)))
+                    .either(Self::Less(x, y).both(Self::Zero(right))),
+                (Self::Less(x, y), b) => b
+                    .both(Self::Less(x, y).either(Self::Zero(right)))
+                    .either(Self::Less(x, y).both(Self::Zero(left))),
+                (a, b) => a.both(b),
+            }),
+        )
+    }
+
+    pub(crate) fn product<A: Copy>(
+        left: T,
+        right: T,
+        axis: Option<A>,
+        mut visit: impl FnMut(T, Option<A>) -> Self,
+    ) -> Self
+    where
+        T: Copy,
+    {
+        let Ok(proof) = Self::try_product(left, right, axis, |id, dir| {
+            Ok::<_, std::convert::Infallible>(visit(id, dir))
+        });
+        proof
     }
 
     pub(crate) fn selected(test: T, stable: Self, yes: Self, no: Self) -> Self {

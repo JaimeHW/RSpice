@@ -1142,6 +1142,22 @@ mod derivative_domains {
     }
 
     #[test]
+    fn products_independent_of_the_ddx_axis_preserve_a_flat_partial() {
+        for input in ["V(y)*V(y)", "2.0*V(y)", "t"] {
+            for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
+                let source = format!(
+                    "module dut(a,y); inout a,y; electrical a,y; real t;
+                     analog begin t=V(y)*V(y);
+                     I(y)<+ddx(sqrt(max(0,V(a))+{input}),V(a)); {extra} end endmodule"
+                );
+                let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+                check(&mut dev, -1., 0., 0., &source);
+                check(&mut dev, 0.25, 1., -2., &source);
+            }
+        }
+    }
+
+    #[test]
     fn a_zero_coordinate_held_fixed_on_one_axis_is_not_a_flat_factor() {
         for expr in [
             "sqrt(V(a)*V(y))",

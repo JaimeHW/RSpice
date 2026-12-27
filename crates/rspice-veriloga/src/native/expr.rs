@@ -5072,12 +5072,11 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             HirExprKind::Binary { op, left, right } if matches!(op.as_str(), "And" | "Or") => {
                 Ok(visit(*left)?.both(visit(*right)?))
             }
-            HirExprKind::Binary { op, left, right } if op == "Mul" => Ok(Flat::product(
-                *left,
-                *right,
-                self.visit_flat_path(*left, None, budget)?,
-                self.visit_flat_path(*right, None, budget)?,
-            )),
+            HirExprKind::Binary { op, left, right } if op == "Mul" => {
+                Flat::try_product(*left, *right, axis, |id, dir| {
+                    self.visit_flat_path(id, dir, budget)
+                })
+            }
             HirExprKind::Binary { op, left, right }
                 if matches!(op.as_str(), "Lt" | "Le" | "Gt" | "Ge" | "Eq" | "Ne") =>
             {
@@ -5193,21 +5192,17 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         {
             return Ok(Flat::Never);
         }
-        let axis = if matches!(selected, Selection::Product(..)) {
-            None
-        } else {
-            axis
-        };
-        let mut visit = |id| {
+        let mut operand = |id, axis| {
             if self.stable_selector(id, budget)? {
                 self.visit_flat_path(id, axis, budget)
             } else {
                 Ok(Flat::Never)
             }
         };
+        let mut visit = |id| operand(id, axis);
         match selected {
             Selection::Value(v) => visit(v),
-            Selection::Product(a, b) => Ok(Flat::product(a, b, visit(a)?, visit(b)?)),
+            Selection::Product(a, b) => Flat::try_product(a, b, axis, operand),
             Selection::Branch(Condition::Test(c), y, n) => {
                 Ok(Flat::selected(c, visit(c)?, visit(y)?, visit(n)?))
             }
