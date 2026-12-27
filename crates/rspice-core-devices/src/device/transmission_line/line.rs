@@ -1489,7 +1489,7 @@ impl TransmissionLine {
 
         let alpha = 0.5 * (r / l);
         let beta = alpha;
-        let attenuation = (-beta * self.td).exp().clamp(1e-6, 1.0);
+        let attenuation = (-beta * self.td).exp().min(1.0);
         let max_safe_step =
             distributed_rlc_max_safe_step(self.td, alpha, beta, compact_reltol, compact_abstol)
                 .unwrap_or(self.td);
@@ -2713,6 +2713,15 @@ mod tests {
             line.update_history(time, v1, 0.0, 0.0, 0.0);
         }
         line
+    }
+
+    #[test]
+    fn distributed_rlc_wavefront_has_no_attenuation_floor() {
+        let mut line = distributed_line(&[]);
+        for beta in [200.0_f64, 1000.0] {
+            line.set_distributed_rlgc(2.0 * beta, 1.0, 0.0, 1.0, 1.0);
+            assert_eq!(line.attenuation(), (-beta).exp());
+        }
     }
 
     #[test]

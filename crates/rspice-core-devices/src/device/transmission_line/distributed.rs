@@ -90,19 +90,23 @@ pub(in crate::device::transmission_line) fn twiceintlinfunc(
     value * 0.5
 }
 
+// The asymptotic polynomials omit exp(|x|). Combine that growth with
+// the kernel's exponential decay before evaluating either exponential.
+const BESSEL_SPLIT: Value = 3.75;
+
 #[inline]
-pub(in crate::device::transmission_line) fn bessel_i0(x: Value) -> Value {
+fn bessel_i0_factor(x: Value) -> Value {
     let ax = x.abs();
-    if ax < 3.75 {
-        let y = x / 3.75;
+    if ax < BESSEL_SPLIT {
+        let y = x / BESSEL_SPLIT;
         let y2 = y * y;
         1.0 + y2
             * (3.5156229
                 + y2 * (3.0899424
                     + y2 * (1.2067492 + y2 * (0.2659732 + y2 * (0.0360768 + y2 * 0.0045813)))))
     } else {
-        let y = 3.75 / ax;
-        (ax.exp() / ax.sqrt())
+        let y = BESSEL_SPLIT / ax;
+        (1.0 / ax.sqrt())
             * (0.39894228
                 + y * (0.01328592
                     + y * (0.00225319
@@ -114,44 +118,57 @@ pub(in crate::device::transmission_line) fn bessel_i0(x: Value) -> Value {
 }
 
 #[inline]
-pub(in crate::device::transmission_line) fn bessel_i1(x: Value) -> Value {
+fn bessel_i1_over_x_factor(x: Value) -> Value {
     let ax = x.abs();
-    let ans = if ax < 3.75 {
-        let y = x / 3.75;
-        let y2 = y * y;
-        ax * (0.5
-            + y2 * (0.87890594
-                + y2 * (0.51498869
-                    + y2 * (0.15084934 + y2 * (0.02658733 + y2 * (0.00301532 + y2 * 0.00032411))))))
-    } else {
-        let y = 3.75 / ax;
-        let tail = 0.02282967 + y * (-0.02895312 + y * (0.01787654 - y * 0.00420059));
-        let poly = 0.39894228
-            + y * (-0.03988024
-                + y * (-0.00362018 + y * (0.00163801 + y * (-0.01031555 + y * tail))));
-        poly * (ax.exp() / ax.sqrt())
-    };
-    if x < 0.0 { -ans } else { ans }
-}
-
-#[inline]
-pub(in crate::device::transmission_line) fn bessel_i1_over_x(x: Value) -> Value {
-    let ax = x.abs();
-    if ax < 3.75 {
-        let y = x / 3.75;
+    if ax < BESSEL_SPLIT {
+        let y = x / BESSEL_SPLIT;
         let y2 = y * y;
         0.5 + y2
             * (0.87890594
                 + y2 * (0.51498869
                     + y2 * (0.15084934 + y2 * (0.02658733 + y2 * (0.00301532 + y2 * 0.00032411)))))
     } else {
-        let y = 3.75 / ax;
+        let y = BESSEL_SPLIT / ax;
         let tail = 0.02282967 + y * (-0.02895312 + y * (0.01787654 - y * 0.00420059));
         let poly = 0.39894228
             + y * (-0.03988024
                 + y * (-0.00362018 + y * (0.00163801 + y * (-0.01031555 + y * tail))));
-        poly * (ax.exp() / (ax * ax.sqrt()))
+        poly / ax.sqrt() / ax
     }
+}
+
+#[inline]
+fn rlc_delayed_bessel(time: Value, delay: Value, alpha: Value, beta: Value) -> (Value, Value) {
+    let root = if time > delay {
+        (time * time - delay * delay).sqrt()
+    } else {
+        0.0
+    };
+    let x = alpha.abs() * root;
+    let exponent = if x < BESSEL_SPLIT {
+        -beta * time
+    } else {
+        // Rationalize |x| - beta*t. For RLC lines alpha = beta, and
+        // sqrt(t² - delay²) can round to t long before the tail vanishes.
+        (alpha.abs() - beta) * time - (alpha.abs() * delay) * (delay / (time + root))
+    };
+    (x, exponent.exp())
+}
+
+#[inline]
+fn rlc_h1dash_twice(time: Value, beta: Value) -> Value {
+    let x = beta * time;
+    if x == 0.0 {
+        return 0.0;
+    }
+    let factor = if x >= BESSEL_SPLIT {
+        1.0
+    } else if x <= -BESSEL_SPLIT {
+        (-2.0 * x).exp()
+    } else {
+        (-x).exp()
+    };
+    (x * bessel_i1_over_x_factor(x) + bessel_i0_factor(x)) * time * factor - time
 }
 
 #[inline]
@@ -326,12 +343,8 @@ pub(in crate::device::transmission_line) fn distributed_rlc_h2(
     if alpha == 0.0 || time < delay {
         return 0.0;
     }
-    let bessel_arg = if time != delay {
-        alpha * (time * time - delay * delay).sqrt()
-    } else {
-        0.0
-    };
-    alpha * alpha * delay * (-beta * time).exp() * bessel_i1_over_x(bessel_arg)
+    let (x, factor) = rlc_delayed_bessel(time, delay, alpha, beta);
+    alpha * alpha * delay * factor * bessel_i1_over_x_factor(x)
 }
 
 #[inline]
@@ -453,16 +466,11 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
         let delta1 = hi1 - lo1;
         if delta1 != 0.0 {
             h2_lo1 = distributed_rlc_h2(delay, delay, alpha, beta);
-            let bessel_arg = if hi1 > delay {
-                alpha * (hi1 * hi1 - delay * delay).sqrt()
-            } else {
-                0.0
-            };
-            let exp_term = (-beta * hi1).exp();
+            let (x, factor) = rlc_delayed_bessel(hi1, delay, alpha, beta);
             h2_hi1 = if alpha == 0.0 || hi1 < delay {
                 0.0
             } else {
-                alpha_sq_delay * exp_term * bessel_i1_over_x(bessel_arg)
+                alpha_sq_delay * factor * bessel_i1_over_x_factor(x)
             };
             h2_dummy1 = twiceintlinfunc(lo1, hi1, lo1, h2_lo1, h2_hi1, lo1, hi1) / delta1;
             h2_first = h2_dummy1;
@@ -471,7 +479,7 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
             h3_hi1 = if hi1 <= delay || beta == 0.0 {
                 0.0
             } else {
-                exp_term * bessel_i0(bessel_arg) - exp_beta_delay
+                factor * bessel_i0_factor(x) - exp_beta_delay
             };
             h3_dummy1 = intlinfunc(lo1, hi1, h3_lo1, h3_hi1, lo1, hi1) / delta1;
             h3dash_first = h3_dummy1;
@@ -482,17 +490,12 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
     let mut lo1 = 0.0;
     let mut hi1 = current_time - time_list[time_index];
     let mut delta1 = hi1 - lo1;
-    let exp_term0 = (-beta * hi1).exp();
     let mut h1_lo1: Value;
     // The twice-integrated h1dash, (I1(bt) + I0(bt)) t e^(-bt) - t, vanishes
     // as beta -> 0: a lossless line has no h1dash term. ngspice's
     // `LTRArlcH1dashTwiceIntFunc` returns `time` there, a branch it never
     // reaches, because an LC card takes LTRA_MOD_LC.
-    let mut h1_hi1 = if beta == 0.0 || hi1 == 0.0 {
-        0.0
-    } else {
-        (bessel_i1(beta * hi1) + bessel_i0(beta * hi1)) * hi1 * exp_term0 - hi1
-    };
+    let mut h1_hi1 = rlc_h1dash_twice(hi1, beta);
     let mut h1_dummy1 = if delta1 != 0.0 { h1_hi1 / delta1 } else { 0.0 };
     let h1dash_first = h1_dummy1;
     let h1_relval = (h1_dummy1 * reltol).abs();
@@ -525,12 +528,7 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
             let h1_dummy2 = h1_dummy1;
 
             h1_lo1 = h1_hi2;
-            let exp_term = (-beta * hi1).exp();
-            h1_hi1 = if beta == 0.0 || hi1 == 0.0 {
-                0.0
-            } else {
-                (bessel_i1(beta * hi1) + bessel_i0(beta * hi1)) * hi1 * exp_term - hi1
-            };
+            h1_hi1 = rlc_h1dash_twice(hi1, beta);
             h1_dummy1 = if delta1 != 0.0 {
                 (h1_hi1 - h1_lo1) / delta1
             } else {
@@ -548,16 +546,11 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
         }
 
         if i <= aux_index {
-            let bessel_arg = if do_h2 || do_h3 {
-                if hi1 > delay {
-                    alpha * (hi1 * hi1 - delay * delay).sqrt()
-                } else {
-                    0.0
-                }
+            let (x, factor) = if do_h2 || do_h3 {
+                rlc_delayed_bessel(hi1, delay, alpha, beta)
             } else {
-                0.0
+                (0.0, 0.0)
             };
-            let exp_term = (-beta * hi1).exp();
 
             if do_h2 {
                 h2_lo2 = h2_lo1;
@@ -568,7 +561,7 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
                 h2_hi1 = if alpha == 0.0 || hi1 < delay {
                     0.0
                 } else {
-                    alpha_sq_delay * exp_term * bessel_i1_over_x(bessel_arg)
+                    alpha_sq_delay * factor * bessel_i1_over_x_factor(x)
                 };
                 h2_dummy1 = if delta1 != 0.0 {
                     twiceintlinfunc(lo1, hi1, lo1, h2_lo1, h2_hi1, lo1, hi1) / delta1
@@ -589,7 +582,7 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
                 h3_hi1 = if hi1 <= delay || beta == 0.0 {
                     0.0
                 } else {
-                    exp_term * bessel_i0(bessel_arg) - exp_beta_delay
+                    factor * bessel_i0_factor(x) - exp_beta_delay
                 };
                 h3_dummy1 = if delta1 != 0.0 {
                     intlinfunc(lo1, hi1, h3_lo1, h3_hi1, lo1, hi1) / delta1
@@ -617,6 +610,28 @@ pub(in crate::device::transmission_line) fn distributed_rlc_coefficients(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_rlc_history_retains_the_damped_bessel_tail() {
+        // At beta*t = 1000 neither exp(t) nor I_n(t) fits in f64. The
+        // products below use I_n from its power series at higher precision.
+        let c = distributed_rlc_coefficients(10.0, 1.0, 1.0, 1001.0, &[0.0, 1.0], 0.0);
+        for (actual, expected) in [
+            (1.0 + c.h1dash_first, 0.02522817071282),
+            (c.h2_first, 0.09470455869867),
+            (c.h3dash_first, 0.00597838779276),
+            (distributed_rlc_h2(1000.0, 10.0, 1.0, 1.0), 0.00011996772479),
+            // sqrt(t² - delay²) rounds to t, but the factor is exp(-1/2).
+            (distributed_rlc_h2(1e20, 1e10, 1.0, 1.0), 2.41970724519e-21),
+        ] {
+            assert!((actual / expected - 1.0).abs() < 1e-6, "{actual:e}");
+        }
+        assert!(
+            [c.h1dash[1], c.h2[1], c.h3dash[1]]
+                .iter()
+                .all(|v| v.is_finite())
+        );
+    }
 
     #[test]
     fn rlc_convolution_keeps_older_history_past_an_exactly_zero_coefficient() {
