@@ -1170,6 +1170,26 @@ fn inverter_ac_response_with_capmod0_and_1_runs_natively() {
 }
 
 #[test]
+fn xyce_bsim3_ignores_and_reports_unrecognized_geometry_once_per_card() {
+    for level in [9, 49] {
+        let deck =
+            |extra| pspice_level7_pair_deck(&format!("LEVEL={level} TOX=8n VTH0=.45 {extra}"));
+        let dialect = SpiceDialect::Xyce;
+        let (current, warnings) = super::log_capture::lines_logged(log::LevelFilter::Warn, || {
+            drain_supply_current(&deck("ACM=1 XL=-1u XW=-10u"), dialect).unwrap()
+        });
+        assert_eq!(current, drain_supply_current(&deck(""), dialect).unwrap());
+        for key in ["ACM", "XL", "XW"] {
+            assert_eq!(
+                warnings.iter().filter(|line| line.ends_with(key)).count(),
+                1,
+                "{warnings:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn bsim3_acm_selects_the_default_diffusion_squares() {
     let measure = |engine: &Engine, acm, squares| {
         let net = Netlist::parse(&format!(

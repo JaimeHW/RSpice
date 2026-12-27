@@ -769,6 +769,21 @@ impl Engine {
                         ))
                     })?,
                 );
+                if equation_set == crate::device::Bsim3v3EquationSet::XyceV322 {
+                    for key in [
+                        "ACM", "CALCACM", "XL", "XW", "WMLT", "HDIF", "LD", "LDIF", "RD", "RS",
+                        "RDC", "RSC",
+                    ] {
+                        if params_map.contains_key(key) {
+                            let line = format!(
+                                "Xyce BSIM3 model '{model_key}': ignoring unsupported parameter {key}"
+                            );
+                            if crate::log_scope::first_saying(&line) {
+                                log::warn!("{line}");
+                            }
+                        }
+                    }
+                }
                 let model_temp = std::sync::Arc::new(Bsim3v3ModelTemp::new(&model, temp_k));
                 vacant.insert(Bsim3v3SharedModel {
                     model,

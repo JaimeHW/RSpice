@@ -397,6 +397,12 @@ impl Bsim3v3Model {
         let cap_mod = selector(p, "CAPMOD", 3, &[0, 1, 2, 3])?;
         let acm_mod = selector(p, "ACM", 0, &[0, 1])?;
         selector(p, "CALCACM", 0, &[0, 1])?;
+        // Xyce 7.10 MOSFET_B3 ignores ACM and does not shift drawn
+        // dimensions by XL or XW. Still validate authored selectors above.
+        let (acm_mod, xl, xw) = match equation_set {
+            Bsim3v3EquationSet::XyceV322 => (0, 0.0, 0.0),
+            Bsim3v3EquationSet::NgspiceV330 => (acm_mod, val(p, "XL", 0.0), val(p, "XW", 0.0)),
+        };
         let noi_mod = selector(p, "NOIMOD", 1, &[1, 2, 3, 4, 5, 6])?;
         let nqs_mod = selector_reset_to_default(p, "NQSMOD", 0, &[0, 1])?;
         let acnqs_mod = selector_reset_to_default(p, "ACNQSMOD", 0, &[0, 1])?;
@@ -459,12 +465,7 @@ impl Bsim3v3Model {
             mtype,
             mob_mod,
             cap_mod,
-            // Xyce 7.10 MOSFET_B3 ignores ACM. Validate the authored
-            // selector above, then use its normal junction geometry.
-            acm_mod: match equation_set {
-                Bsim3v3EquationSet::XyceV322 => 0,
-                Bsim3v3EquationSet::NgspiceV330 => acm_mod,
-            },
+            acm_mod,
             acm_mod_value: val(p, "ACM", 0.0),
             noi_mod,
             nqs_mod,
@@ -615,8 +616,8 @@ impl Bsim3v3Model {
             tpbsw: val(p, "TPBSW", 0.0),
             tpbswg: val(p, "TPBSWG", 0.0),
 
-            xl: val(p, "XL", 0.0),
-            xw: val(p, "XW", 0.0),
+            xl,
+            xw,
             hdif: val(p, "HDIF", 0.0),
             ldif: val(p, "LDIF", 0.0),
             ld: val(p, "LD", 0.0),
