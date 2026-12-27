@@ -454,7 +454,8 @@ impl AppState {
             let Some(path) = picked else {
                 return false;
             };
-            std::fs::write(&path, &bytes).map_err(|error| not_written(messages, &path, &error))
+            rspice_app_services::io::durable_file::atomic_write_bytes(&path, &bytes)
+                .map_err(|error| not_written(messages, &path, &error))
         };
         match written {
             Ok(()) => {
