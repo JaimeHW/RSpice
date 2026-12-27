@@ -477,8 +477,9 @@ impl NonlinearDeviceInstance {
                 let v_a = self.get_terminal_voltage(node_voltages, 0);
                 let v_c = self.get_terminal_voltage(node_voltages, 1);
                 let id = self.diode_conduction_current(v_a - v_c, diode_junction);
+                let factor = diode_junction.map_or(1.0, |j| j.series_noise_factor());
                 Ok(NoiseBranches::One([ScaledNonnegative::checked_product(
-                    &[2.0, q_e, id.abs()],
+                    &[2.0, q_e, id.abs(), factor],
                 )?]))
             }
             NonlinearDeviceType::Nmos | NonlinearDeviceType::Pmos => {

@@ -3083,12 +3083,18 @@ impl Engine {
             let vd = Self::noise_node_voltage(dc_solution, diode.node_anode)
                 - Self::noise_node_voltage(dc_solution, diode.node_cathode);
             let id = diode.current(vd);
+            let factor = diode.series_noise_factor();
             if id != 0.0 {
                 noise_sources.push(
-                    NoiseSource::shot(device.to_string(), diode.node_anode, diode.node_cathode, id)
-                        .with_identity(crate::analysis::NoiseSourceIdentity::mechanism(
-                            device, shot,
-                        )),
+                    NoiseSource::shot(
+                        device.to_string(),
+                        diode.node_anode,
+                        diode.node_cathode,
+                        id * factor,
+                    )
+                    .with_identity(
+                        crate::analysis::NoiseSourceIdentity::mechanism(device, shot),
+                    ),
                 );
             }
             if let Some((kf, af)) = diode.flicker_noise_coefficients() {
@@ -3097,7 +3103,7 @@ impl Engine {
                         device.to_string(),
                         diode.node_anode,
                         diode.node_cathode,
-                        kf,
+                        kf * factor,
                         af,
                         1.0,
                         id,

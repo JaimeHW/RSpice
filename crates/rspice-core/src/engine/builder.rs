@@ -9112,9 +9112,6 @@ impl Engine {
                     }
                     validate_effective_area(&element.name, area, mult)?;
                     diode.apply_instance_scaling(area, mult);
-                    if let Some(series) = instance_param(instance_params, &["N"]) {
-                        diode.set_series_devices(series);
-                    }
                     diode.set_sidewall_perimeter(sidewall_perimeter * mult);
                     diode.set_initially_off(
                         instance_param(instance_params, &["OFF"]).is_some_and(|off| off != 0.0),
@@ -9151,6 +9148,23 @@ impl Engine {
                         tnom_k,
                         self.config.diode_constants.pair(),
                     );
+                    if let Some(series) = instance_param(instance_params, &["N"]) {
+                        diode.set_series_devices(series);
+                        if !series.is_finite()
+                            || series <= 0.0
+                            || !series.recip().is_finite()
+                            || !(diode.n * diode.vt).is_finite()
+                            || !diode.rs.is_finite()
+                            || !diode.cj0.is_finite()
+                            || !diode.vj.is_finite()
+                            || diode.bv.is_some_and(|v| !v.is_finite())
+                        {
+                            return Err(SimulationError::Circuit(format!(
+                                "Diode '{}' has invalid or unrepresentable series count N={series}",
+                                element.name
+                            )));
+                        }
+                    }
 
                     // RS and RSW inherit the diode's temperature. Only
                     // ngspice's dionoise.c adds nominal Celsius to an

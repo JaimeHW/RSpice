@@ -53,6 +53,53 @@ fn assert_rel_close(label: &str, got: f64, expected: f64, rel_tol: f64) {
     );
 }
 
+#[test]
+fn instance_n_stacks_junctions_independently_of_model_n() {
+    for count in ["0", "-1", "1e400"] {
+        let net = Netlist::parse(&format!(
+            "invalid stack\nD1 p 0 dm N={count}\n.model dm D\n.end"
+        ))
+        .unwrap();
+        let error = Engine::default().build_circuit(&net).err().unwrap();
+        assert!(error.to_string().contains("series count"), "{error}");
+    }
+    let model = "is=1e-14 n=1.3 bv=4 nbv=1.2 ibv=1m tbv1=.001";
+    for bias in [0.55, -4.25] {
+        let current = |v, p| diode_current_at(SpiceDialect::BestAvailable, 65.0, v, p, model);
+        assert_rel_close(
+            "fractional series count",
+            current(1.5 * bias, "M=3 N=1.5"),
+            current(bias, "M=3"),
+            1e-9,
+        );
+    }
+
+    let [stack, pair] = ["D1 p 0 dm N=2", "D1 p m dm\nD2 m 0 dm"].map(|devices| {
+        let devices = devices.replace("dm", "dm M=3 AREA=1.3 TEMP=80");
+        let deck = format!(
+            "* diode stack\nI1 0 p DC 1m AC 1 PWL(0 1m 5n 1m 12n 2m 20n 1.6m)\n{devices}\n\
+             .model dm D(IS=1e-14 N=1.3 RS=10 CJO=5p TT=5n VJ=.8 KF=1e-10 AF=1.3)\n.end"
+        );
+        let net = Netlist::parse(&deck).unwrap();
+        let engine = Engine::default();
+        let ac = engine.run_ac(&net, &[1e7]).unwrap()[0].voltages[0];
+        let noise = engine.run_noise(&net, 1, &[1.0, 1e9], 300.15).unwrap();
+        let tran = engine.run_tran(&net, 20e-9, 1e-10).unwrap();
+        let v = tran.try_voltage_waveform_named("p").unwrap();
+        [
+            ac.re,
+            ac.im,
+            noise[0].output_noise_density,
+            noise[1].output_noise_density,
+            v[0],
+            v[v.len() - 1],
+        ]
+    });
+    for (got, expected) in stack.into_iter().zip(pair) {
+        assert_rel_close("two equal series diodes", got, expected, 1e-6);
+    }
+}
+
 /// LTspice sums `IS*(exp(V/(N*Vt))-1)` and `-IBV*exp(-(V+BV)/(NBV*Vt))`
 /// at every bias. It does not match BV to IBV, has no cubic reverse
 /// continuation, defaults NBV to 1 and IBV to 1e-10, and scales IBV with

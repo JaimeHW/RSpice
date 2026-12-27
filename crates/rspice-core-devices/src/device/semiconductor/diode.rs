@@ -236,6 +236,7 @@ pub struct ResolvedDiodeJunction {
     /// The junction GMIN the diode stamps beside this law in every analysis
     /// ([`Diode::stamped_current_and_conductance`]); zero for the bare law.
     gmin: Value,
+    series_noise_factor: Value,
 }
 
 impl ResolvedDiodeJunction {
@@ -254,7 +255,13 @@ impl ResolvedDiodeJunction {
             ltspice_breakdown_current: None,
             low_level_breakdown: None,
             gmin: 0.0,
+            series_noise_factor: 1.0,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn series_noise_factor(self) -> Value {
+        self.series_noise_factor
     }
 
     /// The current and conductance the diode stamps: the law of
@@ -514,7 +521,7 @@ pub struct Diode {
     pub node_cathode: NodeId,
     /// Saturation current (Is)
     pub is: Value,
-    /// Emission coefficient (N)
+    /// Effective emission coefficient (model N times the series count).
     pub n: Value,
     /// Thermal voltage (Vt = kT/q, ~26mV at room temp)
     pub vt: Value,
@@ -653,6 +660,8 @@ pub struct Diode {
     /// Instance multiplicity (M), kept apart from the folded junction
     /// scaling because dionoise.c rides flicker on `m·KF·|Id/m|^AF`.
     pub multiplicity: Value,
+    /// Instance N is a series count, separate from the model's ideality factor.
+    series_devices: Value,
     /// Instance AREA. The junction currents carry it in their saturation
     /// currents; the default dialect's conductance limit (1e6 S times
     /// AREA*M) needs it on its own.
@@ -947,6 +956,7 @@ impl Diode {
             kf: 0.0,
             af: 1.0,
             multiplicity: 1.0,
+            series_devices: 1.0,
             area: 1.0,
 
             prev_vd: 0.0,
@@ -1020,7 +1030,7 @@ impl Diode {
             self.temperature_model.trs2,
             self.breakdown_temperature_delta.unwrap_or(0.0),
         );
-        let resistance = rsw * factor / self.sidewall_perimeter;
+        let resistance = rsw * factor / self.sidewall_perimeter * self.series_devices;
         (resistance.is_finite() && resistance > 0.0).then_some(resistance)
     }
 
@@ -1556,16 +1566,42 @@ impl Diode {
         self
     }
 
-    /// `N` on the instance line stacks identical idealized junctions in series.
-    /// A junction diode's `N` is the model's emission coefficient.
+    /// Apply instance N after temperature processing, which uses the model
+    /// emission factors of one junction. A stack carries I(V/N) and stores
+    /// Q(V/N), so its voltage scales and resistances grow by N, and its
+    /// differential capacitances shrink by N. TT multiplies current as usual.
     #[doc(hidden)]
     pub fn set_series_devices(&mut self, series: Value) {
-        if let Some(idealized) = self.idealized.as_mut()
-            && series.is_finite()
-            && series > 0.0
-        {
+        if !series.is_finite() || series <= 0.0 || series == self.series_devices {
+            return;
+        }
+        let ratio = series / self.series_devices;
+        self.series_devices = series;
+        self.candidate_eval_valid = false;
+        if let Some(idealized) = self.idealized.as_mut() {
             idealized.set_series(series);
         }
+        self.rs *= ratio;
+        self.n *= ratio;
+        self.recombination_emission_coefficient *= ratio;
+        self.sidewall_emission_coefficient *= ratio;
+        self.tunneling.emission *= ratio;
+        self.breakdown_emission_coefficient *= ratio;
+        self.low_level_breakdown_emission_coefficient *= ratio;
+        self.bv = self.bv.map(|v| v * ratio);
+        self.temperature_breakdown_voltage = self.temperature_breakdown_voltage.map(|v| v * ratio);
+        self.vj *= ratio;
+        self.sidewall_vj *= ratio;
+        self.cj0 /= ratio;
+        self.sidewall_cj0 /= ratio;
+        self.overlap_capacitance /= ratio;
+    }
+
+    /// N uncorrelated sources each contribute 1/N of their noise current
+    /// at the port, giving a net spectral density of N*(1/N)^2.
+    #[doc(hidden)]
+    pub fn series_noise_factor(&self) -> Value {
+        self.series_devices.recip()
     }
 
     /// Whether the card asks for LTspice's idealized diode, of straight lines
@@ -2480,11 +2516,12 @@ impl Diode {
         if self.idealized.is_some() {
             return 0.0;
         }
-        if self.xyce_dialect {
+        let gmin = if self.xyce_dialect {
             self.junction_gmin * self.multiplicity
         } else {
             self.junction_gmin
-        }
+        };
+        gmin / self.series_devices
     }
 
     /// Sufficient, bias-independent certificate for the C1 monotone law used
@@ -2574,7 +2611,8 @@ impl Diode {
         if !self.follows_ltspice_junction_law() || self.idealized.is_some() {
             return Value::INFINITY;
         }
-        let limit = QSPICE_DIODE_CONDUCTANCE_LIMIT * self.area * self.multiplicity;
+        let limit =
+            QSPICE_DIODE_CONDUCTANCE_LIMIT * self.area * self.multiplicity / self.series_devices;
         if limit > 0.0 { limit } else { Value::INFINITY }
     }
 
@@ -3012,6 +3050,7 @@ impl Diode {
             .map(|idealized| idealized.resolved(self.junction_gmin));
         junction.conductance_limit = self.junction_conductance_limit();
         junction.gmin = self.stamped_junction_gmin();
+        junction.series_noise_factor = self.series_noise_factor();
         junction
     }
 
