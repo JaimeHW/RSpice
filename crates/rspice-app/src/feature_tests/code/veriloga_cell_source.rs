@@ -55,6 +55,7 @@ fn a_module_takes_its_own_cell_name_or_the_first_free_suffixed_one() {
     let module =
         |name: &str, ports: [&str; 2]| rspice_app_state::state::workspace::DeclaredModule {
             name: name.to_owned(),
+            declaration: None,
             ports: ports.iter().map(|port| (*port).to_owned()).collect(),
         };
     let place = |name: &str, ports: [&str; 2], reserved: &[String]| {
@@ -127,6 +128,7 @@ fn a_module_never_lands_beside_a_cell_its_name_aliases() {
             "work",
             &rspice_app_state::state::workspace::DeclaredModule {
                 name: name.to_owned(),
+                declaration: None,
                 ports: Vec::new(),
             },
             &[],

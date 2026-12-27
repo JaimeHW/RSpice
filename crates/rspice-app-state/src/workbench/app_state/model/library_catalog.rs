@@ -138,7 +138,7 @@ impl Model {
                     library,
                     module,
                     &reserved,
-                    view_type,
+                    module.declaration.as_ref().map_or(view_type, |d| d.view),
                 );
                 reserved.push(reference.cell.clone());
                 (module.clone(), reference, new_cell)
@@ -150,9 +150,8 @@ impl Model {
     /// when the catalog refuses, none of it. `build_profile` is added to the bundle
     /// as its build settings.
     ///
-    /// Each view is of the type the bundle's root file states (a `.v` root
-    /// makes Verilog views, a `.vams` root Verilog-AMS ones, anything else
-    /// Verilog-A), under the name its plan entry gives it.
+    /// An ordered source uses the language of each module's declaration.
+    /// Single-root imports keep their file's view type.
     pub fn publish_veriloga_cells(
         &mut self,
         plan: &[(DeclaredModule, CellViewRef, bool)],
@@ -174,7 +173,8 @@ impl Model {
                     .share_with(reference.clone())
                     .map_err(|error| error.to_string())?;
             }
-            let view = hdl_view(&reference.view, view_type, Some(module))?;
+            let kind = module.declaration.as_ref().map_or(view_type, |d| d.view);
+            let view = hdl_view(&reference.view, kind, Some(module))?;
             place_veriloga_view(&mut libraries, reference, view)?;
         }
         let (bundle_id, root) = (bundle.id(), bundle.root().logical_path().to_owned());

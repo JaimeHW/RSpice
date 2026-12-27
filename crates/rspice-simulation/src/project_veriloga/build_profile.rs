@@ -28,6 +28,10 @@ pub struct VerilogABuildProfile {
     pub discipline_resolution: Option<rspice_veriloga::connect::ResolutionMode>,
     #[serde(default)]
     pub entry_modules: Vec<String>,
+    /// Files to read as one shared work unit, in source order. Repeated
+    /// reads are significant. An empty list selects the original root alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unit_roots: Vec<VerilogAUnitRoot>,
     #[serde(default)]
     pub include_paths: Vec<String>,
     #[serde(default)]
@@ -38,6 +42,47 @@ pub struct VerilogABuildProfile {
     pub checks: VerilogACheckProfile,
     #[serde(default)]
     pub cell_bindings: BTreeMap<String, String>,
+}
+
+/// One occurrence in a project's compilation unit. Other saved source
+/// files are available to includes but are never compiled on their own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerilogAUnitRoot {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<RootLanguage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RootLanguage {
+    Verilog,
+    #[serde(rename = "systemverilog")]
+    SystemVerilog,
+    VerilogAms,
+}
+
+impl VerilogAUnitRoot {
+    fn effective_language(&self) -> Option<RootLanguage> {
+        // Ordered units distinguish a Verilog helper from an AMS source.
+        // Older single-root profiles keep the original compiler default.
+        self.language.or_else(|| {
+            (rspice_design::library::ViewType::of_hdl_root(&self.path)
+                == Some(rspice_design::library::ViewType::Verilog))
+            .then_some(RootLanguage::Verilog)
+        })
+    }
+}
+
+impl From<RootLanguage> for rspice_veriloga::ast::SourceLanguage {
+    fn from(language: RootLanguage) -> Self {
+        match language {
+            RootLanguage::Verilog => Self::Verilog2005,
+            RootLanguage::SystemVerilog => Self::SystemVerilog,
+            RootLanguage::VerilogAms => Self::VerilogAms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +182,7 @@ impl VerilogABuildProfile {
             },
             discipline_resolution: None,
             entry_modules: vec![module.to_owned()],
+            unit_roots: Vec::new(),
             include_paths: Vec::new(),
             preprocessor: VerilogAPreprocessorProfile::default(),
             targets: VerilogATargetProfile::default(),
@@ -145,7 +191,7 @@ impl VerilogABuildProfile {
         }
     }
 
-    fn parse(source: &str) -> Result<Self, String> {
+    pub fn parse(source: &str) -> Result<Self, String> {
         if source.len() > MAX_BUILD_PROFILE_BYTES {
             return Err(format!(
                 "Verilog-A build profile exceeds the {MAX_BUILD_PROFILE_BYTES}-byte limit."
@@ -219,6 +265,13 @@ impl VerilogABuildProfile {
         }
         validate_unique_identifiers(&self.entry_modules, "entry module", MAX_ENTRY_MODULES)?;
         validate_include_folders(&self.include_paths)?;
+        if self.unit_roots.len() > rspice_design::project_sources::MAX_PROJECT_SOURCE_FILES {
+            return Err("Too many compilation roots in the build profile.".to_owned());
+        }
+        for root in &self.unit_roots {
+            rspice_design::project_sources::validate_logical_path(&root.path)
+                .map_err(|error| error.to_string())?;
+        }
         if self.preprocessor.defines.len() + self.preprocessor.undefines.len()
             > MAX_PREPROCESSOR_SYMBOLS
         {
@@ -252,6 +305,61 @@ impl VerilogABuildProfile {
     }
 }
 
+impl VerilogABuildProfile {
+    /// The storage root can differ from the first compile input after a
+    /// profile edit. Never sort or deduplicate the authored input list.
+    pub(super) fn virtual_sources(
+        &self,
+        root: &str,
+        files: impl IntoIterator<Item = rspice_veriloga::VirtualSourceFile>,
+        include_paths: impl IntoIterator<Item = String>,
+    ) -> Result<rspice_veriloga::VirtualSourceBundle, String> {
+        let first = self.unit_roots.first().map_or(root, |r| r.path.as_str());
+        let bundle = rspice_veriloga::VirtualSourceBundle::new_with_include_paths(
+            first,
+            files,
+            include_paths,
+        )
+        .map_err(|error| error.to_string())?;
+        if self.unit_roots.is_empty() {
+            return Ok(bundle);
+        }
+        let paths: Vec<_> = self.unit_roots.iter().map(|r| r.path.clone()).collect();
+        let bundle = bundle.with_unit_roots(&paths).map_err(|e| e.to_string())?;
+        let modes: Vec<_> = self
+            .unit_roots
+            .iter()
+            .map(|r| r.effective_language().map(Into::into))
+            .collect();
+        bundle
+            .with_root_languages(&modes)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The preprocessor closure records distinct files. A file included
+    /// earlier may also be a root and must be read again at that position.
+    pub(super) fn unit_key(
+        &self,
+        key: rspice_core::veriloga_store::CompiledModuleKey,
+    ) -> rspice_core::veriloga_store::CompiledModuleKey {
+        if self.unit_roots.is_empty() {
+            return key;
+        }
+        let mut context = Vec::new();
+        for root in &self.unit_roots {
+            context.extend_from_slice(&(root.path.len() as u64).to_le_bytes());
+            context.extend_from_slice(root.path.as_bytes());
+            context.push(match root.effective_language() {
+                None => 0,
+                Some(RootLanguage::Verilog) => 1,
+                Some(RootLanguage::SystemVerilog) => 2,
+                Some(RootLanguage::VerilogAms) => 3,
+            });
+        }
+        key.with_context("project compilation unit v1", &context)
+    }
+}
+
 pub(super) fn project_bundle_as_virtual_with_profile(
     bundle: &ProjectSourceBundle,
     profile: &VerilogABuildProfile,
@@ -276,14 +384,13 @@ pub(super) fn project_bundle_as_virtual_with_profile(
         .file()
         .and(bundle.root().logical_path().rsplit_once('/'))
         .map(|(folder, _)| folder);
-    rspice_veriloga::VirtualSourceBundle::new_with_include_paths(
+    profile.virtual_sources(
         bundle.root().logical_path(),
         files,
         profile.include_paths.iter().filter_map(|folder| {
             rspice_design::project_sources::logical_include_folder(root_folder, folder)
         }),
     )
-    .map_err(|error| error.to_string())
 }
 
 /// Check the cell-model bindings `profile` declares against what the compile
@@ -468,6 +575,101 @@ mod tests {
         ProjectSourceDependency, ProjectSourceFile, ProjectSourceOwner,
     };
     use rspice_veriloga::{RuntimeCompileReport, VerilogACompiler};
+
+    #[test]
+    fn ordered_unit_rejects_unsupported_partition_and_library_settings() {
+        let profile = VerilogABuildProfile::starter("top");
+        let text = profile.to_toml().unwrap();
+        assert!(!text.contains("unit_roots"));
+        assert_eq!(VerilogABuildProfile::parse(&text).unwrap(), profile);
+        for field in [
+            "compilation_units = [['a.sv'], ['b.sv']]",
+            "library_map = 'library.map'",
+            "unit_roots = [{ path = '../a.sv' }]",
+            "unit_roots = [{ path = 'a.sv', language = 'unknown' }]",
+            "unit_roots = [{ path = 'a.sv', library = 'other' }]",
+        ] {
+            assert!(
+                VerilogABuildProfile::parse(&format!("{field}\n{text}")).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordered_unit_selects_the_declaring_file_and_its_own_language() {
+        use super::super::{
+            project_virtual_compile_limits, source_profile::survey_veriloga_import,
+        };
+        use rspice_design::library::ViewType;
+        use rspice_veriloga::{VirtualSourceFile, ast::SourceLanguage};
+        for (first, source, name, code, language, kind) in [
+            (
+                "lib/child.v",
+                "module child; endmodule\n",
+                "top.sv",
+                "module top; logic q; child u(); endmodule\n",
+                None,
+                ViewType::SystemVerilog,
+            ),
+            (
+                "lib/p.sv",
+                "package p; localparam int N=1; endpackage\n",
+                "top.v",
+                "module top; reg q; endmodule\n",
+                None,
+                ViewType::Verilog,
+            ),
+            (
+                "lib/p.sv",
+                "package p; localparam int N=1; endpackage\n",
+                "top.v",
+                "module top; reg q; endmodule\n",
+                Some(RootLanguage::VerilogAms),
+                ViewType::VerilogAms,
+            ),
+            (
+                "lib/child.v",
+                "module child; endmodule\n",
+                "top.v",
+                "module top; logic q; child u(); endmodule\n",
+                Some(RootLanguage::SystemVerilog),
+                ViewType::SystemVerilog,
+            ),
+        ] {
+            let mut profile = VerilogABuildProfile::starter("top");
+            profile.unit_roots = vec![
+                VerilogAUnitRoot {
+                    path: first.into(),
+                    language: None,
+                },
+                VerilogAUnitRoot {
+                    path: name.into(),
+                    language,
+                },
+            ];
+            let sources = || {
+                [
+                    VirtualSourceFile::new(name, code),
+                    VirtualSourceFile::new(first, source),
+                ]
+            };
+            let survey = survey_veriloga_import(name, sources(), &profile).unwrap();
+            let declaration = survey.tops[0].declaration.as_ref().unwrap();
+            assert_eq!((declaration.path.as_str(), declaration.view), (name, kind));
+            let bundle = profile.virtual_sources(name, sources(), []).unwrap();
+            assert_eq!(bundle.root_path(), first);
+            let prepared = VerilogACompiler::new(profile.compiler_options())
+                .prepare_virtual_runtime_source(&bundle, project_virtual_compile_limits())
+                .unwrap();
+            let expected = match kind {
+                ViewType::Verilog => SourceLanguage::Verilog2005,
+                ViewType::VerilogAms => SourceLanguage::VerilogAms,
+                _ => SourceLanguage::SystemVerilog,
+            };
+            assert_eq!(prepared.module_origin("top"), Some((name, expected)));
+        }
+    }
 
     #[test]
     fn discipline_resolution_round_trips_and_unknown_modes_fail() {

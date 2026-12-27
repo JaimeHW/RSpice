@@ -2302,7 +2302,8 @@ fn validate_project_source_file_name(file_name: &str) -> Result<(), ProjectSourc
     Ok(())
 }
 
-fn validate_logical_path(logical_path: &str) -> Result<(), ProjectSourceError> {
+/// Check a path used to name a document in a portable project bundle.
+pub fn validate_logical_path(logical_path: &str) -> Result<(), ProjectSourceError> {
     if logical_path.is_empty()
         || logical_path != logical_path.trim()
         || logical_path.starts_with('/')

@@ -1498,6 +1498,7 @@ mod tests {
             form.closure.modules,
             Ok(vec![crate::state::workspace::DeclaredModule {
                 name: "actual_model".to_owned(),
+                declaration: None,
                 ports: vec!["p".to_owned(), "n".to_owned()],
             }])
         );

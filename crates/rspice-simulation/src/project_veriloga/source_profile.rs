@@ -16,6 +16,14 @@ use rspice_vocabulary::product::ProjectId;
 pub struct DeclaredModule {
     pub name: String,
     pub ports: Vec<String>,
+    /// The declaration that supplies this view in an ordered compilation.
+    pub declaration: Option<DeclaringFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaringFile {
+    pub path: String,
+    pub view: rspice_design::library::ViewType,
 }
 
 /// What a Verilog-A source declares: its top modules, the ones no other
@@ -33,9 +41,17 @@ pub fn survey_veriloga_import(
     files: impl IntoIterator<Item = VirtualSourceFile>,
     profile: &VerilogABuildProfile,
 ) -> Result<ModuleSurvey, String> {
+    survey_import_closure(root, files, profile).map(|(survey, _)| survey)
+}
+
+/// The exact files reached while surveying the selected compilation.
+pub fn survey_import_closure(
+    root: &str,
+    files: impl IntoIterator<Item = VirtualSourceFile>,
+    profile: &VerilogABuildProfile,
+) -> Result<(ModuleSurvey, rspice_veriloga::VirtualSourceClosure), String> {
     profile.validate()?;
-    let bundle = VirtualSourceBundle::new_with_include_paths(root, files, &profile.include_paths)
-        .map_err(|error| error.to_string())?;
+    let bundle = profile.virtual_sources(root, files, profile.include_paths.iter().cloned())?;
     survey(&bundle, profile)
 }
 
@@ -46,20 +62,53 @@ pub fn survey_veriloga_bundle(bundle: &ProjectSourceBundle) -> Result<ModuleSurv
         &project_bundle_as_virtual_with_profile(bundle, &profile)?,
         &profile,
     )
+    .map(|(survey, _)| survey)
 }
 
 fn survey(
     bundle: &VirtualSourceBundle,
     profile: &VerilogABuildProfile,
-) -> Result<ModuleSurvey, String> {
+) -> Result<(ModuleSurvey, rspice_veriloga::VirtualSourceClosure), String> {
+    use rspice_design::library::ViewType;
+    use rspice_veriloga::ast::SourceLanguage;
+
     let (text, closure) = VerilogACompiler::new(profile.compiler_options())
-        .preprocess_virtual_source(bundle, project_virtual_compile_limits())
+        .preprocess_virtual_source_mapped(bundle, project_virtual_compile_limits())
         .map_err(|error| error.to_string())?;
     let root = closure
         .dependency_closure
         .first()
         .ok_or("No root in the source closure")?;
-    declared_modules(&root.logical_path, &root.source, &text)
+    let survey = if profile.unit_roots.is_empty() {
+        declared_modules(&root.logical_path, &root.source, text.source())?
+    } else {
+        // Survey the ordered source once. The preprocessor owns the
+        // mapping, including declarations expanded from a header.
+        survey_modules(
+            &root.logical_path,
+            "",
+            text.source(),
+            &profile.entry_modules,
+            |module| {
+                let path = text.physical_path(module.span.start as usize)?;
+                let view = match module.language {
+                    SourceLanguage::SystemVerilog => ViewType::SystemVerilog,
+                    SourceLanguage::Verilog2005 => ViewType::Verilog,
+                    SourceLanguage::VerilogAms
+                        if ViewType::of_hdl_root(path) == Some(ViewType::VerilogA) =>
+                    {
+                        ViewType::VerilogA
+                    }
+                    SourceLanguage::VerilogAms => ViewType::VerilogAms,
+                };
+                Some(DeclaringFile {
+                    path: path.to_owned(),
+                    view,
+                })
+            },
+        )?
+    };
+    Ok((survey, closure))
 }
 
 fn parse_syntax(
@@ -87,6 +136,16 @@ pub fn declared_modules(
     root_source: &str,
     preprocessed: &str,
 ) -> Result<ModuleSurvey, String> {
+    survey_modules(root, root_source, preprocessed, &[], |_| None)
+}
+
+fn survey_modules(
+    root: &str,
+    root_source: &str,
+    preprocessed: &str,
+    entries: &[String],
+    declaration: impl Fn(&rspice_veriloga::ast::Module) -> Option<DeclaringFile>,
+) -> Result<ModuleSurvey, String> {
     let file = parse_syntax(root, preprocessed)?;
     let modules = file
         .items
@@ -98,6 +157,11 @@ pub fn declared_modules(
         .collect::<Vec<_>>();
     if modules.is_empty() {
         return Err(format!("{root} declares no module"));
+    }
+    for entry in entries {
+        if !modules.iter().any(|module| module.name == entry.as_str()) {
+            return Err(format!("The source unit declares no module '{entry}'."));
+        }
     }
     let instantiated = modules
         .iter()
@@ -128,6 +192,7 @@ pub fn declared_modules(
             let top = !instantiated.contains(module.name.as_str());
             let module = DeclaredModule {
                 name: module.name.to_string(),
+                declaration: declaration(module),
                 ports: module
                     .ports
                     .iter()
@@ -144,7 +209,13 @@ pub fn declared_modules(
     Ok(ModuleSurvey {
         tops: declared
             .into_iter()
-            .filter(|(_, top, _)| *top || !any_top)
+            .filter(|(_, top, module)| {
+                if entries.is_empty() {
+                    *top || !any_top
+                } else {
+                    entries.contains(&module.name)
+                }
+            })
             .map(|(_, _, module)| module)
             .collect(),
     })
@@ -408,6 +479,12 @@ pub fn export_project_veriloga_source(
     }
     let profile = resolve_veriloga_build_profile(bundle)?.profile;
     let sealed = project_bundle_as_virtual_with_profile(bundle, &profile)?;
+    if sealed.unit_roots().len() > 1 || !sealed.root_languages().is_empty() {
+        return Err(
+            "A standalone HDL card cannot preserve this project's root order or language overrides."
+                .to_owned(),
+        );
+    }
     let compiler = VerilogACompiler::new(profile.compiler_options());
     let (text, closure) = compiler
         .preprocess_virtual_source(&sealed, project_virtual_compile_limits())

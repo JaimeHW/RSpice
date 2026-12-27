@@ -158,8 +158,9 @@ impl ProjectCompile {
         // uses the Verilog-AMS keyword set. Even a single implicit .sv top
         // must retain its logical name all the way into the compiler.
         let selected_module = if selected_module.is_none()
-            && rspice_design::library::ViewType::of_hdl_root(bundle.root().logical_path())
-                == Some(rspice_design::library::ViewType::SystemVerilog)
+            && (!resolved.profile.unit_roots.is_empty()
+                || rspice_design::library::ViewType::of_hdl_root(bundle.root().logical_path())
+                    == Some(rspice_design::library::ViewType::SystemVerilog))
         {
             let sources =
                 build_profile::project_bundle_as_virtual_with_profile(bundle, &resolved.profile)
@@ -201,6 +202,7 @@ impl ProjectCompile {
                 module_name,
                 &options,
             );
+            let key = resolved.profile.unit_key(key);
             return Ok(Self {
                 profile: resolved.profile,
                 options,

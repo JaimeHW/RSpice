@@ -411,6 +411,10 @@ pub fn hdl_view(
     if let Some(module) = module {
         view.metadata
             .insert("veriloga.module".to_owned(), module.name.clone());
+        if let Some(declaration) = &module.declaration {
+            view.metadata
+                .insert("veriloga.source".to_owned(), declaration.path.clone());
+        }
         view.metadata.insert(
             "veriloga.ports".to_owned(),
             serde_json::to_string(&module.ports).map_err(|error| error.to_string())?,
