@@ -218,14 +218,16 @@ impl Engine {
             mut circuit,
             matrix,
             bias: dc_solution,
-        } = engine.prepare_small_signal_bias(
-            netlist,
-            Some(circuit),
-            super::CapabilityAnalysis::Stb,
-            1,
-            super::small_signal_bias::BiasSource::OperatingPoint,
-            abort,
-        )?;
+        } = engine
+            .prepare_small_signal_bias(
+                netlist,
+                Some(circuit),
+                super::CapabilityAnalysis::Stb,
+                1,
+                super::small_signal_bias::BiasSource::OperatingPoint,
+                abort,
+            )?
+            .with_ac_capacitor_currents(&engine, &frequencies, abort)?;
 
         let size = circuit.matrix_size();
         progress.report(0.35)?;

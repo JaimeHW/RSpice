@@ -794,6 +794,22 @@ impl CircuitData {
         }
     }
 
+    /// Reuse a capacitor's IC branch when available. Other currents join
+    /// the private suffix, leaving existing public and hidden rows intact.
+    pub(crate) fn allocate_ac_capacitor_rows(&mut self, links: &[(usize, Value)]) {
+        self.capacitors.ac_current_rows = vec![None; self.capacitors.len()];
+        for &(i, scale) in links {
+            let row = match self.capacitors.ic_branch_indices[i] {
+                Some(branch) => self.get_branch_matrix_index(branch),
+                None => {
+                    let slot = self.allocate_hidden_state();
+                    self.get_hidden_state_matrix_index(slot)
+                }
+            };
+            self.capacitors.ac_current_rows[i] = Some((row - 1, scale));
+        }
+    }
+
     /// Give every line without series resistance the private port-current
     /// pair its DC rows need, after all other unknowns. A small-signal
     /// bias has these pairs already: they are its wave rows.

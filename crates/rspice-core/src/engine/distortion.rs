@@ -35,6 +35,10 @@ impl Engine {
         check_abort(abort)?;
 
         let engine = self.resolved_for_netlist(netlist);
+        let peak = frequencies
+            .iter()
+            .copied()
+            .fold(f2.unwrap_or_default(), Value::max);
         // The Volterra operator is rebuilt at offset biases through the same
         // small-signal matrix, which reads a mixed module's held state without
         // running its discrete half, so the frozen discrete state holds there
@@ -43,14 +47,16 @@ impl Engine {
             mut circuit,
             matrix,
             bias: dc_solution,
-        } = engine.prepare_small_signal_bias(
-            netlist,
-            None,
-            super::CapabilityAnalysis::Disto,
-            1,
-            super::small_signal_bias::BiasSource::OperatingPoint,
-            abort,
-        )?;
+        } = engine
+            .prepare_small_signal_bias(
+                netlist,
+                None,
+                super::CapabilityAnalysis::Disto,
+                1,
+                super::small_signal_bias::BiasSource::OperatingPoint,
+                abort,
+            )?
+            .with_ac_capacitor_currents(&engine, &[3. * peak], abort)?;
 
         let rhs_f1 = build_distortion_rhs(&circuit, DistortionInputTone::F1)?;
         if rhs_f1.iter().all(is_zero_complex) {

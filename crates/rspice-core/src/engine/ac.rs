@@ -2651,6 +2651,21 @@ impl Engine {
                 .unwrap_or(0.0);
             let jwc = omega * c;
 
+            if let Some((row, scale)) = circuit.capacitors.ac_current_row(i) {
+                // I - jωC(Vp - Vn) = 0. A separate current keeps small
+                // susceptances out of the rounded jωC diagonal at p and n.
+                // Scale the equation to the weak load before the solver
+                // balances voltage columns, or those columns can still
+                // lose their independent pivots. I itself stays in amperes.
+                let scale = if omega == 0. { 1. } else { scale };
+                let scaled = omega * (scale * c);
+                ac_matrix.add_real(stamp.pp.row - 1, row, 1.);
+                ac_matrix.add_real(stamp.nn.row - 1, row, -1.);
+                ac_matrix.add_imag(row, stamp.pp.row - 1, -scaled);
+                ac_matrix.add_imag(row, stamp.nn.row - 1, scaled);
+                ac_matrix.add_real(row, row, scale);
+                continue;
+            }
             Self::stamp_imag_two_terminal(ac_matrix, stamp.pp.row, stamp.nn.row, jwc);
             if stamp.pp.row != stamp.nn.row
                 && let Some(branch_ordinal) = circuit.capacitors.ic_branch_indices[i]
@@ -2667,15 +2682,13 @@ impl Engine {
         // The extra branch allocated for a Xyce capacitor IC becomes the
         // small-signal lead-current observation equation. Its unit diagonal
         // combines with the -jωC/+jωC branch-row terms stamped above.
-        for branch_ordinal in circuit
-            .capacitors
-            .ic_branch_indices
-            .iter()
-            .flatten()
-            .copied()
-        {
-            let branch = circuit.get_branch_matrix_index(branch_ordinal);
-            ac_matrix.add_real(branch - 1, branch - 1, 1.0);
+        for (i, &branch) in circuit.capacitors.ic_branch_indices.iter().enumerate() {
+            if let Some(ordinal) = branch
+                && circuit.capacitors.ac_current_row(i).is_none()
+            {
+                let row = circuit.get_branch_matrix_index(ordinal) - 1;
+                ac_matrix.add_real(row, row, 1.0);
+            }
         }
 
         // Nonlinear semiconductor junction capacitances at the operating point.
@@ -3313,7 +3326,12 @@ impl Engine {
             mut matrix,
             linearization,
             excitation,
-        } = engine.prepare_ac_analysis(netlist, super::CapabilityAnalysis::Ac, abort)?;
+        } = engine.prepare_ac_analysis(
+            netlist,
+            super::CapabilityAnalysis::Ac,
+            frequencies,
+            abort,
+        )?;
         let dc_solution = &linearization.bias;
         if let Some(report) = operating_point {
             *report = Self::operating_point_device_parameters(netlist, &mut circuit, dc_solution)?;
@@ -4092,6 +4110,7 @@ mod tests {
                     &net,
                     circuit,
                     crate::engine::CapabilityAnalysis::Ac,
+                    &[0.0, 250e6, 500e6],
                     &NoAbort,
                 )
                 .unwrap();

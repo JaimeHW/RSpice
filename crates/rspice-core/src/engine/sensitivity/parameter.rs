@@ -123,12 +123,19 @@ fn voltage(solution: &[Complex64], pair: [Option<usize>; 2]) -> Complex64 {
 #[derive(Default)]
 pub(super) struct MeteredRows {
     branches: HashMap<String, usize>,
+    ac_capacitors: HashMap<String, (usize, Value)>,
     nodes: HashMap<String, [Option<usize>; 2]>,
 }
 
 impl MeteredRows {
     pub(super) fn new(circuit: &CircuitData) -> Self {
         let mut rows = Self::default();
+        for (i, &row) in circuit.capacitors.ac_current_rows.iter().enumerate() {
+            if let Some(row) = row {
+                rows.ac_capacitors
+                    .insert(circuit.capacitors.names[i].clone(), row);
+            }
+        }
         if circuit.terminal_probe_nodes.is_empty() {
             return rows;
         }
@@ -222,8 +229,17 @@ fn add_element_direction(
                 ));
             }
         }
-        (ElementKind::Capacitor { .. }, ElementParameterDirection::Passive { direction, .. }) => {
+        (
+            ElementKind::Capacitor { .. },
+            ElementParameterDirection::Passive { value, direction },
+        ) => {
             if let Some(frequency) = frequency {
+                if let Some(&(row, scale)) = meters.ac_capacitors.get(&element.name) {
+                    // Differentiate I - jωC(Vp - Vn) with the resolved
+                    // branch current, even if Vp and Vn round equal.
+                    add(row, times_phasor(direction / value * scale, solution[row]));
+                    return Ok(());
+                }
                 let value = voltage(solution, terminals);
                 inject(times_phasor(
                     direction * (2.0 * std::f64::consts::PI) * frequency,
@@ -613,11 +629,12 @@ impl Engine {
     ) -> Result<LinearBatch, SimulationError> {
         *runs = runs.saturating_add(1);
         self.ensure_batch_runs(*runs)?;
-        let mut prepared = if frequencies.is_some() {
+        let mut prepared = if let Some(frequencies) = frequencies {
             self.prepare_ac_circuit(
                 netlist,
                 circuit,
                 crate::engine::CapabilityAnalysis::Sens,
+                frequencies,
                 abort,
             )?
         } else {

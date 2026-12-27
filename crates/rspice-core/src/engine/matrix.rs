@@ -88,8 +88,13 @@ impl Engine {
             }
         }
 
-        // Capacitor stamps (same structure as resistors)
-        for stamp in &circuit.capacitors.stamps {
+        // A conditioned AC link uses only the branch pattern below.
+        // Leaving the unused mutual positions in the graph can put
+        // elimination of the current ahead of both weak terminal loads.
+        for (index, stamp) in circuit.capacitors.stamps.iter().enumerate() {
+            if circuit.capacitors.ac_current_row(index).is_some() {
+                continue;
+            }
             if stamp.pp.row > 0 && stamp.pp.col > 0 {
                 triplets.push((stamp.pp.row - 1, stamp.pp.col - 1, 0.0));
             }
@@ -131,7 +136,8 @@ impl Engine {
 
         // Xyce capacitor IC branches enforce the initial voltage during the
         // operating point and carry the physical terminal-KCL current during
-        // transient/small-signal analyses. Reserve the union of both stamps.
+        // transient/small-signal analyses. A conditioned AC link uses the
+        // same positions with its private current row.
         for (index, branch_ordinal) in circuit
             .capacitors
             .ic_branch_indices
@@ -139,13 +145,20 @@ impl Engine {
             .copied()
             .enumerate()
         {
-            let Some(branch_ordinal) = branch_ordinal else {
+            let Some(branch) = branch_ordinal
+                .map(|ordinal| circuit.get_branch_matrix_index(ordinal))
+                .or_else(|| {
+                    circuit
+                        .capacitors
+                        .ac_current_row(index)
+                        .map(|(row, _)| row + 1)
+                })
+            else {
                 continue;
             };
             let stamp = &circuit.capacitors.stamps[index];
             let pos = stamp.pp.row;
             let neg = stamp.nn.row;
-            let branch = circuit.get_branch_matrix_index(branch_ordinal);
             if pos > 0 {
                 triplets.push((branch - 1, pos - 1, 0.0));
                 triplets.push((pos - 1, branch - 1, 0.0));

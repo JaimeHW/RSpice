@@ -102,7 +102,7 @@ impl Engine {
         } = engine.prepare_port_noise_analysis(
             netlist,
             port_sources,
-            frequencies.len(),
+            frequencies,
             temperature,
             abort,
         )?;
@@ -146,7 +146,7 @@ impl Engine {
         &self,
         netlist: &Netlist,
         port_sources: &[String],
-        frequency_count: usize,
+        frequencies: &[Value],
         temperature: Value,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedPortNoise, SimulationError> {
@@ -154,7 +154,7 @@ impl Engine {
             netlist,
             None,
             port_sources,
-            frequency_count,
+            frequencies,
             temperature,
             abort,
         )
@@ -166,7 +166,7 @@ impl Engine {
         netlist: &Netlist,
         circuit: Option<CircuitData>,
         port_sources: &[String],
-        frequency_count: usize,
+        frequencies: &[Value],
         temperature: Value,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedPortNoise, SimulationError> {
@@ -208,14 +208,16 @@ impl Engine {
             mut circuit,
             matrix,
             bias: dc_solution,
-        } = self.prepare_small_signal_bias(
-            netlist,
-            Some(circuit),
-            crate::engine::CapabilityAnalysis::Sp,
-            3,
-            crate::engine::small_signal_bias::BiasSource::OperatingPoint,
-            abort,
-        )?;
+        } = self
+            .prepare_small_signal_bias(
+                netlist,
+                Some(circuit),
+                crate::engine::CapabilityAnalysis::Sp,
+                3,
+                crate::engine::small_signal_bias::BiasSource::OperatingPoint,
+                abort,
+            )?
+            .with_ac_capacitor_currents(self, frequencies, abort)?;
         self.prepare_conductances(&mut circuit, ConductanceReader::Noise)?;
         let CollectedNoiseSources {
             elementary: noise_sources,
@@ -254,7 +256,7 @@ impl Engine {
         let size = circuit.matrix_size();
         let num_ports = branch_matrix_indices.len();
         self.ensure_result_shape(
-            frequency_count,
+            frequencies.len(),
             num_ports
                 .saturating_mul(num_ports)
                 .saturating_mul(2)

@@ -177,7 +177,13 @@ impl Engine {
             mut matrix,
             linearization,
             excitation: _,
-        } = engine.prepare_ac_circuit(netlist, circuit, super::CapabilityAnalysis::Sp, abort)?;
+        } = engine.prepare_ac_circuit(
+            netlist,
+            circuit,
+            super::CapabilityAnalysis::Sp,
+            frequencies,
+            abort,
+        )?;
         engine.ensure_result_shape(
             frequencies.len(),
             ac_bias.matrix_size().saturating_mul(2).saturating_add(1),
@@ -241,7 +247,7 @@ impl Engine {
                     netlist,
                     Some(circuit),
                     &names,
-                    frequencies.len(),
+                    frequencies,
                     temperature,
                     abort,
                 )?;

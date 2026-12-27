@@ -125,10 +125,11 @@ impl Engine {
         &self,
         netlist: &Netlist,
         analysis: CapabilityAnalysis,
+        frequencies: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<PreparedAc, SimulationError> {
         let circuit = self.build_circuit_with_abort(netlist, abort)?;
-        self.prepare_ac_circuit(netlist, circuit, analysis, abort)
+        self.prepare_ac_circuit(netlist, circuit, analysis, frequencies, abort)
     }
 
     /// SP retains elaborated port metadata before initializing this same AC state.
@@ -137,27 +138,17 @@ impl Engine {
         netlist: &Netlist,
         circuit: CircuitData,
         analysis: CapabilityAnalysis,
+        frequencies: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<PreparedAc, SimulationError> {
-        self.prepare_ac_circuit_with_excitation(netlist, circuit, None, analysis, abort)
-    }
-
-    /// An explicit excitation suppresses authored AC drives after elaboration,
-    /// without changing the netlist, device topology, or operating point.
-    ///
-    /// `analysis` is the caller's own analysis — AC, S-parameters, transfer
-    /// function or AC sensitivity — which is what a refusal raised while the
-    /// shared bias is prepared names.
-    pub(in crate::engine) fn prepare_ac_circuit_with_excitation(
-        &self,
-        netlist: &Netlist,
-        circuit: CircuitData,
-        excitation: Option<AcExcitation>,
-        analysis: CapabilityAnalysis,
-        abort: &dyn AbortSignal,
-    ) -> Result<PreparedAc, SimulationError> {
-        let small_signal = super::super::small_signal_bias::reads_small_signal(analysis, 1);
-        self.prepare_linearized_circuit(netlist, circuit, excitation, analysis, small_signal, abort)
+        self.prepare_ac_circuit_with_excitation(
+            netlist,
+            circuit,
+            None,
+            analysis,
+            Some(frequencies),
+            abort,
+        )
     }
 
     /// The AC machinery prepared for a DC parameter sensitivity: the same
@@ -168,23 +159,26 @@ impl Engine {
         circuit: CircuitData,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedAc, SimulationError> {
-        self.prepare_linearized_circuit(
+        self.prepare_ac_circuit_with_excitation(
             netlist,
             circuit,
             None,
             CapabilityAnalysis::Sens,
-            false,
+            None,
             abort,
         )
     }
 
-    fn prepare_linearized_circuit(
+    /// An explicit excitation suppresses authored AC drives after elaboration,
+    /// without changing the netlist, device topology, or operating point.
+    /// A missing frequency sweep requests DC equations (TF or DC sensitivity).
+    pub(in crate::engine) fn prepare_ac_circuit_with_excitation(
         &self,
         netlist: &Netlist,
         circuit: CircuitData,
         excitation: Option<AcExcitation>,
         analysis: CapabilityAnalysis,
-        small_signal: bool,
+        frequencies: Option<&[Value]>,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedAc, SimulationError> {
         // The excitation is read from the elaborated topology, before the
@@ -192,24 +186,32 @@ impl Engine {
         // current, and saying so names the source, where the singular DC
         // solve it would otherwise reach first names none.
         Self::ensure_analysis_capability(&circuit, analysis)?;
-        let excitation = match excitation {
+        let mut excitation = match excitation {
             Some(excitation) => excitation,
             None => AcExcitation::new(&circuit)?,
         };
-        let SmallSignalBias {
-            circuit,
-            matrix,
-            bias: dc_solution,
-        } = self.prepare_small_signal_bias_reading(
+        let mut prepared = self.prepare_small_signal_bias_reading(
             netlist,
             Some(circuit),
             analysis,
             1,
             BiasSource::OperatingPoint,
-            small_signal,
+            frequencies.is_some(),
             abort,
         )?;
-
+        if let Some(frequencies) = frequencies {
+            prepared = prepared.with_ac_capacitor_currents(self, frequencies, abort)?;
+            if !prepared.circuit.capacitors.ac_current_rows.is_empty() {
+                excitation
+                    .rhs
+                    .resize(prepared.circuit.matrix_size(), Complex64::default());
+            }
+        }
+        let SmallSignalBias {
+            circuit,
+            matrix,
+            bias: dc_solution,
+        } = prepared;
         let size = circuit.matrix_size();
         let ac_solve_denominator_floor = if excitation.projection.is_empty() {
             None

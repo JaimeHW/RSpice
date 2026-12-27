@@ -73,6 +73,32 @@ pub(in crate::engine) struct SmallSignalBias {
     pub bias: Vec<Value>,
 }
 
+impl SmallSignalBias {
+    /// Add private AC currents only after accepting the bias, including
+    /// any captured transient state. Reuse one pattern across the sweep.
+    pub(in crate::engine) fn with_ac_capacitor_currents(
+        mut self,
+        engine: &Engine,
+        frequencies: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, SimulationError> {
+        let circuit = &mut self.circuit;
+        let links = circuit.ac_capacitor_links(frequencies, abort)?;
+        if !links.is_empty() {
+            let extra = links
+                .iter()
+                .filter(|&&(i, _)| circuit.capacitors.ic_branch_indices[i].is_none())
+                .count();
+            engine.ensure_matrix_unknowns(circuit.matrix_size().saturating_add(extra))?;
+            circuit.allocate_ac_capacitor_rows(&links);
+            self.matrix = engine.build_matrix(circuit)?;
+            circuit.link_indices(&self.matrix);
+            self.bias.resize(circuit.matrix_size(), 0.);
+        }
+        Ok(self)
+    }
+}
+
 /// The native charge-model checks a small-signal analysis runs, by the name
 /// its refusals carry. The adjoint DC sensitivity (physical analysis 0)
 /// linearizes static equations only and runs none.

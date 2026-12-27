@@ -1,6 +1,120 @@
 use rspice_core::{Engine, Netlist};
 
 #[test]
+fn strong_capacitor_preserves_ac_gain_and_its_small_parameter_derivative() {
+    let engine = Engine::default();
+    let deck = Netlist::parse(
+        "AC divider\n.param cm=10 cl=1f\nV1 in 0 AC 1\n\
+         C1 in x {cl}\nC2 x y {cm}\nC3 y 0 1f\n.end",
+    )
+    .unwrap();
+    let y = engine
+        .build_circuit(&deck)
+        .unwrap()
+        .get_node_by_name("y")
+        .unwrap();
+    let freqs = [1e3, 1., 1e6];
+    let gain = 1. / (2. + 1e-15 / 10.);
+    for point in engine.run_ac(&deck, &freqs).unwrap() {
+        assert_eq!(point.branch_names.len(), 1);
+        assert_eq!(point.currents.len(), 1);
+        let v = point.voltages[y - 1];
+        assert!((v.re - gain).abs() < 1e-12 && v.im.abs() < 1e-12, "{v}");
+        let current = -std::f64::consts::TAU * point.frequency * 1e-15 * gain;
+        assert!((point.currents[0].im / current - 1.).abs() < 1e-12);
+    }
+    for (name, value, expected) in [
+        ("cm", 10., gain * gain * 1e-15 / 100.),
+        ("cl", 1e-15, gain * gain / 1e-15),
+    ] {
+        for d in engine
+            .run_sensitivity_ac(&deck, y, name, value, &freqs, None)
+            .unwrap()
+        {
+            assert!(
+                (d / expected - 1.).abs() < 1e-9,
+                "{name}: {d:e} vs {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn meters_on_a_strong_ac_capacitor_read_the_series_current() {
+    let deck = Netlist::parse(
+        "series meters\nV1 in 0 AC 1\nC1 in x 1e-18\nVX x a 0\nC2 a b 1\nVY b y 0\nC3 y 0 2e-18\n.end",
+    )
+    .unwrap();
+    let ac = Engine::default()
+        .run_ac(&deck, &[1.])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let amps = std::f64::consts::TAU * 2e-18 / 3.;
+    assert_eq!(ac.branch_names.len(), 3);
+    for (name, current) in ac.branch_names.iter().zip(ac.currents) {
+        let sign = if name.eq_ignore_ascii_case("V1") {
+            -1.
+        } else {
+            1.
+        };
+        assert!(
+            (current.im / amps - sign).abs() < 1e-12,
+            "{name}: {current}"
+        );
+    }
+}
+
+#[test]
+fn strong_capacitor_retains_norton_gain_and_thermal_noise() {
+    let deck =
+        Netlist::parse("Norton\nI1 0 x AC 1\nR1 x 0 1T\nC1 x 0 1f\nC2 x y 10\nC3 y 0 1f\n.end")
+            .unwrap();
+    let engine = Engine::default();
+    let y = engine
+        .build_circuit(&deck)
+        .unwrap()
+        .get_node_by_name("y")
+        .unwrap();
+    let freqs = [1e3, 30., 5e6];
+    let noise = engine.run_noise(&deck, y, &freqs, 300.).unwrap();
+    for (ac, point) in engine.run_ac(&deck, &freqs).unwrap().iter().zip(noise) {
+        // V(x) = (1 + C3/C2) V(y). Add both shunt currents and the resistor current.
+        let ratio = 1. + 1e-15 / 10.;
+        let wc = std::f64::consts::TAU * ac.frequency * 1e-15;
+        let z = 1. / rspice_core::Complex64::new(1e-12 * ratio, wc * (1. + ratio));
+        let gain = ac.voltages[y - 1];
+        assert!((gain - z).norm() < 1e-10 * z.norm(), "{gain} vs {z}");
+        let density = 4. * rspice_core::constants::K_BOLTZMANN * 300. * 1e-12 * z.norm_sqr();
+        assert!((point.output_noise_density / density - 1.).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn high_frequency_lcl_divider_agrees_in_a_sweep_and_at_single_points() {
+    let deck =
+        Netlist::parse("LCL\nV1 in 0 AC 1\nL1 in x 10m\nC2 x y 10u\nL2 y 0 10m\n.end").unwrap();
+    let engine = Engine::default();
+    let y = engine
+        .build_circuit(&deck)
+        .unwrap()
+        .get_node_by_name("y")
+        .unwrap();
+    let freqs = [1e3, 1e11, 20.];
+    for ac in engine.run_ac(&deck, &freqs).unwrap() {
+        let f = ac.frequency;
+        let expected = 1. / (2. - 1. / ((std::f64::consts::TAU * f).powi(2) * 1e-7));
+        for point in [&ac, &engine.run_ac(&deck, &[f]).unwrap()[0]] {
+            let v = point.voltages[y - 1];
+            assert!(
+                (v.re - expected).abs() < 1e-12 && v.im.abs() < 1e-12,
+                "{f}: {v}"
+            );
+        }
+    }
+}
+
+#[test]
 fn weak_divider_arms_reach_a_strong_link_across_series_elements() {
     let engine = Engine::default();
     for (left, right, added) in [

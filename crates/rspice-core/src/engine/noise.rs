@@ -3678,14 +3678,16 @@ impl Engine {
             mut circuit,
             mut matrix,
             bias: dc_solution,
-        } = engine.prepare_small_signal_bias(
-            netlist,
-            Some(circuit),
-            super::CapabilityAnalysis::Noise,
-            3,
-            super::small_signal_bias::BiasSource::OperatingPoint,
-            abort,
-        )?;
+        } = engine
+            .prepare_small_signal_bias(
+                netlist,
+                Some(circuit),
+                super::CapabilityAnalysis::Noise,
+                3,
+                super::small_signal_bias::BiasSource::OperatingPoint,
+                abort,
+            )?
+            .with_ac_capacitor_currents(&engine, frequencies, abort)?;
         let spectra_only = matches!(retention, NoiseRetention::Spectra);
         let mut band = match retention {
             NoiseRetention::Detailed | NoiseRetention::Spectra => None,

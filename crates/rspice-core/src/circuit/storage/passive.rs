@@ -981,6 +981,9 @@ pub struct Capacitors {
     /// constraint. Other dialects retain the IC for UIC history seeding but
     /// do not allocate or stamp this operating-point branch.
     pub ic_branch_indices: Vec<Option<NodeId>>,
+    /// Zero-based matrix rows and equation scales of physical small-signal
+    /// currents for ill-conditioned links. Empty on ordinary circuits.
+    pub(crate) ac_current_rows: Vec<Option<(usize, Value)>>,
     /// The voltages independent sources prescribe across capacitors, whose
     /// companions then difference only the rest: set on an event-shooting
     /// traversal's circuit alone.
@@ -2091,12 +2094,19 @@ impl Capacitors {
         }
     }
 
+    pub(crate) fn ac_current_row(&self, index: usize) -> Option<(usize, Value)> {
+        self.ac_current_rows.get(index).copied().flatten()
+    }
+
     pub(crate) fn ac_lead_current(
         &self,
         index: usize,
         solution: &[Complex64],
         omega: Value,
     ) -> Complex64 {
+        if let Some((row, _)) = self.ac_current_row(index) {
+            return solution[row];
+        }
         let incremental_charge = if self.value_expression(index).is_some() {
             self.small_signal_charge_partials[index]
                 .iter()

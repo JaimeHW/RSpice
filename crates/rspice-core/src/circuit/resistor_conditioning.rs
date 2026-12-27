@@ -217,6 +217,96 @@ impl CircuitData {
         parents
     }
 
+    /// Keep a large mutual susceptance from swallowing a weak imaginary
+    /// load. Compare in farads: a winding contributes 1/(ω²L), smallest
+    /// at the highest frequency of the sweep. Most circuits need no graph.
+    pub(crate) fn ac_capacitor_links(
+        &self,
+        frequencies: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<(usize, Value)>, SimulationError> {
+        let caps = &self.capacitors;
+        let mut links = Vec::new();
+        if caps.is_empty() {
+            return Ok(links);
+        }
+        let mut max = 0.0_f64;
+        let mut min = Value::INFINITY;
+        scan_magnitudes(&caps.effective_capacitances, abort, |c| {
+            max = max.max(c);
+            min = min.min(c);
+        })?;
+        let mut peak = 0.0_f64;
+        if !self.inductors.is_empty() {
+            scan_magnitudes(frequencies, abort, |f| peak = peak.max(f))?;
+        }
+        let omega = std::f64::consts::TAU * peak;
+        let equivalent = |l: Value| l.abs().recip() / omega / omega;
+        scan_magnitudes(&self.inductors.inductances, abort, |l| {
+            min = min.min(equivalent(l))
+        })?;
+        if !at_risk(max, min) {
+            return Ok(links);
+        }
+
+        let mut group = self.voltage_groups();
+        let mut weakest = vec![Value::INFINITY; group.len()];
+        let mut connect = |p: usize, n: usize, load: Value| {
+            if p == n {
+                return;
+            }
+            weakest[p] = weakest[p].min(load);
+            weakest[n] = weakest[n].min(load);
+            let a = root(&mut group, p);
+            let b = root(&mut group, n);
+            if a != 0 && b != 0 {
+                group[a.max(b)] = a.min(b);
+            }
+        };
+        for (i, stamp) in caps.stamps.iter().enumerate() {
+            if i.is_multiple_of(4096) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let c = caps.effective_capacitances[i].abs();
+            if c > 0. && c.is_finite() {
+                connect(stamp.pp.row, stamp.nn.row, c);
+            }
+        }
+        let l = &self.inductors;
+        for (i, &value) in l.inductances.iter().enumerate() {
+            connect(l.node_pos[i], l.node_neg[i], equivalent(value));
+        }
+        // A series resistance can still pass a tiny reactive load.
+        for stamp in &self.resistors.stamps {
+            connect(stamp.pp.row, stamp.nn.row, Value::INFINITY);
+        }
+        let r = &self.resistor_branches;
+        for (&p, &n) in r.node_pos.iter().zip(&r.node_neg) {
+            connect(p, n, Value::INFINITY);
+        }
+        for node in 1..group.len() {
+            let owner = root(&mut group, node);
+            group[node] = owner;
+            weakest[owner] = weakest[owner].min(weakest[node]);
+        }
+        weakest[0] = Value::INFINITY;
+        for (i, stamp) in caps.stamps.iter().enumerate() {
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            let strong = caps.effective_capacitances[i].abs();
+            let weak = weakest[group[p].max(group[n])];
+            if p != 0
+                && n != 0
+                && p != n
+                && caps.value_expression(i).is_none()
+                && strong.is_finite()
+                && at_risk(strong, weak)
+            {
+                links.push((i, (weak / strong).max(Value::MIN_POSITIVE)));
+            }
+        }
+        Ok(links)
+    }
+
     fn has_controlled_loads(&self) -> bool {
         !self.vccs.names.is_empty()
             || !self.cccs.names.is_empty()

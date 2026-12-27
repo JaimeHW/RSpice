@@ -129,6 +129,7 @@ impl Engine {
             circuit,
             Some(excitation),
             super::CapabilityAnalysis::Tf,
+            None,
             abort,
         )?;
         engine.ensure_result_shape(1, 3)?;
@@ -390,6 +391,7 @@ impl Engine {
             circuit,
             None,
             super::CapabilityAnalysis::Tf,
+            None,
             abort,
         )?;
         let size = circuit.matrix_size();
