@@ -749,7 +749,11 @@ selectors in folded expressions, procedural evaluation and real nets.
 ### Digital declarations and timing
 
 Set `verilog_mode` in [`HdlTestbenchOptions`](../rspice-core/src/xspice/verilog.rs)
-for IEEE 1364-2005 keywords in standalone testbenches. This permits
+for IEEE 1364-2005 keywords in standalone testbenches. Named `.sv` and
+`.svh` files select the supported SystemVerilog-2017 subset. For designs
+using SystemVerilog in `.v` files, set `source_language` to
+`Some(SourceLanguage::SystemVerilog)` to override the base dialect.
+The plain Verilog mode permits
 `timer` and `connect` as ordinary identifiers. A function in this mode
 requires at least one input port, even when it has parameters. The separate
 `icarus_extensions` switch permits constant selected targets for procedural

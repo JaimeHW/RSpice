@@ -84,6 +84,7 @@ mod tests;
 
 use std::sync::Arc;
 
+pub use rspice_veriloga::ast::SourceLanguage;
 use rspice_veriloga::canonical_ir::digital::CanonicalDigitalPlan;
 use rspice_veriloga::canonical_ir::digital_link::DigitalLinkNet;
 use rspice_veriloga::canonical_ir::digital_value::FourStateValue;
@@ -777,6 +778,9 @@ pub struct HdlTestbenchOptions {
     /// Read the unit under IEEE 1364-2005 keywords. The default retains
     /// Verilog-AMS words for standalone mixed-language sources.
     pub verilog_mode: bool,
+    /// Explicit base language for the unit, overriding `verilog_mode`.
+    /// Named .sv and .svh files still open their own SystemVerilog regions.
+    pub source_language: Option<SourceLanguage>,
     /// Where relative HDL file paths resolve; the working directory when
     /// absent.
     pub run_directory: Option<std::path::PathBuf>,
@@ -816,6 +820,7 @@ impl Default for HdlTestbenchOptions {
     fn default() -> Self {
         Self {
             verilog_mode: false,
+            source_language: None,
             run_directory: None,
             unrestricted_io: false,
             write_files: false,
@@ -952,19 +957,6 @@ fn execute_testbench(
         }
     };
     poll()?;
-    let mut unit = String::new();
-    // Each file starts on its own line; a file's own line numbers are
-    // recovered from where it starts in the unit.
-    let mut starts = Vec::with_capacity(sources.len());
-    let mut lines = 0;
-    for (path, text) in sources {
-        starts.push((lines, path.display().to_string()));
-        lines += text.lines().count().max(1) as u32;
-        unit.push_str(text);
-        if !text.ends_with('\n') {
-            unit.push('\n');
-        }
-    }
     let compiler = VerilogACompiler::new(CompilerOptions {
         include_paths: options.include_dirs.clone(),
         defines: control.defines.to_vec(),
@@ -974,8 +966,12 @@ fn execute_testbench(
     });
     // An include may supply the entire design. Discover and compile the
     // roots in one expansion, retaining file and line for included calls.
-    let prepared =
-        compiler.prepare_testbench_with_provider(&unit, options.verilog_mode, control.provider);
+    let language = options.source_language.unwrap_or(if options.verilog_mode {
+        SourceLanguage::Verilog2005
+    } else {
+        SourceLanguage::VerilogAms
+    });
+    let prepared = compiler.prepare_testbench_roots(sources, language, control.provider);
     let prepared = prepared.map_err(|error| {
         if let rspice_veriloga::CompileError::Preprocess(source) = &error
             && let Some(limit) = source.resource_limit
@@ -998,22 +994,14 @@ fn execute_testbench(
         }
         let (path, line) = prepared.origin(span.start as usize)?;
         let line = u32::try_from(line).ok()?;
-        if path != std::path::Path::new("<input>") {
-            let path = options
-                .run_directory
-                .as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .unwrap_or(path);
-            return Some(rspice_veriloga::canonical_ir::digital::DigitalSourceLine {
-                file: path.to_string_lossy().as_ref().into(),
-                line,
-            });
-        }
-        let line = line.checked_sub(1)?;
-        let (start, file) = starts.iter().rev().find(|(start, _)| *start <= line)?;
+        let path = options
+            .run_directory
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
         Some(rspice_veriloga::canonical_ir::digital::DigitalSourceLine {
-            file: file.as_str().into(),
-            line: line - start + 1,
+            file: path.to_string_lossy().as_ref().into(),
+            line,
         })
     };
     let compile_error = |error: rspice_veriloga::CompileError| {
@@ -1187,14 +1175,6 @@ fn execute_testbench(
             record.point = crate::config::HdlPoint::Transient {
                 time: record.seconds,
             };
-            // The unit's lines back to each file's own.
-            if record.origin.line > 0 && record.origin.file == "<input>" {
-                let line = record.origin.line - 1;
-                if let Some((start, file)) = starts.iter().rev().find(|(start, _)| *start <= line) {
-                    record.origin.file = file.clone();
-                    record.origin.line = line - start + 1;
-                }
-            }
             match control.output {
                 Some(sink) => sink.emit(&record),
                 None => records.push(record),
