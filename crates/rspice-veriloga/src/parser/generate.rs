@@ -41,10 +41,10 @@ mod packed;
 mod scope;
 
 use super::Parser;
-use crate::semantic::packages::aggregates::Access;
 use crate::ast::*;
 use crate::error::{ParseError, ParseErrorKind};
 use crate::lexer::TokenKind;
+use crate::semantic::packages::aggregates::Access;
 use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashMap;

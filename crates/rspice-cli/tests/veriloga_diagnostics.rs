@@ -126,10 +126,7 @@ fn cached_line_directives_keep_presumed_sites_separate_from_real_header_paths() 
                 "{logs}"
             );
         }
-        assert!(
-            logs.contains(&format!("flip.sv:{}", line + 2)),
-            "{logs}"
-        );
+        assert!(logs.contains(&format!("flip.sv:{}", line + 2)), "{logs}");
         let doc = common::read_json(&deck.join("out.json"));
         let q = &doc["payload"]["hdlSources"][0];
         for (site, expected) in [
