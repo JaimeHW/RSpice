@@ -790,7 +790,7 @@ pub(super) const VDMOS_LEVEL18: &[ModelParameterDefault] = &[
         "MDTEMP",
         0.0,
         "",
-        "use KVT for threshold temperature drift when nonzero",
+        "when MDTEMP is nonzero, KVT sets the threshold voltage temperature coefficient",
     ),
     p("MJ", 0.5, "", "bulk junction bottom grading coefficient"),
     p(
