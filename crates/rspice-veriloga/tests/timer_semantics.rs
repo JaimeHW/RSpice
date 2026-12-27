@@ -165,6 +165,25 @@ fn a_checkpoint_cannot_pair_a_trial_time_with_old_event_state() {
 }
 
 #[test]
+fn localparam_prologue_precedes_named_block_initialization() {
+    assert_eq!(
+        sampled_currents(
+            r#"
+            localparam integer offset=2, start=offset+1;
+            real sample;
+            analog @(timer(1,2)) begin : counter
+                real c=start;
+                c=c+1;
+                sample=c;
+            end
+            analog I(p,n)<+sample;
+        "#
+        ),
+        [4.0, 5.0, 6.0]
+    );
+}
+
+#[test]
 fn procedural_unrolling_preserves_named_storage_across_iterations_and_timer_events() {
     // A static local belongs to its declaration. The nested array shadows
     // the scalar, and each generated lane is a distinct declaration.

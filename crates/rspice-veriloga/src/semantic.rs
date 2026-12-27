@@ -3097,6 +3097,10 @@ impl SemanticAnalyzer {
         // Phase 10: Module-level variable initializers run before the
         // analog initialization, in declaration order.
         self.in_analog_initial = true;
+        // Named block declarations are discovered later. Keep the insertion
+        // points after the localparam prologue in both recordings.
+        let declaration_index = statements.len();
+        let declaration_region = self.region_stack.last().expect("module region").len();
         let declaration_site = self.next_analog_site();
         let mut declaration_statements = Vec::new();
         self.open_region();
@@ -3286,7 +3290,7 @@ impl SemanticAnalyzer {
         }
         if !declaration_statements.is_empty() {
             analyzed.statements.insert(
-                0,
+                declaration_index,
                 AnalyzedStatement::Initialization {
                     phase: AnalogEvaluationPhase::Declarations,
                     site: declaration_site,
@@ -3295,7 +3299,7 @@ impl SemanticAnalyzer {
                 },
             );
             analyzed.body.insert(
-                0,
+                declaration_region,
                 AnalyzedRegion::Initialization {
                     phase: AnalogEvaluationPhase::Declarations,
                     body: declaration_body,
