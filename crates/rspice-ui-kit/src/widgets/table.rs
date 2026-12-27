@@ -2834,6 +2834,12 @@ impl<'a> DataTable<'a> {
         }
         // The rows drawn this frame, which are measured again for the fits.
         let mut drawn = Vec::new();
+        let state_is_kept = state.is_some();
+        let open_line = editor.as_ref().and_then(|editor| {
+            lines
+                .iter()
+                .position(|line| matches!(line, Line::Row(index) if *index == editor.row))
+        });
         let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.set_min_width(geometry.content_width());
@@ -2870,98 +2876,112 @@ impl<'a> DataTable<'a> {
             // The rows belong to the table's one keyboard stop, so a reader
             // hears them as its rows.
             let mut builder = egui::UiBuilder::new().max_rect(band);
-            if state.is_some() {
+            if state_is_kept {
                 builder = builder.accessibility_parent(table_id);
             }
-            ui.scope_builder(builder, |ui| {
-                ui.skip_ahead_auto_ids(first);
-                for (at, line) in lines[first..last].iter().enumerate() {
-                    let line_h = tops.height(first + at);
-                    match *line {
-                        Line::Group { group, rows: count } => {
-                            let label = &self.groups[group].label;
-                            let head = body::GroupHead {
-                                label,
-                                rows: self.groups[group]
-                                    .counted
-                                    .then(|| self.groups[group].count.unwrap_or(count)),
-                                folded: state
-                                    .as_deref()
-                                    .is_some_and(|state| state.is_folded(label)),
-                                foldable: state.is_some(),
-                                fold_room,
-                                facts: (&self.groups[group].facts, self.groups[group].facts_tone),
-                            };
-                            let words = band_words.as_deref_mut().map(|words| (group, words));
-                            if self.group_head(ui, view, &geometry, line_h, head, words) {
-                                folds.push(label.clone());
-                            }
+            let mut show_line = |ui: &mut Ui, at: usize| {
+                let line_h = tops.height(at);
+                match lines[at] {
+                    Line::Group { group, rows: count } => {
+                        let label = &self.groups[group].label;
+                        let head = body::GroupHead {
+                            label,
+                            rows: self.groups[group]
+                                .counted
+                                .then(|| self.groups[group].count.unwrap_or(count)),
+                            folded: state.as_deref().is_some_and(|state| state.is_folded(label)),
+                            foldable: state.is_some(),
+                            fold_room,
+                            facts: (&self.groups[group].facts, self.groups[group].facts_tone),
+                        };
+                        let words = band_words.as_deref_mut().map(|words| (group, words));
+                        if self.group_head(ui, view, &geometry, line_h, head, words) {
+                            folds.push(label.clone());
                         }
-                        Line::Row(index) => {
-                            drawn.push(index);
-                            let cells = rows.get(index);
-                            let open = editor.as_mut().filter(|editor| editor.row == index);
-                            let marked =
-                                selected.as_ref().filter(|selection| selection.row == index);
-                            let mut row = self.row(
-                                ui,
-                                body::RowPlace {
-                                    index,
-                                    view,
-                                    geometry: &geometry,
-                                    height: line_h,
-                                    selected: marked.is_some() || chosen.contains(&index),
-                                    cursor_column: marked
-                                        .and_then(|selection| selection.column)
-                                        .filter(|_| cursor_shown),
-                                    stateful: state.is_some(),
-                                    bottom: top + viewport.max.y,
+                    }
+                    Line::Row(index) => {
+                        drawn.push(index);
+                        let cells = rows.get(index);
+                        let open = editor.as_mut().filter(|editor| editor.row == index);
+                        let marked = selected.as_ref().filter(|selection| selection.row == index);
+                        let mut row = self.row(
+                            ui,
+                            body::RowPlace {
+                                index,
+                                view,
+                                geometry: &geometry,
+                                height: line_h,
+                                selected: marked.is_some() || chosen.contains(&index),
+                                cursor_column: marked
+                                    .and_then(|selection| selection.column)
+                                    .filter(|_| cursor_shown),
+                                stateful: state.is_some(),
+                                bottom: top + viewport.max.y,
+                            },
+                            cells,
+                            open,
+                        );
+                        if let Some(drag) = row.dropped {
+                            response.dropped = Some((index, drag));
+                        }
+                        if let Some((start, origin)) = row.held
+                            && memory.held_press != Some(start)
+                        {
+                            memory.held_press = Some(start);
+                            row.context = row.context.or(Some(origin));
+                        }
+                        take_focus |= self.answer(
+                            &mut response,
+                            state.as_deref_mut(),
+                            Pressed {
+                                index,
+                                modifiers,
+                                shown,
+                            },
+                            row,
+                        );
+                        if let Some((opened, column)) = response.edit
+                            && opened == index
+                            && response.edit_rect.is_none()
+                        {
+                            let y = row.rect.y_range();
+                            response.edit_rect = Some(view.cell(&geometry, column, y).0);
+                        }
+                        if keyed_menu && selected.as_ref().is_some_and(|s| s.row == index) {
+                            response.context_menu = Some(ContextRequest {
+                                cell: CellRef {
+                                    row: index,
+                                    column: selected.as_ref().and_then(|s| s.column),
                                 },
-                                cells,
-                                open,
-                            );
-                            if let Some(drag) = row.dropped {
-                                response.dropped = Some((index, drag));
-                            }
-                            if let Some((start, origin)) = row.held
-                                && memory.held_press != Some(start)
-                            {
-                                memory.held_press = Some(start);
-                                row.context = row.context.or(Some(origin));
-                            }
-                            take_focus |= self.answer(
-                                &mut response,
-                                state.as_deref_mut(),
-                                Pressed {
-                                    index,
-                                    modifiers,
-                                    shown,
-                                },
-                                row,
-                            );
-                            if let Some((opened, column)) = response.edit
-                                && opened == index
-                                && response.edit_rect.is_none()
-                            {
-                                let y = row.rect.y_range();
-                                response.edit_rect = Some(view.cell(&geometry, column, y).0);
-                            }
-                            if keyed_menu && selected.as_ref().is_some_and(|s| s.row == index) {
-                                response.context_menu = Some(ContextRequest {
-                                    cell: CellRef {
-                                        row: index,
-                                        column: selected.as_ref().and_then(|s| s.column),
-                                    },
-                                    position: pos2(
-                                        viewport_left + TABLE_EDGE_INSET,
-                                        row.rect.bottom(),
-                                    ),
-                                });
-                            }
+                                position: pos2(viewport_left + TABLE_EDGE_INSET, row.rect.bottom()),
+                            });
                         }
                     }
                 }
+            };
+            ui.scope_builder(builder, |ui| {
+                ui.skip_ahead_auto_ids(first);
+                for at in first..last {
+                    show_line(ui, at);
+                }
             });
+            // The line with the open cell stays drawn in its place, clipped
+            // away, while it is scrolled out of view, so the field keeps the
+            // keyboard and what is typed in it.
+            if let Some(at) = open_line.filter(|at| !(first..last).contains(at)) {
+                let place = Rect::from_x_y_ranges(
+                    ui.max_rect().x_range(),
+                    top + tops.top(at)..=top + tops.top(at) + tops.height(at),
+                );
+                let mut builder = egui::UiBuilder::new().max_rect(place);
+                if state_is_kept {
+                    builder = builder.accessibility_parent(table_id);
+                }
+                ui.scope_builder(builder, |ui| {
+                    ui.skip_ahead_auto_ids(at);
+                    show_line(ui, at);
+                });
+            }
             view
         });
         let view = View {

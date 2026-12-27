@@ -469,6 +469,82 @@ fn a_cell_closed_by_a_click_elsewhere_reports_it_was_left_and_enter_commits() {
     );
 }
 
+/// A cell being typed in keeps its field, its words and the keyboard while
+/// its row is scrolled out of view, and leaving it then reports it was left.
+#[test]
+fn a_cell_scrolled_out_of_view_keeps_what_is_typed_in_it() {
+    const ROWS: usize = 200;
+    let ctx = context();
+    let columns = named_columns();
+    let mut state = TableState::default();
+    let mut text = String::from("1.0");
+    let draw = |state: &mut TableState, focus: bool, text: &mut String, events| {
+        frame(&ctx, WIDTH, events, |ui| {
+            DataTable::new("scrolled", &columns, ROWS)
+                .state(state)
+                .editing(Some(CellEditor {
+                    row: 1,
+                    column: 1,
+                    text: &mut *text,
+                    focus,
+                }))
+                .show(ui, editable_row)
+        })
+    };
+    let (_, geometry, _) = draw(&mut state, true, &mut text, Vec::new());
+    let height = geometry.one("table.line.1").expect("the open row").top();
+    let over = Pos2::new(cell(&geometry, 0).center().x, height);
+    let _ = draw(
+        &mut state,
+        false,
+        &mut text,
+        vec![Event::PointerMoved(over)],
+    );
+    let wheel = |lines: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, lines * TABLE_ROW_H),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    let (_, whole, _) = draw(&mut state, false, &mut text, wheel(-40.0));
+    let mut last = whole;
+    for _ in 0..30 {
+        let (response, geometry, _) = draw(&mut state, false, &mut text, Vec::new());
+        assert_eq!(response.edited, None);
+        last = geometry;
+    }
+    let shown = last.all("table.line.0");
+    assert!(
+        shown.is_empty(),
+        "the first rows are out of view: {shown:?}"
+    );
+
+    let (response, geometry, _) = draw(
+        &mut state,
+        false,
+        &mut text,
+        vec![Event::Text("7".to_owned())],
+    );
+    assert_eq!(response.edited, None);
+    assert_eq!(text, "7", "the field took what was typed");
+
+    let row = (0..ROWS)
+        .filter(|row| *row != 1)
+        .find_map(|row| {
+            geometry
+                .one(&format!("table.line.{row}"))
+                .filter(|line| line.top() > height)
+        })
+        .expect("a row in view");
+    let edited = [click(Pos2::new(over.x, row.center().y)), Vec::new()]
+        .into_iter()
+        .find_map(|events| draw(&mut state, false, &mut text, events).0.edited);
+    assert_eq!(edited, Some(EditOutcome::Left));
+    assert_eq!(text, "7");
+}
+
 #[test]
 fn the_selection_follows_its_row_through_a_sort_and_a_refreshed_run() {
     let mut table = Keyed::new(9);

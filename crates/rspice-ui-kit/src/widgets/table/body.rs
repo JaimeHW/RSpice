@@ -633,7 +633,9 @@ impl DataTable<'_> {
         {
             answered.dropped = Some(*drag);
         }
-        if !ui.is_rect_visible(rect) {
+        // A row with the open cell is gone through whatever part of it shows,
+        // so its field keeps the keyboard.
+        if editor.is_none() && !ui.is_rect_visible(rect) {
             return answered;
         }
         if self.clickable && editor.is_none() && coarse {
