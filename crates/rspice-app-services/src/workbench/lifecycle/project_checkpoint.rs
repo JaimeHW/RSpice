@@ -984,15 +984,14 @@ pub fn delete(summary: &ProjectCheckpointSummary) -> Result<(), String> {
 /// over, when the save changed it. The checkpoints kept for the old place
 /// follow the project: moved out of the application's data folder on a first
 /// save, copied when the old file is still there. The replaced version is
-/// kept as a "Before save" checkpoint. A save of every document leaves no
-/// unsaved work, so the autosave that held it goes. Returns what could not
-/// be done; the save stands either way.
+/// kept as a "Before save" checkpoint. A save leaves no unsaved work, so the
+/// autosave that held it goes. Returns what could not be done; the save
+/// stands either way.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn after_save(
     model: &Model,
     previous_path: Option<&Path>,
     replaced: Option<&ProjectSnapshot>,
-    saved_everything: bool,
 ) -> Result<(), String> {
     let project = &model.workspace.content.project;
     after_save_at(
@@ -1000,7 +999,7 @@ pub fn after_save(
         project.path.as_deref(),
         previous_path,
         replaced,
-        saved_everything.then_some(u64::MAX),
+        Some(u64::MAX),
         budget_bytes(model),
     )
 }
@@ -2189,15 +2188,15 @@ pub fn take_browser_store_failures() -> Vec<String> {
 
 /// Bring the browser store up to a save that has been written: the version
 /// it replaced, when it changed one, is kept as a "Before save" checkpoint;
-/// a save of every document removes the autosave; retention runs. The store
+/// the autosave it leaves nothing for goes; retention runs. The store
 /// finishes after this returns, and what it could not do is taken with
 /// [`take_browser_store_failures`].
 #[cfg(target_arch = "wasm32")]
-pub fn start_after_save(model: &Model, replaced: Option<&ProjectSnapshot>, saved_everything: bool) {
+pub fn start_after_save(model: &Model, replaced: Option<&ProjectSnapshot>) {
     let project_id = model.workspace.content.project.id().to_string();
     let budget = budget_bytes(model);
     let prefix = browser_project_prefix(&project_id);
-    let removals = move |stored| browser_retention_removals(stored, budget, saved_everything);
+    let removals = move |stored| browser_retention_removals(stored, budget, true);
     let sealed = replaced.map(|replaced| {
         crate::time_compat::checked_unix_time_ms()
             .map_err(|error| format!("the time could not be read: {error}"))

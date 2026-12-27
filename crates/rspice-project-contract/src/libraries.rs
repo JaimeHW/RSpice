@@ -326,13 +326,6 @@ impl ProjectLibraries {
         self.catalog.set_all_views_modified_runtime(modified);
     }
 
-    /// Clear one view's runtime dirty marker without advancing the governed
-    /// library revision.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn mark_view_clean_runtime(&mut self, library: &str, cell: &str, view: &str) -> bool {
-        self.catalog.mark_view_clean_runtime(library, cell, view)
-    }
-
     /// Project one document-registry dirty bit into presentation state
     /// without claiming a library content mutation.
     pub fn set_view_modified_runtime(
@@ -367,29 +360,6 @@ impl ProjectLibraries {
 
     pub fn sanitize_views_for_persistence(&mut self) {
         self.catalog.sanitize_views_for_persistence();
-    }
-
-    /// Overlay one cell-view document from an already-snapshotted working
-    /// catalog without manufacturing a new revision while assembling a
-    /// partial-save candidate.
-    ///
-    /// The source snapshot is the authority for the observed revision. Parent
-    /// library/cell records are copied only when the document does not yet
-    /// exist in the accepted target. A generated symbol owned by a schematic
-    /// document is synchronized as part of the same atomic overlay.
-    pub fn overlay_cell_view_document_from_snapshot(
-        &mut self,
-        source: &Self,
-        library_name: &str,
-        cell_name: &str,
-        view_name: &str,
-    ) -> Result<(), String> {
-        self.catalog.overlay_cell_view_document_from_snapshot(
-            &source.catalog,
-            library_name,
-            cell_name,
-            view_name,
-        )
     }
 
     /// Copy this library/cell structure while retaining matching view documents

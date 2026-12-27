@@ -202,8 +202,8 @@ fn a_project_open_read_only_greys_save_and_new_deck_saying_why() {
 }
 
 /// A project file marked read-only while the project is open is not written
-/// over: Save and Save all leave the file as it was and the work unsaved, and
-/// say why on the Console. A Save As to another file keeps the work.
+/// over: Save leaves the file as it was and the work unsaved, and says why on
+/// the Console. A Save As to another file keeps the work.
 #[test]
 fn a_project_file_marked_read_only_while_open_is_not_written_over() {
     let (mut app, root) = saved_project("marked-read-only-while-open");
@@ -214,22 +214,17 @@ fn a_project_file_marked_read_only_while_open_is_not_written_over() {
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions.clone()).unwrap();
 
-    for scope in [SaveScope::ActiveDocument, SaveScope::AllDocuments] {
-        let refused = app.state.save_project_scope(scope);
-        assert!(
-            matches!(refused, SaveRequestOutcome::Failed(_)),
-            "{scope:?}: {refused:?}"
-        );
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            saved,
-            "{scope:?}: nothing was written"
-        );
-        assert!(
-            !app.state.closing_loses_nothing(),
-            "{scope:?}: the work is still unsaved"
-        );
-    }
+    let refused = app.state.save_project_scope(SaveScope::AllDocuments);
+    assert!(
+        matches!(refused, SaveRequestOutcome::Failed(_)),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), saved, "nothing was written");
+    assert!(
+        !app.state.closing_loses_nothing(),
+        "the work is still unsaved"
+    );
+
     let said = app
         .state
         .model

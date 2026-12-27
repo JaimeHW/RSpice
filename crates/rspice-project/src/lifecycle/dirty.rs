@@ -286,6 +286,24 @@ impl ProjectLifecycle {
         self.compare_working(working.as_ref().and_then(|working| working.as_ref().ok()))
     }
 
+    /// Whether the never-saved project `current` holds nothing it did not
+    /// start with but decks kept in files of their own.
+    pub fn holds_only_deck_files(&self, mut current: ProjectFile) -> bool {
+        let Some(pristine) = self
+            .pristine
+            .filter(|_| self.project_open && self.accepted.is_none())
+        else {
+            return false;
+        };
+        let decks = std::mem::take(&mut current.workspace.decks);
+        decks
+            .iter()
+            .all(|deck| matches!(deck.source, rspice_design::deck::DeckSource::File { .. }))
+            && self
+                .working_fingerprints(&current)
+                .is_ok_and(|working| working.saved_content_digest() == pristine)
+    }
+
     pub fn has_unsaved_changes(
         &self,
         capture: impl FnOnce() -> Result<ProjectFile, ProjectLifecycleError>,
@@ -365,30 +383,24 @@ impl ProjectLifecycle {
         current: ProjectFile,
         candidate: &ProjectFile,
         scope: SaveScope,
-        active_document: impl FnOnce() -> ProjectDocumentId,
     ) -> Result<DocumentRegistry, ProjectLifecycleError> {
         #[cfg(not(target_arch = "wasm32"))]
         let mut current = current;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // A save of the project configuration writes the descriptor;
-            // any other document's save, the results' own write among them,
-            // writes only where the project now is.
-            let configuration = match scope {
-                SaveScope::AllDocuments => true,
-                SaveScope::ActiveDocument => {
-                    active_document() == ProjectDocumentId::ProjectConfiguration
+            // A save writes the descriptor; the results' own write writes
+            // only where the project now is.
+            match scope {
+                SaveScope::AllDocuments => {
+                    current.workspace.project = candidate.workspace.project.clone();
                 }
-                SaveScope::Results => false,
-            };
-            if configuration {
-                current.workspace.project = candidate.workspace.project.clone();
-            } else {
-                current.workspace.project.path = candidate.workspace.project.path.clone();
+                SaveScope::Results => {
+                    current.workspace.project.path = candidate.workspace.project.path.clone();
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = (scope, active_document);
+        let _ = scope;
         let mut registry = DocumentRegistry::default();
         let candidate = self.working_fingerprints(candidate)?;
         let current = self.working_fingerprints(&current)?;

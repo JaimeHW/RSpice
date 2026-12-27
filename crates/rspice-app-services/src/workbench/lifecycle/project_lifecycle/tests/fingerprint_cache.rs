@@ -152,9 +152,8 @@ fn a_decision_captures_the_project_whatever_answer_is_held() {
     assert!(!has_unsaved_changes(&state));
     let before = captures();
     assert!(!has_unsaved_changes_fresh(&state));
-    assert!(!active_document_is_dirty_fresh(&state));
     assert!(dirty_documents_fresh(&state).is_empty());
-    assert_eq!(captures() - before, 3);
+    assert_eq!(captures() - before, 2);
 }
 
 #[test]
@@ -176,18 +175,12 @@ fn a_stale_held_answer_reads_clean_while_a_decision_sees_the_edit() {
             "the held answer is the stale one"
         );
         assert!(has_unsaved_changes_fresh(&state));
-        assert!(active_document_is_dirty_fresh(&state));
         assert_eq!(
             dirty_documents_fresh(&state),
             [ProjectDocumentId::CellView(
                 state.model.workspace.content.active_view.clone()
             )]
         );
-        assert!(!saved_snapshot_authorizes_continuation(
-            &state,
-            SaveScope::AllDocuments,
-            &ProjectDocumentId::ProjectConfiguration,
-        ));
     });
     // The fresh capture replaced what was held.
     assert!(has_unsaved_changes(&state));

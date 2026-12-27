@@ -49,7 +49,7 @@ fn insert_ac_analysis(state: &mut AppState) -> rspice_app_state::product::Analys
 
 #[cfg(target_arch = "wasm32")]
 #[test]
-fn browser_save_active_and_revert_preserve_exact_configuration_catalog() {
+fn browser_save_and_revert_preserve_exact_configuration_catalog() {
     let mut state = AppState::default();
     state
         .workbench
@@ -67,15 +67,10 @@ fn browser_save_active_and_revert_preserve_exact_configuration_catalog() {
 
     let mut prepared = prepare_browser_save(
         &mut state,
-        SaveScope::ActiveDocument,
         BrowserSaveKind::Save,
         "browser-project.rspice".to_owned(),
     )
-    .expect("prepare browser active save");
-    assert_eq!(
-        prepared.save.saved_document(),
-        &ProjectDocumentId::ProjectConfiguration
-    );
+    .expect("prepare browser save");
     assert_eq!(
         prepared.save.candidate().workspace.configuration_sets,
         state.workspace.content.configuration_sets
@@ -186,7 +181,7 @@ fn insert_configuration_root(
 }
 
 #[test]
-fn project_configuration_overlay_and_revert_own_exact_configuration_catalog() {
+fn reverting_the_project_configuration_restores_its_exact_catalogs() {
     let mut state = AppState::default();
     let baseline = snapshot(&state).expect("baseline");
     state.open_project_session();
@@ -194,7 +189,7 @@ fn project_configuration_overlay_and_revert_own_exact_configuration_catalog() {
         .platform
         .project_lifecycle
         .accept_project(baseline.clone(), None);
-    let id = insert_configuration_root(
+    insert_configuration_root(
         &mut state,
         "Release",
         CellViewRef::new("user", "top", "schematic"),
@@ -206,36 +201,9 @@ fn project_configuration_overlay_and_revert_own_exact_configuration_catalog() {
         .design_management
         .bootstrap_for_cell_view("user/top/schematic", "Main", [1])
         .expect("design-management catalog");
-    let edited = snapshot(&state).expect("edited");
-    let mut accepted = baseline.clone();
-
-    accepted
-        .file
-        .overlay_document(&edited.file, &ProjectDocumentId::ProjectConfiguration)
-        .expect("overlay project configuration");
-    assert_eq!(
-        accepted.file.workspace.configuration_sets,
-        edited.file.workspace.configuration_sets
-    );
-    assert_eq!(
-        accepted.file.workspace.design_management,
-        edited.file.workspace.design_management
-    );
-    assert_eq!(
-        accepted
-            .file
-            .workspace
-            .configuration_sets
-            .find(id)
-            .expect("configuration persisted")
-            .semantic_digest(),
-        edited
-            .file
-            .workspace
-            .configuration_sets
-            .find(id)
-            .unwrap()
-            .semantic_digest()
+    assert_ne!(
+        state.model.workspace.content.configuration_sets,
+        baseline.file.workspace.configuration_sets
     );
 
     revert_document(&mut state, ProjectDocumentId::ProjectConfiguration).expect("revert catalog");
@@ -294,21 +262,6 @@ fn cell_veriloga_view_and_source_are_one_lifecycle_document() {
             "module behavior(p, n); inout p, n; analog V(p,n) <+ 1; endmodule".to_owned(),
         )
         .expect("edit cell source");
-    let edited = snapshot(&state).expect("edited");
-    let mut target = baseline.clone();
-
-    target
-        .file
-        .overlay_document(
-            &edited.file,
-            &ProjectDocumentId::CellView(reference.clone()),
-        )
-        .expect("overlay cell view");
-    assert_eq!(
-        target.file.workspace.project_sources.get_bundle(source_id),
-        edited.file.workspace.project_sources.get_bundle(source_id)
-    );
-
     revert_document(&mut state, ProjectDocumentId::CellView(reference.clone()))
         .expect("revert cell source");
     assert_eq!(
@@ -336,7 +289,7 @@ fn cell_veriloga_view_and_source_are_one_lifecycle_document() {
 }
 
 #[test]
-fn project_configuration_never_accepts_or_discards_unsaved_cell_views() {
+fn reverting_the_project_configuration_keeps_unsaved_cell_views() {
     let state = AppState::default();
     let baseline = snapshot(&state).expect("baseline");
     let mut working_state = state;
@@ -344,32 +297,6 @@ fn project_configuration_never_accepts_or_discards_unsaved_cell_views() {
         &mut working_state,
         "behavior",
         "module behavior(p, n); inout p, n; endmodule",
-    );
-    let working = snapshot(&working_state).expect("working");
-    let mut target = baseline.clone();
-
-    target
-        .file
-        .overlay_document(&working.file, &ProjectDocumentId::ProjectConfiguration)
-        .expect("overlay configuration");
-
-    assert!(
-        target
-            .file
-            .libraries
-            .get_library(&reference.library)
-            .and_then(|library| library.get_cell(&reference.cell))
-            .and_then(|cell| cell.get_view(&reference.view))
-            .is_none(),
-        "project configuration must not accept an unrelated view document"
-    );
-    assert!(
-        target
-            .file
-            .workspace
-            .project_sources
-            .get_bundle(source_id)
-            .is_none()
     );
 
     working_state.open_project_session();
@@ -871,7 +798,7 @@ fn design_checks_on_save_are_off_by_default_and_never_refuse_the_save() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn native_save_active_and_revert_preserve_exact_configuration_catalog() {
+fn native_save_and_revert_preserve_exact_configuration_catalog() {
     let path = unique_path("active-configuration-catalog");
     let mut state = AppState::default();
     state
@@ -899,11 +826,11 @@ fn native_save_active_and_revert_preserve_exact_configuration_catalog() {
         .expect("design-management catalog");
     save_native(
         &mut state,
-        SaveScope::ActiveDocument,
+        SaveScope::AllDocuments,
         &path,
         DestinationAuthority::Canonical,
     )
-    .expect("save active project configuration");
+    .expect("save the project configuration");
 
     let persisted =
         rspice_app_services::io::load_project_file(&path).expect("reload configuration save");
@@ -1038,7 +965,7 @@ fn revert_is_document_scoped_and_rejects_active_document_and_baseline_races() {
     let baseline_race = prepare_revert_active_document(&state).expect("prepare baseline race");
     save_native(
         &mut state,
-        SaveScope::ActiveDocument,
+        SaveScope::AllDocuments,
         &path,
         DestinationAuthority::Canonical,
     )

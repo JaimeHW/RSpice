@@ -1,7 +1,7 @@
 //! Immutable accepted project content and the fingerprints of that exact content.
 
 use crate::ProjectFile;
-use crate::registry::{DocumentFingerprints, ProjectDocumentId, document_fingerprints};
+use crate::registry::{DocumentFingerprints, document_fingerprints};
 
 #[derive(Debug)]
 pub struct AcceptedProject {
@@ -24,19 +24,6 @@ impl AcceptedProject {
 
     pub fn fingerprints(&self) -> Result<&DocumentFingerprints, String> {
         self.fingerprints.as_ref().map_err(Clone::clone)
-    }
-
-    /// The accepted content with `ids` taken from `working`.
-    pub fn document_candidate(
-        &self,
-        working: &ProjectFile,
-        ids: &[ProjectDocumentId],
-    ) -> Result<ProjectFile, String> {
-        let mut candidate = self.baseline.clone();
-        for id in ids {
-            candidate.overlay_document(working, id)?;
-        }
-        Ok(candidate)
     }
 
     /// The accepted content with the results of `working` and the documents

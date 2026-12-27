@@ -62,7 +62,7 @@ impl AppState {
         // for belong to the design being replaced, whose symbols the next one
         // does not hold.
         self.model.unsaved_pin_renames.clear();
-        self.model.symbol_rewired_sheets.clear();
+
         self.model.generated_symbol_ports.clear();
         self.model.hand_drawn_symbol_ports.clear();
         // Problems are project-scoped under the source-workspace contract.

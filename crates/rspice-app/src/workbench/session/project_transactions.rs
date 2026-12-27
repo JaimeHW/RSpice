@@ -1189,32 +1189,60 @@ impl AppState {
             return SaveRequestOutcome::Failed(error);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if scope == SaveScope::AllDocuments
-            && rspice_app_code::workbench::documents::deck_files::unsaved_files(&self.code.netlist)
-                > 0
+        if rspice_app_code::workbench::documents::deck_files::unsaved_files(&self.code.netlist) > 0
         {
             let transaction = TransactionId::new();
-            if let Err(why) = self.code.start_file_save(
+            let started = self.code.start_file_save(
                 rspice_app_code::workbench::documents::deck_files::SaveScope::Unsaved,
                 Some(transaction),
                 self.workbench.messages(),
-            ) {
-                self.files_failed(&why);
-                return SaveRequestOutcome::Failed(why);
-            }
-            return match self.code.poll_file_save() {
-                None => SaveRequestOutcome::CanonicalPending(transaction),
-                Some(Ok(saved)) => self.save_after_files(scope, saved),
-                Some(Err(why)) => {
-                    self.files_failed(&why);
-                    SaveRequestOutcome::Failed(why)
-                }
+            );
+            let written = match started {
+                Err(why) => Err(why),
+                Ok(()) => match self.code.poll_file_save() {
+                    None => return SaveRequestOutcome::CanonicalPending(transaction),
+                    Some(written) => written,
+                },
             };
+            return self.save_after_files(scope, written);
         }
-        self.save_after_files(scope, Vec::new())
+        self.save_after_files(scope, Ok(Vec::new()))
     }
 
-    fn save_after_files(&mut self, scope: SaveScope, external: Vec<String>) -> SaveRequestOutcome {
+    /// Save the project once the open decks' files are `written`: the paths
+    /// saved, or why one was not. A deck that could not be written does not
+    /// keep the project from being saved. The reader is told of it, and what
+    /// waits on the save does not go on.
+    fn save_after_files(
+        &mut self,
+        scope: SaveScope,
+        written: Result<Vec<String>, String>,
+    ) -> SaveRequestOutcome {
+        match written {
+            Ok(external) => self.save_beside_files(scope, external, true),
+            #[cfg(not(target_arch = "wasm32"))]
+            Err(why) => {
+                let saved = self.save_beside_files(scope, Vec::new(), false);
+                self.files_failed(&why);
+                match saved {
+                    SaveRequestOutcome::CanonicalComplete => SaveRequestOutcome::Failed(why),
+                    saved => saved,
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Err(why) => SaveRequestOutcome::Failed(why),
+        }
+    }
+
+    /// Save the project beside the files `external` just written. With
+    /// `all_written` false a file is still unsaved, and the reader is told
+    /// so by the caller.
+    fn save_beside_files(
+        &mut self,
+        scope: SaveScope,
+        external: Vec<String>,
+        all_written: bool,
+    ) -> SaveRequestOutcome {
         #[cfg(not(target_arch = "wasm32"))]
         if !external.is_empty() {
             self.log_saved_files(&external);
@@ -1226,7 +1254,7 @@ impl AppState {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = external;
+        let _ = (external, all_written);
         // A symbol in front is checked with every save, so the Problems page
         // states what the save wrote. The checks are advice: whatever they
         // find, the save goes ahead.
@@ -1239,14 +1267,27 @@ impl AppState {
         // A save with nothing changed writes nothing, and says so. The latest
         // runs, which keep themselves, are written all the same.
         #[cfg(not(target_arch = "wasm32"))]
-        if project_lifecycle::nothing_to_save(self, scope) {
-            let _ = project_lifecycle::keep_results_now(self);
-            if external.is_empty() {
-                self.prompt("Nothing to save");
-            } else {
-                self.prompt(format!("Saved {}", external.join(", ")));
+        {
+            // The decks' files are the whole save when they are all that
+            // changed in a project open read-only, or all there is to a
+            // project that has no file yet.
+            let files_only = (!external.is_empty() || !all_written)
+                && if self.model.safe_mode.project_read_only() {
+                    !has_unsaved_changes_fresh(self)
+                } else {
+                    project_lifecycle::holds_only_deck_files(self)
+                };
+            if files_only || project_lifecycle::nothing_to_save(self) {
+                if !files_only {
+                    let _ = project_lifecycle::keep_results_now(self);
+                }
+                if !external.is_empty() {
+                    self.prompt(format!("Saved {}", external.join(", ")));
+                } else if all_written {
+                    self.prompt("Nothing to save");
+                }
+                return SaveRequestOutcome::CanonicalComplete;
             }
-            return SaveRequestOutcome::CanonicalComplete;
         }
         save_scope_for_platform(self, scope)
     }
@@ -1613,7 +1654,8 @@ fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveReques
 
 #[cfg(target_arch = "wasm32")]
 fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveRequestOutcome {
-    project_workflow::save_scope_in_browser(save_parts(state), scope)
+    let _ = scope;
+    project_workflow::save_project_in_browser(save_parts(state))
 }
 
 /// The desktop save once its file is settled: the inspector's pending inline
@@ -2166,12 +2208,12 @@ mod tests {
                 "self.commit_inline_component_edit()",
                 ".start_file_save(",
                 "self.code.poll_file_save()",
-                "self.save_after_files(scope, saved)",
-                "self.save_after_files(scope, Vec::new())",
+                "self.save_after_files(scope, written)",
+                "self.save_after_files(scope, Ok(Vec::new()))",
             ],
         );
         assert_runs_in_order(
-            "save_after_files",
+            "save_beside_files",
             &[
                 "self.commit_inline_component_edit()",
                 "project_lifecycle::nothing_to_save(",

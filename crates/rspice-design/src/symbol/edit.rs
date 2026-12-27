@@ -77,11 +77,6 @@ impl UnsavedPinRenames {
         self.by_symbol.remove(key).unwrap_or_default()
     }
 
-    /// The symbol `key` was saved: its names now are its saved names.
-    pub fn forget(&mut self, key: &str) {
-        self.by_symbol.remove(key);
-    }
-
     /// Every symbol was saved, or the project they belong to was replaced.
     pub fn clear(&mut self) {
         self.by_symbol.clear();
@@ -1044,7 +1039,7 @@ mod tests {
             renames(&[("a", "B"), ("b", "A")])
         );
 
-        unsaved.forget("lib/other/symbol");
+        unsaved.clear();
         assert_eq!(unsaved, UnsavedPinRenames::default());
     }
 }

@@ -200,9 +200,13 @@ fn a_design_edit_after_a_run_is_unsaved_and_a_save_keeps_both() {
     user.app.execute_command_key(ids::SAVE);
     user.wait_for("the save", |app| app.state.platform.results_save.is_none());
     user.settle();
+    let project = user.app.state.model.workspace.content.project.name();
     assert_eq!(
-        user.app.state.prompt_text(),
-        Some("Saved top \u{b7} schematic")
+        user.app
+            .state
+            .prompt_text()
+            .map(|said| said.trim_end_matches('\u{a0}').to_owned()),
+        Some(format!("Saved {project}"))
     );
     assert_unmarked(&user, "after Save");
     written(&mut user);
@@ -238,9 +242,13 @@ fn a_save_while_the_run_is_being_written_keeps_the_edit_and_the_run() {
     user.app.execute_command_key(ids::SAVE);
     user.wait_for("the save", |app| app.state.platform.results_save.is_none());
     user.settle();
+    let project = user.app.state.model.workspace.content.project.name();
     assert_eq!(
-        user.app.state.prompt_text(),
-        Some("Saved top \u{b7} schematic")
+        user.app
+            .state
+            .prompt_text()
+            .map(|said| said.trim_end_matches('\u{a0}').to_owned()),
+        Some(format!("Saved {project}"))
     );
     assert_unmarked(&user, "after Save");
     let ran = run_ids(&user.app);

@@ -625,10 +625,9 @@ fn reverting_in_place_brings_the_instance_and_its_wire_back() {
     );
 }
 
-/// Saving while editing in place saves the symbol, the document in front, as
-/// Save does in its own view, and with it the sheet whose wire followed the
-/// moved pin, so no file holds a wire off the saved pin. The project reopens
-/// with the edit in both and no half-open session.
+/// Saving while editing in place saves the symbol and the sheet whose wire
+/// followed the moved pin, so no file holds a wire off the saved pin. The
+/// project reopens with the edit in both and no half-open session.
 #[test]
 fn saving_in_place_writes_the_edit_and_reopens_without_the_session() {
     use rspice_app_project::workbench::project::commands::ProjectCommand;
@@ -723,49 +722,6 @@ fn saving_the_symbol_view_writes_the_sheet_its_pin_move_rewired() {
     );
     let reopened = fixture.reopen(&path);
     assert_eq!(fixture.saved_wire_end(&reopened), Point::new(60, 100));
-}
-
-/// A save that wrote the sheet a symbol's pin move rewired says so in the
-/// status line, the symbol first and then the sheet, each by the name its
-/// tab shows. A save that wrote the symbol alone names the symbol alone, as
-/// its tab does.
-#[test]
-fn a_save_that_writes_the_rewired_sheet_names_both_in_the_status_line() {
-    use rspice_app_project::workbench::project::commands::ProjectCommand;
-
-    let mut fixture = InPlace::new();
-    fixture.wire_pin_a();
-    let path = ProjectPath::new("save-status");
-    assert!(fixture.replay.app.state.save_project_to_path(&path.0));
-    fixture.enter();
-
-    // A pin with no wire on it moves nothing on the sheet.
-    let state = &mut fixture.replay.app.state;
-    let mut document = state.model.load_active_symbol_document().unwrap();
-    document.pins[1].position = Some(Point::new(40, 30));
-    state.store_active_symbol_document(&document).unwrap();
-    fixture
-        .replay
-        .app
-        .execute_command_key(ProjectCommand::Save.key());
-    let alone = fixture.replay.frames(vec![]);
-    assert_eq!(
-        prompt(&alone),
-        "Saved amp \u{b7} symbol",
-        "the symbol alone was saved, and neither a sheet nor the project is named"
-    );
-
-    fixture.drag(Point::new(60, 70), Point::new(60, 100));
-    assert_eq!(fixture.wire_end(), Point::new(60, 100));
-    fixture
-        .replay
-        .app
-        .execute_command_key(ProjectCommand::Save.key());
-    let together = fixture.replay.frames(vec![]);
-    assert_eq!(
-        prompt(&together),
-        format!("Saved amp and {}", fixture.parent.cell)
-    );
 }
 
 /// Undo names the symbol's step whenever it is the one Undo takes back, a

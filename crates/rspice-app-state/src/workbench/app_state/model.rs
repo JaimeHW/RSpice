@@ -189,17 +189,10 @@ pub struct Model {
     /// reads, as last read, and what they were read from. Runtime only.
     shared_names_memo: model_file_status::SharedNamesMemo,
     /// The pin renames each symbol's placed instances have taken since the
-    /// symbol was last saved, which Revert to saved on the symbol takes back.
-    /// Runtime only: a save of the symbol, or another project replacing this
-    /// one, forgets them.
+    /// project was last saved, which Revert to saved on the symbol takes
+    /// back. Runtime only: a save, or another project replacing this one,
+    /// forgets them.
     pub unsaved_pin_renames: rspice_design::symbol::edit::UnsavedPinRenames,
-    /// The sheets each symbol's edits carried a wire end on since the symbol
-    /// was last saved, by symbol cellview key, each by its cellview key.
-    /// Saving the symbol writes them with it, so no file holds a wire off a
-    /// pin the saved symbol put elsewhere. Runtime only: a save of the
-    /// symbol, or another project replacing this one, forgets them.
-    pub symbol_rewired_sheets:
-        std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The symbol edited in place and the sheet it is edited on, while the
     /// edit lasts: what a saved layout holds in its place. Runtime only.
     pub symbol_in_place_layout: Option<InPlaceLayout>,

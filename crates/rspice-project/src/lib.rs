@@ -1,7 +1,6 @@
 //! Canonical project documents, accepted content and persistence contracts.
 
 mod accepted;
-mod candidate;
 pub use accepted::AcceptedProject;
 
 mod execution_context;

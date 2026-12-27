@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveScope {
-    ActiveDocument,
+    /// The whole project: what every save the reader asks for writes.
     AllDocuments,
     /// The result history alone, written as it changes over a project
     /// already saved: no design document, no checkpoint of the version it
@@ -272,18 +272,6 @@ impl ProjectLifecycle {
     /// known.
     pub fn pristine_views(&self) -> Option<&[ViewRevision]> {
         (self.accepted.is_none() && self.pristine.is_some()).then_some(&self.pristine_views[..])
-    }
-
-    /// A first canonical save requires the complete working set. A platform
-    /// binding alone cannot supply the accepted content for a document overlay.
-    /// The results' own write never widens: it writes over a saved project or
-    /// not at all.
-    pub fn effective_save_scope(&self, requested: SaveScope, has_binding: bool) -> SaveScope {
-        if requested != SaveScope::Results && (self.accepted.is_none() || !has_binding) {
-            SaveScope::AllDocuments
-        } else {
-            requested
-        }
     }
 
     pub fn operation_in_progress(&self) -> bool {
@@ -638,14 +626,10 @@ mod tests {
     }
 
     #[test]
-    fn dirty_queries_scope_and_revert_reviews_use_the_owned_baseline() {
+    fn dirty_queries_and_revert_reviews_use_the_owned_baseline() {
         let mut lifecycle = ProjectLifecycle::default();
         assert!(
             lifecycle.has_unsaved_changes(|| panic!("unaccepted content must not be captured"))
-        );
-        assert_eq!(
-            lifecycle.effective_save_scope(SaveScope::ActiveDocument, true),
-            SaveScope::AllDocuments
         );
         let mut working = project();
         lifecycle.accept_content(working.clone());
@@ -655,14 +639,6 @@ mod tests {
             || ProjectDocumentId::ProjectConfiguration,
             || Ok(working.clone())
         ));
-        assert_eq!(
-            lifecycle.effective_save_scope(SaveScope::ActiveDocument, false),
-            SaveScope::AllDocuments
-        );
-        assert_eq!(
-            lifecycle.effective_save_scope(SaveScope::ActiveDocument, true),
-            SaveScope::ActiveDocument
-        );
 
         let review = lifecycle
             .prepare_revert(ProjectDocumentId::ProjectConfiguration)

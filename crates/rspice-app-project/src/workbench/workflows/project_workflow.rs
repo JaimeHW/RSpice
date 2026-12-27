@@ -579,20 +579,7 @@ pub fn save_native_scope(
     path: &Path,
     authority: DestinationAuthority,
 ) -> Result<(), String> {
-    // Read before the save, which forgets the sheets it writes with a symbol.
-    let written_together =
-        crate::workbench::lifecycle::project_lifecycle::documents_saved_with_their_sheets(
-            &parts, scope,
-        );
-    // And the document a save of the one in front writes, named as its tab
-    // names it: the project's name would claim a save of what it did not
-    // write.
-    let written_alone = (crate::workbench::lifecycle::project_lifecycle::effective_save_scope(
-        parts.lifecycle.platform,
-        scope,
-    ) == SaveScope::ActiveDocument)
-        .then(|| crate::workbench::lifecycle::project_lifecycle::active_document(&parts).label());
-    // And the name, which a first save of a default-named project replaces.
+    // Read before the save: a first save of a default-named project names it.
     let name_before = parts
         .lifecycle
         .model
@@ -604,14 +591,10 @@ pub fn save_native_scope(
     let result = crate::workbench::lifecycle::project_lifecycle::save_native(
         &mut parts, scope, path, authority,
     );
-    let label = documents_saved_together(&written_together)
-        .or_else(|| written_alone.map(|document| format!("Saved {document}")))
-        .unwrap_or_else(|| {
-            saved_prompt(
-                &name_before,
-                parts.lifecycle.model.workspace.content.project.name(),
-            )
-        });
+    let label = saved_prompt(
+        &name_before,
+        parts.lifecycle.model.workspace.content.project.name(),
+    );
     report_native_save(parts, path, authority, label, result)
 }
 
@@ -691,38 +674,15 @@ pub fn saved_prompt(name_before: &str, name_after: &str) -> String {
     }
 }
 
-/// What the status line says of a save that wrote a symbol and the sheets
-/// its edits rewired with it: "Saved amp, top and filter", the symbol first,
-/// each by the cell name its tab shows. `None` for a save of anything else.
-#[cfg(not(target_arch = "wasm32"))]
-fn documents_saved_together(
-    documents: &[crate::workbench::lifecycle::project_lifecycle::ProjectDocumentId],
-) -> Option<String> {
-    use crate::workbench::lifecycle::project_lifecycle::ProjectDocumentId;
-
-    let names: Vec<&str> = documents
-        .iter()
-        .filter_map(|document| match document {
-            ProjectDocumentId::CellView(reference) => Some(reference.cell.as_str()),
-            _ => None,
-        })
-        .collect();
-    match names.as_slice() {
-        [] | [_] => None,
-        [first @ .., last] => Some(format!("Saved {} and {last}", first.join(", "))),
-    }
-}
-
-/// Save `scope` through the browser, refused for a live mirror.
+/// Save the project through the browser, refused for a live mirror.
 #[cfg(target_arch = "wasm32")]
-pub fn save_scope_in_browser(parts: SaveParts<'_>, scope: SaveScope) -> SaveRequestOutcome {
+pub fn save_project_in_browser(parts: SaveParts<'_>) -> SaveRequestOutcome {
     if let Some(message) = live_mirror_save_block(parts.lifecycle.model, false) {
         parts.workbench.prompt(message);
         return SaveRequestOutcome::Failed(message.to_owned());
     }
     start_browser_project_save(
         parts,
-        scope,
         crate::workbench::lifecycle::project_lifecycle::BrowserSaveKind::Save,
     )
 }
@@ -734,7 +694,6 @@ pub fn save_scope_in_browser(parts: SaveParts<'_>, scope: SaveScope) -> SaveRequ
 pub fn save_project_as_in_browser(parts: SaveParts<'_>) -> bool {
     start_browser_project_save(
         parts,
-        SaveScope::AllDocuments,
         crate::workbench::lifecycle::project_lifecycle::BrowserSaveKind::SaveAs,
     )
     .request_started()
@@ -746,7 +705,6 @@ pub fn save_project_as_in_browser(parts: SaveParts<'_>) -> bool {
 pub fn save_project_copy_in_browser(parts: SaveParts<'_>) -> bool {
     start_browser_project_save(
         parts,
-        SaveScope::AllDocuments,
         crate::workbench::lifecycle::project_lifecycle::BrowserSaveKind::Copy,
     )
     .request_started()
@@ -780,7 +738,6 @@ fn accept_browser_canonical_display_name(
 #[cfg(target_arch = "wasm32")]
 fn start_browser_project_save(
     mut parts: SaveParts<'_>,
-    scope: SaveScope,
     kind: crate::workbench::lifecycle::project_lifecycle::BrowserSaveKind,
 ) -> SaveRequestOutcome {
     use crate::workbench::lifecycle::project_lifecycle::BrowserSaveKind;
@@ -790,7 +747,6 @@ fn start_browser_project_save(
         project_save_dialog_default_name(parts.lifecycle.model, parts.lifecycle.platform);
     let mut prepared = match crate::workbench::lifecycle::project_lifecycle::prepare_browser_save(
         &mut parts,
-        scope,
         kind,
         suggested_name,
     ) {
@@ -931,8 +887,7 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
     let completion = BROWSER_PROJECT_SAVE_RESULTS.with(|queue| queue.borrow_mut().pop_front())?;
     let project_copy = completion.prepared.save.is_project_copy();
     let transaction = completion.prepared.save.transaction();
-    let saved_scope = completion.prepared.save.scope();
-    let saved_document = completion.prepared.save.saved_document().clone();
+
     let named_from = completion.prepared.named_from.clone();
     if !crate::workbench::lifecycle::project_lifecycle::browser_operation_context_is_current(
         parts.lifecycle.model,
@@ -1050,12 +1005,7 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                     parts
                         .workbench
                         .prompt(saved_prompt(named_from.as_deref().unwrap_or(name), name));
-                    continuation = Some(canonical_save_continuation_event(
-                        &parts,
-                        transaction,
-                        saved_scope,
-                        &saved_document,
-                    ));
+                    continuation = Some(canonical_save_continuation_event(&parts, transaction));
                 }
             }
             Err(error) => {
@@ -1125,12 +1075,7 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                     );
                 }
                 if !project_copy {
-                    continuation = Some(canonical_save_continuation_event(
-                        &parts,
-                        transaction,
-                        saved_scope,
-                        &saved_document,
-                    ));
+                    continuation = Some(canonical_save_continuation_event(&parts, transaction));
                 }
             }
             Err(error) => {
@@ -1207,17 +1152,11 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
 fn canonical_save_continuation_event(
     parts: &SaveParts<'_>,
     transaction: crate::product::TransactionId,
-    scope: SaveScope,
-    saved_document: &crate::workbench::lifecycle::project_lifecycle::ProjectDocumentId,
 ) -> SaveContinuationEvent {
-    if crate::workbench::lifecycle::project_lifecycle::saved_snapshot_authorizes_continuation(
-        parts,
-        scope,
-        saved_document,
-    ) {
-        SaveContinuationEvent::Saved(transaction)
-    } else {
+    if crate::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh(parts) {
         SaveContinuationEvent::SavedWithNewerChanges(transaction)
+    } else {
+        SaveContinuationEvent::Saved(transaction)
     }
 }
 

@@ -101,13 +101,9 @@ impl RSpiceApp {
                     self.state.workbench.confirmation_dialog.pending_example = pending_example;
                     return;
                 }
-                let outcome = if project_action && self.state.platform.project_lifecycle.is_open() {
+                let outcome = if self.state.platform.project_lifecycle.is_open() {
                     self.state.save_project_scope(
                         rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
-                    )
-                } else if self.state.platform.project_lifecycle.is_open() {
-                    self.state.save_project_scope(
-                        rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::ActiveDocument,
                     )
                 } else if self.action_file_save() {
                     if self.state.model.schematic.session.is_dirty {
@@ -526,7 +522,7 @@ impl RSpiceApp {
             return self
                 .state
                 .save_project_scope(
-                    rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::ActiveDocument,
+                    rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
                 )
                 .request_started();
         }

@@ -387,7 +387,7 @@ fn in_the_browser_keep_then_save_leaves_nothing_unsaved() {
 
         assert!(
             matches!(
-                app.state.save_project_scope(SaveScope::ActiveDocument),
+                app.state.save_project_scope(SaveScope::AllDocuments),
                 SaveRequestOutcome::CanonicalComplete
             ),
             "{label}: the save completes"

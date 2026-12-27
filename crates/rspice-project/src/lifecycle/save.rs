@@ -1,10 +1,9 @@
 //! Frozen save candidates, publication admission and continuation authority.
 
-use super::{BrowserOperationContext, ProjectLifecycle, ProjectLifecycleError, SaveScope};
+use super::{BrowserOperationContext, ProjectLifecycle, ProjectLifecycleError};
 use crate::ProjectFile;
 use crate::persistence::browser::{BrowserBinding, BrowserWriteIntent};
 use crate::persistence::{BrowserBindingBackend, BrowserBindingReceipt, serialized_project};
-use crate::registry::ProjectDocumentId;
 use rspice_vocabulary::product::{ContentDigest, TransactionId};
 use std::path::PathBuf;
 
@@ -13,8 +12,6 @@ pub struct StagedBrowserSave {
     transaction: TransactionId,
     context: BrowserOperationContext,
     candidate: ProjectFile,
-    scope: SaveScope,
-    saved_document: ProjectDocumentId,
     project_copy: bool,
     bytes: Vec<u8>,
     staged_digest: ContentDigest,
@@ -25,8 +22,6 @@ impl StagedBrowserSave {
         transaction: TransactionId,
         context: BrowserOperationContext,
         mut candidate: ProjectFile,
-        scope: SaveScope,
-        saved_document: ProjectDocumentId,
         project_copy: bool,
         suggested_name: &str,
     ) -> Result<Self, ProjectLifecycleError> {
@@ -43,8 +38,6 @@ impl StagedBrowserSave {
             transaction,
             context,
             candidate,
-            scope,
-            saved_document,
             project_copy,
             bytes,
             staged_digest,
@@ -87,13 +80,7 @@ impl PreparedBrowserSave {
     pub fn candidate(&self) -> &ProjectFile {
         &self.staged.candidate
     }
-    pub fn scope(&self) -> SaveScope {
-        self.staged.scope
-    }
-    /// Active-document continuation must still refer to the tab captured here.
-    pub fn saved_document(&self) -> &ProjectDocumentId {
-        &self.staged.saved_document
-    }
+
     pub fn is_project_copy(&self) -> bool {
         self.staged.project_copy
     }
@@ -143,7 +130,6 @@ pub struct BrowserSavePublication {
 pub struct BrowserCanonicalSave {
     pub candidate: ProjectFile,
     pub binding: BrowserBinding,
-    pub scope: SaveScope,
 }
 
 impl ProjectLifecycle {
@@ -191,30 +177,7 @@ impl ProjectLifecycle {
         Ok(Some(BrowserCanonicalSave {
             candidate: staged.candidate,
             binding,
-            scope: staged.scope,
         }))
-    }
-}
-
-impl SaveScope {
-    /// Saving and continuing are distinct. Newer edits or a different active
-    /// document require another review instead of authorizing their discard.
-    pub fn authorizes_continuation(
-        self,
-        saved_document: &ProjectDocumentId,
-        active_document: impl FnOnce() -> ProjectDocumentId,
-        has_unsaved_changes: impl FnOnce() -> bool,
-        active_document_is_dirty: impl FnOnce() -> bool,
-    ) -> bool {
-        match self {
-            Self::AllDocuments => !has_unsaved_changes(),
-            Self::ActiveDocument => {
-                active_document() == *saved_document && !active_document_is_dirty()
-            }
-            // The results' own write is no save the reader asked for: no
-            // action waits on it.
-            Self::Results => true,
-        }
     }
 }
 

@@ -466,11 +466,6 @@ fn mirror_save_copy_policy_gates_every_project_persistence_path() {
 
     assert!(
         !state
-            .save_project_scope(SaveScope::ActiveDocument)
-            .request_started()
-    );
-    assert!(
-        !state
             .save_project_scope(SaveScope::AllDocuments)
             .request_started()
     );

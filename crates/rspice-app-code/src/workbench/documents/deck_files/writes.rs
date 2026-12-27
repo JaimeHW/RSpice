@@ -1,11 +1,12 @@
 //! Desktop saves use the same revision and conflict protocol as Run.
-//! One explicit save at a time per editor. Save All writes dependencies
-//! first so a failed include cannot publish a changed root.
+//! One explicit save at a time per editor. A deck's include files are
+//! written before the deck, so a failed include cannot publish a changed
+//! root. A deck that cannot be written holds back no other deck.
 
 use super::jobs::{Cancel, Job, JobError};
 use super::*;
 use crate::product::TransactionId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Which files of the open decks a save writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub enum SaveScope {
 pub struct FileSave {
     pub transaction: Option<TransactionId>,
     requested: Vec<EditedFile>,
+    /// Why each deck a save of every deck leaves out is not written.
+    held: Vec<String>,
     result: Job<SavedBeforeRun>,
     messages: MessageCatalog,
 }
@@ -49,44 +52,45 @@ impl FileSave {
             return Err(not_a_file());
         }
         let open = &netlist.decks;
-        let files: Vec<_> = match &scope {
-            SaveScope::Front => {
-                let file = open
-                    .file(decks[0], shown.as_deref())
-                    .ok_or_else(|| not_open(messages, shown.as_deref()))?;
-                vec![(shown, file)]
-            }
-            SaveScope::Files(_, named) => unsaved_files_of(open, decks[0], &|key| {
-                named.iter().any(|name| name.as_deref() == key)
-            }),
-            SaveScope::Unsaved => decks
-                .iter()
-                .flat_map(|deck| unsaved_files_of(open, *deck, &|_| true))
-                .collect(),
-        };
-        for (_, file) in &files {
-            if file.pending_save.is_some() {
-                return Err(
-                    messages.format(MessageId::NetlistFileStillSaving, &[("name", &file.name())])
-                );
-            }
-            if file.disk_change.is_some() {
-                return Err(messages.format(
-                    MessageId::NetlistSaveChangedOnDisk,
-                    &[("name", &file.name())],
-                ));
+        let mut held = Vec::new();
+        let mut edits: Vec<(DeckId, Vec<EditedFile>)> = Vec::new();
+        for deck in &decks {
+            let files: Vec<_> = match &scope {
+                SaveScope::Front => {
+                    let file = open
+                        .file(*deck, shown.as_deref())
+                        .ok_or_else(|| not_open(messages, shown.as_deref()))?;
+                    vec![(shown.clone(), file)]
+                }
+                SaveScope::Files(_, named) => unsaved_files_of(open, *deck, &|key| {
+                    named.iter().any(|name| name.as_deref() == key)
+                }),
+                SaveScope::Unsaved => unsaved_files_of(open, *deck, &|_| true),
+            };
+            match files.iter().find_map(|(_, file)| held_back(file, messages)) {
+                Some(why) if scope == SaveScope::Unsaved => held.push(why),
+                Some(why) => return Err(why),
+                None => edits.push((
+                    *deck,
+                    files
+                        .into_iter()
+                        .map(|(key, file)| EditedFile::capture(key, file, ask_to_save(&file.path)))
+                        .collect(),
+                )),
             }
         }
-        let requested: Vec<_> = files
-            .into_iter()
-            .map(|(key, file)| EditedFile::capture(key, file, ask_to_save(&file.path)))
+        if edits.is_empty() {
+            return Err(held.join(" "));
+        }
+        let requested: Vec<_> = edits
+            .iter()
+            .flat_map(|(_, files)| files.iter().cloned())
             .collect();
-        let edits = requested.clone();
         let snapshot = decks
             .iter()
             .filter_map(|deck| open.snapshot(*deck))
             .collect::<Vec<_>>();
-        let result = Job::start(move |cancel| save(snapshot, edits, messages, cancel))
+        let result = Job::start(move |cancel| Ok(save_decks(&snapshot, edits, messages, &cancel)))
             .map_err(|error| error.text(messages))?;
         for edit in &requested {
             if let Some(file) = netlist
@@ -99,6 +103,7 @@ impl FileSave {
         Ok(Self {
             transaction,
             requested,
+            held,
             result,
             messages,
         })
@@ -125,25 +130,67 @@ fn unsaved_files_of<'a>(
         .collect()
 }
 
-fn save(
-    snapshot: Vec<DeckFiles>,
-    edits: Vec<EditedFile>,
+/// Why the unsaved `file` cannot be written now, or `None` when it can.
+fn held_back(file: &OpenFile, messages: MessageCatalog) -> Option<String> {
+    let why = if file.pending_save.is_some() {
+        MessageId::NetlistFileStillSaving
+    } else if file.disk_change.is_some() {
+        MessageId::NetlistSaveChangedOnDisk
+    } else {
+        return None;
+    };
+    Some(messages.format(why, &[("name", &file.name())]))
+}
+
+/// Write each deck's files in `edits`, one deck after the other. A deck
+/// that is not written, or a file of it open twice with two texts, leaves
+/// the other decks to be written.
+fn save_decks(
+    snapshot: &[DeckFiles],
+    edits: Vec<(DeckId, Vec<EditedFile>)>,
     messages: MessageCatalog,
-    cancel: Cancel,
-) -> Result<SavedBeforeRun, JobError> {
+    cancel: &Cancel,
+) -> SavedBeforeRun {
     let mut seen = HashMap::new();
-    for file in snapshot
-        .iter()
-        .flat_map(|deck| std::iter::once(&deck.root).chain(&deck.includes))
-    {
-        if let Some(other) = seen.insert(file_identity(&file.path), &file.text)
+    let mut twice = HashSet::new();
+    for file in snapshot.iter().flat_map(files_shown_with) {
+        let identity = file_identity(&file.path);
+        if let Some(other) = seen.insert(identity.clone(), &file.text)
             && other != &file.text
         {
-            return Err(messages
-                .format(MessageId::NetlistFileOpenTwice, &[("name", &file.name())])
-                .into());
+            twice.insert(identity);
         }
     }
+    let mut all = SavedBeforeRun::default();
+    let mut refusals = Vec::new();
+    for (deck, files) in edits {
+        let clash = snapshot
+            .iter()
+            .filter(|open| open.deck.id == deck && !twice.is_empty())
+            .flat_map(files_shown_with)
+            .find(|file| twice.contains(&file_identity(&file.path)));
+        let saved = match clash {
+            Some(file) => {
+                refusals.push(
+                    messages.format(MessageId::NetlistFileOpenTwice, &[("name", &file.name())]),
+                );
+                SavedBeforeRun::canceled(files)
+            }
+            None => save(files, messages, cancel),
+        };
+        all.files.extend(saved.files);
+        refusals.extend(saved.refusal);
+    }
+    all.refusal = (!refusals.is_empty()).then(|| refusals.join(" "));
+    all
+}
+
+/// The deck's own file, then the include files that show with it.
+fn files_shown_with(deck: &DeckFiles) -> impl Iterator<Item = &OpenFile> {
+    std::iter::once(&deck.root).chain(&deck.includes)
+}
+
+fn save(edits: Vec<EditedFile>, messages: MessageCatalog, cancel: &Cancel) -> SavedBeforeRun {
     let _guard = hold_deck_files();
     let mut saved = SavedBeforeRun::default();
     let mut written = HashMap::new();
@@ -164,7 +211,7 @@ fn save(
                         )
                         .into());
                 }
-                write_edited_file(&mut file, messages, &cancel)
+                write_edited_file(&mut file, messages, cancel)
             });
             match result {
                 Ok(wrote) => {
@@ -192,7 +239,7 @@ fn save(
     // The files the stop left unsaved, each named once: a file written
     // under another path was saved.
     if let (Some((at, stopped)), Some(refusal)) = (stopped_at, saved.refusal.as_mut()) {
-        let mut named = std::collections::HashSet::from([stopped]);
+        let mut named = HashSet::from([stopped]);
         let unsaved: Vec<_> = saved.files[at + 1..]
             .iter()
             .filter(|(file, _)| {
@@ -216,7 +263,7 @@ fn save(
             refusal.push_str(&either);
         }
     }
-    Ok(saved)
+    saved
 }
 
 impl crate::workbench::slots::code::SourceState {
@@ -262,7 +309,10 @@ impl crate::workbench::slots::code::SourceState {
             .map(file_name)
             .collect::<Vec<_>>()
             .join(", ");
-        let error = land_saved_before_run(&mut self.netlist, saved);
+        let error = land_saved_before_run(&mut self.netlist, saved)
+            .into_iter()
+            .chain(request.held)
+            .reduce(|all, why| format!("{all} {why}"));
         Some(match error {
             None => Ok(paths),
             Some(error) if paths.is_empty() => Err(error),

@@ -7,59 +7,59 @@ use rspice_app_results::workbench::documents::result_document::{
 };
 
 /// Clearing the runs is a change to the result history: it waits for the
-/// results' own write and is no unsaved work, and a save of the document in
-/// front keeps it as a save of every document does.
+/// results' own write and is no unsaved work, and a save of the project
+/// keeps it too.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_cleared_run_sequence_waits_for_its_write_and_any_save_keeps_it() {
-    for scope in [SaveScope::ActiveDocument, SaveScope::AllDocuments] {
-        let mut state = AppState::default();
-        state
-            .workbench
-            .activate(rspice_app_state::workbench::workspace::Workspace::Results);
-        let path = unique_path("cleared-run-sequence");
-        save_native(
-            &mut state,
-            SaveScope::AllDocuments,
-            &path,
-            DestinationAuthority::UserSelected,
-        )
-        .unwrap();
-        let solver_input = generated_netlist_input_digest(&state).unwrap();
-        assert_eq!(state.model.simulation.start_run().id, 1);
-        state.model.simulation.clear_runs();
-        assert!(state.model.simulation.retained.runs.is_empty());
-        assert!(
-            results_unsaved(&state),
-            "the cleared runs wait for their write"
-        );
-        assert!(!has_unsaved_changes(&state), "they are no unsaved work");
-        assert!(!active_document_is_dirty(&state));
-        assert_eq!(dirty_document_count(&state), 0);
-        assert_eq!(
-            generated_netlist_input_digest(&state).unwrap(),
-            solver_input
-        );
+    let mut state = AppState::default();
+    state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Results);
+    let path = unique_path("cleared-run-sequence");
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .unwrap();
+    let solver_input = generated_netlist_input_digest(&state).unwrap();
+    assert_eq!(state.model.simulation.start_run().id, 1);
+    state.model.simulation.clear_runs();
+    assert!(state.model.simulation.retained.runs.is_empty());
+    assert!(
+        results_unsaved(&state),
+        "the cleared runs wait for their write"
+    );
+    assert!(!has_unsaved_changes(&state), "they are no unsaved work");
+    assert!(!active_document_is_dirty(&state));
+    assert_eq!(dirty_document_count(&state), 0);
+    assert_eq!(
+        generated_netlist_input_digest(&state).unwrap(),
+        solver_input
+    );
 
-        state
-            .model
-            .schematic
-            .add_component(ComponentType::Resistor, Point::new(4, 4));
-        save_native(&mut state, scope, &path, DestinationAuthority::Canonical).unwrap();
-        assert!(!active_document_is_dirty(&state));
-        assert_eq!(
-            has_unsaved_changes(&state),
-            scope == SaveScope::ActiveDocument
-        );
-        let saved = rspice_app_services::io::load_project_file(&path).unwrap();
-        assert_eq!(saved.file.simulation_results.next_run_id, 1);
-        let mut restored =
-            rspice_app_services::io::simulation_state_from_results(saved.file.simulation_results)
-                .unwrap();
-        assert!(restored.retained.runs.is_empty());
-        assert_eq!(restored.start_run().id, 2);
-        remove_project_artifacts(&path);
-    }
+    state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(4, 4));
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::Canonical,
+    )
+    .unwrap();
+    assert!(!has_unsaved_changes(&state));
+    let saved = rspice_app_services::io::load_project_file(&path).unwrap();
+    assert_eq!(saved.file.simulation_results.next_run_id, 1);
+    let mut restored =
+        rspice_app_services::io::simulation_state_from_results(saved.file.simulation_results)
+            .unwrap();
+    assert!(restored.retained.runs.is_empty());
+    assert_eq!(restored.start_run().id, 2);
+    remove_project_artifacts(&path);
 }
 
 pub(super) fn retained_results() -> (AppState, AnalysisPresentationKey) {
@@ -203,7 +203,7 @@ fn every_result_annotation_is_kept_with_the_run_and_independent_of_solver_inputs
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn result_annotation_save_publishes_only_results_and_retains_later_edits() {
+fn the_results_own_write_publishes_only_results_and_retains_later_edits() {
     for annotation in Annotation::ALL {
         let (mut state, key) = retained_results();
         quick_frame(&mut state);
@@ -223,7 +223,7 @@ fn result_annotation_save_publishes_only_results_and_retains_later_edits() {
         let edited = snapshot(&state).unwrap();
         save_native(
             &mut state,
-            SaveScope::ActiveDocument,
+            SaveScope::Results,
             &path,
             DestinationAuthority::Canonical,
         )
@@ -252,7 +252,7 @@ fn result_annotation_save_publishes_only_results_and_retains_later_edits() {
         let post_save = prepare_post_save_registry(
             &state,
             &saved.file,
-            SaveScope::ActiveDocument,
+            SaveScope::Results,
             SnapshotContent::Current,
         )
         .unwrap();

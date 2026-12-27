@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use crate::workbench::{RSpiceApp, features};
 use rspice_app_project::workbench::project::DependencyLibrary;
-use rspice_app_project::workbench::project::commands::ProjectRequest;
+use rspice_app_project::workbench::project::commands::{ProjectCommand, ProjectRequest};
 use rspice_app_project::workbench::project::library_dialogs::library_files::{
     LibraryFileIntent, answer_next_folder_pick, run_library_file_intent,
 };
@@ -1340,6 +1340,100 @@ fn a_design_placing_a_cell_of_a_missing_library_names_the_library() {
         configuration.value
     );
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// File > Save after each step that reads a library's folder again, or
+/// changes how the project reaches it, with an edit of the project's own to
+/// save. The save goes ahead, leaves every file of the library as it is in
+/// its folder, and the project opened again holds the library's cells.
+#[test]
+fn a_save_leaves_a_library_read_again_as_its_folder_holds_it() {
+    /// Carries the step out, and says where the library's folder is then.
+    type Step = fn(&mut RSpiceApp, &Folders) -> PathBuf;
+    let steps: [(&str, Step); 5] = [
+        ("root", |app, folders| {
+            name_the_root(app, folders);
+            folders.folder.clone()
+        }),
+        ("relink", |app, folders| {
+            let mut writer = another_writer(folders);
+            saved_elsewhere(&mut writer, folders, &["amp"], "theirs");
+            let copy = folders.root.join("copy").join(LIBRARY);
+            copied(&folders.folder, &copy);
+            relink_to(app, &copy);
+            copy
+        }),
+        ("refresh", |app, folders| {
+            let mut writer = another_writer(folders);
+            saved_elsewhere(&mut writer, folders, &["amp"], "theirs");
+            focus(app);
+            let _ = app
+                .state
+                .model
+                .refresh_library_files(&[(LIBRARY.to_owned(), file("amp"))])
+                .expect("amp is read again");
+            folders.folder.clone()
+        }),
+        ("take", |app, folders| {
+            annotate(app, "amp", "mine");
+            focus(app);
+            let mut writer = another_writer(folders);
+            app.state.model.release_library_locks();
+            saved_elsewhere(&mut writer, folders, &["amp"], "theirs");
+            focus(app);
+            let _ = app
+                .state
+                .model
+                .take_library_file_from_disk(LIBRARY, &file("amp"))
+                .expect("the file's version is taken");
+            folders.folder.clone()
+        }),
+        ("editable", |app, folders| {
+            let model = &mut app.state.model;
+            for mode in [LibraryMode::ReadOnly, LibraryMode::Editable] {
+                model.set_library_mode(LIBRARY, mode).expect("the mode");
+            }
+            folders.folder.clone()
+        }),
+    ];
+    for (label, step) in steps {
+        let name = format!("library-save-after-{label}");
+        let (mut app, folders) = if label == "root" {
+            let (app, folders) = kept_under_a_root(&name);
+            (reopened(app, &folders), folders)
+        } else {
+            kept_in_a_folder(&name)
+        };
+        let folder = step(&mut app, &folders);
+        let before = (uploaded(&folders.folder), uploaded(&folder));
+        let read = note(&app, "amp");
+        app.state.workbench.activate(Workspace::Design);
+        assert!(draw(&mut app), "{label}: an edit of the project's own");
+        app.execute_command_key(ProjectCommand::Save.key());
+        assert!(
+            !has_unsaved_changes_fresh(&app.state),
+            "{label}: everything is saved"
+        );
+        assert!(
+            (uploaded(&folders.folder), uploaded(&folder)) == before,
+            "{label}: the library's files are as they were"
+        );
+        let mut app = reopened(app, &folders);
+        if label == "root" {
+            name_the_root(&mut app, &folders);
+        }
+        assert_eq!(
+            app.state.model.schematic.document().wires.len(),
+            1,
+            "{label}"
+        );
+        assert_eq!(note(&app, "amp"), read, "{label}: the library's cells");
+        assert!(note(&app, "stage").is_none(), "{label}");
+        assert!(
+            matches!(status(&app, "amp"), Some(CellViewStatus::Found { .. })),
+            "{label}: amp reads as found"
+        );
+    }
 }
 
 /// Refresh with nothing changed on disk opens no review with nothing in it:

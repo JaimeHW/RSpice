@@ -519,7 +519,9 @@ fn a_renamed_deck_saves_its_next_edit_under_the_new_name() {
 
         let notices = super::notices_said(&mut app);
         assert!(
-            !notices.iter().any(|(title, _)| title == "Files not saved"),
+            !notices
+                .iter()
+                .any(|(title, _)| title.ends_with("not saved")),
             "{name}: the save does not fail: {notices:?}"
         );
         assert!(

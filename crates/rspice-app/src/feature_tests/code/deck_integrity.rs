@@ -745,6 +745,40 @@ fn staged_by_another(count: u32, purpose: &str) -> String {
     )
 }
 
+/// A deck that changed on disk under its edits is all a save leaves unsaved:
+/// the other deck and the project are written, and the reader is told of the
+/// one that is not.
+#[test]
+fn a_deck_changed_on_disk_holds_back_neither_another_deck_nor_the_project() {
+    let (mut app, folder) = setup(SOURCE);
+    let main = folder.0.join("A/main.cir");
+    edit(&mut app, EDIT);
+    let other = folder.write("A/other.cir", SOURCE);
+    assert!(app.state.open_deck_at(&other, false));
+    edit(&mut app, EDIT);
+    let external = SOURCE.replace("1k", "10k");
+    fs::write(&main, &external).unwrap();
+    let project = &mut app.state.model.workspace.content.project;
+    project.rename("renamed").expect("a valid name");
+
+    app.execute_command_key(ProjectCommand::Save.key());
+
+    assert_eq!(fs::read_to_string(&main).unwrap(), external, "left alone");
+    assert_eq!(fs::read_to_string(&other).unwrap(), EDIT, "written");
+    let saved =
+        rspice_app_services::io::load_project_file(&folder.0.join("review.rspiceproj")).unwrap();
+    assert_eq!(saved.file.workspace.project.name(), "renamed", "and saved");
+    let notices = super::notices_said(&mut app);
+    assert!(
+        notices
+            .iter()
+            .any(|(title, why)| title == "File not saved"
+                && why.contains("main.cir changed on disk")),
+        "{notices:?}"
+    );
+    assert!(app.state.external_work(), "main.cir is still unsaved");
+}
+
 /// Staging files a save that crashed left beside the deck hold no lock and
 /// do not block saving it: the deck is written and they are gone.
 #[test]

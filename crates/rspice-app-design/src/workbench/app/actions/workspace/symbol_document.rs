@@ -745,7 +745,6 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
             schematic.square_carried_wires(reference, &parent.wiring, &parent.before.wires, drawn);
         }
     };
-    let mut rewired = Vec::new();
     let commit = || {
         for parent in edit.parents {
             match parent.buffer.clone() {
@@ -758,17 +757,13 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
                                 && let Some(parent) = parent.take()
                             {
                                 square(schematic, &parent);
-                                if schematic.commit_undo_from(parent.before, DESCRIPTION) {
-                                    rewired.push(buffer.clone());
-                                }
+                                schematic.commit_undo_from(parent.before, DESCRIPTION);
                             }
                         });
                 }
                 None => {
                     square(&mut model.schematic, &parent);
-                    if model.schematic.commit_undo_from(parent.before, DESCRIPTION) {
-                        rewired.push(model.workspace.content.active_schematic_reference().key());
-                    }
+                    model.schematic.commit_undo_from(parent.before, DESCRIPTION);
                 }
             }
         }
@@ -776,14 +771,6 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
     match gesture {
         Some(gesture) => crate::state::join_undo_step(gesture, commit),
         None => commit(),
-    }
-    // Saving the symbol writes these sheets with it.
-    if !rewired.is_empty() {
-        model
-            .symbol_rewired_sheets
-            .entry(symbol_key)
-            .or_default()
-            .extend(rewired);
     }
 }
 

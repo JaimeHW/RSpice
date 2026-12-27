@@ -1,8 +1,8 @@
 //! Tests for saving and copying a project, on the platform services' host.
 //!
-//! Each case pins a scope boundary: saving a document must not dirty the
-//! project configuration, a save publishes only what it covers, and a copy
-//! never rebinds the project it came from.
+//! A save writes every unsaved document of the project, the results' own
+//! write only the results, and a copy never rebinds the project it came
+//! from.
 
 use super::test_host::ServicesHost;
 use super::*;
@@ -59,25 +59,6 @@ fn edit_project_wide_source(state: &mut ServicesHost, content: &str) {
             )
             .unwrap();
     }
-}
-
-#[test]
-fn code_document_overlay_copies_project_sources_atomically() {
-    let mut state = ServicesHost::default();
-    let mut target = snapshot(&state).unwrap();
-    edit_project_wide_source(&mut state, "module edited; endmodule\n");
-    let working = snapshot(&state).unwrap();
-
-    target
-        .file
-        .overlay_document(&working.file, &ProjectDocumentId::NetlistSource)
-        .unwrap();
-
-    assert_eq!(
-        target.file.workspace.project_sources,
-        working.file.workspace.project_sources
-    );
-    assert_eq!(target.file.workspace.decks, working.file.workspace.decks);
 }
 
 #[test]
@@ -177,7 +158,7 @@ fn user_selected_native_publication_rejects_late_create_and_edit() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn save_active_overlays_only_active_document_on_accepted_baseline() {
+fn one_save_writes_every_unsaved_document_of_the_project() {
     let path = unique_path("active-overlay");
     let mut state = ServicesHost::default();
     state.model.schematic.session.editor.zoom = 1.25;
@@ -198,7 +179,7 @@ fn save_active_overlays_only_active_document_on_accepted_baseline() {
     assert!(
         save_native(
             &mut state,
-            SaveScope::ActiveDocument,
+            SaveScope::AllDocuments,
             &path,
             DestinationAuthority::Canonical,
         )
@@ -217,7 +198,7 @@ fn save_active_overlays_only_active_document_on_accepted_baseline() {
             .editor
             .zoom,
         1.75,
-        "an active-design save retains the editor session paired with that design"
+        "a save keeps the editor session paired with the design"
     );
     let persisted = crate::io::load_project_file(&path).expect("reload saved project");
     let persisted_context = persisted.file.execution_context.expect("execution context");
@@ -234,8 +215,8 @@ fn save_active_overlays_only_active_document_on_accepted_baseline() {
         1
     );
     assert!(
-        !has_ac_analysis(&persisted_context.simulation_plan),
-        "unrelated plan draft must remain outside an active-design save"
+        has_ac_analysis(&persisted_context.simulation_plan),
+        "the plan is saved with the drawing in front"
     );
     assert_eq!(
         state
@@ -244,75 +225,12 @@ fn save_active_overlays_only_active_document_on_accepted_baseline() {
             .stable_analysis_plan()
             .expect("live project owns a stable plan")
             .instance(ac_id)
-            .expect("active-design save retains the exact live AC identity")
+            .expect("a save keeps the exact live AC identity")
             .kind(),
         AnalysisKind::Ac
     );
-    assert!(has_unsaved_changes(&state));
-    assert!(!active_document_is_dirty(&state));
-    remove_project_artifacts(&path);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn save_active_design_preserves_unpublished_live_project_descriptor() {
-    let path = unique_path("active-preserves-project-draft");
-    let mut state = ServicesHost::default();
-    state
-        .workbench
-        .activate(rspice_app_state::workbench::workspace::Workspace::Design);
-    save_native(
-        &mut state,
-        SaveScope::AllDocuments,
-        &path,
-        DestinationAuthority::UserSelected,
-    )
-    .expect("establish baseline");
-    let accepted_name = state.model.workspace.content.project.name().to_owned();
-
-    state
-        .model
-        .workspace
-        .content
-        .project
-        .rename("Unpublished descriptor draft")
-        .expect("valid draft name");
-    state.model.workspace.content.project.description = "not part of design Save".to_owned();
-    state
-        .model
-        .schematic
-        .add_component(ComponentType::Resistor, Point::new(9, 4));
-
-    save_native(
-        &mut state,
-        SaveScope::ActiveDocument,
-        &path,
-        DestinationAuthority::Canonical,
-    )
-    .expect("save active design only");
-
-    assert_eq!(
-        state.model.workspace.content.project.name(),
-        "Unpublished descriptor draft",
-        "successful design save must not roll back a different document's draft"
-    );
-    assert_eq!(
-        state.model.workspace.content.project.description,
-        "not part of design Save"
-    );
-    assert!(
-        state
-            .platform
-            .project_lifecycle
-            .authority
-            .registry()
-            .is_dirty(&ProjectDocumentId::ProjectConfiguration)
-    );
-    assert!(!active_document_is_dirty(&state));
-
-    let persisted = crate::io::load_project_file(&path).expect("reload active save");
-    assert_eq!(persisted.file.workspace.project.name(), accepted_name);
-    assert!(persisted.file.workspace.project.description.is_empty());
+    assert!(!has_unsaved_changes(&state));
+    assert!(nothing_to_save(&state));
     remove_project_artifacts(&path);
 }
 
@@ -331,45 +249,25 @@ fn newer_edits_after_saved_snapshot_revoke_destructive_continuation() {
         DestinationAuthority::UserSelected,
     )
     .expect("establish accepted snapshot");
-    let saved_document = active_document(&state);
 
-    assert!(saved_snapshot_authorizes_continuation(
-        &state,
-        SaveScope::AllDocuments,
-        &saved_document
-    ));
+    assert!(!has_unsaved_changes_fresh(&state));
     state
         .model
         .schematic
         .add_component(ComponentType::Capacitor, Point::new(6, 2));
     assert!(
-        !saved_snapshot_authorizes_continuation(&state, SaveScope::AllDocuments, &saved_document),
-        "post-snapshot project edits require another Save All before replacement"
-    );
-    assert!(
-        !saved_snapshot_authorizes_continuation(&state, SaveScope::ActiveDocument, &saved_document),
-        "post-snapshot active-document edits require another save"
+        has_unsaved_changes_fresh(&state),
+        "an edit made after the save needs another save before the project may be replaced"
     );
 
     save_native(
         &mut state,
-        SaveScope::ActiveDocument,
+        SaveScope::AllDocuments,
         &path,
         DestinationAuthority::Canonical,
     )
-    .expect("save active document");
-    assert!(saved_snapshot_authorizes_continuation(
-        &state,
-        SaveScope::ActiveDocument,
-        &saved_document
-    ));
-    state
-        .workbench
-        .activate(rspice_app_state::workbench::workspace::Workspace::Project);
-    assert!(
-        !saved_snapshot_authorizes_continuation(&state, SaveScope::ActiveDocument, &saved_document),
-        "an active-tab change cannot redirect an old continuation"
-    );
+    .expect("save again");
+    assert!(!has_unsaved_changes_fresh(&state));
     remove_project_artifacts(&path);
 }
 
@@ -643,82 +541,6 @@ fn save_all_preserves_live_document_presentation_while_sanitizing_persisted_copy
     remove_project_artifacts(&path);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn saving_active_cell_never_dirties_project_configuration() {
-    let path = unique_path("active-cell-config-boundary");
-    let mut state = ServicesHost::default();
-    save_native(
-        &mut state,
-        SaveScope::AllDocuments,
-        &path,
-        DestinationAuthority::UserSelected,
-    )
-    .expect("save baseline");
-    let active = state.model.workspace.content.active_view.clone();
-    state
-        .model
-        .schematic
-        .add_component(ComponentType::Capacitor, Point::new(5, 11));
-    state
-        .model
-        .library_manager
-        .get_library_mut(&active.library)
-        .and_then(|library| library.get_cell_mut(&active.cell))
-        .and_then(|cell| cell.get_view_mut(&active.view))
-        .expect("active view")
-        .metadata
-        .insert(
-            "document-setting".to_owned(),
-            "engineering-value".to_owned(),
-        );
-    let governed_revision = state.model.library_manager.revision();
-
-    save_native(
-        &mut state,
-        SaveScope::ActiveDocument,
-        &path,
-        DestinationAuthority::Canonical,
-    )
-    .expect("save active cell");
-
-    assert!(
-        !state
-            .platform
-            .project_lifecycle
-            .authority
-            .registry()
-            .is_dirty(&ProjectDocumentId::CellView(active))
-    );
-    assert!(
-        !state
-            .platform
-            .project_lifecycle
-            .authority
-            .registry()
-            .is_dirty(&ProjectDocumentId::ProjectConfiguration)
-    );
-    assert_eq!(
-        state.model.library_manager.revision(),
-        governed_revision,
-        "partial-save overlay must preserve the observed catalog revision"
-    );
-    assert_eq!(
-        state
-            .platform
-            .project_lifecycle
-            .accepted()
-            .expect("accepted save")
-            .baseline()
-            .libraries
-            .revision(),
-        governed_revision,
-        "accepted partial-save artifact must record the observed revision"
-    );
-    assert!(!has_unsaved_changes(&state));
-    remove_project_artifacts(&path);
-}
-
 /// Publish one more sheet into a governed cell view, the way a sheet workflow
 /// does: a reviewed catalog candidate through the project revision boundary.
 #[cfg(not(target_arch = "wasm32"))]
@@ -761,7 +583,7 @@ fn sheet_names(project: &ProjectSnapshot, key: &str) -> Vec<String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn saving_one_cell_view_publishes_only_that_cell_views_sheets() {
+fn one_save_writes_the_sheets_of_every_drawing() {
     let path = unique_path("cell-view-sheets");
     let mut state = ServicesHost::default();
     let active = state.model.workspace.content.active_schematic_reference();
@@ -796,27 +618,26 @@ fn saving_one_cell_view_publishes_only_that_cell_views_sheets() {
     add_sheet(&mut state, &other, "Analog");
     save_native(
         &mut state,
-        SaveScope::ActiveDocument,
+        SaveScope::AllDocuments,
         &path,
         DestinationAuthority::Canonical,
     )
-    .expect("save the active cell view");
+    .expect("save the project");
 
-    let persisted = crate::io::load_project_file(&path).expect("reload the document save");
+    let persisted = crate::io::load_project_file(&path).expect("reload the save");
     assert_eq!(
         sheet_names(&persisted, &active.key()),
-        ["Main".to_owned(), "Power".to_owned()],
-        "the saved cell view's own sheets travel with it"
+        ["Main".to_owned(), "Power".to_owned()]
     );
     assert_eq!(
         sheet_names(&persisted, &other.key()),
-        ["Main".to_owned()],
-        "another cell view's sheet edit stays unsaved"
+        ["Main".to_owned(), "Analog".to_owned()],
+        "the sheets of a drawing that is not in front are saved too"
     );
     assert_eq!(
         persisted.file.workspace.design_management.revision(),
         state.model.workspace.content.design_management.revision(),
-        "the merged file records the revision the session is actually at"
+        "the file records the revision the session is at"
     );
     remove_project_artifacts(&path);
 }
@@ -852,11 +673,11 @@ fn saving_a_cell_views_sheets_clears_the_unsaved_project_marker() {
 
     save_native(
         &mut state,
-        SaveScope::ActiveDocument,
+        SaveScope::AllDocuments,
         &path,
         DestinationAuthority::Canonical,
     )
-    .expect("save the active cell view");
+    .expect("save the project");
 
     assert!(
         !state.model.workspace.content.project_metadata_dirty,

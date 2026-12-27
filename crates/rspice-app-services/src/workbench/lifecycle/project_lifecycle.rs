@@ -1,9 +1,9 @@
 //! Transactional project/document lifecycle.
 //!
 //! The accepted project baseline is intentionally separate from the mutable
-//! workbench state. `Save` overlays one stable document onto that baseline;
-//! `Save all` replaces it with the complete working set. This prevents saving
-//! one tab from accidentally committing unrelated drafts.
+//! workbench state. A save replaces it with the complete working set: every
+//! unsaved document of the project goes with the one in front. The results'
+//! own write, which no reader asks for, takes only the result history over.
 
 mod accepted_project;
 #[cfg(not(target_arch = "wasm32"))]
@@ -189,16 +189,6 @@ impl ProjectLifecycleState {
     }
 }
 
-/// Resolve the actual publication scope of a save. The first canonical save
-/// has no accepted baseline that can safely receive a document-only overlay,
-/// so it necessarily publishes the complete project.
-pub fn effective_save_scope(platform: &PlatformState, requested: SaveScope) -> SaveScope {
-    platform
-        .project_lifecycle
-        .authority
-        .effective_save_scope(requested, platform.project_lifecycle.binding().is_some())
-}
-
 /// Monotonic identity of the accepted canonical baseline. Validation receipts
 /// bind this value so a save opened against one baseline cannot publish after
 /// a different save, import, or binding restoration has completed.
@@ -341,75 +331,13 @@ pub fn active_document(state: &dyn LifecycleSource) -> ProjectDocumentId {
     registry::active_document(state.workspace, &state.model.workspace.content.active_view)
 }
 
-/// What Save writes: the document in front and, when that is a symbol, every
-/// sheet its edits since its last save carried a wire end on, so the files
-/// never hold a wire off a pin the saved symbol put elsewhere.
-fn active_save_documents(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> {
-    let active = active_document(state);
-    let view = state.lifecycle_view();
-    let sheets = match &active {
-        ProjectDocumentId::CellView(symbol) => view
-            .model
-            .symbol_rewired_sheets
-            .get(&symbol.key())
-            .into_iter()
-            .flatten()
-            .filter_map(|key| CellViewRef::from_key(key))
-            .filter(|sheet| {
-                // A sheet deleted since has nothing left to write.
-                view.model
-                    .library_manager
-                    .get_library(&sheet.library)
-                    .and_then(|library| library.get_cell(&sheet.cell))
-                    .and_then(|cell| cell.get_view(&sheet.view))
-                    .is_some()
-            })
-            .map(ProjectDocumentId::CellView)
-            .collect(),
-        _ => Vec::new(),
-    };
-    std::iter::once(active).chain(sheets).collect()
-}
-
-/// What a save of the document in front publishes: the documents
-/// [`active_save_documents`] names and the result history with them. On the
-/// desktop the results go with any write of the project, so a save leaves
-/// none of them for their own write; in the browser, where they are saved
-/// work, they are the save of the Results workspace.
-fn active_save_candidate(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> {
-    let mut documents = active_save_documents(state);
-    if cfg!(not(target_arch = "wasm32")) && documents[0] != ProjectDocumentId::ResultHistory {
-        documents.push(ProjectDocumentId::ResultHistory);
-    }
-    documents
-}
-
-/// The documents a save of `scope` writes when it writes more than the
-/// document in front: the symbol in front, then each sheet its edits carried
-/// a wire end on. Empty when the save writes the document alone, or the
-/// whole project.
-pub fn documents_saved_with_their_sheets(
-    state: &dyn LifecycleSource,
-    scope: SaveScope,
-) -> Vec<ProjectDocumentId> {
-    if effective_save_scope(state.lifecycle_view().platform, scope) != SaveScope::ActiveDocument {
-        return Vec::new();
-    }
-    let documents = active_save_documents(state);
-    if documents.len() > 1 {
-        documents
-    } else {
-        Vec::new()
-    }
-}
-
-/// Whether a save of `scope` would write nothing the reader changed: the
-/// project has a saved file this window may write, nothing the save writes
-/// differs from it, and the results it names are beside it. The result
-/// history is no part of the answer while it keeps itself; results its own
-/// write could not put in the file are.
+/// Whether a save would write nothing the reader changed: the project has a
+/// saved file this window may write, nothing in the project differs from it,
+/// and the results it names are beside it. The result history is no part of
+/// the answer while it keeps itself; results its own write could not put in
+/// the file are.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
+pub fn nothing_to_save(state: &dyn LifecycleSource) -> bool {
     let view = state.lifecycle_view();
     let lifecycle = &view.platform.project_lifecycle;
     if lifecycle.binding().is_none() || lifecycle.accepted().is_none() {
@@ -426,19 +354,18 @@ pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
         // saved before; the save keeps them beside the name it has now.
         return false;
     }
-    match scope {
-        SaveScope::AllDocuments => !has_unsaved_changes_fresh(state),
-        SaveScope::ActiveDocument => {
-            let documents = active_save_documents(state);
-            dirty_answer::fresh(&view, |comparison| {
-                !results_held_back(&view, comparison)
-                    && !documents
-                        .iter()
-                        .any(|document| comparison.document_is_dirty(document))
-            })
-        }
-        SaveScope::Results => true,
-    }
+    !has_unsaved_changes_fresh(state)
+}
+
+/// Whether the open project has no file yet and holds nothing but decks kept
+/// in files of their own: with those written, a save has nothing to ask a
+/// project name for.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn holds_only_deck_files(state: &dyn LifecycleSource) -> bool {
+    let view = state.lifecycle_view();
+    let authority = &view.platform.project_lifecycle.authority;
+    authority.accepted().is_none()
+        && snapshot(state).is_ok_and(|working| authority.holds_only_deck_files(working.file))
 }
 
 /// Whether every result the project file names is kept beside the file.
@@ -460,8 +387,7 @@ fn results_beside_file(view: &LifecycleView<'_>) -> bool {
 }
 
 /// Whether the document in front holds anything a save would keep, as held
-/// for the working state. A decision reads
-/// [`active_document_is_dirty_fresh`].
+/// for the working state.
 pub fn active_document_is_dirty(state: &dyn LifecycleSource) -> bool {
     let view = state.lifecycle_view();
     dirty_answer::read(&view, |comparison| {
@@ -480,14 +406,6 @@ pub fn unsaved_work(state: &dyn LifecycleSource) -> (bool, Option<bool>) {
             holds_unsaved_work(&view, comparison),
             comparison.document_differs_from_saved(&active_document(&view)),
         )
-    })
-}
-
-/// [`active_document_is_dirty`] from the working project as captured now.
-pub fn active_document_is_dirty_fresh(state: &dyn LifecycleSource) -> bool {
-    let view = state.lifecycle_view();
-    dirty_answer::fresh(&view, |comparison| {
-        comparison.document_is_dirty(&active_document(&view))
     })
 }
 
@@ -1098,11 +1016,11 @@ pub fn read_native_binding(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_native(
     state: &mut dyn LifecycleHost,
-    requested_scope: SaveScope,
+    scope: SaveScope,
     path: &Path,
     authority: DestinationAuthority,
 ) -> Result<(), ProjectLifecycleError> {
-    let (destination, scope) = {
+    let destination = {
         let state = &mut state.lifecycle_parts();
         require_open_project(state.platform)?;
         require_destination_writable(state.model, state.platform, path, authority)?;
@@ -1119,9 +1037,8 @@ pub fn save_native(
                 .unreadable_native_binding
                 .as_ref(),
         )?;
-        let scope = effective_save_scope(state.platform, requested_scope);
         state.platform.project_lifecycle.authority.begin_save()?;
-        (destination, scope)
+        destination
     };
 
     let result = (|| {
@@ -1129,23 +1046,21 @@ pub fn save_native(
         // library file or deck moves.
         let design = scope != SaveScope::Results;
         if design {
-            record_saved_view_times(state, scope);
+            record_saved_view_times(state);
         }
         kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
         let working = snapshot(state)?;
-        let documents = active_save_candidate(state);
-        let lifecycle = &state.lifecycle_parts().platform.project_lifecycle;
-        let candidate = match scope {
-            SaveScope::AllDocuments => working,
-            SaveScope::ActiveDocument => {
-                lifecycle.accepted_document_candidate(&working, &documents)?
-            }
-            SaveScope::Results => lifecycle.accepted_results_candidate(&working)?,
-        };
         let ProjectSnapshot {
             mut file,
             workspace_session,
-        } = candidate;
+        } = match scope {
+            SaveScope::AllDocuments => working,
+            SaveScope::Results => state
+                .lifecycle_view()
+                .platform
+                .project_lifecycle
+                .accepted_results_candidate(&working)?,
+        };
         let (folders, written) = if design {
             // A library kept in a folder of its own is written there first, so the project
             // file never names a revision its folder does not hold; a file that cannot be
@@ -1464,19 +1379,12 @@ pub fn take_finished_results_save(
     Some((save, outcome))
 }
 
-/// The cell views a save of `scope` writes with a change, or `None` for a
-/// project never saved, every view of which is new to its file.
-fn changed_cell_views(view: &LifecycleView<'_>, scope: SaveScope) -> Option<Vec<CellViewRef>> {
+/// The cell views a save writes with a change, or `None` for a project never
+/// saved, every view of which is new to its file.
+fn changed_cell_views(view: &LifecycleView<'_>) -> Option<Vec<CellViewRef>> {
     view.platform.project_lifecycle.authority.accepted()?;
-    let documents = match scope {
-        SaveScope::AllDocuments => dirty_documents_fresh(view),
-        SaveScope::ActiveDocument if active_document_is_dirty_fresh(view) => {
-            vec![active_document(view)]
-        }
-        SaveScope::ActiveDocument | SaveScope::Results => Vec::new(),
-    };
     Some(
-        documents
+        dirty_documents_fresh(view)
             .into_iter()
             .filter_map(|document| match document {
                 ProjectDocumentId::CellView(reference) => Some(reference),
@@ -1490,8 +1398,8 @@ fn changed_cell_views(view: &LifecycleView<'_>, scope: SaveScope) -> Option<Vec<
 /// which the Library page's inspector states: every view of a writable
 /// library on a project's first save, else each changed one. The stamp is
 /// no part of any document's content, so it makes nothing dirty.
-fn record_saved_view_times(state: &mut dyn LifecycleSourceMut, scope: SaveScope) {
-    let saved = changed_cell_views(&state.lifecycle_view(), scope);
+fn record_saved_view_times(state: &mut dyn LifecycleSourceMut) {
+    let saved = changed_cell_views(&state.lifecycle_view());
     let now =
         u64::try_from(rspice_app_state::time_compat::unix_epoch().as_millis()).unwrap_or(u64::MAX);
     let libraries = &mut state.lifecycle_parts().model.library_manager;
@@ -1585,7 +1493,6 @@ pub enum BrowserSaveKind {
 #[cfg(target_arch = "wasm32")]
 pub fn prepare_browser_save(
     state: &mut dyn LifecycleSourceMut,
-    requested_scope: SaveScope,
     kind: BrowserSaveKind,
     suggested_name: String,
 ) -> Result<BrowserPreparedSave, ProjectLifecycleError> {
@@ -1612,37 +1519,19 @@ pub fn prepare_browser_save(
         let _ = conflict.observed_digest;
         return Err(ProjectLifecycleError::BrowserExternalChange);
     }
-    let scope = effective_save_scope(state.platform, requested_scope);
     let transaction = state.platform.project_lifecycle.authority.begin_save()?;
     let context = browser_operation_context(state.model, state.platform);
-    let saved_document = active_document(state);
     let result = (|| {
         if !project_copy {
-            record_saved_view_times(state, scope);
+            record_saved_view_times(state);
         }
         kept_runs::keep_runs_of_file(state);
-        let working = snapshot(state)?;
-        let candidate = if project_copy || scope == SaveScope::AllDocuments {
-            working
-        } else {
-            state
-                .platform
-                .project_lifecycle
-                .accepted_document_candidate(&working, &active_save_candidate(state))?
-        };
         let ProjectSnapshot {
             file,
             workspace_session,
-        } = candidate;
-        let staged = StagedBrowserSave::new(
-            transaction,
-            context,
-            file,
-            scope,
-            saved_document,
-            project_copy,
-            &suggested_name,
-        )?;
+        } = snapshot(state)?;
+        let staged =
+            StagedBrowserSave::new(transaction, context, file, project_copy, &suggested_name)?;
         let existing_binding = (kind == BrowserSaveKind::Save)
             .then(|| {
                 state.platform.project_lifecycle.binding().or(state
@@ -1709,24 +1598,6 @@ pub fn prepare_browser_save(
             .cancel_transaction();
     }
     result
-}
-
-/// Decide whether a successfully persisted snapshot still authorizes the
-/// destructive action that requested it. Saving and continuing are separate:
-/// edits made while a browser surface is pending remain dirty and force a new
-/// review instead of being discarded.
-#[cfg(any(target_arch = "wasm32", test, feature = "test-support"))]
-pub fn saved_snapshot_authorizes_continuation(
-    state: &dyn LifecycleSource,
-    scope: SaveScope,
-    saved_document: &ProjectDocumentId,
-) -> bool {
-    scope.authorizes_continuation(
-        saved_document,
-        || active_document(state),
-        || has_unsaved_changes_fresh(state),
-        || active_document_is_dirty_fresh(state),
-    )
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1922,7 +1793,7 @@ pub fn complete_browser_save(
             .chain(archived)
             .collect();
         let project_id = candidate.file.workspace.project.id().to_string();
-        finish_successful_save(state, candidate, binding, completion.scope);
+        finish_successful_save(state, candidate, binding);
         // The project's results store lets go of what neither this file, nor the version it
         // replaced, nor a checkpoint of the project, nor the page reads. A checkpoint that cannot
         // be read lets nothing go.
@@ -1963,8 +1834,8 @@ fn finish_successful_save(
     state: &mut dyn LifecycleHost,
     candidate: ProjectSnapshot,
     binding: PersistenceBinding,
-    scope: SaveScope,
 ) {
+    let scope = SaveScope::AllDocuments;
     // The browser has already verified publication of this exact candidate.
     // A newer working draft can be invalid without revoking that publication.
     // Adopt its binding even when comparison fails, so the next save expects
@@ -2007,13 +1878,12 @@ pub fn prepare_post_save_registry(
         .platform
         .project_lifecycle
         .authority
-        .prepare_post_save_registry(current.file, candidate, scope, || active_document(state))
+        .prepare_post_save_registry(current.file, candidate, scope)
 }
 
 fn rebase_pending_operation_dirty_state(
     state: &mut LifecycleParts<'_>,
     candidate: &ProjectSnapshot,
-    scope: SaveScope,
 ) {
     if !state.model.schematic.has_pending_operation()
         && !state
@@ -2029,8 +1899,12 @@ fn rebase_pending_operation_dirty_state(
     // Compare cancellation baselines through the same complete document
     // projection used by dirty indicators. A delayed save may acknowledge an
     // older baseline, and a newer invalid draft cannot be declared clean.
-    let comparison =
-        prepare_post_save_registry(state, &candidate.file, scope, SnapshotContent::Committed);
+    let comparison = prepare_post_save_registry(
+        state,
+        &candidate.file,
+        SaveScope::AllDocuments,
+        SnapshotContent::Committed,
+    );
     let dirty = |key: &str| {
         comparison
             .as_ref()
@@ -2098,27 +1972,15 @@ fn adopt_successful_save(
         .binding()
         .filter(|previous| !from_worker && saved_digest(previous) != saved_digest(&binding))
         .and_then(|_| state.platform.project_lifecycle.accepted_snapshot().ok());
-    rebase_pending_operation_dirty_state(state, &candidate, scope);
-    // The save wrote each symbol it covers with its pins named as they are
-    // now, so those names are the ones Revert to saved returns to.
-    // The sheets it rewired went with it.
+    rebase_pending_operation_dirty_state(state, &candidate);
+    // The save wrote each symbol with its pins named as they are now, so
+    // those names are the ones Revert to saved returns to.
     // A delayed write may have saved the old draft while the user renamed
     // a pin or edited project settings. Only adopt its baseline in that case.
     let preserve_edits =
         from_worker && (post_save_registry.any_dirty() || post_save_registry.comparison_failed());
-    match scope {
-        _ if preserve_edits => {}
-        SaveScope::AllDocuments => {
-            state.model.unsaved_pin_renames.clear();
-            state.model.symbol_rewired_sheets.clear();
-        }
-        SaveScope::ActiveDocument => {
-            if let ProjectDocumentId::CellView(reference) = active_document(state) {
-                state.model.unsaved_pin_renames.forget(&reference.key());
-                state.model.symbol_rewired_sheets.remove(&reference.key());
-            }
-        }
-        SaveScope::Results => {}
+    if !preserve_edits {
+        state.model.unsaved_pin_renames.clear();
     }
     #[cfg(not(target_arch = "wasm32"))]
     let native_receipt = binding.native_receipt(&candidate.file.workspace.project.id().to_string());
@@ -2128,19 +1990,14 @@ fn adopt_successful_save(
     release_replaced_browser_bindings(&state.platform.project_lifecycle, Some(&binding));
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !preserve_edits
-            && (scope == SaveScope::AllDocuments
-                || active_document(state) == ProjectDocumentId::ProjectConfiguration)
-        {
+        if !preserve_edits {
             state
                 .model
                 .carry_project_history_over_save_descriptor(&candidate.file.workspace.project);
             state.model.workspace.content.project = candidate.file.workspace.project.clone();
         } else {
-            // Saving one non-configuration document intentionally publishes a
-            // candidate built on the accepted project descriptor. Preserve a
-            // concurrent/unrelated live descriptor draft and update only the
-            // canonical pathname established by this successful save.
+            // The edits made while the file was written keep the live
+            // descriptor; only the path the save established is taken.
             state.model.workspace.content.project.path =
                 candidate.file.workspace.project.path.clone();
         }
@@ -2165,15 +2022,10 @@ fn adopt_successful_save(
         state.platform.project_lifecycle.browser_conflict = None;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    match scope {
-        _ if preserve_edits => {}
-        SaveScope::AllDocuments => {
-            state.model.workspace.mark_all_clean();
-            state.model.schematic.session.is_dirty = false;
-            mark_all_library_views_clean(&mut state.model.library_manager);
-        }
-        SaveScope::ActiveDocument => mark_active_document_clean(state),
-        SaveScope::Results => {}
+    if !preserve_edits {
+        state.model.workspace.mark_all_clean();
+        state.model.schematic.session.is_dirty = false;
+        state.model.library_manager.mark_all_views_clean_runtime();
     }
     #[cfg(target_arch = "wasm32")]
     let _ = scope;
@@ -2186,14 +2038,12 @@ fn adopt_successful_save(
         .authority
         .adopt_registry(post_save_registry);
     apply_registry_dirty_flags(state);
-    let saved_everything = scope == SaveScope::AllDocuments;
     #[cfg(not(target_arch = "wasm32"))]
     if !from_worker
         && let Err(error) = crate::workbench::lifecycle::project_checkpoint::after_save(
             state.model,
             previous_path.as_deref(),
             replaced.as_ref(),
-            saved_everything,
         )
     {
         state.model.report_warning(
@@ -2205,7 +2055,6 @@ fn adopt_successful_save(
     crate::workbench::lifecycle::project_checkpoint::start_after_save(
         state.model,
         replaced.as_ref(),
-        saved_everything,
     );
     report_design_checks_after_save(host);
 }
@@ -2362,40 +2211,6 @@ pub fn begin_browser_binding_promotion(
         .authority
         .begin_browser_promotion();
     browser_operation_context(model, platform)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mark_active_document_clean(state: &mut LifecycleParts<'_>) {
-    match active_document(state) {
-        ProjectDocumentId::CellView(reference) => {
-            if let Some(mut buffer) = state.model.workspace.schematic_editor_mut(&reference.key()) {
-                buffer.editor.session.is_dirty = false;
-            }
-            if reference == state.model.workspace.content.active_view {
-                state.model.schematic.session.is_dirty = false;
-            }
-            if let Some(open) = state
-                .model
-                .workspace
-                .content
-                .open_views
-                .iter_mut()
-                .find(|open| open.reference == reference)
-            {
-                open.dirty = false;
-            }
-            let _ = state.model.library_manager.mark_view_clean_runtime(
-                &reference.library,
-                &reference.cell,
-                &reference.view,
-            );
-        }
-        ProjectDocumentId::NetlistSource => {
-            state.model.workspace.content.decks_dirty = false;
-            state.model.workspace.content.project_sources_dirty = false;
-        }
-        _ => {}
-    }
 }
 
 pub fn prepare_revert_active_document(
@@ -2868,11 +2683,6 @@ fn library_view_references(libraries: &crate::state::LibraryManager) -> Vec<Cell
             })
         })
         .collect()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn mark_all_library_views_clean(libraries: &mut crate::state::LibraryManager) {
-    libraries.mark_all_views_clean_runtime();
 }
 
 /// Test setters for whether a project is open, for every test in the crate.

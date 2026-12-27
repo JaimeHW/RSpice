@@ -366,20 +366,16 @@ fn new_cell_view_adds_to_the_cell_just_created_without_views() {
     assert_eq!(cell.value, "sar8");
 }
 
-/// File > Save on a new cell's drawing writes the cell with it, so nothing
-/// reads unsaved after it, the project configuration included; another cell
-/// created and left unsaved keeps the catalog back until it is saved too.
+/// File > Save writes every cell created since the last save, the ones whose
+/// drawing is not in front too, so nothing reads unsaved after it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn file_save_on_a_new_cells_drawing_writes_the_cell() {
+fn file_save_writes_every_new_cell() {
     use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
         SaveScope, dirty_documents_fresh,
     };
     use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
-    use rspice_app_workbench::workbench::chrome::document_bar::activate_document_by_id;
-    use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
-    use rspice_project::registry::ProjectDocumentId;
 
     let folder = unique_temp_dir("new-cell-file-save");
     let mut app = creating();
@@ -398,15 +394,12 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell() {
         assert!(create(app), "{cell} is created");
         assert!(
             matches!(
-                app.state.save_project_scope(SaveScope::ActiveDocument),
+                app.state.save_project_scope(SaveScope::AllDocuments),
                 SaveRequestOutcome::CanonicalComplete
             ),
             "{cell}: the save completes"
         );
     };
-    let schematic =
-        |cell: &str| ProjectDocumentId::CellView(CellViewRef::new("behavioral", cell, "schematic"));
-
     save(&mut app, "comparator");
     assert_eq!(
         dirty_documents_fresh(&app.state),
@@ -414,8 +407,7 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell() {
         "nothing reads unsaved"
     );
 
-    // A cell left unsaved: the next one's save writes its own drawing, and
-    // the catalog waits for the first.
+    // A cell left unsaved goes with the next save.
     let project = &mut app.state.project;
     project.new_cell_name = "latch".to_owned();
     project.new_cell_library_revision = app.state.model.library_manager.revision();
@@ -423,29 +415,14 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell() {
     save(&mut app, "flop");
     assert_eq!(
         dirty_documents_fresh(&app.state),
-        vec![schematic("latch"), ProjectDocumentId::ProjectConfiguration],
-        "the unsaved cell and the catalog that holds it read unsaved"
-    );
-
-    // Saved in its turn, it brings the catalog along.
-    assert!(
-        activate_document_by_id(
-            &mut app.state,
-            &WorkspaceDocumentId::CellView(CellViewRef::new("behavioral", "latch", "schematic")),
-        ),
-        "latch comes to the front"
-    );
-    assert!(
-        matches!(
-            app.state.save_project_scope(SaveScope::ActiveDocument),
-            SaveRequestOutcome::CanonicalComplete
-        ),
-        "latch: the save completes"
-    );
-    assert_eq!(
-        dirty_documents_fresh(&app.state),
         Vec::new(),
         "nothing reads unsaved"
     );
+    let saved = rspice_app_services::io::load_project_file(&folder.join("cells.rspiceproj"))
+        .expect("the project reads back");
+    let library = saved.file.libraries.get_library("behavioral").unwrap();
+    for cell in ["comparator", "latch", "flop"] {
+        assert!(library.get_cell(cell).is_some(), "{cell} is in the file");
+    }
     let _ = std::fs::remove_dir_all(folder);
 }

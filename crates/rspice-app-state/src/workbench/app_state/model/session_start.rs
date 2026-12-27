@@ -53,7 +53,7 @@ impl Model {
             section_clashes_memo: Default::default(),
             shared_names_memo: Default::default(),
             unsaved_pin_renames: Default::default(),
-            symbol_rewired_sheets: Default::default(),
+
             symbol_in_place_layout: None,
             generated_symbol_ports: Default::default(),
             hand_drawn_symbol_ports: Default::default(),

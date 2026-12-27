@@ -58,7 +58,7 @@ impl CanonicalSave {
         let autosaves_before = crate::time_compat::checked_unix_time_ms().ok();
         let budget = project_checkpoint::budget_bytes(view.model);
         let previous = lifecycle.accepted_snapshot()?;
-        record_saved_view_times(state, SaveScope::AllDocuments);
+        record_saved_view_times(state);
         kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
         let candidate = snapshot(state)?;
         if candidate.file.libraries.references().next().is_some()

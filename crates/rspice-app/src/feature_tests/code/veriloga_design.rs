@@ -701,11 +701,11 @@ fn a_source_edit_marks_its_tab_dirty_and_saving_clears_it() {
 
     save_native(
         &mut app.state,
-        SaveScope::ActiveDocument,
+        SaveScope::AllDocuments,
         &path,
         DestinationAuthority::Canonical,
     )
-    .expect("save the Verilog-A view");
+    .expect("save the project");
     assert!(!tab_is_dirty(&app, &reference), "the save published it");
 
     let _ = std::fs::remove_file(&path);

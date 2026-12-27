@@ -34,11 +34,12 @@ fn new_cell(user: &mut User, name: &str) {
 }
 
 /// The window's title names the document in front and marks unsaved work
-/// after the project's name, where the title the window paints marks it: a
-/// document saved while another is not carries no mark of its own. With no
-/// project open the title is the application's name.
+/// after the project's name, where the title the window paints marks it,
+/// whichever document holds it. Save writes every document of the project, so
+/// the mark goes and the status line names the project. With no project open
+/// the title is the application's name.
 #[test]
-fn the_window_title_marks_the_project_unsaved_not_the_saved_document_in_front() {
+fn the_window_title_marks_the_project_unsaved_until_a_save_writes_all_of_it() {
     let mut user = bandgap();
     assert_eq!(
         user.app.last_window_title,
@@ -47,18 +48,19 @@ fn the_window_title_marks_the_project_unsaved_not_the_saved_document_in_front() 
 
     user.place(ComponentType::Resistor, Point::new(0, 0));
     new_cell(&mut user, "second");
-    user.app.execute_command_key(ids::SAVE);
+    user.place(ComponentType::Capacitor, Point::new(0, 0));
     user.settle();
     assert_eq!(
         user.app.last_window_title, "second \u{2014} Bandgap* \u{2014} RSpice",
-        "second is saved; top still holds the resistor"
+        "top and second are unsaved"
     );
 
-    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.app.execute_command_key(ids::SAVE);
     user.settle();
+    assert_eq!(user.app.state.prompt_text(), Some("Saved Bandgap"));
     assert_eq!(
-        user.app.last_window_title,
-        "second \u{2014} Bandgap \u{2014} RSpice"
+        user.app.last_window_title, "second \u{2014} Bandgap \u{2014} RSpice",
+        "both are saved"
     );
 
     user.app
@@ -66,25 +68,4 @@ fn the_window_title_marks_the_project_unsaved_not_the_saved_document_in_front() 
     user.settle();
     assert!(!user.app.state.platform.project_lifecycle.is_open());
     assert_eq!(user.app.last_window_title, "RSpice");
-}
-
-/// Save writes the document in front, and the status line names that
-/// document as its tab does: not the project, whose other document is still
-/// unsaved.
-#[test]
-fn a_save_of_the_document_in_front_names_that_document() {
-    let mut user = bandgap();
-    user.place(ComponentType::Resistor, Point::new(0, 0));
-    new_cell(&mut user, "second");
-    user.place(ComponentType::Capacitor, Point::new(0, 0));
-    user.app.execute_command_key(ids::SAVE);
-    user.settle();
-    assert_eq!(
-        user.app.state.prompt_text(),
-        Some("Saved second \u{b7} schematic")
-    );
-    assert_eq!(
-        user.app.last_window_title, "second \u{2014} Bandgap* \u{2014} RSpice",
-        "top still holds the resistor"
-    );
 }

@@ -174,6 +174,20 @@ impl AppState {
         false
     }
 
+    /// Save every unsaved file of the open decks while no project is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn save_deck_files(&mut self) {
+        let messages = self.workbench.messages();
+        let saved = self
+            .code
+            .start_file_save(deck_files::SaveScope::Unsaved, None, messages)
+            .and_then(|()| self.code.poll_file_save().transpose());
+        match saved {
+            Ok(saved) => self.log_saved_files(&saved.unwrap_or_default()),
+            Err(why) => self.files_failed(&why),
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn files_failed(&mut self, why: &str) {
         if deck_files::show_conflict(
@@ -185,10 +199,12 @@ impl AppState {
         ) {
             self.workbench.activate(Workspace::Netlist);
         }
-        let title = self
-            .workbench
-            .messages()
-            .text(MessageId::NetlistFilesNotSavedTitle);
+        let title = if deck_files::unsaved_files(&self.code.netlist) == 1 {
+            MessageId::NetlistFileNotSavedTitle
+        } else {
+            MessageId::NetlistFilesNotSavedTitle
+        };
+        let title = self.workbench.messages().text(title);
         self.report_failure(title, why);
     }
 
@@ -198,10 +214,11 @@ impl AppState {
             return self.poll_project_save();
         }
         let transaction = self.code.file_save.as_ref()?.transaction;
-        let saved = match self.code.poll_file_save()? {
-            Ok(paths) => paths,
-            Err(why) => {
-                let Some(transaction) = transaction else {
+        let written = self.code.poll_file_save()?;
+        let Some(transaction) = transaction else {
+            match written {
+                Ok(_) => self.continue_after_deck_save(),
+                Err(why) => {
                     // A question asked before a tab closed waits no longer:
                     // the tab stays with its edits.
                     self.code
@@ -212,22 +229,18 @@ impl AppState {
                         .messages()
                         .text(MessageId::NetlistFileNotSavedTitle);
                     self.report_failure(title, why);
-                    return None;
-                };
-                self.files_failed(&why);
-                return Some(SaveContinuationEvent::Failed(transaction, why));
+                }
             }
-        };
-        let Some(transaction) = transaction else {
-            self.continue_after_deck_save();
             return None;
         };
-        if deck_files::unsaved_files(&self.code.netlist) != 0 {
-            self.log_saved_files(&saved);
-            return Some(SaveContinuationEvent::SavedWithNewerChanges(transaction));
-        }
         Some(
-            match self.save_after_files(SaveScope::AllDocuments, saved) {
+            match self.save_after_files(SaveScope::AllDocuments, written) {
+                // The reader typed in a deck while its file was written.
+                SaveRequestOutcome::CanonicalComplete
+                    if deck_files::unsaved_files(&self.code.netlist) != 0 =>
+                {
+                    SaveContinuationEvent::SavedWithNewerChanges(transaction)
+                }
                 SaveRequestOutcome::CanonicalComplete => SaveContinuationEvent::Saved(transaction),
                 SaveRequestOutcome::CanonicalPending(next) => {
                     let dialog = &mut self.workbench.confirmation_dialog;

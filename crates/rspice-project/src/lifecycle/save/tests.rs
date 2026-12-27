@@ -25,18 +25,11 @@ fn prepare(
     let project_id = file.workspace.project.id().to_string();
     let transaction = lifecycle.begin_save().unwrap();
     let context = lifecycle.browser_operation_context(&project_id, None);
-    let mut prepared = StagedBrowserSave::new(
-        transaction,
-        context,
-        file,
-        SaveScope::AllDocuments,
-        ProjectDocumentId::ProjectConfiguration,
-        project_copy,
-        "copy.rspiceproj",
-    )
-    .unwrap()
-    .bind(None, || BrowserBindingBackend::ExternalFile)
-    .unwrap();
+    let mut prepared =
+        StagedBrowserSave::new(transaction, context, file, project_copy, "copy.rspiceproj")
+            .unwrap()
+            .bind(None, || BrowserBindingBackend::ExternalFile)
+            .unwrap();
     let bytes = prepared.take_bytes();
     let decoded: ProjectFile = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(

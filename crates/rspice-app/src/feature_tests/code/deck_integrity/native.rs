@@ -653,7 +653,7 @@ fn native_project_and_run_timings() {
             }
             let scope = SaveScope::AllDocuments;
             assert_eq!(
-                project_lifecycle::nothing_to_save(&app.state, scope),
+                project_lifecycle::nothing_to_save(&app.state),
                 embedded.is_none()
             );
             let start = Instant::now();
@@ -681,7 +681,7 @@ fn native_project_and_run_timings() {
                 app.state.prompt_text()
             );
             saved = bytes;
-            assert!(project_lifecycle::nothing_to_save(&app.state, scope));
+            assert!(project_lifecycle::nothing_to_save(&app.state));
             assert!(!app.state.external_work());
             assert_eq!(
                 fs::read(folder.0.join("A/main.cir")).unwrap(),
@@ -987,7 +987,9 @@ fn native_save_all_lands_for_the_decks_still_open_when_another_closes() {
     );
     let notices = super::super::notices_said(&mut app);
     assert!(
-        !notices.iter().any(|(title, _)| title == "Files not saved"),
+        !notices
+            .iter()
+            .any(|(title, _)| title.ends_with("not saved")),
         "the save does not fail: {notices:?}"
     );
 }

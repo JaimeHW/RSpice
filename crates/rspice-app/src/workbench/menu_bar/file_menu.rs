@@ -61,34 +61,7 @@ pub(crate) fn dispatch_file_menu_action(
                 "Pack with results needs RSpice for desktop: the browser keeps no results folder.",
             );
         }
-        FileMenuAction::SaveAll => {
-            if state.standalone_dirty() {
-                state.save_schematic_with_io(file_workflow_io);
-                return;
-            }
-            if state
-                .project
-                .configuration
-                .is_dirty(&state.model.workspace.content.configuration_sets)
-            {
-                crate::workbench::session::project_transactions::show_configuration_page(state);
-                state.prompt("Apply or discard the configuration edits before saving all files.");
-                return;
-            }
-            if ModelsPort::model_editor_has_unsaved_changes(&*state.models)
-                && let Err(error) = rspice_app_models::workbench::surfaces::workspace::save_edit(
-                    &mut state.models.workspace,
-                    &mut state.model,
-                    &state.platform,
-                )
-            {
-                state.report_failure("Model not saved", error);
-                return;
-            }
-            state.save_project_scope(
-                rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
-            );
-        }
+        FileMenuAction::Save | FileMenuAction::SaveAll => save_everything(state, file_workflow_io),
         FileMenuAction::RevertActiveDocument => {
             state.request_revert_active_document();
         }
@@ -110,35 +83,6 @@ pub(crate) fn dispatch_file_menu_action(
                 state,
                 file_workflow_io,
             );
-        }
-        FileMenuAction::Save => {
-            // The deck, or an include of it, in front of the Netlist page is
-            // a file of its own: Save writes it. A deck the project keeps as
-            // text is saved with the project.
-            #[cfg(not(target_arch = "wasm32"))]
-            if state.workbench.workspace
-                == rspice_app_state::workbench::workspace::Workspace::Netlist
-                && rspice_app_code::workbench::documents::deck_files::shown_file_is_on_disk(
-                    &state.code.netlist,
-                )
-            {
-                let messages = state.workbench.messages();
-                if let Err(error) = state.code.save_front_file(messages) {
-                    use rspice_app_workbench::workbench::localization::MessageId;
-                    state.report_failure(messages.text(MessageId::NetlistFileNotSavedTitle), error);
-                }
-                return;
-            }
-            if state.platform.project_lifecycle.is_open() {
-                let _ = state.save_project_scope(
-                    rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::ActiveDocument,
-                );
-            } else {
-                let _ = crate::workbench::workflows::file_actions::action_file_save_with_io(
-                    state,
-                    file_workflow_io,
-                );
-            }
         }
         FileMenuAction::OpenNetlist => {
             state.open_deck();
@@ -192,6 +136,49 @@ fn request_exit(state: &mut AppState) {
     } else if !require_save_confirmation_if_dirty(state, ConfirmationAction::Exit) {
         state.shell.exit_requested = true;
     }
+}
+
+/// Save everything unsaved: the files of the open decks, the model being
+/// edited, and the project with every document of it. What cannot be saved
+/// is named and keeps nothing else from being saved. With no project open,
+/// the deck files and the standalone schematic.
+fn save_everything(state: &mut AppState, file_workflow_io: &(impl FileWorkflowIo + ?Sized)) {
+    if !state.platform.project_lifecycle.is_open() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if rspice_app_code::workbench::documents::deck_files::unsaved_files(&state.code.netlist) > 0
+        {
+            state.save_deck_files();
+            if !state.standalone_dirty() {
+                return;
+            }
+        }
+        let _ = crate::workbench::workflows::file_actions::action_file_save_with_io(
+            state,
+            file_workflow_io,
+        );
+        return;
+    }
+    if ModelsPort::model_editor_has_unsaved_changes(&*state.models)
+        && let Err(error) = rspice_app_models::workbench::surfaces::workspace::save_edit(
+            &mut state.models.workspace,
+            &mut state.model,
+            &state.platform,
+        )
+    {
+        state.report_failure("Model not saved", error);
+    }
+    let configurations = &state.model.workspace.content.configuration_sets;
+    if let Some(name) = state.project.configuration.unapplied_edits(configurations) {
+        state.model.report_warning(
+            "Configuration edits not saved",
+            format!(
+                "The edits to {name} are not applied, so the save leaves them out. Apply them on the Configuration page to save them with the project, or discard them."
+            ),
+        );
+    }
+    let _ = state.save_project_scope(
+        rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
+    );
 }
 
 fn require_project_save_confirmation_if_dirty(
