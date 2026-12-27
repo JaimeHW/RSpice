@@ -315,6 +315,7 @@ fn settle_is_visible(host: &mut DigitalHost, reads: &[AnalogRead], tick: u64) ->
     }
     host.analog_edges().is_raised()
         || host.has_external_changes()
+        || (host.monitor_region_held() && host.needs_analog_observation())
         || (!finished && host.hdl_finish().is_some())
         || reads
             .iter()

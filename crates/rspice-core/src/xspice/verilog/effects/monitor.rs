@@ -11,7 +11,65 @@ use rspice_veriloga::canonical_ir::digital_evaluator::DigitalEvaluatorScratch;
 use rspice_veriloga::canonical_ir::ids::DigitalAnalogProbeId;
 use std::collections::BTreeMap;
 
+fn reads_analog(plan: &CanonicalDigitalPlan, observer: u32) -> bool {
+    plan.observers[observer as usize]
+        .function
+        .values
+        .iter()
+        .any(|value| {
+            matches!(
+                value.kind,
+                CfgValueKind::DigitalAnalogVariable { .. }
+                    | CfgValueKind::DigitalAnalogPotential { .. }
+                    | CfgValueKind::DigitalAnalogFlow { .. }
+            )
+        })
+}
+
 impl HdlEffects {
+    pub(crate) fn needs_analog_observation(&self, plan: &CanonicalDigitalPlan) -> bool {
+        !plan.observers.is_empty()
+            && !plan.analog_probes.is_empty()
+            && self
+                .enabled_monitor()
+                .into_iter()
+                .chain(self.file_monitors.iter().map(|monitor| monitor.observer))
+                .chain(
+                    self.queue
+                        .iter()
+                        .filter_map(|&task| self.task_observer(task)),
+                )
+                .any(|observer| reads_analog(plan, observer))
+    }
+
+    /// A monitor reading an analog quantity compares its arguments at
+    /// accepted points (Verilog-AMS 2.4 §9.4). Pure digital observers stay
+    /// queued until the end of the digital tick, which can span many points.
+    pub(crate) fn take_analog_observers(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        accepted_point: bool,
+    ) -> Vec<MonitorTask> {
+        if accepted_point {
+            self.queue_matching_monitors(|observer| reads_analog(plan, observer));
+        }
+        let mut queue = std::mem::take(&mut self.queue);
+        let tasks = queue
+            .extract_if(.., |&mut task| {
+                self.task_observer(task)
+                    .is_some_and(|observer| reads_analog(plan, observer))
+            })
+            .collect();
+        self.queue = queue;
+        self.monitor_queued = self.queue.contains(&MonitorTask::Monitor);
+        for monitor in &mut self.file_monitors {
+            monitor.queued = self
+                .queue
+                .contains(&MonitorTask::FileMonitor(monitor.serial));
+        }
+        tasks
+    }
+
     pub(crate) fn observe_monitors(
         &mut self,
         plan: &CanonicalDigitalPlan,

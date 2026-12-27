@@ -5193,6 +5193,11 @@ impl MixedSignalHost {
             let _ = self.unwind(trial);
             return Err(analog_error(error));
         }
+        if let Some(mut standalone) = self.standalone.take() {
+            let observed = standalone.observe_endpoint(self);
+            self.standalone = Some(standalone);
+            observed?;
+        }
         let trial = self.trial.take().expect("checked above");
         // Fold this timepoint into each boundary net's accepted history before
         // anything is committed, so a boundary that has been moving at every
@@ -7545,7 +7550,7 @@ endmodule"#;
                 $monitor("clk=%b", clk);
                 #1 clk=1; data<=4'b0010;
             end
-            always @(posedge clk) clk<=0;
+            always @(posedge clk) begin clk<=0; $strobe("q=%g", q); end
             always @(negedge clk) if (data[1]) begin clk<=1; data<=4'b0100; end
             analog begin
                 @(initial_step) q=0.0;
@@ -7601,8 +7606,11 @@ endmodule"#;
                             .end_hdl_step(1e-9)
                             .unwrap();
                         let records = output.take();
-                        assert_eq!(records.len(), 1);
-                        assert_eq!(records[0].text, "clk=0\n");
+                        // Both strobes read the last Active round. A
+                        // rejected attempt contributes no output.
+                        assert_eq!(records.len(), 3);
+                        assert_eq!(records.iter().filter(|r| r.text == "q=13\n").count(), 2);
+                        assert!(records.iter().any(|r| r.text == "clk=0\n"));
                     }
                 }
                 begin(&mut host, 2);

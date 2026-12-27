@@ -811,6 +811,17 @@ impl DigitalSignalStore {
         self.activation_clock = Some(clock);
     }
 
+    /// A read-only monitor region borrows a complete settled sample bank,
+    /// including the analog variables that ordinary processes request lazily.
+    pub(super) fn swap_observation(
+        &mut self,
+        samples: &mut Vec<Option<f64>>,
+        clock: &mut Option<DigitalClock>,
+    ) {
+        std::mem::swap(&mut self.analog_samples, samples);
+        std::mem::swap(&mut self.activation_clock, clock);
+    }
+
     /// Give every net with drivers, still high impedance, an unknown value
     /// until its first driver has run.
     ///

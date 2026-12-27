@@ -84,6 +84,36 @@ impl DigitalActiveParticipant for InterpolatedParticipant<'_, '_> {
 }
 
 impl MixedDigitalCoordinator {
+    /// Journal analog-reading display tasks once the candidate is settled,
+    /// while a rejected acceptance still rolls back the whole journal. Read
+    /// the event lane, just as an Active subscriber does, without evaluating
+    /// the model or its analog operators again.
+    pub(crate) fn observe_analog_endpoint(
+        &mut self,
+        cursor: &SharedTrialCursor,
+        hosts: &[MixedSignalHost],
+    ) -> Result<(), MixedSignalError> {
+        if !self.digital.needs_analog_observation() {
+            return Ok(());
+        }
+        for &index in self.trial_hosts.taking() {
+            let host = &hosts[index as usize];
+            let map = &self.maps[index as usize];
+            for (probe, global) in host.analog_probes.iter().zip(&map.analog_probes) {
+                if let AnalogProbeWiring::Variable { name, .. } = probe {
+                    self.probes[usize::from(*global)] = host.analog.variable_after_events(name);
+                }
+            }
+        }
+        let tick = cursor.published_tick.max(hdl_tick(cursor.time, |at| {
+            at.nearest_tick(self.resolution)
+        })?);
+        self.digital
+            .make_mut_recycling(&mut self.spare)
+            .observe_analog_point(&mut self.probes, tick, cursor.time, true)
+            .map_err(|error| self.execution_error(error))
+    }
+
     pub(crate) fn interval_event_limit(&self) -> usize {
         self.max_interval_events
     }
@@ -283,7 +313,7 @@ impl MixedDigitalCoordinator {
             )
             .map_err(MixedSignalError::ResourceLimit)?;
             cursor.observation_work = requested;
-            let bank = self.interpolate_observation_probes(cursor, &endpoint, time);
+            let mut bank = self.interpolate_observation_probes(cursor, &endpoint, time);
             let mut drives = Vec::new();
             let mut publication_tick = cursor.published_tick;
             for (index, observer) in observers.iter_mut().enumerate() {
@@ -365,6 +395,11 @@ impl MixedDigitalCoordinator {
                 external_endpoint = false;
             }
             let needs_boundary = active.analog_feedback_pending();
+            if interior && !needs_boundary && digital.needs_analog_observation() {
+                // A strobe scheduled by an interpolated event reads that
+                // event's bank, before the next event replaces it.
+                digital.observe_analog_point(&mut bank, cursor.published_tick, time, false)?;
+            }
             self.synchronize(hosts)?;
             let external_feedback = participant
                 .as_deref()

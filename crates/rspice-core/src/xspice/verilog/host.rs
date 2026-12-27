@@ -121,7 +121,7 @@ use rspice_veriloga::digital_jit::{DigitalKernelScratch, DigitalProgram};
 /// of a second.
 const ZERO_DELAY_SUSPICION: u32 = 1 << 16;
 
-use super::effects::{CallOrigin, HdlEffects, HdlEffectsConfig};
+use super::effects::{CallOrigin, HdlEffects, HdlEffectsConfig, MonitorTask};
 
 use super::store::{
     DigitalSignalStore, EventCapture, ExternalBitDriverId, SignalTransition, StoreError,
@@ -2027,7 +2027,8 @@ impl DigitalHost {
             // design has finished at it.
             if region == DigitalSchedulingRegion::Monitor
                 && self.effects.monitor_region_pending()
-                && !(self.holds_monitor_region && self.effects.finish().is_none())
+                && !(self.holds_monitor_region
+                    && (self.effects.finish().is_none() || self.needs_analog_observation()))
             {
                 self.run_monitor_region()?;
                 promoted = true;
@@ -2065,6 +2066,37 @@ impl DigitalHost {
     /// Run the monitor region's queue in the order it was scheduled.
     fn run_monitor_region(&mut self) -> Result<(), DigitalRunError> {
         let tasks = self.effects.take_monitor_region();
+        self.run_monitor_tasks(tasks)
+    }
+
+    pub(super) fn needs_analog_observation(&self) -> bool {
+        self.effects.needs_analog_observation(&self.plan)
+    }
+
+    /// A deferred argument function cannot suspend for a process sampling
+    /// barrier. Give it this point's complete bank and restore the process
+    /// bank and activation clock even if the observer reports an error.
+    pub(super) fn observe_analog_point(
+        &mut self,
+        samples: &mut Vec<Option<f64>>,
+        tick: u64,
+        absolute_seconds: f64,
+        accepted_point: bool,
+    ) -> Result<(), DigitalRunError> {
+        let tasks = self
+            .effects
+            .take_analog_observers(&self.plan, accepted_point);
+        let mut clock = Some(rspice_veriloga::canonical_ir::DigitalClock {
+            tick,
+            absolute_seconds,
+        });
+        self.store.swap_observation(samples, &mut clock);
+        let result = self.run_monitor_tasks(tasks);
+        self.store.swap_observation(samples, &mut clock);
+        result
+    }
+
+    fn run_monitor_tasks(&mut self, tasks: Vec<MonitorTask>) -> Result<(), DigitalRunError> {
         if tasks.is_empty() {
             return Ok(());
         }

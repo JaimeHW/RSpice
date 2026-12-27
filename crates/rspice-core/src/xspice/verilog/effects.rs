@@ -459,7 +459,13 @@ impl HdlEffects {
     /// one; the task is what [`Self::system_task`] sees as being evaluated
     /// until the next call.
     pub(crate) fn observer_for(&mut self, task: MonitorTask) -> Option<u32> {
-        let observer = match task {
+        let observer = self.task_observer(task);
+        self.evaluating = observer.map(|_| task);
+        observer
+    }
+
+    fn task_observer(&self, task: MonitorTask) -> Option<u32> {
+        match task {
             MonitorTask::Strobe(observer) => Some(observer),
             // A display a change made due while monitoring was on still
             // prints if `$monitoroff` ran later in the step.
@@ -469,9 +475,7 @@ impl HdlEffects {
                 .iter()
                 .find(|monitor| monitor.serial == serial)
                 .map(|monitor| monitor.observer),
-        };
-        self.evaluating = observer.map(|_| task);
-        observer
+        }
     }
 
     fn evaluating_monitor(&self) -> Option<&FileMonitor> {
@@ -509,6 +513,14 @@ impl HdlEffects {
                 .get(observer as usize)
                 .is_some_and(|observer| observer.dependencies.binary_search(&signal).is_ok())
         };
+        self.queue_matching_monitors(reads);
+        if self.dump.watching() {
+            self.dump.note_change(signal);
+        }
+        self.traced.note_change(signal);
+    }
+
+    fn queue_matching_monitors(&mut self, reads: impl Fn(u32) -> bool) {
         if let Some(observer) = self.enabled_monitor()
             && reads(observer)
         {
@@ -520,10 +532,6 @@ impl HdlEffects {
                 self.queue.push(MonitorTask::FileMonitor(monitor.serial));
             }
         }
-        if self.dump.watching() {
-            self.dump.note_change(signal);
-        }
-        self.traced.note_change(signal);
     }
 
     /// The active `$monitor`'s argument function, if it is enabled.
@@ -1340,6 +1348,9 @@ fn reads_signal(function: &CfgFunction, value: ValueId, memo: &mut [Option<bool>
         CfgValueKind::DigitalSignalRead { .. }
             | CfgValueKind::DigitalRealSignalRead { .. }
             | CfgValueKind::DigitalArrayRead { .. }
+            | CfgValueKind::DigitalAnalogVariable { .. }
+            | CfgValueKind::DigitalAnalogPotential { .. }
+            | CfgValueKind::DigitalAnalogFlow { .. }
     ) || kind
         .operands()
         .into_iter()

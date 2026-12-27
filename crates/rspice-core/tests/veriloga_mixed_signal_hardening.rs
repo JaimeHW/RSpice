@@ -3489,6 +3489,57 @@ fn a_monitor_prints_time_zero_once_as_icarus_prints_it() {
     );
 }
 
+#[test]
+fn analog_monitor_and_strobe_read_settled_values_across_a_checkpoint() {
+    let model = ModelFile::new(
+        "analog_observers",
+        r#"`timescale 1ns/1ps
+module sampled(a);
+  input a; electrical a;
+  real held=0;
+  analog @(timer(200p,250p)) held=1;
+  initial $monitor("M %g %0d", held, V(a)>0.5);
+  always @(held) $strobe("S %g", held);
+endmodule"#,
+    );
+    let deck = Netlist::parse(&format!(
+        "* deferred mixed arguments\n.va \"{}\" sampled\nX1 a sampled\nV1 a 0 PWL(0 0 300p 0 350p 1)\n.end\n",
+        model.deck_path()
+    )).unwrap();
+    let output = std::sync::Arc::new(rspice_core::config::HdlOutputCollector::new());
+    let mut config = SimulationConfig::default();
+    config.hdl.output = Some(output.clone());
+    let engine = Engine::new(config);
+    let (stop, step) = (0.8e-9, 75e-12);
+    let (_, saved) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &deck,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[0.2e-9],
+            &NoAbort,
+        )
+        .unwrap();
+    // Repeated equal assignments strobe, but only a changed argument
+    // prints the monitor. The ramp changes it without a digital event.
+    assert_eq!(
+        printed_lines(&output.take()),
+        ["M 0 0", "S 1", "M 1 0", "M 1 1", "S 1", "S 1"]
+    );
+    let checkpoint = TransientCheckpoint::from_bytes(
+        &saved[0]
+            .checkpoint
+            .to_bytes(TransientCheckpointEncoding::Packed)
+            .unwrap(),
+    )
+    .unwrap();
+    engine
+        .run_tran_resume_with_abort(&deck, &checkpoint, stop, step, &NoAbort)
+        .unwrap();
+    assert_eq!(printed_lines(&output.take()), ["M 1 1", "S 1", "S 1"]);
+}
+
 /// A register stepped at 5 ns and back at 10 ns, monitored.
 const MONITORED_STEP: &str = "`timescale 1ns/1ns
 module step(q);

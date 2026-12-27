@@ -176,6 +176,16 @@ impl StandaloneExecution {
         Ok(changed)
     }
 
+    pub(super) fn observe_endpoint(
+        &mut self,
+        host: &MixedSignalHost,
+    ) -> Result<(), MixedSignalError> {
+        self.coordinator.observe_analog_endpoint(
+            self.cursor.as_ref().expect("validated standalone trial"),
+            std::slice::from_ref(host),
+        )
+    }
+
     pub(super) fn commit(&mut self) {
         self.coordinator
             .commit_trial(self.cursor.take().expect("validated standalone trial"));

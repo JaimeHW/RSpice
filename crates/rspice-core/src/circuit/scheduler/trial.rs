@@ -762,6 +762,15 @@ impl Trial<'_> {
         Ok(action)
     }
 
+    fn observe_analog_endpoint(&mut self) -> Result<(), SimulationError> {
+        if let (Some(coordinator), Some(cursor)) = (&mut self.coordinator, &self.cursor) {
+            coordinator
+                .observe_analog_endpoint(cursor, &self.hosts)
+                .map_err(shared_error)?;
+        }
+        Ok(())
+    }
+
     /// Validate every lane and reserve this candidate.
     ///
     /// Validate-all-then-commit: nothing here promotes anything, so a later
@@ -776,6 +785,7 @@ impl Trial<'_> {
                 self.kind.describe()
             )));
         }
+        self.observe_analog_endpoint()?;
         let Self {
             circuit,
             coordinator,
@@ -835,6 +845,7 @@ impl Trial<'_> {
             let host = &self.hosts[index];
             named(host, host.validate_equilibrium())?;
         }
+        self.observe_analog_endpoint()?;
         for index in self.participants.iter() {
             self.hosts[index].apply_equilibrium();
         }
