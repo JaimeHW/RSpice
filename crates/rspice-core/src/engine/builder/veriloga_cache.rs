@@ -630,7 +630,8 @@ use super::*;
 // Version 221 separates internal slots and updates packed expressions, timers
 // and small-signal derivatives.
 // Version 222 retains static block initializers and cancelling alias tangents.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 222;
+// Version 223 rebuilds procedural scopes and declaration prologues.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 223;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

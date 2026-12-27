@@ -231,7 +231,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 27;
 /// Version 88 reuses normalized Boolean operands in the shared CFG lowering.
 /// Version 89 rebuilds guarded mixed partials and differential readbacks.
 /// Version 90 retains weak slopes between opposing uses of one value.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 90;
+/// Version 91 retains local parameter order and per-call initialization.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 91;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
