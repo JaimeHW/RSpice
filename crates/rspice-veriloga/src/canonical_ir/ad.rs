@@ -2207,7 +2207,7 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let Some(d_right) = d_right else {
                     return d_left.map(|d_left| self.push_binary(CfgBinaryOp::Div, d_left, right));
                 };
-                let (scale, quotient) = crate::derivative_rules::quotient_factors(
+                let (scale, quotient, weight) = crate::derivative_rules::quotient_factors(
                     left,
                     right,
                     None,
@@ -2221,15 +2221,14 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let negative = self.push_unary(CfgUnaryOp::Neg, quotient);
                 let mut terms = Vec::with_capacity(2);
                 if let Some(d_left) = d_left {
-                    terms.push((d_left, self.one));
+                    terms.push((d_left, weight.unwrap_or(self.one)));
                 }
                 terms.push((negative, d_right));
+                let divisor =
+                    weight.map_or(right, |w| self.push_binary(CfgBinaryOp::Mul, right, w));
                 Some(self.push(
                     CfgValueType::Real,
-                    CfgValueKind::SumProductsDiv {
-                        terms,
-                        divisor: right,
-                    },
+                    CfgValueKind::SumProductsDiv { terms, divisor },
                 ))
             }
             CfgBinaryOp::Pow => {
@@ -3869,7 +3868,7 @@ impl<'a> AdBuilder<'a> {
                 let Some(d_right) = d_right else {
                     return d_left.map(|d_left| self.lane_scalar(CfgBinaryOp::Div, d_left, right));
                 };
-                let (scale, quotient) = crate::derivative_rules::quotient_factors(
+                let (scale, quotient, weight) = crate::derivative_rules::quotient_factors(
                     left,
                     right,
                     self.lazy_select.then_some(result),
@@ -3883,10 +3882,12 @@ impl<'a> AdBuilder<'a> {
                 let negative = self.push_unary(CfgUnaryOp::Neg, quotient);
                 let mut terms = Vec::with_capacity(2);
                 if let Some(d_left) = d_left {
-                    terms.push((d_left, self.one));
+                    terms.push((d_left, weight.unwrap_or(self.one)));
                 }
                 terms.push((d_right, negative));
-                self.sum_products_div(terms, right, target)
+                let divisor =
+                    weight.map_or(right, |w| self.push_binary(CfgBinaryOp::Mul, right, w));
+                self.sum_products_div(terms, divisor, target)
             }
             // d(a^b) = b*a^(b-1)*da + a^b*ln(a)*db. Written as two terms so a
             // constant exponent — which is almost all of them — costs one power

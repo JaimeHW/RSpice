@@ -843,6 +843,23 @@ fn products_of_tangents_retain_static_linear_and_higher_frequency_terms() {
 }
 
 #[test]
+fn subnormal_bias_slope_keeps_both_terms_of_the_ac_cross_product() {
+    for (func, curvature) in [("sqrt(x)", -0.25), ("pow(x,0.5)", -0.25), ("atan(x)", -0.5)] {
+        for slope in [1.0, 1e100] {
+            let body =
+                format!("x=1+1e-310*V(a,b)+ddt({slope:e}*V(a,b)); I(a,b)<+ddx({func},V(a,b));");
+            let y = Fixture::two_terminal(&body).measured(&[1. / TAU])[0][&(0, 0)];
+            // f''(1) * (a + j b)^2. Compare components independently so
+            // the large real part cannot hide a lost a*b product.
+            let re = -curvature * slope * slope;
+            let im = curvature * 2. * 1e-310 * slope;
+            assert!((y.re / re - 1.).abs() < 2e-12, "{body} returned {y}");
+            assert!((y.im / im - 1.).abs() < 2e-12, "{body} returned {y}");
+        }
+    }
+}
+
+#[test]
 fn tanh_balancing_scale_is_frozen_at_bias_in_each_derivative() {
     for (drive, gain, offset, delay) in [
         ("V(a,b)", 1., 0., 0.),

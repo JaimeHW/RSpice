@@ -633,7 +633,7 @@ impl MirEquationLowerer<'_, '_> {
         let mut algebra = Algebra::default();
         let a = algebra.leaf(self, left, &[])?;
         let b = algebra.leaf(self, right, &[])?;
-        let (scale, quotient) =
+        let (scale, quotient, _) =
             crate::derivative_rules::quotient_factors(a, b, None, false, |op| {
                 crate::ir::autodiff::factor_op(&mut algebra.arena, op)
             });

@@ -1055,13 +1055,14 @@ pub(crate) fn exp_factors<T: Copy>(x: T, mut emit: impl FnMut(Factor<T>) -> T) -
 /// 768 exponent bits from dr into l before division when the quotient is
 /// subnormal. A still smaller quotient cannot give a representable contribution
 /// after the final division by r. Normal quotients retain their rounding.
+/// The third result optionally weights both dl and the final divisor.
 pub(crate) fn quotient_factors<T: Copy>(
     left: T,
     right: T,
     cached: Option<T>,
     tangent_numerator: bool,
     mut emit: impl FnMut(Factor<T>) -> T,
-) -> (T, T) {
+) -> (T, T, Option<T>) {
     use Factor::*;
     let min = emit(Constant(f64::MIN_POSITIVE));
     let (magnitude, bound) = if let Some(q) = cached {
@@ -1087,7 +1088,22 @@ pub(crate) fn quotient_factors<T: Copy>(
     } else {
         bound
     };
-    let tiny = emit(Lt(magnitude, cutoff));
+    // A dynamic numerator can be subnormal at bias and large at AC.
+    // Shifting its two factors in opposite directions can discard dr(0)
+    // or overflow l(s). When r*r fits, keep both products in the fused
+    // (dl*r - l*dr)/(r*r) operation instead. Since l is nonzero here,
+    // a subnormal quotient already implies |r| >= 2^-52.
+    let (tiny, fused) = if tangent_numerator {
+        let limit = emit(Constant(f64::from_bits((1023 + 511) << 52)));
+        let denominator = emit(Abs(right));
+        let large = emit(Lt(limit, denominator));
+        let zero = emit(Constant(0.));
+        let shift = emit(Select(large, cutoff, zero));
+        let fuse = emit(Select(large, zero, cutoff));
+        (emit(Lt(magnitude, shift)), Some(emit(Lt(magnitude, fuse))))
+    } else {
+        (emit(Lt(magnitude, cutoff)), None)
+    };
     let up = emit(Constant(f64::from_bits((1023 + 768) << 52)));
     let down = emit(Constant(f64::from_bits((1023 - 768) << 52)));
     let one = emit(Constant(1.0));
@@ -1097,13 +1113,16 @@ pub(crate) fn quotient_factors<T: Copy>(
     let scaled = emit(Div(numerator, right));
     // Rust can inline the one-use correction into the tiny arm. Eager
     // back ends instead emit only the scaled quotient, with no extra divide.
-    (
-        inverse,
-        match cached {
-            Some(q) => emit(Select(tiny, scaled, q)),
-            None => scaled,
-        },
-    )
+    let quotient = match cached {
+        Some(q) => emit(Select(tiny, scaled, q)),
+        None => scaled,
+    };
+    if let Some(fused) = fused {
+        let weight = emit(Select(fused, right, one));
+        (inverse, emit(Select(fused, left, quotient)), Some(weight))
+    } else {
+        (inverse, quotient, None)
+    }
 }
 
 /// Split a^r where r is the exponent of the base term (usually b-1).

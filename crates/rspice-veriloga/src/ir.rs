@@ -5831,7 +5831,7 @@ pub mod autodiff {
                         if matches!(arena.node(dr), Node::Const(0.0)) {
                             return binary!(BinaryOp::Div, dl, right);
                         }
-                        let (scale, quotient) = crate::derivative_rules::quotient_factors(
+                        let (scale, quotient, weight) = crate::derivative_rules::quotient_factors(
                             left,
                             right,
                             None,
@@ -5840,8 +5840,14 @@ pub mod autodiff {
                         );
                         let dr = binary!(BinaryOp::Mul, dr, scale);
                         let negative = arena.push(Node::Unary(IrUnaryOp::Neg, quotient));
-                        let one = constant!(1.0);
-                        arena.push_call(IrFunction::SumProductsDiv, &[dl, one, negative, dr, right])
+                        let (factor, divisor) = match weight {
+                            Some(w) => (w, binary!(BinaryOp::Mul, right, w)),
+                            None => (constant!(1.0), right),
+                        };
+                        arena.push_call(
+                            IrFunction::SumProductsDiv,
+                            &[dl, factor, negative, dr, divisor],
+                        )
                     }
                     BinaryOp::Pow => {
                         // d(u^v) =

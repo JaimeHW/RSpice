@@ -149,6 +149,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "aux=1+ddt(V(x)); I(y)<+ddx(ddx(sqrt(aux),V(x)),V(x));",
         ),
         (
+            "sqrt_subnormal",
+            "aux=1+1e-310*V(x)+ddt(1e100*V(x)); I(y)<+ddx(sqrt(aux),V(x));",
+        ),
+        (
             "atan_dynamic",
             "aux=1+ddt(V(x)); I(y)<+ddx(ddx(atan(aux),V(x)),V(x));",
         ),
