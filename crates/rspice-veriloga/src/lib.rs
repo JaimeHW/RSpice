@@ -740,6 +740,29 @@ impl VerilogACompiler {
             .map_err(CompileError::preprocess)
     }
 
+    /// Prepare an ordered testbench without rereading its already loaded
+    /// roots. Each name selects its own keyword region. Macros and timing
+    /// directives survive file boundaries within this compilation unit.
+    pub fn prepare_testbench_roots(
+        &self,
+        sources: &[(std::path::PathBuf, String)],
+        language: ast::SourceLanguage,
+        provider: Option<&dyn preprocessor::SourceProvider>,
+    ) -> CompileResult<TestbenchUnit<'_>> {
+        let expanded = self
+            .configured_preprocessor()
+            .preprocess_testbench_roots(
+                sources,
+                language,
+                provider.unwrap_or(&preprocessor::FileSystemSourceProvider),
+            )
+            .map_err(CompileError::preprocess)?;
+        Ok(TestbenchUnit {
+            compiler: self,
+            expanded,
+        })
+    }
+
     /// Build a preprocessor configured from the compiler options.
     fn configured_preprocessor(&self) -> Preprocessor {
         let mut pp = Preprocessor::new();

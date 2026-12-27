@@ -1054,7 +1054,18 @@ impl Preprocessor {
         }
 
         self.record_dependency(provider, &document)?;
+        self.preprocess_named_source(provider, logical_path, &document.source, include_depth)
+    }
 
+    /// Standalone roots already belong to the caller. Borrow their text while
+    /// sharing the same file boundaries and source maps as provider documents.
+    fn preprocess_named_source(
+        &mut self,
+        provider: &dyn SourceProvider,
+        logical_path: PathBuf,
+        source: &str,
+        include_depth: usize,
+    ) -> Result<PreprocessedSource, PreprocessorError> {
         // Providers search the including file's directory first. Visiting a
         // header must never add its directory to a sibling's search path.
         self.include_stack.insert(logical_path.clone());
@@ -1075,8 +1086,7 @@ impl Preprocessor {
             self.keyword_stack.push(KeywordSet::SystemVerilog2017);
         }
         self.keyword_floor = self.keyword_stack.len();
-        let result =
-            self.preprocess_source_with_provider(&document.source, provider, include_depth);
+        let result = self.preprocess_source_with_provider(source, provider, include_depth);
         let after = self.keyword_set();
         self.keyword_stack.truncate(depth);
         self.keyword_floor = floor;
@@ -1086,14 +1096,14 @@ impl Preprocessor {
             if error.column.is_none()
                 && error.line > 0
                 && error.file.as_ref() == Some(&logical_path)
-                && let Some(text) = document.source.lines().nth(error.line - 1)
+                && let Some(text) = source.lines().nth(error.line - 1)
             {
                 error.column = Some(error_column(&error.message, text));
             }
             error
         })?;
-        let shown = display_path(&logical_path);
         if wrapped && before != KeywordSet::SystemVerilog2017 {
+            let shown = display_path(&logical_path);
             let length = result.source.len();
             result.prepend_source(
                 &keyword_marker(
@@ -1108,6 +1118,7 @@ impl Preprocessor {
             }
         }
         if after != before {
+            let shown = display_path(&logical_path);
             let line = result
                 .segments
                 .last()
@@ -1214,6 +1225,59 @@ impl Preprocessor {
             1,
         );
         Ok(result)
+    }
+
+    /// The testbench host has already read and admitted each root. Its
+    /// ordered search path covers top-level includes, as for a string input.
+    pub(crate) fn preprocess_testbench_roots(
+        mut self,
+        sources: &[(PathBuf, String)],
+        language: crate::ast::SourceLanguage,
+        provider: &dyn SourceProvider,
+    ) -> Result<PreprocessedSource, PreprocessorError> {
+        use crate::keyword_sets::KeywordSet;
+        let mut unit = PreprocessedSource::default();
+        if language != crate::ast::SourceLanguage::VerilogAms {
+            // A 1364 keyword region inside standalone SV selects plain
+            // Verilog, just as it would inside a named .sv testbench.
+            self.keyword_stack.push(KeywordSet::Verilog2005);
+            if language == crate::ast::SourceLanguage::SystemVerilog {
+                self.keyword_stack.push(KeywordSet::SystemVerilog2017);
+            }
+        }
+        let mut seen = HashMap::new();
+        for (path, text) in sources {
+            provider.checkpoint()?;
+            if sources.len() > 1
+                && let Some(previous) = seen.insert(path, text)
+                && previous != text
+            {
+                return Err(PreprocessorError::new(
+                    "Conflicting contents for the same testbench root",
+                    Some(path.clone()),
+                    0,
+                ));
+            }
+            let expanded = self.preprocess_named_source(provider, path.clone(), text, 0)?;
+            if unit.source.is_empty() {
+                unit = expanded;
+            } else {
+                unit.append(expanded);
+            }
+            // Charge repeated occurrences and macro expansion across the
+            // whole unit, even if each individual file fits.
+            self.ensure_expanded_size(&unit.source, provider)?;
+        }
+        if !self.keyword_stack.is_empty()
+            && let Some((first, _)) = sources.first()
+        {
+            unit.prepend_source(
+                &keyword_marker(self.keyword_set(), "the standalone testbench"),
+                first,
+                1,
+            );
+        }
+        Ok(unit)
     }
 
     /// [`Self::preprocess_source`], keeping each expanded line's origin.
@@ -2208,8 +2272,11 @@ impl Preprocessor {
         // Resolve through the caller-selected provider. There is deliberately
         // no file-system fallback here: virtual compilation must remain sealed
         // to its exact source bundle.
+        // Depth zero is the standalone unit. Naming one of its roots must
+        // not give its parent priority over -I or preceding source roots.
+        let relative_to = self.current_file.as_deref().filter(|_| include_depth != 0);
         if let Some(document) =
-            provider.resolve_include(self.current_file.as_deref(), &self.include_paths, filename)?
+            provider.resolve_include(relative_to, &self.include_paths, filename)?
         {
             if let Some(including_path) = self.current_file.clone() {
                 self.include_graph.push(PreprocessedInclude {
@@ -2247,7 +2314,10 @@ impl Preprocessor {
         let mut chain = Vec::new();
         let mut searched = Vec::new();
         if let Some(mut current) = self.current_file.as_deref() {
-            if let Some(parent) = current.parent().filter(|path| !path.as_os_str().is_empty()) {
+            if let Some(parent) = relative_to
+                .and_then(Path::parent)
+                .filter(|path| !path.as_os_str().is_empty())
+            {
                 searched.push(display_path(parent));
             }
             chain.push(display_path(current));

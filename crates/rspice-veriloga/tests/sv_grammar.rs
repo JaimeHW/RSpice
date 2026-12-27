@@ -2,6 +2,7 @@
 //! `` `begin_keywords `` selects (IEEE 1800-2017 section 22.14), packages and
 //! imports (clause 26), and real nettypes (section 6.6.7).
 
+use rspice_veriloga::ast::SourceLanguage::{SystemVerilog, Verilog2005};
 use rspice_veriloga::canonical_ir::digital::DigitalRealResolution;
 use rspice_veriloga::{
     CompilerOptions, NoPipelineControl, PreparedRuntimeSource, ProviderCompileError,
@@ -11,6 +12,84 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn loaded_testbench_roots_keep_order_locations_and_keyword_boundaries() {
+    let compiler = compiler();
+    let roots = [
+        (
+            "defs.SV".into(),
+            "`define FACTOR 1.5\npackage p; localparam real K = `FACTOR; endpackage".into(),
+        ),
+        (
+            "classic.v".into(),
+            "module classic; reg logic; initial logic=0; endmodule".into(),
+        ),
+        (
+            "top.sv".into(),
+            "`timescale 1ns/1ps\nmodule top; import p::*;\n initial $display(K); endmodule".into(),
+        ),
+    ];
+    let unit = compiler
+        .prepare_testbench_roots(&roots, Verilog2005, None)
+        .unwrap();
+    let (declared, _) = unit.declared_modules().unwrap();
+    assert_eq!(declared, ["classic", "top"]);
+    unit.compile(Some("top")).unwrap();
+    unit.compile(Some("classic")).unwrap();
+    for (needle, file, line) in [("package p", 0, 2), ("reg logic", 1, 1), ("$display", 2, 3)] {
+        assert_eq!(
+            unit.origin(unit.source().find(needle).unwrap()),
+            Some((roots[file].0.as_path(), line))
+        );
+    }
+    // Reusing the same compiler with a different root mode must not reuse
+    // the earlier package interpretation or leak macros between units.
+    let mut renamed = roots.clone();
+    renamed[0].0 = "defs.v".into();
+    assert!(
+        compiler
+            .prepare_testbench_roots(&renamed, Verilog2005, None)
+            .unwrap()
+            .compile(Some("top"))
+            .is_err()
+    );
+    let explicit = [renamed[0].clone(), renamed[2].clone()];
+    compiler
+        .prepare_testbench_roots(&explicit, SystemVerilog, None)
+        .unwrap()
+        .compile(Some("top"))
+        .unwrap();
+    let again = compiler
+        .prepare_testbench_roots(&roots, Verilog2005, None)
+        .unwrap();
+    assert_eq!(unit.source(), again.source());
+}
+
+#[test]
+fn repeated_testbench_roots_expand_in_place_and_reject_conflicting_text() {
+    let compiler = compiler();
+    let flags = (
+        PathBuf::from("flags.sv"),
+        String::from("`ifdef SEEN\n`define TWICE 1\n`else\n`define SEEN\n`endif"),
+    );
+    let mut roots = [
+        flags.clone(),
+        flags,
+        (
+            "top.sv".into(),
+            "module top; initial $display(`TWICE); endmodule".into(),
+        ),
+    ];
+    let unit = compiler
+        .prepare_testbench_roots(&roots, Verilog2005, None)
+        .unwrap();
+    assert!(unit.source().contains("$display(1)"));
+    roots[1].1.clear();
+    assert!(
+        matches!(compiler.prepare_testbench_roots(&roots, Verilog2005, None), Err(rspice_veriloga::CompileError::Preprocess(e)) if e.message.contains("Conflicting contents"))
+    );
+}
 
 /// A directory of source files, removed afterwards.
 struct Sources(PathBuf);
