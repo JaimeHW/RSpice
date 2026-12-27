@@ -394,22 +394,19 @@ impl JilesAthertonInductor {
 
     /// Create a new Jiles-Atherton inductor
     pub fn new(name: String, node_pos: NodeId, node_neg: NodeId) -> Self {
-        let params = JilesAthertonParams::default();
-        let l_eff = params.base_inductance() * 1000.0; // Initial high permeability
-
-        Self {
+        let mut device = Self {
             name,
             node_pos,
             node_neg,
             branch_index: None,
-            params,
+            params: JilesAthertonParams::default(),
             state: JaState::default(),
             accepted_ja: JaState::default(),
             current: 0.0,
             current_prev: 0.0,
             flux_linkage: 0.0,
             voltage_prev: 0.0,
-            l_eff,
+            l_eff: 0.0,
             xyce_mag_update: 0.0,
             xyce_reported_magnetization: 0.0,
             xyce_old_branch_current_sum: 0.0,
@@ -425,13 +422,24 @@ impl JilesAthertonInductor {
             xyce_level1_rate: 0.0,
             xyce_level1_dmdt: 0.0,
             xyce_level1_p: 0.0,
+        };
+        device.l_eff = device.effective_inductance();
+        device
+    }
+
+    fn initial_companion_inductance(&self) -> Value {
+        if self.is_xyce_core() {
+            // Xyce initializes its separate constitutive equations on load.
+            self.params.base_inductance() * 1000.0
+        } else {
+            self.effective_inductance()
         }
     }
 
     /// Create with specific parameters
     pub fn with_params(mut self, params: JilesAthertonParams) -> Self {
-        self.l_eff = params.base_inductance() * 1000.0;
         self.params = params;
+        self.l_eff = self.initial_companion_inductance();
         self
     }
 
@@ -503,6 +511,9 @@ impl JilesAthertonInductor {
         self.state.b_prev = self.state.b;
         self.flux_linkage = self.state.b * self.params.area * self.params.n_turns;
         self.accepted_ja.clone_from(&self.state);
+        if !self.is_xyce_core() {
+            self.l_eff = self.effective_inductance();
+        }
     }
 
     /// Accept the standalone magnetic endpoint evaluated by `update`.
@@ -2454,7 +2465,7 @@ impl JilesAthertonInductor {
         self.current_prev = 0.0;
         self.flux_linkage = 0.0;
         self.voltage_prev = 0.0;
-        self.l_eff = self.params.base_inductance() * 1000.0;
+        self.l_eff = self.initial_companion_inductance();
         self.xyce_mag_update = 0.0;
         self.xyce_reported_magnetization = 0.0;
         self.xyce_old_branch_current_sum = 0.0;
@@ -2656,7 +2667,7 @@ mod tests {
                     .try_stamp_transient(&[], dt, &mut row, &mut [])
                     .unwrap();
                 let solved = (row.rhs - voltage) / row.diagonal;
-                current += dt * (voltage + previous) / (2.0 * device.l_eff);
+                current += dt * (voltage + previous) / (2.0 * device.effective_inductance());
                 assert!((solved - current).abs() < 1e-12);
                 let flux = device.flux_linkage();
                 device.step(&[voltage, solved], dt);
@@ -2701,6 +2712,27 @@ mod tests {
             assert_eq!(direct.magnetization(), retried.magnetization());
             assert_eq!(direct.current_value(), current);
         }
+    }
+
+    #[test]
+    fn first_voltage_increment_uses_the_initial_field_tangent() {
+        let mut core = JilesAthertonInductor::new("L".into(), 1, 0);
+        let first_step = |core: &mut JilesAthertonInductor| {
+            let expected = core.current_value() + 0.5e-6 / core.effective_inductance();
+            core.step(&[1.0], 1e-6);
+            assert_eq!(core.current_value(), expected);
+        };
+        first_step(&mut core);
+        let mut core =
+            JilesAthertonInductor::new("L".into(), 1, 0).with_params(JilesAthertonParams {
+                ms: 1e6,
+                ..Default::default()
+            });
+        first_step(&mut core);
+        core.set_initial_current(1.0);
+        first_step(&mut core);
+        core.reset();
+        first_step(&mut core);
     }
 
     #[test]
