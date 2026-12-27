@@ -389,7 +389,32 @@ fn read_source_file_over(
         .map(|profile| profile.preprocessor.undefines)
         .unwrap_or_default();
     let held = |logical: &str| edits.get(&logical.to_lowercase()).cloned();
-    let closure = read_disk_closure(root, &folders, &defines, &undefines, &held)?;
+    let unsaved: Vec<_> = bundle
+        .unsaved_disk_files()
+        .into_iter()
+        .filter(|(logical, _)| edits.contains_key(&logical.to_lowercase()))
+        .filter_map(|(logical, text)| {
+            Some((
+                logical.to_owned(),
+                source_text_digest(text),
+                bundle.disk_text(logical),
+                bundle.disk_path(logical)?,
+            ))
+        })
+        .collect();
+    let mut closure = read_disk_closure(root, &folders, &defines, &undefines, &held)?;
+    // A file with an unsaved edit that no include reaches any more stays
+    // held until it is saved or its edit is given up.
+    for (logical, digest, disk, path) in unsaved {
+        if !closure
+            .disk
+            .keys()
+            .any(|read| read.to_lowercase() == logical.to_lowercase())
+        {
+            let found = disk.found(digest, disk_digest(&path));
+            closure.disk.insert(logical, found);
+        }
+    }
     sources
         .replace_bundle_from_disk(id, closure.root, closure.files, closure.edges, closure.disk)
         .map_err(|error| error.to_string())
@@ -904,6 +929,56 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(project.join("main.va")).expect("the file"),
             "// newer\n"
+        );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// An include with an unsaved edit stays held when the main file stops
+    /// including it, is saved as any other, and only then goes.
+    #[test]
+    fn an_edited_include_no_longer_included_is_kept_until_it_is_saved() {
+        let (project, mut sources, id) = kept_source("left-out");
+        let bundle = sources.get_bundle(id).expect("the source");
+        let (root, include) = (
+            bundle.root().logical_path().to_owned(),
+            named(bundle, "params.inc"),
+        );
+        let edited = "`define GAIN 7\n";
+        sources
+            .replace_bundle_file_content(id, &include, edited.to_owned())
+            .expect("the edit is made");
+        sources
+            .replace_bundle_file_content(
+                id,
+                &root,
+                MAIN.replace("`include \"params.inc\"", "// `include \"params.inc\""),
+            )
+            .expect("the include is taken out");
+        for _ in 0..2 {
+            let read = read_source_files(&mut sources, Some(&project));
+            assert!(read.problems.is_empty(), "{:?}", read.problems);
+        }
+        let bundle = sources.get_bundle(id).expect("the source");
+        assert_eq!(bundle.file_content(&include), Some(edited));
+        assert!(
+            bundle
+                .dependencies()
+                .iter()
+                .all(|edge| edge.imported() != include),
+            "nothing includes it"
+        );
+        write_source_files(&mut sources).expect("the save writes both");
+        assert_eq!(
+            std::fs::read_to_string(project.join("params.inc")).expect("the file"),
+            edited
+        );
+        read_source_files(&mut sources, Some(&project));
+        assert!(
+            !sources
+                .get_bundle(id)
+                .expect("the source")
+                .contains_file(&include),
+            "a saved file nothing includes is held no longer"
         );
         let _ = std::fs::remove_dir_all(project);
     }
