@@ -11437,21 +11437,27 @@ impl Engine {
                         let mut had_nonfinite_solution = false;
                         let mut logged_divergence = false;
 
-                        for (i, v) in sol.iter_mut().enumerate() {
-                            if !v.is_finite() {
-                                had_nonfinite_solution = true;
-                                if !logged_divergence {
-                                    log::debug!(
-                                        "Transient: Newton divergence at t={:.3e}s, state {}: {:.3e} - reducing timestep",
-                                        step_time,
-                                        i,
-                                        *v
-                                    );
-                                    logged_divergence = true;
+                        if network_load
+                            .as_mut()
+                            .filter(|_| loads_network)
+                            .is_none_or(|load| !load.solution_is_finite(&circuit, sol))
+                        {
+                            for (i, v) in sol.iter_mut().enumerate() {
+                                if !v.is_finite() {
+                                    had_nonfinite_solution = true;
+                                    if !logged_divergence {
+                                        log::debug!(
+                                            "Transient: Newton divergence at t={:.3e}s, state {}: {:.3e} - reducing timestep",
+                                            step_time,
+                                            i,
+                                            *v
+                                        );
+                                        logged_divergence = true;
+                                    }
+                                    // Non-finite values cannot be used; fall back to prior guess.
+                                    *v = new_solution[i];
+                                    has_bad_values = true;
                                 }
-                                // Non-finite values cannot be used; fall back to prior guess.
-                                *v = new_solution[i];
-                                has_bad_values = true;
                             }
                         }
 

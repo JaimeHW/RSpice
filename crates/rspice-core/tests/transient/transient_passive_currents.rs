@@ -1188,6 +1188,49 @@ c1 y 0 1p
     }
 }
 
+#[test]
+fn capacitor_current_survives_a_large_bias_at_ordinary_step_gain() {
+    for (source, expected) in [
+        ("V1 in 0 PWL(0 1meg 5n 1000001 10n 1meg)\nR1 in x 1G", "V1"),
+        ("I1 0 x PWL(0 1m 5n 1.000001m 10n 1m)\nR1 x 0 1G", "I1"),
+    ] {
+        let deck = Netlist::parse(&format!("high bias\n{source}\nC1 x 0 1n\n.end")).unwrap();
+        let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+        let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+        let (lead, resistor, plate) = (current(expected), current("R1"), current("C1"));
+        assert!(plate.iter().any(|&i| i > 9e-10));
+        for (i, &t) in result.time.iter().enumerate() {
+            let amps = if expected == "V1" {
+                resistor[i]
+            } else {
+                lead[i] - resistor[i]
+            };
+            assert!(
+                (amps - plate[i]).abs() < 1e-17,
+                "t={t}: {} vs {amps}",
+                plate[i]
+            );
+        }
+    }
+}
+
+#[test]
+fn independently_agreeing_meters_resolve_a_weak_series_current() {
+    let deck = Netlist::parse(
+        "reversed meters\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC3 y 0 2f\n\
+         VB b y 0\nC2 b a 1m\nVA x a 0\nC1 in x 1f\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+    let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+    let (left, right, plate) = (current("VA"), current("VB"), current("C2"));
+    assert!(left.iter().any(|&i| i > 1e-7));
+    for (i, &t) in result.time.iter().enumerate() {
+        assert!((left[i] - right[i]).abs() < 1e-12, "t={t}: {}", right[i]);
+        assert!((left[i] + plate[i]).abs() < 1e-12, "t={t}: {}", plate[i]);
+    }
+}
+
 /// With a nonzero bias the first voltage correction is small relative to
 /// the nodes, though the series current was still off by one eighth. The
 /// outer plates give a series capacitance of 2/3 aF to displayed precision.

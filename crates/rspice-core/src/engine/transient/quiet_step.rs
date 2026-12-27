@@ -502,7 +502,7 @@ impl QuietSteps {
                 return Ok(Attempt::NotQuiet);
             }
             Engine::add_iterate(solved, candidate);
-            if solved.iter().any(|value| !value.is_finite()) {
+            if !load.solution_is_finite(circuit, solved) {
                 return Ok(Attempt::NotQuiet);
             }
             // Neither a linear step's one solve nor the balance below shows

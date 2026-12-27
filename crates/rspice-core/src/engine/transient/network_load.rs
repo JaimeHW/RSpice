@@ -324,6 +324,7 @@ pub(super) struct NetworkLoad {
     /// Step gain at which a volt's rounding on the largest capacitor
     /// reaches a fraction of the current tolerance.
     min_recovery_gain: Value,
+    high_bias: bool,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
     /// Where the currents of the switches, the diodes and the transistors and
@@ -764,6 +765,7 @@ impl NetworkLoad {
             channels,
             first_switch,
             passive,
+            high_bias: false,
             min_recovery_gain: engine.current_abstol()
                 / (32.0 * Value::EPSILON)
                 / capacitors
@@ -833,6 +835,7 @@ impl NetworkLoad {
         self.residual_formed = false;
         self.factors.refused = false;
         self.factors.awaits_first = true;
+        self.high_bias = false;
         (self.coeff, self.dt, self.time) = (*coeff, dt, time);
 
         let num_nodes = circuit.num_nodes();
@@ -874,13 +877,33 @@ impl NetworkLoad {
         }
     }
 
+    /// Fold the bias check into the usual non-finite guard. A capacitor
+    /// well resolved around a volt can lose an entire current on a high
+    /// common-mode voltage. A value below this bound is also finite.
+    pub(super) fn solution_is_finite(&mut self, circuit: &CircuitData, x: &[Value]) -> bool {
+        if self.passive.is_some()
+            && !self.high_bias
+            && self.min_recovery_gain.is_finite()
+            && let Some(gain) = self.base_gain
+            && gain.abs() < self.min_recovery_gain
+        {
+            let limit = self.min_recovery_gain / gain.abs();
+            let (voltages, currents) = x.split_at(circuit.num_nodes());
+            if voltages.iter().all(|v| v.abs() < limit) {
+                return currents.iter().all(|i| i.is_finite());
+            }
+            self.high_bias = true;
+        }
+        x.iter().all(|v| v.is_finite())
+    }
+
     /// The load holds the sources on the incoming side of an event,
     /// just as it does for an ordinary step.
     pub(super) fn checks_capacitor_currents(&self) -> bool {
         self.passive.is_some()
             && self
                 .base_gain
-                .is_some_and(|gain| gain.abs() >= self.min_recovery_gain)
+                .is_some_and(|gain| self.high_bias || gain.abs() >= self.min_recovery_gain)
     }
 
     /// A capacitor's voltage change can round away while each other
@@ -912,7 +935,8 @@ impl NetworkLoad {
                 (a, b) == (p, n) || (a, b) == (n, p)
             };
             let r = &circuit.resistors;
-            let estimate = |node: usize| {
+            let mut parallel_plates = false;
+            let mut estimate = |node: usize| {
                 let row = node.checked_sub(1)?;
                 let (mut sum, mut tail) = (0.0, 0.0);
                 let mut gross = 0.0;
@@ -938,6 +962,7 @@ impl NetworkLoad {
                             {
                                 return None;
                             }
+                            parallel_plates = true;
                             total += caps.capacitances[other];
                             continue;
                         }
@@ -977,20 +1002,51 @@ impl NetworkLoad {
                 };
                 let difference = (amps - current).abs();
                 let uncertainty = 8.0 * Value::EPSILON * gross * share;
+                // Even the tightest nonempty linear row certificate
+                // admits a little more than the final voltage rounding.
+                let bound = rspice_matrix::certified_backward_error(1) / Value::EPSILON;
                 (total.is_finite()
                     && gross > 0.0
                     && difference > uncertainty
                     && uncertainty < 0.01 * resolution
-                    && difference <= 16.0 * resolution)
-                    .then_some((uncertainty, node, lead, total))
+                    && difference <= bound * resolution)
+                    .then_some((uncertainty, node, lead, total, difference))
             };
-            if let Some((_, node, lead, total)) = [p, n]
-                .into_iter()
-                .filter_map(estimate)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-            {
+            let best = if p == 0 || n == 0 {
+                // A grounded plate has only one usable row.
+                estimate(p.max(n)).filter(|e| e.4 <= 16.0 * resolution)
+            } else {
+                let estimates = [estimate(p), estimate(n)];
+                // Beyond the final rounding, require two independent leads
+                // that agree within their own rounding and the tightest
+                // per-row solve certificate, as with a pair of meters.
+                let agree = match estimates {
+                    [Some((u, _, a, _, _)), Some((v, _, b, _, _))] => {
+                        let error =
+                            rspice_matrix::certified_backward_error(1) * (a.abs() + b.abs());
+                        (a + b).abs() <= u + v + error
+                    }
+                    _ => false,
+                };
+                estimates
+                    .into_iter()
+                    .flatten()
+                    .filter(|e| agree || e.4 <= 16.0 * resolution)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+            };
+            if let Some((_, node, lead, total, _)) = best {
                 // The companion has slope geq. Adjust the stored drop
                 // without changing either published terminal voltage.
+                let mut save = |k: usize, amps: Value, g: Value| {
+                    let voltage = caps.v_prev[k] + (amps - caps.i_prev[k]) / g;
+                    if voltage.is_finite() {
+                        recovered.push((k, voltage, amps));
+                    }
+                };
+                if !parallel_plates {
+                    save(index, if node == p { lead } else { -lead }, geq);
+                    continue;
+                }
                 for &term in self.terms.row(node - 1).iter().rev() {
                     let Some(k) = ((term & !LEAVES) as usize).checked_sub(r.len()) else {
                         break;
@@ -999,10 +1055,7 @@ impl NetworkLoad {
                         let c = caps.capacitances[k];
                         let amps = -negated_where_marked(lead * (c / total), term);
                         let g = self.coeff.capacitor_geq(c, self.dt);
-                        let voltage = caps.v_prev[k] + (amps - caps.i_prev[k]) / g;
-                        if voltage.is_finite() {
-                            recovered.push((k, voltage, amps));
-                        }
+                        save(k, amps, g);
                     }
                 }
             }
