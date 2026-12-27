@@ -13229,6 +13229,9 @@ impl Engine {
                     && xyce_lte_restart_first_step
                     && !xyce_iteration_error_control
                     && locked_grid.is_none()
+                    // A time-varying noise injection can share a driven KCL row.
+                    && transient_noise.is_none()
+                    && circuit.transient_device_noise().is_none()
                     && let Some(endpoint) = self.discrete_edge_predictor(
                         &circuit,
                         &matrix,
