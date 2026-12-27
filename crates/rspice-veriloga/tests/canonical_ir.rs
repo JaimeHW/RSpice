@@ -322,6 +322,7 @@ endmodule
             }))],
             span: Span::dummy(),
         })],
+        keys: None,
         assignment_pattern: true,
         span: Span::dummy(),
     }));
