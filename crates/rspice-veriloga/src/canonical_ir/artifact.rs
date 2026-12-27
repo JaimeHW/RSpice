@@ -194,6 +194,41 @@ impl CanonicalIrArtifact {
         self
     }
 
+    /// Rebind diagnostic origins after a cache loader has checked the same
+    /// source bytes in a different tree. Never reseal an invalid payload.
+    pub fn relocate_digital_sources(
+        &mut self,
+        mut relocated: impl FnMut(&str) -> Option<SmolStr>,
+    ) -> IrValidationResult {
+        self.validate()?;
+        let plan = &mut self.digital;
+        for site in plan
+            .signals
+            .iter_mut()
+            .filter_map(|s| s.origin.as_mut())
+            .chain(plan.processes.iter_mut().filter_map(|p| p.origin.as_mut()))
+            .chain(
+                plan.system_calls
+                    .iter_mut()
+                    .filter_map(|c| c.origin.as_mut()),
+            )
+            .chain(
+                plan.delays
+                    .checks
+                    .iter_mut()
+                    .filter_map(|c| c.origin.as_mut()),
+            )
+            .chain(self.hir.discrete_reads.iter_mut().map(|r| &mut r.origin))
+        {
+            if let Some(file) = relocated(&site.file) {
+                site.file = file;
+            }
+        }
+        plan.content_identity = plan.compute_identity()?;
+        self.digital_identity = plan.content_identity;
+        Ok(())
+    }
+
     pub fn with_connection_source(mut self, source: &str) -> Self {
         self.connection_identity = *blake3::hash(source.as_bytes()).as_bytes();
         self.connections = CanonicalConnectionContext::Source(source.into());

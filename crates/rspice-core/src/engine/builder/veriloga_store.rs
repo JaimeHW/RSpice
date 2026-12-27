@@ -613,6 +613,8 @@ fn file_declared_in(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct StoredSourceFile {
     pub(super) name: String,
+    /// Path as it appears in a located plan, for relocation on a disk hit.
+    pub(super) origin: Option<String>,
     pub(super) byte_len: u64,
     pub(super) content_hash: [u8; 32],
 }

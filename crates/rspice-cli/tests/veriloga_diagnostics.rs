@@ -2,6 +2,127 @@ mod common;
 
 use std::process::Command;
 
+fn switched_deck(root: &std::path::Path, folder: &str, display_file: bool) -> std::path::PathBuf {
+    let deck = root.join(folder);
+    std::fs::create_dir(&deck).unwrap();
+    let display = if display_file {
+        "initial $display(\"%s\", `__FILE__);"
+    } else {
+        ""
+    };
+    std::fs::write(deck.join("flip.sv"), format!(
+        "`timescale 1ns/1ps\nmodule flip(output logic q=1'b0);\n always #1 q = ~q;\n{display}\nendmodule\n"
+    )).unwrap();
+    std::fs::write(deck.join("load.va"),
+        "`include \"disciplines.vams\"\nmodule load(p,n);\ninout p,n; electrical p,n;\nanalog I(p,n) <+ V(p,n)/1000;\nendmodule\n"
+    ).unwrap();
+    std::fs::write(deck.join("deck.cir"),
+        "test\n.hdl \"flip.sv\"\n.hdl \"load.va\"\nxlogic q flip\nxload n 0 load\nvdd n 0 1\n.tran 100p 6.5n\n.end\n"
+    ).unwrap();
+    deck
+}
+
+fn run_switched_deck(
+    deck: &std::path::Path,
+    cache: &std::path::Path,
+    args: &[&str],
+) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .current_dir(deck)
+        .args([
+            "--log-level",
+            "debug",
+            "run",
+            "deck.cir",
+            "--no-store",
+            "-f",
+            "json",
+            "-o",
+            "out.json",
+        ])
+        .args(args)
+        .env("RSPICE_VERILOGA_CACHE_DIR", cache)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn cache_relocation_keeps_the_current_origins_and_the_checkpoint_identity() {
+    let root = common::test_dir("sv_moved");
+    let a = switched_deck(&root, "first", false);
+    let b = switched_deck(&root, "second-tree", false);
+    let shared = root.join("shared");
+    let fresh = root.join("fresh");
+    let checkpoint = ["--checkpoint", "mid.chk", "--tran-stop", "2.3n"];
+    common::passed(&run_switched_deck(&a, &shared, &checkpoint));
+    common::passed(&run_switched_deck(&b, &fresh, &checkpoint));
+    // A moved tree must hit the same modules without retaining the previous
+    // declaration or process path. Then resume A against the cache B produced.
+    for (deck, cache, args) in [
+        (&b, &shared, &[][..]),
+        (&a, &shared, &[][..]),
+        (&a, &fresh, &["--resume", "mid.chk"][..]),
+    ] {
+        let output = run_switched_deck(deck, cache, args);
+        common::passed(&output);
+        let logs = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            logs.matches("Verilog-A cache hit (disk)").count() >= 2,
+            "{logs}"
+        );
+        let doc = common::read_json(&deck.join("out.json"));
+        let q = &doc["payload"]["hdlSources"][0];
+        assert_eq!(q["identifier"], "q");
+        for site in [&q["declaration"], &q["drivers"][0]["source"]] {
+            let path = site["file"].as_str().unwrap();
+            assert_eq!(
+                std::fs::canonicalize(path).unwrap(),
+                deck.join("flip.sv").canonicalize().unwrap()
+            );
+        }
+    }
+    let source = a.join("flip.sv");
+    let edit = std::fs::read_to_string(&source)
+        .unwrap()
+        .replace("#1", "#2");
+    std::fs::write(source, edit).unwrap();
+    let rejected = run_switched_deck(&a, &shared, &["--resume", "mid.chk"]);
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("different netlist"),
+        "{rejected:?}"
+    );
+}
+
+#[test]
+fn cache_treats_file_expansions_as_real_values() {
+    let root = common::test_dir("sv_file");
+    let a = switched_deck(&root, "first", true);
+    let b = switched_deck(&root, "second-tree", true);
+    for (deck, label, warm) in [
+        (&a, "first", false),
+        (&b, "second-tree", false),
+        (&a, "first", true),
+    ] {
+        let output = run_switched_deck(deck, &root.join("cache"), &[]);
+        common::passed(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|line| std::path::Path::new(line).ends_with(format!("{label}/flip.sv"))),
+            "{stdout}"
+        );
+        if warm {
+            let logs = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                logs.matches("Verilog-A cache hit (disk)").count() >= 2,
+                "{logs}"
+            );
+        }
+    }
+}
+
 fn fixture(name: &str) -> (common::TestDirectory, std::path::PathBuf) {
     let root = common::test_dir(name);
     std::fs::write(root.join("model.va"), "`include \"child.va\"\n").unwrap();

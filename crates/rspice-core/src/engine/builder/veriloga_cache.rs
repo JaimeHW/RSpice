@@ -631,7 +631,9 @@ use super::*;
 // and small-signal derivatives.
 // Version 222 retains static block initializers and cancelling alias tangents.
 // Version 223 rebuilds procedural scopes and declaration prologues.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 223;
+// Version 224 records digital source origins and removes absolute paths
+// from SystemVerilog keyword markers in compilation-unit identities.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 224;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
@@ -1528,7 +1530,7 @@ fn deck_source_closure(
         usize::MAX,
         &rspice_veriloga::NoPipelineControl,
     );
-    preprocessor
+    let expanded = preprocessor
         .preprocess_provider_root(&provider, path)
         .ok()?;
     let mut hash = blake3::Hasher::new();
@@ -1546,6 +1548,11 @@ fn deck_source_closure(
             &canonicalize_for_cache(&document.logical_path),
         ));
         text(&document.source);
+    }
+    // A predefined `__FILE__ can put a path in executable code. Bind the
+    // record to those exact expansions, leaving other units relocatable.
+    if preprocessor.expanded_file_name() {
+        text(&expanded);
     }
     Some((*hash.finalize().as_bytes(), provider.missing_headers()))
 }
@@ -2289,11 +2296,17 @@ fn persist_model_to_store(
     let Some((closure, _)) = deck_source_closure(source, limits) else {
         return Ok(());
     };
+    let located = !canonical_ir.digital.is_empty() || !canonical_ir.hir.discrete_reads.is_empty();
     let files = entry
         .dependencies
         .iter()
         .map(|dependency| super::veriloga_store::StoredSourceFile {
             name: stored_file_name(folder, &dependency.canonical_path),
+            origin: located.then(|| {
+                plain_path(&dependency.canonical_path)
+                    .to_string_lossy()
+                    .into_owned()
+            }),
             byte_len: dependency.file_len,
             content_hash: dependency.content_hash,
         })
@@ -2420,11 +2433,18 @@ fn load_model_from_store(
         return discard("it holds another module");
     }
     let mut dependencies = Vec::with_capacity(stored.parts.files.len());
+    let mut relocated = std::collections::HashMap::new();
     let mut dependency_bytes = 0_usize;
     for read in &stored.parts.files {
         let at = canonicalize_for_cache(&stored_file_path(folder, &read.name));
         match hash_dependency_file_with_limits(&at, dependency_bytes, limits, abort) {
             Ok((content_hash, metadata, bytes_read)) if content_hash == read.content_hash => {
+                if let Some(origin) = &read.origin {
+                    let current = plain_path(&at);
+                    if Path::new(origin) != current {
+                        relocated.insert(origin.as_str(), current.to_string_lossy().into_owned());
+                    }
+                }
                 dependency_bytes = dependency_bytes.saturating_add(bytes_read);
                 dependencies.push(VerilogADependencyFingerprint {
                     canonical_path: at,
@@ -2441,9 +2461,20 @@ fn load_model_from_store(
     if abort.is_aborted() {
         return Err(SimulationError::Aborted);
     }
-    let (model, canonical_ir) = match open_sealed_veriloga_artifact(stored.sealed) {
+    let (model, mut canonical_ir) = match open_sealed_veriloga_artifact(stored.sealed) {
         Ok(opened) => opened,
         Err(reason) => return discard(&reason),
+    };
+    let fingerprint = if relocated.is_empty() {
+        std::sync::OnceLock::from(stored.parts.fingerprint)
+    } else {
+        if let Err(errors) = canonical_ir
+            .relocate_digital_sources(|old| relocated.get(old).map(|path| path.as_str().into()))
+        {
+            return discard(&format!("invalid digital source map: {errors:?}"));
+        }
+        // Located signals and process origins contribute to the fingerprint.
+        std::sync::OnceLock::new()
     };
     let canonical_ir = match verified_runtime_artifact(&model, Some(canonical_ir)) {
         Ok(verified) => verified,
@@ -2470,7 +2501,7 @@ fn load_model_from_store(
             model: std::sync::Arc::new(model),
             canonical_ir,
             diagnostics: diagnostics.into(),
-            artifact_fingerprint: std::sync::OnceLock::from(stored.parts.fingerprint),
+            artifact_fingerprint: fingerprint,
         },
         encoded_bytes: bytes.len(),
     }))
@@ -4573,6 +4604,7 @@ endmodule
             &damaged,
             vec![super::super::veriloga_store::StoredSourceFile {
                 name: "./stamp.va".to_owned(),
+                origin: None,
                 byte_len: entry.dependencies[0].file_len,
                 content_hash: *content.as_bytes(),
             }],

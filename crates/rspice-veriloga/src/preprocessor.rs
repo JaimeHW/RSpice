@@ -680,6 +680,9 @@ fn push_str_bounded(result: &mut String, value: &str, max_bytes: usize) -> Resul
 
 /// Verilog-A Preprocessor
 pub struct Preprocessor {
+    /// A `` `__FILE__ `` expansion makes this compilation unit depend on the
+    /// spelling of its source paths, even after preprocessing.
+    expanded_file_name: std::sync::atomic::AtomicBool,
     /// Defined macros
     macros: HashMap<String, DefinedMacro>,
     /// Include search paths
@@ -724,6 +727,7 @@ impl Preprocessor {
     /// Create a new preprocessor with standard definitions
     pub fn new() -> Self {
         let mut pp = Self {
+            expanded_file_name: std::sync::atomic::AtomicBool::new(false),
             macros: HashMap::new(),
             include_paths: Vec::new(),
             string_overrides: Default::default(),
@@ -957,6 +961,7 @@ impl Preprocessor {
     }
 
     fn reset_dependency_capture(&mut self) {
+        *self.expanded_file_name.get_mut() = false;
         self.selected_spectra = Default::default();
         self.dependencies.clear();
         self.dependency_documents.clear();
@@ -1127,13 +1132,21 @@ impl Preprocessor {
             }
             error
         })?;
+        // Markers enter the digested source. Keep the full logical path on
+        // the mapped segment for diagnostics, but not in the marker's label:
+        // a deck restored from another directory must keep the same identity.
+        let label = || {
+            logical_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        };
         if wrapped && before != KeywordSet::SystemVerilog2017 {
-            let shown = display_path(&logical_path);
             let length = result.source.len();
             result.prepend_source(
                 &keyword_marker(
                     KeywordSet::SystemVerilog2017,
-                    &format!("the SystemVerilog file `{shown}`"),
+                    &format!("the SystemVerilog file `{}`", label()),
                 ),
                 &logical_path,
                 1,
@@ -1143,13 +1156,12 @@ impl Preprocessor {
             }
         }
         if after != before {
-            let shown = display_path(&logical_path);
             let line = result
                 .segments
                 .last()
                 .map_or(1, |segment| segment.source_line);
             result.push_source(
-                &keyword_marker(before, &format!("the end of `{shown}`")),
+                &keyword_marker(before, &format!("the end of `{}`", label())),
                 &logical_path,
                 line,
             );
@@ -2842,12 +2854,21 @@ impl Preprocessor {
         used_in(start..text.len())
     }
 
+    /// Whether a predefined `` `__FILE__ `` expansion embedded a path in this
+    /// compilation unit, making emitted code sensitive to source relocation.
+    pub fn expanded_file_name(&self) -> bool {
+        self.expanded_file_name
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The value of a predefined macro the source has not defined itself:
     /// IEEE 1800-2017 section 22.13 `` `__FILE__ `` (the current source file
     /// as a string literal) and `` `__LINE__ `` (the line of the use).
     fn predefined_macro(&self, name: &str, line_num: usize) -> Option<String> {
         match name {
             "__FILE__" => {
+                self.expanded_file_name
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 let path = self
                     .current_file
                     .as_deref()
@@ -3963,12 +3984,50 @@ result = `SUM(5,7);
             &bundle,
             crate::VirtualCompileLimits::default(),
         );
-        let out = Preprocessor::new()
+        let mut preprocessor = Preprocessor::new();
+        let out = preprocessor
             .preprocess_provider_root_mapped(&provider, Path::new("root.va"))
             .unwrap()
             .source;
+        assert!(preprocessor.expanded_file_name());
         assert!(out.contains("a = 1;"), "got: {out}");
         assert!(out.contains("b = \"dir/child.vams\"; c = 2;"), "got: {out}");
+    }
+
+    #[test]
+    fn keyword_markers_are_relocatable_but_keep_distinct_source_origins() {
+        let bundle = crate::VirtualSourceBundle::from_sources(
+            "unit.v",
+            [
+                (
+                    "unit.v",
+                    "`include \"a/defs.svh\"\n`include \"b/defs.svh\"\n",
+                ),
+                ("a/defs.svh", "module first; endmodule\n"),
+                ("b/defs.svh", "module second; endmodule\n"),
+            ],
+        )
+        .unwrap();
+        let provider = crate::virtual_source::VirtualBundleProvider::new(
+            &bundle,
+            crate::VirtualCompileLimits::default(),
+        );
+        let mut pp = Preprocessor::new();
+        let expanded = pp
+            .preprocess_provider_root_mapped(&provider, Path::new("unit.v"))
+            .unwrap();
+        assert!(!pp.expanded_file_name());
+        assert!(!expanded.source.contains("/defs.svh"));
+        let origins: Vec<_> = expanded
+            .segments
+            .iter()
+            .filter_map(|segment| {
+                expanded.source[segment.expanded_start..segment.expanded_end]
+                    .contains("the SystemVerilog file `defs.svh`")
+                    .then_some(segment.logical_path.as_path())
+            })
+            .collect();
+        assert_eq!(origins, [Path::new("a/defs.svh"), Path::new("b/defs.svh")]);
     }
 
     #[test]
