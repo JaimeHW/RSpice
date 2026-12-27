@@ -578,6 +578,43 @@ fn slew_limit() {
     check(im, 0.);
 }
 
+fn held_tanh_scales() {
+    for x in [-0.25_f64, 0., 0.125, 0.5] {
+        for w in [0.0_f64, 0.125, 1., 3.5, 31.1] {
+            macro_rules! response {
+                ($name:ident) => {{
+                    let mut i = $name::Instance::new(&[1, 2]);
+                    i.set_timepoint(
+                        0.,
+                        0.,
+                        GeneratedDdtCoefficients::backward_euler(0.).unwrap(),
+                    );
+                    i.begin_stateful_evaluation();
+                    point(x, true, w, |ctx, s, reactive| {
+                        i.stamp(ctx, s);
+                        i.stamp_reactive(ctx, reactive.unwrap());
+                    })
+                }};
+            }
+            // The tangent is H(s) = 2/(1 + 0.2s) + s. Its conditioning
+            // scale is held, while both copies of H contribute to the AC gain.
+            let t = (2. * x).tanh();
+            let second = -2. * t * (1. - t * t);
+            let a = 2. / (1. + (0.2 * w).powi(2));
+            let b = w - 0.2 * w * a;
+            let (_, _, re, im) = response!(tanh_filter);
+            check(re, (a * a - b * b) * second);
+            check(im, 2. * a * b * second);
+            // A second ddx leaves tanh'''(4x) * (4 + s)^3.
+            let t = (4. * x).tanh();
+            let third = 2. * (1. - t * t) * (3. * t * t - 1.);
+            let (_, _, re, im) = response!(tanh_nested);
+            check(re, (64. - 12. * w * w) * third);
+            check(im, (48. - w * w) * w * third);
+        }
+    }
+}
+
 fn compare_runtime() {
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
     macro_rules! compare {
@@ -614,6 +651,7 @@ fn compare_runtime() {
 }
 
 fn main() {
+    held_tanh_scales();
     compare_runtime();
     transition_queue();
     slew_limit();

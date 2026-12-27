@@ -137,6 +137,14 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "I(y)<+laplace_nd(V(x),'{gain},'{1,pole});",
         ),
         (
+            "tanh_filter",
+            "aux=laplace_nd(V(x),'{2},'{1,0.2})+ddt(V(x)); I(y)<+ddx(tanh(aux),V(x));",
+        ),
+        (
+            "tanh_nested",
+            "aux=4*V(x)+ddt(V(x)); I(y)<+ddx(ddx(tanh(aux),V(x)),V(x));",
+        ),
+        (
             "selected_taps",
             "aux=zi_nd(V(x),'{taps[row][0],taps[row][1]},den,1,0); I(y)<+aux;",
         ),

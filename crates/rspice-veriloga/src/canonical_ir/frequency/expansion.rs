@@ -152,18 +152,32 @@ pub(crate) fn expand(
     let products = Products::default();
     let source = function.clone();
     let count = source.values.len();
+    // The operating point also supplies AD's explicitly held scales. For
+    // example tanh splits its tangent across two sech factors using
+    // sqrt(max(abs(dx), 1)). Only dx itself carries the transfer. Expanding
+    // the scale would turn a conditioning choice into a nonlinear function
+    // of frequency. A separate use of dx still needs its full polynomial.
+    let frozen = |value: &CfgValue| {
+        usize::from(value.id) < primal_count
+            || value.value_type == CfgValueType::Boolean
+            || matches!(
+                value.kind,
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::FreezeDerivative,
+                    ..
+                }
+            )
+    };
     let mut inputs = vec![Vec::new(); count];
     for value in &source.values {
-        if usize::from(value.id) >= primal_count && value.value_type != CfgValueType::Boolean {
+        if !frozen(value) {
             inputs[usize::from(value.id)] = value.kind.operands();
         }
     }
     for block in &source.blocks {
         for (target, args) in block.terminator.edges() {
             for (&param, &arg) in source.block(target).params.iter().zip(args) {
-                if usize::from(param) >= primal_count
-                    && source.value(param).value_type != CfgValueType::Boolean
-                {
+                if !frozen(source.value(param)) {
                     inputs[usize::from(param)].push(arg);
                 }
             }
@@ -207,7 +221,7 @@ pub(crate) fn expand(
             // A literal zero has no transfer. An operating-point expression
             // that merely evaluates to zero still has its structural support.
             Powers::new()
-        } else if index < primal_count || value.value_type == CfgValueType::Boolean {
+        } else if frozen(value) {
             Powers::from([DynamicPower::default()])
         } else {
             value_powers(&value.kind, &inputs[index], &powers, &products)?
@@ -1152,4 +1166,38 @@ impl Expansion<'_> {
         instructions.push(CfgInstruction { result: target });
         Ok(())
     }
+}
+
+#[test]
+fn a_held_scale_only_freezes_its_own_use_of_the_tangent() {
+    use crate::canonical_ir::cfg::SsaBuilder;
+    let mut builder = SsaBuilder::new();
+    let block = builder.create_block();
+    let tangent = builder.push_leaf(CfgValueType::Real, CfgValueKind::IdtScale);
+    let mut emit = |kind| builder.push(block, CfgValueType::Real, kind);
+    let magnitude = emit(CfgValueKind::Unary {
+        op: CfgUnaryOp::Abs,
+        input: tangent,
+    });
+    let held = emit(CfgValueKind::Unary {
+        op: CfgUnaryOp::FreezeDerivative,
+        input: magnitude,
+    });
+    builder.set_terminator(block, CfgTerminator::Return);
+    builder.seal_block(block);
+    let (mut function, outputs) = builder
+        .finish_with_outputs(block, &[held, tangent, magnitude])
+        .unwrap();
+    let [held, tangent, magnitude] = outputs[..] else {
+        unreachable!()
+    };
+    let control = crate::metrics::NoPipelineControl;
+    let terms = expand(&mut function.clone(), 0, &[held, tangent], &control).unwrap();
+    assert_eq!(terms[0][&DynamicPower::default()].value, held);
+    assert!(terms[1].contains_key(&DynamicPower::default().integrated()));
+    // The same abs directly in the transfer is not a polynomial.
+    assert!(matches!(
+        expand(&mut function, 0, &[held, magnitude], &control),
+        Err(FrequencyError::Unsupported(message)) if message.contains("non-polynomial")
+    ));
 }
