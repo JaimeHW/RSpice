@@ -104,6 +104,30 @@ fn fetlim<T: Lanes>(vnew: T, vold: T, vto: T, vtstlo: T) -> T {
     )
 }
 
+/// Forward diode current and its slope with respect to V / (n Vt).
+/// A very cold junction can have a finite Is exp(x) even when exp(x) overflows.
+#[inline]
+pub(crate) fn bsim_forward_current(isat: Value, x: Value) -> (Value, Value) {
+    let exponential = x.exp();
+    if exponential.is_finite() {
+        (isat * (exponential - 1.0), isat * exponential)
+    } else {
+        let scaled = (isat.ln() + x).exp();
+        (scaled - isat, scaled)
+    }
+}
+
+/// BSIM3 and BSIM4 DIOMOD=1 forward linearization voltage and Is exp(Vlim / nVt).
+pub(crate) fn bsim_ijth_anchor(nvt: Value, ijth: Value, isat: Value) -> (Value, Value) {
+    let ratio = ijth / isat;
+    if ratio.is_finite() {
+        let v = nvt * (1.0 + ratio).ln();
+        (v, bsim_forward_current(isat, v / nvt).1)
+    } else {
+        (nvt * (ijth.ln() - isat.ln()), ijth + isat)
+    }
+}
+
 /// One reverse-biased BSIM junction component (b3ld.c, b4ld.c and the
 /// BSIMSOI loads): the charge per unit zero-bias capacitance
 /// `phi*(1 - (1 - v/phi)^(1-m))/(1-m)` and the capacitance factor

@@ -22,6 +22,7 @@ use super::common::{
 };
 use super::params::Bsim3v3Model;
 use crate::Value;
+use crate::device::mosfet::bsim_ijth_anchor;
 use crate::log_scope::{LogLine, warn_line};
 use crate::notice::ParameterScope::{Instance, Model};
 use std::collections::HashMap;
@@ -846,15 +847,13 @@ impl Bsim3v3InstTemp {
         let nvtm = mt.vtm * m.jct_emission_coeff;
         let (drain_sat_current, source_sat_current) = saturation_currents_acm0_or_1(m, mt, geom);
         let vjsm = if source_sat_current > 0.0 && m.ijth > 0.0 {
-            let v = nvtm * (m.ijth / source_sat_current + 1.0).ln();
-            Some((v, source_sat_current * (v / nvtm).exp()))
+            Some(bsim_ijth_anchor(nvtm, m.ijth, source_sat_current))
         } else {
             None
         };
 
         let vjdm = if drain_sat_current > 0.0 && m.ijth > 0.0 {
-            let v = nvtm * (m.ijth / drain_sat_current + 1.0).ln();
-            Some((v, drain_sat_current * (v / nvtm).exp()))
+            Some(bsim_ijth_anchor(nvtm, m.ijth, drain_sat_current))
         } else {
             None
         };

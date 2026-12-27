@@ -33,7 +33,7 @@ use super::common::{CHARGE_Q, DELTA_1, DELTA_3, DELTA_4, EPSSI, EXP_THRESHOLD, M
 use super::params::{Bsim3v3EquationSet, Bsim3v3Model};
 use super::temp::{Bsim3v3InstTemp, Bsim3v3ModelTemp, Bsim3v3SizeDep};
 use crate::Value;
-use crate::device::mosfet::bsim_junction_depletion;
+use crate::device::mosfet::{bsim_forward_current, bsim_junction_depletion};
 
 /// Input branch voltages, in device polarity (`mtype` folded in by the
 /// caller) and already limited — the `vbs`/`vgs`/`vds` of b3ld.c:371 after
@@ -231,17 +231,17 @@ pub fn eval(
         op.gbs = gmin;
         op.cbs = op.gbs * vbs;
     } else if model.ijth == 0.0 {
-        let evbs = (vbs / nvtm).exp();
-        op.gbs = source_sat_current * evbs / nvtm + gmin;
-        op.cbs = source_sat_current * (evbs - 1.0) + gmin * vbs;
+        let (i, slope) = bsim_forward_current(source_sat_current, vbs / nvtm);
+        op.gbs = slope / nvtm + gmin;
+        op.cbs = i + gmin * vbs;
     } else {
         // Constructors reject non-finite junction data. A malformed low-level
         // instance passed directly to eval must propagate it without panicking.
         let (vjsm, is_evjsm) = inst.vjsm.unwrap_or((Value::NAN, Value::NAN));
         if vbs < vjsm {
-            let evbs = (vbs / nvtm).exp();
-            op.gbs = source_sat_current * evbs / nvtm + gmin;
-            op.cbs = source_sat_current * (evbs - 1.0) + gmin * vbs;
+            let (i, slope) = bsim_forward_current(source_sat_current, vbs / nvtm);
+            op.gbs = slope / nvtm + gmin;
+            op.cbs = i + gmin * vbs;
         } else {
             let t0 = is_evjsm / nvtm;
             op.gbs = t0 + gmin;
@@ -253,15 +253,15 @@ pub fn eval(
         op.gbd = gmin;
         op.cbd = op.gbd * vbd;
     } else if model.ijth == 0.0 {
-        let evbd = (vbd / nvtm).exp();
-        op.gbd = drain_sat_current * evbd / nvtm + gmin;
-        op.cbd = drain_sat_current * (evbd - 1.0) + gmin * vbd;
+        let (i, slope) = bsim_forward_current(drain_sat_current, vbd / nvtm);
+        op.gbd = slope / nvtm + gmin;
+        op.cbd = i + gmin * vbd;
     } else {
         let (vjdm, is_evjdm) = inst.vjdm.unwrap_or((Value::NAN, Value::NAN));
         if vbd < vjdm {
-            let evbd = (vbd / nvtm).exp();
-            op.gbd = drain_sat_current * evbd / nvtm + gmin;
-            op.cbd = drain_sat_current * (evbd - 1.0) + gmin * vbd;
+            let (i, slope) = bsim_forward_current(drain_sat_current, vbd / nvtm);
+            op.gbd = slope / nvtm + gmin;
+            op.cbd = i + gmin * vbd;
         } else {
             let t0 = is_evjdm / nvtm;
             op.gbd = t0 + gmin;

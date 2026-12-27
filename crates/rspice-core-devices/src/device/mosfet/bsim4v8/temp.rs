@@ -27,6 +27,7 @@ use super::common::{
 };
 use super::params::Bsim4v8Model;
 use crate::Value;
+use crate::device::mosfet::bsim_ijth_anchor;
 use crate::log_scope::{LogLine, warn_line};
 use crate::notice::ParameterScope::{self, Instance, Model};
 use std::collections::HashMap;
@@ -2467,8 +2468,7 @@ impl Bsim4v8InstTemp {
                     };
                 }
                 1 => {
-                    let v = dio_ijth_vjm_eval(nvtms, mt.ijthsfwd, source_sat_current, 0.0);
-                    vjsm_fwd = Some((v, source_sat_current * (v / nvtms).exp()));
+                    vjsm_fwd = Some(bsim_ijth_anchor(nvtms, mt.ijthsfwd, source_sat_current));
                 }
                 2 => {
                     xexp_bvs = if mt.bvs / nvtms > EXP_THRESHOLD {
@@ -2478,30 +2478,18 @@ impl Bsim4v8InstTemp {
                     };
                     xexp_bvs *= m.xjbvs;
 
-                    let v = dio_ijth_vjm_eval(nvtms, mt.ijthsfwd, source_sat_current, xexp_bvs);
-                    let t0 = (v / nvtms).exp();
-                    let iv_fwd = source_sat_current * (t0 - xexp_bvs / t0 + xexp_bvs - 1.0);
-                    s_slp_fwd = source_sat_current * (t0 + xexp_bvs / t0) / nvtms;
-                    vjsm_fwd = Some((v, iv_fwd));
-
-                    let mut t2 = mt.ijthsrev / source_sat_current;
-                    if t2 <= 1.0 {
-                        t2 = 10.0;
-                        let stated =
-                            warn_line!("BSIM4: ijthsrev too small and set to 10 times IsbSat");
-                        replaced(
-                            Instance,
-                            "ijthsrev",
-                            mt.ijthsrev,
-                            10.0 * source_sat_current,
-                            Some(source_sat_current),
-                            stated,
-                        );
-                    }
-                    vjsm_rev = -mt.bvs - nvtms * ((t2 - 1.0) / m.xjbvs).ln();
-                    let t1 = m.xjbvs * (-(mt.bvs + vjsm_rev) / nvtms).exp();
-                    s_iv_rev = source_sat_current * (1.0 + t1);
-                    s_slp_rev = -source_sat_current * t1 / nvtms;
+                    let (forward, slope) =
+                        forward_anchor(nvtms, mt.ijthsfwd, source_sat_current, xexp_bvs);
+                    vjsm_fwd = Some(forward);
+                    s_slp_fwd = slope;
+                    (vjsm_rev, s_iv_rev, s_slp_rev) = reverse_anchor(
+                        nvtms,
+                        mt.ijthsrev,
+                        source_sat_current,
+                        mt.bvs,
+                        m.xjbvs,
+                        "ijthsrev",
+                    );
                 }
                 _ => {}
             }
@@ -2531,8 +2519,7 @@ impl Bsim4v8InstTemp {
                     };
                 }
                 1 => {
-                    let v = dio_ijth_vjm_eval(nvtmd, mt.ijthdfwd, drain_sat_current, 0.0);
-                    vjdm_fwd = Some((v, drain_sat_current * (v / nvtmd).exp()));
+                    vjdm_fwd = Some(bsim_ijth_anchor(nvtmd, mt.ijthdfwd, drain_sat_current));
                 }
                 2 => {
                     xexp_bvd = if mt.bvd / nvtmd > EXP_THRESHOLD {
@@ -2542,30 +2529,18 @@ impl Bsim4v8InstTemp {
                     };
                     xexp_bvd *= m.xjbvd;
 
-                    let v = dio_ijth_vjm_eval(nvtmd, mt.ijthdfwd, drain_sat_current, xexp_bvd);
-                    let t0 = (v / nvtmd).exp();
-                    let iv_fwd = drain_sat_current * (t0 - xexp_bvd / t0 + xexp_bvd - 1.0);
-                    d_slp_fwd = drain_sat_current * (t0 + xexp_bvd / t0) / nvtmd;
-                    vjdm_fwd = Some((v, iv_fwd));
-
-                    let mut t2 = mt.ijthdrev / drain_sat_current;
-                    if t2 <= 1.0 {
-                        t2 = 10.0;
-                        let stated =
-                            warn_line!("BSIM4: ijthdrev too small and set to 10 times IdbSat");
-                        replaced(
-                            Instance,
-                            "ijthdrev",
-                            mt.ijthdrev,
-                            10.0 * drain_sat_current,
-                            Some(drain_sat_current),
-                            stated,
-                        );
-                    }
-                    vjdm_rev = -mt.bvd - nvtmd * ((t2 - 1.0) / m.xjbvd).ln();
-                    let t1 = m.xjbvd * (-(mt.bvd + vjdm_rev) / nvtmd).exp();
-                    d_iv_rev = drain_sat_current * (1.0 + t1);
-                    d_slp_rev = -drain_sat_current * t1 / nvtmd;
+                    let (forward, slope) =
+                        forward_anchor(nvtmd, mt.ijthdfwd, drain_sat_current, xexp_bvd);
+                    vjdm_fwd = Some(forward);
+                    d_slp_fwd = slope;
+                    (vjdm_rev, d_iv_rev, d_slp_rev) = reverse_anchor(
+                        nvtmd,
+                        mt.ijthdrev,
+                        drain_sat_current,
+                        mt.bvd,
+                        m.xjbvd,
+                        "ijthdrev",
+                    );
                 }
                 _ => {}
             }
@@ -2642,19 +2617,67 @@ impl Bsim4v8InstTemp {
     }
 }
 
-/// `BSIM4DioIjthVjmEval` (b4temp.c:52-65).
-fn dio_ijth_vjm_eval(nvtm: Value, ijth: Value, isb: Value, xexp_bv: Value) -> Value {
-    let tc = xexp_bv;
-    let tb = 1.0 + ijth / isb - tc;
-    // A cold junction can have a representable IJTH / Is whose square
-    // overflows. In that range compute the half-discriminant with hypot.
-    let evjm_ov_nv = if tb > 1.0e154 {
-        let half = 0.5 * tb;
-        half + half.hypot(tc.sqrt())
-    } else {
-        0.5 * (tb + (tb * tb + 4.0 * tc).sqrt())
-    };
-    nvtm * evjm_ov_nv.ln()
+/// BSIM4DioIjthVjmEval, including the DIOMOD=2 current and slope at the limit.
+fn forward_anchor(nvt: Value, ijth: Value, isat: Value, tc: Value) -> ((Value, Value), Value) {
+    let ratio = ijth / isat;
+    let tb = 1.0 + ratio - tc;
+    if tb < 0.0 {
+        // Direct addition cancels for a large breakdown factor. Solve for
+        // z = exp(V/nVt)-1 instead, with z² + (1+tc-ratio)z = ratio.
+        let half = 0.5 * (1.0 + tc - ratio);
+        let z = ratio / (half + half.hypot(ratio.sqrt()));
+        let y = 1.0 + z;
+        return ((nvt * z.ln_1p(), ijth), isat * (y + tc / y) / nvt);
+    }
+    let discriminant = tb * tb + 4.0 * tc;
+    if !discriminant.is_finite() {
+        // Solve in amperes for Is exp(V/nVt) so neither the ratio nor
+        // its square needs to be representable.
+        let half = 0.5 * ijth + 0.5 * (isat * (1.0 - tc));
+        let root = half.hypot(isat * tc.sqrt());
+        let v = nvt * ((half + root).ln() - isat.ln());
+        return ((v, ijth), 2.0 * root / nvt);
+    }
+    let y = 0.5 * (tb + discriminant.sqrt());
+    let v = nvt * y.ln();
+    let t0 = (v / nvt).exp();
+    let i = isat * (t0 - tc / t0 + tc - 1.0);
+    let g = isat * (t0 + tc / t0) / nvt;
+    ((v, i), g)
+}
+
+/// Reverse DIOMOD=2 voltage, current magnitude and signed slope.
+fn reverse_anchor(
+    nvt: Value,
+    ijth: Value,
+    isat: Value,
+    bv: Value,
+    xjbv: Value,
+    parameter: &str,
+) -> (Value, Value, Value) {
+    if xjbv == 0.0 {
+        return (Value::NEG_INFINITY, isat, 0.0);
+    }
+    let mut ratio = ijth / isat;
+    let mut limit = ijth;
+    if ratio <= 1.0 {
+        ratio = 10.0;
+        limit = 10.0 * isat;
+        let stated =
+            warn_line!("BSIM4: {parameter} too small and set to 10 times the saturation current");
+        replaced(Instance, parameter, ijth, 10.0 * isat, Some(isat), stated);
+    }
+    let exponential = (ratio - 1.0) / xjbv;
+    if exponential.is_normal() && exponential > 0.0 {
+        let v = -bv - nvt * exponential.ln();
+        let t = xjbv * (-(bv + v) / nvt).exp();
+        if t.is_finite() {
+            return (v, isat * (1.0 + t), -isat * t / nvt);
+        }
+    }
+    let excess = limit - isat;
+    let v = -bv - nvt * (excess.ln() - isat.ln() - xjbv.ln());
+    (v, isat + excess, -excess / nvt)
 }
 
 /// Size-knot cache mirroring `model->pSizeDependParamKnot`: ngspice walks

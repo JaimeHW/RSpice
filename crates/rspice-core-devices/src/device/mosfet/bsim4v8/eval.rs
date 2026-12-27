@@ -50,7 +50,7 @@ use super::common::{
 use super::params::Bsim4v8Model;
 use super::temp::{Bsim4v8InstTemp, Bsim4v8ModelTemp, Bsim4v8SizeDep};
 use crate::Value;
-use crate::device::mosfet::bsim_junction_depletion;
+use crate::device::mosfet::{bsim_forward_current, bsim_junction_depletion};
 
 /// Input branch voltages, in device polarity (`mtype` folded in by the
 /// caller) and already limited — the `vbs`/`vgs`/`vds` of b4ld.c after
@@ -315,6 +315,54 @@ fn poly_depletion(
     }
 }
 
+/// The exponential region between the two DIOMOD=2 linearizations.
+#[inline]
+fn diode2_current(
+    v: Value,
+    nvt: Value,
+    isat: Value,
+    bv: Value,
+    xjbv: Value,
+    xexp_bv: Value,
+) -> (Value, Value) {
+    let f = v / nvt;
+    let r = if xjbv == 0.0 {
+        Value::NEG_INFINITY
+    } else {
+        -(bv + v) / nvt
+    };
+    let term = |x: Value| {
+        if x < -EXP_THRESHOLD {
+            (MIN_EXP, 0.0)
+        } else {
+            let e = x.exp();
+            (e, e / nvt)
+        }
+    };
+    let (ef, df) = term(f);
+    let (er, dr) = term(r);
+    let g = isat * (df + xjbv * dr);
+    if g.is_finite() {
+        if xexp_bv > 1.0 && bv / nvt <= EXP_THRESHOLD && r >= -EXP_THRESHOLD {
+            // Avoid subtracting nearly equal breakdown currents at low bias.
+            return (isat * (f.exp_m1() - xexp_bv * (-f).exp_m1()), g);
+        }
+        return (isat * (ef + xexp_bv - 1.0 - xjbv * er), g);
+    }
+    // Avoid an overflowing exp or exp / nVt before scaling by tiny Is.
+    let scaled = |x: Value| {
+        if x < -EXP_THRESHOLD {
+            (isat * MIN_EXP, 0.0)
+        } else {
+            let y = bsim_forward_current(isat, x).1;
+            (y, y / nvt)
+        }
+    };
+    let (ef, df) = scaled(f);
+    let (er, dr) = scaled(r);
+    (ef + isat * (xexp_bv - 1.0) - xjbv * er, df + xjbv * dr)
+}
+
 /// Evaluate the BSIM4 v4.8 operating point, optionally including the
 /// charge model (`compute_charges == true`, the `ChargeComputationNeeded`
 /// path of b4ld.c).
@@ -419,9 +467,9 @@ pub(crate) fn eval_with_dc_output_vdsat(
                 } else {
                     let (vjsm_fwd, i_vjsm_fwd) = inst.vjsm_fwd.unwrap_or(invalid_anchor);
                     if vbs_jct <= vjsm_fwd {
-                        let evbs = t2.exp();
-                        op.gbs = source_sat_current * evbs / nvtms + gmin;
-                        op.cbs = source_sat_current * (evbs - 1.0) + gmin * vbs_jct;
+                        let (i, slope) = bsim_forward_current(source_sat_current, t2);
+                        op.gbs = slope / nvtms + gmin;
+                        op.cbs = i + gmin * vbs_jct;
                     } else {
                         let t0 = i_vjsm_fwd / nvtms;
                         op.gbs = t0 + gmin;
@@ -446,23 +494,16 @@ pub(crate) fn eval_with_dc_output_vdsat(
                     op.gbs = devbs_dvb * t2 + t1 * inst.s_slp_rev + gmin;
                     op.cbs = t1 * t2 + gmin * vbs_jct;
                 } else if vbs_jct <= vjsm_fwd {
-                    let t0 = vbs_jct / nvtms;
-                    let (evbs, devbs_dvb) = if t0 < -EXP_THRESHOLD {
-                        (MIN_EXP, 0.0)
-                    } else {
-                        let evbs = t0.exp();
-                        (evbs, evbs / nvtms)
-                    };
-                    let t1 = (mt.bvs + vbs_jct) / nvtms;
-                    let (t2, t3) = if t1 > EXP_THRESHOLD {
-                        (MIN_EXP, 0.0)
-                    } else {
-                        let t2 = (-t1).exp();
-                        (t2, -t2 / nvtms)
-                    };
-                    op.gbs = source_sat_current * (devbs_dvb - model.xjbvs * t3) + gmin;
-                    op.cbs = source_sat_current * (evbs + inst.xexp_bvs - 1.0 - model.xjbvs * t2)
-                        + gmin * vbs_jct;
+                    let (i, g) = diode2_current(
+                        vbs_jct,
+                        nvtms,
+                        source_sat_current,
+                        mt.bvs,
+                        model.xjbvs,
+                        inst.xexp_bvs,
+                    );
+                    op.gbs = g + gmin;
+                    op.cbs = i + gmin * vbs_jct;
                 } else {
                     op.gbs = inst.s_slp_fwd + gmin;
                     op.cbs = i_vjsm_fwd + inst.s_slp_fwd * (vbs_jct - vjsm_fwd) + gmin * vbs_jct;
@@ -493,9 +534,9 @@ pub(crate) fn eval_with_dc_output_vdsat(
                 } else {
                     let (vjdm_fwd, i_vjdm_fwd) = inst.vjdm_fwd.unwrap_or(invalid_anchor);
                     if vbd_jct <= vjdm_fwd {
-                        let evbd = t2.exp();
-                        op.gbd = drain_sat_current * evbd / nvtmd + gmin;
-                        op.cbd = drain_sat_current * (evbd - 1.0) + gmin * vbd_jct;
+                        let (i, slope) = bsim_forward_current(drain_sat_current, t2);
+                        op.gbd = slope / nvtmd + gmin;
+                        op.cbd = i + gmin * vbd_jct;
                     } else {
                         let t0 = i_vjdm_fwd / nvtmd;
                         op.gbd = t0 + gmin;
@@ -520,23 +561,16 @@ pub(crate) fn eval_with_dc_output_vdsat(
                     op.gbd = devbd_dvb * t2 + t1 * inst.d_slp_rev + gmin;
                     op.cbd = t1 * t2 + gmin * vbd_jct;
                 } else if vbd_jct <= vjdm_fwd {
-                    let t0 = vbd_jct / nvtmd;
-                    let (evbd, devbd_dvb) = if t0 < -EXP_THRESHOLD {
-                        (MIN_EXP, 0.0)
-                    } else {
-                        let evbd = t0.exp();
-                        (evbd, evbd / nvtmd)
-                    };
-                    let t1 = (mt.bvd + vbd_jct) / nvtmd;
-                    let (t2, t3) = if t1 > EXP_THRESHOLD {
-                        (MIN_EXP, 0.0)
-                    } else {
-                        let t2 = (-t1).exp();
-                        (t2, -t2 / nvtmd)
-                    };
-                    op.gbd = drain_sat_current * (devbd_dvb - model.xjbvd * t3) + gmin;
-                    op.cbd = drain_sat_current * (evbd + inst.xexp_bvd - 1.0 - model.xjbvd * t2)
-                        + gmin * vbd_jct;
+                    let (i, g) = diode2_current(
+                        vbd_jct,
+                        nvtmd,
+                        drain_sat_current,
+                        mt.bvd,
+                        model.xjbvd,
+                        inst.xexp_bvd,
+                    );
+                    op.gbd = g + gmin;
+                    op.cbd = i + gmin * vbd_jct;
                 } else {
                     op.gbd = inst.d_slp_fwd + gmin;
                     op.cbd = i_vjdm_fwd + inst.d_slp_fwd * (vbd_jct - vjdm_fwd) + gmin * vbd_jct;

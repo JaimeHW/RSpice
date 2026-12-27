@@ -651,12 +651,12 @@ fn bsim4_gate_body_and_nqs_overrides_stay_local_to_each_instance() {
 
 #[test]
 fn bsim4_diode_limits_stay_finite_at_low_temperature_and_equal_thresholds() {
-    let probe = |mode, temp, bias, reverse| {
+    let probe = |mode, temp, bias, extras: &str| {
         let net = Netlist::parse(&format!(
             "* body diodes\n.options temp={temp}\nVd d 0 0\nVb b 0 {bias} AC 1\n\
              M1 d 0 0 b mx W=10u L=1u AS=1p AD=1p\n\
              .model mx NMOS(level=54 DIOMOD={mode} TOXE=8n VTH0=.45 JSS=1e-4 \
-             IJTHSREV={reverse} IJTHDREV={reverse})\n.end\n"
+             {extras})\n.end\n"
         ))
         .unwrap();
         let op = engine().run_dc_op(&net).unwrap();
@@ -671,12 +671,36 @@ fn bsim4_diode_limits_stay_finite_at_low_temperature_and_equal_thresholds() {
     // At 30 K, Is=8.69859e-196 A and Vlim=Vt*ln(1+0.1/Is).
     // Beyond Vlim the 0.1 A tangent has slope (0.1 + Is)/Vt.
     for mode in [1, 2] {
-        let (i, g) = probe(mode, -243.15, 1.165, 0.1);
+        let (i, g) = probe(mode, -243.15, 1.165, "");
         assert!((i - 0.4814067224).abs() < 1e-8 && (g - 38.68283253).abs() < 1e-6);
     }
+    // At 18.9 K even IJTH / Is overflows. Exercise both exponential regions.
+    for mode in [1, 2] {
+        let (i, g) = probe(mode, -254.25, 1.158, "");
+        assert!((i - 0.044382004).abs() < 1e-8 && (g - 27.25113692).abs() < 1e-6);
+        let (i, g) = probe(mode, -254.25, 1.165, "");
+        assert!((i - 0.448575639).abs() < 1e-8 && (g - 61.40132148).abs() < 1e-6);
+    }
+    let (i, g) = probe(2, -254.25, -11.158, "");
+    assert!((i + 0.044382004).abs() < 1e-8 && (g - 27.25113692).abs() < 1e-6);
+
+    // Large breakdown factor gives a small positive limit (268.839 nV).
+    let (i, g) = probe(
+        2,
+        27.0,
+        1e-6,
+        "BVS=.001 XJBVS=1e20 IJTHSREV=1e6 IJTHDREV=1e6",
+    );
+    assert!((i - 0.3719682934).abs() < 1e-8 && (g - 371967.7737).abs() < 1e-3);
+
     // At TNOM the reverse threshold equals Is. The forward branch is unchanged.
     for threshold in [1e-16, 1.00000001e-16, 0.99999999e-16] {
-        let (i, g) = probe(2, 27.0, 0.5, threshold);
+        let (i, g) = probe(
+            2,
+            27.0,
+            0.5,
+            &format!("IJTHSREV={threshold} IJTHDREV={threshold}"),
+        );
         assert!((i - 2.48703e-8).abs() < 1e-13 && (g - 9.61555e-7).abs() < 1e-12);
     }
 }
