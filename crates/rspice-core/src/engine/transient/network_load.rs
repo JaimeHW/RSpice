@@ -740,6 +740,25 @@ impl NetworkLoad {
                 behavioral_tails: Vec::new(),
             }
         });
+        // On each node the R and C terms come first. A diode or a
+        // transistor elsewhere does not prevent balancing a clean plate.
+        // If no plate has a usable end, keep the ordinary fast path.
+        let clean = |node: usize| {
+            node > 0
+                && terms
+                    .row(node - 1)
+                    .last()
+                    .is_some_and(|term| (term & !LEAVES) < first_induction as u32)
+        };
+        let mut largest_plate = 0.0_f64;
+        for (stamp, &c) in capacitors.stamps.iter().zip(&capacitors.capacitances) {
+            if c.abs() > largest_plate {
+                let (p, n) = ends(stamp);
+                if p != n && (passive.is_some() || clean(p) || clean(n)) {
+                    largest_plate = c.abs();
+                }
+            }
+        }
         Some(Self {
             team: shares.then(|| matrix.team().clone()),
             fixed,
@@ -766,12 +785,7 @@ impl NetworkLoad {
             first_switch,
             passive,
             high_bias: false,
-            min_recovery_gain: engine.current_abstol()
-                / (32.0 * Value::EPSILON)
-                / capacitors
-                    .capacitances
-                    .iter()
-                    .fold(0.0_f64, |max, c| max.max(c.abs())),
+            min_recovery_gain: engine.current_abstol() / (32.0 * Value::EPSILON) / largest_plate,
             behavioral,
             first_junction,
             first_terminal,
@@ -881,8 +895,7 @@ impl NetworkLoad {
     /// well resolved around a volt can lose an entire current on a high
     /// common-mode voltage. A value below this bound is also finite.
     pub(super) fn solution_is_finite(&mut self, circuit: &CircuitData, x: &[Value]) -> bool {
-        if self.passive.is_some()
-            && !self.high_bias
+        if !self.high_bias
             && self.min_recovery_gain.is_finite()
             && let Some(gain) = self.base_gain
             && gain.abs() < self.min_recovery_gain
@@ -897,22 +910,24 @@ impl NetworkLoad {
         x.iter().all(|v| v.is_finite())
     }
 
-    /// The load holds the sources on the incoming side of an event,
-    /// just as it does for an ordinary step.
+    /// Only a fully passive load takes the extra solve or serves as
+    /// the whole device state on the incoming side of an event.
     pub(super) fn checks_capacitor_currents(&self) -> bool {
-        self.passive.is_some()
-            && self
-                .base_gain
-                .is_some_and(|gain| self.high_bias || gain.abs() >= self.min_recovery_gain)
+        self.passive.is_some() && self.capacitor_current_at_risk()
+    }
+
+    fn capacitor_current_at_risk(&self) -> bool {
+        self.base_gain
+            .is_some_and(|gain| self.high_bias || gain.abs() >= self.min_recovery_gain)
     }
 
     /// A capacitor's voltage change can round away while each other
-    /// current at one terminal is well resolved. Only the passive load
-    /// has all those currents at the accepted solution without another
-    /// device evaluation. Recover the missing digits before the next step
-    /// uses the charge and current histories.
+    /// current at one terminal is well resolved. Use only rows whose
+    /// currents are known without another nonlinear device evaluation.
+    /// Recover the missing digits before the next step uses the charge
+    /// and current histories.
     pub(super) fn recover_capacitor_currents(&self, circuit: &mut CircuitData, x: &[Value]) {
-        if !self.checks_capacitor_currents() {
+        if !self.capacitor_current_at_risk() {
             return;
         }
         let caps = &circuit.capacitors;
@@ -941,11 +956,14 @@ impl NetworkLoad {
                 let (mut sum, mut tail) = (0.0, 0.0);
                 let mut gross = 0.0;
                 let mut total = caps.capacitances[index];
-                // Capacitors are last. Reject ambiguous rows before
+                // Device terms follow the capacitors. Reject them before
                 // walking a potentially long list of resistors.
                 for &term in self.terms.row(row).iter().rev() {
                     let slot = (term & !LEAVES) as usize;
                     let value = if let Some(other) = slot.checked_sub(r.len()) {
+                        if other >= caps.stamps.len() {
+                            return None;
+                        }
                         if other == index {
                             continue;
                         }

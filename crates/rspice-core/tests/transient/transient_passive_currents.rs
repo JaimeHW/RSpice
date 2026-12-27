@@ -1189,6 +1189,26 @@ c1 y 0 1p
 }
 
 #[test]
+fn capacitor_recovery_uses_only_rows_with_known_currents() {
+    // The first capacitor has only a resistor at x. The second holds a
+    // constant bias where the diode already carries the resistor current.
+    let deck = Netlist::parse(
+        "mixed leads\nV1 in 0 PWL(0 1 5n 2 10n 1)\nR1 in x 1G\nC1 x 0 1\n\
+         V2 bias 0 1\nR2 bias b 1k\nD1 b 0 DM\nC2 b 0 1\n.model DM D(is=1e-15 n=1.1)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+    let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+    let (known, plate, blocked) = (current("R1"), current("C1"), current("C2"));
+    assert!(known.iter().any(|&i| i > 9e-10));
+    assert!(current("R2").iter().all(|&i| i > 1e-4));
+    for (i, &t) in result.time.iter().enumerate() {
+        assert!((plate[i] - known[i]).abs() < 1e-18, "t={t}: {}", plate[i]);
+        assert!(blocked[i].abs() < 1e-15, "t={t}: {}", blocked[i]);
+    }
+}
+
+#[test]
 fn capacitor_current_survives_a_large_bias_at_ordinary_step_gain() {
     for (source, expected) in [
         ("V1 in 0 PWL(0 1meg 5n 1000001 10n 1meg)\nR1 in x 1G", "V1"),
