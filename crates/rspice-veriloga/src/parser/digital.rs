@@ -1634,9 +1634,9 @@ impl Parser<'_> {
 
     /// Whether the cursor and the next token spell `++` or `--` with nothing
     /// between them. The lexer has no increment token — `a++b` is `a + +b` in
-    /// a Verilog-A expression — so the pair is recognized here, only where a
-    /// statement can begin or end with one.
-    fn step_operator_follows(&self) -> bool {
+    /// a Verilog-A expression. Only SystemVerilog reads updates within
+    /// larger expressions.
+    pub(super) fn step_operator_follows(&self) -> bool {
         let current = self.current();
         let Some(next) = self.tokens.get(self.pos + 1) else {
             return false;

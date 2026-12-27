@@ -4393,6 +4393,18 @@ impl<'a> Parser<'a> {
         }
         let start = self.current_span();
 
+        let sv = self.language == SourceLanguage::SystemVerilog;
+        if sv && self.step_operator_follows() {
+            let step = ExpressionStep {
+                prefix: true,
+                increment: self.check(TokenKind::Plus),
+            };
+            self.advance();
+            self.advance();
+            let operand = self.parse_digital_lvalue()?.read_expression();
+            return Ok(step.apply(operand, start.extend(self.previous_span())));
+        }
+
         if let Some(op) = self.reduction_operator() {
             self.operator_attributes()?;
             self.reject_unary_operand()?;
@@ -4435,7 +4447,17 @@ impl<'a> Parser<'a> {
             }));
         }
 
-        self.parse_primary()
+        let operand = self.parse_primary()?;
+        if sv && self.step_operator_follows() {
+            let step = ExpressionStep {
+                prefix: false,
+                increment: self.check(TokenKind::Plus),
+            };
+            self.advance();
+            self.advance();
+            return Ok(step.apply(operand, start.extend(self.previous_span())));
+        }
+        Ok(operand)
     }
 
     /// The operand of a unary operator is a primary (IEEE 1364-2005 A.8.3:

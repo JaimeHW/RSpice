@@ -176,6 +176,12 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                     super::super::digital_value::BitQuery::from_name(&call.name)
                 {
                     query.accepts(argc) && call.args.iter().all(|arg| !shapes.get(arg).real)
+                } else if call.expression_step().is_some() {
+                    // The operand is type-checked but never lowered.
+                    argc == 1
+                        && (lowerer.constant_expression || !lowerer.calls.stack.is_empty())
+                        && crate::semantic::digital_routines::expression_as_lvalue(&call.args[0])
+                            .is_some_and(|lv| !matches!(lv, DigitalLValue::Concat { .. }))
                 } else if let Some(arity) = call.digital_pure_arity() {
                     argc == arity
                         && (!matches!(call.name.as_str(), "$signed" | "$unsigned")

@@ -4224,6 +4224,23 @@ impl SemanticAnalyzer {
                     self.check_digital_expression(argument, signals, index);
                 }
             }
+            Expression::SystemFunction(function) if function.expression_step().is_some() => {
+                if let [operand] = function.args.as_slice()
+                    && let Some(target) = super::digital_routines::expression_as_lvalue(operand)
+                    && !matches!(target, DigitalLValue::Concat { .. })
+                {
+                    self.check_digital_lvalue(&target, signals, index, true);
+                    self.check_digital_expression(operand, signals, index);
+                } else {
+                    self.record_error_at(
+                        SemanticErrorKind::InvalidExpression(
+                            "an increment or decrement requires a variable or a select of one"
+                                .into(),
+                        ),
+                        function.span,
+                    );
+                }
+            }
             Expression::SystemFunction(function) => {
                 if let Some(query) =
                     crate::canonical_ir::DigitalDriverQuery::from_name(&function.name)

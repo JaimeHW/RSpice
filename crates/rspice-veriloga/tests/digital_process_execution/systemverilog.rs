@@ -1085,3 +1085,27 @@ fn a_read_only_integer_indexes_zero_initialized_two_state_memory_at_time_zero() 
     assert_eq!(h.get("word"), "1000");
     assert_eq!(h.get("fixed"), "00");
 }
+
+#[test]
+fn expression_updates_commit_now_and_capture_the_old_value_for_nbas() {
+    let mut h = fixture(
+        "real x, before_step, after_step;
+         logic [3:0] i, a, b;
+         initial begin
+             i=15; x=2.75;
+             before_step=x++; a<=i++;
+             #1;
+             after_step=--x; b<=--i;
+         end",
+    );
+    let wait = expect_suspended(h.run());
+    assert_eq!([h.get_real("before_step"), h.get_real("x")], [2.75, 3.75]);
+    assert_eq!(h.get("i"), "0000");
+    h.flush_nonblocking();
+    assert_eq!(h.get("a"), "1111");
+    expect_finished(h.resume(0, wait.resume_state()));
+    assert_eq!([h.get_real("after_step"), h.get_real("x")], [2.75, 2.75]);
+    assert_eq!(h.get("i"), "1111");
+    h.flush_nonblocking();
+    assert_eq!(h.get("b"), "1111");
+}

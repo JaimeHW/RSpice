@@ -385,6 +385,12 @@ pub(crate) fn system_call_output_name(argument: &Expression) -> Option<&smol_str
 /// arguments.
 pub(crate) fn call_output_names(call: &SystemFunction, names: &mut Vec<smol_str::SmolStr>) {
     use crate::canonical_ir::digital::{DigitalArgumentUse, DigitalSystemCallKind};
+    if call.expression_step().is_some() {
+        if let Some(name) = call.args.first().and_then(system_call_output_name) {
+            names.push(name.clone());
+        }
+        return;
+    }
     let Some(kind) = DigitalSystemCallKind::from_name(&call.name) else {
         return;
     };

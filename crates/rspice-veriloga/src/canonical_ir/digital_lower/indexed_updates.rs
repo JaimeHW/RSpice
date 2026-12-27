@@ -33,6 +33,74 @@ impl ProcessLowerer<'_> {
         self.scopes.pop();
     }
 
+    /// SV 11.4.2. Both forms update the same variable. Only the value
+    /// passed on to the enclosing expression differs. Evaluate all indices
+    /// before reading the old value, once, even across an inlined call.
+    pub(super) fn expression_step(
+        &mut self,
+        block: BlockId,
+        step: crate::ast::ExpressionStep,
+        operand: &Expression,
+        shape: expressions::Shape,
+    ) -> ValueId {
+        if self.calls.observing || self.calls.stack.is_empty() {
+            self.error(
+                "an increment or decrement requires a procedural context",
+                operand.span(),
+            );
+            return self.unknown(shape.width.max(1));
+        }
+        let Some(mut target) = crate::semantic::digital_routines::expression_as_lvalue(operand)
+        else {
+            self.error("an increment or decrement needs a variable", operand.span());
+            return self.unknown(shape.width.max(1));
+        };
+        self.scopes.push(Vec::new());
+        self.capture_selectors(block, &mut target);
+        let read = target.read_expression();
+        let (before, after) = if shape.real {
+            let left = self.real_expression(block, &read);
+            let right = self.real_constant(1.0);
+            let op = if step.increment {
+                RealArithmeticOp::Add
+            } else {
+                RealArithmeticOp::Sub
+            };
+            let next = self.builder.push(
+                block,
+                CfgValueType::Real,
+                CfgValueKind::DigitalRealArithmetic { op, left, right },
+            );
+            (left, next)
+        } else {
+            let width = shape.width;
+            let left = self.expression(block, &read);
+            let right = self.builder.push_leaf(
+                CfgValueType::FourState { width },
+                CfgValueKind::FourStateConstant(FourStateValue::from_u64(width, 1)),
+            );
+            let op = if step.increment {
+                ArithmeticOp::Add
+            } else {
+                ArithmeticOp::Sub
+            };
+            let next = self.builder.push(
+                block,
+                CfgValueType::FourState { width },
+                CfgValueKind::DigitalArithmetic {
+                    op,
+                    left,
+                    right,
+                    signed: shape.signed,
+                },
+            );
+            (left, next)
+        };
+        self.write(block, &target, after, false);
+        self.scopes.pop();
+        if step.prefix { after } else { before }
+    }
+
     pub(super) fn capture_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
         match target {
             DigitalLValue::Identifier { .. } | DigitalLValue::PartSelect { .. } => {}

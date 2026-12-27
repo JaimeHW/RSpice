@@ -8,6 +8,8 @@ mod packages;
 mod queries;
 #[path = "sv_expression_typing/records.rs"]
 mod records;
+#[path = "sv_expression_typing/updates.rs"]
+mod updates;
 
 use rspice_veriloga::{
     CompilerOptions, VerilogACompiler,

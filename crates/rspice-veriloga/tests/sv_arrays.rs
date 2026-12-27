@@ -188,6 +188,8 @@ fn foreach_rejects_extra_dimensions_name_conflicts_and_writes_to_indices() {
         "foreach (a[i,i]) n++;",
         "foreach (a[a,j]) n++;",
         "foreach (a[i,j]) ++i;",
+        "foreach (a[i]) n=i++;",
+        "foreach (a[i]) n=--i;",
         "foreach (a[i,j]) j+=3;",
         "foreach (a[i,j]) j[0]=1;",
         "foreach (a[i]) i<=1;",

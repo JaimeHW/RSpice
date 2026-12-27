@@ -505,6 +505,7 @@ fn system_function_shape(
                 real: false,
             }
         }
+        _ if function.expression_step().is_some() => argument(function.args.first()?),
         "$signed" | "$unsigned" => {
             let operand = argument(function.args.first()?);
             Shape {
@@ -1295,6 +1296,10 @@ pub(super) fn lower_prepared(
                     identifier.span,
                 );
                 values.push(lowerer.real_constant(0.0));
+            }
+            Expression::SystemFunction(call) if call.expression_step().is_some() => {
+                let step = call.expression_step().expect("matched expression step");
+                values.push(lowerer.expression_step(block, step, &call.args[0], shape));
             }
             Expression::SystemFunction(function) if function.name == "$bitstoreal" && real => {
                 if let Some(input) = function.args.first() {

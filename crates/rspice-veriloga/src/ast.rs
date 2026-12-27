@@ -2226,6 +2226,44 @@ pub struct SystemFunction {
     pub span: Span,
 }
 
+/// A SystemVerilog expression update. Keep the operand in the expression
+/// tree for scope and sensitivity walks. As for the packed-index helpers,
+/// the internal spelling cannot be lexed as a user system function.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExpressionStep {
+    pub prefix: bool,
+    pub increment: bool,
+}
+
+impl ExpressionStep {
+    pub(crate) fn apply(self, operand: Expression, span: Span) -> Expression {
+        let name = match (self.prefix, self.increment) {
+            (true, true) => "$rspice pre ++",
+            (true, false) => "$rspice pre --",
+            (false, true) => "$rspice post ++",
+            (false, false) => "$rspice post --",
+        };
+        Expression::SystemFunction(SystemFunction {
+            name: name.into(),
+            args: vec![operand],
+            span,
+        })
+    }
+}
+
+impl SystemFunction {
+    pub(crate) fn expression_step(&self) -> Option<ExpressionStep> {
+        let (prefix, increment) = match self.name.as_str() {
+            "$rspice pre ++" => (true, true),
+            "$rspice pre --" => (true, false),
+            "$rspice post ++" => (false, true),
+            "$rspice post --" => (false, false),
+            _ => return None,
+        };
+        Some(ExpressionStep { prefix, increment })
+    }
+}
+
 /// Binary expression
 #[derive(Debug, Clone)]
 pub struct BinaryExpr {
