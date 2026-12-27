@@ -952,14 +952,15 @@ impl VoltageDrop {
         })
     }
 
-    fn unresolved(self, solution: &[Value], rhs: &[Value], require_residual: bool) -> bool {
+    fn unresolved(self, solution: &[Value], rhs: &[Value]) -> bool {
         if self.diagonal == 0. || rhs[self.row] != 0. {
             return false;
         }
         let (p, n) = (solution[self.positive], solution[self.negative]);
         let drop = self.diagonal * solution[self.row];
+        // A balanced bridge can lose both the current and its voltage
+        // drop. Only the compensated terminal equations reveal the load.
         drop.abs() < Value::EPSILON.sqrt() * p.abs().min(n.abs())
-            && (!require_residual || p - n != -drop)
     }
 }
 
@@ -5299,7 +5300,7 @@ impl StaticMatrix {
                     })
                 }
             };
-            eq.is_some_and(|eq| eq.unresolved(solution, rhs, klu))
+            eq.is_some_and(|eq| eq.unresolved(solution, rhs))
         };
         let weak = if klu && operation == RealSolveOp::Normal {
             self.klu_voltage_drops.iter().copied().any(unresolved)
@@ -5333,6 +5334,7 @@ impl StaticMatrix {
                 &intermediate[..]
             };
             if !residual_of(self, current, &mut residual)
+                || (step == 0 && residual.iter().all(|&r| r == 0.))
                 || !match factors {
                     DropFactors::Klu => self.klu.as_mut().is_some_and(|klu| {
                         match operation.for_circuit_lu(self.solver_options.circuit_lu_orientation) {
@@ -5395,13 +5397,14 @@ impl StaticMatrix {
             if certified(self, &candidate, &mut residual) {
                 solution.copy_from_slice(&candidate);
                 accepted = true;
-            } else if let Some(projected) = zero_real_lu_remnants(&self.csc,&self.values,rhs,&candidate,operation)
+            } else if let Some(projected) =
+                zero_real_lu_remnants(&self.csc, &self.values, rhs, &candidate, operation)
                 // An unexcited loop can leave a trace however many times
                 // we cancel it. Only project if every stamped residual
                 // vanishes, so even a sub-ulp physical load is retained.
-                && residual_of(self,&projected,&mut residual)
-                && residual.iter().all(|&r| r==0.)
-                && certified(self,&projected,&mut residual)
+                && residual_of(self, &projected, &mut residual)
+                && residual.iter().all(|&r| r == 0.)
+                && certified(self, &projected, &mut residual)
             {
                 solution.copy_from_slice(&projected);
                 accepted = true;
@@ -11481,6 +11484,35 @@ mod tests {
             matrix.add(t, t, -4.);
             let next = matrix.solve(&rhs).unwrap();
             assert!((next[r] - 7.5e-10).abs() < 1e-20 && (next[t] - 2.5e-10).abs() < 1e-20);
+        }
+    }
+
+    #[test]
+    fn a_balanced_bridge_can_carry_current_between_equal_rounded_voltages() {
+        // Two identical 1 ohm dividers and a 1 ohm cross-link. Half
+        // the injected current flows through that link, even though the
+        // two midpoints both round to 50 MV.
+        let entries = [
+            (0, 0, 2.),
+            (0, 1, -1.),
+            (0, 2, -1.),
+            (0, 3, 1.),
+            (3, 0, 1.),
+            (1, 0, -1.),
+            (1, 1, 2.),
+            (1, 4, 1.),
+            (2, 0, -1.),
+            (2, 2, 2.),
+            (2, 4, -1.),
+            (4, 1, 1.),
+            (4, 2, -1.),
+            (4, 4, -1.),
+        ];
+        let mut matrix =
+            real_matrix_with_equations(5, &entries, RealSolveOp::Normal, RealSolverBackend::Klu);
+        for load in [0., 1e-9, -1e-9, 0.] {
+            let x = matrix.solve(&[0., load, -load, 1e8, 0.]).unwrap();
+            assert!((x[4] - 0.5 * load).abs() < 1e-20, "{x:?}");
         }
     }
 
