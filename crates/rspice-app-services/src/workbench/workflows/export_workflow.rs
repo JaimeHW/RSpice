@@ -147,7 +147,7 @@ impl ExportWorkflowIo for NativeExportWorkflowIo {
             .add_filter(config.filter_name, config.filter_extensions)
             .set_file_name(config.default_name)
             .set_title(config.title)
-            .save_file())
+            .save_file(config.filter_extensions))
     }
 
     /// The browser derives the name instead of asking for it. A picker exists

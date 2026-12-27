@@ -414,7 +414,7 @@ fn save_file(name: &str, bytes: Vec<u8>) -> Result<(), String> {
     let Some(path) = crate::io::native_window::FileDialog::new()
         .add_filter(FILTER_LABEL, &[EXTENSION, JSON_EXTENSION])
         .set_file_name(name)
-        .save_file()
+        .save_file(&[EXTENSION, JSON_EXTENSION])
     else {
         return Ok(());
     };

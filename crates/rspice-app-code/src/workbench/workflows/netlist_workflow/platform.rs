@@ -34,7 +34,8 @@ pub fn show_new_deck_dialog(
 }
 
 /// Ask where a deck's file goes under `title`, offering `file_name` in
-/// `folder`; `None` when the picker was closed.
+/// `folder`; `None` when the picker was closed. A name typed with no
+/// extension a deck goes by gets the offered name's.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn show_deck_save_dialog(
@@ -50,11 +51,18 @@ pub fn show_deck_save_dialog(
         )
         .set_title(title)
         .set_file_name(file_name);
+    let offered = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str());
+    let extensions = offered
+        .into_iter()
+        .chain(super::NETLIST_EXTENSIONS.iter().copied())
+        .collect::<Vec<_>>();
     match folder {
         Some(folder) => dialog.set_directory(folder),
         None => dialog,
     }
-    .save_file()
+    .save_file(&extensions)
 }
 
 /// Ask where a ZIP goes under `title`, offering `file_name` in `folder`;
@@ -75,7 +83,7 @@ pub fn show_zip_save_dialog(
         Some(folder) => dialog.set_directory(folder),
         None => dialog,
     }
-    .save_file()
+    .save_file(&["zip"])
 }
 
 /// Ask for the file a line of a deck names as `requested`, offering its

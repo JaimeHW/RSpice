@@ -109,11 +109,14 @@ impl FileDialog {
         self.dialog.pick_folder()
     }
 
-    /// Where the reader chooses to save; `None` when they close the dialog.
+    /// Where the reader chooses to save a file whose name ends in one of
+    /// `extensions`; `None` when they close the dialog, or keep the file that
+    /// is already under the name once the first of them was added to it.
     #[track_caller]
-    pub fn save_file(self) -> Option<PathBuf> {
+    pub fn save_file(self, extensions: &[&str]) -> Option<PathBuf> {
         self.never_in_a_test();
-        self.dialog.save_file()
+        let chosen = self.dialog.save_file()?;
+        super::file_exchange::agreed_destination(chosen, extensions, replaces)
     }
 
     /// The dialog is named by its title, else by the first kind of file it
@@ -126,6 +129,34 @@ impl FileDialog {
                 .or_else(|| self.first_filter.clone())
                 .unwrap_or_else(|| "untitled".to_owned())
         });
+    }
+}
+
+/// Whether the reader replaces the file at `path`, which the save dialog did
+/// not ask about.
+#[cfg(not(target_arch = "wasm32"))]
+fn replaces(path: &Path) -> bool {
+    let replace = "Replace";
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    match MessageDialog::new()
+        .set_level(MessageLevel::Warning)
+        .set_title("Replace the file?")
+        .set_description(format!(
+            "\u{201c}{name}\u{201d} already exists in this folder. RSpice added the file \
+             extension to the name you typed. Do you want to replace the file?"
+        ))
+        .set_buttons(MessageButtons::OkCancelCustom(
+            replace.to_owned(),
+            "Cancel".to_owned(),
+        ))
+        .show()
+    {
+        MessageDialogResult::Ok => true,
+        MessageDialogResult::Custom(label) => label == replace,
+        _ => false,
     }
 }
 
@@ -244,7 +275,7 @@ mod tests {
             .add_filter("RSpice Project", &["rspiceproj"])
             .set_title("Save RSpice Project")
             .set_file_name("untitled.rspiceproj")
-            .save_file();
+            .save_file(&["rspiceproj"]);
     }
 
     /// A dialog with no title is named by the first kind of file it offers.

@@ -32,21 +32,13 @@ pub fn show_open_project_dialog() -> Result<PathBuf, ProjectIoError> {
 /// folder of its own first (`save_project_to_path` into `unique_temp_dir`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_save_project_dialog(default_name: Option<&str>) -> Result<PathBuf, ProjectIoError> {
-    let mut dialog = crate::io::native_window::FileDialog::new()
-        .add_filter(PROJECT_FILTER.0, PROJECT_FILTER.1)
-        .set_title("Save RSpice Project");
-
-    dialog = dialog.set_file_name(default_name.unwrap_or("untitled.rspiceproj"));
-
-    let mut path = dialog.save_file().ok_or(ProjectIoError::Cancelled)?;
-    let has_extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("rspiceproj"));
-    if !has_extension {
-        path.set_extension("rspiceproj");
-    }
-    Ok(path)
+    let extensions = &["rspiceproj"];
+    crate::io::native_window::FileDialog::new()
+        .add_filter(PROJECT_FILTER.0, extensions)
+        .set_title("Save RSpice Project")
+        .set_file_name(default_name.unwrap_or("untitled.rspiceproj"))
+        .save_file(extensions)
+        .ok_or(ProjectIoError::Cancelled)
 }
 
 pub fn serialize_project_file(project: &ProjectSnapshot) -> Result<String, ProjectIoError> {

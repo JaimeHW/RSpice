@@ -1328,7 +1328,7 @@ fn export_touchstone(
                 Some("ts") => version_two = true,
                 Some(extension) if extension == network_extension => {}
                 _ => {
-                    path.set_extension(&network_extension);
+                    crate::io::file_exchange::ensure_file_extension(path, &network_extension);
                 }
             }
         },

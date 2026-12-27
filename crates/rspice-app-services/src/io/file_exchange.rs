@@ -145,6 +145,31 @@ pub fn ensure_file_extension(path: &mut std::path::PathBuf, expected_ext: &str) 
     path.set_file_name(name);
 }
 
+/// Where a save goes for the name `chosen` in a save dialog: the name itself
+/// when it ends in one of `extensions`, else the name with the first of them
+/// added. The dialog asked about replacing the name it returned, so `replace`
+/// is asked about a file that is already under the longer one; `None` when it
+/// is to be kept.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn agreed_destination(
+    chosen: std::path::PathBuf,
+    extensions: &[&str],
+    replace: impl FnOnce(&Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    let Some(first) = extensions.first() else {
+        return Some(chosen);
+    };
+    if extensions
+        .iter()
+        .any(|extension| has_file_extension(&chosen, extension))
+    {
+        return Some(chosen);
+    }
+    let mut path = chosen;
+    ensure_file_extension(&mut path, first);
+    (!path.exists() || replace(&path)).then_some(path)
+}
+
 type Mailbox<T> = Arc<Mutex<Option<Outcome<T>>>>;
 
 /// Ask the reader for a file to read, bounded at `max_bytes` and decoded as
@@ -327,7 +352,7 @@ fn chosen_destination(kind: FileKind, file_name: &str) -> Option<std::path::Path
     crate::io::native_window::FileDialog::new()
         .add_filter(kind.label, kind.extensions)
         .set_file_name(file_name)
-        .save_file()
+        .save_file(kind.extensions)
 }
 
 /// Ask the reader which file to read, offering every file beside `kind`'s.
@@ -464,7 +489,7 @@ fn chosen_sources_or_any(kind: FileKind) -> Vec<std::path::PathBuf> {
 
 #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
 fn chosen_destination(kind: FileKind, _file_name: &str) -> Option<std::path::PathBuf> {
-    next_scripted_choice(kind)
+    agreed_destination(next_scripted_choice(kind)?, kind.extensions, |_| false)
 }
 
 /// Refuse an oversized payload before any of it is decoded, then decode.
@@ -567,6 +592,43 @@ mod tests {
             ensure_file_extension(&mut path, "pdf");
             assert_eq!(path, std::path::PathBuf::from(saved), "{chosen}");
         }
+    }
+
+    /// The save dialog asked about the name it returned. Once the extension
+    /// is added the file is another one, so one that is there is asked about.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_name_the_extension_was_added_to_is_asked_about_again() {
+        let folder = crate::workbench::lifecycle::recovery::unique_temp_dir("save-name");
+        let taken = folder.join("LNA rev 1.2.rspiceproj");
+        std::fs::write(&taken, b"kept").expect("a project is there already");
+        let extensions = &["rspiceproj", "rsp"];
+        let never = |path: &Path| -> bool { panic!("asked about {}", path.display()) };
+
+        for (chosen, answer, written) in [
+            ("LNA rev 1.2", true, Some("LNA rev 1.2.rspiceproj")),
+            ("LNA rev 1.2", false, None),
+        ] {
+            let mut asked = Vec::new();
+            let path = agreed_destination(folder.join(chosen), extensions, |path| {
+                asked.push(path.to_path_buf());
+                answer
+            });
+            assert_eq!(path, written.map(|name| folder.join(name)));
+            assert_eq!(asked, [taken.clone()], "{chosen}");
+        }
+        for (chosen, written) in [
+            ("LNA rev 1.3", "LNA rev 1.3.rspiceproj"),
+            ("amp.json", "amp.json.rspiceproj"),
+            ("LNA rev 1.2.rspiceproj", "LNA rev 1.2.rspiceproj"),
+            ("LNA rev 1.2.RSP", "LNA rev 1.2.RSP"),
+        ] {
+            assert_eq!(
+                agreed_destination(folder.join(chosen), extensions, never),
+                Some(folder.join(written))
+            );
+        }
+        std::fs::remove_dir_all(folder).expect("remove fixture");
     }
 
     #[test]

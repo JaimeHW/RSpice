@@ -140,13 +140,9 @@ fn pick_pack_destination(project: &Path) -> Option<PathBuf> {
         || "project".into(),
         |stem| stem.to_string_lossy().into_owned(),
     );
-    let mut archive = rspice_app_services::io::native_window::FileDialog::new()
+    rspice_app_services::io::native_window::FileDialog::new()
         .add_filter("RSpice Project with Results", &[PACK_EXTENSION])
         .set_title("Pack Project with Results")
         .set_file_name(format!("{stem}.{PACK_EXTENSION}"))
-        .save_file()?;
-    if !rspice_app_services::io::project_pack::is_pack(&archive) {
-        archive.set_extension(PACK_EXTENSION);
-    }
-    Some(archive)
+        .save_file(&[PACK_EXTENSION])
 }

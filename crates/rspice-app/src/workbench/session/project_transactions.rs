@@ -1565,7 +1565,7 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let default_name = format!(
-                "{} copy",
+                "{} copy.rspiceproj",
                 project_workflow::project_save_dialog_default_name(&self.model, &self.platform)
                     .trim_end_matches(".rspiceproj")
             );

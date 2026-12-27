@@ -241,28 +241,13 @@ pub fn show_open_dialog() -> Result<PathBuf, SchematicIoError> {
 /// Returns `Err(Cancelled)` if user cancels.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn show_save_dialog(default_name: Option<&str>) -> Result<PathBuf, SchematicIoError> {
-    let mut dialog = crate::io::native_window::FileDialog::new()
-        .add_filter(SCHEMATIC_FILTER.0, SCHEMATIC_FILTER.1)
-        .set_title("Save Schematic");
-
-    if let Some(name) = default_name {
-        dialog = dialog.set_file_name(name);
-    } else {
-        dialog = dialog.set_file_name("untitled.rsch");
-    }
-
-    let mut path = dialog.save_file().ok_or(SchematicIoError::Cancelled)?;
-
-    // Ensure .rsch extension
-    let has_rsch_extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("rsch"));
-    if !has_rsch_extension {
-        path.set_extension("rsch");
-    }
-
-    Ok(path)
+    let extensions = &["rsch"];
+    crate::io::native_window::FileDialog::new()
+        .add_filter(SCHEMATIC_FILTER.0, extensions)
+        .set_title("Save Schematic")
+        .set_file_name(default_name.unwrap_or("untitled.rsch"))
+        .save_file(extensions)
+        .ok_or(SchematicIoError::Cancelled)
 }
 
 // Web stubs
