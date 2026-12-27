@@ -120,6 +120,75 @@ fn ime_surrounding_deletion_survives_a_preedit_commit() {
     assert_eq!(session.model.to_source(), "aかb");
 }
 
+/// Text an input method has not committed is no edit: the owner is told of
+/// the committed text alone, and of nothing when the composition is dropped.
+#[test]
+fn a_composition_is_told_to_the_owner_once_it_is_committed() {
+    let compose = |text: &str| {
+        egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: text.to_owned(),
+            active_range_chars: None,
+        })
+    };
+    let commit = |text: &str| egui::Event::Ime(egui::ImeEvent::Commit(text.to_owned()));
+    let mut editor = ScriptedEditor::new("* ");
+    let _ = editor.key(Key::End, Modifiers::NONE);
+    for text in ["k", "ka"] {
+        let frame = editor.frame(vec![compose(text)]);
+        assert!(!frame.changed);
+        assert_eq!(frame.cursor, 2);
+        assert_eq!(editor.source.to_string(), "* ");
+        assert_eq!(
+            shown_source(&editor.context, editor.id),
+            Some(format!("* {text}"))
+        );
+    }
+    assert!(editor.frame(vec![compose(""), commit("か")]).changed);
+    assert_eq!(editor.source.to_string(), "* か");
+
+    let _ = editor.frame(vec![compose("k")]);
+    assert!(!editor.frame(vec![compose("")]).changed);
+    assert_eq!(editor.source.to_string(), "* か");
+}
+
+/// A composition left open ends with the next key or text and when the
+/// keyboard goes elsewhere. The one after it starts from the text as it is
+/// then, so nothing typed between the two is lost.
+#[test]
+fn text_typed_after_an_unfinished_composition_outlives_the_next_one() {
+    let compose = |text: &str| {
+        egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: text.to_owned(),
+            active_range_chars: None,
+        })
+    };
+    let mut editor = ScriptedEditor::new("* ");
+    let _ = editor.key(Key::End, Modifiers::NONE);
+    let _ = editor.frame(vec![compose("ka")]);
+    let frame = editor.frame(vec![egui::Event::Text("a".to_owned())]);
+    assert!(frame.changed);
+    assert_eq!(editor.source.to_string(), "* a");
+
+    let _ = editor.frame(vec![compose("ka")]);
+    editor
+        .context
+        .memory_mut(|memory| memory.surrender_focus(editor.id));
+    assert!(!editor.frame(Vec::new()).changed);
+    assert_eq!(
+        shown_source(&editor.context, editor.id).as_deref(),
+        Some("* a")
+    );
+    editor
+        .context
+        .memory_mut(|memory| memory.request_focus(editor.id));
+    let _ = editor.frame(vec![egui::Event::Text("b".to_owned())]);
+    let _ = editor.frame(vec![compose("ka")]);
+    let _ = editor.frame(vec![egui::Event::Ime(egui::ImeEvent::Commit(
+        "か".to_owned(),
+    ))]);
+    assert_eq!(editor.source.to_string(), "* abか");
+}
+
 #[test]
 fn ime_preedit_is_replaced_instead_of_accumulated() {
     let mut session = VirtualEditorSession::default();

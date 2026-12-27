@@ -79,8 +79,12 @@ const REVEAL_MARGIN_COLUMNS: f32 = 4.0;
 /// How long the announcement of a Tab mode change stays in the tree.
 const TAB_MODE_ANNOUNCEMENT_SECONDS: f64 = 5.0;
 
+/// Text an input method is composing. It is shown in the text and is no part
+/// of it: the owner is told of the text once the method commits it.
 #[derive(Clone)]
 struct ImeComposition {
+    /// The document without the composed text, which each step of the
+    /// composition, and its end, starts from.
     before: TextDocumentModel,
     preedit_ranges: Vec<Range<usize>>,
     active_range: Option<Range<usize>>,
@@ -174,6 +178,28 @@ struct MaximumColumnScan {
     model_revision: u64,
     next_line: usize,
     maximum_cells: usize,
+}
+
+impl VirtualEditorSession {
+    /// The document as its owner is told of it: without text an input
+    /// method is still composing.
+    fn settled(&mut self) -> &mut TextDocumentModel {
+        match &mut self.ime {
+            Some(composition) => &mut composition.before,
+            None => &mut self.model,
+        }
+    }
+}
+
+/// End the composition an input method left open, if any, and take its
+/// unfinished text out: what comes next edits the document, never the text
+/// the composition began in. The method is told, so that it does not go on
+/// with text that is gone.
+fn end_composition(ui: &Ui, session: &mut VirtualEditorSession) {
+    if let Some(composition) = session.ime.take() {
+        session.model = composition.before;
+        ui.memory_mut(egui::Memory::interrupt_ime);
+    }
 }
 
 impl Default for VirtualEditorSession {
@@ -512,12 +538,11 @@ pub fn show_virtual_text_editor(
     // The owner's text is taken when the owner moves to another one, and
     // kept as the text it holds when it is the editor's own: either is what
     // a refusal of later edits returns to.
-    if (session.bound_revision != source.revision()
-        || source.revision() == session.model.revision())
-        && session.model.adopt(source)
-    {
+    let rebound = session.bound_revision != source.revision();
+    let settled = session.settled();
+    if (rebound || source.revision() == settled.revision()) && settled.adopt(source) {
+        end_composition(ui, &mut session);
         restart_maximum_column_scan(&mut session);
-        session.ime = None;
         session.indentation = Indentation::of_lines(
             session
                 .model
@@ -530,8 +555,13 @@ pub fn show_virtual_text_editor(
     }
     session.bound_revision = source.revision();
     session.owner_history = style.owner_history;
-    let steps_before = session.model.steps_made();
+    // An editor without the keyboard gets no more of a composition.
+    if !ui.memory(|memory| memory.has_focus(editor_id)) {
+        end_composition(ui, &mut session);
+    }
+    let steps_before = session.settled().steps_made();
     if let Some(view) = view::take_queued_view(ui.ctx(), editor_id) {
+        end_composition(ui, &mut session);
         view.apply(&mut session, editable);
         restart_maximum_column_scan(&mut session);
     }
@@ -561,6 +591,7 @@ pub fn show_virtual_text_editor(
     session.rows.fit(&session.model, wrap_width);
 
     if let Some(line) = requested_line {
+        end_composition(ui, &mut session);
         let logical_line = line
             .saturating_sub(1)
             .min(session.model.line_count().saturating_sub(1));
@@ -578,11 +609,13 @@ pub fn show_virtual_text_editor(
     // lands its caret on the document the editor now holds.
     let mut reveal = None;
     if let Some(char_index) = take_queued_caret_char_index(ui.ctx(), editor_id) {
+        end_composition(ui, &mut session);
         let char_index = char_index.min(session.model.len_chars());
         place_caret(&mut session, char_index);
         reveal = Some(Reveal::Nearest);
     }
     if let Some((line, column)) = take_queued_caret_position(ui.ctx(), editor_id) {
+        end_composition(ui, &mut session);
         let logical_line = line
             .saturating_sub(1)
             .min(session.model.line_count().saturating_sub(1));
@@ -595,15 +628,17 @@ pub fn show_virtual_text_editor(
 
     advance_maximum_column_scan(&mut session);
 
-    let initial_model_revision = session.model.revision();
+    let initial_model_revision = session.settled().revision();
     let commanded = take_queued_standard_command(ui.ctx(), editor_id);
     if let Some(command) = commanded {
+        end_composition(ui, &mut session);
         handle_standard_command(ui, editor_id, &mut session, command, editable);
         reveal = reveal.or(Some(Reveal::Nearest));
     }
     let mut paste_refused = false;
     match take_browser_paste(ui.ctx(), editor_id) {
         Some(BrowserPaste::Text(text)) if editable => {
+            end_composition(ui, &mut session);
             paste(&mut session, &text);
             reveal = reveal.or(Some(Reveal::Nearest));
         }
@@ -613,6 +648,7 @@ pub fn show_virtual_text_editor(
     if let Some(command) = take_queued_structural_command(ui.ctx(), editor_id)
         && (!command.mutates_source() || editable)
     {
+        end_composition(ui, &mut session);
         if command == StructuralCommand::MatchBracket {
             session.pairs.go_to_partner(&mut session.model, syntax);
         } else if command == StructuralCommand::ToggleBlockComment {
@@ -625,10 +661,12 @@ pub fn show_virtual_text_editor(
     if let Some((range, text)) = take_queued_text_replacement(ui.ctx(), editor_id)
         && editable
     {
+        end_composition(ui, &mut session);
         replace_text_range(&mut session, range, &text, syntax);
         reveal = reveal.or(Some(Reveal::Nearest));
     }
     if let Some(command) = take_queued_view_command(ui.ctx(), editor_id) {
+        end_composition(ui, &mut session);
         handle_view_command(&mut session, syntax, command);
         reveal = reveal.or(Some(Reveal::Nearest));
     }
@@ -760,6 +798,13 @@ pub fn show_virtual_text_editor(
             });
             let pressed = response.is_pointer_button_down_on()
                 && ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary));
+            if response.is_pointer_button_down_on()
+                && ui.input(|input| input.pointer.any_pressed())
+                && session.ime.is_some()
+            {
+                end_composition(ui, &mut session);
+                session.rows.refresh(&session.model);
+            }
             if pressed {
                 session
                     .touch
@@ -1465,29 +1510,28 @@ pub fn show_virtual_text_editor(
         );
         announce_tab_mode_change(ui, editor_id, &response, tab_moves_focus, style);
     }
-    let changed = session.model.revision() != initial_model_revision;
+    let settled = session.settled();
+    let changed = settled.revision() != initial_model_revision;
+    let joins_last_step = changed && settled.steps_made() == steps_before;
     if changed {
-        *source = session.model.snapshot();
+        *source = settled.snapshot();
         session.bound_revision = source.revision();
         session.maximum_cells = session
             .maximum_cells
             .max(session.model.maximum_selected_line_cells());
         restart_maximum_column_scan(&mut session);
     }
-    let (cursor_line, cursor_column) = session
-        .model
-        .selections()
-        .last()
-        .map_or((0, 0), |selection| {
-            session.model.line_column_for_char(selection.cursor)
-        });
+    // The caret is told as the text is, without a composition.
+    let settled = session.settled();
+    let (cursor_line, cursor_column) = settled.selections().last().map_or((0, 0), |selection| {
+        settled.line_column_for_char(selection.cursor)
+    });
     publish_caret_line(ui.ctx(), editor_id, cursor_line);
-    let cursor_char_index = session
-        .model
+    let cursor_char_index = settled
         .selections()
         .last()
         .map_or(0, |selection| selection.cursor);
-    let selected_char_range = session.model.selections().last().and_then(|selection| {
+    let selected_char_range = settled.selections().last().and_then(|selection| {
         let range = selection.range();
         (range.start != range.end).then_some((range.start, range.end))
     });
@@ -1523,7 +1567,6 @@ pub fn show_virtual_text_editor(
         );
     }
     let unanswered_history = session.unanswered_history.take();
-    let joins_last_step = changed && session.model.steps_made() == steps_before;
     let view = EditorView::of(&session, scroll_output.inner.state.offset);
     crate::workbench::text_editor::text_editor_commands::publish_history_steps(
         ui.ctx(),
@@ -2045,6 +2088,18 @@ fn handle_event(
     outcome: &mut InputOutcome,
 ) {
     let editable = keys.editable;
+    // The keys and the text an input method takes never come here, so one
+    // that does is not part of the composition it left open.
+    if matches!(
+        event,
+        egui::Event::Key { pressed: true, .. }
+            | egui::Event::Text(_)
+            | egui::Event::Paste(_)
+            | egui::Event::Cut
+            | egui::Event::Copy
+    ) {
+        end_composition(ui, session);
+    }
     match event {
         egui::Event::Copy => copy_selection(ui, &session.model),
         egui::Event::Cut if editable => {
