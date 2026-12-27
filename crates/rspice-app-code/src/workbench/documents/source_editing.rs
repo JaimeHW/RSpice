@@ -143,30 +143,14 @@ pub(crate) fn design_hosts_veriloga(
         && workspace.content.active_view_is_hdl_source()
 }
 
-/// The bundle file a language page is showing.
-///
-/// Selection is optional state: a page that has never had a file chosen shows
-/// the bundle root. The navigator, the document well, and the lifecycle dialog
-/// must agree on which file that is, so they all read it here.
-///
-/// A Verilog-A selection names its bundle, so a file chosen in one cell view
-/// is never read as the selection of another that happens to share the path.
+/// The navigator and source commands follow the editor's document,
+/// including an explicitly selected file and a shared view's declaration.
 pub(crate) fn active_bundle_path(
-    workspace: &crate::state::ProjectWorkspace,
+    model: &rspice_app_state::workbench::app_state::model::Model,
     code: &SourceEditingState,
 ) -> Option<String> {
-    let bundle = workspace.active_source_bundle();
-    let explicit = code
-        .veriloga
-        .selected_file
-        .as_ref()
-        .filter(|selection| {
-            bundle.is_some_and(|bundle| {
-                selection.bundle_id == bundle.id() && bundle.contains_file(&selection.logical_path)
-            })
-        })
-        .map(|selection| selection.logical_path.clone());
-    explicit.or_else(|| bundle.map(|bundle| bundle.root().logical_path().to_owned()))
+    let selected = selected_veriloga_source_in(model).ok()?;
+    Some(active_veriloga_file_path(code, &selected))
 }
 
 /// The id the document well gives the editor showing this bundle file.
@@ -183,8 +167,8 @@ pub fn source_editor_id(bundle_id: crate::state::ProjectSourceId, logical_path: 
 /// bundle it belongs to so a caller can address the editor that will show it.
 ///
 /// A built-in header open in the editor well gives way to it: choosing a file
-/// is choosing to edit. `None` means this project holds no active bundle for
-/// `language`, which is the honest answer when a finding outlived its source.
+/// is choosing to edit. `None` means the active bundle or the file in it
+/// has gone. A stale finding leaves the current document alone.
 pub fn select_source_document(
     workspace: &crate::state::ProjectWorkspace,
     code: &mut SourceEditingState,
@@ -192,7 +176,8 @@ pub fn select_source_document(
 ) -> Option<crate::state::ProjectSourceId> {
     let bundle_id = workspace
         .active_source_bundle()
-        .map(crate::state::ProjectSourceBundle::id)?;
+        .filter(|bundle| bundle.contains_file(logical_path))?
+        .id();
     code.veriloga.viewed_header = None;
     code.veriloga.selected_file = Some(page::VerilogAFileSelection {
         bundle_id,

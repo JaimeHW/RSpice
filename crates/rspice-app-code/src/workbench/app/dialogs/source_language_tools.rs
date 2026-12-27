@@ -48,8 +48,8 @@ pub fn navigate_source_bundle(
         .active_source_bundle()
         .map(crate::state::ProjectSourceBundle::id)
         .ok_or_else(no_bundle)?;
-    let logical_path = source_editing::active_bundle_path(&parts.model.workspace, parts.code)
-        .ok_or_else(no_bundle)?;
+    let logical_path =
+        source_editing::active_bundle_path(parts.model, parts.code).ok_or_else(no_bundle)?;
     // The caret the editor last reported for this document.
     let caret = parts
         .code

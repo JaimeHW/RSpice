@@ -321,34 +321,28 @@ fn open_code_document(
     column: Option<usize>,
 ) {
     use rspice_app_code::workbench::documents::source_editing;
-    use rspice_app_state::state::ProjectSourceOwner;
 
-    let owner = app
+    let messages = app.state.workbench.messages();
+    let said = |id| messages.format(id, &[("file", logical_path)]);
+    let reference = match code_document_owner(&app.state, bundle, logical_path) {
+        Ok(reference) => reference,
+        Err(reason) => {
+            app.state.prompt_warning(said(reason));
+            return;
+        }
+    };
+    // A bundle can serve several modules. A jump within the active
+    // source keeps its module and the compile that supplied the finding.
+    if app
         .state
         .model
         .workspace
-        .content
-        .project_sources
-        .get_bundle(bundle)
-        .map(|bundle| bundle.owner().clone());
-    let messages = app.state.workbench.messages();
-    let said = |id| messages.format(id, &[("file", logical_path)]);
-    let Some(owner) = owner else {
-        app.state
-            .prompt_warning(said(MessageId::ProblemRouteSourceGone));
-        return;
-    };
-    match &owner {
-        ProjectSourceOwner::CellView { reference } => {
-            app.state.open_workspace_view(reference.clone());
-            app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
-        }
-        ProjectSourceOwner::ProjectWide => {
-            app.state
-                .prompt_warning(said(MessageId::ProblemRouteNoEditor));
-            return;
-        }
+        .active_source_bundle()
+        .is_none_or(|active| active.id() != bundle)
+    {
+        app.state.open_workspace_view(reference.clone());
     }
+    app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
     // Opening the owner can be refused — an inspector edit that will not
     // commit keeps the view it is editing — and the selection below is made
     // in whichever bundle is active, so it is made only once the bundle that
@@ -729,7 +723,9 @@ pub(crate) fn route_refusal(state: &AppState, route: &DiagnosticRoute) -> Option
             bundle,
             logical_path,
             ..
-        } => code_document_refusal(state, *bundle, logical_path),
+        } => code_document_owner(state, *bundle, logical_path)
+            .err()
+            .map(|reason| messages.format(reason, &[("file", logical_path)])),
         DiagnosticRoute::Repair(remediation) => remediation_refusal(state, remediation),
         DiagnosticRoute::MarkNoConnect {
             cell_view,
@@ -768,30 +764,29 @@ pub(crate) fn quick_fix_refusal(state: &AppState, finding: uuid::Uuid) -> Option
     )
 }
 
-/// Why the document `logical_path` of source bundle `bundle` cannot be
-/// opened: the bundle has gone, or the project keeps it outside every cell
-/// view, so no editor holds it.
-fn code_document_refusal(
-    state: &AppState,
+/// Resolve the document before switching workspaces. A retained compile
+/// log can outlive one header while its source bundle still exists.
+fn code_document_owner<'a>(
+    state: &'a AppState,
     bundle: rspice_app_state::state::ProjectSourceId,
     logical_path: &str,
-) -> Option<String> {
+) -> Result<&'a CellViewRef, MessageId> {
     use rspice_app_state::state::ProjectSourceOwner;
 
-    let messages = state.workbench.messages();
-    let said = |id| messages.format(id, &[("file", logical_path)]);
-    match state
+    let source = state
         .model
         .workspace
         .content
         .project_sources
         .get_bundle(bundle)
-        .map(|bundle| bundle.owner())
-    {
-        None => Some(said(MessageId::ProblemRouteSourceGone)),
-        Some(ProjectSourceOwner::ProjectWide) => Some(said(MessageId::ProblemRouteNoEditor)),
-        Some(ProjectSourceOwner::CellView { .. }) => None,
+        .ok_or(MessageId::ProblemRouteSourceGone)?;
+    let ProjectSourceOwner::CellView { reference } = source.owner() else {
+        return Err(MessageId::ProblemRouteNoEditor);
+    };
+    if !source.contains_file(logical_path) {
+        return Err(MessageId::ProblemRouteSourceReplaced);
     }
+    Ok(reference)
 }
 
 /// Why the destination a dispatch finding named for itself cannot be

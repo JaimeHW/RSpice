@@ -476,7 +476,7 @@ fn active_bundle(model: &Model) -> Option<&crate::state::ProjectSourceBundle> {
 }
 
 fn active_path(model: &Model, code: &SourceEditingState) -> Option<String> {
-    source_editing::active_bundle_path(&model.workspace, code)
+    source_editing::active_bundle_path(model, code)
 }
 
 fn select(model: &Model, code: &mut SourceEditingState, logical_path: &str) {

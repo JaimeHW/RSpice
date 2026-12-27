@@ -127,6 +127,87 @@ fn a_source_route_opens_its_document_in_the_editor_that_owns_it() {
     );
 }
 
+#[test]
+fn a_retired_header_route_cannot_open_an_unrelated_file_in_the_same_bundle() {
+    use crate::workbench::app::veriloga_design_tests::add_veriloga_cell;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let (_, bundle) = add_veriloga_cell(&mut app.state, "gain", "gain.va", "gain");
+    app.state.workbench.activate(Workspace::Results);
+    let route = DiagnosticRoute::CodeDocument {
+        bundle,
+        logical_path: "removed/defs.svh".into(),
+        line: Some(2),
+        column: Some(28),
+    };
+    let refusal = route_refusal(&app.state, &route).unwrap();
+    assert!(refusal.contains("removed/defs.svh"));
+    app.state.model.diagnostics.request_route(route);
+    apply_pending(&context(), &mut app);
+    assert_eq!(app.state.workbench.workspace, Workspace::Results);
+    assert!(
+        app.state
+            .code
+            .source_editing
+            .veriloga
+            .selected_file
+            .is_none()
+    );
+}
+
+#[test]
+fn a_header_route_keeps_the_active_module_of_a_shared_bundle() {
+    use crate::workbench::app::veriloga_design_tests::{add_veriloga_cell, open_in_design};
+    use rspice_design::project_sources::ProjectSourceFile;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let (_, bundle) = add_veriloga_cell(&mut app.state, "main", "main.va", "main");
+    let (secondary, other) = add_veriloga_cell(&mut app.state, "gain", "gain.va", "gain");
+    let sources = &mut app.state.model.workspace.content.project_sources;
+    let mut shared = sources.remove_bundle(bundle).unwrap();
+    let gain = sources.remove_bundle(other).unwrap();
+    shared.share_with(secondary.clone()).unwrap();
+    shared
+        .add_file(
+            "main.va",
+            ProjectSourceFile::try_new("gain.va", gain.root().content()).unwrap(),
+            None,
+        )
+        .unwrap();
+    for path in ["pkg/defs.svh", "ip/defs.svh"] {
+        shared
+            .add_file(
+                "gain.va",
+                ProjectSourceFile::try_new(path, "// a header\n").unwrap(),
+                None,
+            )
+            .unwrap();
+    }
+    sources.insert_bundle(shared).unwrap();
+    open_in_design(&mut app.state, &secondary);
+    let route = DiagnosticRoute::CodeDocument {
+        bundle,
+        logical_path: "ip/defs.svh".into(),
+        line: Some(1),
+        column: Some(3),
+    };
+    assert!(route_refusal(&app.state, &route).is_none());
+    app.state.model.diagnostics.request_route(route);
+    apply_pending(&context(), &mut app);
+    assert_eq!(app.state.model.workspace.content.active_view, secondary);
+    let selected = app
+        .state
+        .code
+        .source_editing
+        .veriloga
+        .selected_file
+        .as_ref()
+        .unwrap();
+    assert_eq!(selected.logical_path, "ip/defs.svh");
+}
+
 /// A netlist record is opened by its canonical identity, and an identity the
 /// collection no longer holds is refused in the editor's own words.
 #[test]

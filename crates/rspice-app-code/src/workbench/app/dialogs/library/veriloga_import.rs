@@ -1372,6 +1372,14 @@ mod tests {
         let selected =
             selected_veriloga_editor_snapshot_in(&h.model, &h.state.source_editing).unwrap();
         assert_eq!(selected.active_path(), "rtl/pwm.sv");
+        assert_eq!(
+            crate::workbench::documents::source_editing::active_bundle_path(
+                &h.model,
+                &h.state.source_editing
+            )
+            .as_deref(),
+            Some(selected.active_path())
+        );
         select_source_document(
             &h.model.workspace,
             &mut h.state.source_editing,
@@ -1381,6 +1389,14 @@ mod tests {
         let selected =
             selected_veriloga_editor_snapshot_in(&h.model, &h.state.source_editing).unwrap();
         assert_eq!(selected.active_path(), "rtl/counter.sv");
+        assert_eq!(
+            crate::workbench::documents::source_editing::active_bundle_path(
+                &h.model,
+                &h.state.source_editing
+            )
+            .as_deref(),
+            Some(selected.active_path())
+        );
     }
 
     #[test]
@@ -1454,7 +1470,7 @@ mod tests {
             .workspace
             .content
             .project_sources
-            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first.clone()))
             .unwrap();
         assert_eq!(bundle.root().content(), top);
         assert_eq!(bundle.root().logical_path(), "rtl/top.v");
@@ -1475,6 +1491,70 @@ mod tests {
                 ("package/cfg.sv", "package/defs.svh"),
                 ("ip/child.v", "ip/defs.svh")
             ]
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        check_header_finding(&mut h, first);
+    }
+
+    /// Compile invalid text after import, then follow its finding through the
+    /// editor's cross-file problem step. A same-named sibling is not the target.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_header_finding(
+        h: &mut crate::workbench::code::tests::SourceHarness,
+        view: CellViewRef,
+    ) {
+        use crate::workbench::documents::source_editing as source;
+        use std::time::{Duration, Instant};
+
+        h.model.workspace.open_view(view, ViewType::SystemVerilog);
+        let id = h.model.workspace.active_source_bundle().unwrap().id();
+        let path = "ip/defs.svh";
+        h.model
+            .workspace
+            .content
+            .project_sources
+            .replace_bundle_file_content(
+                id,
+                path,
+                "`define WIDTH 2\nmodule broken (output wire = ); endmodule\n".to_owned(),
+            )
+            .unwrap();
+        let ctx = egui::Context::default();
+        source::consume_veriloga_compile_request(&h.model, &mut h.state.source_editing, None, &ctx);
+        let start = Instant::now();
+        while h.state.source_editing.veriloga.compiles.running().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(5));
+            source::poll_veriloga_compile(&mut h.model, &mut h.state.source_editing, &mut h.wb);
+        }
+        let selected = source::selected_veriloga_source_in(&h.model).unwrap();
+        let findings = source::veriloga_diagnostics(&h.state.source_editing.veriloga, &selected);
+        let diagnostic = &findings.as_slice()[0];
+        assert_eq!(diagnostic.source_path.as_deref(), Some(path));
+        assert_eq!((diagnostic.line, diagnostic.column), (Some(2), Some(28)));
+        source::step_to_problem_in_next_file(
+            &ctx,
+            &h.model.workspace,
+            &mut h.state.source_editing,
+            selected.bundle(),
+            "rtl/top.v",
+            &findings,
+            source::ProblemStep::Next,
+            h.wb.messages(),
+        )
+        .unwrap();
+        assert!(ctx.memory(|memory| memory.has_focus(source::source_editor_id(id, path))));
+        assert!(
+            source::select_source_document(
+                &h.model.workspace,
+                &mut h.state.source_editing,
+                "gone/defs.svh"
+            )
+            .is_none()
+        );
+        assert_eq!(
+            source::active_bundle_path(&h.model, &h.state.source_editing).as_deref(),
+            Some(path)
         );
     }
 
