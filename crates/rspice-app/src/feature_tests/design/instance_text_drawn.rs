@@ -172,6 +172,14 @@ fn double_click(fixture: &mut Fixture, text: InstanceText) {
     fixture.frame(vec![], true);
 }
 
+/// Draw the canvas after an entry has closed, so it has the keyboard again. A
+/// command raised sooner would wait for the entry's field to let go.
+fn hand_the_keyboard_back(fixture: &mut Fixture) {
+    for _ in 0..2 {
+        fixture.frame(vec![], true);
+    }
+}
+
 #[test]
 fn a_double_click_on_a_value_edits_it_where_it_stands_as_one_undo_step() {
     let mut fixture = Fixture::new(false);
@@ -195,6 +203,7 @@ fn a_double_click_on_a_value_edits_it_where_it_stands_as_one_undo_step() {
     assert_eq!(after.rotation, before.rotation, "typing turned nothing");
     assert_eq!(after.pos, before.pos);
     assert!(!fixture.app.state.design.interaction.text_entry_open());
+    hand_the_keyboard_back(&mut fixture);
     fixture.app.execute_command_key(ids::UNDO);
     assert_eq!(part(&fixture), before, "one undo puts the value back");
     assert!(!fixture.app.state.model.schematic.can_undo());
@@ -225,6 +234,7 @@ fn a_double_click_on_a_name_renames_the_part_and_escape_leaves_it() {
     fixture.frame(vec![Event::Text("R9".to_owned())], true);
     fixture.frame(vec![key(egui::Key::Enter)], true);
     assert_eq!(part(&fixture).name, "R9", "Enter renames the part");
+    hand_the_keyboard_back(&mut fixture);
     fixture.app.execute_command_key(ids::UNDO);
     assert_eq!(
         part(&fixture).name,

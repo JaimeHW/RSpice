@@ -89,8 +89,10 @@ fn key_focus(
 impl RSpiceApp {
     /// Handle keyboard shortcuts
     pub(crate) fn handle_shortcuts(&mut self, ctx: &Context) {
+        self.state.workbench.open_field.begin_frame(ctx);
         // Commands held in a frame that drew no page are not held longer.
         self.carry_out_held_commands();
+        self.carry_out_field_commands();
         self.dispatch_shortcut_keys(ctx);
     }
 

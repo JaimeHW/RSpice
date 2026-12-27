@@ -209,8 +209,8 @@ fn a_typed_name_is_in_the_stimulus_when_save_close_or_exit_runs() {
         let mut replay = library_on("bridge_cal_step");
         type_after_the_name(&mut replay, "_v3");
         replay.app.execute_command_key(command);
-        assert!(stimulus(&replay, "bridge_cal_step_v3").is_some(), "{route}");
         replay.frames(Vec::new());
+        assert!(stimulus(&replay, "bridge_cal_step_v3").is_some(), "{route}");
         let workbench = &replay.app.state.workbench;
         assert!(
             workbench.confirmation_dialog.pending_action.is_some()

@@ -2,11 +2,11 @@
 //!
 //! A text field holds what is typed while it has the keyboard and commits
 //! when it lets go of it: Enter, Tab, or a press anywhere else. A select,
-//! switch or tick commits at once. Run, Check, and a switch of page, test or
-//! workspace first ask the open field to let go, and wait for its form to
-//! draw that. Text that does not read is never committed: it stays in its
-//! field, outlined with the reason, whatever asked for the commit does not
-//! start, and the field takes the keyboard back.
+//! switch or tick commits at once. Run, Check, Save, and a switch of page,
+//! test or workspace first have the field with the keyboard let go of it,
+//! and wait for its page to draw that. Text that does not read is never
+//! committed: it stays in its field, outlined with the reason, whatever asked
+//! for the commit does not start, and the field takes the keyboard back.
 
 use egui::{Id, Response, Stroke, Ui};
 
@@ -16,7 +16,6 @@ use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
-use crate::workbench::slots::SimulateState;
 use crate::workbench::state::{DraftEdit, OpenDraft, OpenField};
 
 use super::advanced_options::{self, OptionEdit};
@@ -36,7 +35,6 @@ fn cue_slot() -> Id {
 #[derive(Clone, Default)]
 struct FieldCue {
     id: Option<Id>,
-    release: bool,
     refocus: bool,
     refusal: Option<String>,
 }
@@ -178,11 +176,6 @@ pub(crate) fn text_field(
         if cue.refocus {
             response.request_focus();
         }
-        if cue.release {
-            // After the field drew, so keystrokes of this frame land in it
-            // before it lets go, and its row reads the let-go as Tab's.
-            response.surrender_focus();
-        }
         if let Some(reason) = cue.refusal {
             cue_refused = true;
             let t = Tokens::get(ui.ctx());
@@ -236,7 +229,6 @@ pub(crate) fn text_field(
 pub(super) fn begin_form(ui: &Ui, open: Option<&mut OpenDraft>) {
     let cue = open.map_or_else(FieldCue::default, |open| FieldCue {
         id: Some(open.field.id),
-        release: std::mem::take(&mut open.release),
         refocus: std::mem::take(&mut open.refocus),
         refusal: open.refusal.clone(),
     });
@@ -272,23 +264,6 @@ pub(crate) fn escape_pressed(ui: &Ui) -> bool {
             )
         })
     })
-}
-
-/// Ask the open field to let go before a command that commits it runs.
-/// True when the command has to wait: for the field's form to draw the
-/// let-go, and then once for the next frame, since a frame that edits the
-/// plan drops every check started in it.
-pub fn release_open_field(state: &mut SimulateState) -> bool {
-    if std::mem::take(&mut state.form_committed) {
-        return true;
-    }
-    match &mut state.open_draft {
-        Some(open) if open.refusal.is_none() && !open.release => {
-            open.release = true;
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Commit whatever field is open, before something that reads what it
@@ -337,7 +312,6 @@ fn refuse(
 ) -> Result<(), String> {
     open.refusal = Some(reason.clone());
     open.refocus = true;
-    open.release = false;
     cx.state.open_draft = Some(open);
     cx.wb.prompt(reason.clone());
     Err(reason)

@@ -380,11 +380,11 @@ pub fn record_plan_refusal(cx: &mut Cx<'_, SimulateFeature>, message: impl Into<
 }
 
 impl SimulateFeature {
-    /// Ask the open Simulate field to let go before a command that commits
-    /// it runs. True when the command has to wait for the field's form to
-    /// draw that, so the keystrokes of the frame land in it first.
-    pub fn release_open_field(state: &mut SimulateState) -> bool {
-        drafts::release_open_field(state)
+    /// Whether the analysis form changed the plan in the frame it last drew.
+    /// A frame that edits the plan drops every check started in it, so a
+    /// command that reads the plan waits for the form to draw once more.
+    pub fn form_just_committed(state: &mut SimulateState) -> bool {
+        std::mem::take(&mut state.form_committed)
     }
 
     /// Commit the open Simulate field before a command that reads what it

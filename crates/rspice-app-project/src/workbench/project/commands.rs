@@ -276,16 +276,17 @@ impl ProjectCommand {
     /// flight, and so does everything that writes the project; the commands
     /// that act on a project need one open, except Save, which also saves a
     /// standalone schematic, and the ones that open or start a project. The
-    /// launcher, recent projects and the pages commit a pending inspector
-    /// edit before they navigate, Close project before it closes, and the
-    /// two design commands that edit the
-    /// drawing are refused on a read-only one. Open project, New project and
-    /// Save leave their primary chord to the browser.
+    /// launcher, recent projects and the pages commit the field being typed in
+    /// before they navigate, and so does what opens, closes or saves a
+    /// project. The two design commands that edit the drawing are refused on a
+    /// read-only one. Open project, New project and Save leave their primary
+    /// chord to the browser.
     pub const fn declared_spec(self) -> CommandSpec {
         let waits =
             CommandFlags::PALETTE_VISIBLE.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
         let navigates = waits.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let reserved = waits.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true);
+        let replaces = reserved.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let open = waits.with(CommandFlags::REQUIRES_OPEN_PROJECT, true);
         let closes = open.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let page = CommandFlags::PALETTE_VISIBLE
@@ -302,16 +303,16 @@ impl ProjectCommand {
                 PROJECT_LAUNCHER,
             ),
 
-            Self::OpenProject => ("Open project…", "File", reserved, global, OPEN_PROJECT),
-            Self::NewProject => ("New project…", "File", reserved, global, NEW_PROJECT),
-            Self::Save => ("Save", "File", reserved, global, SAVE_PROJECT),
-            Self::SaveAs => ("Save as…", "File", open, global, SAVE_PROJECT_AS),
-            Self::SaveCopy => ("Save a copy…", "File", open, global, NONE),
-            Self::PackWithResults => ("Pack with results…", "File", open, global, NONE),
+            Self::OpenProject => ("Open project…", "File", replaces, global, OPEN_PROJECT),
+            Self::NewProject => ("New project…", "File", replaces, global, NEW_PROJECT),
+            Self::Save => ("Save", "File", replaces, global, SAVE_PROJECT),
+            Self::SaveAs => ("Save as…", "File", closes, global, SAVE_PROJECT_AS),
+            Self::SaveCopy => ("Save a copy…", "File", closes, global, NONE),
+            Self::PackWithResults => ("Pack with results…", "File", closes, global, NONE),
             Self::CloseProject => ("Close project…", "File", closes, global, CLOSE_PROJECT),
             Self::NewCell => ("New cell…", "File", open, global, NEW_CELL),
             Self::NewView => ("New cell view…", "File", open, global, NONE),
-            Self::OpenSchematic => ("Open schematic…", "File", waits, global, NONE),
+            Self::OpenSchematic => ("Open schematic…", "File", navigates, global, NONE),
             // A page goes by the name its tab shows, as Simulate's and
             // Verify's pages do; its group says whose page it is.
             Self::Page(page_shown) => (page_shown.label(), "Project", page, global, NONE),

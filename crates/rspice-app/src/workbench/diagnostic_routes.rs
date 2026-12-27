@@ -45,6 +45,12 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
     let Some(route) = app.state.model.diagnostics.take_pending_route() else {
         return;
     };
+    // The field being typed in lets go before another page comes to the
+    // front.
+    if app.state.workbench.open_field.let_go() {
+        app.state.model.diagnostics.request_route(route);
+        return;
+    }
     match route {
         DiagnosticRoute::Anchor(anchor) => app.state.jump_to_log_anchor(anchor),
         DiagnosticRoute::NetlistDiagnostic(diagnostic_id) => {

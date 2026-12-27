@@ -51,8 +51,8 @@ impl TestsListState {
         self.asked.push(action);
     }
 
-    /// What the Simulate menu asked since the last call.
-    pub(crate) fn take_asked(&mut self) -> Vec<TestsAction> {
+    /// What was asked and not carried out yet.
+    fn take_asked(&mut self) -> Vec<TestsAction> {
         std::mem::take(&mut self.asked)
     }
 }
@@ -625,6 +625,18 @@ fn row_menu(
         }
     });
     action
+}
+
+/// Carry out what was asked of the tests list, once the field being typed in
+/// has let go: it belongs to the test that is open now.
+pub(crate) fn carry_out_asked(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
+    let ready = !cx.state.tests_list.asked.is_empty() && !cx.wb.open_field.let_go();
+    let asked = if ready {
+        cx.state.tests_list.take_asked()
+    } else {
+        Vec::new()
+    };
+    apply_tests_actions(ctx, cx, asked);
 }
 
 /// Carry out what the reader asked of the tests list, in order, and take

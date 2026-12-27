@@ -334,20 +334,19 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         );
     }
 
-    let (mut text, refused) = cx
-        .state
-        .run_set
-        .optimization
-        .steps
-        .take()
-        .unwrap_or_else(|| (setup.steps.to_string(), None));
+    let typed = cx.state.run_set.optimization.steps.take();
+    let was_typed = typed.is_some();
+    let (mut text, refused) = typed.unwrap_or_else(|| (setup.steps.to_string(), None));
     let response = property_row_number_input(ui, "Steps", &mut text, refused.is_some());
     let response = match &refused {
         Some(reason) => response.on_hover_text(reason.as_str()),
         None => response.on_hover_text("The most candidates the run simulates."),
     };
     let escaped = ui.input(|input| input.key_pressed(Key::Escape));
+    // A field that lost the keyboard while the page was not drawn commits
+    // the first time it is drawn again.
     let released = response.lost_focus()
+        || (was_typed && refused.is_none() && !response.has_focus())
         || (response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
     if released && !escaped {
         match text.trim().parse::<u32>() {

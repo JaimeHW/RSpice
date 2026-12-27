@@ -49,6 +49,9 @@ impl ShellCommand {
         matches!(
             self,
             Self::OpenWorkspace(_)
+                | Self::Exit
+                | Self::RevertActiveDocument
+                | Self::CloseActiveDocument
                 | Self::PreviousDocument
                 | Self::NextDocument
                 | Self::CloseOtherDocuments

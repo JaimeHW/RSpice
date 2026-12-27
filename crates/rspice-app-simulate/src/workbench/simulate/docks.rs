@@ -10,7 +10,8 @@ use crate::workbench::docks::navigator::verify::{VerifyNavigator, verify as veri
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::Workspace;
-use crate::workbench::surfaces::simulate::tests_list::{TestsAction, apply_tests_actions};
+use crate::workbench::surfaces::simulate::tests_list::{TestsAction, carry_out_asked};
+use crate::workbench::surfaces::simulate::{AskedPage, open_asked_page};
 use crate::workbench::surfaces::verify::set_reference_run;
 
 use super::SimulateFeature;
@@ -18,7 +19,8 @@ use super::SimulateFeature;
 /// The navigator of the workspace in front: the Verify flows, or the
 /// Simulate tests and pages. What the reader asked of it is carried out once
 /// it has drawn: a page opens in place, and what they asked of the tests
-/// list is done.
+/// list is done. While a field is being typed in, that waits until the field
+/// has let go and its page has taken what it held.
 pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui) {
     if cx.wb.workspace == Workspace::Verify {
         refresh_verification(cx);
@@ -30,7 +32,8 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
             },
         );
         if let Some(page) = asked.open {
-            cx.state.verification_page = page;
+            cx.state.asked_page = Some(AskedPage::Verify(page));
+            open_asked_page(cx);
             cx.wb.close_drawer();
         }
         if let Some(index) = asked.run {
@@ -62,11 +65,8 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
         cx.wb.tests_list_height = Some(height);
     }
     if let Some(page) = asked.open {
-        // The open field commits first; text there that does not read keeps
-        // the page in front.
-        if crate::workbench::surfaces::simulate::drafts::commit_open_drafts(cx).is_ok() {
-            cx.state.simulation_page = page;
-        }
+        cx.state.asked_page = Some(AskedPage::Simulate(page));
+        open_asked_page(cx);
         cx.wb.close_drawer();
     }
     if asked
@@ -76,7 +76,10 @@ pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui
     {
         cx.wb.close_drawer();
     }
-    apply_tests_actions(ui.ctx(), cx, asked.tests);
+    for action in asked.tests {
+        cx.state.tests_list.ask(action);
+    }
+    carry_out_asked(ui.ctx(), cx);
 }
 
 /// Whether the design has a discrete side for connect rules to convert at:

@@ -36,6 +36,10 @@ pub(crate) struct ShellState {
     /// The commands raised while the editor's keys were pending, carried out
     /// in the order they were raised once the page has drawn.
     pub(crate) held_commands: Vec<rspice_app_state::state::command_catalog::CommandKey>,
+    /// The commands raised while a field was being typed in, carried out in
+    /// the order they were raised once the field has let go and its page has
+    /// taken what it held.
+    pub(crate) field_commands: Vec<rspice_app_state::state::command_catalog::CommandKey>,
     /// A deck file opened from disk while it is read away from the frame,
     /// its tab in front saying it is reading.
     #[cfg(not(target_arch = "wasm32"))]

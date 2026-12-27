@@ -29,6 +29,7 @@ mod library_modules;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod model_file;
 mod navigator;
+mod open_field;
 mod options_page;
 mod page_contracts;
 mod page_models;

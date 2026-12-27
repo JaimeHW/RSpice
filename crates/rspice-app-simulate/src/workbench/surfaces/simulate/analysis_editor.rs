@@ -586,7 +586,7 @@ pub(super) fn analysis_editor(
 /// while one of its text fields has the keyboard, commit it when that field
 /// lets go, and commit a switch's or a chooser's change at once. Text that
 /// does not read stays in its field with the reason, uncommitted. Whether
-/// the plan or the open field changed.
+/// the plan changed.
 fn settle_fields(
     ui: &Ui,
     cx: &mut Cx<'_, SimulateFeature>,
@@ -616,6 +616,7 @@ fn settle_fields(
     });
     let mut refusal = None;
     if let Some(held) = let_go {
+        // Refused before, and not changed since: nothing is new.
         let still_refused = held.refusal.is_some()
             && match &held.edit {
                 DraftEdit::Analysis { draft, .. } => drafts::same_draft(draft, &working),
@@ -643,10 +644,10 @@ fn settle_fields(
         };
         match outcome {
             Ok(()) => changed = true,
-            Err(reason) => refusal = Some(reason),
+            Err(reason) => refusal = Some((reason, !still_refused)),
         }
     }
-    if let (Some(reason), Some(held)) = (refusal, held.as_ref()) {
+    if let (Some((reason, new)), Some(held)) = (refusal, held.as_ref()) {
         // Set aside, uncommitted and outlined, in its field. Enter there
         // keeps the keyboard in it. A move to another of the analysis's own
         // fields or a press elsewhere leaves it, so what is typed next lands
@@ -666,10 +667,12 @@ fn settle_fields(
             field: held.field.clone(),
             edit,
             refusal: Some(reason),
-            release: false,
             refocus: entered || crosses_option,
         });
-        return true;
+        if new || entered || crosses_option {
+            ui.ctx().request_repaint();
+        }
+        return false;
     }
     if let Some(field) = open_field {
         // A field has the keyboard: what is typed stays here until it lets
@@ -706,7 +709,6 @@ fn settle_fields(
             field,
             edit,
             refusal,
-            release: false,
             refocus: false,
         });
         return changed;

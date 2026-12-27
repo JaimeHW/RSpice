@@ -66,7 +66,7 @@ use crate::simulation::plan::{
     AnalysisDependency, AnalysisDependencyRepairContext, AnalysisDraft, AnalysisKind,
     AnalysisLifecycleReceipt, AnalysisPlanIssue,
 };
-use crate::state::SimulationPage;
+use crate::state::{SimulationPage, VerificationPage};
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -119,8 +119,10 @@ pub enum AnalysisAction {
 /// plan, rather than by the modal that asked, and the hop a refused removal
 /// offers is taken here for the same reason. Both land before the shell
 /// takes the dispatcher's answers the surface reads, so those answers are
-/// taken on the plan and the route it draws.
+/// taken on the plan and the route it draws. So does the page the navigator
+/// asked for, held back while the field being typed in let go.
 pub fn prepare(cx: &mut Cx<'_, SimulateFeature>) {
+    open_asked_page(cx);
     apply_confirmed_analysis_removal(cx);
     lifecycle::apply_requested_blocker_reveal(cx.state);
     if let Err(error) = resolve_active_analysis_instance(cx.model, cx.state) {
@@ -128,13 +130,36 @@ pub fn prepare(cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
+/// A page the reader asked for in a navigator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedPage {
+    Simulate(SimulationPage),
+    Verify(VerificationPage),
+}
+
+/// Open the page the navigator asked for, once the field being typed in has
+/// let go and its page has taken what it held. Text there that does not read
+/// keeps Simulate's page in front, and the status line says why.
+pub(in crate::workbench) fn open_asked_page(cx: &mut Cx<'_, SimulateFeature>) {
+    if cx.state.asked_page.is_none() || cx.wb.open_field.let_go() {
+        return;
+    }
+    match cx.state.asked_page.take() {
+        Some(AskedPage::Simulate(page)) => {
+            if drafts::commit_open_drafts(cx).is_ok() {
+                cx.state.simulation_page = page;
+            }
+        }
+        Some(AskedPage::Verify(page)) => cx.state.verification_page = page,
+        None => {}
+    }
+}
+
 /// Draw the surface [`prepare`] readied.
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    // What the Simulate menu asked of the tests, done as the list does it.
-    let asked = cx.state.tests_list.take_asked();
-    if !asked.is_empty() {
-        tests_list::apply_tests_actions(ui.ctx(), cx, asked);
-    }
+    // What the Simulate menu and the navigator asked of the tests, held back
+    // while the field being typed in let go.
+    tests_list::carry_out_asked(ui.ctx(), cx);
     let t = Tokens::get(ui.ctx());
     egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
         // A run of the plan held for more memory than is free asks above

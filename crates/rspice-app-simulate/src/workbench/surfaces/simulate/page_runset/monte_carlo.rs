@@ -59,12 +59,22 @@ const VARIES_IN: usize = 4;
 pub(crate) struct MonteCarloPage {
     table: TableState,
     tolerances: tolerances::Parts,
-    /// A Sampling field while it is typed in, and why it was refused.
-    typing: Option<(Field, String, Option<String>)>,
+    /// The Sampling fields being typed in or refused.
+    typing: Vec<TypedField>,
     /// A row's Sigma open for entry.
     sigma: Option<OpenSigma>,
     picker: Option<Picker>,
     files: Option<FileStatistics>,
+}
+
+/// What a Sampling field holds while it is typed in, and why it was refused.
+/// Each field keeps its own, so the one clicked next takes nothing from the
+/// one that is about to commit.
+#[derive(Debug, Clone)]
+struct TypedField {
+    field: Field,
+    text: String,
+    refused: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,36 +409,49 @@ fn number_field(
     held: String,
     hint: &str,
 ) {
-    let page = &mut cx.state.run_set.monte_carlo;
-    let (mut text, refused) = match page.typing.take() {
-        Some((typing, text, refused)) if typing == field => (text, refused),
-        other => {
-            page.typing = other;
-            (held.clone(), None)
-        }
-    };
+    let typing = &mut cx.state.run_set.monte_carlo.typing;
+    let typed = typing
+        .iter()
+        .position(|typed| typed.field == field)
+        .map(|at| typing.remove(at));
+    let was_typed = typed.is_some();
+    let (mut text, refused) =
+        typed.map_or_else(|| (held.clone(), None), |typed| (typed.text, typed.refused));
     let response = property_row_number_input(ui, field.label(), &mut text, refused.is_some());
     let response = match &refused {
         Some(reason) => response.on_hover_text(reason.as_str()),
         None => response.on_hover_text(hint),
     };
     let escaped = ui.input(|input| input.key_pressed(Key::Escape));
+    // A field that lost the keyboard while the page was not drawn commits
+    // the first time it is drawn again.
     let released = response.lost_focus()
+        || (was_typed && refused.is_none() && !response.has_focus())
         || (response.has_focus() && ui.input(|input| input.key_pressed(Key::Enter)));
-    if released && !escaped {
+    let kept = if released && !escaped {
         if text.trim() == held.trim() {
             return;
         }
         match field.read(&text) {
-            Ok(change) => edit(cx, change),
+            Ok(change) => {
+                edit(cx, change);
+                return;
+            }
             Err(reason) => {
                 record_plan_refusal(cx, reason.clone());
-                cx.state.run_set.monte_carlo.typing = Some((field, text, Some(reason)));
+                Some(reason)
             }
         }
     } else if !escaped && (response.has_focus() || refused.is_some()) {
-        cx.state.run_set.monte_carlo.typing = Some((field, text, refused));
-    }
+        refused
+    } else {
+        return;
+    };
+    cx.state.run_set.monte_carlo.typing.push(TypedField {
+        field,
+        text,
+        refused: kept,
+    });
 }
 
 /// A switch on the form, centred on its label's line; the value it was

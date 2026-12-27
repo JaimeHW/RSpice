@@ -1063,8 +1063,10 @@ impl eframe::App for RSpiceApp {
             .preferences_file_parts()
             .persist_preferences_file(&ctx);
         self.end_frame(&simulation_input_before_frame);
-        // A notice a dialog reported after the toasts is raised next frame.
-        if !self.state.model.notices.is_empty() {
+        self.state.workbench.open_field.end_frame(&ctx);
+        // A notice a dialog reported after the toasts is raised next frame,
+        // and what waits for the field being typed in goes on in the next.
+        if !self.state.model.notices.is_empty() || self.state.workbench.open_field.is_waited_for() {
             ctx.request_repaint();
         }
     }

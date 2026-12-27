@@ -186,6 +186,17 @@ impl RSpiceApp {
         any
     }
 
+    /// Carry out the commands that waited for the field being typed in, once
+    /// it has let go.
+    pub(crate) fn carry_out_field_commands(&mut self) {
+        if self.state.shell.field_commands.is_empty() || self.state.workbench.open_field.let_go() {
+            return;
+        }
+        for key in std::mem::take(&mut self.state.shell.field_commands) {
+            self.execute_command_key(key);
+        }
+    }
+
     /// Whether the command `key` names can run here, and why not: the
     /// shell's own guards first, then the command's owner, except that a
     /// command its owner does not offer here is hidden before any guard asks.
@@ -350,22 +361,30 @@ impl RSpiceApp {
         {
             return;
         }
-        // A field typed in the Stimulus Library is in the stimulus before any
-        // command runs, so the command acts on what the reader typed.
-        self.state.commit_pending_stimulus_field();
-        if flags.contains(CommandFlags::COMMITS_INSPECTOR_EDIT) {
-            // The open Simulate field lets go first, and the command waits for
-            // its form to draw that: the frame's keystrokes land in it, and it
-            // commits as Tab would commit it.
-            if SimulateFeature::release_open_field(&mut self.state.simulate) {
+        let commits = flags.contains(CommandFlags::COMMITS_INSPECTOR_EDIT);
+        if commits {
+            // The field being typed in lets go first, and the command waits
+            // for its page to draw that: the frame's keystrokes land in it,
+            // and it commits as Tab would commit it.
+            if self.state.workbench.open_field.let_go() {
+                if !self.state.shell.field_commands.contains(&spec.key) {
+                    self.state.shell.field_commands.push(spec.key);
+                }
+                return;
+            }
+            if SimulateFeature::form_just_committed(&mut self.state.simulate) {
                 self.state.shell.held_commands.push(spec.key);
                 return;
             }
-            if !self.state.commit_pending_inspector_edit()
-                || !SimulateFeature::commit_open_drafts(&mut features::cx(self))
-            {
-                return;
-            }
+        }
+        // A field typed in the Stimulus Library is in the stimulus before any
+        // command runs, so the command acts on what the reader typed.
+        self.state.commit_pending_stimulus_field();
+        if commits
+            && (!self.state.commit_pending_inspector_edit()
+                || !SimulateFeature::commit_open_drafts(&mut features::cx(self)))
+        {
+            return;
         }
         if flags.contains(CommandFlags::REPEATABLE) && self.command_key_enabled(spec.key) {
             self.state.workbench.last_repeatable_command = Some(spec.key.as_str().to_owned());

@@ -792,6 +792,9 @@ pub struct WorkbenchSession {
     /// typed instance name must never be restored as authoritative design
     /// data, and the retained undo snapshot belongs to this process.
     pub inline_edit: InlineEdit,
+    /// The text field being typed in, which whatever reads what the fields
+    /// hold has let go first. Runtime-only.
+    pub open_field: super::open_field::OpenField,
     /// The last placement or editing command run, which Repeat last
     /// command runs again. The command dispatcher writes and reads it as
     /// the command's stable id, so the state layer never names the command
@@ -913,6 +916,7 @@ impl Default for WorkbenchSession {
             navigator_trees: NavigatorTrees::default(),
             command_query: String::new(),
             inline_edit: InlineEdit::default(),
+            open_field: super::open_field::OpenField::default(),
             last_repeatable_command: None,
             drawer: None,
             inspector_is_drawer: false,

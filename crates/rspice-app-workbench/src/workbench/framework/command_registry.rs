@@ -102,8 +102,8 @@ impl CommandFlags {
     pub const BLOCKED_BY_PROJECT_OPERATION: Self = Self(1 << 3);
     /// Edits the active schematic, so a read-only one refuses it.
     pub const EDITS_ACTIVE_DOCUMENT: Self = Self(1 << 4);
-    /// Commits the inspector's pending edit first, and does not run when that
-    /// edit cannot be applied.
+    /// Has the field being typed in commit first, and does not run while the
+    /// text of one does not read.
     pub const COMMITS_INSPECTOR_EDIT: Self = Self(1 << 5);
     /// Repeat last command runs it again: dispatching it while it can run
     /// records it as the last repeatable command.

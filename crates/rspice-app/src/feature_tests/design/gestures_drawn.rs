@@ -1156,6 +1156,7 @@ impl Fixture {
                     );
                 }
                 app.state.reconcile_schematic_drag(ui.ctx(), true);
+                app.state.workbench.open_field.end_frame(ui.ctx());
             },
         )
     }

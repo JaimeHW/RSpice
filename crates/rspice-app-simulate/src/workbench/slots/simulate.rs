@@ -59,6 +59,9 @@ pub struct SimulateState {
     /// that edits the plan drops every check started in it, so a command that
     /// commits the open field first waits for the next frame.
     pub form_committed: bool,
+    /// The page the reader asked for in Simulate's or Verify's navigator,
+    /// until the field being typed in has let go.
+    pub asked_page: Option<crate::workbench::surfaces::simulate::AskedPage>,
     /// Selected specification row in the verification matrix, by exact
     /// measurement name. That name is the specification's identity — it is the
     /// key the limit is joined to a result by, and it is unique within a plan.
@@ -126,6 +129,7 @@ impl Default for SimulateState {
             refused_name: None,
             open_option_sections: Default::default(),
             form_committed: false,
+            asked_page: None,
             selected_specification: None,
             selected_design_variable: None,
             selected_saved_output: None,

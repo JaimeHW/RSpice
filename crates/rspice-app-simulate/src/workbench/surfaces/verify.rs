@@ -47,6 +47,7 @@ pub(crate) use monte_carlo::inspector as monte_carlo_inspector;
 pub(crate) use monte_carlo::{monte_carlo_gate, yields_below_gate};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    super::simulate::open_asked_page(cx);
     let page = cx.state.verification_page;
     // A refused action is stated under the toolbar of the page it was taken
     // on; another page has no business repeating it.

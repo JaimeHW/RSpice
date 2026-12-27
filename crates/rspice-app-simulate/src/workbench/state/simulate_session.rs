@@ -20,9 +20,6 @@ pub struct OpenDraft {
     /// Why the text does not read. The field keeps it, outlined with this,
     /// until it is retyped, and nothing that commits it first can start.
     pub refusal: Option<String>,
-    /// Something that commits the field first asked it to let go; the form
-    /// lets go of it the next time it draws.
-    pub release: bool,
     /// The field takes the keyboard back the next time it draws: it holds
     /// text that does not read, and Run, Check or Enter came to it.
     pub refocus: bool,
