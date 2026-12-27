@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "fcbcec84b1ce17419f0e9c6a63d8a6e2a5ca86d5242712d7d23afd3d0fc5ca46",
-  "generator_digest": "2788e050a4928ef38c1e1890df217aa04a4d4b423c22f0abd487ace302c42aae",
-  "bundle_digest": "c050abcb4bdd9b3c663411684eeb6f8dccd7f7897d2959c756b2092ee6b7a24c",
+  "generator_digest": "08921cf35b24d870beba8739a775cdee1db958b21dfd99040ee7778a7c4423ce",
+  "bundle_digest": "8d0d63f8239e6ad450f7a27ae64c005f798ea9d49bbcd931cde41426aaa993cc",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 52958065,
+  "source_bytes": 53632227,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -15,7 +15,7 @@
       "feature_name": "veriloga-model-diode-cmc",
       "package_name": "rspice-veriloga-model-diode-cmc",
       "file_count": 6,
-      "source_bytes": 469091,
+      "source_bytes": 470537,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -99,7 +99,7 @@
       "feature_name": "veriloga-model-psp102bva",
       "package_name": "rspice-veriloga-model-psp102bva",
       "file_count": 6,
-      "source_bytes": 873389,
+      "source_bytes": 886404,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -127,7 +127,7 @@
       "feature_name": "veriloga-model-psp102eva",
       "package_name": "rspice-veriloga-model-psp102eva",
       "file_count": 6,
-      "source_bytes": 839426,
+      "source_bytes": 852160,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -155,7 +155,7 @@
       "feature_name": "veriloga-model-psp102va",
       "package_name": "rspice-veriloga-model-psp102va",
       "file_count": 6,
-      "source_bytes": 872618,
+      "source_bytes": 885633,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -183,7 +183,7 @@
       "feature_name": "veriloga-model-psp103tva",
       "package_name": "rspice-veriloga-model-psp103tva",
       "file_count": 6,
-      "source_bytes": 990083,
+      "source_bytes": 1017045,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -211,7 +211,7 @@
       "feature_name": "veriloga-model-psp103va",
       "package_name": "rspice-veriloga-model-psp103va",
       "file_count": 6,
-      "source_bytes": 969238,
+      "source_bytes": 996175,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -295,7 +295,7 @@
       "feature_name": "veriloga-model-pspnqs102bva",
       "package_name": "rspice-veriloga-model-pspnqs102bva",
       "file_count": 6,
-      "source_bytes": 1283668,
+      "source_bytes": 1296029,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -323,7 +323,7 @@
       "feature_name": "veriloga-model-pspnqs102eva",
       "package_name": "rspice-veriloga-model-pspnqs102eva",
       "file_count": 6,
-      "source_bytes": 1249635,
+      "source_bytes": 1261705,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -351,7 +351,7 @@
       "feature_name": "veriloga-model-pspnqs102va",
       "package_name": "rspice-veriloga-model-pspnqs102va",
       "file_count": 6,
-      "source_bytes": 1282903,
+      "source_bytes": 1295316,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -379,7 +379,7 @@
       "feature_name": "veriloga-model-pspnqs103va",
       "package_name": "rspice-veriloga-model-pspnqs103va",
       "file_count": 6,
-      "source_bytes": 1375522,
+      "source_bytes": 1402118,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -435,7 +435,7 @@
       "feature_name": "veriloga-model-angelov",
       "package_name": "rspice-veriloga-model-angelov",
       "file_count": 6,
-      "source_bytes": 212285,
+      "source_bytes": 217125,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -463,7 +463,7 @@
       "feature_name": "veriloga-model-angelov-gan",
       "package_name": "rspice-veriloga-model-angelov-gan",
       "file_count": 6,
-      "source_bytes": 253849,
+      "source_bytes": 258313,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -547,7 +547,7 @@
       "feature_name": "veriloga-model-asmhemt",
       "package_name": "rspice-veriloga-model-asmhemt",
       "file_count": 6,
-      "source_bytes": 1468757,
+      "source_bytes": 1481743,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -575,7 +575,7 @@
       "feature_name": "veriloga-model-bjt504tva",
       "package_name": "rspice-veriloga-model-bjt504tva",
       "file_count": 6,
-      "source_bytes": 354613,
+      "source_bytes": 355248,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -603,7 +603,7 @@
       "feature_name": "veriloga-model-bjt504va",
       "package_name": "rspice-veriloga-model-bjt504va",
       "file_count": 6,
-      "source_bytes": 319397,
+      "source_bytes": 320024,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -631,7 +631,7 @@
       "feature_name": "veriloga-model-bjt505-va",
       "package_name": "rspice-veriloga-model-bjt505-va",
       "file_count": 6,
-      "source_bytes": 375506,
+      "source_bytes": 376185,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -659,7 +659,7 @@
       "feature_name": "veriloga-model-bjt505t-va",
       "package_name": "rspice-veriloga-model-bjt505t-va",
       "file_count": 6,
-      "source_bytes": 403214,
+      "source_bytes": 403902,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -687,7 +687,7 @@
       "feature_name": "veriloga-model-bjtd504tva",
       "package_name": "rspice-veriloga-model-bjtd504tva",
       "file_count": 6,
-      "source_bytes": 323197,
+      "source_bytes": 323831,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -715,7 +715,7 @@
       "feature_name": "veriloga-model-bjtd504va",
       "package_name": "rspice-veriloga-model-bjtd504va",
       "file_count": 6,
-      "source_bytes": 291355,
+      "source_bytes": 291982,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -743,7 +743,7 @@
       "feature_name": "veriloga-model-bjtd505-va",
       "package_name": "rspice-veriloga-model-bjtd505-va",
       "file_count": 6,
-      "source_bytes": 340297,
+      "source_bytes": 340975,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -771,7 +771,7 @@
       "feature_name": "veriloga-model-bjtd505t-va",
       "package_name": "rspice-veriloga-model-bjtd505t-va",
       "file_count": 6,
-      "source_bytes": 365245,
+      "source_bytes": 365933,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -799,7 +799,7 @@
       "feature_name": "veriloga-model-bsimbulk",
       "package_name": "rspice-veriloga-model-bsimbulk",
       "file_count": 6,
-      "source_bytes": 1221437,
+      "source_bytes": 1223242,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -967,7 +967,7 @@
       "feature_name": "veriloga-model-bsimimg",
       "package_name": "rspice-veriloga-model-bsimimg",
       "file_count": 6,
-      "source_bytes": 520560,
+      "source_bytes": 519407,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -995,7 +995,7 @@
       "feature_name": "veriloga-model-bsimsoi-18c250bc",
       "package_name": "rspice-veriloga-model-bsimsoi-18c250bc",
       "file_count": 6,
-      "source_bytes": 978643,
+      "source_bytes": 1026740,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1023,7 +1023,7 @@
       "feature_name": "veriloga-model-bsimsoi-e2aff994",
       "package_name": "rspice-veriloga-model-bsimsoi-e2aff994",
       "file_count": 6,
-      "source_bytes": 1852506,
+      "source_bytes": 1866514,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1051,7 +1051,7 @@
       "feature_name": "veriloga-model-bsimsoi-va",
       "package_name": "rspice-veriloga-model-bsimsoi-va",
       "file_count": 6,
-      "source_bytes": 804472,
+      "source_bytes": 809489,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1079,7 +1079,7 @@
       "feature_name": "veriloga-model-ekv3-rf",
       "package_name": "rspice-veriloga-model-ekv3-rf",
       "file_count": 6,
-      "source_bytes": 318548,
+      "source_bytes": 319140,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1135,7 +1135,7 @@
       "feature_name": "veriloga-model-hicuml0va",
       "package_name": "rspice-veriloga-model-hicuml0va",
       "file_count": 6,
-      "source_bytes": 258389,
+      "source_bytes": 259309,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1163,7 +1163,7 @@
       "feature_name": "veriloga-model-hicuml2va",
       "package_name": "rspice-veriloga-model-hicuml2va",
       "file_count": 6,
-      "source_bytes": 406773,
+      "source_bytes": 408001,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1191,7 +1191,7 @@
       "feature_name": "veriloga-model-hisimhv-n4-va",
       "package_name": "rspice-veriloga-model-hisimhv-n4-va",
       "file_count": 6,
-      "source_bytes": 3644911,
+      "source_bytes": 3662966,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1219,7 +1219,7 @@
       "feature_name": "veriloga-model-hisimhv-n5-va",
       "package_name": "rspice-veriloga-model-hisimhv-n5-va",
       "file_count": 6,
-      "source_bytes": 3682775,
+      "source_bytes": 3700825,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1247,7 +1247,7 @@
       "feature_name": "veriloga-model-hisimhv-va",
       "package_name": "rspice-veriloga-model-hisimhv-va",
       "file_count": 6,
-      "source_bytes": 3683113,
+      "source_bytes": 3701163,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1275,7 +1275,7 @@
       "feature_name": "veriloga-model-hisimsoi-va-5be18005",
       "package_name": "rspice-veriloga-model-hisimsoi-va-5be18005",
       "file_count": 6,
-      "source_bytes": 1411321,
+      "source_bytes": 1438755,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1303,7 +1303,7 @@
       "feature_name": "veriloga-model-hisimsoi-va-242bc21d",
       "package_name": "rspice-veriloga-model-hisimsoi-va-242bc21d",
       "file_count": 6,
-      "source_bytes": 1409101,
+      "source_bytes": 1436535,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1331,7 +1331,7 @@
       "feature_name": "veriloga-model-hisimsoi-va-38074d06",
       "package_name": "rspice-veriloga-model-hisimsoi-va-38074d06",
       "file_count": 6,
-      "source_bytes": 1409763,
+      "source_bytes": 1437197,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1359,7 +1359,7 @@
       "feature_name": "veriloga-model-hisimsotb-va",
       "package_name": "rspice-veriloga-model-hisimsotb-va",
       "file_count": 6,
-      "source_bytes": 864838,
+      "source_bytes": 869903,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1415,7 +1415,7 @@
       "feature_name": "veriloga-model-l-utsoi-485e0ac9",
       "package_name": "rspice-veriloga-model-l-utsoi-485e0ac9",
       "file_count": 6,
-      "source_bytes": 882089,
+      "source_bytes": 891362,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1471,7 +1471,7 @@
       "feature_name": "veriloga-model-mvsg-cmc",
       "package_name": "rspice-veriloga-model-mvsg-cmc",
       "file_count": 6,
-      "source_bytes": 859830,
+      "source_bytes": 1126171,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1667,7 +1667,7 @@
       "feature_name": "veriloga-model-vbic-4t-et-cf",
       "package_name": "rspice-veriloga-model-vbic-4t-et-cf",
       "file_count": 6,
-      "source_bytes": 168837,
+      "source_bytes": 170254,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1732,13 +1732,13 @@
     },
     {
       "relative_path": "models/angelov-gan/src/angelov_gan__angelov_gan__98687686/stamp.rs",
-      "bytes": 94394,
-      "blake3": "e1f81844aa66a0f636e1bcf0e0468b1706a7dbd09469c183d888ee38bba0a879"
+      "bytes": 98858,
+      "blake3": "9033ea61a4c910abfcc9641d9f7c17c038edde464e6d1124201e6b21abe38610"
     },
     {
       "relative_path": "models/angelov-gan/src/angelov_gan__angelov_gan__98687686/state.rs",
       "bytes": 68677,
-      "blake3": "f7951ee3f10169cbc2324268f3dce5927e7ca0d599630f942d22266e3d5b171a"
+      "blake3": "60c5248d40bb7887ade607a928c2ac5fbc2cdbf97f15553cc09b7899c290a5c7"
     },
     {
       "relative_path": "models/angelov-gan/src/lib.rs",
@@ -1777,13 +1777,13 @@
     },
     {
       "relative_path": "models/angelov/src/angelov__angelov__98b92059/stamp.rs",
-      "bytes": 76128,
-      "blake3": "9a4cccb01e8f8f993c87a281bba89564d42dd51fb5e9fdd4bac70bdb383075e8"
+      "bytes": 80968,
+      "blake3": "156e0ac9d9024b1bc884b35192b6d29be3bec63ce2fc963d5bb0f3cad254dd40"
     },
     {
       "relative_path": "models/angelov/src/angelov__angelov__98b92059/state.rs",
       "bytes": 59421,
-      "blake3": "85ea37ef1e07c7a4f5ec097622a2c6d9b37d85a817fc0e93a1aa3955f6a68cbf"
+      "blake3": "a8d7310982d188c622be3b0aca8d0a0f3d93431f7bb63278e8653d52e5beafde"
     },
     {
       "relative_path": "models/angelov/src/lib.rs",
@@ -1912,13 +1912,13 @@
     },
     {
       "relative_path": "models/asmhemt/src/asmhemt__asmhemt__9d86ed5b/stamp.rs",
-      "bytes": 1063899,
-      "blake3": "869101ac025eb124414d641be106c983a9d46df8815841ee0bdafadd555d0c3d"
+      "bytes": 1076885,
+      "blake3": "130ba80c1607c3907f492b9739677ec475fea93086cda048aef605110c7366eb"
     },
     {
       "relative_path": "models/asmhemt/src/asmhemt__asmhemt__9d86ed5b/state.rs",
       "bytes": 104902,
-      "blake3": "e15888a357d1974406d1bde9019e7cd4048e012570b4fe540126b49d59f0450f"
+      "blake3": "6025b3d6a42af2a991005272b231c45a09af71b985d28eca4e5a9de295ab9f27"
     },
     {
       "relative_path": "models/asmhemt/src/lib.rs",
@@ -1957,13 +1957,13 @@
     },
     {
       "relative_path": "models/bjt504tva/src/bjt504t__bjt504tva__82c06ad9/stamp.rs",
-      "bytes": 158336,
-      "blake3": "b56d1081ee40f518a651d137ca1915584e7776230ba893d91657ddfe59c7ef05"
+      "bytes": 158971,
+      "blake3": "6b63184fe9c585a5a3e8d5828d77ea2f79cf5f782ad6326413b02b71877768c3"
     },
     {
       "relative_path": "models/bjt504tva/src/bjt504t__bjt504tva__82c06ad9/state.rs",
       "bytes": 75690,
-      "blake3": "e842b94c1a950bf3d065fde528478a5d4afb2277cbc7d290b371c9837d277633"
+      "blake3": "39c17d1f8d4fb87dbae737a3452cb3b7a847cec159152e90b546a356d48c1920"
     },
     {
       "relative_path": "models/bjt504tva/src/lib.rs",
@@ -2002,13 +2002,13 @@
     },
     {
       "relative_path": "models/bjt504va/src/bjt504__bjt504va__b054c2b6/stamp.rs",
-      "bytes": 139825,
-      "blake3": "8d0fde6331abe6471fb060a6dcf56d837daecceb203f734b41ac184f15208d94"
+      "bytes": 140452,
+      "blake3": "21e2df553ce6da475f9e82a1b0255e0721442658b53bbcee5bebb1f0a2add345"
     },
     {
       "relative_path": "models/bjt504va/src/bjt504__bjt504va__b054c2b6/state.rs",
       "bytes": 61454,
-      "blake3": "4930bec6b0b1921c12eed02d912b9b7bf690de3cf1e030cf9d33365a5a9c610f"
+      "blake3": "0a825eecc005b013cbe792164323c9ef3aa319d90492435534ecdcf2498dcccd"
     },
     {
       "relative_path": "models/bjt504va/src/lib.rs",
@@ -2047,13 +2047,13 @@
     },
     {
       "relative_path": "models/bjt505-va/src/bjt505__bjt505_va__6ac090e2/stamp.rs",
-      "bytes": 157097,
-      "blake3": "6a615a401265b5d6a1486b44e412156b2d91d7f4abf7c9fd96540afa911ee9a7"
+      "bytes": 157776,
+      "blake3": "1d1d23b791df2ddeec92d5cce7969be97ec42ffc79d72d9101722c1ba98d1b34"
     },
     {
       "relative_path": "models/bjt505-va/src/bjt505__bjt505_va__6ac090e2/state.rs",
       "bytes": 75468,
-      "blake3": "8f3c770b945bf0917bd9895727721bd05b9ac32869df9cadcccfec7f4adadad1"
+      "blake3": "14e080f1f1387f122e9a31a58a008f45fd2f12c96b483dbced54f7be72741612"
     },
     {
       "relative_path": "models/bjt505-va/src/lib.rs",
@@ -2092,13 +2092,13 @@
     },
     {
       "relative_path": "models/bjt505t-va/src/bjt505t__bjt505t_va__48d754e7/stamp.rs",
-      "bytes": 180522,
-      "blake3": "d9dab6eda5c106f4fbbe5c7756ba9331fbb3cc548cd20ecb5df84ece7e656e56"
+      "bytes": 181210,
+      "blake3": "0492571c56588a5c9546cc82eee312b7093299cf12199db600620be8d9e101d6"
     },
     {
       "relative_path": "models/bjt505t-va/src/bjt505t__bjt505t_va__48d754e7/state.rs",
       "bytes": 75020,
-      "blake3": "fb6a13eba7fd06b5fca3b9dbfaf6ed923f20403fcfecb4c6eac07e92e0015657"
+      "blake3": "fe601a6ca2ca97def4bf2a920084bf0e51e4b1e8e5b50b800ef4bfacd8a135c6"
     },
     {
       "relative_path": "models/bjt505t-va/src/lib.rs",
@@ -2137,13 +2137,13 @@
     },
     {
       "relative_path": "models/bjtd504tva/src/bjtd504t__bjtd504tva__01a204c8/stamp.rs",
-      "bytes": 138906,
-      "blake3": "60391c4963223ad9c49a69e7cc7ab3723c3c3b2f9dff29c94b2d5d07fa84450e"
+      "bytes": 139540,
+      "blake3": "75aee0e4b82f6ffd0dca691fc6e3c2b36940aff15d6805d507db0380bf4afe02"
     },
     {
       "relative_path": "models/bjtd504tva/src/bjtd504t__bjtd504tva__01a204c8/state.rs",
       "bytes": 73634,
-      "blake3": "b35bb72932983264387ece82933fbfa3318f69cb8d13ecdd681fb41aeeffd9ae"
+      "blake3": "d2743f44f25e513c4779252208aca9c0b6af7c4c85d01d95ff3ea784df5cdfc2"
     },
     {
       "relative_path": "models/bjtd504tva/src/lib.rs",
@@ -2182,13 +2182,13 @@
     },
     {
       "relative_path": "models/bjtd504va/src/bjtd504__bjtd504va__60c23fa7/stamp.rs",
-      "bytes": 123355,
-      "blake3": "2deefd3c9b0117af7dba31984557d699e518ebc76b9018a5330d94c463678e74"
+      "bytes": 123982,
+      "blake3": "95118af376034c37f77e5673697a77bbf155f32d8a825d7d94a61bbe34b2e299"
     },
     {
       "relative_path": "models/bjtd504va/src/bjtd504__bjtd504va__60c23fa7/state.rs",
       "bytes": 59527,
-      "blake3": "38b9a58af91c84353b908b94fd885d5537f341c47ee6491adfa4e7420d16bb60"
+      "blake3": "d86bbbdc7a3e65a631ec66e4260f326e631f43c74c1d965a8eef4cceeae37226"
     },
     {
       "relative_path": "models/bjtd504va/src/lib.rs",
@@ -2227,13 +2227,13 @@
     },
     {
       "relative_path": "models/bjtd505-va/src/bjtd505__bjtd505_va__3cb9ae22/stamp.rs",
-      "bytes": 137825,
-      "blake3": "9450da00b9bc694407c90cf08b93d0ff341db5c0dd0647ad2158ad633f2eb0bf"
+      "bytes": 138503,
+      "blake3": "34f5271a5ae242b37dfa09e994736df60bccb027987910bac94af0d5eb2aef79"
     },
     {
       "relative_path": "models/bjtd505-va/src/bjtd505__bjtd505_va__3cb9ae22/state.rs",
       "bytes": 72812,
-      "blake3": "99fec6906d23f086a2cddf5ea040487c55e9f94e4c9413410ebb2d9a04dfcf8d"
+      "blake3": "5ae56c767b54c293be5a3c00fa108b7733cd44af477da2bde774c653e345e3c5"
     },
     {
       "relative_path": "models/bjtd505-va/src/lib.rs",
@@ -2272,13 +2272,13 @@
     },
     {
       "relative_path": "models/bjtd505t-va/src/bjtd505t__bjtd505t_va__06e24760/stamp.rs",
-      "bytes": 158672,
-      "blake3": "49bf2021bed75f588b95c2c5b97c7a8ced127d1039178a419f7b98e3544ffe86"
+      "bytes": 159360,
+      "blake3": "93a0d6467546ddf8cb0d0f7f84c721fff3decedb5088d259af5e673cfda87374"
     },
     {
       "relative_path": "models/bjtd505t-va/src/bjtd505t__bjtd505t_va__06e24760/state.rs",
       "bytes": 72355,
-      "blake3": "615a09fb95ebbf8a681f92f85bd9a9beb519995c847a6b538717027b7d09b3a0"
+      "blake3": "f2e2e4a0587a5b470a59e3fbc9f2ffed7f2a0ca0767a23ddc11d6d713ce2c7f4"
     },
     {
       "relative_path": "models/bjtd505t-va/src/lib.rs",
@@ -2317,13 +2317,13 @@
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/stamp.rs",
-      "bytes": 547187,
-      "blake3": "da2f883f90082f34e89b45c4a2d3e2bb28c7921670e9b30fdf0a91f7a18671ba"
+      "bytes": 548992,
+      "blake3": "db03728be3884c0cd0151b85f6b5b6261d3b08051896461ddf98b961782231d0"
     },
     {
       "relative_path": "models/bsimbulk/src/bsimbulk__bsimbulk__0f953aae/state.rs",
       "bytes": 290307,
-      "blake3": "ccb4ad2d86ad53c2da69fe62c6306fcd3187095bee48f9ead8e9193f550df924"
+      "blake3": "a10b0bb670ad9ccca0579932fe7118664a528a84dbc4632e1df2467d3c0087d2"
     },
     {
       "relative_path": "models/bsimbulk/src/lib.rs",
@@ -2587,13 +2587,13 @@
     },
     {
       "relative_path": "models/bsimimg/src/bsimimg__bsimimg__25eb6a31/stamp.rs",
-      "bytes": 198865,
-      "blake3": "29906bb470850a4254e556af218f24d3bfec3dd505dba1a397f6d86fdda2a88c"
+      "bytes": 197712,
+      "blake3": "ce8c2937d0de8e35c04afcccca51ee28c2113ce9ac9295c04e76930fa926336b"
     },
     {
       "relative_path": "models/bsimimg/src/bsimimg__bsimimg__25eb6a31/state.rs",
       "bytes": 175940,
-      "blake3": "2b26951920adaeb9304abae5fa022818426ffd6560040e80d620368e10e5af2b"
+      "blake3": "ae43fd3b3b16a0ff2267e46ec6e1d63d55668fbc9618e116afd554f2420ca677"
     },
     {
       "relative_path": "models/bsimimg/src/lib.rs",
@@ -2632,13 +2632,13 @@
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/bsimsoi__bsimsoi__18c250bc/stamp.rs",
-      "bytes": 354302,
-      "blake3": "935be07bd0be934c85c610534d1f59d0c3aa9e6be3afc753207c9e5e14a7b782"
+      "bytes": 402398,
+      "blake3": "6984d6fb7a364da00d7db08dff9339a0e88a5b4616f1cebea6459d5da45227a5"
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/bsimsoi__bsimsoi__18c250bc/state.rs",
-      "bytes": 338107,
-      "blake3": "2b7b450fb5e187011316ffc011630fe343003fa1a8b7643e2512897bc73daf04"
+      "bytes": 338108,
+      "blake3": "8a8025f85f6a9712e5a03512a2e4810660fb7cb7ff9fb11b251d6e2bc56a9415"
     },
     {
       "relative_path": "models/bsimsoi-18c250bc/src/lib.rs",
@@ -2677,13 +2677,13 @@
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/stamp.rs",
-      "bytes": 991014,
-      "blake3": "36756942137b85adb20024bc43160e3229cfc3c2824d927cac9ea2c1b17cec35"
+      "bytes": 1005022,
+      "blake3": "41ebd50fe317efa1a53e83236b7162b3afb53d0340736c8ed23bb414ef6247b1"
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/bsimsoi__bsimsoi__e2aff994/state.rs",
       "bytes": 368502,
-      "blake3": "588f8a4ad2e87890bb4051f337a87ea4b27f7d37395784777a1d28f838c9cae1"
+      "blake3": "329960e71c30c8f9fe5863531b053a1f843202f2989bb35e11bb847fc404f2e0"
     },
     {
       "relative_path": "models/bsimsoi-e2aff994/src/lib.rs",
@@ -2722,13 +2722,13 @@
     },
     {
       "relative_path": "models/bsimsoi-va/src/bsimsoi__bsimsoi_va__3b1f6b5e/stamp.rs",
-      "bytes": 306459,
-      "blake3": "7d2d5cff5be750b8a0c5583ff9f6a248abe1855787887d6714da58db2558c00f"
+      "bytes": 311476,
+      "blake3": "ce02467ff84f4830cda87eaf3d3cd3d8fd5bcba9cedeb3b7f458f0a4a08cbdeb"
     },
     {
       "relative_path": "models/bsimsoi-va/src/bsimsoi__bsimsoi_va__3b1f6b5e/state.rs",
       "bytes": 241919,
-      "blake3": "5bd2082c91cb4bfe97fec9994f65e9048b83c38c67147090774b1e39b666677d"
+      "blake3": "eea201c097ac7f965d12082ddc90706c7fdc1518f4e7fe583735c1fc85c71975"
     },
     {
       "relative_path": "models/bsimsoi-va/src/lib.rs",
@@ -2767,13 +2767,13 @@
     },
     {
       "relative_path": "models/diode-cmc/src/diode_cmc__diode_cmc__cdfab304/stamp.rs",
-      "bytes": 238833,
-      "blake3": "396b7d7712bdc9e4bba76c28703bbcd7007b00b5b418ce459e7259c277a5e035"
+      "bytes": 240279,
+      "blake3": "642abb76c1e6c34b36767ad69e39aa312f5b9bc900d5e4e06e45e283a3d0d15b"
     },
     {
       "relative_path": "models/diode-cmc/src/diode_cmc__diode_cmc__cdfab304/state.rs",
       "bytes": 65042,
-      "blake3": "73ea27fbdedb0df10ba38fd8e01637d324b2e1b23fa7feb4f519273e06caaa4e"
+      "blake3": "3aa1ffd9dacbe6d401d4eb819adc5f4d9b29bd51f0092b6c42aa9b23d4497ed5"
     },
     {
       "relative_path": "models/diode-cmc/src/lib.rs",
@@ -2857,8 +2857,8 @@
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/stamp.rs",
-      "bytes": 130983,
-      "blake3": "b10432d4e465bdd5788f4aae783c99d49a3f8187f1c79db183472039091c5ea9"
+      "bytes": 131575,
+      "blake3": "b6b2af4d5f48c0d371c1b97b2047959901901a4b03bc7aebf0d1a49f0a2b4a64"
     },
     {
       "relative_path": "models/ekv3-rf/src/ekv3__ekv3_rf__958cd2b2/state.rs",
@@ -2947,13 +2947,13 @@
     },
     {
       "relative_path": "models/hicuml0va/src/hicuml0_v2p1p0__hicuml0va__91cb3377/stamp.rs",
-      "bytes": 129449,
-      "blake3": "4338bc6d6f4d37c41d81c6a2cdf8615b96865922a3bd2f8d60e85c6f6b8e0b6c"
+      "bytes": 130369,
+      "blake3": "089754bd418faa46f903bc9c320aaf8ddf33505d115f597883152d0a1c905f55"
     },
     {
       "relative_path": "models/hicuml0va/src/hicuml0_v2p1p0__hicuml0va__91cb3377/state.rs",
       "bytes": 75700,
-      "blake3": "e8e017ef72a7684598a7abc698d3356072e58473e743d205853518753df7db33"
+      "blake3": "e30fdba5fb9de81fd545b7ed8ac6a780531bc40db1add8e808bfc0d0f1d8f277"
     },
     {
       "relative_path": "models/hicuml0va/src/lib.rs",
@@ -2992,13 +2992,13 @@
     },
     {
       "relative_path": "models/hicuml2va/src/hicuml2_v320__hicuml2va__25e676cf/stamp.rs",
-      "bytes": 212969,
-      "blake3": "b699c71f8dfd8615110ed97d52549ee73f0f22e05991a6162997c757ab9547ec"
+      "bytes": 214197,
+      "blake3": "e02bdff540848d63fabbeb1e45af6d694314f2f9251f5fba7c2e96905036ce5d"
     },
     {
       "relative_path": "models/hicuml2va/src/hicuml2_v320__hicuml2va__25e676cf/state.rs",
       "bytes": 74709,
-      "blake3": "60a788108d494de92266047a824d04c0a6d49e9b92575749b067c9ca3d1cf587"
+      "blake3": "d7fc62c7a1063d206fffc6119d5933aabda74bffd577a38ab255b46c4a11a93b"
     },
     {
       "relative_path": "models/hicuml2va/src/lib.rs",
@@ -3037,13 +3037,13 @@
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/stamp.rs",
-      "bytes": 2450326,
-      "blake3": "e4e157621682317aaa4aa523b5669155430e677e006d3c256618e27a073630ab"
+      "bytes": 2468381,
+      "blake3": "639b356d2ff057b3afaf6a235d59c5b7a45d051e614a64bd9e17b2946b547ed9"
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/state.rs",
       "bytes": 227179,
-      "blake3": "29709cbfaf737a700dc2222c4e5e552a4193e9caac969a052cee6b58909e5afc"
+      "blake3": "456a256d77bf4eae57b7ffc21d39cd1d04ea2667d08a0861d426299d7c8d7b07"
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/lib.rs",
@@ -3082,13 +3082,13 @@
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/stamp.rs",
-      "bytes": 2473048,
-      "blake3": "340d06e338c8bf08534b92047503d0a274a7e1ede18e348081b8e61bdbea143e"
+      "bytes": 2491098,
+      "blake3": "6d85a792cdd7e1e23b1c68107352f7c81507b11390ca6c22d1a69326f029cc56"
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/state.rs",
       "bytes": 242161,
-      "blake3": "cdc185dc743f2484783d8eae51b5dafc571c01ba460816d7dd261540d414b5d1"
+      "blake3": "63c64fba987fc56e4b5dcb0311d42fc5986ba74cae59860f5559a49f7d1cdfa7"
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/lib.rs",
@@ -3127,13 +3127,13 @@
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/stamp.rs",
-      "bytes": 2473099,
-      "blake3": "7be357037bb1b6743ab47e93e3c5b784b24d5a7a925b17471733273cdb06a283"
+      "bytes": 2491149,
+      "blake3": "2418f994fe84cb6480f93667963961177ef9f6cb87bbac88b1c15021a7872457"
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/state.rs",
       "bytes": 242448,
-      "blake3": "da55e3b6a506c6cbb5f3f08875ae97ea140f6af42f27091a6359e924e148f519"
+      "blake3": "4c47229729dd4ce3f3912925c086fcf7202e5bd2da89b270e5cabf5a2bbe0afd"
     },
     {
       "relative_path": "models/hisimhv-va/src/lib.rs",
@@ -3172,13 +3172,13 @@
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/hisimsoi_n4__hisimsoi_va__242bc21d/stamp.rs",
-      "bytes": 946138,
-      "blake3": "84317a27726f9a8584c3a2b91f20ce056e7e62f29ed395aed96c8dc558c2df7d"
+      "bytes": 973571,
+      "blake3": "355ae2d3de9f9cd67e3b2b12d6289ef5fb76f209838ae720fcfea1924ef29e6a"
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/hisimsoi_n4__hisimsoi_va__242bc21d/state.rs",
-      "bytes": 135920,
-      "blake3": "46b719addbdbedf2bef44725c233b7bd2ae43e13ae72c3b08f666a072b563868"
+      "bytes": 135921,
+      "blake3": "31edc6cb96552afc699091ada9f82a36038b0f999080d17371a41ea990b18ed7"
     },
     {
       "relative_path": "models/hisimsoi-va-242bc21d/src/lib.rs",
@@ -3217,13 +3217,13 @@
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/hisimsoi_n5__hisimsoi_va__38074d06/stamp.rs",
-      "bytes": 946235,
-      "blake3": "202468109af17bc6620f44452a3e6f720b012b2675a22a20dc37e4a401554764"
+      "bytes": 973668,
+      "blake3": "a3568ecd6bf43b7c269bf579028e206e576a718803cb2aa340bb0c4799c121fc"
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/hisimsoi_n5__hisimsoi_va__38074d06/state.rs",
-      "bytes": 136440,
-      "blake3": "3c1b258857e57b4bb8bc37d545af9d3f7799280d6c3ce98c5b46eb3f02839c2a"
+      "bytes": 136441,
+      "blake3": "559a8c29c98d7e2f0834bd4f2eeb30bd08de3a5718c09dabf657846a6e53ac9f"
     },
     {
       "relative_path": "models/hisimsoi-va-38074d06/src/lib.rs",
@@ -3262,13 +3262,13 @@
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/hisimsoi__hisimsoi_va__5be18005/stamp.rs",
-      "bytes": 946963,
-      "blake3": "010c6c527930f6f54bb8d78163c654e8733313cc2f48f251adf6965f96fbebd6"
+      "bytes": 974396,
+      "blake3": "e15305af0df9dbff73dd114fcdf99a5f6ae5aa383e634bc5972559e9c695dc82"
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/hisimsoi__hisimsoi_va__5be18005/state.rs",
-      "bytes": 137230,
-      "blake3": "20030cc1c51ddc8e39a602afd556613ee39aa3cc6f04049fffadc2c0d114cd44"
+      "bytes": 137231,
+      "blake3": "89f06688df146a054b738dddc9be71cfe40695c9359a02161f22355c2ce388b5"
     },
     {
       "relative_path": "models/hisimsoi-va-5be18005/src/lib.rs",
@@ -3307,13 +3307,13 @@
     },
     {
       "relative_path": "models/hisimsotb-va/src/hisimsotb__hisimsotb_va__41200697/stamp.rs",
-      "bytes": 548402,
-      "blake3": "7e984eecaad3d0f9f1ab4cd8c670ea2b9bdb04958fe04aea24844fc4f6212a1e"
+      "bytes": 553467,
+      "blake3": "6757b09dfbc91eda96ce8cf0b2c44275086e6c7c68589f08a4bb322f7dc42170"
     },
     {
       "relative_path": "models/hisimsotb-va/src/hisimsotb__hisimsotb_va__41200697/state.rs",
       "bytes": 107586,
-      "blake3": "cd05254f41bc3cf82f2a651aa54559c74393e2f5c54fdce94ef1f894a8c101af"
+      "blake3": "871049d4af6169460121145f778a50ca4a1f6de7a74e17b3953f71b3cfa58ca3"
     },
     {
       "relative_path": "models/hisimsotb-va/src/lib.rs",
@@ -3397,13 +3397,13 @@
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/l_utsoi_102_nqs__l_utsoi__485e0ac9/stamp.rs",
-      "bytes": 530622,
-      "blake3": "06cde5ae03881de13b514b76259664f422412d9b72c93839d363b7f6ec6afa41"
+      "bytes": 539895,
+      "blake3": "3fcb830092f867fc621e28857e7b242f90b2683c09241b8bdc7d980822bd4579"
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/l_utsoi_102_nqs__l_utsoi__485e0ac9/state.rs",
       "bytes": 134148,
-      "blake3": "790f24a0795bdcdeb483dc41a32af488fb1cda0b9f7c0aae632998bc029fa11b"
+      "blake3": "d0deebf0d70c52409b61ed09d0b9cc331746c7f72b5a81f4df00658a76e49147"
     },
     {
       "relative_path": "models/l-utsoi-485e0ac9/src/lib.rs",
@@ -3537,13 +3537,13 @@
     },
     {
       "relative_path": "models/mvsg-cmc/src/mvsg_cmc_4__mvsg_cmc__7d7f784b/stamp.rs",
-      "bytes": 654253,
-      "blake3": "3ef847ef5b02888528b2ed70f35c597153fd98662df7be62361105f7ffba4f54"
+      "bytes": 920594,
+      "blake3": "10f03720a23c1b60f4221c173c486f308263c21c1a89713d1ad5849b4016665c"
     },
     {
       "relative_path": "models/mvsg-cmc/src/mvsg_cmc_4__mvsg_cmc__7d7f784b/state.rs",
       "bytes": 117822,
-      "blake3": "75015bf583ca88df896e67b9cb1298d9ce42545de3a634f08e0695678810f3b7"
+      "blake3": "ef246aaa6436bc4ea378e35423a536988e6ff2b030105186dff7f5dd0c79494e"
     },
     {
       "relative_path": "models/psp102bva/.rspice-veriloga-model-package",
@@ -3573,7 +3573,7 @@
     {
       "relative_path": "models/psp102bva/src/psp102b__psp102bva__2d3129cf/noise.rs",
       "bytes": 285481,
-      "blake3": "e492a0f210f4f935b30ff57dec9dc3724ceed2125b12cb28a9ada76e6a9622e0"
+      "blake3": "733b8983afb6f5e9c90ffa0adaa47cb0d742e4ea1c0bd963365f6c2f79f9081e"
     },
     {
       "relative_path": "models/psp102bva/src/psp102b__psp102bva__2d3129cf/outputs.rs",
@@ -3582,13 +3582,13 @@
     },
     {
       "relative_path": "models/psp102bva/src/psp102b__psp102bva__2d3129cf/stamp.rs",
-      "bytes": 475052,
-      "blake3": "f76d67b2ea9f6018c785f06b3b1cd75e251ea1c22a109ecae05dca00f71c036f"
+      "bytes": 488067,
+      "blake3": "d388699ee529c913523e7f732193e39cc82c3964286d4d262187d00b6bbe480f"
     },
     {
       "relative_path": "models/psp102bva/src/psp102b__psp102bva__2d3129cf/state.rs",
       "bytes": 69896,
-      "blake3": "b78c81339bba3890f96954e5b0339a1e110f002b8425aeca514bc94828265a1e"
+      "blake3": "3e70fbf954a5a438ee79048213eeffc76930bfa362076aed461ad2f2d1445137"
     },
     {
       "relative_path": "models/psp102eva/.rspice-veriloga-model-package",
@@ -3627,13 +3627,13 @@
     },
     {
       "relative_path": "models/psp102eva/src/psp102e__psp102eva__61740579/stamp.rs",
-      "bytes": 462723,
-      "blake3": "c680d122395a601c14496bdee0cc69470166be77edcba385b11c12c8b850d7e8"
+      "bytes": 475457,
+      "blake3": "e06337665b4738a64a6a385cea3c459b5fed3b885505860058b2f815d78e28d7"
     },
     {
       "relative_path": "models/psp102eva/src/psp102e__psp102eva__61740579/state.rs",
       "bytes": 58070,
-      "blake3": "68893f26da6a20adf8eb79c77cbe237db53c6ff9f9f929b171efb83c39a54a70"
+      "blake3": "cd4881410b0e9c53765e937c5abcf158e6694861f3fb3374e10bd51b60e45b30"
     },
     {
       "relative_path": "models/psp102va/.rspice-veriloga-model-package",
@@ -3663,7 +3663,7 @@
     {
       "relative_path": "models/psp102va/src/psp102__psp102va__f1bfc14e/noise.rs",
       "bytes": 287120,
-      "blake3": "6f11fecb284cbe6058838df8a56449c62e5ac349bc237b1d6c60db19642a4a0b"
+      "blake3": "f4fd3a105fd468a21c6694175fb25f6d209d9716fc776412c963d5fd3652fedb"
     },
     {
       "relative_path": "models/psp102va/src/psp102__psp102va__f1bfc14e/outputs.rs",
@@ -3672,13 +3672,13 @@
     },
     {
       "relative_path": "models/psp102va/src/psp102__psp102va__f1bfc14e/stamp.rs",
-      "bytes": 476619,
-      "blake3": "f4c4f47cbcf16690dbecbb88bb963e2a2ca8c977019178d14dee31afa24e81f1"
+      "bytes": 489634,
+      "blake3": "c25cfbb19cb17781c7e205815f093daf021b72a4ebc72186d4c09a25020dd9aa"
     },
     {
       "relative_path": "models/psp102va/src/psp102__psp102va__f1bfc14e/state.rs",
       "bytes": 65919,
-      "blake3": "0d8c483919539040ec74f615b0e172ae8da781e76a0aefdff12354a5966aa1fc"
+      "blake3": "72c1bbb75b565d106b0daf1240702f9affa715a31fa99cc9f9f90a38a76a4ee8"
     },
     {
       "relative_path": "models/psp103tva/.rspice-veriloga-model-package",
@@ -3717,13 +3717,13 @@
     },
     {
       "relative_path": "models/psp103tva/src/psp103t__psp103tva__ed4bdd6f/stamp.rs",
-      "bytes": 485188,
-      "blake3": "19403022342093e4592379b8bae2f40a418bff5564d6d688a7cec0dbc91fb4ef"
+      "bytes": 512150,
+      "blake3": "c4f3331c9a53caecbbbff69a5a28a6faf75b5a4ef0edbe52dcfc9be38892debc"
     },
     {
       "relative_path": "models/psp103tva/src/psp103t__psp103tva__ed4bdd6f/state.rs",
       "bytes": 183720,
-      "blake3": "068c5ddcaf0219aeb3145a19650ed682dbb011f1318424fa0764a31ae430dd1f"
+      "blake3": "663dcd832cc14410397382405e8883d8397365b73786f5bf6875808ac262ae3f"
     },
     {
       "relative_path": "models/psp103va/.rspice-veriloga-model-package",
@@ -3762,13 +3762,13 @@
     },
     {
       "relative_path": "models/psp103va/src/psp103__psp103va__03c38fd5/stamp.rs",
-      "bytes": 467593,
-      "blake3": "823044c0ef3aee920647551fdb207be143a1ae9cad9db88901e42193b70f43f3"
+      "bytes": 494529,
+      "blake3": "5aa0d8b8707b48d8539b63968ab13f61a177ed47187dd08ae5111805c4359f2c"
     },
     {
       "relative_path": "models/psp103va/src/psp103__psp103va__03c38fd5/state.rs",
-      "bytes": 181705,
-      "blake3": "e24a72b4d25544f2deb14632221b5289628ecda414109e80bfcfc21a4275dc6d"
+      "bytes": 181706,
+      "blake3": "e96146742050fbe195d6f496efbc4b1e9457d0252d9bc8d12d1c940c5d7e2430"
     },
     {
       "relative_path": "models/psp104tva/.rspice-veriloga-model-package",
@@ -3888,7 +3888,7 @@
     {
       "relative_path": "models/pspnqs102bva/src/psp102b_nqs__pspnqs102bva__d6599c5c/noise.rs",
       "bytes": 286813,
-      "blake3": "22447ce74ed3682f705d20c74258d7b19b5ce2fd2b100fd0ef78727ba55cd7b3"
+      "blake3": "5022782be5a67c1f94e5c9ff28c25e869ede70926db829cc88e4f296b5232184"
     },
     {
       "relative_path": "models/pspnqs102bva/src/psp102b_nqs__pspnqs102bva__d6599c5c/outputs.rs",
@@ -3897,13 +3897,13 @@
     },
     {
       "relative_path": "models/pspnqs102bva/src/psp102b_nqs__pspnqs102bva__d6599c5c/stamp.rs",
-      "bytes": 882344,
-      "blake3": "71b9959fd03f5203d3083782023ae691d28a355d394dde531a16911d0dec54f2"
+      "bytes": 894705,
+      "blake3": "1b902cddbf19a00d4264bedf4ab8480717c82100e3b35cfead77fb768390601a"
     },
     {
       "relative_path": "models/pspnqs102bva/src/psp102b_nqs__pspnqs102bva__d6599c5c/state.rs",
       "bytes": 71322,
-      "blake3": "50f17729feebd8013209652bd4a3d514cfb7fe1fb26c24014f0a7c0dd83beb54"
+      "blake3": "fd142ff7ae91108a861b71b8070419eb31a9faec75e36f7215d49f377a614b77"
     },
     {
       "relative_path": "models/pspnqs102eva/.rspice-veriloga-model-package",
@@ -3942,13 +3942,13 @@
     },
     {
       "relative_path": "models/pspnqs102eva/src/psp102e_nqs__pspnqs102eva__0556fd22/stamp.rs",
-      "bytes": 869933,
-      "blake3": "eeed0587e2a172de897a18957db6b911a828c4be3bbee8714ab320cdd9ee7d9a"
+      "bytes": 882003,
+      "blake3": "b9957367bfb7e9ad23c7f0da3fcdc0f2c368697ad1c0fefacc9d4cce8d4fc41f"
     },
     {
       "relative_path": "models/pspnqs102eva/src/psp102e_nqs__pspnqs102eva__0556fd22/state.rs",
       "bytes": 59504,
-      "blake3": "0010e90a06ba471af1c021b09e77fcbebf45720e46605cfa2a7edefd7bb213d8"
+      "blake3": "40d1acbe037097f19641b1e0e460be08d95610244d2a9b64bd9e718f023683d0"
     },
     {
       "relative_path": "models/pspnqs102va/.rspice-veriloga-model-package",
@@ -3978,7 +3978,7 @@
     {
       "relative_path": "models/pspnqs102va/src/psp102_nqs__pspnqs102va__b11ebde9/noise.rs",
       "bytes": 288450,
-      "blake3": "940263893f83078b6050adc4b09e76546d4098d2ca9bb9b57df569d9fa5657ca"
+      "blake3": "999e9ed21581a12a05095f24d2c9a1c9d6f48745111bbce9cbce8b1d2d00b893"
     },
     {
       "relative_path": "models/pspnqs102va/src/psp102_nqs__pspnqs102va__b11ebde9/outputs.rs",
@@ -3987,13 +3987,13 @@
     },
     {
       "relative_path": "models/pspnqs102va/src/psp102_nqs__pspnqs102va__b11ebde9/stamp.rs",
-      "bytes": 883923,
-      "blake3": "d9eaed1937f2e64c3b228df5ea4bf4664c2b03574d12f11567f4a64cd3e7ca16"
+      "bytes": 896336,
+      "blake3": "c3a8e52f52a7178fa9d0f41aa574bbc8e4ea2ebbaec6cd20da6d139f2b3c3d9d"
     },
     {
       "relative_path": "models/pspnqs102va/src/psp102_nqs__pspnqs102va__b11ebde9/state.rs",
       "bytes": 67341,
-      "blake3": "14f62f04afd37a171dd431a51131b48725ff57ebedca90ea4c99716307abdcc8"
+      "blake3": "d6c61df8518b6818f0f2bca97c3c1220946c29716503696ad923c2f2c7f963dc"
     },
     {
       "relative_path": "models/pspnqs103va/.rspice-veriloga-model-package",
@@ -4032,13 +4032,13 @@
     },
     {
       "relative_path": "models/pspnqs103va/src/psp103_nqs__pspnqs103va__fe75f349/stamp.rs",
-      "bytes": 870731,
-      "blake3": "8f5199727289565e26feac627acda48588c67bde9e737ea8f99738be36d4662b"
+      "bytes": 897327,
+      "blake3": "5d8f011ccedf33352a880e03754a85e228555773e8e352df768cf0650acf5627"
     },
     {
       "relative_path": "models/pspnqs103va/src/psp103_nqs__pspnqs103va__fe75f349/state.rs",
       "bytes": 183606,
-      "blake3": "2f3b4e015816a2c07e2cdfb0cc6b5c59eeb5a1128231f902ec7cf08eb201e61b"
+      "blake3": "64eb35c4151c966842593bb8b265dbe2f7b333f43a01f5b2e3f187e088c77060"
     },
     {
       "relative_path": "models/pspnqs104va/.rspice-veriloga-model-package",
@@ -4257,13 +4257,13 @@
     },
     {
       "relative_path": "models/vbic-4t-et-cf/src/vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1/stamp.rs",
-      "bytes": 112900,
-      "blake3": "a9b185355398a4e7ae662b5cf7bebf6dd6cd716505f835fcfabb0ad854891b46"
+      "bytes": 114317,
+      "blake3": "6ff998117fc09ebaa8a758f6df30cef49883c4d4c546105f69f88c66fd5755a7"
     },
     {
       "relative_path": "models/vbic-4t-et-cf/src/vbic_4t_et_cf__vbic_4t_et_cf__3990c5a1/state.rs",
       "bytes": 53496,
-      "blake3": "a29ef33fc0312e2ed3c2c6a6a5d4e64663e39885c7642aa51b37811f05f05134"
+      "blake3": "472ed370fbb00a9f87e8adbe4a42c6bf62742dde41ec2b0f429c22c0b7185cc7"
     },
     {
       "relative_path": "models/vbic13-3t-et/.rspice-veriloga-model-package",

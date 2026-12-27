@@ -355,7 +355,7 @@ pub struct Instance {
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 18]>,
 	pub(crate) event_state_candidate: Box<[f64; 18]>,
-	pub(crate) canonical_reactive: Box<[f64; 186]>,
+	pub(crate) canonical_reactive: Box<[f64; 190]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 197]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,

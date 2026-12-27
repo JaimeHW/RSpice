@@ -898,7 +898,7 @@ pub struct Instance {
 	pub(crate) event_state_accepted: Box<[f64; 9]>,
 	pub(crate) event_state_candidate: Box<[f64; 9]>,
 	pub(crate) analog_effects: Option<Box<rspice_veriloga_runtime::AnalogEffectJournal>>,
-	pub(crate) canonical_reactive: Box<[f64; 67]>,
+	pub(crate) canonical_reactive: Box<[f64; 70]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 72]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,

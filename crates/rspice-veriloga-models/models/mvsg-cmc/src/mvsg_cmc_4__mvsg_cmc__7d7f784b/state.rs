@@ -504,7 +504,7 @@ pub struct Instance {
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 22]>,
 	pub(crate) event_state_candidate: Box<[f64; 22]>,
-	pub(crate) canonical_reactive: Box<[f64; 398]>,
+	pub(crate) canonical_reactive: Box<[f64; 508]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 55]>,
 }

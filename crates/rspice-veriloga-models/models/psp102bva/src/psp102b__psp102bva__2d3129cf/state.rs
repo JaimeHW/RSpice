@@ -388,7 +388,7 @@ impl<const DDT: usize, const IDT: usize> StampState<DDT, IDT> {
 	}
 }
 
-pub(crate) type CanonicalModelValues = [f64; 1258];
+pub(crate) type CanonicalModelValues = [f64; 1259];
 pub struct Instance {
 	pub nodes: [usize; 16],
 	pub branches: [usize; 0],
@@ -404,11 +404,11 @@ pub struct Instance {
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) event_state_accepted: Box<[f64; 14]>,
 	pub(crate) event_state_candidate: Box<[f64; 14]>,
-	pub(crate) canonical_reactive: Box<[f64; 90]>,
+	pub(crate) canonical_reactive: Box<[f64; 94]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 	pub(crate) canonical_output_record: Box<[f64; 152]>,
 	pub(crate) canonical_model_values: Option<std::sync::Arc<CanonicalModelValues>>,
-	pub(crate) canonical_staged: Box<[f64; 1725]>,
+	pub(crate) canonical_staged: Box<[f64; 1726]>,
 	pub(crate) canonical_instance_valid: bool,
 	pub(crate) canonical_temperature_valid: bool,
 	pub(crate) canonical_temperature: f64,

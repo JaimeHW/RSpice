@@ -2,7 +2,7 @@
 #![allow(dead_code, non_snake_case, unused_imports, unused_mut, unused_parens, unused_variables)]
 
 use super::state::{CanonicalModelValues, Instance, PARAMETER_MODEL_FLAGS};
-use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, GeneratedDerivative, arithmetic::ScaledValue as AcScale, install_generated_stage_values, L2, L3, L4, L5, L6, L7, integer, arithmetic::product_div as muldiv, arithmetic::product_sum_div as dot2q, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes as lanesq, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
+use rspice_veriloga_runtime::{GeneratedEvalContext, GeneratedReactiveStamper, GeneratedStamper, install_generated_stage_values, L2, L3, L4, L5, L6, L7, integer, arithmetic::product_div as muldiv, arithmetic::product_sum_div as dot2q, arithmetic::sum_products_div, arithmetic::sum_products_div_lanes as lanesq, rspice_eval_ddt, rspice_eval_idt, rspice_limexp, rspice_limited_exp, rspice_limited_exp_derivative, GeneratedDdtCandidateError, evaluate_generated_ddt_derivative};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub(super) const CANONICAL_MODEL_STAGE_SLOTS: [u32; 123] = [291, 292, 108, 293, 0, 1, 2, 3, 302, 303, 104, 7, 123, 304, 4, 317, 5, 330, 6, 365, 367, 369, 66, 8, 264, 225, 126, 64, 128, 373, 374, 377, 380, 378, 379, 10, 9, 11, 388, 14, 15, 16, 395, 390, 391, 392, 19, 21, 24, 70, 65, 69, 394, 158, 85, 84, 88, 102, 105, 113, 110, 109, 112, 111, 114, 115, 116, 117, 118, 119, 120, 121, 122, 129, 132, 396, 142, 151, 152, 153, 154, 155, 397, 156, 157, 398, 161, 162, 163, 166, 174, 177, 403, 183, 184, 186, 407, 198, 204, 408, 210, 409, 411, 413, 414, 415, 417, 419, 426, 427, 420, 421, 422, 423, 425, 428, 429, 430, 431, 237, 238, 239, 265];
@@ -4492,33 +4492,33 @@ impl Instance {
         self.canonical_reactive[38] = Le;
         self.canonical_reactive[39] = Lf;
         self.canonical_reactive[40] = LC;
-        self.canonical_reactive[41] = LD;
-        self.canonical_reactive[42] = staged[426];
-        self.canonical_reactive[43] = staged[427];
-        self.canonical_reactive[44] = Eg;
-        self.canonical_reactive[45] = Eh;
-        self.canonical_reactive[46] = Ei;
-        self.canonical_reactive[47] = Ej;
-        self.canonical_reactive[48] = staged[428];
-        self.canonical_reactive[49] = staged[429];
-        self.canonical_reactive[50] = Ek;
-        self.canonical_reactive[51] = El;
-        self.canonical_reactive[52] = Em;
-        self.canonical_reactive[53] = LK;
-        self.canonical_reactive[54] = Lk;
-        self.canonical_reactive[55] = staged[430];
-        self.canonical_reactive[56] = Es;
-        self.canonical_reactive[57] = Eu;
-        self.canonical_reactive[58] = Ev;
-        self.canonical_reactive[59] = Ew;
-        self.canonical_reactive[60] = Ex;
-        self.canonical_reactive[61] = Ey;
-        self.canonical_reactive[62] = E0;
-        self.canonical_reactive[63] = E2;
-        [self.canonical_reactive[64], self.canonical_reactive[68]] = (AcScale::new(-1.).multiply(AcScale::new(staged[190])).multiply(AcScale::new(staged[24]))).parts();
-        [self.canonical_reactive[65], self.canonical_reactive[69]] = (AcScale::new(1.).multiply(AcScale::new(staged[190])).multiply(AcScale::new(staged[24]))).parts();
-        [self.canonical_reactive[66], self.canonical_reactive[70]] = (AcScale::new(-1.).multiply(AcScale::new(staged[191])).multiply(AcScale::new(staged[24]))).parts();
-        [self.canonical_reactive[67], self.canonical_reactive[71]] = (AcScale::new(1.).multiply(AcScale::new(staged[191])).multiply(AcScale::new(staged[24]))).parts();
+        self.canonical_reactive[41] = Lg;
+        self.canonical_reactive[42] = Lh;
+        self.canonical_reactive[43] = LD;
+        self.canonical_reactive[44] = Li;
+        self.canonical_reactive[45] = Lj;
+        self.canonical_reactive[46] = staged[426];
+        self.canonical_reactive[47] = staged[427];
+        self.canonical_reactive[48] = Eg;
+        self.canonical_reactive[49] = Eh;
+        self.canonical_reactive[50] = Ei;
+        self.canonical_reactive[51] = Ej;
+        self.canonical_reactive[52] = staged[428];
+        self.canonical_reactive[53] = staged[429];
+        self.canonical_reactive[54] = Ek;
+        self.canonical_reactive[55] = El;
+        self.canonical_reactive[56] = Em;
+        self.canonical_reactive[57] = LK;
+        self.canonical_reactive[58] = Lk;
+        self.canonical_reactive[59] = staged[430];
+        self.canonical_reactive[60] = Es;
+        self.canonical_reactive[61] = Eu;
+        self.canonical_reactive[62] = Ev;
+        self.canonical_reactive[63] = Ew;
+        self.canonical_reactive[64] = Ex;
+        self.canonical_reactive[65] = Ey;
+        self.canonical_reactive[66] = E0;
+        self.canonical_reactive[67] = E2;
         if ctx.analog_tasks_enabled() && !ctx.evaluation_failed() { self.analog_effects.as_mut().expect("task evaluation began").complete_evaluation(); }
     }
 
@@ -4799,26 +4799,32 @@ impl Instance {
             multiplicity,
         );
         stamper.stamp_current_reactive_indexed_dense_local(
-            Some(4),
-            None,
-            &[4],
-            &[cached[54]],
+            Some(6),
+            Some(3),
+            &[3, 6],
+            &[cached[41], cached[42]],
             &[],
             &[],
             multiplicity,
         );
-        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[64],cached[68]]), multiplicity, 1, 0) {
-            stamper.stamp_current_frequency_local::<false>(Some(6), Some(3), GeneratedDerivative::node(3, value));
-        }
-        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[65],cached[69]]), multiplicity, 1, 0) {
-            stamper.stamp_current_frequency_local::<false>(Some(6), Some(3), GeneratedDerivative::node(6, value));
-        }
-        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[66],cached[70]]), multiplicity, 1, 0) {
-            stamper.stamp_current_frequency_local::<false>(Some(5), Some(3), GeneratedDerivative::node(3, value));
-        }
-        if let Some(value) = stamper.scaled_frequency_coefficient(ctx, AcScale::from_parts([cached[67],cached[71]]), multiplicity, 1, 0) {
-            stamper.stamp_current_frequency_local::<false>(Some(5), Some(3), GeneratedDerivative::node(5, value));
-        }
+        stamper.stamp_current_reactive_indexed_dense_local(
+            Some(5),
+            Some(3),
+            &[3, 5],
+            &[cached[44], cached[45]],
+            &[],
+            &[],
+            multiplicity,
+        );
+        stamper.stamp_current_reactive_indexed_dense_local(
+            Some(4),
+            None,
+            &[4],
+            &[cached[58]],
+            &[],
+            &[],
+            multiplicity,
+        );
     }
 
 

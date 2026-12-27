@@ -357,7 +357,7 @@ pub struct Instance {
 	pub(crate) timestep: f64,
 	pub(crate) ddt_coefficients: GeneratedDdtCoefficients,
 	pub(crate) canonical_limit: Box<CanonicalLimitState<5>>,
-	pub(crate) canonical_reactive: Box<[f64; 52]>,
+	pub(crate) canonical_reactive: Box<[f64; 54]>,
 	pub(crate) charge_balance: rspice_veriloga_runtime::ChargeBalance,
 }
 
