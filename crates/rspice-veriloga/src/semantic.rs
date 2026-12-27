@@ -5693,8 +5693,8 @@ impl SemanticAnalyzer {
         if fixed_start == Some(0.0) || fixed_period.is_some_and(|p| p <= 0.0) {
             return Some(at_zero);
         }
-        // Match the transient scheduler's nominal cycle at horizon zero.
-        // Keep the division inside the periodic arm for one-shot overrides.
+        // Match evaluate_generated_timer's phase and roundoff at zero.
+        // Keep the remainder inside the periodic arm for one-shot overrides.
         let period = &args[1];
         let periodic = binary(
             BinaryOp::And,
@@ -5702,16 +5702,23 @@ impl SemanticAnalyzer {
             binary(BinaryOp::Gt, period.clone(), number(0.0)),
         );
         let elapsed = binary(BinaryOp::Sub, number(0.0), start.clone());
-        let cycle = Expression::Call(CallExpr {
-            resolved_builtin: true,
-            name: "floor".into(),
-            args: vec![binary(BinaryOp::Div, elapsed.clone(), period.clone())],
-            span,
-        });
+        let min = |a, b| {
+            Expression::Call(CallExpr {
+                resolved_builtin: true,
+                name: "min".into(),
+                args: vec![a, b],
+                span,
+            })
+        };
+        let phase = binary(BinaryOp::Mod, elapsed.clone(), period.clone());
+        let remaining = binary(BinaryOp::Sub, period.clone(), phase.clone());
         let aligned = binary(
-            BinaryOp::Eq,
-            binary(BinaryOp::Mul, cycle, period.clone()),
-            elapsed,
+            BinaryOp::Le,
+            min(phase, remaining),
+            min(
+                binary(BinaryOp::Mul, number(f64::EPSILON), elapsed),
+                binary(BinaryOp::Mul, number(0.25), period.clone()),
+            ),
         );
         Some(ConditionalExpr::from_arms(
             std::iter::once((periodic, aligned, span)),

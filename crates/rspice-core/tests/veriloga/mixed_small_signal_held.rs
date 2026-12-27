@@ -266,10 +266,10 @@ fn preexisting_periodic_timers_agree_at_bias_and_transient_start() {
         r#"`timescale 1ns/1ps
 module prebias(p);
     output p; electrical p;
-    parameter real start = -1n, period = 1n;
+    parameter real start = -31n, period = 1n;
     integer fixed_count, count;
     initial begin fixed_count = 0; count = 0; end
-    always @(timer(-2n, 1n)) fixed_count = fixed_count + 1;
+    always @(timer(-3n, 1n)) fixed_count = fixed_count + 1;
     always @(timer(start, period)) count = count + 1;
     analog V(p) <+ 10 * fixed_count + count;
 endmodule"#,
@@ -277,17 +277,25 @@ endmodule"#,
     let deck = parse(&format!(
         "* periodic timers at bias\n.va \"{}\" prebias\n\
          X1 p prebias\nX2 q prebias start=-0.1n\nX3 r prebias period=0\n\
-         Rp p 0 1k\nRq q 0 1k\nRr r 0 1k\n.end\n",
+         X4 s prebias start=-30.9n\nX5 t prebias start=-31.1n\n\
+         Rp p 0 1k\nRq q 0 1k\nRr r 0 1k\nRs s 0 1k\nRt t 0 1k\n.end\n",
         source.path()
     ));
     let engine = Engine::default();
     let op = engine.run_dc_op(&deck).unwrap();
-    let tran = engine.run_tran(&deck, 1.1e-9, 100e-12).unwrap();
+    let tran = engine.run_tran(&deck, 1.25e-9, 100e-12).unwrap();
     assert_eq!(tran.time[0], 0.0);
-    for (net, expected) in [("p", 11.0), ("q", 10.0), ("r", 10.0)] {
-        let initial = tran.try_voltage_waveform_named(net).unwrap()[0];
-        assert_close(net, initial, expected, 1e-9, 0.0);
+    for (net, initial, last) in [
+        ("p", 11.0, 22.0),
+        ("q", 10.0, 21.0),
+        ("r", 10.0, 20.0),
+        ("s", 10.0, 22.0),
+        ("t", 10.0, 21.0),
+    ] {
+        let values = tran.try_voltage_waveform_named(net).unwrap();
+        assert_close(net, values[0], initial, 1e-9, 0.0);
         assert_close(net, op.try_voltage_named(net).unwrap(), initial, 1e-9, 0.0);
+        assert_close(net, *values.last().unwrap(), last, 1e-9, 0.0);
     }
 }
 

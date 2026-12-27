@@ -487,6 +487,24 @@ pub fn evaluate_generated_timer(
         return (false, None);
     }
 
+    // Move a pre-existing periodic schedule to its first nonnegative
+    // occurrence before adding cycles. Subtracting the full elapsed time
+    // at each event can move a nominal zero to either side of startup.
+    // Allow one relative rounding error there, bounded within one cycle.
+    // Keep the digital equilibrium guard in semantic.rs in sync.
+    let start_time = if start_time < 0.0 && period > 0.0 {
+        let elapsed = -start_time;
+        let phase = elapsed % period;
+        let remaining = period - phase;
+        if phase.min(remaining) <= (Value::EPSILON * elapsed).min(0.25 * period) {
+            0.0
+        } else {
+            remaining
+        }
+    } else {
+        start_time
+    };
+
     // Apply the same roundoff allowance to either endpoint, even for a
     // one-ULP step. Never let it span adjacent periodic occurrences.
     let endpoint = |time: Value| {
@@ -525,6 +543,28 @@ pub fn evaluate_generated_timer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn periodic_timer_retains_its_phase_across_startup() {
+        let period = 1e-9;
+        let timer = |start, t, dt| evaluate_generated_timer(start, period, 0.0, 1.0, t, dt);
+        for start in [-3e-9, -31e-9, -1e-5] {
+            assert_eq!(timer(start, 0.0, 0.0), (true, Some(period)));
+            assert_eq!(
+                timer(start, period / 2.0, period / 2.0),
+                (false, Some(period))
+            );
+            assert_eq!(
+                timer(start, period, period / 2.0),
+                (true, Some(2.0 * period))
+            );
+        }
+        for (offset, expected) in [(1e-15, 1e-15), (-1e-15, period - 1e-15)] {
+            let (fired, next) = timer(-31e-9 + offset, 0.0, 0.0);
+            assert!(!fired);
+            assert!((next.unwrap() - expected).abs() < 1e-22);
+        }
+    }
 
     #[test]
     fn timer_recomputes_the_schedule_from_the_accepted_endpoint() {
