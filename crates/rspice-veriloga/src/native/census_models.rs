@@ -88,7 +88,8 @@ use shipped_catalog::{ShippedModel, shipped_catalog, shipped_manifest, shipped_m
 /// Version 7 carries AC quadrature in CompiledModel and HIR.
 /// Version 8 includes the Verilog-AMS digital math variants of canonical IR 211.
 // Version 9 includes dynamic derivative and probe metadata.
-const CACHE_SCHEMA_VERSION: u32 = 9;
+// Version 10 refreshes AC quotient and integration guard programs.
+const CACHE_SCHEMA_VERSION: u32 = 10;
 
 const CACHE_DIR_NAME: &str = "veriloga-census-cache";
 
