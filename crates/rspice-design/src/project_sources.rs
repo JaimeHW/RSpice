@@ -1269,6 +1269,60 @@ impl ProjectSourceRegistry {
         }
     }
 
+    /// Note, in each source that holds the file at `logical_path` with an
+    /// edit not saved yet, that the file holds the text of `now` on disk, or
+    /// that there is no file. Returns whether that is another text than the
+    /// edit was made of: a change made outside, which Save does not write
+    /// over.
+    pub fn note_disk_text(&mut self, logical_path: &str, now: Option<ContentDigest>) -> bool {
+        let edited = |bundle: &ProjectSourceBundle| bundle.has_unsaved_disk_file(logical_path);
+        // One file, so what one of its holders was made of all of them were.
+        let seen = now.is_some()
+            && self
+                .bundles
+                .iter()
+                .any(|bundle| edited(bundle) && bundle.disk_text(logical_path).known == now);
+        let mut changed = false;
+        for bundle in self.bundles.iter_mut().filter(|bundle| edited(bundle)) {
+            let disk = match (seen, now) {
+                (true, Some(now)) => ProjectSourceDiskText::holding(now),
+                _ => {
+                    let held = bundle.file_content(logical_path).map(source_text_digest);
+                    let known = bundle.disk_text(logical_path);
+                    held.map_or(known, |held| known.found(held, now))
+                }
+            };
+            changed |= disk.changed.is_some();
+            bundle.set_disk_text(logical_path, disk);
+        }
+        changed
+    }
+
+    /// Keep the unsaved text of the file at `logical_path`, in each source
+    /// that holds it, over the change found on disk: Save writes it over the
+    /// version of the file last noted, and over no later one.
+    pub fn keep_text_over_disk(&mut self, logical_path: &str) {
+        for bundle in self.bundles.iter_mut() {
+            if let Some(changed) = bundle.disk_text(logical_path).changed {
+                bundle.record_disk_text(logical_path, changed);
+            }
+        }
+    }
+
+    /// Give up the unsaved edit of the file at `logical_path`, in each
+    /// source that holds it, so the next read takes what the disk holds.
+    pub fn give_up_edit(&mut self, logical_path: &str) {
+        for bundle in self
+            .bundles
+            .iter_mut()
+            .filter(|bundle| bundle.has_unsaved_disk_file(logical_path))
+        {
+            if let Some(held) = bundle.file_content(logical_path).map(source_text_digest) {
+                bundle.record_disk_text(logical_path, held);
+            }
+        }
+    }
+
     /// Name the files of the bundle `id` from where its main file is now;
     /// see [`ProjectSourceBundle::follow_moved_project`].
     pub fn follow_moved_project(&mut self, id: ProjectSourceId, root: &std::path::Path) {

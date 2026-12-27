@@ -1812,6 +1812,10 @@ fn save_native_scope(
             .project
             .library_files
             .open_changed_on_disk(&state.model);
+        // A source file refused for the same reason says so on its page.
+        let _ = rspice_app_state::state::workspace::source_files_changed_on_disk(
+            &mut state.model.workspace.content.project_sources,
+        );
     }
     saved
 }

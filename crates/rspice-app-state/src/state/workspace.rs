@@ -28,9 +28,10 @@ pub use veriloga_cells::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use veriloga_disk::{
-    DiskClosure, DiskInclude, DiskIncludeLine, SourceFilesRead, disk_include_folders,
-    keep_bundle_in_file, read_disk_closure, read_source_file, read_source_files,
-    write_new_source_file, write_source_files,
+    ChangedSourceFile, DiskClosure, DiskInclude, DiskIncludeLine, SourceFilesRead,
+    disk_include_folders, keep_bundle_in_file, read_disk_closure, read_source_file,
+    read_source_files, reload_source_file, source_files_changed_on_disk, write_new_source_file,
+    write_source_files,
 };
 
 pub use veriloga_starter::{

@@ -79,17 +79,41 @@ impl SourceEditHistory {
             .replace_project_source_bundle_files_transactionally(bundle_id, replacements)
             .map_err(|error| error.to_string())?;
         if changed > 0 {
-            self.redo.retain(|step| step.bundle_id != bundle_id);
-            self.undo.push(SourceEditStep {
-                bundle_id,
-                files,
-                binding: None,
-            });
-            if self.undo.len() > RETAINED_STEPS {
-                self.undo.remove(0);
-            }
+            self.push(bundle_id, files);
         }
         Ok(changed)
+    }
+
+    /// Keep as one step that the text of the file at `logical_path` of the
+    /// bundle went from `before` to `after`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn record(
+        &mut self,
+        bundle_id: ProjectSourceId,
+        logical_path: &str,
+        before: String,
+        after: String,
+    ) {
+        if before != after {
+            let file = FileEdit {
+                logical_path: logical_path.to_owned(),
+                before,
+                after,
+            };
+            self.push(bundle_id, vec![file]);
+        }
+    }
+
+    fn push(&mut self, bundle_id: ProjectSourceId, files: Vec<FileEdit>) {
+        self.redo.retain(|step| step.bundle_id != bundle_id);
+        self.undo.push(SourceEditStep {
+            bundle_id,
+            files,
+            binding: None,
+        });
+        if self.undo.len() > RETAINED_STEPS {
+            self.undo.remove(0);
+        }
     }
 
     /// [`Self::replace`] with `binding` moved as part of the same step, when

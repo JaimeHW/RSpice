@@ -102,6 +102,7 @@ pub use project_sources::{
 };
 pub use project_sources::{
     canonical_cell_view_owner_key, project_source_path_key, project_source_paths_equal,
+    source_text_digest,
 };
 pub use property_types::{
     ContractStrength, DisplayMode, PropertyDefinition, PropertySheet, PropertyType, PropertyValue,

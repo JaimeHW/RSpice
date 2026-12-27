@@ -307,7 +307,19 @@ pub fn read_source_files(
     }
     // A file two sources hold is read with the first of them, so which of
     // them changed is known once every one is read.
-    read.changed = before
+    read.changed = changed_since(sources, before);
+    read
+}
+
+/// Which of the sources of `before` have another revision now.
+fn changed_since(
+    sources: &ProjectSourceRegistry,
+    before: Vec<(
+        crate::state::ProjectSourceId,
+        rspice_vocabulary::product::ObjectRevision,
+    )>,
+) -> Vec<crate::state::ProjectSourceId> {
+    before
         .into_iter()
         .filter(|(id, revision)| {
             sources
@@ -315,8 +327,69 @@ pub fn read_source_files(
                 .is_some_and(|bundle| bundle.revision() != *revision)
         })
         .map(|(id, _)| id)
+        .collect()
+}
+
+/// A file of a source changed on disk while an edit of it is not saved yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedSourceFile {
+    /// A source that holds the file. Every other that does holds the same
+    /// text of it.
+    pub source: crate::state::ProjectSourceId,
+    pub logical_path: String,
+    pub path: PathBuf,
+}
+
+/// Look on disk at each file with an edit not saved yet, and note there
+/// what it holds. Returns each one changed since the text its edit was made
+/// of, once, whichever sources hold it.
+pub fn source_files_changed_on_disk(sources: &mut ProjectSourceRegistry) -> Vec<ChangedSourceFile> {
+    let mut files: Vec<ChangedSourceFile> = Vec::new();
+    for bundle in sources.iter_bundles() {
+        for (logical, _) in bundle.unsaved_disk_files() {
+            if !files
+                .iter()
+                .any(|file| crate::state::project_source_paths_equal(&file.logical_path, logical))
+                && let Some(path) = bundle.disk_path(logical)
+            {
+                files.push(ChangedSourceFile {
+                    source: bundle.id(),
+                    logical_path: logical.to_owned(),
+                    path,
+                });
+            }
+        }
+    }
+    files.retain(|file| sources.note_disk_text(&file.logical_path, disk_digest(&file.path)));
+    files
+}
+
+/// Take what the disk holds of the file at `logical_path` of the source
+/// `id` in place of its edit not saved yet, in every source that holds the
+/// file. A file that cannot be read leaves the edit as it was. Returns the
+/// sources that changed.
+pub fn reload_source_file(
+    sources: &mut ProjectSourceRegistry,
+    id: crate::state::ProjectSourceId,
+    logical_path: &str,
+    project_folder: Option<&Path>,
+) -> Result<Vec<crate::state::ProjectSourceId>, String> {
+    if let Some(path) = sources
+        .get_bundle(id)
+        .and_then(|bundle| bundle.disk_path(logical_path))
+    {
+        std::fs::read(&path)
+            .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+    }
+    let before = sources
+        .iter_bundles()
+        .map(|bundle| (bundle.id(), bundle.revision()))
         .collect();
-    read
+    let mut reloaded = sources.clone();
+    reloaded.give_up_edit(logical_path);
+    read_source_file(&mut reloaded, id, project_folder)?;
+    *sources = reloaded;
+    Ok(changed_since(sources, before))
 }
 
 /// What reading the sources kept in files again found.
@@ -422,7 +495,7 @@ fn read_source_file_over(
 
 /// Write each file of `sources` kept in files whose text is not the disk's.
 /// A file changed on disk since it was read is not written over: the save
-/// is refused, naming it, and nothing of that source is written.
+/// is refused, naming it, and nothing is written.
 ///
 /// Returns the files written, by source and logical path, with the digest
 /// each now has on disk.
@@ -430,7 +503,20 @@ pub fn write_source_files(
     sources: &mut ProjectSourceRegistry,
 ) -> Result<Vec<(crate::state::ProjectSourceId, String, ContentDigest)>, String> {
     let mut written = Vec::new();
-    let mut refusals = Vec::new();
+    // Every file is looked at before any is written, so a refusal leaves
+    // the disk as it was. A file that already holds the text to write is no
+    // conflict: a save that stopped part way wrote it. One that is gone is
+    // written again.
+    let mut refusals: Vec<String> = source_files_changed_on_disk(sources)
+        .into_iter()
+        .map(|file| {
+            format!(
+                "{} changed on disk after you began to edit it. Open the file and choose which \
+                 text to keep, then save again.",
+                file.path.display()
+            )
+        })
+        .collect();
     let mut unsaved: Vec<UnsavedFile> = Vec::new();
     for bundle in sources.iter_bundles() {
         for (logical, text) in bundle.unsaved_disk_files() {
@@ -438,14 +524,12 @@ pub fn write_source_files(
                 continue;
             };
             let holder = (bundle.id(), logical.to_owned());
-            let known = bundle.disk_text(logical).known;
             match unsaved
                 .iter_mut()
                 .find(|file| file.logical == logical.to_lowercase())
             {
                 Some(file) => {
                     file.two_texts |= file.text != text;
-                    file.known.push(known);
                     file.holders.push(holder);
                 }
                 None => unsaved.push(UnsavedFile {
@@ -453,30 +537,16 @@ pub fn write_source_files(
                     path,
                     text: text.to_owned(),
                     two_texts: false,
-                    known: vec![known],
                     holders: vec![holder],
                 }),
             }
         }
     }
-    // Every file is looked at before any is written, so a refusal leaves
-    // the disk as it was. A file that already holds the text to write is no
-    // conflict: a save that stopped part way wrote it. One that is gone is
-    // written again.
     for file in &unsaved {
-        let on_disk = disk_digest(&file.path);
         if file.two_texts {
             refusals.push(format!(
                 "Two cells hold different unsaved text for {}. Nothing was saved over it. Edit \
                  the file in either cell, and both hold that text.",
-                file.path.display()
-            ));
-        } else if on_disk.is_some()
-            && !file.known.contains(&on_disk)
-            && on_disk != Some(source_text_digest(&file.text))
-        {
-            refusals.push(format!(
-                "{} changed on disk since it was read. Nothing was saved over it.",
                 file.path.display()
             ));
         }
@@ -517,8 +587,6 @@ struct UnsavedFile {
     text: String,
     /// Whether two sources hold different unsaved text for it.
     two_texts: bool,
-    /// What each source last knew the file to hold.
-    known: Vec<Option<ContentDigest>>,
     holders: Vec<(crate::state::ProjectSourceId, String)>,
 }
 
@@ -929,6 +997,102 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(project.join("main.va")).expect("the file"),
             "// newer\n"
+        );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// A change made outside under an unsaved edit is written over only once
+    /// the reader keeps their own text, and only for the version they were
+    /// told of.
+    #[test]
+    fn a_text_kept_over_a_change_is_written_over_that_change_alone() {
+        let (project, mut sources, id) = kept_source("kept-over");
+        let root = sources
+            .get_bundle(id)
+            .expect("the source")
+            .root()
+            .logical_path()
+            .to_owned();
+        let file = project.join("main.va");
+        let on_disk = || std::fs::read_to_string(&file).expect("the file");
+        let mine = MAIN.replace("module amp", "// mine\nmodule amp");
+        sources
+            .replace_bundle_file_content(id, &root, mine.clone())
+            .expect("the edit is made");
+        assert!(source_files_changed_on_disk(&mut sources).is_empty());
+
+        write(&file, "// outside\n");
+        let changed = source_files_changed_on_disk(&mut sources);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].path, file);
+        assert!(
+            sources
+                .get_bundle(id)
+                .is_some_and(|bundle| bundle.changed_under_edit(&root))
+        );
+        sources.keep_text_over_disk(&root);
+        write(&file, "// outside again\n");
+        write_source_files(&mut sources).expect_err("a later change asks again");
+        assert_eq!(on_disk(), "// outside again\n");
+
+        assert_eq!(source_files_changed_on_disk(&mut sources).len(), 1);
+        sources.keep_text_over_disk(&root);
+        assert!(source_files_changed_on_disk(&mut sources).is_empty());
+        write_source_files(&mut sources).expect("the save writes the text kept");
+        assert_eq!(on_disk(), mine);
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// The text on disk replaces an unsaved edit in every cell that includes
+    /// the file, and a file that cannot be read leaves the edit alone.
+    #[test]
+    fn a_file_read_over_its_edit_is_read_in_every_cell() {
+        let project = folder("read-over");
+        let shared = project.join("common.vams");
+        write(&shared, "// common\n");
+        let mut sources = ProjectSourceRegistry::default();
+        let first = including_source(&project, "one");
+        let second = including_source(&project, "two");
+        let header = named(&first, "common.vams");
+        let ids = [first.id(), second.id()];
+        sources.insert_bundle(first).expect("held");
+        sources.insert_bundle(second).expect("held");
+        sources
+            .replace_bundle_file_content(ids[0], &header, "// mine\n".to_owned())
+            .expect("the edit is made");
+        let texts = |sources: &ProjectSourceRegistry| {
+            ids.map(|id| {
+                sources
+                    .get_bundle(id)
+                    .and_then(|bundle| bundle.file_content(&header))
+                    .expect("the header")
+                    .to_owned()
+            })
+        };
+
+        std::fs::remove_file(&shared).expect("the file goes");
+        reload_source_file(&mut sources, ids[1], &header, Some(&project))
+            .expect_err("there is nothing to read");
+        assert_eq!(texts(&sources), ["// mine\n", "// mine\n"]);
+        assert_eq!(
+            sources
+                .get_bundle(ids[0])
+                .expect("the source")
+                .unsaved_disk_files()
+                .len(),
+            1
+        );
+
+        write(&shared, "// outside\n");
+        let changed = reload_source_file(&mut sources, ids[1], &header, Some(&project))
+            .expect("the file is read");
+        assert_eq!(changed.len(), 2);
+        assert_eq!(texts(&sources), ["// outside\n", "// outside\n"]);
+        assert!(source_files_changed_on_disk(&mut sources).is_empty());
+        assert!(
+            write_source_files(&mut sources)
+                .expect("the save has nothing to write")
+                .is_empty()
         );
         let _ = std::fs::remove_dir_all(project);
     }

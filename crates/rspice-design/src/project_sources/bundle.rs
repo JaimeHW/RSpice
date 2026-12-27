@@ -469,10 +469,19 @@ impl ProjectSourceBundle {
     /// Record that the file at `logical_path` holds the text of `digest` on
     /// disk.
     pub fn record_disk_text(&mut self, logical_path: &str, digest: ContentDigest) {
-        self.disk.insert(
-            path_key(logical_path),
-            ProjectSourceDiskText::holding(digest),
-        );
+        self.set_disk_text(logical_path, ProjectSourceDiskText::holding(digest));
+    }
+
+    /// Record `disk` as what is known of the file at `logical_path`.
+    pub(super) fn set_disk_text(&mut self, logical_path: &str, disk: ProjectSourceDiskText) {
+        self.disk.insert(path_key(logical_path), disk);
+    }
+
+    /// Whether the file at `logical_path` changed on disk while an edit of
+    /// it is not saved yet.
+    #[must_use]
+    pub fn changed_under_edit(&self, logical_path: &str) -> bool {
+        self.disk_text(logical_path).changed.is_some() && self.has_unsaved_disk_file(logical_path)
     }
 
     /// Each file of a source kept in files, its main file first, with its

@@ -6,6 +6,8 @@
 //! concerns here makes native and browser behavior identical and prevents an
 //! asynchronous file or validation response from being applied to newer text.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod disk_changes;
 mod editor;
 mod find_in_files;
 mod language_services;
