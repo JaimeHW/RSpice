@@ -187,6 +187,104 @@ pub fn ams_candidates(root: &Path) -> Result<Vec<Candidate>, String> {
     collect_candidates(root, true)
 }
 
+/// Only an explicit language request in the list can promote a .v test.
+/// An identifier such as `bit` in Verilog or an Icarus extension such as
+/// `$bits` does not change the language the test was written for.
+pub fn sv_generation(entry: &Entry) -> Option<&str> {
+    entry
+        .args
+        .iter()
+        .map(String::as_str)
+        .find(|arg| matches!(*arg, "-g2005-sv" | "-g2009" | "-g2012"))
+}
+
+fn sv_inventory(reason: &str) -> bool {
+    matches!(reason, "flag-g2005-sv" | "flag-g2009" | "flag-g2012")
+        || reason.starts_with("systemverilog:")
+        || reason.starts_with("systemverilog-systf:")
+}
+
+/// Reconcile the original exclusions before applying --only. This catches a
+/// missing case, an edition change or a changed expected-error class even
+/// when the total number of selected cases remains the same.
+pub fn sv_candidates(root: &Path) -> Result<Vec<Candidate>, String> {
+    use super::{judge::Outcome, manifest};
+    let path = super::manifest_path();
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut expected = std::collections::BTreeMap::new();
+    for row in manifest::parse(&text)? {
+        if let Outcome::Excluded(reason) = row.outcome
+            && sv_inventory(&reason)
+            && expected
+                .insert(row.name.clone(), (row.list, row.class, reason))
+                .is_some()
+        {
+            return Err(format!("duplicate SV candidate in manifest: {}", row.name));
+        }
+    }
+    let mut out = Vec::new();
+    for mut candidate in candidates(root)? {
+        let Some(reason) = candidate.exclusion.as_deref().filter(|s| sv_inventory(s)) else {
+            continue;
+        };
+        let entry = &candidate.entry;
+        if expected.remove(&entry.name) != Some((entry.list, candidate.class, reason.to_owned())) {
+            return Err(format!(
+                "unexpected or changed SV candidate: {}",
+                entry.name
+            ));
+        }
+        if let Some(generation) = sv_generation(entry) {
+            let bytes = fs::read(root.join(&entry.source))
+                .map_err(|e| format!("cannot read {}: {e}", entry.source.display()))?;
+            let code = code_only(&String::from_utf8_lossy(&bytes));
+            candidate.lane = lane_of(&code, &entry.args);
+            // Do not silently omit an unmatched second flag, macro or
+            // simulator-specific waveform format on the RSpice path.
+            candidate.exclusion =
+                sv_option_gap(entry, generation).or_else(|| testbench_gap(entry, &code));
+            // Only these six v13_0 rows have options without an equivalent.
+            // A newly excluded test is a coverage loss, even on a full run.
+            let expected_gap = match entry.name.as_str() {
+                "br_gh1087a3" | "br_gh1087c" => Some("flag-gno-xtypes"),
+                "line_directive" => Some("flag-I./ivltests"),
+                "br_gh710a" => Some("vvp-flag-vcd"),
+                "br_gh710b" => Some("vvp-flag-lxt"),
+                "br_gh710c" => Some("vvp-flag-lxt2"),
+                _ => None,
+            };
+            if candidate.exclusion.as_deref() != expected_gap
+                || entry.args.iter().any(|s| s == "-gspecify") != (entry.name == "br_gh315")
+            {
+                return Err(format!("changed SV options: {}", entry.name));
+            }
+        }
+        out.push(candidate);
+    }
+    if !expected.is_empty() {
+        return Err(format!("missing SV candidates: {:?}", expected.keys()));
+    }
+    Ok(out)
+}
+
+fn sv_option_gap(entry: &Entry, generation: &str) -> Option<String> {
+    let mut seen = false;
+    for flag in &entry.args {
+        if flag == generation && !seen {
+            seen = true;
+        } else if flag != "-gspecify" {
+            return Some(format!("flag{flag}"));
+        }
+    }
+    entry
+        .runtime_flags
+        .0
+        .iter()
+        .chain(&entry.runtime_flags.1)
+        .next()
+        .map(|arg| format!("vvp-flag{arg}"))
+}
+
 fn collect_candidates(root: &Path, ams: bool) -> Result<Vec<Candidate>, String> {
     let overridden = ivl1_names(root)?;
     let mut out = Vec::new();
@@ -1203,6 +1301,43 @@ mod tests {
             )
             .as_deref(),
             Some("testbench gap: no defines (__ICARUS__)")
+        );
+    }
+
+    #[test]
+    fn sv_generations_are_exact_and_secondary_options_cannot_disappear() {
+        let mut entry = Entry {
+            name: "t".to_owned(),
+            list: SourceList::Vvp,
+            kind: "normal".to_owned(),
+            args: Vec::new(),
+            plusargs: Vec::new(),
+            runtime_flags: (Vec::new(), Vec::new()),
+            source: "t.v".into(),
+            module: None,
+            check: Check::PassedLine { strict: false },
+        };
+        for flag in ["-g2005", "-g2009foo", "-gverilog-ams"] {
+            entry.args = vec![flag.into()];
+            assert_eq!(sv_generation(&entry), None);
+        }
+        for flag in ["-g2005-sv", "-g2009", "-g2012"] {
+            entry.args = vec![flag.into(), "-gspecify".into()];
+            assert_eq!(sv_generation(&entry), Some(flag));
+            assert_eq!(sv_option_gap(&entry, flag), None);
+        }
+        for extra in ["-g2012", "-g2009", "-I./ivltests", "-gno-xtypes"] {
+            entry.args = vec!["-g2012".into(), extra.into()];
+            assert_eq!(
+                sv_option_gap(&entry, "-g2012"),
+                Some(format!("flag{extra}"))
+            );
+        }
+        entry.args.pop();
+        entry.runtime_flags.1.push("-lxt".into());
+        assert_eq!(
+            sv_option_gap(&entry, "-g2012").as_deref(),
+            Some("vvp-flag-lxt")
         );
     }
 

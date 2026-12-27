@@ -1,9 +1,9 @@
 //! `rspice-ivtest`: the Icarus Verilog ivtest suite run through RSpice.
 //!
 //! ```text
-//! rspice-ivtest run [--ams] [--jobs N] [--budget-s S] [--only a,b] [--record] [--manifest PATH]
-//! rspice-ivtest oracle [--ams] [--jobs N] [--budget-s S] [--only a,b]
-//! rspice-ivtest select [--ams]
+//! rspice-ivtest run [--ams | --sv] [--jobs N] [--budget-s S] [--only a,b] [--record] [--manifest PATH]
+//! rspice-ivtest oracle [--ams | --sv] [--jobs N] [--budget-s S] [--only a,b]
+//! rspice-ivtest select [--ams | --sv]
 //! rspice-ivtest worker
 //! ```
 //!
@@ -13,7 +13,9 @@
 //! exits 1 on any drift; `--record` rewrites the manifest instead. `oracle`
 //! runs the selection through Icarus (`iverilog`/`vvp`, or the
 //! `RSPICE_IVERILOG_EXE`/`RSPICE_VVP_EXE` overrides) and exits 1 unless every
-//! selected test passes there. `select` prints the selection without running
+//! selected test passes there. The opt-in `--sv` selection requires a live
+//! oracle for every run, fails on any disagreement and never writes a
+//! manifest. `select` prints the selection without running
 //! it. `worker` is the child `run` starts: it reads one case spec (JSON) per
 //! line and answers each with one result line, which also makes it the way to
 //! run a single case by hand.
@@ -33,11 +35,20 @@ use rspice_conformance::suites::verilog::oracle::oracles_required;
     about = "Run the ivtest selection through RSpice"
 )]
 struct Cli {
+    #[command(flatten)]
+    selection: Selection,
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(clap::Args, Clone, Copy)]
+struct Selection {
     /// Use the separate -gverilog-ams selection and ivtest-ams-manifest.tsv.
     #[arg(long, global = true)]
     ams: bool,
-    #[command(subcommand)]
-    command: Commands,
+    /// Check explicit Icarus SV generations against the RSpice 1800-2017 subset.
+    #[arg(long, global = true, conflicts_with = "ams")]
+    sv: bool,
 }
 
 #[derive(Subcommand)]
@@ -94,7 +105,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
-    let Cli { command, ams } = Cli::parse();
+    let Cli { command, selection } = Cli::parse();
     match command {
         Commands::Worker => {
             runner::serve(std::io::stdin().lock(), std::io::stdout().lock())?;
@@ -102,11 +113,19 @@ fn run() -> Result<ExitCode, String> {
         }
         Commands::Select => {
             let Some(root) = checkout()? else {
-                return Ok(absent_exit());
+                return Ok(absent_exit(selection));
             };
-            for candidate in chosen(&root, &[], ams)? {
+            for candidate in chosen(&root, &[], selection)? {
+                let generation = if selection.sv {
+                    format!(
+                        "\t{}",
+                        select::sv_generation(&candidate.entry).unwrap_or("legacy")
+                    )
+                } else {
+                    String::new()
+                };
                 println!(
-                    "{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}{generation}",
                     candidate.entry.name,
                     candidate.entry.list.token(),
                     candidate.class.map_or("-", select::Class::token),
@@ -128,9 +147,9 @@ fn run() -> Result<ExitCode, String> {
             manifest,
         } => {
             let Some(root) = checkout()? else {
-                return Ok(absent_exit());
+                return Ok(absent_exit(selection));
             };
-            run_selection(root, jobs, budget_s, &only, record, manifest, ams)
+            run_selection(root, jobs, budget_s, &only, record, manifest, selection)
         }
         Commands::Oracle {
             jobs,
@@ -138,9 +157,10 @@ fn run() -> Result<ExitCode, String> {
             only,
         } => {
             let Some(root) = checkout()? else {
-                return Ok(absent_exit());
+                return Ok(absent_exit(selection));
             };
-            run_oracle(root, jobs, budget_s, &only, ams)
+            let candidates = chosen(&root, &only, selection)?;
+            run_oracle(&root, jobs, budget_s, &candidates, selection)
         }
     }
 }
@@ -149,9 +169,11 @@ fn run() -> Result<ExitCode, String> {
 fn chosen(
     root: &std::path::Path,
     only: &[String],
-    ams: bool,
+    selection: Selection,
 ) -> Result<Vec<select::Candidate>, String> {
-    let mut candidates = if ams {
+    let mut candidates = if selection.sv {
+        select::sv_candidates(root)?
+    } else if selection.ams {
         select::ams_candidates(root)?
     } else {
         select::candidates(root)?
@@ -170,15 +192,32 @@ fn chosen(
             return Err(format!("no candidate test named {missing:?}"));
         }
     }
+    if selection.sv {
+        if !only.is_empty() {
+            if candidates.len() != only.len() {
+                return Err("duplicate --only name in SV selection".into());
+            }
+            if let Some(c) = candidates.iter().find(|c| !c.selected()) {
+                return Err(format!(
+                    "{} is excluded from SV: {}",
+                    c.entry.name,
+                    c.exclusion.as_deref().unwrap_or_default()
+                ));
+            }
+        }
+        if !candidates.iter().any(select::Candidate::selected) {
+            return Err("empty SV selection".into());
+        }
+    }
     Ok(candidates)
 }
 
 fn run_oracle(
-    root: PathBuf,
+    root: &std::path::Path,
     jobs: Option<usize>,
     budget_s: u64,
-    only: &[String],
-    ams: bool,
+    candidates: &[select::Candidate],
+    selection: Selection,
 ) -> Result<ExitCode, String> {
     use rspice_conformance::suites::verilog::VerilogEngine;
     use rspice_conformance::suites::verilog::oracle::{self, OracleAvailability};
@@ -187,16 +226,25 @@ fn run_oracle(
         OracleAvailability::Available(tools) => tools,
         other => {
             eprintln!("{}", other.diagnostic());
-            return Ok(absent_exit());
+            return Ok(absent_exit(selection));
         }
     };
+    if selection.sv
+        && tools.programs.iter().any(|tool| {
+            !tool.version.starts_with("Icarus Verilog ") || !tool.version.contains(" version 13.0 ")
+        })
+    {
+        return Err(format!(
+            "--sv requires Icarus v13_0, found {}",
+            tools.identity()
+        ));
+    }
     let started = Instant::now();
-    let candidates = chosen(&root, only, ams)?;
     let jobs = jobs.unwrap_or_else(runner::default_jobs);
     let reports = ivtest::icarus::run(
-        &root,
+        root,
         &tools,
-        &candidates,
+        candidates,
         jobs,
         Duration::from_secs(budget_s),
         |report| {
@@ -208,6 +256,17 @@ fn run_oracle(
             }
         },
     )?;
+    if selection.sv {
+        let mut expected: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.selected())
+            .map(|c| &c.entry.name)
+            .collect();
+        expected.sort_unstable();
+        if expected.iter().copied().ne(reports.iter().map(|r| &r.name)) {
+            return Err("SV oracle did not report exactly the requested tests".into());
+        }
+    }
     let failed: Vec<&str> = reports
         .iter()
         .filter(|report| report.outcome != Outcome::Pass)
@@ -249,8 +308,8 @@ fn checkout() -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn absent_exit() -> ExitCode {
-    if oracles_required() {
+fn absent_exit(selection: Selection) -> ExitCode {
+    if selection.sv || oracles_required() {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
@@ -264,10 +323,21 @@ fn run_selection(
     only: &[String],
     record: bool,
     manifest_path: Option<PathBuf>,
-    ams: bool,
+    selection: Selection,
 ) -> Result<ExitCode, String> {
+    let candidates = chosen(&root, only, selection)?;
+    if selection.sv {
+        if record || manifest_path.is_some() {
+            return Err(
+                "--sv compares live results and does not use --record or --manifest".into(),
+            );
+        }
+        let status = run_oracle(&root, jobs, budget_s, &candidates, selection)?;
+        if status != ExitCode::SUCCESS {
+            return Ok(status);
+        }
+    }
     let started = Instant::now();
-    let candidates = chosen(&root, only, ams)?;
     let complete = only.is_empty();
     let options = runner::RunOptions {
         root,
@@ -278,15 +348,19 @@ fn run_selection(
     };
     let path = manifest_path.unwrap_or_else(|| {
         let mut path = ivtest::manifest_path();
-        if ams {
+        if selection.ams {
             path.set_file_name(manifest::AMS_FILE_NAME);
         }
         path
     });
-    let recorded = match std::fs::read_to_string(&path) {
-        Ok(text) => manifest::parse(&text)?,
-        Err(_) if record => Vec::new(),
-        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    let recorded = if selection.sv {
+        Vec::new()
+    } else {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => manifest::parse(&text)?,
+            Err(_) if record => Vec::new(),
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        }
     };
     let reports = runner::run(&options, &candidates, |report| {
         if !matches!(report.row.outcome, Outcome::Excluded(_)) {
@@ -308,6 +382,28 @@ fn run_selection(
     let wall = started.elapsed();
 
     summarize(&reports, &options, wall);
+    if selection.sv {
+        // runner::run returns one row per candidate in input order.
+        if reports
+            .iter()
+            .map(|r| &r.row.name)
+            .ne(candidates.iter().map(|c| &c.entry.name))
+        {
+            return Err("SV runner did not report exactly the requested tests".into());
+        }
+        let passed = candidates
+            .iter()
+            .zip(&reports)
+            .all(|(c, r)| !c.selected() || r.row.outcome == Outcome::Pass);
+        println!(
+            "SV overlap: RSpice 1800-2017, Icarus per list generation. Unverified CE rejections earn no credit."
+        );
+        return Ok(if passed {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     let gaps: Vec<&str> = candidates
         .iter()
         .filter(|candidate| candidate.selected() && candidate.gap.is_some())
@@ -322,7 +418,7 @@ fn run_selection(
     let observed: Vec<manifest::Row> = reports.iter().map(|report| report.row.clone()).collect();
     if record {
         let rows = manifest::record(&recorded, &observed, complete);
-        let text = if ams {
+        let text = if selection.ams {
             manifest::render_ams(&rows)
         } else {
             manifest::render(&rows)
@@ -386,7 +482,7 @@ fn summarize(reports: &[runner::TestReport], options: &runner::RunOptions, wall:
         wall.as_secs_f64()
     );
     for (class, counts) in &by_class {
-        let label = if *class == "ce" {
+        let label = if *class == "ce" && counts.contains_key("pass") {
             format!("{class} (pass = CE match)")
         } else {
             (*class).to_owned()

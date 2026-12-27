@@ -128,7 +128,32 @@ crash.
 | `rspice-ngspice-oracle-capture` | Capture ngspice reference output for a case |
 | `rspice-xyce-case-runner` | Per-deck child process for the Xyce suite |
 | `rspice-veriloga-golden` | Golden capture, replay, and derivative audit for generated models |
+| `rspice-ivtest` | Live Icarus regression tests for Verilog, Verilog-AMS (`--ams`) and the SystemVerilog subset (`--sv`) |
 | `rspice-mixed-corpus` | The mixed-signal corpus: `run` (classify and ratchet `outcomes.tsv`, `--record` to rewrite), `case` (the per-cell child, through `rspice-simulation`'s headless execution), `capture` (oracle references), `probe a\|b\|c` |
+
+## Checking external SystemVerilog tests
+
+Point `RSPICE_IVTEST_DIR` at the `ivtest` directory of an Icarus v13_0
+checkout. Put that release's `iverilog` and `vvp` on PATH or set
+`RSPICE_IVERILOG_EXE` and `RSPICE_VVP_EXE`.
+
+```text
+rspice-ivtest select --sv
+rspice-ivtest oracle --sv
+rspice-ivtest run --sv --only br_gh1143a
+```
+
+`select --sv` lists each candidate, exclusion and language flag.
+Only explicit `-g2005-sv`, `-g2009` and `-g2012` cases with matching
+runtime options run. A Verilog identifier like `bit` cannot select SV.
+`run --sv` first requires a passing live Icarus run with each test's
+original flags, then checks the same expectations under RSpice's
+1800-2017 subset. Omit `--only` to check all selected tests. Unsupported
+forms fail the run. Compile-error cases are reported separately. A rejection
+without a reviewed 2017 diagnostic and location fails as unverified. For
+example, `br_gh1143e` expects Icarus to reject in 2009 a loop that the
+2012 test `br_gh1143a` accepts.
+This mode never records outcomes or changes the Verilog or AMS manifests.
 
 ## Features
 

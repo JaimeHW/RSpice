@@ -574,7 +574,14 @@ fn refusal_token(line: &str) -> Option<String> {
         .strip_prefix('[')
         .and_then(|rest| rest.split_once("] "))
     {
-        Some((code, line)) => (code.contains("-UNSUPPORTED-"), line),
+        Some(("VA-PARSE-SV-OUTSIDE-SUBSET", line)) => {
+            let name = line.split('`').nth(1).unwrap_or("systemverilog");
+            return Some(token(name));
+        }
+        Some((code, line)) => (
+            code.contains("-UNSUPPORTED-") || code == "VA-PARSE-SV-UNSUPPORTED",
+            line,
+        ),
         None => (false, line),
     };
     // The phase prefix: `Parse error at offset N: `, `Semantic error at
@@ -1150,6 +1157,17 @@ mod tests {
             judge(Class::Gold, &diff, &wrote("work/else.txt", "row\n")),
             Verdict::Fail(detail) if detail.contains("did not write")
         ));
+    }
+
+    #[test]
+    fn unsupported_sv_syntax_is_not_evidence_of_an_expected_compile_error() {
+        let result = compile_failure(
+            "ivltests/t.v:2: [VA-PARSE-SV-OUTSIDE-SUBSET] Parse error at offset 3: `logic` is outside the supported subset",
+        );
+        assert!(
+            matches!(&result, RunEnd::Refused { token, .. } if token == "logic"),
+            "{result:?}"
+        );
     }
 
     #[test]

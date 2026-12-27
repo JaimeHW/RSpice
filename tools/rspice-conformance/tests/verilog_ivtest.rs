@@ -17,6 +17,58 @@ use rspice_conformance::suites::verilog::ivtest::ivtest_dir;
 use rspice_conformance::suites::verilog::oracle::{ORACLES_REQUIRED_ENV, oracles_required};
 
 #[test]
+fn explicit_sv_checks_require_a_live_checkout() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice-ivtest"))
+        .args(["run", "--sv"])
+        .env_remove("RSPICE_IVTEST_DIR")
+        .env_remove(ORACLES_REQUIRED_ENV)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("RSPICE_IVTEST_DIR is not set"));
+}
+
+#[test]
+fn pinned_sv_selection_keeps_the_original_editions_and_all_exclusions_visible() {
+    use rspice_conformance::suites::verilog::ivtest::select::{self, Class};
+    let Ok(root) = ivtest_dir() else { return };
+    let candidates = select::sv_candidates(&root).expect("v13_0 selection");
+    assert_eq!(candidates.len(), 206);
+    let selected: Vec<_> = candidates.iter().filter(|c| c.selected()).collect();
+    assert_eq!(selected.len(), 122);
+    for (flag, count) in [("-g2005-sv", 66), ("-g2009", 45), ("-g2012", 11)] {
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|c| select::sv_generation(&c.entry) == Some(flag))
+                .count(),
+            count
+        );
+    }
+    assert_eq!(
+        selected
+            .iter()
+            .filter(|c| c.class == Some(Class::CompileError))
+            .count(),
+        37
+    );
+    // An identifier, a specify path and a built-in used in extension mode.
+    for name in ["andnot1", "pr1587634", "br_gh533"] {
+        assert!(
+            candidates
+                .iter()
+                .any(|c| c.entry.name == name && !c.selected())
+        );
+    }
+    let excluded = Command::new(env!("CARGO_BIN_EXE_rspice-ivtest"))
+        .args(["run", "--sv", "--only", "andnot1"])
+        .output()
+        .unwrap();
+    assert_eq!(excluded.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&excluded.stderr).contains("andnot1 is excluded from SV"));
+}
+
+#[test]
 fn every_ivtest_outcome_matches_the_manifest() {
     if let Err(absent) = ivtest_dir() {
         assert!(

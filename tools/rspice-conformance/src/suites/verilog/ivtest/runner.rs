@@ -92,6 +92,10 @@ pub struct CaseSpec {
     pub plusargs: Vec<String>,
     /// Read the extended keyword set for `-gverilog-ams` only.
     pub ams: bool,
+    /// Explicit SV mode even for the suite's .v sources. Only the Icarus
+    /// reference selects an older generation. RSpice uses 1800-2017.
+    #[serde(default)]
+    pub systemverilog: bool,
     /// `-gspecify`.
     pub specify: bool,
     /// `-Tmin`/`-Ttyp`/`-Tmax`, as `min`/`typ`/`max`.
@@ -121,6 +125,7 @@ impl CaseSpec {
             top_module: entry.module.clone(),
             plusargs: entry.plusargs.clone(),
             ams: entry.args.iter().any(|arg| arg == super::select::AMS_FLAG),
+            systemverilog: super::select::sv_generation(entry).is_some(),
             specify: entry.args.iter().any(|arg| arg == "-gspecify"),
             delay_select,
             compile_only: !candidate.class.is_some_and(Class::runs),
@@ -205,7 +210,8 @@ pub fn serve(input: impl BufRead, mut output: impl std::io::Write) -> Result<(),
 fn execute_end(spec: &CaseSpec) -> RunEnd {
     use rspice_core::config::{HdlDelaySelect, HdlStream};
     use rspice_core::xspice::verilog::{
-        DigitalRunError, HdlSchedule, HdlTestbenchEnd, HdlTestbenchOptions, run_digital_testbench,
+        DigitalRunError, HdlSchedule, HdlTestbenchEnd, HdlTestbenchOptions, SourceLanguage,
+        run_digital_testbench,
     };
 
     let path = spec.root.join(&spec.source);
@@ -226,6 +232,7 @@ fn execute_end(spec: &CaseSpec) -> RunEnd {
     // stay in memory, so parallel runs never share one on disk.
     let options = HdlTestbenchOptions {
         verilog_mode: !spec.ams,
+        source_language: spec.systemverilog.then_some(SourceLanguage::SystemVerilog),
         run_directory: Some(spec.root.clone()),
         plusargs: spec.plusargs.clone(),
         delay_select,
@@ -514,6 +521,21 @@ fn classify(root: &Path, candidate: &Candidate, runs: Pending) -> Result<TestRep
         matches!(source, RunEnd::Timeout { .. }) || matches!(reverse, Some(RunEnd::Timeout { .. }));
     let (outcome, detail) = match expectation(root, candidate) {
         Err(detail) => (Outcome::Fail, detail),
+        // ivtest's CE marker is only an expectation for the requested
+        // Icarus mode. For example br_gh1143e rejects the very same loop
+        // br_gh1143a accepts under 2012. An arbitrary parser error in
+        // 2017 cannot qualify that negative. Until a diagnostic and its
+        // source location have a reviewed SV expectation, withhold credit.
+        Ok(_)
+            if class == Class::CompileError
+                && super::select::sv_generation(&candidate.entry).is_some()
+                && let RunEnd::CompileError { message } = &source =>
+        {
+            (
+                Outcome::Fail,
+                format!("unverified SV rejection: {}", judge::clip(message)),
+            )
+        }
         Ok(expectation) => {
             let first = judge::judge(class, &expectation, &source);
             // The reverse run counts only when the source compiled: a source
@@ -766,6 +788,27 @@ mod tests {
     }
 
     #[test]
+    fn an_arbitrary_sv_compile_error_cannot_earn_an_expected_error_pass() {
+        let run = |args: &[&str]| {
+            let test = candidate("CE", args, Check::PassedLine { strict: false });
+            let runs = Pending {
+                source: Some((
+                    RunEnd::CompileError {
+                        message: "unrelated syntax error".into(),
+                    },
+                    0.0,
+                )),
+                reverse: None,
+            };
+            classify(Path::new("."), &test, runs).unwrap().row
+        };
+        assert_eq!(run(&[]).outcome, Outcome::Pass);
+        let sv = run(&["-g2009"]);
+        assert_eq!(sv.outcome, Outcome::Fail);
+        assert!(sv.detail.starts_with("unverified SV rejection"));
+    }
+
+    #[test]
     fn a_case_spec_carries_the_mapped_options() {
         let root = Path::new("ivtest");
         let spec = CaseSpec::for_candidate(
@@ -778,6 +821,7 @@ mod tests {
             Schedule::Reverse,
         );
         assert!(spec.specify);
+        assert!(!spec.systemverilog);
         // The source is spelled with `/` everywhere, so RSpice's diagnostics
         // name it the same way on every platform.
         assert_eq!(spec.source.to_str(), Some("ivltests/t.v"));
@@ -794,6 +838,31 @@ mod tests {
         assert!(ce.compile_only);
         assert!(!ce.specify);
         assert_eq!(ce.delay_select, None);
+    }
+
+    #[test]
+    #[cfg(feature = "verilog-digital")]
+    fn explicit_sv_generation_applies_to_real_dot_v_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("ivltests")).unwrap();
+        fs::write(
+            dir.path().join("ivltests/t.v"),
+            "package p; localparam real K = 1.5; endpackage\n\
+             module tb; import p::*; initial $display(\"%f\", K); endmodule\n",
+        )
+        .unwrap();
+        for arg in ["-g2005-sv", "-g2009", "-g2012"] {
+            let mut case = candidate("normal", &[arg], Check::PassedLine { strict: false });
+            case.entry.module = Some("tb".into());
+            let spec = CaseSpec::for_candidate(dir.path(), &case, Schedule::Source);
+            assert!(spec.systemverilog);
+            assert_eq!(spec.source, Path::new("ivltests/t.v"));
+            let result = execute_end(&spec);
+            assert!(
+                matches!(&result, RunEnd::Completed { stdout, .. } if stdout.trim() == "1.500000"),
+                "{arg}: {result:?}"
+            );
+        }
     }
 
     #[test]
@@ -923,6 +992,7 @@ mod tests {
             top_module: None,
             plusargs: Vec::new(),
             ams: false,
+            systemverilog: false,
             specify: false,
             delay_select: None,
             compile_only: true,
