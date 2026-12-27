@@ -2893,6 +2893,24 @@ fn an_igbt_preserves_current_when_the_base_charge_rides_on_a_high_voltage() {
     }
 }
 
+#[test]
+fn an_igbt_at_constant_off_bias_has_no_startup_displacement_current() {
+    for (model, vc) in [("NIGBT", 350), ("PIGBT", -350)] {
+        let deck = parse(&format!(
+            "Off IGBT\nVc c 0 {vc}\nVg g 0 0\nZ1 c g 0 n1\n.model n1 {model}\n\
+             .tran 1n 20n 0 1n\n.end"
+        ));
+        let result = Engine::default().run_tran(&deck, 20e-9, 1e-9).unwrap();
+        for source in ["Vc", "Vg"] {
+            let current = result.try_branch_current_waveform_named(source).unwrap();
+            assert!(
+                current.iter().all(|i| (i - current[0]).abs() < 1e-10),
+                "{model} {source}"
+            );
+        }
+    }
+}
+
 // LTspice 26.1.1: a clamped inductive load switched by a 10 ohm gate drive.
 #[test]
 fn an_igbt_switches_an_inductor_as_ltspice_does() {

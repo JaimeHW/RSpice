@@ -943,8 +943,19 @@ impl CodeModel for Igbt {
                 law.multiplier
             };
             let at_trial = current.value + current.slope[VEB] * (raw_veb - veb);
-            let through = sign * scale * at_trial;
-            ctx.set_output(TERMINALS[terminal], through);
+            // At cutoff the private drain's DC conductance can be only a
+            // few microsiemens. A sub-nA residual can still move the base
+            // voltage enough to corrupt the initial stored charge. Monitor
+            // the Newton correction in volts for the port convergence test.
+            // The DC stamp and the three external currents stay physical.
+            let mut monitor = sign * scale * at_trial;
+            if !dynamic && terminal == DRAIN {
+                let pivot = current.slope[VDS] - current.slope[VEB];
+                if pivot.is_normal() && pivot > 0.0 {
+                    monitor = sign * at_trial / pivot;
+                }
+            }
+            ctx.set_output(TERMINALS[terminal], monitor);
             if let Some(row) = rows[terminal] {
                 let slopes: [Value; BIAS_COUNT] =
                     std::array::from_fn(|bias| scale * current.slope[bias]);
