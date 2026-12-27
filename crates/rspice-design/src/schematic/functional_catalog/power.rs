@@ -351,7 +351,7 @@ const GATE_DRIVER_PARAMETERS: &[FunctionalParameter] = &[
         "Propagation delay",
         "s",
         "100n",
-        "Time from an input to its unloaded output, rising and falling. A pulse shorter than a quarter of it, or than the smaller of it and 6 ns, is lost.",
+        "Time from an input to its unloaded output, rising and falling. A pulse shorter than about a quarter of it, or than the smaller of it and 6 ns, is lost.",
     ),
     number(
         "DT",

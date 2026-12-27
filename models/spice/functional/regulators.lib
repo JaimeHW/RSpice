@@ -85,7 +85,7 @@ RO OUT COM 100Meg NOISY=0
 * released for DT, and its supply is up: VDD for both, on at UVON and off at
 * UVOFF, and HB above HS for the high side, on at UVBON and off at UVBOFF.
 * Each input crosses VTH and its unloaded output is half way about TPD later;
-* a pulse shorter than a quarter of TPD, or than the smaller of TPD and 6 ns,
+* a pulse shorter than about a quarter of TPD, or than the smaller of TPD and 6 ns,
 * is lost. With DT=0 the outputs are independent and may be on together;
 * otherwise both are off while both inputs ask. A lower supply threshold above
 * the upper one counts as equal to it, so UVON=0 or UVBON=0 is no lockout.

@@ -18,7 +18,8 @@
 // With 1 + a1 + a2 = 0 it is an accumulator, whose output has no end at zero
 // frequency. The part then has a gain of (b0 + b1 + b2) * 1e9 there, so that
 // a loop around it has an operating point. After a million samples it has
-// lost a thousandth of what it holds.
+// lost a thousandth of what it holds, and one with both its poles at z = 1
+// (a1 = -2, a2 = 1) after 3,500.
 //
 // In an ac analysis the response is H(z) itself. Only a transient analysis has
 // the hold of the output, which delays a signal by half a sample period more.
