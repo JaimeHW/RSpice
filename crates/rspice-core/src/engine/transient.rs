@@ -6115,6 +6115,28 @@ impl Engine {
         // value at the first instant).
         if !resumed && uic_requested {
             let num_nodes = circuit.num_nodes();
+            // A resistor normally reports G * V from the authored UIC
+            // voltages. Reading it in a control or conditioning the link
+            // gives it a branch instead. UIC skipped the solve that would
+            // have filled that row. An ideal short has no such current law.
+            let links = &circuit.resistor_branches;
+            for (i, &resistance) in links.resistances.iter().enumerate() {
+                let (p, n) = (links.node_pos[i], links.node_neg[i]);
+                let branch = links.branch_indices[i];
+                if branch == 0
+                    || resistance == 0.
+                    || circuit.terminal_probe_nodes.contains_key(&p)
+                    || circuit.terminal_probe_nodes.contains_key(&n)
+                {
+                    continue;
+                }
+                let voltage = Self::solution_node_voltage(&solution, p)
+                    - Self::solution_node_voltage(&solution, n);
+                let current = voltage / resistance;
+                if current.is_finite() {
+                    solution[num_nodes + branch - 1] = current;
+                }
+            }
             for (ind_idx, ic) in circuit.inductors.ic.iter().enumerate() {
                 let Some(ic) = ic else {
                     continue;

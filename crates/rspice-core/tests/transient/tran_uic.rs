@@ -460,6 +460,51 @@ fn an_initial_condition_at_hundreds_of_volts_holds_under_a_switched_off_transist
 }
 
 #[test]
+fn uic_resistor_current_starts_from_its_terminal_voltages() {
+    // A control allocates a branch for the first resistor. Link
+    // conditioning allocates one for the second without a reader.
+    for (link, gain) in [
+        ("R1 z x 1k M=2\nBaux out 0 V={1k*I(R1)}", -2e-3),
+        ("R1 x z 100u", 1e4),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "initial current\nCx x 0 1u IC=1\nCz z 0 1u\n.ic V(z)=.25\n{link}\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        assert!(
+            engine
+                .build_circuit(&deck)
+                .unwrap()
+                .get_branch_by_name("R1")
+                .is_some()
+        );
+        let result = engine
+            .run_tran_with_startup_mode_and_abort(
+                &deck,
+                1e-9,
+                1e-10,
+                TransientStartupMode::Uic,
+                &NoAbort,
+            )
+            .unwrap();
+        let i = result.try_branch_current_waveform_named("R1").unwrap();
+        let x = result.try_voltage_waveform_named("x").unwrap();
+        let z = result.try_voltage_waveform_named("z").unwrap();
+        assert_eq!((result.time[0], x[0], z[0]), (0., 1., 0.25));
+        assert!(result.time[1] > 0.);
+        for k in 0..=1 {
+            assert!(
+                (i[k] - (x[k] - z[k]) * gain).abs() <= 1e-12 * gain.abs(),
+                "{link} at {}: {}",
+                result.time[k],
+                i[k]
+            );
+        }
+    }
+}
+
+#[test]
 fn uic_honors_inductor_ic_branch_current() {
     let deck = "\
 * inductor IC under uic
