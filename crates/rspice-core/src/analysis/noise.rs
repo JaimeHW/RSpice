@@ -663,7 +663,7 @@ pub struct NoiseSource {
     pub current: Value,
     /// Corner frequency for burst noise (FB, Hz)
     pub corner_freq: Value,
-    /// Thermal-noise temperature offset in kelvin: ngspice `dtemp`
+    /// Thermal and physical BSIM flicker temperature offset in kelvin: ngspice `dtemp`
     /// semantics, where the source runs at the analysis temperature plus
     /// this per-instance offset (nevalsrc.c THERMNOISE).
     pub temperature_offset: Value,
@@ -1056,15 +1056,14 @@ impl NoiseSource {
     // For a resistor whose expression reads FREQ, the caller supplies
     // the resistance at this point. All other laws use their held state.
     fn density_at(&self, frequency: Value, temperature: Value, resistance: Value) -> Value {
+        let source_temperature = temperature + self.temperature_offset;
         match self.noise_type {
             NoiseSourceType::Thermal => {
                 // Thermal noise: Si = 4kT/R (current noise spectral density)
                 // at the instance temperature, ngspice nevalsrc.c THERMNOISE:
                 // 4k·(CKTtemp + dtemp)·g.
                 if resistance > 0.0 {
-                    4.0 * self.physical_constants.boltzmann
-                        * (temperature + self.temperature_offset)
-                        / resistance
+                    4.0 * self.physical_constants.boltzmann * source_temperature / resistance
                 } else {
                     Value::NAN
                 }
@@ -1113,14 +1112,14 @@ impl NoiseSource {
                 .bsim4_flicker
                 .as_ref()
                 .map(|model| {
-                    model.spectral_density(frequency, temperature, self.physical_constants)
+                    model.spectral_density(frequency, source_temperature, self.physical_constants)
                 })
                 .unwrap_or(Value::NAN),
             NoiseSourceType::Bsim3Flicker => self
                 .bsim3_flicker
                 .as_ref()
                 .map(|model| {
-                    model.spectral_density(frequency, temperature, self.physical_constants)
+                    model.spectral_density(frequency, source_temperature, self.physical_constants)
                 })
                 .unwrap_or(Value::NAN),
             NoiseSourceType::Bsim4CorrelatedThermal => 0.0,
@@ -1147,7 +1146,12 @@ impl NoiseSource {
         temperature: Value,
         resistance: Value,
     ) -> Result<Value, NoiseEvaluationError> {
-        if self.noise_type == NoiseSourceType::Thermal {
+        if matches!(
+            self.noise_type,
+            NoiseSourceType::Thermal
+                | NoiseSourceType::Bsim3Flicker
+                | NoiseSourceType::Bsim4Flicker
+        ) {
             let source_temperature = temperature + self.temperature_offset;
             if !temperature.is_finite()
                 || !self.temperature_offset.is_finite()
