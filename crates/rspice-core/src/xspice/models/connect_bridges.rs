@@ -627,8 +627,17 @@ fn evaluate_adc(
             } else if state == -1 && timed && expired {
                 (law.band.deadline(entry) - ctx.time).max(0.0)
             } else {
-                adc_bridge_delay_for_transition(dated, previous, state, law.rise, law.fall)
+                // Only the initial evaluation bypasses the propagation delay.
+                // A later sample can locate its crossing at the origin.
+                adc_bridge_delay_for_transition(ctx.time, previous, state, law.rise, law.fall)
                     + (dated - ctx.time)
+            };
+            // The initial sample already owns t=0. A zero-delay departure
+            // from that sample becomes visible at the first positive landing.
+            let delay = if ctx.time > 0.0 && delay == -ctx.time {
+                0.0
+            } else {
+                delay
             };
             ctx.set_output_digital_vector_element(slots.output, index, value, delay);
         }

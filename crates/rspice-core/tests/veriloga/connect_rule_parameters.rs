@@ -1293,6 +1293,24 @@ fn a_weak_one_and_a_strong_zero_divide_on_an_xspice_node() {
 // 8. Tracking A/D thresholds in transient analysis and the operating point
 //=============================================================================
 
+fn run_uncoupled_inverter(rule: &str, drive: &str, stop: f64, step: f64) -> TransientResult {
+    let directory = TempDirectory::new("converter-edge");
+    let rules = directory.write(
+        "edge.va",
+        &format!(
+            "connectrules edge_rules;\n    connect a2d #({rule});\n    \
+             connect d2a #(.vsup(3.3));\nendconnectrules\n"
+        ),
+    );
+    let deck = format!(
+        "* XSPICE inverter at a band edge\n.veriloga \"{rules}\"\n\
+         {drive}\nrin din 0 1meg\n\
+         ainv din dout inverter\n.model inverter d_inverter(rise_delay=20p fall_delay=20p)\n\
+         rout dout 0 1meg\n.end\n"
+    );
+    run(&deck, stop, step)
+}
+
 /// An input departing an accepted threshold crosses the entire X band
 /// in 50 ps, before the first 100 ps post-breakpoint sample. The inverter
 /// must see both edges, each with its own 20 ps delay.
@@ -1311,21 +1329,12 @@ fn uncoupled_adc_publishes_threshold_departures_before_the_next_edge() {
         // samples the same voltage again.
         (".vsup(vdd), .vthi(1.0)", rest, 5143., 5143.),
     ] {
-        let directory = TempDirectory::new("threshold-departure");
-        let rules = directory.write(
-            "edge.va",
-            &format!(
-                "connectrules edge_rules;\n    connect a2d #(.vtlo(1.0), {rule});\n    \
-                 connect d2a #(.vsup(3.3));\nendconnectrules\n"
-            ),
+        let result = run_uncoupled_inverter(
+            &format!(".vtlo(1.0), {rule}"),
+            &format!("vdd vdd 0 3.3\n{source}"),
+            10e-9,
+            2e-9,
         );
-        let deck = format!(
-            "* XSPICE inverter at a band edge\n.veriloga \"{rules}\"\n\
-             vdd vdd 0 3.3\n{source}\nrin din 0 1meg\n\
-             ainv din dout inverter\n.model inverter d_inverter(rise_delay=20p fall_delay=20p)\n\
-             rout dout 0 1meg\n.end\n"
-        );
-        let result = run(&deck, 10e-9, 2e-9);
         for (level, expected) in [(2.4, upper), (0.8, lower)] {
             let at = crossing(&result, "dout", level, 0.0) * 1e12;
             assert!(
@@ -1340,25 +1349,17 @@ fn uncoupled_adc_publishes_threshold_departures_before_the_next_edge() {
 /// would skip the exit. The edge out of X keeps the A/D and gate delays.
 #[test]
 fn uncoupled_fixed_adc_starts_from_the_sampled_input() {
-    let directory = TempDirectory::new("converter-start");
-    let rules = directory.write(
-        "start.va",
-        "connectrules start_rules;\n    \
-         connect a2d #(.vsup(3.3), .vtlo(1.0), .vthi(1.2), .tdrise(3p), .tdfall(5p));\n    \
-         connect d2a #(.vsup(3.3));\nendconnectrules\n",
-    );
     for (start, end, startup) in [
         (1.0001, 0.0, ""),
         (1.1999, 2.3, ".ic v(din)=1.1999\n.tran 70n 1u uic\n"),
         (0.0, 2.4, ".tran 70n 1u uic\n"),
     ] {
-        let deck = format!(
-            "* First A/D crossing\n.veriloga \"{rules}\"\n\
-             vin din 0 pwl(0 {start} 100n {end})\nrin din 0 1meg\n\
-             ainv din dout inverter\n.model inverter d_inverter(rise_delay=20p fall_delay=20p)\n\
-             rout dout 0 1meg\n{startup}.end\n"
+        let result = run_uncoupled_inverter(
+            ".vsup(3.3), .vtlo(1.0), .vthi(1.2), .tdrise(3p), .tdfall(5p)",
+            &format!("vin din 0 pwl(0 {start} 100n {end})\n{startup}"),
+            1e-6,
+            70e-9,
         );
-        let result = run(&deck, 1e-6, 70e-9);
         let (edge, delay) = if end > start {
             (1.2, 3e-12)
         } else {
@@ -1377,6 +1378,42 @@ fn uncoupled_fixed_adc_starts_from_the_sampled_input() {
             (changed.time - expected).abs() < 1e-15,
             "{start} to {end}: {changed:?} vs {expected:e}"
         );
+    }
+}
+
+/// An input (or supply) starting exactly on a threshold has a settled
+/// value at t=0. Its departure is a separate, possibly delayed event.
+#[test]
+fn uncoupled_adc_keeps_the_initial_sample_when_leaving_a_threshold_at_zero() {
+    for (rule, input, at, power_loss) in [
+        (".vsup(3.3), .vtlo(0), .vthi(0)", "pwl(0 0 1n 1)", 0., false),
+        (
+            ".vsup(3.3), .vtlo(0), .vthi(0), .tdrise(200p)",
+            "pwl(0 0 1n 1)",
+            200e-12,
+            false,
+        ),
+        (
+            ".vsup(vdd), .vsupmin(2.5), .vtlo(0.7), .vthi(0.7)",
+            "1",
+            0.,
+            true,
+        ),
+    ] {
+        let drive = format!("vdd vdd 0 pwl(0 2.5 1n 1.5)\nvin din 0 {input}");
+        let result = run_uncoupled_inverter(rule, &drive, 1e-9, 100e-12);
+        let trace = result.digital_trace_named("din").unwrap();
+        assert_eq!(trace.len(), 2, "{rule}: {trace:?}");
+        assert_eq!(trace[0].time, 0.0);
+        assert!(
+            trace[1].time > 0.0 && (trace[1].time - at).abs() < 1e-15,
+            "{rule}: {trace:?}"
+        );
+        if power_loss {
+            assert!(trace[0].value.state.is_high() && trace[1].value.state.is_unknown());
+        } else {
+            assert!(trace[0].value.state.is_low() && trace[1].value.state.is_high());
+        }
     }
 }
 
