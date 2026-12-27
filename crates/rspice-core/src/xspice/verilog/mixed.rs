@@ -1895,7 +1895,7 @@ impl PreparedMixedAcceptance<'_> {
 impl Drop for PreparedMixedAcceptance<'_> {
     fn drop(&mut self) {
         if let Some(trial) = self.trial.take() {
-            self.host.unwind(trial);
+            let _ = self.host.unwind(trial);
         }
     }
 }
@@ -2790,6 +2790,9 @@ impl MixedSignalHost {
         let Some(trial) = &self.trial else {
             return false;
         };
+        if trial.rollback.revision() == self.state.digital.revision() {
+            return false;
+        }
         // A quantity the discrete half writes has no value between two of its
         // own, so whatever moved it this candidate moved the analog equations
         // by a step, and the step is the digital half's. A real is no
@@ -2975,11 +2978,18 @@ impl MixedSignalHost {
                 .iter()
                 .map(|port| port.bit_in(&self.state.digital)),
         );
-        read_discrete_inputs(
-            &self.state,
-            &self.discrete_inputs,
-            &mut trial.vectors.discrete_after_endpoint,
-        );
+        if trial.rollback.revision() == self.state.digital.revision() {
+            trial
+                .vectors
+                .discrete_after_endpoint
+                .clone_from(&trial.vectors.discrete_at_trial_start);
+        } else {
+            read_discrete_inputs(
+                &self.state,
+                &self.discrete_inputs,
+                &mut trial.vectors.discrete_after_endpoint,
+            );
+        }
         trial.endpoint_imaged = true;
         Ok(())
     }
@@ -4155,7 +4165,7 @@ impl MixedSignalHost {
             self.standalone = Some(standalone);
             if let Err(error) = opened {
                 let trial = self.trial.take().expect("just opened host trial");
-                self.unwind(trial);
+                let _ = self.unwind(trial);
                 return Err(error);
             }
         }
@@ -4229,6 +4239,9 @@ impl MixedSignalHost {
         let Some(trial) = self.trial.as_ref() else {
             return Ok(false);
         };
+        if trial.rollback.revision() == self.state.digital.revision() {
+            return Ok(false);
+        }
         if self.converted_output_changed() {
             return Ok(true);
         }
@@ -4271,17 +4284,28 @@ impl MixedSignalHost {
     fn sample_discrete_inputs(&mut self) -> Result<bool, MixedSignalError> {
         let mut changed = false;
         let rounds = self.state.digital.event_rounds();
-        if rounds.is_some() && self.analog.make_mut().set_digital_event_rounds(rounds) {
+        if rounds.is_none() && self.discrete_inputs.is_empty() {
+            return Ok(false);
+        }
+        let analog = self.analog.make_mut();
+        if rounds.is_some() && analog.set_digital_event_rounds(rounds) {
             self.prepared_analog.invalidate();
             changed = true;
         }
-        let left = left_limit_image(self.trial.as_ref());
-        for input in &self.discrete_inputs {
+        // The trial already sampled the rollback image once. Reuse that
+        // exact left limit on every Newton pass, including X/Z validity.
+        let left = self
+            .trial
+            .as_ref()
+            .filter(|trial| trial.timestep_seconds > 0.0);
+        for (index, input) in self.discrete_inputs.iter().enumerate() {
             let sampled = match left {
-                Some(left) if input.reads_left_limit() => read_discrete_value(left, input),
+                Some(trial) if input.reads_left_limit() => {
+                    trial.vectors.discrete_at_trial_start[index]
+                }
                 _ => read_discrete_input(&self.state, input),
             };
-            changed |= input.sample(self.analog.make_mut(), sampled)?;
+            changed |= input.sample(analog, sampled)?;
         }
         Ok(changed)
     }
@@ -5109,7 +5133,7 @@ impl MixedSignalHost {
             }),
             Err(error) => {
                 if let Some(trial) = self.trial.take() {
-                    self.unwind(trial);
+                    let _ = self.unwind(trial);
                 }
                 Err((self.instance_name().to_string(), error))
             }
@@ -5166,7 +5190,7 @@ impl MixedSignalHost {
         };
         if let Err(error) = validate() {
             let trial = self.trial.take().expect("checked above");
-            self.unwind(trial);
+            let _ = self.unwind(trial);
             return Err(analog_error(error));
         }
         let trial = self.trial.take().expect("checked above");
@@ -5184,7 +5208,7 @@ impl MixedSignalHost {
         self.scratch.adc_history = histories.adc;
         self.scratch.port_history = histories.ports;
         if let Some(oscillation) = oscillation {
-            self.unwind(trial);
+            let _ = self.unwind(trial);
             return Err(oscillation);
         }
         Ok(trial)
@@ -5404,16 +5428,13 @@ impl MixedSignalHost {
 
     /// Put a trial back the way it found things, and take its vectors back.
     ///
-    /// The three refusals that unwind a trial — a failed advance validation, a
-    /// chattering boundary, and [`Self::reject_trial`] — differ only in what
-    /// they report, so they say what they undo in one place. The two analysis
-    /// setters put the device's own inputs back and cannot be refused for
-    /// values the device was holding a moment ago; if one is, the refusal worth
-    /// reporting is the caller's rather than a consequence of it.
-    fn unwind(&mut self, trial: ActiveTrial) {
+    /// Restore the solver inputs once. [`Self::reject_trial`] reports any
+    /// failure directly. Other callers already have an error to report.
+    fn unwind(&mut self, trial: ActiveTrial) -> Result<(), MixedSignalError> {
         #[cfg(test)]
         trace::record(trial.tick, || format!("reject {}", self.instance));
-        self.analog.make_mut().set_digital_event_rounds(None);
+        let analog = self.analog.make_mut();
+        analog.set_digital_event_rounds(None);
         if let Some(standalone) = &mut self.standalone {
             standalone.reject();
         }
@@ -5424,15 +5445,16 @@ impl MixedSignalHost {
             .zip(&trial.vectors.discrete_inputs)
         {
             for (slot, lane) in [input.variable, input.validity].into_iter().zip(*value) {
-                let _ = self.analog.make_mut().sample_discrete_state(slot, lane);
+                let _ = analog.sample_discrete_state(slot, lane);
             }
         }
-        let _ = self.undo_analog_inputs(trial.analog_inputs);
+        let restored = self.undo_analog_inputs(trial.analog_inputs);
         let _ = self
             .analog
             .make_mut()
             .restore_evaluation_state(&trial.vectors.analog_evaluation);
         self.scratch.trial = trial.vectors;
+        restored
     }
 
     /// Restore every digital, event and driver bit to the state at
@@ -5456,14 +5478,10 @@ impl MixedSignalHost {
             .ok_or_else(|| MixedSignalError::TrialProtocol {
                 detail: "there is no active trial to reject".into(),
             })?;
-        let inputs = trial.analog_inputs;
         if trial.probe && trial.bridges_quiet {
             self.record_boundary_probe(trial.time_seconds);
         }
-        self.unwind(trial);
-        // Reported here and swallowed in the other two unwinds, because this
-        // is the one that has no refusal of its own to report.
-        self.undo_analog_inputs(inputs)
+        self.unwind(trial)
     }
 
     /// Capture a restart image. Speculative state is never checkpointable.
@@ -8092,10 +8110,16 @@ endmodule
         // process samples `observed` a tick later for the same reason.
         begin(&mut host, 1);
         assert_eq!(stamp(&mut host), -0.25);
+        assert!(host.candidate_discontinuity());
+        assert_eq!(stamp(&mut host), -0.25);
+        host.reject_trial().unwrap();
+        begin(&mut host, 1);
+        assert_eq!(stamp(&mut host), -0.25);
         host.accept_trial().unwrap();
         let checkpoint = host.checkpoint().unwrap();
         begin(&mut host, 2);
         assert_eq!(stamp(&mut host), -1.25);
+        assert!(!host.candidate_discontinuity());
         assert_eq!(host.read_digital("sample_ok").unwrap(), "1");
         host.reject_trial().unwrap();
         assert_eq!(

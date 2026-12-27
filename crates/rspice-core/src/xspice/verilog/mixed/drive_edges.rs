@@ -47,14 +47,16 @@ impl MixedSignalHost {
     /// trial opened with. An operating point's trial has no edge: its value is
     /// the initial state.
     pub(super) fn drive_edge(&self, trial: &ActiveTrial) -> Option<DriveEdge> {
-        if trial.timestep_seconds <= 0.0 {
+        if trial.timestep_seconds <= 0.0
+            || trial.rollback.revision() == self.state.digital.revision()
+        {
             return None;
         }
         for (index, input) in self.discrete_inputs.iter().enumerate() {
             if !input.reads_left_limit() || !input.feeds_equations {
                 continue;
             }
-            let before = read_discrete_value(&trial.rollback, input);
+            let before = trial.vectors.discrete_at_trial_start[index];
             let after = read_discrete_value(&self.state.digital, input);
             if before.map(f64::to_bits) != after.map(f64::to_bits) {
                 return Some(DriveEdge {
