@@ -98,6 +98,65 @@ fn weak_plates_still_drive_a_large_capacitor_during_transient_steps() {
 }
 
 #[test]
+fn a_generated_common_mode_preserves_passive_and_open_loads() {
+    // The 100 MV/us ramp delivers 1 nA into the capacitor, even though
+    // the one-ohm drop is below the spacing of voltages at either end.
+    for link in [
+        "R1 rail z 1",
+        "G1 rail z rail z 1",
+        "B1 rail z I={V(rail,z)}",
+        "S1 rail z in 0 sw\n.model sw SW(ron=1 roff=1 vt=.5 vh=.1)",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "small plate\nV1 in 0 PWL(0 1 1u 2)\nE1 rail 0 in 0 100Meg\n\
+             {link}\nC1 z 0 1e-23\n.end"
+        ))
+        .unwrap();
+        let trace = Engine::default().run_tran(&deck, 1e-6, 50e-9).unwrap();
+        let value = *trace
+            .try_branch_current_waveform_named(&link[..2])
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!((value - 1e-9).abs() < 1e-13, "{link} {value}");
+    }
+    let deck = Netlist::parse(
+        "open chain\nV1 in 0 1\nE1 rail 0 in 0 100Meg\n\
+         R1 rail x 1.29\nR2 x y 1.101\nR3 y z 1.102\n.end",
+    )
+    .unwrap();
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    for name in ["I(R1)", "I(R2)", "I(R3)"] {
+        let current = op.try_dc_observable_named(name).unwrap();
+        assert!(current.abs() < 1e-13, "{name} {current}");
+    }
+}
+
+#[test]
+fn opposing_independent_loads_need_the_net_current_at_their_terminal() {
+    // Each source alone is large enough for nodal stamping. Their net
+    // current is lost even if the source sum is exact.
+    let expected = 100.0 - 99.999999999;
+    for pair in [
+        "I1 z 0 100\nI2 0 z 99.999999999",
+        "I2 0 z 99.999999999\nI1 z 0 100",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "opposed\nV1 rail 0 100Meg\nR1 rail z 1\n{pair}\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let dc = engine.run_dc_op(&deck).unwrap();
+        let trace = engine.run_tran(&deck, 1e-7, 1e-8).unwrap();
+        let initial = dc.try_dc_observable_named("I(R1)").unwrap();
+        let currents = trace.try_branch_current_waveform_named("R1").unwrap();
+        for &current in std::iter::once(&initial).chain(currents) {
+            assert!((current - expected).abs() < 1e-13, "{pair} {current}");
+        }
+    }
+}
+
+#[test]
 fn metered_capacitive_divider_preserves_charge_through_a_slope_change() {
     let deck = Netlist::parse(
         "metered ramp\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC1 in x 1e-18\n\
