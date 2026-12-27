@@ -161,7 +161,12 @@ fn walk_roots(
                     }
                     pending.push(Work::Target(&statement.target));
                 }
-                DigitalStatement::Disable(_) | DigitalStatement::Null(_) => {}
+                DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => {
+                    visit(value, &locals)
+                }
+                DigitalStatement::Jump(..)
+                | DigitalStatement::Disable(_)
+                | DigitalStatement::Null(_) => {}
             },
             Work::Assignment(assign) => {
                 visit(&assign.value, &locals);
@@ -313,7 +318,10 @@ pub(super) fn rewrite_roots(body: &mut DigitalStatement, visit: &mut impl FnMut(
                     }
                     pending.push(Work::Target(&mut statement.target));
                 }
-                DigitalStatement::Disable(_) | DigitalStatement::Null(_) => {}
+                DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => visit(value),
+                DigitalStatement::Jump(..)
+                | DigitalStatement::Disable(_)
+                | DigitalStatement::Null(_) => {}
             },
             Work::Assignment(assign) => {
                 visit(&mut assign.value);
@@ -459,7 +467,12 @@ pub(super) fn collect_module_writes(
             }
             Work::Statement(statement) => match statement {
                 DigitalStatement::SystemTask(_) => unreachable!("handled above"),
-                DigitalStatement::Null(_) => {}
+                DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => {
+                    let mut names = Vec::new();
+                    expression_call_output_names(value, &mut names);
+                    record(names, &locals, written);
+                }
+                DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
                 DigitalStatement::Block(block) => {
                     let names: Vec<_> = block
                         .variables

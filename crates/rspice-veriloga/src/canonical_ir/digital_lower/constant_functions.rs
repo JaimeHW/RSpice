@@ -187,7 +187,8 @@ fn statement_expressions<'a>(statement: &'a DigitalStatement, out: &mut Vec<&'a 
             lvalue_expressions(&statement.target, out);
             out.extend(&statement.value);
         }
-        DigitalStatement::Disable(_) | DigitalStatement::Null(_) => {}
+        DigitalStatement::Jump(crate::ast::DigitalJump::Return(Some(value)), _) => out.push(value),
+        DigitalStatement::Jump(..) | DigitalStatement::Disable(_) | DigitalStatement::Null(_) => {}
     }
 }
 

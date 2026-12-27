@@ -3870,6 +3870,7 @@ impl ProcessLowerer<'_> {
             | DigitalStatement::SystemTask(_)
             | DigitalStatement::TaskEnable(_)
             | DigitalStatement::Disable(_)
+            | DigitalStatement::Jump(..)
             | DigitalStatement::EventTrigger(_)
             | DigitalStatement::ProceduralContinuous(_)
             | DigitalStatement::Null(_) => {}
@@ -4089,6 +4090,7 @@ impl ProcessLowerer<'_> {
             }
             DigitalStatement::Fork(fork) => self.fork_statement(block, fork),
             DigitalStatement::Disable(disable) => self.disable_statement(block, disable),
+            DigitalStatement::Jump(jump, span) => self.jump_statement(block, jump, *span),
             DigitalStatement::BlockingAssign(assign) => self.assign(block, assign, false),
             DigitalStatement::NonblockingAssign(assign) => self.assign(block, assign, true),
             DigitalStatement::Conditional(conditional) => {
@@ -4144,34 +4146,9 @@ impl ProcessLowerer<'_> {
                     None => resume,
                 }
             }
-            DigitalStatement::Forever(forever) => {
-                // A `forever` body is entered once and re-entered from its own
-                // exit. Whatever follows it in source is unreachable, so the
-                // continuation block is fresh and never jumped to — the graph
-                // says the statement does not fall through, which is true.
-                let body = self.builder.create_block();
-                self.builder.set_terminator(
-                    block,
-                    CfgTerminator::Jump {
-                        target: body,
-                        args: Vec::new(),
-                    },
-                );
-                let exit = self.statement(body, &forever.body);
-                self.builder.set_terminator(
-                    exit,
-                    CfgTerminator::Jump {
-                        target: body,
-                        args: Vec::new(),
-                    },
-                );
-                // Sealed only now: the back edge is the body's second
-                // predecessor, and a variable read inside the body has to see
-                // both of them or it merges with half the loop missing.
-                self.builder.seal_block(body);
-                let unreachable = self.builder.create_block();
-                self.builder.seal_block(unreachable);
-                unreachable
+            DigitalStatement::Forever(forever) => self.body_first_loop(block, &forever.body, None),
+            DigitalStatement::While(statement) if statement.post_test => {
+                self.body_first_loop(block, &statement.body, Some(&statement.condition))
             }
             DigitalStatement::While(statement) => {
                 self.loop_statement(block, &statement.body, None, |lowerer, header| {
@@ -4235,6 +4212,45 @@ impl ProcessLowerer<'_> {
         }
     }
 
+    /// Both forever and do/while enter the body before any test. Their
+    /// continue target is the point just before a possible trailing test.
+    fn body_first_loop(
+        &mut self,
+        block: BlockId,
+        statement: &DigitalStatement,
+        test: Option<&Expression>,
+    ) -> BlockId {
+        let body = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.set_terminator(
+            block,
+            CfgTerminator::Jump {
+                target: body,
+                args: Vec::new(),
+            },
+        );
+        let step = self.loop_body(body, exit, statement);
+        let next = if let Some(expression) = test {
+            let condition = self.condition(step, expression);
+            CfgTerminator::Branch {
+                condition,
+                then_target: body,
+                then_args: Vec::new(),
+                else_target: exit,
+                else_args: Vec::new(),
+            }
+        } else {
+            CfgTerminator::Jump {
+                target: body,
+                args: Vec::new(),
+            }
+        };
+        self.builder.set_terminator(step, next);
+        self.builder.seal_block(body);
+        self.builder.seal_block(exit);
+        exit
+    }
+
     /// Lower a loop whose header tests a condition before each pass.
     ///
     /// `while`, `for`, and `repeat` differ only in what the header tests and
@@ -4272,9 +4288,8 @@ impl ProcessLowerer<'_> {
             },
         );
         self.builder.seal_block(body);
+        let mut body_exit = self.loop_body(body, exit, body_statement);
         self.builder.seal_block(exit);
-
-        let mut body_exit = self.statement(body, body_statement);
         match update {
             Some(LoopUpdate::Assign(assignments)) => {
                 for assignment in assignments {

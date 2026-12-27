@@ -301,6 +301,7 @@ impl ProcessLowerer<'_> {
             }
             DigitalStatement::SystemTask(_)
             | DigitalStatement::TaskEnable(_)
+            | DigitalStatement::Jump(..)
             | DigitalStatement::Disable(_)
             | DigitalStatement::EventTrigger(_)
             | DigitalStatement::Null(_) => {}
@@ -389,7 +390,11 @@ impl ProcessLowerer<'_> {
                     self.event_expression_reads(value, &mut names);
                 }
             }
-            DigitalStatement::Disable(_)
+            DigitalStatement::Jump(crate::ast::DigitalJump::Return(Some(value)), _) => {
+                self.event_expression_reads(value, &mut names)
+            }
+            DigitalStatement::Jump(..)
+            | DigitalStatement::Disable(_)
             | DigitalStatement::EventTrigger(_)
             | DigitalStatement::Null(_) => {}
             DigitalStatement::Block(_) => unreachable!("block handled above"),

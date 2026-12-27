@@ -3047,7 +3047,10 @@ impl SemanticAnalyzer {
                     self.check_digital_expression(value, signals, index);
                 }
             }
-            DigitalStatement::Null(_) => {}
+            DigitalStatement::Jump(crate::ast::DigitalJump::Return(Some(value)), _) => {
+                self.check_digital_expression(value, signals, index);
+            }
+            DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
         }
     }
 

@@ -34,6 +34,8 @@ pub(super) struct ThreadTables {
     /// The disabled named blocks around the statement being lowered,
     /// innermost last.
     unwind: Vec<UnwindScope>,
+    loops: Vec<LoopScope>,
+    in_fork: bool,
     /// The routine being lowered.
     pub routine: Option<RoutineExit>,
     /// `disable`s of a block outside their own body.
@@ -63,7 +65,19 @@ pub(super) struct UnwindScope {
 pub(super) struct RoutineExit {
     pub routine: DigitalRoutineId,
     pub function: bool,
+    pub result: Option<DigitalLocalId>,
     pub exit: Option<BlockId>,
+}
+
+struct LoopScope {
+    exit: BlockId,
+    step: Option<BlockId>,
+}
+
+pub(super) struct OuterThread {
+    unwind: Vec<UnwindScope>,
+    loops: Vec<LoopScope>,
+    in_fork: bool,
 }
 
 /// The body a pending `disable` is in.
@@ -200,13 +214,102 @@ impl ProcessLowerer<'_> {
         true
     }
 
-    /// Set aside the disabled blocks around a `fork`'s branches.
-    pub(super) fn hide_unwinding(&mut self) -> Vec<UnwindScope> {
-        std::mem::take(&mut self.calls.threads.unwind)
+    /// A fork branch may leave its own loops but never one in its parent.
+    pub(super) fn hide_unwinding(&mut self) -> OuterThread {
+        let thread = &mut self.calls.threads;
+        OuterThread {
+            unwind: std::mem::take(&mut thread.unwind),
+            loops: std::mem::take(&mut thread.loops),
+            in_fork: std::mem::replace(&mut thread.in_fork, true),
+        }
     }
 
-    pub(super) fn restore_unwinding(&mut self, around: Vec<UnwindScope>) {
-        self.calls.threads.unwind = around;
+    pub(super) fn restore_unwinding(&mut self, around: OuterThread) {
+        self.calls.threads.unwind = around.unwind;
+        self.calls.threads.loops = around.loops;
+        self.calls.threads.in_fork = around.in_fork;
+    }
+
+    pub(super) fn loop_body(
+        &mut self,
+        block: BlockId,
+        exit: BlockId,
+        statement: &DigitalStatement,
+    ) -> BlockId {
+        self.calls
+            .threads
+            .loops
+            .push(LoopScope { exit, step: None });
+        let end = self.statement(block, statement);
+        let scope = self.calls.threads.loops.pop().expect("entered loop");
+        // Loops without a continue keep the original fall-through path.
+        let Some(step) = scope.step else { return end };
+        self.builder.set_terminator(
+            end,
+            CfgTerminator::Jump {
+                target: step,
+                args: Vec::new(),
+            },
+        );
+        self.builder.seal_block(step);
+        step
+    }
+
+    pub(super) fn jump_statement(
+        &mut self,
+        block: BlockId,
+        jump: &crate::ast::DigitalJump,
+        span: Span,
+    ) -> BlockId {
+        use crate::ast::DigitalJump;
+        let target = match jump {
+            DigitalJump::Break | DigitalJump::Continue => {
+                let Some(scope) = self.calls.threads.loops.last_mut() else {
+                    self.error(
+                        "a break or continue needs an enclosing loop in the same thread",
+                        span,
+                    );
+                    return block;
+                };
+                if matches!(jump, DigitalJump::Break) {
+                    scope.exit
+                } else {
+                    *scope
+                        .step
+                        .get_or_insert_with(|| self.builder.create_block())
+                }
+            }
+            DigitalJump::Return(value) => {
+                if self.calls.threads.in_fork {
+                    self.error("a return cannot leave a fork branch", span);
+                    return block;
+                }
+                let Some(routine) = self.calls.threads.routine.as_mut() else {
+                    self.error("a return needs an enclosing function or task", span);
+                    return block;
+                };
+                let exit = *routine
+                    .exit
+                    .get_or_insert_with(|| self.builder.create_block());
+                match (routine.result, value.as_deref()) {
+                    (Some(local), Some(expr)) => {
+                        let value = if self.local_is_real(local) {
+                            self.real_expression(block, expr)
+                        } else {
+                            self.assigned_value(block, expr, self.local_width(local))
+                        };
+                        self.write_local(block, local, value);
+                    }
+                    (Some(_), None) => {
+                        self.error("a non-void function return requires a value", span)
+                    }
+                    (None, Some(_)) => self.error("a task cannot return a value", span),
+                    (None, None) => {}
+                }
+                exit
+            }
+        };
+        self.leave_to(block, target)
     }
 
     /// Close the innermost way out: the block's end and every unwinding of

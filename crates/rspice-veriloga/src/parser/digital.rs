@@ -1502,6 +1502,39 @@ impl Parser<'_> {
                 self.parse_digital_foreach()
             }
             TokenKind::While => self.parse_digital_while(),
+            TokenKind::SvReserved if self.current().text.as_deref() == Some("do") => {
+                self.advance();
+                let body = Box::new(self.parse_digital_statement()?);
+                self.expect(TokenKind::While)?;
+                self.expect(TokenKind::LParen)?;
+                let condition = self.parse_expression()?;
+                self.expect(TokenKind::RParen)?;
+                self.expect(TokenKind::Semicolon)?;
+                Ok(DigitalStatement::While(DigitalWhile {
+                    post_test: true,
+                    condition,
+                    body,
+                    span: start.extend(self.previous_span()),
+                }))
+            }
+            TokenKind::SvReserved
+                if matches!(
+                    self.current().text.as_deref(),
+                    Some("break" | "continue" | "return")
+                ) =>
+            {
+                let jump = match self.advance().text.clone().as_deref() {
+                    Some("break") => DigitalJump::Break,
+                    Some("continue") => DigitalJump::Continue,
+                    _ if self.check(TokenKind::Semicolon) => DigitalJump::Return(None),
+                    _ => DigitalJump::Return(Some(Box::new(self.parse_expression()?))),
+                };
+                self.expect(TokenKind::Semicolon)?;
+                Ok(DigitalStatement::Jump(
+                    jump,
+                    start.extend(self.previous_span()),
+                ))
+            }
             TokenKind::Repeat => self.parse_digital_repeat(),
             TokenKind::Forever => self.parse_digital_forever(),
             TokenKind::At | TokenKind::Hash => self.parse_digital_timing_statement(),
@@ -2170,6 +2203,7 @@ impl Parser<'_> {
         self.expect(TokenKind::RParen)?;
         let body = Box::new(self.parse_digital_statement()?);
         Ok(DigitalStatement::While(DigitalWhile {
+            post_test: false,
             condition,
             body,
             span: start.extend(self.previous_span()),

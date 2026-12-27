@@ -728,6 +728,7 @@ fn every_wave_one_behavioral_statement_parses() {
             DigitalStatement::Repeat(_) => "repeat",
             DigitalStatement::Forever(_) => "forever",
             DigitalStatement::Null(_) => "null",
+            DigitalStatement::Jump(..) => "jump",
             DigitalStatement::BlockingAssign(_) => "=",
             DigitalStatement::NonblockingAssign(_) => "<=",
             DigitalStatement::Timing(_) => "timing",

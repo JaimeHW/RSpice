@@ -732,6 +732,7 @@ impl Lower {
             | DigitalStatement::Disable(_)
             | DigitalStatement::EventTrigger(_)
             | DigitalStatement::ProceduralContinuous(_)
+            | DigitalStatement::Jump(..)
             | DigitalStatement::Null(_) => {}
         }
         Ok(())

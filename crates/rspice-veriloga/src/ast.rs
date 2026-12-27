@@ -3491,6 +3491,8 @@ pub enum DigitalStatement {
     Fork(DigitalBlock),
     /// `disable name;` (section 10.3).
     Disable(DigitalDisable),
+    /// Structured transfer in the current procedural thread.
+    Jump(DigitalJump, Span),
     /// `wait (condition) statement` (section 9.7.6).
     Wait(DigitalWaitStatement),
     /// `-> event;` (section 9.7.3).
@@ -3499,6 +3501,13 @@ pub enum DigitalStatement {
     ProceduralContinuous(DigitalProceduralContinuous),
     /// A lone `;`.
     Null(Span),
+}
+
+#[derive(Debug, Clone)]
+pub enum DigitalJump {
+    Break,
+    Continue,
+    Return(Option<Box<Expression>>),
 }
 
 /// Which procedural continuous assignment statement (IEEE 1364-2005 section
@@ -3652,6 +3661,7 @@ impl DigitalStatement {
             Self::TaskEnable(task) => task.span,
             Self::Fork(block) => block.span,
             Self::Disable(disable) => disable.span,
+            Self::Jump(_, span) => *span,
             Self::Wait(wait) => wait.span,
             Self::EventTrigger(trigger) => trigger.span,
             Self::ProceduralContinuous(statement) => statement.span,
@@ -3867,6 +3877,8 @@ pub struct DigitalFor {
 /// `while (condition) body`
 #[derive(Debug, Clone)]
 pub struct DigitalWhile {
+    /// The do/while form checks the condition after the first iteration.
+    pub post_test: bool,
     pub condition: Expression,
     pub body: Box<DigitalStatement>,
     pub span: Span,

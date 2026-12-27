@@ -720,6 +720,7 @@ pub(super) fn lower_routine(
             two_state: shape.two_state,
         })
         .collect();
+    let result_local = result.as_ref().map(|(_, local, _)| *local);
     let result = result.map(|(name, local, shape)| DigitalRoutineParam {
         name,
         direction: PortDirection::Output,
@@ -732,6 +733,7 @@ pub(super) fn lower_routine(
     lowerer.calls.threads.routine = Some(super::disable::RoutineExit {
         routine: signature.id,
         function: routine.is_function(),
+        result: result_local,
         exit: None,
     });
     lowerer.initialize_block_locals(entry, &variables);

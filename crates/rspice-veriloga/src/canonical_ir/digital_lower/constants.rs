@@ -1023,7 +1023,10 @@ fn collect_parameters(
         }
     };
     match statement {
-        DigitalStatement::Null(_) | DigitalStatement::Disable(_) => {}
+        DigitalStatement::Jump(crate::ast::DigitalJump::Return(Some(value)), _) => {
+            expression(value, reads);
+        }
+        DigitalStatement::Jump(..) | DigitalStatement::Null(_) | DigitalStatement::Disable(_) => {}
         DigitalStatement::TaskEnable(enable) => {
             for argument in &enable.args {
                 expression(argument, reads);

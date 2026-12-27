@@ -786,3 +786,141 @@ fn frame_array_updates_share_all_subscripts_and_keep_the_operator_width() {
     assert_eq!(h.get("calls"), format!("{:032b}", 3));
     assert_eq!(h.get("result"), "01110001");
 }
+
+#[test]
+fn structured_returns_keep_copy_out_domains_and_constant_function_results() {
+    let mut h = fixture(
+        "logic [7:0] early, late, folded, copied;
+         function automatic byte choose(input int n);
+             automatic int z=n+2;
+             if(n<0) return 8'b10xz0011;
+             if(n==0) return 0;
+             return z;
+         endfunction : choose
+         localparam byte K = choose(10);
+         task automatic stop_early(input bit stop, output bit [7:0] q);
+             q=8'b10zz_01xx;
+             #1;
+             if(stop) return;
+             q='1;
+         endtask : stop_early
+         initial begin
+             early=choose(-1); late=choose(7); folded=K;
+             stop_early(1,copied);
+         end",
+    );
+    let wait = expect_suspended(h.run());
+    assert_eq!(h.get("early"), "10000011");
+    assert_eq!(h.get("late"), "00001001");
+    assert_eq!(h.get("folded"), "00001100");
+    assert_eq!(h.get("copied"), "xxxxxxxx");
+    expect_finished(h.resume(0, wait.resume_state()));
+    assert_eq!(h.get("copied"), "10000100");
+}
+
+#[test]
+fn structured_loop_exits_target_the_innermost_step_and_survive_restore() {
+    let mut h = fixture(
+        "int total, visits, checks, dropped;
+         initial begin
+             for(int i=0; i<6; ++i) begin
+                 #1;
+                 if(i==1) continue;
+                 if(i==4) break;
+                 for(int j=0; j<4; ++j) begin
+                     if(j==1) continue;
+                     if(j==3) break;
+                     total+=i*10+j;
+                 end
+                 visits++;
+             end
+             do begin
+                 checks++;
+                 if(checks<3) continue;
+                 dropped++;
+             end while(checks<2);
+             forever begin
+                 if(checks==3) break;
+                 checks++;
+                 continue;
+                 dropped++;
+             end
+             repeat(3) begin
+                 if(checks<5) begin checks++; continue; end
+                 break;
+             end
+         end",
+    );
+    let mut outcome = h.run();
+    for attempts in [0, 1, 1, 2, 3] {
+        let wait = expect_suspended(outcome);
+        assert_eq!(h.get("visits"), format!("{attempts:032b}"));
+        let image = DigitalResumeCheckpoint::capture(wait.resume_state());
+        let restored = DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default())
+            .unwrap()
+            .restore_thread_resume(&image, false)
+            .unwrap();
+        outcome = h.resume(0, &restored);
+    }
+    expect_finished(outcome);
+    assert_eq!(h.get("total"), format!("{:032b}", 106));
+    assert_eq!(h.get("checks"), format!("{:032b}", 5));
+    assert_eq!(h.get("dropped"), "0".repeat(32));
+}
+
+#[test]
+fn structured_loop_jumps_merge_local_values_and_do_while_runs_before_testing() {
+    let mut h = fixture(
+        "int actual, calls;
+         function automatic int count(input int n);
+             int i=0;
+             int sum=1;
+             do begin
+                 ++i;
+                 if (i==2) continue;
+                 if (i>4) break;
+                 sum=sum+i;
+             end while (i<n);
+             return sum;
+         endfunction
+         initial begin
+             int x;
+             while (x < 6) begin
+                 x++;
+                 if(x==2) continue;
+                 if(x==5) break;
+                 calls+=x;
+             end
+             actual=count(0)*100+count(8)+x;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("actual"), format!("{:032b}", 214));
+    assert_eq!(h.get("calls"), format!("{:032b}", 8));
+}
+
+#[test]
+fn structured_jumps_reject_cross_thread_transfers_and_bad_return_types() {
+    let compiler = VerilogACompiler::default();
+    for body in [
+        "initial break;",
+        "initial continue;",
+        "initial return;",
+        "initial repeat(3) fork break; join",
+        "task automatic t; fork return; join endtask initial t();",
+        "task automatic t; return 1; endtask initial t();",
+        "function int f; return; endfunction initial $display(f());",
+        "function int f; return 1; endfunction : wrong",
+        "initial for (int i=0, i=2; i<4; i++) ;",
+    ] {
+        let source = format!("module tb; {body} endmodule");
+        let result = compiler
+            .prepare_testbench_roots(
+                &[("tb.sv".into(), source)],
+                SourceLanguage::Verilog2005,
+                None,
+            )
+            .and_then(|unit| unit.compile(Some("tb")));
+        assert!(result.is_err(), "accepted {body}");
+    }
+}

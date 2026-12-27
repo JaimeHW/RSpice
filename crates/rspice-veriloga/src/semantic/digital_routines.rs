@@ -574,6 +574,7 @@ fn statement_suspends(
         DigitalStatement::BlockingAssign(assign) => assign.timing.is_some(),
         DigitalStatement::NonblockingAssign(_)
         | DigitalStatement::SystemTask(_)
+        | DigitalStatement::Jump(..)
         | DigitalStatement::Disable(_)
         | DigitalStatement::EventTrigger(_)
         | DigitalStatement::ProceduralContinuous(_)
@@ -712,6 +713,7 @@ fn automatic_nonblocking(
         DigitalStatement::BlockingAssign(_)
         | DigitalStatement::SystemTask(_)
         | DigitalStatement::TaskEnable(_)
+        | DigitalStatement::Jump(..)
         | DigitalStatement::Disable(_)
         | DigitalStatement::EventTrigger(_)
         | DigitalStatement::Null(_) => None,
@@ -768,6 +770,7 @@ fn find_function_violation(
         DigitalStatement::BlockingAssign(_)
         | DigitalStatement::NonblockingAssign(_)
         | DigitalStatement::SystemTask(_)
+        | DigitalStatement::Jump(..)
         | DigitalStatement::Disable(_)
         | DigitalStatement::EventTrigger(_)
         | DigitalStatement::Null(_) => {}
@@ -817,6 +820,7 @@ fn collect_block_names(statement: &DigitalStatement, names: &mut HashSet<SmolStr
         | DigitalStatement::NonblockingAssign(_)
         | DigitalStatement::SystemTask(_)
         | DigitalStatement::TaskEnable(_)
+        | DigitalStatement::Jump(..)
         | DigitalStatement::Disable(_)
         | DigitalStatement::EventTrigger(_)
         | DigitalStatement::ProceduralContinuous(_)

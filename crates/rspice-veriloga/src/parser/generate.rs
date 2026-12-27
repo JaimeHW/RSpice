@@ -1335,7 +1335,8 @@ impl Unroller<'_> {
 
     fn substitute_statement(&mut self, statement: &mut DigitalStatement) {
         match statement {
-            DigitalStatement::Null(_) => {}
+            DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => self.substitute(value),
+            DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
             DigitalStatement::Block(block) => {
                 let names: Vec<_> = block
                     .variables

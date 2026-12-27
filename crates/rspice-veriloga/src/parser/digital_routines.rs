@@ -248,6 +248,23 @@ impl Parser<'_> {
         loop {
             let start = (variables.len(), digital_variables.len(), arguments.len());
             self.parse_attributes()?;
+            if self.language == SourceLanguage::SystemVerilog
+                && ((automatic
+                    && self.check(TokenKind::Identifier)
+                    && self.current().text.as_deref() == Some("automatic")
+                    && !self.peek_is(TokenKind::Assign_))
+                    || (!automatic
+                        && self.check(TokenKind::SvReserved)
+                        && self.current().text.as_deref() == Some("static")))
+            {
+                self.advance();
+                if !self.packed_variable_declaration()
+                    && !self.keyword_declaration_follows()
+                    && !matches!(self.current().kind, TokenKind::Real | TokenKind::Integer)
+                {
+                    return Err(self.unsupported_current("a variable after a lifetime qualifier"));
+                }
+            }
             match self.current().kind {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
                     self.parse_routine_argument_declaration(&mut arguments)?;
@@ -297,14 +314,20 @@ impl Parser<'_> {
                 .map(|argument| argument.name.clone())
                 .collect(),
         );
-        let body = if self.check(end) {
-            Ok(DigitalStatement::Null(self.current_span()))
-        } else {
-            self.parse_digital_statement()
-        };
+        let body = self.parse_routine_body(end);
         self.dynamic_arrays = outer_arrays;
         let body = body?;
         self.expect(end)?;
+        if self.language == SourceLanguage::SystemVerilog && self.match_token(TokenKind::Colon) {
+            let label = self.expect_identifier("routine closing label")?;
+            if label != name.as_str() {
+                return Err(ParseError::expected(
+                    name.as_str(),
+                    label,
+                    self.previous_span(),
+                ));
+            }
+        }
         if self.icarus_extensions && self.language == SourceLanguage::Verilog2005 {
             // Icarus accepts a redundant terminator after a routine.
             self.match_token(TokenKind::Semicolon);
@@ -321,6 +344,28 @@ impl Parser<'_> {
             body,
             span: start.extend(self.previous_span()),
         })
+    }
+
+    fn parse_routine_body(&mut self, end: TokenKind) -> Result<DigitalStatement, ParseError> {
+        if self.check(end) {
+            return Ok(DigitalStatement::Null(self.current_span()));
+        }
+        let first = self.parse_digital_statement()?;
+        if self.language != SourceLanguage::SystemVerilog || self.check(end) {
+            return Ok(first);
+        }
+        let start = first.span();
+        let mut statements = vec![first];
+        while !self.check(end) && !self.at_end() {
+            statements.push(self.parse_digital_statement()?);
+        }
+        Ok(DigitalStatement::Block(DigitalBlock {
+            name: None,
+            variables: Vec::new(),
+            digital_variables: Vec::new(),
+            statements,
+            span: start.extend(self.previous_span()),
+        }))
     }
 
     /// A function's result: `[signed] [range]`, `integer`, `real`,
