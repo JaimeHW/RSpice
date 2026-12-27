@@ -12,6 +12,79 @@ fn compiler() -> VerilogACompiler {
 }
 
 #[test]
+fn laplace_follows_scalar_defaults_across_array_reads_and_assignment_types() {
+    let compiler = compiler();
+    let source = r#"
+module derived(p);
+    inout p; electrical p;
+    parameter integer slot = 2;
+    parameter real scale = 3, other = 9;
+    aliasparam external_scale = scale;
+    parameter real taps[3:2] = '{other,scale/2};
+    parameter integer codes[2:1] = '{1.5,-1.5};
+    parameter integer q = taps[slot];
+    aliasparam external_q = q;
+    localparam integer negative = codes[1];
+    parameter real half = q/2;
+    parameter real coeff[0:1] = '{half/2,codes[2]/2};
+    parameter real adjustable = taps[3];
+    real held;
+    analog begin
+        held = q/2.0 + negative/2;
+        I(p) <+ laplace_nd(V(p), '{held + coeff[0] + coeff[1]}, '{1,1});
+    end
+endmodule"#;
+    let original = compiler.compile_runtime(source, None).unwrap();
+    let specialize = |name: &str, value| {
+        compiler
+            .specialize_mixed_runtime_typed(
+                &original.canonical_ir,
+                &[(name, value)],
+                &NoPipelineControl,
+            )
+            .unwrap()
+    };
+    // q rounds half away from zero. q/2 truncates before assignment to the
+    // real half, so half/2 uses real division even if half is integral.
+    for (report, expected) in [
+        (original.clone(), 1.5),
+        (specialize("slot", ScalarParameterValue::Integer(3)), 6.5),
+        (
+            specialize("external_scale", ScalarParameterValue::Real(7.)),
+            3.,
+        ),
+        (
+            specialize("external_q", ScalarParameterValue::Integer(-3)),
+            -2.,
+        ),
+        (specialize("half", ScalarParameterValue::Real(10.)), 6.),
+    ] {
+        let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+            "derived",
+            report.model,
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        device.update_voltages(&[1.]);
+        assert_eq!(device.try_evaluate().unwrap(), [expected]);
+    }
+    let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+        "derived",
+        original.model,
+        &original.canonical_ir,
+        &[1],
+    )
+    .unwrap();
+    for name in ["q", "half", "slot", "scale"] {
+        assert!(device.try_set_parameter(name, 5.).is_err(), "{name}");
+    }
+    for name in ["other", "adjustable"] {
+        assert!(device.try_set_parameter(name, 5.).unwrap(), "{name}");
+    }
+}
+
+#[test]
 fn filter_array_initializers_keep_declaration_scope_and_indices_keep_use_scope() {
     let compiler = compiler();
     let source = r#"

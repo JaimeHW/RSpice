@@ -31,7 +31,19 @@ pub(super) enum Binding {
 
 pub(super) struct StoredValue {
     literal: Expression,
-    sources: Vec<Arc<Expression>>,
+    sources: Vec<Arc<Source>>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Expression(Expression),
+    ArrayScalar(SmolStr),
+}
+
+pub(super) struct ArrayScalar {
+    stored: StoredValue,
+    value: f64,
+    frozen: std::cell::Cell<bool>,
 }
 
 pub(super) struct ArrayValues {
@@ -53,6 +65,74 @@ fn stored_literal(value: f64, kind: ValueType, span: Span) -> Option<Expression>
 }
 
 impl SemanticAnalyzer {
+    /// The packed constant evaluator cannot read unpacked storage. Bind just
+    /// the affected scalar defaults in declaration order, keeping a reference
+    /// to each predecessor instead of copying its whole dependency tree.
+    pub(super) fn bind_array_derived_scalars(&mut self, declarations: &[&ParameterDecl]) {
+        for &parameter in declarations {
+            if !parameter.dimensions.is_empty()
+                || parameter.packed_range.is_some()
+                || parameter.signedness.is_some()
+            {
+                continue;
+            }
+            let Some(default) = &parameter.default else {
+                continue;
+            };
+            let mut affected = false;
+            flow_probes::visit_expression(default, &mut |node| {
+                affected |= match node {
+                    Expression::ArrayAccess(read) => self.parameter_arrays.contains(&read.array),
+                    Expression::Digital(DigitalExpr::ArraySelect(read)) => {
+                        self.parameter_arrays.contains(&read.name)
+                    }
+                    Expression::Identifier(id) => self.array_derived_scalars.contains_key(&id.name),
+                    _ => false,
+                };
+            });
+            if !affected {
+                continue;
+            }
+            let Some(kind @ (ValueType::Integer | ValueType::Real)) = self
+                .symbols
+                .lookup(&parameter.name)
+                .map(|symbol| symbol.value_type)
+            else {
+                continue;
+            };
+            let Some((sources, value)) =
+                self.parameter_only_value(default, kind, Binding::Declaration, 0)
+            else {
+                continue;
+            };
+            self.array_derived_scalars.insert(
+                parameter.name.clone(),
+                ArrayScalar {
+                    stored: StoredValue {
+                        literal: stored_literal(value, kind, parameter.span)
+                            .expect("numeric scalar"),
+                        sources,
+                    },
+                    value,
+                    frozen: std::cell::Cell::new(false),
+                },
+            );
+        }
+    }
+
+    pub(super) fn protect_array_derived_scalars(&self, module: &mut AnalyzedModule) {
+        if self.array_derived_scalars.is_empty() {
+            return;
+        }
+        for parameter in &mut module.parameters {
+            if let Some(scalar) = self.array_derived_scalars.get(&parameter.name)
+                && scalar.frozen.get()
+            {
+                parameter.elaboration_value = Some(scalar.value);
+            }
+        }
+    }
+
     /// Substitute the value *after* storage conversion. An integer rounds
     /// a real assignment, while a real assigned `3/2` holds 1.0, so dividing
     /// it again by 2 produces 0.5. Inlining the RHS would lose both rules.
@@ -98,10 +178,20 @@ impl SemanticAnalyzer {
         target_type: ValueType,
         binding: Binding,
     ) -> Option<f64> {
-        let (sources, folded) = self.parameter_only_value(expression, target_type, binding, 0)?;
-        self.physical_selectors
-            .borrow_mut()
-            .extend(sources.into_iter().map(Arc::unwrap_or_clone));
+        let (mut sources, folded) =
+            self.parameter_only_value(expression, target_type, binding, 0)?;
+        let mut selectors = self.physical_selectors.borrow_mut();
+        while let Some(source) = sources.pop() {
+            match Arc::unwrap_or_clone(source) {
+                Source::Expression(value) => selectors.push(value),
+                Source::ArrayScalar(name) => {
+                    let scalar = &self.array_derived_scalars[&name];
+                    if !scalar.frozen.replace(true) {
+                        sources.extend(scalar.stored.sources.iter().cloned());
+                    }
+                }
+            }
+        }
         Some(folded)
     }
 
@@ -114,7 +204,7 @@ impl SemanticAnalyzer {
         target_type: ValueType,
         binding: Binding,
         depth: usize,
-    ) -> Option<(Vec<Arc<Expression>>, f64)> {
+    ) -> Option<(Vec<Arc<Source>>, f64)> {
         let mut expression = expression.clone();
         let mut sources = Vec::new();
         let mut seen = HashSet::new();
@@ -165,18 +255,19 @@ impl SemanticAnalyzer {
                 continue;
             }
             if let Expression::Identifier(identifier) = node {
-                if binding == Binding::Declaration {
-                    has_references = true;
-                    continue;
-                }
-                if self.lookup_substitution(&identifier.name).is_some() {
+                if binding == Binding::Current
+                    && self.lookup_substitution(&identifier.name).is_some()
+                {
                     return None;
                 }
-                match self
-                    .symbols
-                    .lookup(&identifier.name)
-                    .map(|symbol| symbol.kind)
-                {
+                let kind = match binding {
+                    Binding::Declaration => Some(SymbolKind::Parameter),
+                    Binding::Current => self
+                        .symbols
+                        .lookup(&identifier.name)
+                        .map(|symbol| symbol.kind),
+                };
+                match kind {
                     Some(SymbolKind::Variable) => {
                         let stored = self.parameter_only_values.get(&identifier.name)?;
                         *node = stored.literal.clone();
@@ -186,9 +277,15 @@ impl SemanticAnalyzer {
                             }
                         }
                     }
-                    Some(SymbolKind::Parameter | SymbolKind::ParamAlias) | None => {
-                        has_references = true
+                    Some(SymbolKind::Parameter) => {
+                        if let Some(scalar) = self.array_derived_scalars.get(&identifier.name) {
+                            sources.push(Arc::new(Source::ArrayScalar(identifier.name.clone())));
+                            *node = scalar.stored.literal.clone();
+                        } else {
+                            has_references = true;
+                        }
                     }
+                    Some(SymbolKind::ParamAlias) | None => has_references = true,
                     Some(_) => return None,
                 }
                 continue;
@@ -201,7 +298,10 @@ impl SemanticAnalyzer {
                     | Expression::Binary(_)
                     | Expression::Conditional(_)
             );
-            flow_probes::for_child_mut(node, &mut |child| pending.push(child));
+            // A parameter query takes a name, not the value of its argument.
+            if !parameter_defaults::is_parameter_query(node) {
+                flow_probes::for_child_mut(node, &mut |child| pending.push(child));
+            }
         }
         let bound = match binding {
             Binding::Current => constant_dependencies::bound_expression(self, &expression)?,
@@ -230,7 +330,7 @@ impl SemanticAnalyzer {
                 .filter(|value| value.is_finite())?,
         };
         if has_references {
-            sources.push(Arc::new(bound));
+            sources.push(Arc::new(Source::Expression(bound)));
         }
         Some((sources, folded))
     }

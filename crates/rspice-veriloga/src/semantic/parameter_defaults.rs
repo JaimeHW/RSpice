@@ -318,7 +318,7 @@ impl LocalDefaults {
     }
 }
 
-fn is_parameter_query(expression: &Expression) -> bool {
+pub(super) fn is_parameter_query(expression: &Expression) -> bool {
     matches!(expression, Expression::SystemFunction(function)
         if function.name.eq_ignore_ascii_case("$param_given")
             || function.name.eq_ignore_ascii_case("param_given"))

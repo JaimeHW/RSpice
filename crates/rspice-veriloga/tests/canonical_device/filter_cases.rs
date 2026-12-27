@@ -15,6 +15,7 @@ fn runtime_reference(name: &str, source: &str) -> String {
             | "zchain"
             | "selected_taps"
             | "selected_laplace"
+            | "derived_laplace"
             | "sampled_delay"
             | "selected_delay"
             | "ramp_delay"
@@ -85,6 +86,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         "parameter real tt=0.02;"
     } else if name == "selected_delay" {
         "parameter integer enabled=1, positive=1;"
+    } else if name == "derived_laplace" {
+        "parameter integer row=1; parameter real taps[2:1]='{2,0.25}; parameter real pole=taps[row]; localparam integer gain=taps[2];"
     } else if matches!(name, "selected_taps" | "selected_laplace") {
         "parameter integer row=1; parameter real taps[2:1][0:1]='{'{2,0.5},'{3,0.25}}; parameter real den[1:0]='{1,-0.5};"
     } else if name == "timed_sample" {
@@ -128,6 +131,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
         (
             "selected_laplace",
             "I(y)<+laplace_nd(V(x),'{taps[row][0]},'{1,taps[row][1]});",
+        ),
+        (
+            "derived_laplace",
+            "I(y)<+laplace_nd(V(x),'{gain},'{1,pole});",
         ),
         (
             "selected_taps",

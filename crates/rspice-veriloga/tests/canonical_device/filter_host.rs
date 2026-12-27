@@ -610,6 +610,7 @@ fn compare_runtime() {
     compare!(zchain);
     compare!(selected_taps);
     compare!(selected_laplace);
+    compare!(derived_laplace);
 }
 
 fn main() {

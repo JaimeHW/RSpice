@@ -766,6 +766,8 @@ pub struct SemanticAnalyzer {
     parameter_only_values: HashMap<SmolStr, parameter_only_values::StoredValue>,
     /// Materialized declaration order for indexed constant reads, on demand.
     parameter_only_arrays: std::cell::RefCell<HashMap<SmolStr, parameter_only_values::ArrayValues>>,
+    /// Numeric parameter defaults that depend on unpacked array elements.
+    array_derived_scalars: HashMap<SmolStr, parameter_only_values::ArrayScalar>,
     /// Whether the identifier being lowered is a whole argument of a system
     /// function, which may name a net (`$port_connected(p)`) rather than
     /// read a value.
@@ -920,6 +922,7 @@ impl SemanticAnalyzer {
             loop_contributions: None,
             parameter_only_values: HashMap::new(),
             parameter_only_arrays: Default::default(),
+            array_derived_scalars: Default::default(),
             name_argument: false,
             dynamic_analog_operator_guard_depth: 0,
             varying_guard: None,
@@ -1852,6 +1855,7 @@ impl SemanticAnalyzer {
         self.has_output_strings = false;
         self.parameter_only_values.clear();
         self.parameter_only_arrays.get_mut().clear();
+        self.array_derived_scalars.clear();
         self.instance_string_slot = None;
         if module.reserved_identifiers.contains("$simparam$str") {
             let mut slot = SmolStr::new_static("$rspice$instance");
@@ -2851,6 +2855,9 @@ impl SemanticAnalyzer {
             }
         }
 
+        if !array_reads.is_empty() {
+            self.bind_array_derived_scalars(&ordered);
+        }
         // The localparams a string may format have their values by now.
         self.intern_assigned_strings(module)?;
 
@@ -3415,6 +3422,7 @@ impl SemanticAnalyzer {
         self.close_system_call_strings(&mut analyzed.analog_system_calls);
         self.close_output_strings(&mut analyzed);
         self.protect_physical_parameters(original_source, &mut analyzed)?;
+        self.protect_array_derived_scalars(&mut analyzed);
         self.promote_node_aliases(&mut analyzed)?;
         analyzed.parameters.append(&mut array_element_checks);
         // The final table includes texts first seen in later comparisons.
