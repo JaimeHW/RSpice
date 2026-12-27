@@ -16,8 +16,9 @@
 //! transfer. A run with every seed zero gives the static Jacobian `G` and each
 //! cut's input; runs with chosen seeds give how the entries, and the inputs
 //! of later cuts, depend on each cut's output. Frequency then enters only
-//! through the closed forms above ([`SmallSignalModel::stamp`]). Nothing is
-//! interpreted, cloned or allocated per frequency point.
+//! through the closed forms above ([`SmallSignalModel::stamp`]). The normal
+//! sweep reuses its buffers. Reentrant stamps and exceptional arithmetic
+//! can request their own temporary storage.
 //!
 //! A cut is per evaluated call, not per operator site: compiled code does not
 //! tell an action which column it differentiates, and it does not need to.
@@ -743,7 +744,11 @@ impl SmallSignalModel {
                                     response
                                 }
                             };
-                            response.multiply(total)
+                            if input == 1. && feed.is_empty() {
+                                response
+                            } else {
+                                response.multiply(total)
+                            }
                         };
                         let output = match probe_factors.get(outputs.len()) {
                             Some(&factor) if factor != 1. => output.scaled(
@@ -758,13 +763,22 @@ impl SmallSignalModel {
             };
             for group in entries.chunk_by(|a, b| a.0 == b.0) {
                 let entry = group[0].0;
-                let total = Phasor::sum(
-                    self.statics[entry],
-                    group.iter().map(|&(_, call, weight)| (call, weight)),
-                    outputs,
-                )
-                .map_err(transfer_error)?;
-                let scale = scales.get(entry).copied().unwrap_or(1.);
+                // A lone transfer into an otherwise empty entry can apply
+                // its weight directly at the final rounding boundary.
+                let (total, scale) = if scales.is_empty()
+                    && let [(_, call, weight)] = group
+                    && self.statics[entry] == 0.
+                {
+                    (outputs[*call], *weight)
+                } else {
+                    let total = Phasor::sum(
+                        self.statics[entry],
+                        group.iter().map(|&(_, call, weight)| (call, weight)),
+                        outputs,
+                    )
+                    .map_err(transfer_error)?;
+                    (total, scales.get(entry).copied().unwrap_or(1.))
+                };
                 let result = total.finish(scale);
                 if scale != 0.
                     && ((result.re == 0. && !total.re.is_zero())

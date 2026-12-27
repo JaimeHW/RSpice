@@ -94,6 +94,20 @@ impl Phasor {
                 return Ok(Self::new(input, 0.));
             };
             let value = values[index];
+            if weight == 1. || weight == -1. {
+                let mut v = if weight == 1. {
+                    value
+                } else {
+                    Self {
+                        re: value.re.negated(),
+                        im: value.im.negated(),
+                    }
+                };
+                if input != 0. {
+                    v.re = v.re.plus(Scalar::new(input));
+                }
+                return Ok(v);
+            }
             let mut v = value.scaled(Scalar::new(weight));
             if input != 0. {
                 v.re = Scalar::product_sum(
