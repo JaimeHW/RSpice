@@ -1541,11 +1541,49 @@ impl ModelPlan {
             .as_ref()
             .zip(transient_carried.as_deref())
             .and_then(|(unrecovered, carried)| {
+                // Moving ddt(q)/r into a row history fabricates q/r and
+                // dq/r. Both can overflow at DC even when the authored
+                // rate and the final AC slope are finite. Read the rate
+                // from its original site in that case. A real parameter
+                // may be overridden after generation in either direction.
+                let mut readbacks = std::borrow::Cow::Borrowed(output_roots.as_slice());
+                let function = &unrecovered.function;
+                for value in &function.values {
+                    let CfgValueKind::Binary {
+                        op: CfgBinaryOp::Div,
+                        left,
+                        mut right,
+                    } = value.kind
+                    else {
+                        continue;
+                    };
+                    if !values_reaching_ddt[usize::from(left)] {
+                        continue;
+                    }
+                    while let CfgValueKind::Unary {
+                        op: CfgUnaryOp::Neg,
+                        input,
+                    } = function.value(right).kind
+                    {
+                        right = input;
+                    }
+                    let may_overflow = match function.value(right).kind {
+                        CfgValueKind::RealConstant(r) => r != 0.0 && r.recip().is_infinite(),
+                        CfgValueKind::Parameter(id) => {
+                            artifact.mir.parameters[usize::from(id)].value_type
+                                == CanonicalValueType::Real
+                        }
+                        _ => false,
+                    };
+                    if may_overflow {
+                        readbacks.to_mut().push(left);
+                    }
+                }
                 crate::canonical_ir::charge::per_site_derivative_operators(
                     artifact,
                     unrecovered,
                     carried,
-                    &output_roots,
+                    &readbacks,
                 )
             });
         drop(unrecovered);

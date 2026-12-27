@@ -2488,6 +2488,7 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
             false,
         ),
         ("I(p,n)<+a*ddt(b*ddt(V(p,n)))", 1e150, -1e-200, false),
+        ("I(p,n)<+ddt(V(p,n))/1e-310", 1e-300, 1e-300 / 1e-310, true),
         (
             "if(a>0) I(p,n)<+a*ddt(b*ddt(V(p,n)))",
             1e150,
@@ -2606,6 +2607,80 @@ assert!((actual-({expected:?}f64)).abs()<=1e-14*({expected:?}f64).abs(),"{{respo
         run_generated_main(&name, &state, &stamp, &noise, &body)
             .unwrap_or_else(|report| panic!("{statements}: {report}"));
     }
+}
+
+#[test]
+fn generated_tiny_divisor_preserves_the_authored_derivative_history() {
+    for default in ["2.0", "1e-310"] {
+        let source = format!(
+            "module rate(p,n); inout p,n; electrical p,n; parameter real r={default};
+            analog I(p,n)<+ddt(V(p,n))/r; endmodule"
+        );
+        let name = format!("divided rate {default}");
+        let (state, stamp, noise) = generated_parts(&source, &name);
+        let main = r#"
+for divisor in [None, Some(1e-310), Some(2.0)] {
+    let mut instance=device::state::Instance::new(&[0,1]);
+    if let Some(value)=divisor { instance.set_parameter("r",value).unwrap(); }
+    instance.finalize_parameters().unwrap();
+    runtime::set_dynamic_operators_enabled(false);
+    let w=1e-300_f64;
+    runtime::FREQUENCY_OMEGA.store(w.to_bits(), std::sync::atomic::Ordering::SeqCst);
+    let r=divisor.unwrap_or(DEFAULT);
+    for v in [0.0,0.5] {
+        let ctx=runtime::GeneratedEvalContext {voltages:&[v,0.0],temperature:300.15};
+        let mut dc=[0.;32];
+        instance.stamp(&ctx,&mut runtime::GeneratedStamper {sink:Some(&mut dc)});
+        assert!(dc.iter().all(|&x| x==0.0),"{dc:?}");
+        let mut response=[0.;6];
+        instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper {sink:Some(&mut response)});
+        assert!(!ctx.evaluation_failed());
+        assert!((response[0]/(w/r)-1.0).abs()<1e-14,"{r} {response:?}");
+        assert_eq!(response[3],0.0);
+    }
+    if r==2.0 {
+        runtime::set_dynamic_operators_enabled(true);
+        let be=runtime::GeneratedDdtCoefficients {
+            active:true, derivative_scale:4., previous_value_scale:4.,
+            older_value_scale:0., previous_derivative_scale:0.,
+        };
+        for (time,v,current,slope) in [(0.25,0.5,0.,0.),(0.5,1.,1.,2.)] {
+            instance.set_timepoint(time,0.25,be);
+            instance.begin_stateful_evaluation();
+            let ctx=runtime::GeneratedEvalContext {voltages:&[v,0.0],temperature:300.15};
+            let mut dc=[0.;32];
+            instance.stamp(&ctx,&mut runtime::GeneratedStamper {sink:Some(&mut dc)});
+            assert!(!ctx.evaluation_failed());
+            assert_eq!((dc[9],dc[12],dc[13]),(current,slope,-slope));
+            instance.validate_advance_state().unwrap();
+            instance.apply_validated_advance_state();
+        }
+    }
+}
+"#.replace("DEFAULT",default);
+        run_generated_main(&name, &state, &stamp, &noise, &main)
+            .unwrap_or_else(|report| panic!("{name}: {report}"));
+    }
+
+    // A non-finite input the model explicitly passes to ddt is still invalid.
+    let (state, stamp, noise) = generated_parts(
+        "module rate(p,n); inout p,n; electrical p,n; analog I(p,n)<+ddt(V(p,n)/1e-310); endmodule",
+        "nonfinite charge",
+    );
+    run_generated_main(
+        "nonfinite charge",
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+runtime::set_dynamic_operators_enabled(false);
+let ctx=runtime::GeneratedEvalContext {voltages:&[0.5,0.0],temperature:300.15};
+instance.stamp(&ctx,&mut runtime::GeneratedStamper::default());
+assert!(ctx.evaluation_failed());
+"#,
+    )
+    .unwrap_or_else(|report| panic!("nonfinite charge: {report}"));
 }
 
 #[test]
