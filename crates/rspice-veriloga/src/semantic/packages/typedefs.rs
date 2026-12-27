@@ -45,6 +45,7 @@ impl Unit {
         &self,
         scope: Scope<'_>,
         d: &Declarations,
+        labels: &mut SvEnumValues,
     ) -> Result<(), SemanticError> {
         let mut names = HashMap::new();
         for (name, span) in d
@@ -106,7 +107,7 @@ impl Unit {
             module.typedefs = d.typedefs.clone();
             module.localparams = parameters.finish();
             module.digital_routines = d.functions.clone();
-            crate::canonical_ir::digital_lower::validate_enums(&module)?;
+            labels.extend(crate::canonical_ir::digital_lower::validate_enums(&module)?);
         }
         Ok(())
     }
@@ -281,6 +282,8 @@ impl<'u> ModuleScope<'_, 'u> {
                 types.objects.insert(item.name.clone(), name.clone());
             }
         }
+        // Importing a type alone must retain even its unreferenced labels.
+        types.imported_enums = self.unit.enum_values.clone();
         Ok(Some(Arc::new(types)))
     }
 }

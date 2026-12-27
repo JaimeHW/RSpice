@@ -585,6 +585,7 @@ pub struct AnalyzedDigitalSignal {
     pub input_variable: bool,
     /// An authored SystemVerilog word whose traces carry signedness.
     pub sv_word: bool,
+    pub sv_layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
     /// Private latch address of an analog control on a computed digital value.
     pub event_expression: Option<(
         Box<Expression>,
@@ -1663,6 +1664,13 @@ impl SemanticAnalyzer {
         self.reject_variable_input_ports(module, &signals);
         self.push_implicit_port_nets(module, implicit_only, &mut signals, &mut seen);
         for signal in &mut signals {
+            if !self.sv_word_layouts.is_empty()
+                && !signal.synthetic
+                && let Some(types) = &self.sv_types
+                && let Some(key) = types.objects.get(&signal.name)
+            {
+                signal.sv_layout = self.sv_word_layouts.get(key).cloned();
+            }
             signal.sv_word = module.language == SourceLanguage::SystemVerilog
                 && signal.range.is_some()
                 && !signal.synthetic;
@@ -1869,6 +1877,7 @@ impl SemanticAnalyzer {
                 signals.push(AnalyzedDigitalSignal {
                     input_variable: false,
                     sv_word: false,
+                    sv_layout: None,
                     event_expression: None,
                     synthetic: false,
                     element_alias: None,
@@ -2370,6 +2379,7 @@ impl SemanticAnalyzer {
                 signals.push(AnalyzedDigitalSignal {
                     input_variable: false,
                     sv_word: false,
+                    sv_layout: None,
                     event_expression: None,
                     synthetic: false,
                     element_alias: None,
@@ -2517,6 +2527,7 @@ impl SemanticAnalyzer {
         signals.push(AnalyzedDigitalSignal {
             input_variable: class.is_variable() && self.input_variables.contains(&item.name),
             sv_word: false,
+            sv_layout: None,
             event_expression: None,
             synthetic: false,
             element_alias: None,

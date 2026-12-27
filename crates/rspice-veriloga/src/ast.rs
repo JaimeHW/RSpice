@@ -263,8 +263,23 @@ pub struct SvEnumMember {
     pub implicit: bool,
 }
 
+pub(crate) type SvEnumValues =
+    std::collections::HashMap<Span, Vec<rspice_veriloga_runtime::packed_word::PackedLabel>>;
+
+/// A specialized member before enum values have been evaluated.
+#[derive(Debug, Clone)]
+pub(crate) struct SvWaveField {
+    pub key: SmolStr,
+    pub parent: Option<u32>,
+    pub name: SmolStr,
+    pub offset: u32,
+    pub range: Option<(i64, i64)>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct SvTypes {
+    pub imported_enums: std::sync::Arc<SvEnumValues>,
+    pub packed_fields: std::collections::BTreeMap<SmolStr, Vec<SvWaveField>>,
     /// Enumerators actually visible here, including scoped spellings.
     pub enumerators: std::collections::BTreeMap<SmolStr, Span>,
     pub aliases: std::collections::BTreeMap<SmolStr, SvPackedType>,

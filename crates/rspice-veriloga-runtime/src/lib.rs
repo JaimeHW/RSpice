@@ -41,6 +41,7 @@ pub mod loop_abort;
 mod math;
 pub use math::PortableMath;
 mod noise_frequency;
+pub mod packed_word;
 mod periodic;
 pub mod polynomial;
 pub mod random;

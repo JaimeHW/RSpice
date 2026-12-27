@@ -46,8 +46,8 @@ pub(crate) fn resolve(source: &mut SourceFile) -> Result<(), SemanticError> {
     if !systemverilog {
         return Ok(());
     }
-    let unit = Unit::collect(source)?;
-    unit.check()?;
+    let mut unit = Unit::collect(source)?;
+    unit.enum_values = std::sync::Arc::new(unit.check()?);
     for item in &mut source.items {
         let (Item::Module(module) | Item::ConnectModule(module)) = item else {
             continue;
@@ -190,6 +190,7 @@ impl Declarations {
 
 /// Every package of the unit and its compilation-unit declarations.
 struct Unit {
+    enum_values: std::sync::Arc<SvEnumValues>,
     packages: BTreeMap<SmolStr, Declarations>,
     unit: Declarations,
 }
@@ -241,7 +242,11 @@ impl Unit {
                 _ => {}
             }
         }
-        Ok(Self { packages, unit })
+        Ok(Self {
+            enum_values: Default::default(),
+            packages,
+            unit,
+        })
     }
 
     fn declarations(&self, scope: Scope<'_>) -> &Declarations {
@@ -325,7 +330,8 @@ impl Unit {
 
     /// The imports, nettype aliases and parameters of every package and of
     /// the unit scope name what exists.
-    fn check(&self) -> Result<(), SemanticError> {
+    fn check(&self) -> Result<SvEnumValues, SemanticError> {
+        let mut labels = SvEnumValues::default();
         let scopes = self
             .packages
             .keys()
@@ -333,7 +339,7 @@ impl Unit {
             .chain(std::iter::once(Scope::Unit));
         for scope in scopes {
             let declarations = self.declarations(scope);
-            self.check_types(scope, declarations)?;
+            self.check_types(scope, declarations, &mut labels)?;
             for import in &declarations.imports {
                 let package = self.package(&import.package, import.span)?;
                 if Scope::Package(&import.package) == scope {
@@ -366,7 +372,7 @@ impl Unit {
                 self.nettype_data(scope, nettype, 0)?;
             }
         }
-        Ok(())
+        Ok(labels)
     }
 
     /// Follow `nettype`'s aliases, declared in `scope`, to its data, and

@@ -282,6 +282,8 @@ impl Shapes {
 
 mod access;
 mod patterns;
+mod waveform;
+pub(crate) use waveform::word_layouts;
 
 /// Called on the initial module and after every instance override. Keep the
 /// template's original ranges, patterns and source paths for the next one.
@@ -322,6 +324,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         }
     }
     types.aliases.append(&mut field_types);
+    waveform::capture_fields(types, &layouts);
     let mut rows = HashMap::new();
     for parameter in module.parameters.iter_mut().chain(&mut module.localparams) {
         let Some(target) = parameter.sv_type.take() else {

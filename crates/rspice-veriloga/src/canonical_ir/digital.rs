@@ -662,6 +662,9 @@ pub struct DigitalSignal {
     /// Older plans and other languages leave waveform coding unspecified.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sv_word: bool,
+    /// Optional member slices and enum labels, shared by declarations of one type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sv_layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
     /// A named event's storage (IEEE 1364-2005 section 9.7.3): a one-bit
     /// variable each trigger toggles, which a value change dump declares as an
     /// `event` (section 18.2.3.8) and writes as `1` at each step it fires.

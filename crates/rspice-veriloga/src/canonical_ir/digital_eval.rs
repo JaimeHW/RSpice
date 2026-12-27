@@ -4380,6 +4380,7 @@ mod tests {
                 procedurally_assignable: true,
                 input_variable: false,
                 sv_word: false,
+                sv_layout: None,
                 event: false,
                 span: SourceSpanRef {
                     source_file_id: 0,

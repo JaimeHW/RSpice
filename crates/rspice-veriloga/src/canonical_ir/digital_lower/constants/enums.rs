@@ -4,9 +4,10 @@ use super::*;
 use crate::ast::{DigitalExpr, Module, SvTypedef};
 use crate::error::{SemanticError, SemanticErrorKind};
 
-pub(crate) fn validate_enums(module: &Module) -> Result<(), SemanticError> {
+pub(crate) fn validate_enums(module: &Module) -> Result<crate::ast::SvEnumValues, SemanticError> {
+    let mut labels = crate::ast::SvEnumValues::default();
     if !module.typedefs.iter().any(|ty| ty.enumeration().is_some()) {
-        return Ok(());
+        return Ok(labels);
     }
     let source = DigitalConstants::from_module(module);
     let defs = definitions(&source);
@@ -14,6 +15,7 @@ pub(crate) fn validate_enums(module: &Module) -> Result<(), SemanticError> {
     let mut finished = HashSet::new();
     for enumeration in module.typedefs.iter().filter_map(SvTypedef::enumeration) {
         let mut used = HashMap::new();
+        let mut members = Vec::with_capacity(enumeration.members.len());
         let mut previous: Option<FourStateValue> = None;
         for member in &enumeration.members {
             let name = member.name.as_str();
@@ -104,8 +106,13 @@ pub(crate) fn validate_enums(module: &Module) -> Result<(), SemanticError> {
             if let Some(first) = used.insert(key, name) {
                 return Err(fail(format!("duplicates the value of `{first}`")));
             }
+            members.push(rspice_veriloga_runtime::packed_word::PackedLabel {
+                name: name.to_owned(),
+                bits: (0..width).rev().map(|i| value.bit(i).as_char()).collect(),
+            });
             previous = Some(value);
         }
+        labels.insert(enumeration.span, members);
     }
-    Ok(())
+    Ok(labels)
 }

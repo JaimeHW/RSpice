@@ -290,6 +290,7 @@ impl ProcessLowerer<'_> {
                 procedurally_assignable: true,
                 input_variable: false,
                 sv_word: false,
+                sv_layout: None,
                 event: false,
                 span: declaration.span.into(),
                 origin: None,

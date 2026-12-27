@@ -430,6 +430,12 @@ impl CanonicalDigitalPlan {
             if signal.sv_word && (signal.kind.is_real() || signal.bounds.is_none()) {
                 return Err(error("a SystemVerilog word requires a packed range"));
             }
+            if let Some(layout) = &signal.sv_layout {
+                if signal.kind.is_real() || signal.event || (!signal.sv_word && signal.width != 1) {
+                    return Err(error("incompatible packed waveform metadata"));
+                }
+                layout.validate(signal.width).map_err(error)?;
+            }
             if signal.input_variable
                 && (!signal.procedurally_assignable
                     || signal.event

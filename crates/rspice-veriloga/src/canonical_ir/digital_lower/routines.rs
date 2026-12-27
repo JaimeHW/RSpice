@@ -528,6 +528,7 @@ fn static_signal(
         procedurally_assignable: true,
         input_variable: false,
         sv_word: false,
+        sv_layout: None,
         event: false,
         span: span.into(),
         origin: None,

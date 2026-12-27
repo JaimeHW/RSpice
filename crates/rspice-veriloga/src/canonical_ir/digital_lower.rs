@@ -2965,6 +2965,7 @@ fn lower_signal(
         procedurally_assignable: signal.class.is_variable(),
         input_variable: signal.input_variable,
         sv_word: signal.sv_word,
+        sv_layout: signal.sv_layout.clone(),
         event: matches!(
             signal.class,
             crate::semantic::DigitalSignalClass::Variable(crate::ast::DigitalVariableKind::Event)

@@ -1,6 +1,74 @@
 use super::*;
 
 #[test]
+fn waveform_layout_tracks_specialized_nested_ranges_and_unreferenced_enum_labels() {
+    use rspice_veriloga_runtime::packed_word::PackedKind;
+    let source = r#"package fsm;
+        typedef enum logic [2:0] {IDLE=1, ACTIVE, ERROR=3'b1xz} state_t;
+    endpackage
+    module leaf #(parameter W=4)();
+        import fsm::state_t;
+        typedef struct packed {
+            state_t current;
+            logic signed [1:W] delta;
+            state_t next;
+        } parts_t;
+        typedef union packed { parts_t fields; logic [W+5:0] raw; } payload_t;
+        payload_t data;
+        state_t state;
+        logic [W+5:0] copy;
+        initial begin data.raw='1; copy=data; end
+    endmodule
+    module m; leaf #(.W(65)) u(); endmodule"#;
+    let compiler = VerilogACompiler::new(CompilerOptions {
+        enable_ams: true,
+        ..Default::default()
+    });
+    let plan = compiler
+        .prepare_testbench_roots(&[("m.sv".into(), source.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap()
+        .digital;
+    let signal = |name: &str| plan.signals.iter().find(|s| s.name == name).unwrap();
+    let data = signal("u.data");
+    assert_eq!(data.width, 71);
+    let layout = data.sv_layout.as_ref().unwrap();
+    assert_eq!(layout.kind, PackedKind::Union);
+    assert_eq!(layout.fields.len(), 5);
+    let fields = &layout.fields;
+    assert_eq!(fields[0].kind, PackedKind::Struct);
+    assert_eq!(fields[1].parent, Some(0));
+    assert_eq!(fields[1].offset, 68);
+    assert_eq!(fields[1].kind, PackedKind::Enumeration(0));
+    assert_eq!(fields[2].name, "delta");
+    assert_eq!(fields[2].range, Some((1, 65)));
+    assert_eq!(fields[2].offset, 3);
+    assert!(fields[2].signed);
+    assert_eq!(fields[3].kind, PackedKind::Enumeration(0));
+    assert_eq!(fields[3].offset, 0);
+    assert_eq!(fields[4].parent, None);
+    assert_eq!(fields[4].range, Some((70, 0)));
+    assert_eq!(fields[4].offset, 0);
+    assert_eq!(layout.enumerations.len(), 1);
+    let labels = &layout.enumerations[0];
+    assert_eq!(labels.len(), 3);
+    assert_eq!(labels[1].bits, "010");
+    assert_eq!(labels[2].name, "ERROR");
+    assert_eq!(labels[2].bits, "1xz");
+    let state = signal("u.state").sv_layout.as_ref().unwrap();
+    assert_eq!(state.kind, PackedKind::Enumeration(0));
+    assert_eq!(state.enumerations, layout.enumerations);
+    assert!(signal("u.copy").sv_layout.is_none());
+    assert!(layout.validate(71).is_ok());
+    let mut invalid = (**layout).clone();
+    invalid.fields[2].offset = 0;
+    assert!(invalid.validate(71).is_err());
+    let mut invalid = (**layout).clone();
+    invalid.enumerations[0][1].bits = "1010".into();
+    assert!(invalid.validate(71).is_err());
+}
+
+#[test]
 fn struct_patterns_size_each_field_and_keep_the_whole_vector_four_state() {
     let source = r#"module m;
     typedef struct packed {
