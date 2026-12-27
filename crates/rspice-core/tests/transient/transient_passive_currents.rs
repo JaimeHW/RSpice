@@ -1189,6 +1189,23 @@ c1 y 0 1p
 }
 
 #[test]
+fn mixed_impulse_reports_the_incoming_capacitor_current() {
+    let deck = Netlist::parse(
+        "event on source plate\nV1 in 0 PWL(0 1 5n 2 5n 0 10n 1)\n\
+         R1 in x 1G\nC1 x 0 1\nC0 in 0 1p\nD1 in 0 DM\n.model DM D(is=1e-30 n=2)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+    let lead = result.try_branch_current_waveform_named("R1").unwrap();
+    let plate = result.try_branch_current_waveform_named("C1").unwrap();
+    let edge = result.time.iter().position(|&t| t == 5e-9).unwrap();
+    assert!(lead[edge] > 9e-10 && lead[edge + 1] < -9e-10);
+    for (i, &t) in result.time.iter().enumerate() {
+        assert!((lead[i] - plate[i]).abs() < 1e-18, "t={t}: {}", plate[i]);
+    }
+}
+
+#[test]
 fn capacitor_recovery_uses_only_rows_with_known_currents() {
     // The first capacitor has only a resistor at x. The second holds a
     // constant bias where the diode already carries the resistor current.

@@ -31,6 +31,8 @@ pub(super) struct LeftLimitStep<'a> {
     pub circuit: &'a crate::circuit::CircuitData,
     pub matrix: &'a mut crate::solver::StaticMatrix,
     pub incoming: &'a [Value],
+    /// Sources and linear terms on the incoming side only.
+    pub capacitor_load: Option<&'a NetworkLoad>,
     pub time: Value,
     pub dt: Value,
     pub coefficients: &'a CompanionCoefficients,
@@ -107,6 +109,11 @@ impl Engine {
                 },
             }),
         )?;
+        // Recover on the copy. Its other device histories were accepted
+        // independently, without borrowing any live nonlinear state.
+        if let Some(load) = step.capacitor_load {
+            load.recover_capacitor_currents(&mut circuit, &solution);
+        }
         Ok(LeftLimitRow {
             circuit: Box::new(circuit),
             solution,
