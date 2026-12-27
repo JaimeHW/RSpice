@@ -1018,7 +1018,12 @@ fn settle_lanes(
                 })
             });
             named(host, sampled)?;
-            let settled = host.settle_analog_bridges_in(solution, pass);
+            let settled = host.settle_analog_bridges_with_abort_in(
+                solution,
+                pass,
+                abort,
+                participant.as_deref(),
+            );
             moved |= named(host, settled)?;
             if let Some((lower, at)) = host.landed_converter_time() {
                 landing = Some((lower, landing.map_or(at, |(_, previous)| previous.max(at))));

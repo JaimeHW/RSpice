@@ -154,15 +154,22 @@ fn loaded_pwl_file(
 /// The inline PWL table a source plays, under any wrapper that keeps its
 /// transient behavior.
 pub(crate) fn inline_pwl_points(spec: &crate::netlist::SourceSpec) -> Option<&[(Value, Value)]> {
+    let crate::netlist::SourceSpec::Pwl { points, .. } = inline_pwl(spec)? else {
+        return None;
+    };
+    Some(points)
+}
+
+fn inline_pwl(spec: &crate::netlist::SourceSpec) -> Option<&crate::netlist::SourceSpec> {
     use crate::netlist::SourceSpec;
     match spec {
-        SourceSpec::Pwl { points, .. } => Some(points),
+        SourceSpec::Pwl { .. } => Some(spec),
         SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
-            inline_pwl_points(inner)
+            inline_pwl(inner)
         }
         SourceSpec::DcTransient { transient, .. }
         | SourceSpec::AcTransient { transient, .. }
-        | SourceSpec::DcAcTransient { transient, .. } => inline_pwl_points(transient),
+        | SourceSpec::DcAcTransient { transient, .. } => inline_pwl(transient),
         _ => None,
     }
 }
@@ -758,6 +765,26 @@ macro_rules! shared_source_methods {
 }
 
 impl VoltageSources {
+    /// Endpoints of the affine segment containing a proposed crossing.
+    /// At a knot or a repeated boundary the trial samples stay authoritative.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn pwl_interval(&self, source: usize, at: Value) -> Option<[(Value, Value); 2]> {
+        let crate::netlist::SourceSpec::Pwl { points, delay, .. } =
+            inline_pwl(self.source_specs.get(source)?.as_ref()?)?
+        else {
+            return None;
+        };
+        if at <= *delay || !self.pwl_records.get(source)?.sorted {
+            return None;
+        }
+        let i = pwl_segment(points, at - delay, true)?;
+        let (t0, v0) = points[i];
+        let (t1, v1) = points[i + 1];
+        let offset = self.steady_offsets.get(source).copied().unwrap_or_default();
+        (t0 + delay < at && at < t1 + delay)
+            .then_some([(t0 + delay, v0 + offset), (t1 + delay, v1 + offset)])
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

@@ -183,7 +183,7 @@ use rspice_veriloga::vm::IntegrationCoefficients;
 use rspice_veriloga::{CompilerOptions, VerilogACompiler};
 
 use super::DigitalRunError;
-use super::host::DigitalHost;
+use super::host::{DigitalActiveParticipant, DigitalHost};
 use crate::xspice::event_scheduler::{Instant, SchedulerError, SchedulerLimits, TimeResolution};
 use crate::xspice::models::OFFICIAL_BRIDGE_TIMING_MIN;
 use crate::xspice::settle_cost;
@@ -4776,7 +4776,7 @@ impl MixedSignalHost {
         pass: &mut SolutionPass,
     ) -> Result<bool, MixedSignalError> {
         let abort = &crate::abort_signal::NoAbort;
-        self.settle_analog_bridges_with_abort_in(circuit_voltages, pass, abort)
+        self.settle_analog_bridges_with_abort_in(circuit_voltages, pass, abort, None)
     }
 
     /// Settle a candidate with cooperative cancellation during interpolated
@@ -4787,14 +4787,15 @@ impl MixedSignalHost {
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<bool, MixedSignalError> {
         let pass = &mut SolutionPass::default();
-        self.settle_analog_bridges_with_abort_in(circuit_voltages, pass, abort)
+        self.settle_analog_bridges_with_abort_in(circuit_voltages, pass, abort, None)
     }
 
-    fn settle_analog_bridges_with_abort_in(
+    pub(crate) fn settle_analog_bridges_with_abort_in(
         &mut self,
         circuit_voltages: &[f64],
         pass: &mut SolutionPass,
         abort: &dyn crate::abort_signal::AbortSignal,
+        participant: Option<&dyn DigitalActiveParticipant>,
     ) -> Result<bool, MixedSignalError> {
         if let Some(mut standalone) = self.standalone.take() {
             let settled = standalone.settle(self, circuit_voltages, abort);
@@ -4832,6 +4833,7 @@ impl MixedSignalHost {
             time_seconds,
             timestep_seconds,
             circuit_voltages,
+            participant,
         );
         self.scratch = scratch;
         settled
@@ -4846,6 +4848,7 @@ impl MixedSignalHost {
         time_seconds: f64,
         timestep_seconds: f64,
         circuit_voltages: &[f64],
+        participant: Option<&dyn DigitalActiveParticipant>,
     ) -> Result<bool, MixedSignalError> {
         fill_analog_probes(&self.analog_probes, circuit_voltages, &mut scratch.probes);
         let start = self.trial.as_ref().is_some_and(|trial| trial.start_digital);
@@ -4967,7 +4970,7 @@ impl MixedSignalHost {
                         voltage,
                         threshold,
                     ));
-            let crossing = if carried {
+            let mut crossing = if carried {
                 time_seconds
             } else {
                 threshold_crossing_time(
@@ -4979,6 +4982,25 @@ impl MixedSignalHost {
                     threshold,
                 )
             };
+            // Re-interpolating two rounded samples can move a simultaneous
+            // arrival across an HDL half-tick. A directly imposed ramp gives
+            // its original endpoints. Only correct roundoff, never a jump or
+            // an independently resolved root.
+            let (instance, port, element) = &bridge.converter_input;
+            if !carried
+                && let Some([(t0, v0), (t1, v1)]) = participant
+                    .and_then(|p| p.analog_threshold_segment(*instance, port, *element, crossing))
+                && threshold > v0.min(v1)
+                && threshold < v0.max(v1)
+                && (v1 > v0) == (voltage > self.state.accepted_adc_voltages[index])
+            {
+                let exact = threshold_crossing_time(t1, t0, t1 - t0, v0, v1, threshold);
+                if (self.state.accepted_time..=time_seconds).contains(&exact)
+                    && (exact - crossing).abs() <= endpoint_root_window(crossing, exact, 0.0)
+                {
+                    crossing = exact;
+                }
+            }
             // Kept across the rollback that lands the root, for the
             // landing to decide by; see `CandidateLedger`. Only a
             // crossing the root will land on is kept: one inside the

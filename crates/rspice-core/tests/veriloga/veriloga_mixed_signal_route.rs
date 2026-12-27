@@ -6193,6 +6193,11 @@ endmodule
     // is 125 ps shorter. Both decisions reach the off-grid bus at
     // 10.162375 ns. Delaying the second by another 125 fs exposes 01.
     let adc = "AF [fast] [lsb] adcf\n.model adcf adc_bridge(in_low=1 in_high=1 rise_delay=162p)";
+    // A smaller offset puts both delayed crossings exactly halfway
+    // between ticks 10037 and 10038, where rounding the samples twice
+    // can assign the bits to different ticks.
+    let half =
+        "AF [fast] [lsb] adcf\n.model adcf adc_bridge(in_low=1 in_high=1 rise_delay=37.125p)";
     // A buffer output queued a few ulps earlier is an independent edge.
     let gate = "AF [fast] [src] adcs\nAB src lsb buf\n\
                 .model buf d_buffer(rise_delay=124.999999999995p fall_delay=125p)";
@@ -6200,6 +6205,8 @@ endmodule
         ("0.875 20.25075n 1.125", adc, false),
         ("0.984375 20.25075n 1.015625", adc, false),
         ("0.875 20.251n 1.125", adc, true),
+        ("0.875 20.001n 1.125", half, false),
+        ("0.875 20.00125n 1.125", half, true),
         ("0 20.25075n 2", gate, true),
     ] {
         let deck = format!(

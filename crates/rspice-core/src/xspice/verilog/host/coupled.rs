@@ -80,6 +80,18 @@ pub trait DigitalActiveParticipant {
         None
     }
 
+    /// Exact affine input segment, when a voltage source directly imposes
+    /// this converter's crossing function. Other inputs use their samples.
+    fn analog_threshold_segment(
+        &self,
+        _instance: usize,
+        _port: &str,
+        _element: usize,
+        _at: f64,
+    ) -> Option<[(f64, f64); 2]> {
+        None
+    }
+
     /// Hand a deferred converter the crossing the root located on the
     /// `threshold`-th threshold of `port[element]`, before it is evaluated at
     /// this candidate: its instant, the decision on its far side and the

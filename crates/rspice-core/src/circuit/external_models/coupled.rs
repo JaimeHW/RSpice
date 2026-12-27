@@ -18,6 +18,8 @@ use std::collections::{BTreeSet, VecDeque};
 /// HDL bit groups and real signals. Driver indices match XspiceInstance::schedule_events.
 #[derive(Clone, Debug)]
 pub(crate) struct XspiceDigitalBindings {
+    /// Index by terminal pair so crossing refinement never scans the circuit.
+    pwl_sources: BTreeMap<(NodeId, NodeId), usize>,
     by_node: BTreeMap<NodeId, usize>,
     by_net: BTreeMap<usize, NodeId>,
     drivers: BTreeMap<EventTarget, ExternalBitDriverId>,
@@ -134,6 +136,7 @@ impl XspiceDigitalBindings {
             return Ok(bits);
         }
         let mut result = bits.unwrap_or_else(|| Self {
+            pwl_sources: BTreeMap::new(),
             by_node: BTreeMap::new(),
             by_net: BTreeMap::new(),
             drivers: BTreeMap::new(),
@@ -294,7 +297,18 @@ impl XspiceDigitalBindings {
                     .push(id);
             }
         }
+        let sources = &circuit.voltage_sources;
+        let pwl_sources = sources
+            .source_specs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, spec)| {
+                crate::circuit::inline_pwl_points(spec.as_ref()?)?;
+                Some(((sources.node_pos[i], sources.node_neg[i]), i))
+            })
+            .collect();
         Ok(Some(Self {
+            pwl_sources,
             by_node,
             by_net,
             inout_observers,
@@ -581,6 +595,41 @@ impl DigitalActiveParticipant for XspiceDigitalParticipant<'_> {
             .xspice_instances
             .get(instance)?
             .analog_threshold_sample(port, element, threshold)
+    }
+
+    fn analog_threshold_segment(
+        &self,
+        instance: usize,
+        port: &str,
+        element: usize,
+        at: f64,
+    ) -> Option<[(f64, f64); 2]> {
+        use crate::xspice::PortConnection;
+        let adc = self.circuit.xspice_instances.get(instance)?;
+        if adc.model_name() != "adc_bridge" {
+            return None;
+        }
+        let (p, n) = match adc.connection(port)? {
+            PortConnection::Analog(node) => (*node, 0),
+            PortConnection::Differential(p, n) => (*p, *n),
+            PortConnection::AnalogVector(nodes) => (*nodes.get(element)?, 0),
+            PortConnection::TypedAnalogVector(inputs) => {
+                inputs.get(element)?.voltage_control_nodes()?
+            }
+            _ => return None,
+        };
+        let sources = &self.bindings.pwl_sources;
+        if let Some(&i) = sources.get(&(p, n)) {
+            self.circuit.voltage_sources.pwl_interval(i, at)
+        } else {
+            let i = *sources.get(&(n, p))?;
+            Some(
+                self.circuit
+                    .voltage_sources
+                    .pwl_interval(i, at)?
+                    .map(|(t, v)| (t, -v)),
+            )
+        }
     }
 
     fn locate_analog_crossing(
