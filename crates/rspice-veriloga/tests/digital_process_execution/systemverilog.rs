@@ -14,7 +14,19 @@ fn fixture(body: &str) -> Harness {
             None,
         )
         .unwrap();
-    Harness::from_plan(unit.compile(Some("dut")).unwrap().digital)
+    use rspice_veriloga::canonical_ir::digital::DigitalInitialValue;
+    let mut h = Harness::from_plan(unit.compile(Some("dut")).unwrap().digital);
+    for (i, signal) in h.plan.signals.iter().enumerate() {
+        match &signal.initial_value {
+            Some(DigitalInitialValue::FourState(value)) => h.store.values[i] = value.clone(),
+            Some(DigitalInitialValue::Real(value)) => h.store.reals[i] = *value,
+            None if signal.kind.is_two_state() => {
+                h.store.values[i] = FourStateValue::from_u64(signal.width, 0)
+            }
+            None => {}
+        }
+    }
+    h
 }
 
 fn event(stop: &DigitalSuspension) -> &[DigitalSensitivityTerm] {
@@ -485,4 +497,146 @@ fn bits_rejects_unknown_objects_and_invalid_widths_even_in_unevaluated_operands(
             .and_then(|unit| unit.compile(Some("dut")));
         assert!(result.is_err(), "accepted `$bits({value})`");
     }
+}
+
+#[test]
+fn automatic_formals_locals_and_results_convert_at_each_boundary() {
+    let mut h = fixture(
+        "logic [3:0] source, arg, local_result, result, nested, invalid; logic once, twice;
+         function automatic bit [3:0] sanitize(input bit [3:0] x, input logic [3:0] y);
+             bit [3:0] scratch;
+             begin
+                 arg=x;
+                 scratch=y;
+                 local_result=scratch;
+                 sanitize=y|4'b0001;
+             end
+         endfunction
+         function automatic bit fresh;
+             bit flag;
+             begin fresh=flag; flag=1; end
+         endfunction
+         initial begin
+             source=4'b1xz0;
+             result=sanitize(source,4'bx1z0);
+             once=fresh(); twice=fresh();
+             begin
+                 bit [3:0] tmp;
+                 invalid=tmp;
+                 tmp=source; nested=tmp;
+             end
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("source"), "1xz0");
+    assert_eq!(h.get("arg"), "1000");
+    assert_eq!(h.get("local_result"), "0100");
+    assert_eq!(h.get("result"), "0101");
+    assert_eq!(h.get("nested"), "1000");
+    assert_eq!(h.get("invalid"), "0000");
+    assert_eq!(h.get("once"), "0");
+    assert_eq!(h.get("twice"), "0");
+}
+
+#[test]
+fn automatic_two_state_task_survives_checkpoint_and_rejects_a_corrupt_slot() {
+    let mut h = fixture(
+        "logic [3:0] src, q, seen, empty_slot, invalid_element;
+         task automatic hold(input bit [3:0] a, output bit [3:0] b);
+             bit [3:0] mem [2];
+             integer bad;
+             begin
+                 empty_slot=b;
+                 mem[1]=4'bz1x1;
+                 bad=2;
+                 invalid_element=mem[bad];
+                 seen=a;
+                 #2;
+                 b=mem[1] | 4'b10x0;
+             end
+         endtask
+         initial begin src=4'bx1z1; hold(src,q); end",
+    );
+    let suspended = expect_suspended(h.run());
+    assert_eq!(h.get("src"), "x1z1");
+    assert_eq!(h.get("seen"), "0101");
+    assert_eq!(h.get("empty_slot"), "0000");
+    assert_eq!(h.get("invalid_element"), "0000");
+    let image = DigitalResumeCheckpoint::capture(suspended.resume_state());
+    let mut encoded = serde_json::to_value(&image).unwrap();
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    let restored = reader
+        .restore_thread_resume(&serde_json::from_value(encoded.clone()).unwrap(), false)
+        .unwrap();
+    let plane = encoded.pointer_mut("/slots/0/FourState/bval").unwrap();
+    *plane = serde_json::json!([1]);
+    assert!(
+        reader
+            .restore_thread_resume(&serde_json::from_value(encoded).unwrap(), false)
+            .is_err()
+    );
+    expect_finished(h.resume(0, &restored));
+    assert_eq!(h.get("q"), "1101");
+    let routine = &mut h.plan.routines[0];
+    routine.two_state_slots.pop();
+    assert!(h.plan.validate().is_err());
+}
+
+#[test]
+fn static_integral_function_and_constant_call_use_the_declared_types() {
+    let mut h = fixture(
+        "logic [63:0] r, c, unsigned_result;
+         function longint extend(input byte x);
+             extend=x;
+         endfunction
+         function int unsigned u(input logic [3:0] x);
+             u={28'hfffffff,x};
+         endfunction
+         localparam longint K=extend(8'b1x0z0011);
+         initial begin
+             c=K;
+             r=extend(8'b1x0z0011);
+             unsigned_result=u(4'b1xz0);
+         end",
+    );
+    expect_finished(h.run());
+    let negative = format!("{}10000011", "1".repeat(56));
+    assert_eq!(h.get("c"), negative);
+    assert_eq!(h.get("r"), negative);
+    assert_eq!(
+        h.get("unsigned_result"),
+        format!("{}{}1000", "0".repeat(32), "1".repeat(28))
+    );
+}
+
+#[test]
+fn automatic_initializers_run_in_source_order_after_argument_copy() {
+    let mut h = fixture(
+        "logic [15:0] a,b;
+         function automatic int plus(input int value);
+             int next=value+1;
+             bit [15:0] combined=next<<1;
+             plus=combined;
+         endfunction
+         initial begin a=plus(7); b=plus(12); end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("a"), format!("{:016b}", 16));
+    assert_eq!(h.get("b"), format!("{:016b}", 26));
+}
+
+#[test]
+fn typed_static_locals_keep_values_and_constant_initializers_across_calls() {
+    let mut h = fixture(
+        "logic [3:0] a, b;
+         function bit [3:0] count;
+             bit [3:0] n=4'b10xz;
+             begin n=n+1; count=n; end
+         endfunction
+         initial begin a=count(); b=count(); end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("a"), "1001");
+    assert_eq!(h.get("b"), "1010");
 }
