@@ -2391,6 +2391,47 @@ pub(super) fn reject_deferred_native_mos_model_params(
     Ok(())
 }
 
+/// Convert the SI concentration spellings accepted by the Berkeley model
+/// readers to their internal cm^-3 units. Apply each parser's threshold to
+/// individual coefficients before size binning, never to a combined value.
+pub(super) fn normalize_bsim_doping(
+    params: &mut HashMap<String, f64>,
+    level: i32,
+    dialect: SpiceDialect,
+) {
+    if dialect == SpiceDialect::Xyce {
+        return;
+    }
+    let mut convert = |names: &[&str], threshold| {
+        for &name in names {
+            if let Some(value) = params.get_mut(name)
+                && *value > threshold
+            {
+                *value *= 1e-6;
+            }
+        }
+    };
+    match level {
+        7 | 8 | 49 => {
+            convert(&["NCH", "LNCH", "WNCH", "PNCH"], 1e20);
+            // b3mpar.c uses a distinct cutoff for the unbinned gate term.
+            convert(&["NGATE"], 1.000001e24);
+            convert(&["LNGATE", "WNGATE", "PNGATE"], 1e23);
+        }
+        14 | 54 => {
+            convert(&["NDEP", "LNDEP", "WNDEP", "PNDEP"], 1e20);
+            convert(&["NSD", "LNSD", "WNSD", "PNSD"], 1e23);
+            convert(&["NGATE", "LNGATE", "WNGATE", "PNGATE"], 1e23);
+        }
+        55..=57 => {
+            // BSIM3SOI DD/FD/PD leave their bin coefficients untouched.
+            convert(&["NCH"], 1e20);
+            convert(&["NGATE"], 1e23);
+        }
+        _ => {} // Xyce LEVEL=9/10 take the card literally.
+    }
+}
+
 pub(super) fn native_bsimsoi_model_params_upper_map(
     element_name: &str,
     model: &str,

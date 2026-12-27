@@ -2278,6 +2278,52 @@ fn mos1_transient_weak_inversion_charge_uses_the_continued_body_threshold() {
 }
 
 #[test]
+fn bsim_doping_concentrations_are_converted_before_binning() {
+    use rspice_core::engine::SpiceDialect;
+    let current = |dialect, level, doping| {
+        let (oxide, body) = match level {
+            54 => ("TOXE=8n", ""),
+            55..=57 => ("TOX=8n", "0"),
+            _ => ("TOX=8n", ""),
+        };
+        let net = Netlist::parse(&format!(
+            "* Doping units\n.options temp=87\nVd d 0 1\nVg g 0 1.1\nVb b 0 -.15\n\
+             M1 d g 0 b {body} mx W=10u L=1u\n\
+             .model mx NMOS(level={level} {oxide} VTH0=.45 {doping})\n.end"
+        ))
+        .unwrap();
+        Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
+            .run_dc_op(&net)
+            .unwrap()
+            .branch_current_named("Vd")
+            .unwrap()
+    };
+    for (level, cm, si) in [
+        (
+            49,
+            "NCH=2e17 LNCH=1e17 NGATE=2e19",
+            "NCH=2e23 LNCH=1e23 NGATE=2e25",
+        ),
+        (
+            54,
+            "NDEP=2e17 LNDEP=1e17 NSD=2e20 WNGATE=2e20",
+            "NDEP=2e23 LNDEP=1e23 NSD=2e26 WNGATE=2e26",
+        ),
+        (56, "NCH=3e17 NGATE=2e19", "NCH=3e23 NGATE=2e25"),
+    ] {
+        let expected = current(SpiceDialect::Ngspice, level, cm);
+        let measured = current(SpiceDialect::Ngspice, level, si);
+        assert!(
+            (measured - expected).abs() < 1e-8 * expected.abs(),
+            "{level}: {measured} vs {expected}"
+        );
+    }
+    // Xyce 7.10 takes the concentration literally. ngspice 46, LT and Q agree on the converted current.
+    assert!(current(SpiceDialect::Xyce, 54, "NDEP=3e23").abs() < 1e-9);
+    assert!((current(SpiceDialect::BestAvailable, 54, "NDEP=3e23") + 7.40466e-5).abs() < 1e-10);
+}
+
+#[test]
 fn xyce_bsim_temperature_is_local_to_each_instance() {
     use rspice_core::{NoAbort, engine::SpiceDialect};
     let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));

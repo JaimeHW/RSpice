@@ -9851,6 +9851,11 @@ impl Engine {
                             native_expr_params,
                             native_string_params,
                         )?;
+                        normalize_bsim_doping(
+                            &mut bsimsoi_params,
+                            level,
+                            self.config.spice_dialect,
+                        );
                         let temperature =
                             self.bsim_temperature(&element.name, level, instance_params)?;
                         if level == 10
@@ -9980,13 +9985,14 @@ impl Engine {
                     if (matches!(level, 8 | 49) || level9_is_bsim3 || level7_is_bsim3)
                         && let Some(params_map) = params_map.as_ref()
                     {
-                        let bsim3_params = native_bsim3_model_params_upper_map(
+                        let mut bsim3_params = native_bsim3_model_params_upper_map(
                             &element.name,
                             model,
                             params_map,
                             native_expr_params,
                             native_string_params,
                         )?;
+                        normalize_bsim_doping(&mut bsim3_params, level, self.config.spice_dialect);
                         let model_key = native_model_key.clone();
                         let tnom_default_k = crate::constants::celsius_to_kelvin(
                             netlist.options.tnom.unwrap_or(27.0),
@@ -10051,13 +10057,14 @@ impl Engine {
                     if matches!(level, 14 | 54)
                         && let Some(params_map) = params_map.as_ref()
                     {
-                        let bsim4_params = native_bsim4_model_params_upper_map(
+                        let mut bsim4_params = native_bsim4_model_params_upper_map(
                             &element.name,
                             model,
                             params_map,
                             native_expr_params,
                             native_string_params,
                         )?;
+                        normalize_bsim_doping(&mut bsim4_params, level, self.config.spice_dialect);
                         let model_key = native_model_key.clone();
                         let tnom_default_k = crate::constants::celsius_to_kelvin(
                             netlist.options.tnom.unwrap_or(27.0),
