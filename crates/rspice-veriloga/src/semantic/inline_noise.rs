@@ -145,13 +145,7 @@ impl SemanticAnalyzer {
                     continue;
                 }
                 let span = expr.span();
-                let name = loop {
-                    self.local_counter += 1;
-                    let name = SmolStr::from(format!("$rspice$noise$value${}", self.local_counter));
-                    if !self.block_local_canonical_name_is_taken(module, &name) {
-                        break name;
-                    }
-                };
+                let name = self.temporary_name("$rspice$noise$value$");
                 let index = module.variables.len();
                 self.register_function_temp(module, name.clone(), VarType::Real, span)?;
                 let read = Expression::Identifier(Identifier {

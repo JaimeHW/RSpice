@@ -165,8 +165,7 @@ impl SemanticAnalyzer {
         // stateful operators inside it.
         let mut input = call.args.remove(0);
         if realization.d != 0.0 || realization.c[1..].iter().any(|&gain| gain != 0.0) {
-            self.local_counter += 1;
-            let name: SmolStr = format!("$rspice$laplace${}", self.local_counter).into();
+            let name = self.temporary_name("$rspice$laplace$");
             self.register_function_temp(module, name.clone(), VarType::Real, span)?;
             self.analyze_assignment(&assign(name.clone(), input), module, sink)?;
             input = Expression::Identifier(Identifier { name, span });

@@ -34,7 +34,7 @@ struct Observer {
 fn slot(module: &mut AnalyzedModule) -> usize {
     let index = module.variables.len();
     module.variables.push(AnalyzedVariable {
-        name: format!("$rspice$monitor{index}").into(),
+        name: format!("$rspice$monitor {index}").into(),
         var_type: VarType::Real,
         value_type: ValueType::Real,
         is_state: false,
@@ -185,7 +185,7 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> usize {
-        let name = format!("$rspice$monitor_fd{}", module.variables.len());
+        let name = format!("$rspice$monitor_fd {}", module.variables.len());
         let index = self.ensure_task_variable(&name, 0.0, module, span);
         self.monitor_write(module, sink, index, value, span);
         index

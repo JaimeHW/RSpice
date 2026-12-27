@@ -1097,6 +1097,29 @@ mod derivative_domains {
     }
 
     #[test]
+    fn compiler_temporaries_leave_authored_state_independent() {
+        for body in [
+            "real __repeat_i1,__repeat_n1,t; integer n;
+             analog begin n=2; __repeat_i1=V(a); __repeat_n1=4; t=0;
+               repeat(n) t=t+V(a);
+               I(y)<+t+__repeat_i1+__repeat_n1; end",
+            "real __conditional1,t,d;
+             analog function real f; input r; output o; real r,o;
+               begin o=r; f=2*r; end endfunction
+             analog begin __conditional1=4+V(a); t=V(a)>0 ? f(V(a),d) : 0.0;
+               I(y)<+t+__conditional1; end",
+            r"real \$rspice$idt_start$4 ,t;
+              analog begin \$rspice$idt_start$4 =3*V(a);
+                t=idt(V(y),4,V(a)>1);
+                I(y)<+\$rspice$idt_start$4 +4; end",
+        ] {
+            let source = format!("module dut(a,y); inout a,y; electrical a,y; {body} endmodule");
+            let mut dev = DeviceFixture::compile_per_statement(&source).device("X", &[1, 2]);
+            check(&mut dev, 2., 10., 3., body);
+        }
+    }
+
+    #[test]
     fn expanded_function_temporaries_cannot_alias_escaped_identifiers() {
         for extra in ["", "I(a)<+absdelay(V(y),1e-6);"] {
             let source = format!(

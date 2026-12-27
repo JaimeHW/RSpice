@@ -250,8 +250,7 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         span: Span,
     ) -> CompileResult<SmolStr> {
-        self.local_counter += 1;
-        let name: SmolStr = format!("$rspice$loop_contribution${}", self.local_counter).into();
+        let name = self.temporary_name("$rspice$loop_contribution$");
         let var_index = module.variables.len();
         module.variables.push(AnalyzedVariable {
             name: name.clone(),

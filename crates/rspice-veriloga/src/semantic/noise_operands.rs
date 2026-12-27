@@ -84,8 +84,7 @@ impl SemanticAnalyzer {
             return Ok(());
         }
         let span = operand.span();
-        self.local_counter += 1;
-        let name: SmolStr = format!("$rspice$noise${}", self.local_counter).into();
+        let name = self.temporary_name("$rspice$noise$");
         self.register_function_temp(module, name.clone(), VarType::Real, span)?;
         let read = Expression::Identifier(Identifier {
             name: name.clone(),

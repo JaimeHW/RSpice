@@ -88,8 +88,7 @@ impl SemanticAnalyzer {
         // Capture every RHS before modifying any destination, including self
         // permutations and expressions with function output/inout effects.
         for expression in elements {
-            self.local_counter += 1;
-            let temp: SmolStr = format!("$rspice$array_value${}", self.local_counter).into();
+            let temp = self.temporary_name("$rspice$array_value$");
             self.register_function_temp(module, temp.clone(), var_type, *span)?;
             self.analyze_assignment(
                 &AssignmentStmt {

@@ -33,13 +33,7 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<Expression> {
         let span = call.span;
-        let name = loop {
-            self.local_counter += 1;
-            let name = SmolStr::from(format!("$rspice$ac_stim$value${}", self.local_counter));
-            if !self.block_local_canonical_name_is_taken(module, &name) {
-                break name;
-            }
-        };
+        let name = self.temporary_name("$rspice$ac_stim$value$");
         self.register_function_temp(module, name.clone(), VarType::Real, span)?;
         // Resolve the intrinsic once. Its operands still pass through normal
         // assignment lowering, including any side effects and active guard.

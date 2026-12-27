@@ -25,10 +25,10 @@
 use super::*;
 
 /// Compiler-owned variables of a resettable integral.
-const IDT_INITIAL: &str = "$rspice$idt_initial$";
-const IDT_RESET: &str = "$rspice$idt_reset$";
-const IDT_TOTAL: &str = "$rspice$idt_total$";
-const IDT_ORIGIN: &str = "$rspice$idt_start$";
+const IDT_INITIAL: &str = "$rspice$idt_initial$ ";
+const IDT_RESET: &str = "$rspice$idt_reset$ ";
+const IDT_TOTAL: &str = "$rspice$idt_total$ ";
+const IDT_ORIGIN: &str = "$rspice$idt_start$ ";
 
 fn temporary_id(name: &str, role: &str) -> Option<usize> {
     let (prefix, slot) = name.rsplit_once(role)?;

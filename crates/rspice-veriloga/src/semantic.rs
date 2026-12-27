@@ -3818,6 +3818,13 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Whitespace is outside both simple and escaped identifiers. Keep
+    /// temporaries private even in a scope with a matching source prefix.
+    fn temporary_name(&mut self, prefix: &str) -> SmolStr {
+        self.local_counter += 1;
+        format!("{prefix} {}", self.local_counter).into()
+    }
+
     fn register_function_temp(
         &mut self,
         module: &mut AnalyzedModule,
@@ -4572,27 +4579,25 @@ impl SemanticAnalyzer {
                 // at entry and on the sole back edge. Pure expressions keep
                 // their direct loop-header representation.
                 let mut retest = None;
-                let condition = if self
-                    .expression_contains_output_function_call(&while_stmt.condition)
-                {
-                    self.local_counter += 1;
-                    let name: SmolStr = format!("$rspice$while_test{}", self.local_counter).into();
-                    let span = while_stmt.condition.span();
-                    self.register_function_temp(module, name.clone(), VarType::Real, span)?;
-                    let update = AnalogStatement::Assignment(AssignmentStmt {
-                        target: LValue::Variable {
-                            name: name.clone(),
+                let condition =
+                    if self.expression_contains_output_function_call(&while_stmt.condition) {
+                        let name = self.temporary_name("$rspice$while_test");
+                        let span = while_stmt.condition.span();
+                        self.register_function_temp(module, name.clone(), VarType::Real, span)?;
+                        let update = AnalogStatement::Assignment(AssignmentStmt {
+                            target: LValue::Variable {
+                                name: name.clone(),
+                                span,
+                            },
+                            value: while_stmt.condition.clone(),
                             span,
-                        },
-                        value: while_stmt.condition.clone(),
-                        span,
-                    });
-                    let initial = self.analyze_statement(&update, module, sink);
-                    retest = Some(update);
-                    initial.map(|()| Expression::Identifier(Identifier { name, span }))
-                } else {
-                    self.lower_expression_with_side_effects(&while_stmt.condition, module, sink)
-                };
+                        });
+                        let initial = self.analyze_statement(&update, module, sink);
+                        retest = Some(update);
+                        initial.map(|()| Expression::Identifier(Identifier { name, span }))
+                    } else {
+                        self.lower_expression_with_side_effects(&while_stmt.condition, module, sink)
+                    };
                 let result =
                     condition.and_then(|condition| match self.eval_const_invariant(&condition) {
                         Some(0.0) => Ok(()), // statically dead loop
@@ -5416,7 +5421,7 @@ impl SemanticAnalyzer {
                         // step or restore an expired bound at acceptance.
                         if crate::analog_tasks::SIMULATOR_CONTROL_TASK_VARIABLES
                             .contains(&assignment.target.as_str())
-                            || assignment.target.starts_with("$rspice$conversion_")
+                            || assignment.target.starts_with("$rspice$conversion_ ")
                         {
                             continue;
                         }
@@ -5592,8 +5597,8 @@ impl SemanticAnalyzer {
         // Synthesize counter and count-snapshot variables (the LRM
         // evaluates the repeat count once, before iterating)
         self.local_counter += 1;
-        let idx_name: SmolStr = format!("__repeat_i{}", self.local_counter).into();
-        let cnt_name: SmolStr = format!("__repeat_n{}", self.local_counter).into();
+        let idx_name: SmolStr = format!("__repeat_i {}", self.local_counter).into();
+        let cnt_name: SmolStr = format!("__repeat_n {}", self.local_counter).into();
         let idx_index = module.variables.len();
         self.register_function_temp(module, idx_name.clone(), VarType::Real, span)?;
         let cnt_index = module.variables.len();
@@ -7513,9 +7518,7 @@ impl SemanticAnalyzer {
             // The write and its occurrence must use the same address, even
             // when the write changes an array value used by that address.
             if self.assignment_events.has_counter(&target_name) {
-                self.local_counter += 1;
-                let name: SmolStr =
-                    format!("$rspice$array_write_index${}", self.local_counter).into();
+                let name = self.temporary_name("$rspice$array_write_index$");
                 self.register_function_temp(module, name.clone(), VarType::Real, span)?;
                 self.analyze_assignment(
                     &AssignmentStmt {
@@ -8049,8 +8052,7 @@ impl SemanticAnalyzer {
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
         let span = arms[0].span;
-        self.local_counter += 1;
-        let taken: SmolStr = format!("__conditional{}", self.local_counter).into();
+        let taken = self.temporary_name("__conditional");
         self.register_function_temp(module, taken.clone(), VarType::Integer, span)?;
         let assign = |name: &SmolStr, value: Expression| {
             AnalogStatement::Assignment(AssignmentStmt {
@@ -8143,13 +8145,7 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<SmolStr> {
-        let name = loop {
-            self.local_counter += 1;
-            let name: SmolStr = format!("$rspice$conversion_{}", self.local_counter).into();
-            if !self.block_local_canonical_name_is_taken(module, &name) {
-                break name;
-            }
-        };
+        let name = self.temporary_name("$rspice$conversion_");
         self.register_function_temp(module, name.clone(), var_type, span)?;
         self.analyze_assignment(
             &AssignmentStmt {
@@ -8242,8 +8238,7 @@ impl SemanticAnalyzer {
             Expression::Conditional(conditional) => {
                 if self.expression_contains_output_function_call(expr) {
                     let value_type = self.infer_type(expr)?;
-                    self.local_counter += 1;
-                    let name: SmolStr = format!("__conditional{}", self.local_counter).into();
+                    let name = self.temporary_name("__conditional");
                     let var_type = if value_type == ValueType::Integer {
                         VarType::Integer
                     } else {
