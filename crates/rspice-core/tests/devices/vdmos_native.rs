@@ -2832,6 +2832,48 @@ fn vdmos_thermal_sources_use_the_instance_temperature() {
 }
 
 #[test]
+fn vdmos_flicker_uses_each_parallel_channels_current_except_in_ngspice() {
+    let flicker = |spice_dialect, devices| {
+        let net = Netlist::parse(&format!(
+            "VDMOS flicker\nVg g 0 2.7\nV1 a 0 5 AC 1\nRo d a 10\n{devices}\n\
+             .model mx VDMOS(VTO=2 KP=.5 RD=.5 RS=.2 LAMBDA=.01 KF=1e-18 AF=2)\n.end"
+        ))
+        .unwrap();
+        Engine::new(SimulationConfig {
+            spice_dialect,
+            ..Default::default()
+        })
+        .run_noise_named_with_input_source_and_abort(
+            &net,
+            "d",
+            None,
+            "V1",
+            &[1.0],
+            300.15,
+            &NoAbort,
+        )
+        .unwrap()[0]
+            .contributions
+            .iter()
+            .filter(|c| c.identity.mechanism.as_deref() == Some("FN"))
+            .map(|c| c.output_contribution)
+            .sum::<f64>()
+    };
+    for (dialect, factor) in [
+        (SpiceDialect::BestAvailable, 1.0),
+        // vdmosnoi.c uses total Id, giving M^(AF-1) times the PSD.
+        (SpiceDialect::Ngspice, 3.0),
+    ] {
+        let combined = flicker(dialect, "M1 d g 0 0 mx M=3");
+        let separate = flicker(dialect, "M1 d g 0 0 mx\nM2 d g 0 0 mx\nM3 d g 0 0 mx");
+        assert!(
+            (combined / separate - factor).abs() < 1e-6,
+            "{dialect:?}: {combined}/{separate}"
+        );
+    }
+}
+
+#[test]
 fn ngspice_vdmos_noise_matches_the_ngspice46_oracle() {
     let deck = "* vdmos noise\n\
                 vdd vdd 0 dc 12\n\

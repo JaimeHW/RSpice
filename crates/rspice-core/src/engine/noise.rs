@@ -281,7 +281,7 @@ impl Engine {
                     &vdmos.name,
                     "FN",
                 )),
-                1.0,
+                op.flicker_multiplicity,
             )?);
         }
         Ok(())
@@ -3241,9 +3241,10 @@ impl Engine {
         // 2/3·|gm| channel thermal noise and KF·|Id|^AF/(f·Cox²) flicker
         // across the channel, as ngspice's `vdmos/vdmosnoi.c` gives them.
         // A VDMOS card has no oxide, so ngspice fixes Cox at a 100 nm oxide
-        // (`vdmos/vdmosset.c:233`) and takes the drain current with its
-        // multiplicity. Xyce's VDMOS exports no noise; its LEVEL=18 card is
-        // the same resistors and channel, so it carries the same sources.
+        // (`vdmos/vdmosset.c:233`) and uses the combined drain current.
+        // LTspice and QSPICE sum independent channels instead, so the
+        // default evaluates M·|Id/M|^AF. Xyce's VDMOS exports no noise.
+        // Its LEVEL=18 card carries ngspice's resistor and channel sources.
         // The series gate resistor RG is thermal noise too: QSPICE and
         // LTspice both list it (`onoise_m1.rg`, `v(M1.rg)`, each 1.0177e-7
         // V/√Hz at the drain of an RG = 100 Ω common-source stage at 1 kHz).

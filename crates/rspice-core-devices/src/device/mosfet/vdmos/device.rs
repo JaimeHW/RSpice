@@ -54,6 +54,8 @@ pub struct VdmosNoiseOperatingPoint {
     pub transconductance: Value,
     /// Channel drain current at the bias, the multiplicity included.
     pub drain_current: Value,
+    /// Independent channels sharing the drain current for flicker noise.
+    pub flicker_multiplicity: Value,
 }
 
 /// A Xyce LEVEL=18 bulk junction as a branch: the bulk, the internal node
@@ -277,9 +279,9 @@ pub struct Vdmos {
     /// Xyce LEVEL=18's bulk-junction emission factor N2, which multiplies
     /// the junction voltage over Vt.
     xyce_bulk_n2: Value,
-    /// Xyce LEVEL=18's instance M, which scales its bulk junctions (and
-    /// their GMIN) but not D1.
-    xyce_parallel: Value,
+    /// Instance M. Xyce LEVEL=18 scales its bulk junctions and GMIN but not D1.
+    parallel: Value,
+    flicker_per_channel: bool,
     /// Surface potential `PHI`: Xyce LEVEL=18's body effect and QSPICE's
     /// threshold drift read it.
     pub phi: Value,
@@ -563,7 +565,8 @@ impl Vdmos {
             xyce_drift_param_a: 0.08,
             xyce_drift_param_b: 0.013,
             xyce_bulk_n2: 1.0,
-            xyce_parallel: 1.0,
+            parallel: 1.0,
+            flicker_per_channel: true,
             phi: 0.6,
             xyce_gammas: 0.5,
             xyce_gammal: 0.0,
@@ -756,6 +759,8 @@ impl Vdmos {
         // Only the declared LEVEL selects UCCM. A VDMOS card may also
         // carry unused process parameters from another simulator.
         self.xyce_level18 = is_xyce_level18;
+        self.flicker_per_channel =
+            !is_xyce_level18 && dialect == crate::config::SpiceDialect::BestAvailable;
         if is_xyce_level18 {
             // Xyce LEVEL=18 defaults differ from RSpice's generic VDMOS
             // defaults; honor the UCCM model-card baseline before overrides.
@@ -1346,9 +1351,7 @@ impl Vdmos {
             }
         }
 
-        if self.xyce_level18 {
-            self.xyce_parallel = multiplier;
-        }
+        self.parallel = multiplier;
         if multiplier > 0.0 {
             self.kp *= multiplier;
             self.cgs0 *= multiplier;
@@ -1619,7 +1622,7 @@ impl Vdmos {
     fn xyce_level18_bulk_junction(&self, v: Value) -> (Value, Value) {
         let vt = self.body_junction_thermal_voltage();
         let isat = self.xyce_level18_bulk_saturation_current();
-        let gmin = self.xyce_parallel * self.junction_gmin;
+        let gmin = self.parallel * self.junction_gmin;
         let n2 = self.xyce_bulk_n2;
         if v <= 0.0 {
             let conductance = isat * n2 / vt + gmin;
@@ -1979,6 +1982,11 @@ impl Vdmos {
             channel: (drain_prime, source_prime),
             transconductance,
             drain_current,
+            flicker_multiplicity: if self.flicker_per_channel {
+                self.parallel
+            } else {
+                1.0
+            },
         }
     }
 
