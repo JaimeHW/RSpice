@@ -1793,6 +1793,15 @@ fn lower_with_analog_variables(
 
     if diagnostics.is_empty() {
         let mut private = HashMap::new();
+        if let Err((detail, span)) = super::digital_event_calls::bind_digital(
+            &mut processes,
+            &mut calls.observers,
+            &mut plan_routines,
+            &shared_routines,
+            &mut private,
+        ) {
+            diagnostics.push(DigitalLoweringDiagnostic::refusal(detail, span));
+        }
         for expression in &mut analog_event_expressions {
             if let Err(detail) = super::digital_event_calls::bind(
                 expression,

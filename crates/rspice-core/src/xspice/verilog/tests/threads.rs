@@ -5,6 +5,79 @@
 
 use super::*;
 
+#[test]
+fn functions_in_event_controls_run_on_entry_and_while_waiting() {
+    let source = r#"module top;
+  integer x, changes=0, rises=0, samples=0, waited=0, nested=0;
+  real r;
+  function integer id(input integer n); id=n; endfunction
+  function automatic odd(input integer n); odd=id(n)&1; endfunction
+  function real half(input real v); half=v*0.5; endfunction
+  task sample; @(id(x)) nested=1; endtask
+  always @(id(x)) changes=changes+1;
+  always @(posedge odd(x)) rises=rises+1;
+  always @(half(r)) samples=samples+1;
+  initial wait (id(x)==2) waited=1;
+  initial sample;
+  initial begin
+    #1 x=0; r=1.0;
+    #1 x<=1; r=2.0;
+    #1 x=2; r=2.0;
+    #1 x=3; r=0.0;
+    #1 $display("%0d %0d %0d %0d %0d",changes,rises,samples,waited,nested);
+  end
+endmodule"#;
+    assert_eq!(both_orders(source), "4 2 3 1 1\n");
+    assert_eq!(
+        both_orders(&source.replace("function integer", "function automatic integer")),
+        both_orders(source)
+    );
+}
+
+/// Icarus limits these arguments to simple expressions. The monitor
+/// region here must see the nonblocking update before computing inc(x).
+#[test]
+fn monitor_functions_sample_the_final_value() {
+    let source = r#"module top;
+  integer x;
+  function integer inc(input integer n); inc=n+1; endfunction
+  initial begin
+    x=0; $monitor("monitor %0d",inc(x));
+    #1 x<=1;
+    #1 $monitoroff; $strobe("strobe %0d",inc(x)); x<=2;
+  end
+endmodule"#;
+    assert_eq!(both_orders(source), "monitor 1\nmonitor 2\nstrobe 3\n");
+}
+
+#[test]
+fn event_functions_cannot_reenter_the_store_or_read_a_clock() {
+    for (body, reason) in [
+        ("begin side=n; f=n; end", "pure"),
+        ("f=$time;", "host state"),
+        ("f=f(n);", "recursive"),
+        ("begin while(n) f=n; f=n; end", "acyclic"),
+    ] {
+        for control in [
+            "always @(f(x)) side=1;",
+            "always @(g(x)) side=1;",
+            "initial $monitor(\"%d\",g(x));",
+        ] {
+            let source = format!(
+                "module top; integer x,side;
+                 function automatic integer f(input integer n); {body} endfunction
+                 function automatic integer g(input integer n); g=f(n); endfunction
+                 {control} endmodule"
+            );
+            let error =
+                run_digital_testbench(&[("tb.v".into(), source)], &HdlTestbenchOptions::default())
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.contains(reason), "{control} {body}: {error}");
+        }
+    }
+}
+
 /// Static tasks share one copy of their variables across concurrent enables
 /// (IEEE 1364-2005 section 10.2.3); outputs and inouts copy back when the task
 /// ends; a module-level loop variable keeps the task's last write; automatic

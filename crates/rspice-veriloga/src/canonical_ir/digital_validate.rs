@@ -963,6 +963,8 @@ impl CanonicalDigitalPlan {
                                 .validate()
                                 .map_err(|detail| error(format!("event expression: {detail}")))?;
                             expression_dependencies(expression, *result).map_err(error)?;
+                            super::digital_event_calls::check_calls(expression, &self.routines)
+                                .map_err(error)?;
                             for operand in &expression.values {
                                 if let CfgValueKind::FrameSlotRead { slot, index } = operand.kind
                                     && !valid_frame_slots(
@@ -1978,16 +1980,8 @@ impl CanonicalDigitalPlan {
                 ));
             }
             let mut calls = 0;
-            for block in &function.blocks {
-                if !matches!(
-                    block.terminator,
-                    CfgTerminator::Return
-                        | CfgTerminator::Jump { .. }
-                        | CfgTerminator::Branch { .. }
-                ) {
-                    return Err(error("digital observer function must not suspend"));
-                }
-            }
+            event_flow(function, None).map_err(error)?;
+            super::digital_event_calls::check_calls(function, &self.routines).map_err(error)?;
             for value in &function.values {
                 if !value.kind.is_digital()
                     && !matches!(

@@ -208,7 +208,7 @@ impl DigitalEvaluator {
             .ok_or(DigitalEvalError::ProcessNotInPlan(observer.process))?;
         let evaluation = DigitalEvaluation {
             function: &observer.function,
-            step_limit: Some(observer.function.blocks.len()),
+            step_limit: super::digital_eval::observer_step_limit(plan, &observer.function),
             ..DigitalEvaluation::of(site, plan, process, &[])
         };
         if self.evaluate(&evaluation, environment, &mut Vec::new(), scratch)? {

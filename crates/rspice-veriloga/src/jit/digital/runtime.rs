@@ -36,7 +36,7 @@ use crate::canonical_ir::digital_eval::{
     ABORT_POLL_INTERVAL, DigitalCallerFrame, DigitalDisable, DigitalEnvironment, DigitalEvalError,
     DigitalEventProgram, DigitalFork, DigitalProcessOutcome, DigitalResumeState, DigitalScalar,
     DigitalSuspension, DigitalWaitRequest, PROGRESS_CHECK_INTERVAL, default_scalar,
-    validate_process_membership, validate_resume,
+    observer_step_limit, validate_process_membership, validate_resume,
 };
 use crate::canonical_ir::digital_evaluator::{DigitalEvaluation, DigitalSite};
 use crate::canonical_ir::digital_value::FourStateValue;
@@ -639,8 +639,7 @@ impl<'r> KernelContext<'r> {
     }
 
     /// An event expression's value: its function run to its end on a working
-    /// set of its own, bounded by its block count as the interpreter bounds
-    /// it.
+    /// set of its own, with the same block limit as the interpreter.
     pub(crate) fn run_expression(
         &mut self,
         id: ValueId,
@@ -662,7 +661,7 @@ impl<'r> KernelContext<'r> {
             Start::Expression,
             &mut *self.environment,
             &mut storage,
-            Some(function.blocks.len()),
+            observer_step_limit(self.plan, function),
             Some(Expression {
                 results: &[result],
                 slots: &mut self.slots,

@@ -611,6 +611,22 @@ pub enum DigitalWaitRequest {
     Delay(i64),
 }
 
+/// A call revisits its caller's block on return and runs the callee's
+/// blocks as well. Only a call-free observer fits in its own block count.
+/// Validation requires acyclic control flow and an acyclic graph of pure
+/// callees. Normal process limits and abort polling are unchanged.
+pub(crate) fn observer_step_limit(
+    plan: &CanonicalDigitalPlan,
+    function: &CfgFunction,
+) -> Option<usize> {
+    (plan.routines.is_empty()
+        || !function
+            .values
+            .iter()
+            .any(|value| matches!(value.kind, CfgValueKind::DigitalCall { .. })))
+    .then_some(function.blocks.len())
+}
+
 /// An event expression as a function of its own: the values its root needs, in
 /// one block, over the signals and the automatic variables they read.
 #[derive(Debug, Clone, PartialEq)]
@@ -3360,10 +3376,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                     &mut storage,
                     self.purpose,
                 );
-                // Validation restricts expression functions to acyclic, pure
-                // control flow. Even malformed input cannot run indefinitely.
                 interpreter.slots = std::mem::take(&mut self.slots);
-                let outcome = interpreter.run(function.entry, Some(function.blocks.len()));
+                let outcome =
+                    interpreter.run(function.entry, observer_step_limit(self.plan, function));
                 self.slots = std::mem::take(&mut interpreter.slots);
                 let value = outcome.and_then(|outcome| match outcome {
                     DigitalProcessOutcome::Finished => storage

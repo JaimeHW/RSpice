@@ -1,11 +1,11 @@
-//! Evaluate functions in analog event controls without entering the signal
+//! Evaluate functions in event controls and monitors without entering the signal
 //! store as a writer. The observer runs while the host is publishing a write.
 //! Ordinary digital callers retain the function's original storage.
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::digital::{
-    AnalogEventExpression, DigitalRoutine, DigitalRoutineId, DigitalRoutineKind,
-    DigitalRoutineStorage, DigitalWriteSelect,
+    AnalogEventExpression, CfgDigitalProcess, DigitalObserver, DigitalRoutine, DigitalRoutineId,
+    DigitalRoutineKind, DigitalRoutineStorage, DigitalWriteSelect,
 };
 use super::ids::{DigitalSignalId, ValueId};
 use super::{CfgFunction, CfgTerminator, CfgValueKind as Kind, digital_validate};
@@ -20,10 +20,10 @@ fn calls(function: &CfgFunction) -> impl Iterator<Item = DigitalRoutineId> + '_ 
 /// Iterative postorder. A shared subroutine is handled once even when the
 /// source has many paths to it. A call to an unfinished ancestor is a cycle.
 fn callees(
-    function: &CfgFunction,
+    roots: impl IntoIterator<Item = DigitalRoutineId>,
     routines: &[DigitalRoutine],
 ) -> Result<Vec<DigitalRoutineId>, String> {
-    let mut pending: Vec<_> = calls(function).map(|id| (id, false)).collect();
+    let mut pending: Vec<_> = roots.into_iter().map(|id| (id, false)).collect();
     let mut visited = HashMap::new();
     let mut ordered = Vec::new();
     while let Some((id, leaving)) = pending.pop() {
@@ -38,10 +38,7 @@ fn callees(
         match visited.get(&id) {
             Some(true) => continue,
             Some(false) => {
-                return Err(format!(
-                    "analog event function `{}` is recursive",
-                    routine.name
-                ));
+                return Err(format!("event function `{}` is recursive", routine.name));
             }
             None => {}
         }
@@ -65,14 +62,13 @@ fn remap(function: &mut CfgFunction, private: &HashMap<DigitalRoutineId, Digital
 /// Materialize an observation-only activation for each static function
 /// and for any automatic caller needing a redirected call. Never alter the
 /// routine a process, continuous assignment or other host entry point calls.
-pub(super) fn bind(
-    event: &mut AnalogEventExpression,
+fn bind_calls(
+    roots: impl IntoIterator<Item = DigitalRoutineId>,
     routines: &mut Vec<DigitalRoutine>,
     shared: &HashSet<DigitalRoutineId>,
     private: &mut HashMap<DigitalRoutineId, DigitalRoutineId>,
 ) -> Result<(), String> {
-    let function = &mut event.value.evaluator.function;
-    for id in callees(function, routines)? {
+    for id in callees(roots, routines)? {
         let source = &routines[id.index()];
         if private.contains_key(&id)
             || (source.automatic
@@ -89,19 +85,77 @@ pub(super) fn bind(
         }
         remap(&mut copy.function, private);
         copy.id = DigitalRoutineId(
-            u32::try_from(routines.len()).map_err(|_| "too many analog event functions")?,
+            u32::try_from(routines.len()).map_err(|_| "too many event functions")?,
         );
         private.insert(id, copy.id);
         routines.push(copy);
     }
+    Ok(())
+}
+
+pub(super) fn bind(
+    event: &mut AnalogEventExpression,
+    routines: &mut Vec<DigitalRoutine>,
+    shared: &HashSet<DigitalRoutineId>,
+    private: &mut HashMap<DigitalRoutineId, DigitalRoutineId>,
+) -> Result<(), String> {
+    let function = &mut event.value.evaluator.function;
+    bind_calls(calls(function), routines, shared, private)?;
     remap(function, private);
     event.value.dependencies = dependencies(function, event.value.result, routines)?;
     Ok(())
 }
 
+/// Explicit digital waits watch their argument expressions. Keep that
+/// dependency list intact when redirecting calls to the same private
+/// frames as analog observations.
+pub(super) fn bind_digital(
+    processes: &mut [CfgDigitalProcess],
+    observers: &mut [DigitalObserver],
+    routines: &mut Vec<DigitalRoutine>,
+    shared: &HashSet<DigitalRoutineId>,
+    private: &mut HashMap<DigitalRoutineId, DigitalRoutineId>,
+) -> Result<(), (String, super::diagnostic::SourceSpanRef)> {
+    fn expressions<'a>(
+        processes: &'a mut [CfgDigitalProcess],
+        observers: &'a mut [DigitalObserver],
+        routines: &'a mut [DigitalRoutine],
+    ) -> impl Iterator<Item = &'a mut CfgFunction> {
+        processes
+            .iter_mut()
+            .map(|p| &mut p.function)
+            .chain(routines.iter_mut().map(|r| &mut r.function))
+            .flat_map(|f| &mut f.values)
+            .filter_map(|value| match &mut value.kind {
+                Kind::DigitalExpression { function, .. } => Some(&mut **function),
+                _ => None,
+            })
+            .chain(observers.iter_mut().map(|o| &mut o.function))
+    }
+    if routines.is_empty() {
+        return Ok(());
+    }
+    let roots: BTreeSet<_> = expressions(processes, observers, routines)
+        .flat_map(|f| calls(f))
+        .collect();
+    if roots.is_empty() {
+        return Ok(());
+    }
+    for root in roots {
+        let span = routines[root.index()].span;
+        bind_calls([root], routines, shared, private).map_err(|detail| (detail, span))?;
+        let bound = private.get(&root).copied().unwrap_or(root);
+        check_roots([bound], routines, &mut BTreeSet::new()).map_err(|detail| (detail, span))?;
+    }
+    for function in expressions(processes, observers, routines) {
+        remap(function, private);
+    }
+    Ok(())
+}
+
 fn static_state(routine: &DigitalRoutine) -> String {
     format!(
-        "analog event function `{}` may observe static state. Declare an automatic function and assign the result on every path",
+        "event function `{}` may observe static state. Declare an automatic function and assign the result on every path",
         routine.name
     )
 }
@@ -206,33 +260,48 @@ pub(super) fn dependencies(
         return Err("analog event expressions must be pure and independent of host state. Subscribe to a signal change or use @(timer(...)) for scheduled sampling".into());
     }
     let direct = digital_validate::expression_dependencies(function, result)?;
-    let order = callees(function, routines)?;
-    if order.is_empty() {
+    if calls(function).next().is_none() {
         return Ok(direct);
     }
     let mut inputs = BTreeSet::from_iter(direct);
-    for id in order {
+    check_roots(calls(function), routines, &mut inputs)?;
+    Ok(inputs.into_iter().collect())
+}
+
+pub(super) fn check_calls(
+    function: &CfgFunction,
+    routines: &[DigitalRoutine],
+) -> Result<(), String> {
+    check_roots(calls(function), routines, &mut BTreeSet::new())
+}
+
+fn check_roots(
+    roots: impl IntoIterator<Item = DigitalRoutineId>,
+    routines: &[DigitalRoutine],
+    inputs: &mut BTreeSet<DigitalSignalId>,
+) -> Result<(), String> {
+    for id in callees(roots, routines)? {
         let routine = &routines[id.index()];
         if !routine.automatic
             || routine.kind != DigitalRoutineKind::Function
             || routine.params.iter().any(|param| param.is_output())
         {
             return Err(format!(
-                "analog event call `{}` requires an automatic function with only input arguments",
+                "event call `{}` requires an automatic function with only input arguments",
                 routine.name
             ));
         }
         let body = &routine.function;
         if requires_host(body) {
             return Err(format!(
-                "analog event function `{}` must be pure and independent of host state. Subscribe to a signal change or use @(timer(...)) for scheduled sampling",
+                "event function `{}` must be pure and independent of host state. Subscribe to a signal change or use @(timer(...)) for scheduled sampling",
                 routine.name
             ));
         }
         body.validate().map_err(|error| error.to_string())?;
         digital_validate::event_flow(body, None)?;
-        digital_validate::pure_reads(body, true, &mut inputs)
-            .map_err(|detail| format!("analog event function `{}`: {detail}", routine.name))?;
+        digital_validate::pure_reads(body, true, inputs)
+            .map_err(|detail| format!("event function `{}`: {detail}", routine.name))?;
     }
-    Ok(inputs.into_iter().collect())
+    Ok(())
 }
