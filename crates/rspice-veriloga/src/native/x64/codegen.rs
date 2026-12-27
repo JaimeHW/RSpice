@@ -1274,7 +1274,9 @@ impl FunctionCompiler {
                         NativeOp::UnaryMath(op) => self.emit_unary_math(op)?,
                         NativeOp::BinaryMath(op) => self.emit_binary_math(op)?,
                         NativeOp::SpiceCall(call) => self.emit_spice_call(call)?,
-                        NativeOp::SumProductsDiv(_) => {
+                        NativeOp::SumProductsDiv(_)
+                        | NativeOp::TangentProduct(_)
+                        | NativeOp::TangentCompare(_) => {
                             unreachable!("handled before register preparation")
                         }
                         NativeOp::ProductRatio => {

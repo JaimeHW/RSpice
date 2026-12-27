@@ -44,6 +44,24 @@ pub(crate) fn operand_array_call(
         model: "native".into(),
         detail: detail.into(),
     };
+    if let NativeOp::TangentCompare(kind) = op {
+        return Ok(Some(OperandArrayCall {
+            count: 2,
+            descriptor: kind as usize,
+            helper: rspice_tangent_compare_native,
+        }));
+    }
+    if let NativeOp::TangentProduct(product) = op {
+        let count = product.operands();
+        if crate::jit::tangent_products::from_count(count) != Some(product) {
+            return Err(invalid("invalid tangent product operand count".into()));
+        }
+        return Ok(Some(OperandArrayCall {
+            count,
+            descriptor: count,
+            helper: rspice_tangent_product_native,
+        }));
+    }
     if let NativeOp::TableGrid {
         slot,
         dimensions,
@@ -4574,6 +4592,59 @@ macro_rules! call_helpers {
     };
 }
 
+/// # Safety
+/// The generated call owns `count` initialized operands and a live dispatch
+/// frame, with exclusive access to its tape for the duration of this call.
+#[unsafe(export_name = "rspice_tangent_product_native")]
+pub unsafe extern "C" fn rspice_tangent_product_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    count: usize,
+) -> f64 {
+    let Some(product) = crate::jit::tangent_products::from_count(count) else {
+        return f64::NAN;
+    };
+    if operands.is_null() {
+        return f64::NAN;
+    }
+    // SAFETY: the operand-array call descriptor validates this exact length.
+    let operands = unsafe { std::slice::from_raw_parts(operands, count) };
+    // SAFETY: only the current dispatch has access to this frame and tape.
+    if let Some(ctx) = unsafe { ctx.as_ref() }
+        && let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) }
+        && let Some(seed) = tape.product(product, operands)
+    {
+        return seed;
+    }
+    product.evaluate(operands)
+}
+
+/// # Safety
+/// The generated call owns two initialized operands and the current frame,
+/// including exclusive access to the active tape.
+#[unsafe(export_name = "rspice_tangent_compare_native")]
+pub unsafe extern "C" fn rspice_tangent_compare_native(
+    operands: *const f64,
+    ctx: *const EvalContext,
+    descriptor: usize,
+) -> f64 {
+    if operands.is_null() {
+        return f64::NAN;
+    }
+    // SAFETY: the operand-array call descriptor requires exactly two operands.
+    let (left, right) = unsafe { (*operands, *operands.add(1)) };
+    let Some(value) = crate::jit::tangent_products::compare(descriptor, left, right) else {
+        return f64::NAN;
+    };
+    // SAFETY: only the current dispatch has access to this frame and tape.
+    if let Some(ctx) = unsafe { ctx.as_ref() }
+        && let Some(tape) = unsafe { small_signal_tape(ctx.small_signal_tape) }
+    {
+        return tape.readback(value);
+    }
+    value
+}
+
 // Append new helpers and their definitions in the same order so the
 // stored call positions of existing helpers remain stable on both targets.
 call_helpers!(
@@ -4669,6 +4740,8 @@ call_helpers!(
     table_third_derivative_native,
     table_grid_native,
     rspice_framed_derivative_native,
+    rspice_tangent_product_native,
+    rspice_tangent_compare_native,
 );
 
 #[cfg(all(test, feature = "native", target_arch = "x86_64"))]

@@ -454,6 +454,12 @@ pub(crate) enum NativeOp {
     /// count, replacing them with its result. Only compiled SPICE expressions
     /// emit it; see [`crate::jit::spice`].
     SpiceCall(crate::jit::spice::SpiceCall),
+    /// A product of two derivative directions. The AC tape must see its
+    /// factors separately before it can replay either of them.
+    TangentProduct(crate::small_signal::Product),
+    /// A numeric guard on a derivative must keep its physical truth value
+    /// while the AC tape isolates individual tangent contributions.
+    TangentCompare(CompareOp),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -672,6 +678,7 @@ pub(crate) struct NativeLoweringLimits<'a> {
     variable_count: usize,
     variable_names: &'a [SmolStr],
     cut_probe: Option<usize>,
+    dynamic_ddx: bool,
     identifier_index: Option<&'a NativeIdentifierIndex>,
     selections: Option<&'a HashMap<usize, EquationSelection>>,
     branch_unknown_count: usize,
@@ -724,6 +731,7 @@ impl<'a> NativeLoweringLimits<'a> {
             variable_count,
             variable_names: &[],
             cut_probe: None,
+            dynamic_ddx: false,
             identifier_index: None,
             selections: None,
             branch_unknown_count,
@@ -785,6 +793,7 @@ impl<'a> NativeLoweringLimits<'a> {
         limits.lookup_tables = &model.lookup_tables;
         limits.names_derivative_columns = true;
         limits.cut_probe = crate::ir::cut_probe_slot(&model.variable_names);
+        limits.dynamic_ddx = model.has_dynamic_ddx;
         limits
     }
 
@@ -2611,10 +2620,11 @@ impl NativeProgram {
                     if lower_constant_binary_compare(&mut ops, op) {
                         continue;
                     }
-                    if lower_constant_rhs_compare(&mut ops, op) {
-                        continue;
-                    }
-                    if lower_constant_lhs_compare(&mut ops, op) {
+                    // Keep both operands for the AC guard marker.
+                    if !limits.dynamic_ddx
+                        && (lower_constant_rhs_compare(&mut ops, op)
+                            || lower_constant_lhs_compare(&mut ops, op))
+                    {
                         continue;
                     }
                     ops.push(NativeOp::Compare(op));
@@ -2759,6 +2769,9 @@ impl NativeProgram {
         validate_entry_ops(model.clone(), entry_kind, &ops)?;
         let optimized_max_stack_depth =
             compute_native_max_stack_depth(model.clone(), entry_kind, &ops)?;
+        if limits.dynamic_ddx {
+            super::tangent_products::mark_postfix(&mut ops, limits.variable_names);
+        }
         debug_assert!(optimized_max_stack_depth <= max_stack_depth);
         let branch_unknown_dependencies = collect_branch_unknown_dependencies(&ops);
 
@@ -3189,7 +3202,8 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         let Self {
             model,
             entry_kind,
-            ops,
+            mut ops,
+            limits,
             depth,
             max_stack_depth,
             current_pair_dependencies,
@@ -3205,6 +3219,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         }
         validate_entry_ops(model.clone(), entry_kind, &ops)?;
         let optimized_max_stack_depth = compute_native_max_stack_depth(model, entry_kind, &ops)?;
+        if limits.dynamic_ddx {
+            super::tangent_products::mark_postfix(&mut ops, limits.variable_names);
+        }
         debug_assert!(optimized_max_stack_depth <= max_stack_depth);
         let branch_unknown_dependencies = collect_branch_unknown_dependencies(&ops);
         Ok(NativeProgram {
@@ -9032,8 +9049,9 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
             _ => unreachable!("append_compare only accepts comparison operators"),
         };
         if lower_constant_binary_compare(&mut self.ops, op)
-            || lower_constant_rhs_compare(&mut self.ops, op)
-            || lower_constant_lhs_compare(&mut self.ops, op)
+            || (!self.limits.dynamic_ddx
+                && (lower_constant_rhs_compare(&mut self.ops, op)
+                    || lower_constant_lhs_compare(&mut self.ops, op)))
         {
             return Ok(());
         }
@@ -9594,6 +9612,8 @@ pub(crate) fn native_op_name(op: &NativeOp) -> &'static str {
         NativeOp::BinaryMath(_) => "BinaryMath",
         NativeOp::ProductRatio => "ProductRatio",
         NativeOp::SumProductsDiv(_) => "SumProductsDiv",
+        NativeOp::TangentProduct(_) => "TangentProduct",
+        NativeOp::TangentCompare(_) => "TangentCompare",
         NativeOp::CheckedValue => "CheckedValue",
         NativeOp::CheckedTangent => "CheckedTangent",
         NativeOp::DiscreteValue => "DiscreteValue",
@@ -10632,6 +10652,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::Mul
         | NativeOp::Div
         | NativeOp::Compare(_)
+        | NativeOp::TangentCompare(_)
         | NativeOp::Logical(LogicalOp::And | LogicalOp::Or)
         | NativeOp::Extremum(_)
         | NativeOp::BinaryMath(_)
@@ -10660,6 +10681,7 @@ pub(crate) fn native_op_stack_effect(op: &NativeOp) -> (usize, usize) {
         | NativeOp::IdtModState(_)
         | NativeOp::ProductRatio => (4, 1),
         NativeOp::SumProductsDiv(terms) => (terms.saturating_mul(2).saturating_add(1), 1),
+        NativeOp::TangentProduct(product) => (product.operands(), 1),
         NativeOp::TransitionStateDerivative(_)
         | NativeOp::AbsDelayStateMixedDerivativeMax(_)
         | NativeOp::AbsDelayStateDerivativeMax(_)

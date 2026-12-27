@@ -418,6 +418,39 @@ pub(crate) struct Program {
 }
 
 impl Program {
+    /// Acyclic edges follow layout order. Revisit a loop header only
+    /// when an incoming argument has newly acquired a tangent.
+    pub(crate) fn mark_tangent_products(&mut self, names: &[smol_str::SmolStr]) {
+        let mut tangent = vec![false; self.instructions.len() + self.block_parameters.len()];
+        loop {
+            let mut repeat = false;
+            for block in &self.blocks {
+                for inst in &mut self.instructions[block.instruction_start..block.instruction_end] {
+                    let old = inst.op;
+                    let marked = super::tangent_products::mark(&mut inst.op, names, |i| {
+                        tangent[inst.operands[i].index()]
+                    });
+                    tangent[inst.result.index()] = marked;
+                    if inst.op != old {
+                        inst.effects = Effects::for_op(inst.op);
+                    }
+                }
+                for edge in block.terminator.edges() {
+                    let target = &self.blocks[edge.target.index()];
+                    for (param, arg) in self.parameters(target).iter().zip(&edge.arguments) {
+                        if tangent[arg.index()] && !tangent[param.value.index()] {
+                            tangent[param.value.index()] = true;
+                            repeat |= target.id.index() <= block.id.index();
+                        }
+                    }
+                }
+            }
+            if !repeat {
+                break;
+            }
+        }
+    }
+
     /// One block of `instructions`, each an operation, its operands and its
     /// type, returning `result`: the program [`ProgramBuilder`] builds for a
     /// single block, without its intermediate copy of every operand list.
@@ -4187,6 +4220,8 @@ fn op_may_call(op: NativeOp) -> bool {
             | NativeOp::LoadEvaluationStateDyn
             | NativeOp::ProductRatio
             | NativeOp::SumProductsDiv(_)
+            | NativeOp::TangentProduct(_)
+            | NativeOp::TangentCompare(_)
             | NativeOp::CheckedValue
             | NativeOp::CheckedTangent
             | NativeOp::DiscreteValue

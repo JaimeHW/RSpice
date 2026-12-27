@@ -414,6 +414,18 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
     fn step(&mut self, stack: &mut Vec<S>, op: NativeOp) -> Result<(), PostfixRefusal> {
         let name = native_op_name(&op);
         match op {
+            NativeOp::TangentProduct(product) => {
+                use crate::small_signal::Product;
+                return self.step(
+                    stack,
+                    match product {
+                        Product::Multiply => NativeOp::Mul,
+                        Product::Square => NativeOp::Square,
+                        Product::Ratio => NativeOp::ProductRatio,
+                        Product::Sum(terms) => NativeOp::SumProductsDiv(terms),
+                    },
+                );
+            }
             NativeOp::Const(value) => stack.push(S::from_f64(value)),
             NativeOp::LoadParam(index) => {
                 stack.push(S::from_f64(self.read(
@@ -619,7 +631,7 @@ impl<'a, S: CfgScalar> PlanWalk<'a, S> {
             NativeOp::Abs => Self::unary(stack, name, S::abs)?,
             NativeOp::Square => Self::unary(stack, name, |x| x.mul(x))?,
             NativeOp::Sqrt => Self::unary(stack, name, S::sqrt)?,
-            NativeOp::Compare(op) => {
+            NativeOp::Compare(op) | NativeOp::TangentCompare(op) => {
                 Self::binary(stack, name, |left, right| {
                     S::from_f64(f64::from(u8::from(constant_compare(
                         op,

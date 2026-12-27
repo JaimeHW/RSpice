@@ -166,6 +166,8 @@ pub(super) fn marshals_its_operands(op: NativeOp) -> bool {
     matches!(
         op,
         NativeOp::SumProductsDiv(_)
+            | NativeOp::TangentProduct(_)
+            | NativeOp::TangentCompare(_)
             | NativeOp::ZiState(_)
             | NativeOp::ZiStateDerivative(_)
             | NativeOp::LoadSimParamValue(_)

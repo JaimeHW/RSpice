@@ -1744,7 +1744,11 @@ impl FunctionCompiler {
             NativeOp::UnaryMath(math) => self.emit_unary_math(prepared, math)?,
             NativeOp::BinaryMath(math) => self.emit_binary_math(prepared, math)?,
             NativeOp::SpiceCall(call) => self.emit_spice_call(prepared, call)?,
-            NativeOp::SumProductsDiv(_) => unreachable!("operand-array helper prepared separately"),
+            NativeOp::SumProductsDiv(_)
+            | NativeOp::TangentProduct(_)
+            | NativeOp::TangentCompare(_) => {
+                unreachable!("operand-array helper prepared separately")
+            }
             NativeOp::ProductRatio => self.emit_operand_context_helper(
                 prepared,
                 4,

@@ -153,10 +153,11 @@ fn is_executable_here(program: &NativeProgram) -> bool {
                 | NativeOp::Sub
                 | NativeOp::Mul
                 | NativeOp::Div
-                // Scaled derivative arithmetic uses only its operands.
-                // Neither operation needs model state in the test context.
+                // Without a small-signal tape these are scalar arithmetic.
                 | NativeOp::ProductRatio
                 | NativeOp::SumProductsDiv(_)
+                | NativeOp::TangentProduct(_)
+                | NativeOp::TangentCompare(_)
                 | NativeOp::AddConst(_)
                 | NativeOp::SubConst(_)
                 | NativeOp::MulConst(_)

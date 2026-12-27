@@ -2265,6 +2265,14 @@ fn emit_helper_call(
         }
         return emit_slice_helper_call(body, descriptor, operands, result);
     }
+    if let NativeOp::TangentProduct(product) = op {
+        if crate::jit::tangent_products::from_count(operands.len()) != Some(product) {
+            return Err(WasmJitError::Encoding(
+                "tangent product operand count mismatch".into(),
+            ));
+        }
+        return emit_slice_helper_call(body, descriptor, operands, result);
+    }
     if let NativeOp::SumProductsDiv(terms) = op {
         if terms.checked_mul(2).and_then(|n| n.checked_add(1)) != Some(operands.len()) {
             return Err(WasmJitError::Encoding(
@@ -2448,6 +2456,14 @@ fn helper_descriptor(op: NativeOp) -> WasmJitResult<HelperDescriptor> {
         NativeOp::UnaryMath(kind) => descriptor.opcode = 100 + unary_math_code(kind),
         NativeOp::BinaryMath(kind) => descriptor.opcode = 200 + binary_math_code(kind),
         NativeOp::ProductRatio => descriptor.opcode = 250,
+        NativeOp::TangentProduct(product) => {
+            descriptor.opcode = 252;
+            descriptor.aux0 = index_i32(product.operands())?;
+        }
+        NativeOp::TangentCompare(kind) => {
+            descriptor.opcode = 253;
+            descriptor.aux0 = kind as i32;
+        }
         NativeOp::SumProductsDiv(terms) => {
             terms
                 .checked_mul(2)

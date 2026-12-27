@@ -130,6 +130,10 @@ impl BlockProgram {
     pub(crate) fn ssa(&self) -> &ssa::Program {
         &self.program
     }
+
+    pub(crate) fn mark_tangent_products(&mut self, variables: &[smol_str::SmolStr]) {
+        self.program.mark_tangent_products(variables);
+    }
 }
 
 /// The `(family, slot)` a native operation addresses, where the bytecode

@@ -1844,6 +1844,20 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
     plan.limiter_corrections = (0..model.stamp_programs.len()).map(|_| None).collect();
     plan.jacobians = jacobians;
     plan.reactive_jacobians = reactive_jacobians;
+    if model.has_dynamic_ddx {
+        // A prelude publishes complete values. Every slot read is a
+        // standalone entry, so the products all occur in its writer.
+        for program in plan
+            .prelude
+            .iter_mut()
+            .map(|p| &mut p.program)
+            .chain(plan.jacobians.iter_mut().flatten())
+        {
+            if let PlanProgram::Blocks(body) = program {
+                body.mark_tangent_products(&model.variable_names);
+            }
+        }
+    }
     plan.noise_psd = noise_psd;
     plan.noise_exponents = noise_exponents;
     plan.validate_shape(model)
@@ -2348,6 +2362,39 @@ endmodule
             .compile_canonical_ir(source)
             .expect("compile canonical IR");
         (model, artifact)
+    }
+
+    #[test]
+    fn dynamic_ddx_tangent_products_reach_both_executable_routes() {
+        use crate::jit::{expr::NativeOp, plan_program::PlanProgram};
+
+        let marked = |plan: &NativeModelPlan| {
+            let product = |op| matches!(op, NativeOp::TangentProduct(_));
+            plan.prelude
+                .iter()
+                .map(|p| &p.program)
+                .chain(plan.jacobians.iter().flatten())
+                .any(|entry| match entry {
+                    PlanProgram::Postfix(p) => p.ops().iter().copied().any(product),
+                    PlanProgram::Blocks(p) => {
+                        p.ssa().instructions().iter().any(|i| product(i.op()))
+                    }
+                })
+        };
+        for (body, expected) in [
+            ("I(a)<+ddx(V(a)*ddt(V(a)),V(a));", true),
+            ("I(a)<+ddx(ddt(V(a))*ddt(V(a)),V(a));", true),
+            ("x=V(a)+ddt(V(a)); I(a)<+ddx(x*x,V(a));", true),
+            ("x=ddx(ddt(V(a)),V(a)); I(a)<+x*ddt(V(a));", false),
+        ] {
+            let (model, artifact) = compile(&format!(
+                "module m(a); inout a; electrical a; real x; analog begin {body} end endmodule"
+            ));
+            let cfg = build_model_plan_from_canonical_cfg(&model, &artifact).unwrap();
+            let postfix = build_model_plan_with_canonical_ir(&model, &artifact).unwrap();
+            assert_eq!(marked(&cfg.plan), expected, "CFG {body}");
+            assert_eq!(marked(&postfix), expected, "postfix {body}");
+        }
     }
 
     /// BSIM-SOI's operating-point block in miniature. A `$strobe` makes the

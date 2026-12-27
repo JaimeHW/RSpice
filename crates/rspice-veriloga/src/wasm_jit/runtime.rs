@@ -263,6 +263,17 @@ pub(super) fn evaluate_helper_with_session(
                 .ok_or(HelperError::InvalidOperandLayout)?;
             evaluate_sum_products_div(aux0, aux1, aux2, &operands[..count])
         }
+        253 => {
+            let value =
+                crate::jit::tangent_products::compare(aux0 as usize, operands[0], operands[1])
+                    .ok_or(HelperError::InvalidOperandLayout)?;
+            if let Some(runtime) = session
+                && let Some(tape) = runtime.context.small_signal_tape.as_deref_mut()
+            {
+                return Ok(tape.readback(value));
+            }
+            Ok(value)
+        }
         341 => rspice_veriloga_runtime::checked_discrete_value(operands[0], operands[1])
             .map_err(HelperError::InvalidDiscreteValue),
         340 => {
@@ -633,6 +644,20 @@ pub(super) fn evaluate_slice_helper_with_session(
     }
     if opcode == 251 {
         return evaluate_sum_products_div(aux0, aux1, aux2, operands);
+    }
+    if opcode == 252 {
+        let Some(product) = crate::jit::tangent_products::from_count(operands.len()) else {
+            return Err(HelperError::InvalidOperandLayout);
+        };
+        if usize::try_from(aux0).ok() != Some(operands.len()) || aux1 != 0 || aux2 != 0 {
+            return Err(HelperError::InvalidOperandLayout);
+        }
+        if let Some(tape) = session.context.small_signal_tape.as_deref_mut()
+            && let Some(seed) = tape.product(product, operands)
+        {
+            return Ok(seed);
+        }
+        return Ok(product.evaluate(operands));
     }
     if opcode == 405 {
         let (Ok(slot), Ok(dimensions), Ok(orders)) = (
@@ -2607,6 +2632,23 @@ mod tests {
             session
                 .take_error()
                 .is_some_and(|error| error.contains("not fully preallocated"))
+        );
+    }
+
+    #[test]
+    fn tangent_product_helpers_validate_layout_and_keep_the_ordinary_arithmetic() {
+        let mut session = WasmJitRuntimeSession::new(VmContext::default());
+        let mut evaluate = |n, values: &[f64]| {
+            evaluate_slice_helper_with_session(252, n, 0, 0, values, &mut session)
+        };
+        assert_eq!(evaluate(1, &[3.]), Ok(9.));
+        assert_eq!(evaluate(2, &[3., 5.]), Ok(15.));
+        assert_eq!(evaluate(4, &[1e300, 1e300, 1e300, 1e300]), Ok(1.));
+        assert_eq!(evaluate(5, &[3., 2., 5., 4., 2.]), Ok(13.));
+        assert_eq!(evaluate(2, &[1.]), Err(HelperError::InvalidOperandLayout));
+        assert_eq!(
+            evaluate(6, &[1.; 6]),
+            Err(HelperError::InvalidOperandLayout)
         );
     }
 

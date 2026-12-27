@@ -137,6 +137,7 @@ fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
     use NativeOp::*;
     std::mem::discriminant(&op).hash(hasher);
     match op {
+        TangentProduct(product) => return product.hash(hasher),
         Const(x) | AddConst(x) | SubConst(x) | MulConst(x) | DivConst(x) | SubFromConst(x)
         | DivFromConst(x) => return x.to_bits().hash(hasher),
         LoadParam(i)
@@ -182,7 +183,7 @@ fn hash_native_op(op: NativeOp, hasher: &mut DefaultHasher) {
         ExtremumConst(kind, x) | ExtremumConstLhs(kind, x) => {
             return (kind as u8, x.to_bits()).hash(hasher);
         }
-        Compare(kind) => return (kind as u8).hash(hasher),
+        Compare(kind) | TangentCompare(kind) => return (kind as u8).hash(hasher),
         Extremum(kind) => return (kind as u8).hash(hasher),
         Logical(kind) => return (kind as u8).hash(hasher),
         LogicalConst(kind, x) => return (kind as u8, x).hash(hasher),

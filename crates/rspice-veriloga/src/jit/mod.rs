@@ -31,6 +31,7 @@ pub(crate) mod plan_program;
 pub mod spice;
 #[path = "../native/ssa.rs"]
 pub(crate) mod ssa;
+pub(crate) mod tangent_products;
 #[path = "../native/value_cache.rs"]
 pub(crate) mod value_cache;
 
