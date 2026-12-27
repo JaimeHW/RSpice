@@ -321,6 +321,9 @@ pub(super) struct NetworkLoad {
     /// Of a circuit of resistors, capacitors, windings and independent
     /// sources alone.
     passive: Option<RowSums>,
+    /// Step gain at which a volt's rounding on the largest capacitor
+    /// reaches a fraction of the current tolerance.
+    min_recovery_gain: Value,
     /// The matrix values the devices' conductances fall on.
     entries: DeviceEntries,
     /// Where the currents of the switches, the diodes and the transistors and
@@ -761,6 +764,12 @@ impl NetworkLoad {
             channels,
             first_switch,
             passive,
+            min_recovery_gain: engine.current_abstol()
+                / (32.0 * Value::EPSILON)
+                / capacitors
+                    .capacitances
+                    .iter()
+                    .fold(0.0_f64, |max, c| max.max(c.abs())),
             behavioral,
             first_junction,
             first_terminal,
@@ -862,6 +871,145 @@ impl NetworkLoad {
         for induction in &self.inductions {
             let resistance = coeff.inductor_req(induction.inductance, dt);
             self.base.add(induction.offset, -resistance);
+        }
+    }
+
+    /// The load holds the sources on the incoming side of an event,
+    /// just as it does for an ordinary step.
+    pub(super) fn checks_capacitor_currents(&self) -> bool {
+        self.passive.is_some()
+            && self
+                .base_gain
+                .is_some_and(|gain| gain.abs() >= self.min_recovery_gain)
+    }
+
+    /// A capacitor's voltage change can round away while each other
+    /// current at one terminal is well resolved. Only the passive load
+    /// has all those currents at the accepted solution without another
+    /// device evaluation. Recover the missing digits before the next step
+    /// uses the charge and current histories.
+    pub(super) fn recover_capacitor_currents(&self, circuit: &mut CircuitData, x: &[Value]) {
+        if !self.checks_capacitor_currents() {
+            return;
+        }
+        let caps = &circuit.capacitors;
+        let mut recovered = Vec::new();
+        for (index, stamp) in caps.stamps.iter().enumerate() {
+            let (p, n) = ends(stamp);
+            let geq = self.coeff.capacitor_geq(caps.capacitances[index], self.dt);
+            if p == n || geq == 0.0 || !geq.is_finite() {
+                continue;
+            }
+            let current = caps.i_prev[index];
+            let resolution = Value::EPSILON
+                * geq.abs()
+                * (at(x, p).abs() + at(x, n).abs() + caps.v_prev_prev[index].abs());
+            if !resolution.is_finite() || resolution <= 1e-6 * current.abs() {
+                continue;
+            }
+            let parallel = |other| {
+                let (a, b) = ends(&caps.stamps[other]);
+                (a, b) == (p, n) || (a, b) == (n, p)
+            };
+            let r = &circuit.resistors;
+            let estimate = |node: usize| {
+                let row = node.checked_sub(1)?;
+                let (mut sum, mut tail) = (0.0, 0.0);
+                let mut gross = 0.0;
+                let mut total = caps.capacitances[index];
+                // Capacitors are last. Reject ambiguous rows before
+                // walking a potentially long list of resistors.
+                for &term in self.terms.row(row).iter().rev() {
+                    let slot = (term & !LEAVES) as usize;
+                    let value = if let Some(other) = slot.checked_sub(r.len()) {
+                        if other == index {
+                            continue;
+                        }
+                        if parallel(other) {
+                            // Parallel linear plates see the same derivative.
+                            // Only their last member balances the whole set.
+                            if other > index
+                                || caps.capacitances[other] <= 0.0
+                                || caps.capacitances[index] <= 0.0
+                                || caps.ic[other].is_some()
+                                || caps.ic[index].is_some()
+                                || caps.is_internal(other)
+                                || caps.is_internal(index)
+                            {
+                                return None;
+                            }
+                            total += caps.capacitances[other];
+                            continue;
+                        }
+                        if caps.capacitances[other].abs() >= 1e-6 * caps.capacitances[index].abs() {
+                            return None;
+                        }
+                        let (a, b) = ends(&caps.stamps[other]);
+                        let g = self.coeff.capacitor_geq(caps.capacitances[other], self.dt);
+                        gross += g.abs()
+                            * (at(x, a).abs() + at(x, b).abs() + caps.v_prev_prev[other].abs());
+                        caps.i_prev[other]
+                    } else {
+                        let (a, b) = ends(&r.stamps[slot]);
+                        let g = r.conductances[slot];
+                        gross += g.abs() * (at(x, a).abs() + at(x, b).abs());
+                        g * (at(x, a) - at(x, b))
+                    };
+                    crate::numerics::compensated_add(
+                        &mut sum,
+                        &mut tail,
+                        negated_where_marked(value, term),
+                    );
+                }
+                let fixed = self.fixed.row(row);
+                let (base, rest) = subtract_products(self.sources[row], fixed, x);
+                for &(col, factor) in fixed {
+                    gross += (factor * x[col as usize]).abs();
+                }
+                gross += self.sources[row].abs();
+                crate::numerics::compensated_add(&mut sum, &mut tail, base);
+                let lead = sum + (tail + rest);
+                let share = caps.capacitances[index] / total;
+                let amps = if node == p {
+                    lead * share
+                } else {
+                    -lead * share
+                };
+                let difference = (amps - current).abs();
+                let uncertainty = 8.0 * Value::EPSILON * gross * share;
+                (total.is_finite()
+                    && gross > 0.0
+                    && difference > uncertainty
+                    && uncertainty < 0.01 * resolution
+                    && difference <= 16.0 * resolution)
+                    .then_some((uncertainty, node, lead, total))
+            };
+            if let Some((_, node, lead, total)) = [p, n]
+                .into_iter()
+                .filter_map(estimate)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                // The companion has slope geq. Adjust the stored drop
+                // without changing either published terminal voltage.
+                for &term in self.terms.row(node - 1).iter().rev() {
+                    let Some(k) = ((term & !LEAVES) as usize).checked_sub(r.len()) else {
+                        break;
+                    };
+                    if parallel(k) {
+                        let c = caps.capacitances[k];
+                        let amps = -negated_where_marked(lead * (c / total), term);
+                        let g = self.coeff.capacitor_geq(c, self.dt);
+                        let voltage = caps.v_prev[k] + (amps - caps.i_prev[k]) / g;
+                        if voltage.is_finite() {
+                            recovered.push((k, voltage, amps));
+                        }
+                    }
+                }
+            }
+        }
+        for (index, voltage, amps) in recovered {
+            circuit.capacitors.v_prev[index] = voltage;
+            circuit.capacitors.i_prev[index] = amps;
         }
     }
 

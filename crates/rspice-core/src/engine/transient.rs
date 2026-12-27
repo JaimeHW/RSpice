@@ -13769,6 +13769,9 @@ impl Engine {
                     } else {
                         None
                     };
+                    let passive_load = network_load
+                        .as_ref()
+                        .filter(|load| load.checks_capacitor_currents());
                     // The step that ends at an event publishes its own
                     // solution, the left limit; the integration leaves the
                     // event from the outgoing state.
@@ -13803,7 +13806,7 @@ impl Engine {
                                     capacitor_accepted_states: None,
                                     mosfet_caps: None,
                                     bsim4_charges: None,
-                                    network_load: None,
+                                    network_load: passive_load,
                                     suppress_gate_charge_history: suppress_gate_charge,
                                     tline_dc_refs: &tline_dc_refs,
                                     coupled_tline_refs: &coupled_tline_refs,
@@ -13884,7 +13887,7 @@ impl Engine {
                                 capacitor_accepted_states: None,
                                 mosfet_caps: None,
                                 bsim4_charges: None,
-                                network_load: None,
+                                network_load: passive_load,
                                 suppress_gate_charge_history: suppress_gate_charge,
                                 tline_dc_refs: &tline_dc_refs,
                                 coupled_tline_refs: &coupled_tline_refs,
@@ -14674,7 +14677,9 @@ impl Engine {
                                 mosfet_caps: mosfet_caps_valid
                                     .then_some(mosfet_caps_scratch.as_slice()),
                                 bsim4_charges: None,
-                                network_load: None,
+                                network_load: network_load
+                                    .as_ref()
+                                    .filter(|load| load.checks_capacitor_currents()),
                                 suppress_gate_charge_history: suppress_gate_charge,
                                 tline_dc_refs: &tline_dc_refs,
                                 coupled_tline_refs: &coupled_tline_refs,

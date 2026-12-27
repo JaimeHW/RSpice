@@ -339,6 +339,72 @@ r2 mid 0 1k
 }
 
 #[test]
+fn small_lead_currents_survive_a_large_differential_capacitance() {
+    let deck = Netlist::parse(
+        "floating plates\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC1 in x 1f\n\
+         VA x a 0\nC2 b a 10\nVB b y 0\nC3 y 0 2f\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, 10e-9, 1e-10).unwrap();
+    let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+    let (meter, plate) = (current("VA"), current("C2"));
+    assert!(meter.iter().any(|i| i.abs() > 1e-7));
+    for (i, &t) in result.time.iter().enumerate() {
+        assert!((meter[i] + plate[i]).abs() < 1e-12, "t={t}: {}", plate[i]);
+    }
+}
+
+#[test]
+fn a_biased_capacitor_keeps_the_current_too_small_to_move_its_voltage() {
+    use rspice_core::NoAbort;
+    use rspice_core::engine::TransientStartupMode;
+
+    for parallel in [false, true] {
+        let extra = if parallel { "C2 0 x 3" } else { "" };
+        let deck = Netlist::parse(&format!(
+            "biased RC\nV1 in 0 PWL(0 1 2n 2 4n -1 7n 0 9n 1 10n 0)\n\
+             R1 in x 1G\nC1 x 0 1\n{extra}\n.end",
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let (result, points) = engine
+            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+                &deck,
+                10e-9,
+                1e-10,
+                TransientStartupMode::OperatingPoint,
+                &[6.4e-9],
+                &NoAbort,
+            )
+            .unwrap();
+        let input = result.try_voltage_waveform_named("in").unwrap();
+        let current = |name| result.try_branch_current_waveform_named(name).unwrap();
+        let single = current("C1");
+        for (i, &v) in input.iter().enumerate() {
+            let expected = (v - 1.) * 1e-9;
+            let share = if parallel { 0.25 } else { 1. };
+            assert!((single[i] - share * expected).abs() < 1e-18);
+            if parallel {
+                assert!((current("C2")[i] + 0.75 * expected).abs() < 1e-18);
+            }
+        }
+        let checkpoint = &points[0].checkpoint;
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, checkpoint, 10e-9, 1e-10, &NoAbort)
+            .unwrap();
+        let start = result
+            .time
+            .iter()
+            .position(|&t| t == checkpoint.time)
+            .unwrap();
+        assert_eq!(
+            resumed.try_branch_current_waveform_named("C1").unwrap(),
+            &single[start..]
+        );
+    }
+}
+
+#[test]
 fn transient_records_linear_capacitor_branch_current_waveforms() {
     let deck = "\
 * linear capacitor transient branch currents

@@ -958,6 +958,7 @@ impl Engine {
             .iter()
             .map(|state| (state.voltage, state.current));
         circuit.capacitors.accept_history(states);
+        load.recover_capacitor_currents(circuit, step.0);
         if !circuit.inductors.is_empty() {
             circuit
                 .inductors
@@ -1121,6 +1122,11 @@ impl Engine {
                 );
         }
 
+        if physical_event.is_none()
+            && let Some(load) = network_load
+        {
+            load.recover_capacitor_currents(circuit, accepted_solution);
+        }
         for l_idx in 0..circuit.inductors.names.len() {
             let br = circuit.inductors.branch_indices[l_idx];
             if br > 0 {
