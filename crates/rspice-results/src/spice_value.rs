@@ -221,13 +221,6 @@ mod tests {
     /// transient stop time typed `1A` is one second on both paths rather than
     /// 1e-18 on this one.
     ///
-    /// One divergence is left and is deliberate. `1MHz` is megahertz to the
-    /// engine's deck lexer, which has the three-letter `MHZ`, and one
-    /// milli-something to the interactive parser, which reads `m` as milli and
-    /// ignores `Hz` as the unit. That is ngspice against this dialect, not a
-    /// second table: this parser reads it through the engine's own, which is
-    /// the point — the field means what the run will mean.
-    ///
     /// The word forms (`1micro`, `1kilo`, …) no longer parse here at all. No
     /// deck reader has them, and the engine reads `micro` as milli and `milli`
     /// as mil, so accepting them would be accepting a value the run would not
@@ -240,7 +233,6 @@ mod tests {
     fn the_interactive_parser_agrees_wherever_both_accept_a_spelling() {
         use rspice_vocabulary::quantity::parse_engineering_value;
 
-        let divergent = ["1MHz"];
         for text in CORPUS {
             let (Ok(interactive), Ok(deck)) = (
                 parse_engineering_value(text),
@@ -248,10 +240,8 @@ mod tests {
             ) else {
                 continue;
             };
-            let agrees = (interactive - deck).abs() <= deck.abs() * 1e-12;
-            assert_eq!(
-                agrees,
-                !divergent.contains(text),
+            assert!(
+                (interactive - deck).abs() <= deck.abs() * 1e-12,
                 "{text}: the interactive parser reads {interactive}, this one reads {deck}"
             );
         }

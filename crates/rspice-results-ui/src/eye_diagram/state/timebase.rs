@@ -177,7 +177,13 @@ pub fn parse_eye_timebase(input: &str) -> Result<f64, String> {
         }
     }
 
-    let value = rspice_vocabulary::quantity::parse_engineering_value(magnitude.trim())?;
+    let magnitude = magnitude.trim();
+    // Nobody states a rate in millibits, so an M before the unit is mega.
+    let magnitude = match magnitude.strip_suffix(['M', 'm']) {
+        Some(number) if is_rate => std::borrow::Cow::Owned(format!("{number}Meg")),
+        _ => std::borrow::Cow::Borrowed(magnitude),
+    };
+    let value = rspice_vocabulary::quantity::parse_engineering_value(&magnitude)?;
     if !(value.is_finite() && value > 0.0) {
         return Err("The unit interval must be a positive time".to_owned());
     }
@@ -203,6 +209,9 @@ mod tests {
         assert!((parse_eye_timebase("1Gb/s").unwrap() - 1e-9).abs() < 1e-18);
         assert!((parse_eye_timebase("2.5 Gbps").unwrap() - 400e-12).abs() < 1e-18);
         assert!((parse_eye_timebase("10Gbaud").unwrap() - 100e-12).abs() < 1e-18);
+        for rate in ["100 Mb/s", "100Mbps", "100 Mbaud", "100Megb/s"] {
+            assert_eq!(parse_eye_timebase(rate), Ok(1.0 / 100e6), "{rate}");
+        }
         // A bare magnitude above a kilo is a rate; nobody folds at 1e9 s.
         assert!((parse_eye_timebase("1G").unwrap() - 1e-9).abs() < 1e-18);
         // Times stay times.

@@ -233,23 +233,34 @@ mod tests {
         );
     }
 
-    /// A typed field reads every prefix and unit spelling as the engine's
-    /// deck lexer does. The typed-field parser keeps its own copy of the
-    /// engine's suffix table, because its crate cannot depend on the engine;
-    /// this is what keeps that copy honest. Under SPICE spelling a field must
-    /// read every prefix the engine knows; under strict spelling it may refuse
-    /// a spelling, but never read one as another value.
+    /// A typed field and the reader of a stored value read every prefix and
+    /// unit spelling as the engine's deck lexer does. They keep their own copy
+    /// of the engine's suffix table, because their crate cannot depend on the
+    /// engine; this is what keeps that copy honest. The reader of stored values
+    /// and SPICE spelling must read every prefix the engine knows; under strict
+    /// spelling a field may refuse a spelling, but never read one as another
+    /// value.
     #[test]
     fn typed_fields_read_every_prefix_and_unit_the_way_the_engine_does() {
         use rspice_core_netlist::netlist::lexer::spice_suffix_scale;
-        use rspice_vocabulary::quantity::EngineeringSuffixPolicy;
+        use rspice_vocabulary::quantity::{EngineeringSuffixPolicy, parse_engineering_value};
 
         let locale = UiNumberLocale::default();
         let prefixes = [
             "", "T", "t", "G", "g", "Meg", "MEG", "meg", "M", "m", "k", "K", "u", "U", "n", "N",
-            "p", "P", "f", "F", "mil", "MIL", "X", "x", "a", "A", "µ",
+            "p", "P", "f", "F", "mil", "MIL", "X", "x", "a", "A", "\u{b5}", "\u{3bc}",
         ];
-        let units = ["", "Hz", "s", "V", "A", "F", "H", "Ohm"];
+        let units = ["", "Hz", "hz", "HZ", "s", "V", "A", "F", "H", "Ohm"];
+        for prefix in prefixes {
+            for unit in units {
+                let suffix = format!("{prefix}{unit}");
+                assert_eq!(
+                    parse_engineering_value(&format!("2{suffix}")),
+                    Ok(2.0 * spice_suffix_scale(&suffix).0),
+                    "2{suffix} as a stored value"
+                );
+            }
+        }
         for suffixes in [
             EngineeringSuffixPolicy::StrictRspice,
             EngineeringSuffixPolicy::ClassicSpiceCompatibility,
@@ -277,13 +288,7 @@ mod tests {
                         let Ok(read) = parse_ui_quantity(&text, kind, policy, locale) else {
                             continue;
                         };
-                        // The engine has no reading of the micro sign at all,
-                        // so there is nothing for the field to disagree with.
-                        let engine = if prefix == "µ" {
-                            2e-6
-                        } else {
-                            2.0 * spice_suffix_scale(&suffix).0
-                        };
+                        let engine = 2.0 * spice_suffix_scale(&suffix).0;
                         assert_eq!(read, engine, "{text} as {kind:?} under {suffixes:?}");
                     }
                 }

@@ -127,6 +127,8 @@ fn normalize_decimal_separator(
     if decimal != '.' && decimal != ',' {
         return Err(QuantityInputError::UnsupportedDecimalSeparator(decimal));
     }
+    // A minus sign copied from a table is the one a keyboard has.
+    let text = text.replace('\u{2212}', "-");
     if decimal == ',' {
         if text.contains('.') && text.contains(',') {
             return Err(QuantityInputError::AmbiguousDecimalSeparator);
@@ -135,7 +137,7 @@ fn normalize_decimal_separator(
     } else if text.contains(',') {
         Err(QuantityInputError::AmbiguousDecimalSeparator)
     } else {
-        Ok(text.to_owned())
+        Ok(text)
     }
 }
 
@@ -213,12 +215,11 @@ fn parse_time_or_frequency(
 /// deck writes a time: `49n`, `2.5p`, `10meg`, `1m`.
 ///
 /// Read as the engine reads the same text, case folded, so a value typed here
-/// and the same characters in a deck are one number. The exceptions are the
-/// micro sign, which the engine has no reading for and nobody means anything
-/// else by, and `M`/`m` in a frequency: SPICE reads both as milli while every
-/// other tool reads `10M` as ten megahertz, and a millihertz source is rare
-/// enough that either guess would be wrong for someone. In a time `m` is only
-/// ever milli. `None` when the suffix is no scale at all.
+/// and the same characters in a deck are one number. The exception is `M`/`m`
+/// in a frequency: SPICE reads both as milli while every other tool reads
+/// `10M` as ten megahertz, and a millihertz source is rare enough that either
+/// guess would be wrong for someone. In a time `m` is only ever milli. `None`
+/// when the suffix is no scale at all.
 fn bare_scale(
     number: &str,
     value: f64,
@@ -229,7 +230,7 @@ fn bare_scale(
         "f" => 1e-15,
         "p" => 1e-12,
         "n" => 1e-9,
-        "u" | "µ" => 1e-6,
+        "u" | "\u{b5}" | "\u{3bc}" => 1e-6,
         "m" if unit == "Hz" => {
             return Some(Err(QuantityInputError::AmbiguousScale {
                 typed: format!("{number}{suffix}"),
@@ -304,7 +305,7 @@ fn parse_prefix(
                 "Meg" => 1e6,
                 "k" => 1e3,
                 "m" => 1e-3,
-                "u" | "µ" => 1e-6,
+                "u" | "\u{b5}" | "\u{3bc}" => 1e-6,
                 "n" => 1e-9,
                 "p" => 1e-12,
                 "f" => 1e-15,
@@ -316,9 +317,6 @@ fn parse_prefix(
             }
             Ok(multiplier)
         }
-        // The micro sign is the one SI spelling the engine has no reading
-        // for at all, so it cannot be read two ways.
-        EngineeringSuffixPolicy::ClassicSpiceCompatibility if prefix == "µ" => Ok(1e-6),
         EngineeringSuffixPolicy::ClassicSpiceCompatibility if engine_reads_prefix => Ok(engine),
         EngineeringSuffixPolicy::ClassicSpiceCompatibility => Err(unknown()),
     }
@@ -328,13 +326,18 @@ fn parse_prefix(
 /// and how many characters of it that reading consumes.
 ///
 /// A mirror of `rspice_core`'s `spice_suffix_scale`, which this crate cannot
-/// depend on. `rspice-design` types every prefix and unit spelling into a
-/// SPICE-spelling field and into the engine, and fails if they disagree.
-fn spice_suffix_scale(text: &str) -> (f64, usize) {
-    let chars = text.chars().collect::<Vec<_>>();
-    let Some(&first) = chars.first() else {
+/// depend on. `rspice-design` types every prefix and unit spelling into every
+/// reader of this crate and into the engine, and fails if they disagree.
+pub(super) fn spice_suffix_scale(text: &str) -> (f64, usize) {
+    let mut chars = text.chars().collect::<Vec<_>>();
+    let Some(first) = chars.first_mut() else {
         return (1.0, 0);
     };
+    // U+00B5 MICRO SIGN and U+03BC GREEK SMALL LETTER MU look alike.
+    if matches!(first, '\u{b5}' | '\u{3bc}') {
+        *first = 'u';
+    }
+    let first = *first;
     if chars.len() >= 3 {
         let three = chars[..3].iter().collect::<String>().to_ascii_uppercase();
         let scale = match three.as_str() {
@@ -400,7 +403,7 @@ fn spice_suffix_scale(text: &str) -> (f64, usize) {
 fn parse_temperature(typed: &str, value: f64, suffix: &str) -> Result<f64, QuantityInputError> {
     let kelvin = match suffix {
         "K" => value,
-        "C" | "°C" => value + 273.15,
+        "C" | "°C" | "\u{2103}" => value + 273.15,
         "F" | "°F" => (value - 32.0) / 1.8 + 273.15,
         _ => {
             return Err(QuantityInputError::unit(
@@ -423,7 +426,7 @@ fn parse_temperature_delta(
     suffix: &str,
 ) -> Result<f64, QuantityInputError> {
     match suffix {
-        "K" | "C" | "°C" => Ok(value),
+        "K" | "C" | "°C" | "\u{2103}" => Ok(value),
         "F" | "°F" => Ok(value / 1.8),
         _ => Err(QuantityInputError::unit(
             typed,

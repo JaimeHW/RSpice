@@ -1,5 +1,7 @@
 //! Engineering-notation parsing and formatting ("1k", "10u", "3.3Meg").
 
+use super::parse::spice_suffix_scale;
+
 /// Word forms for the scale factors, tried ahead of the SPICE letters.
 ///
 /// These are a UI convenience rather than SPICE: no deck reader accepts
@@ -18,39 +20,14 @@ const WORD_SCALE_FACTORS: &[(&str, f64)] = &[
     ("femto", 1e-15),
 ];
 
-/// The SPICE scale factors, longest token first.
-///
-/// `mil` (one thousandth of an inch) and `meg` both have to precede the `m`
-/// that starts them. `mil` is here because the engine's own deck reader has
-/// it: `crates/rspice-core/src/netlist/lexer.rs` resolves `MIL` to 25.4e-6 in
-/// every element-value position, so a field that read `1mil` as one milli
-/// would disagree with the netlist the field is compiled into.
-///
-/// There is no `a` for atto. A scale factor followed by ignored unit letters
-/// means the `A` of a one-ampere source is a unit, not a decade, and ngspice
-/// has no atto either.
-const SPICE_SCALE_FACTORS: &[(&str, f64)] = &[
-    ("mil", 25.4e-6),
-    ("meg", 1e6),
-    ("t", 1e12),
-    ("g", 1e9),
-    ("k", 1e3),
-    ("m", 1e-3),
-    ("u", 1e-6),
-    ("n", 1e-9),
-    ("p", 1e-12),
-    ("f", 1e-15),
-];
-
 /// Parse an engineering notation value (e.g., "1k", "10u", "3.3meg", "1ns").
 ///
 /// The rule, in order:
 ///
 /// 1. A leading number — digits, one point, a sign, an `e`/`E` exponent.
-/// 2. The rest is the suffix: trimmed, lowercased, with U+00B5 MICRO SIGN and
-///    U+03BC GREEK SMALL LETTER MU folded to `u`.
-/// 3. A word form from [`WORD_SCALE_FACTORS`], then a SPICE scale factor from
-///    [`SPICE_SCALE_FACTORS`], longest token first.
+/// 2. The rest is the suffix, trimmed and read in either case.
+/// 3. A word form from [`WORD_SCALE_FACTORS`], then the scale factor the
+///    simulator reads at the head of the suffix ([`spice_suffix_scale`]).
 /// 4. Whatever follows the scale factor must be alphabetic, and is **ignored**
 ///    — it is the unit. This is SPICE: `1ns` is one nanosecond, `10kHz` is ten
 ///    kilohertz, `2.2uF` is 2.2 microfarad.
@@ -60,10 +37,9 @@ const SPICE_SCALE_FACTORS: &[(&str, f64)] = &[
 ///
 /// Two consequences are SPICE's, and are deliberate rather than defects:
 ///
-/// * `1mHz` is 1e-3, not one millihertz-as-megahertz — `m` is the milli scale
-///   and `Hz` is an ignored unit. SPICE has no case-sensitive `M`; mega must
-///   be spelled `meg`. (The engine's deck lexer reads the three-letter `MHZ`
-///   as megahertz instead; that spelling is the one place the two disagree.)
+/// * SPICE has no case-sensitive `M`: `1M` is 1e-3 and mega is spelled `meg`.
+///   Before `Hz` it is mega in either case, so `1MHz` and `1mHz` are both one
+///   megahertz.
 /// * `1F` is 1e-15, because `f` is femto. A farad has to be written with a
 ///   scale factor in front of it (`1pF`) to read as a capacitance.
 ///
@@ -91,19 +67,9 @@ pub fn parse_engineering_value(input: &str) -> Result<f64, String> {
         .parse()
         .map_err(|_| format!("Cannot parse '{}' as number", numeric_str))?;
 
-    // Parse the suffix - take the rest and compare lowercase/normalized
     let suffix = suffix.trim();
-    let suffix_lower = suffix.to_lowercase();
-
-    // Normalize micro sign: U+00B5 (µ MICRO SIGN) and U+03BC (μ GREEK SMALL LETTER MU) both map to 'u'
-    let normalized_suffix = suffix_lower.replace(['\u{00B5}', '\u{03BC}'], "u");
-
-    let multiplier = scale_factor(&normalized_suffix).ok_or_else(|| {
-        format!(
-            "Unknown suffix: '{}' (normalized: '{}')",
-            suffix, normalized_suffix
-        )
-    })?;
+    let (multiplier, _) = scale_and_unit(suffix)
+        .ok_or_else(|| format!("'{suffix}' is not a scale factor and a unit"))?;
 
     Ok(scaled_decimal(numeric_str, base_value, multiplier))
 }
@@ -146,24 +112,31 @@ pub(crate) fn scaled_decimal(number: &str, value: f64, multiplier: f64) -> f64 {
         .unwrap_or(value * multiplier)
 }
 
-/// The decade a normalized suffix names, or `None` when the text is not a
-/// scale factor followed by a unit.
-///
-/// The tables are ordered so that the first token that prefixes the suffix is
-/// the longest one that can: a shorter token would leave a remainder that
-/// still contains this one's, so a failed unit check here can never hide a
-/// match further down.
-fn scale_factor(suffix: &str) -> Option<f64> {
-    if suffix.is_empty() {
-        return Some(1.0);
-    }
-    for (token, multiplier) in WORD_SCALE_FACTORS.iter().chain(SPICE_SCALE_FACTORS) {
-        if let Some(unit) = suffix.strip_prefix(token) {
-            return is_unit_text(unit).then_some(*multiplier);
+/// The scale a suffix names and the unit after it, or `None` when the text is
+/// not a scale factor followed by a unit. A bare unit sits on the same decade
+/// as the number.
+fn scale_and_unit(suffix: &str) -> Option<(f64, &str)> {
+    let word = WORD_SCALE_FACTORS.iter().find(|(word, _)| {
+        suffix
+            .get(..word.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(word))
+    });
+    let (scale, token) = match word {
+        Some((word, scale)) => (*scale, word.len()),
+        None => {
+            let (scale, _) = spice_suffix_scale(suffix);
+            // The simulator takes `MHz` whole; the unit in it is still the Hz.
+            let letters = match suffix.get(..3) {
+                _ if scale == 1.0 => 0,
+                Some(head) if ["meg", "mil"].iter().any(|t| head.eq_ignore_ascii_case(t)) => 3,
+                _ => 1,
+            };
+            let token = suffix.chars().take(letters).map(char::len_utf8).sum();
+            (scale, token)
         }
-    }
-    // No scale factor: a bare unit sits on the same decade as the number.
-    is_unit_text(suffix).then_some(1.0)
+    };
+    let unit = &suffix[token..];
+    is_unit_text(unit).then_some((scale, unit))
 }
 
 /// The unit a value text carries after its number and scale factor, as
@@ -176,19 +149,7 @@ pub(super) fn unit_tail(input: &str) -> Option<&str> {
         .take_while(|(_, c)| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
         .map(|(index, c)| index + c.len_utf8())
         .last()?;
-    let suffix = trimmed[numeric_end..].trim();
-    let normalized = suffix.to_lowercase().replace(['\u{00B5}', '\u{03BC}'], "u");
-    let scale_chars = WORD_SCALE_FACTORS
-        .iter()
-        .chain(SPICE_SCALE_FACTORS)
-        .find(|(token, _)| normalized.strip_prefix(token).is_some_and(is_unit_text))
-        .map_or(0, |(token, _)| token.chars().count());
-    let unit_start = suffix
-        .char_indices()
-        .nth(scale_chars)
-        .map_or(suffix.len(), |(index, _)| index);
-    let unit = &suffix[unit_start..];
-    is_unit_text(unit).then_some(unit)
+    scale_and_unit(trimmed[numeric_end..].trim()).map(|(_, unit)| unit)
 }
 
 /// Whether the text after a scale factor is a unit rather than more value.
@@ -373,8 +334,7 @@ pub(crate) const PRECISION_CHARACTERIZATION: &[(f64, &str, &str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::{
-        EngineeringPrecision, PRECISION_CHARACTERIZATION, format_engineering_value,
-        format_engineering_value_with, parse_engineering_value,
+        EngineeringPrecision, PRECISION_CHARACTERIZATION, format_engineering_value, format_engineering_value_with, parse_engineering_value,
     };
 
     /// Zero sits on no decade, and an arithmetic `-0.0` is still zero. The
@@ -477,10 +437,9 @@ mod tests {
     /// source authored `5V` reached the Excitations page as a family name with
     /// no value at all.
     ///
-    /// Two rows here look wrong and are not. `1mHz` is one milli-something —
-    /// `m` is milli in SPICE and `Hz` is the ignored unit — and `1F` is one
-    /// femto-something, because `f` is femto. Both are what a deck reader
-    /// does with the same text.
+    /// Two rows here look wrong and are not. `1mHz` is one megahertz, because
+    /// the simulator reads the three letters together in either case, and
+    /// `1F` is one femto-something, because `f` is femto.
     #[test]
     fn a_unit_after_the_scale_factor_is_ignored_the_way_spice_ignores_it() {
         for (text, expected) in [
@@ -488,7 +447,12 @@ mod tests {
             ("1ns", 1e-9),
             ("10kHz", 1e4),
             ("3.3meg", 3.3e6),
-            ("1mHz", 1e-3),
+            ("10MHz", 1e7),
+            ("1mHz", 1e6),
+            ("10 MHz", 1e7),
+            ("2.4GHz", 2.4e9),
+            ("1x", 1e6),
+            ("1X", 1e6),
             ("1A", 1.0),
             ("2.2uF", 2.2e-6),
             ("1F", 1e-15),
