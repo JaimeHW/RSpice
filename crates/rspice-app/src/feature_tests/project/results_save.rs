@@ -152,7 +152,7 @@ fn a_cancelled_save_copying_its_results_leaves_the_project_file_and_its_unsaved_
             .model
             .log_buffer
             .entries()
-            .any(|entry| entry.message.starts_with(&missing)),
+            .any(|entry| entry.message.contains(&missing)),
         "{missing}: {:?}",
         reopened
             .model

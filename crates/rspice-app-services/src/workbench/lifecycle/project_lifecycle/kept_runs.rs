@@ -51,10 +51,7 @@ pub(super) fn take_runs_of_file(parts: &mut LifecycleParts<'_>) {
     // which keeps them beside it.
     let unread = |run: &rspice_app_state::state::SimulationRun| {
         run.unread_results().is_some()
-            && file
-                .runs
-                .iter()
-                .any(|held| held.run_id == Some(run.run_id))
+            && file.runs.iter().any(|held| held.run_id == Some(run.run_id))
     };
     if simulation.retained.runs.iter().any(unread) {
         simulation.retained.runs.retain(|run| !unread(run));
@@ -71,7 +68,7 @@ fn report_left_out_runs(parts: &mut LifecycleParts<'_>, known: usize) {
     ) {
         parts
             .model
-            .record(LogSeverity::Warning, LogSource::Studio, warning);
+            .report_warning("Some runs did not open", warning);
     }
 }
 

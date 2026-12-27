@@ -1633,10 +1633,12 @@ pub fn report_opened_project(
     for warning in report
         .load_repair_warning
         .into_iter()
-        .chain(report.simulation_results_warning)
         .chain(report.execution_warnings)
     {
         model.record(LogSeverity::Warning, LogSource::Studio, warning);
+    }
+    if let Some(warning) = report.simulation_results_warning {
+        model.report_warning("Some results did not open", warning);
     }
 }
 

@@ -27,9 +27,9 @@ use rspice_project::persistence::PersistenceError;
 
 use super::{
     AfterResultsKept, DestinationAuthority, LifecycleHost, LifecycleParts, LifecycleSource,
-    LifecycleSourceMut, LifecycleView, LogSeverity, LogSource, PlatformState,
-    ProjectLifecycleError, SaveScope, WorkingStamp, accepted_generation, begin_results_save,
-    canonical_native_path, dirty_answer, save_native, take_finished_results_save, working_stamp,
+    LifecycleSourceMut, LifecycleView, PlatformState, ProjectLifecycleError, SaveScope,
+    WorkingStamp, accepted_generation, begin_results_save, canonical_native_path, dirty_answer,
+    save_native, take_finished_results_save, working_stamp,
 };
 
 /// How long the result history stands unchanged before it is written: a
@@ -121,9 +121,8 @@ pub(super) fn report_refused_runs(parts: &mut LifecycleParts<'_>, refused: Vec<R
         } else {
             "It is lost when the project closes; export its results to keep them."
         };
-        parts.model.record(
-            LogSeverity::Warning,
-            LogSource::Studio,
+        parts.model.report_warning(
+            "Run not saved in full",
             format!(
                 "{label} will not be in the run history when the project opens again: {reason}. \
                  {fate} The design and the other runs were saved."
