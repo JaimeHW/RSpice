@@ -34,6 +34,8 @@ pub(crate) struct EffectsImage {
     pub time_format: TimeFormat,
     pub monitor: Option<ActiveMonitor>,
     pub severities: SeverityCounts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Box<super::coverage::Coverage>>,
     /// The monitor region held at the checkpoint's tick, in scheduling order;
     /// absent when none is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +92,7 @@ impl EffectsImage {
             time_format: effects.time_format.clone(),
             monitor: effects.monitor.clone(),
             severities: effects.severities,
+            coverage: effects.coverage.clone(),
             monitor_region: effects.queue.clone(),
             violations: effects.violations.clone(),
             files: FilesImage {
@@ -130,6 +133,7 @@ impl EffectsImage {
         if !(-15..=0).contains(&self.time_format.units) {
             return Err("checkpoint `$timeformat` units are out of range".into());
         }
+        super::coverage::Coverage::validate(plan, self.coverage.as_deref())?;
         for report in &self.violations {
             if !plan
                 .system_calls
@@ -196,6 +200,7 @@ impl EffectsImage {
         effects.time_format = self.time_format.clone();
         effects.monitor = self.monitor.clone();
         effects.severities = self.severities;
+        effects.coverage.clone_from(&self.coverage);
         effects.journal.clear();
         effects.queue.clone_from(&self.monitor_region);
         effects.violations.clone_from(&self.violations);

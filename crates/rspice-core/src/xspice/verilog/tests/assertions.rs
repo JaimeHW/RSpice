@@ -82,6 +82,9 @@ fn unsupported_assertions_are_refused_and_legacy_names_are_preserved() {
         "initial label: assert (1);",
         "assert property (1);",
         "initial assert(1); else ;",
+        "initial cover (1) else ;",
+        "initial cover property (1);",
+        "initial cover #0 (1);",
     ] {
         let source = format!("module tb; {body} endmodule");
         assert!(
@@ -94,4 +97,47 @@ fn unsupported_assertions_are_refused_and_legacy_names_are_preserved() {
         &[],
     );
     assert_eq!(stdout(&legacy), "101\n");
+}
+
+#[test]
+fn cover_counts_evaluations_and_successes_by_site_and_runs_only_the_pass_action() {
+    let report = run(r#"module top;
+        logic [3:0] samples;
+        integer calls, passes;
+        function automatic probe(input logic value);
+            begin calls=calls+1; probe=value; end
+        endfunction
+        initial begin
+            samples=4'bzx10; calls=0; passes=0;
+            repeat(4) begin
+                cover (probe(samples[0])) passes=passes+1;
+                samples=samples >> 1;
+            end
+            cover (4'b1xxz);
+            if (0) cover (1);
+            $display("%0d %0d",calls,passes);
+        end
+    endmodule"#);
+    assert_eq!(stdout(&report), "4 1\n");
+    let results: Vec<_> = report
+        .records
+        .iter()
+        .filter_map(|r| {
+            matches!(
+                r.stream,
+                HdlStream::Diagnostic {
+                    severity: HdlSeverity::Info
+                }
+            )
+            .then_some((r.origin.line, r.text.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (10, "immediate cover evaluations=4 successes=1"),
+            (13, "immediate cover evaluations=1 successes=1"),
+            (14, "immediate cover evaluations=0 successes=0"),
+        ]
+    );
 }

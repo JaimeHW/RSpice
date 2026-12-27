@@ -36,7 +36,7 @@ impl Parser<'_> {
     pub(super) fn parse_assertion(&mut self) -> Result<DigitalStatement, ParseError> {
         let start = self.current_span();
         let keyword = self.advance().text.clone().expect("assertion keyword");
-        if self.check(TokenKind::Hash) || self.check(TokenKind::Final) {
+        if self.check(TokenKind::Hash) || self.current().text.as_deref() == Some("final") {
             return Err(self.unsupported_assertion("deferred immediate assertion"));
         }
         if matches!(
@@ -45,40 +45,51 @@ impl Parser<'_> {
         ) {
             return Err(self.unsupported_assertion("concurrent assertion"));
         }
-        if keyword == "cover" {
-            return Err(self.unsupported_assertion("immediate cover"));
-        }
+        let cover = keyword == "cover";
         self.expect(TokenKind::LParen)?;
         let condition = self.parse_expression()?;
         self.expect(TokenKind::RParen)?;
+        // A single internal call counts the evaluation and returns its
+        // truth value. It runs before any suspension inside the pass action.
+        let condition = if cover {
+            Expression::SystemFunction(SystemFunction {
+                name: crate::canonical_ir::digital::IMMEDIATE_COVER.into(),
+                args: vec![condition],
+                span: start,
+            })
+        } else {
+            condition
+        };
 
         // action_block ::= statement_or_null | [statement] else statement_or_null.
         // A bare semicolon is the first production. An else after it
         // therefore belongs to an enclosing if or assertion, if any.
         let null = self.check(TokenKind::Semicolon);
-        let pass = if self.check(TokenKind::Else) {
+        let pass = if !cover && self.check(TokenKind::Else) {
             DigitalStatement::Null(start)
         } else {
             self.parse_digital_statement()?
         };
-        let fail = if !null && self.match_token(TokenKind::Else) {
-            self.parse_digital_statement()?
+        let fail = if cover {
+            None
+        } else if !null && self.match_token(TokenKind::Else) {
+            Some(self.parse_digital_statement()?)
         } else {
-            DigitalStatement::SystemTask(SystemFunction {
+            Some(DigitalStatement::SystemTask(SystemFunction {
                 name: "$error".into(),
                 args: vec![Expression::StringLit(StringLit {
                     value: format!("immediate {keyword} failed").into(),
                     span: start,
                 })],
                 span: start,
-            })
+            }))
         };
         let span = start.extend(self.previous_span());
         let decision = DigitalStatement::Conditional(DigitalConditional {
             qualifier: None,
             condition,
             then_branch: Box::new(pass),
-            else_branch: Some(Box::new(fail)),
+            else_branch: fail.map(Box::new),
             span,
         });
         // Preserve the assertion boundary. In `unique if (a) ... else assert(b)`

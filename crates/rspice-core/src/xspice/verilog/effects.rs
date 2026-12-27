@@ -31,6 +31,7 @@
 
 pub(crate) mod analog;
 pub(crate) mod checkpoint;
+mod coverage;
 pub(crate) mod dump;
 pub(crate) mod files;
 mod monitor;
@@ -184,6 +185,7 @@ pub(crate) struct HdlEffects {
     monitor_queued: bool,
     finish: Option<HdlFinishRequest>,
     severities: SeverityCounts,
+    coverage: Option<Box<coverage::Coverage>>,
     design_precision: i8,
     /// Open files and the writes not yet released.
     pub(super) files: files::HdlFiles,
@@ -216,6 +218,7 @@ impl Clone for HdlEffects {
             monitor_queued,
             finish,
             severities,
+            coverage,
             design_precision,
             files,
             file_monitors,
@@ -236,6 +239,7 @@ impl Clone for HdlEffects {
             monitor_queued: *monitor_queued,
             finish: finish.clone(),
             severities: *severities,
+            coverage: coverage.clone(),
             design_precision: *design_precision,
             files: files.clone(),
             file_monitors: file_monitors.clone(),
@@ -259,6 +263,7 @@ impl Clone for HdlEffects {
             monitor_queued,
             finish,
             severities,
+            coverage,
             design_precision,
             files,
             file_monitors,
@@ -278,6 +283,7 @@ impl Clone for HdlEffects {
         *monitor_queued = source.monitor_queued;
         finish.clone_from(&source.finish);
         *severities = source.severities;
+        coverage.clone_from(&source.coverage);
         *design_precision = source.design_precision;
         files.clone_from(&source.files);
         file_monitors.clone_from(&source.file_monitors);
@@ -298,6 +304,7 @@ impl Clone for HdlEffects {
         debug_assert_eq!(*monitor_queued, source.monitor_queued);
         debug_assert_eq!(*finish, source.finish);
         debug_assert_eq!(*severities, source.severities);
+        debug_assert_eq!(*coverage, source.coverage);
         debug_assert_eq!(*design_precision, source.design_precision);
         debug_assert!(files.same_step_state(&source.files));
         debug_assert_eq!(*file_monitors, source.file_monitors);
@@ -328,6 +335,7 @@ impl HdlEffects {
             monitor_queued,
             finish,
             severities: _,
+            coverage: _,
             design_precision: _,
             files,
             file_monitors,
@@ -370,6 +378,7 @@ impl HdlEffects {
             monitor_queued: false,
             finish: None,
             severities: SeverityCounts::default(),
+            coverage: coverage::Coverage::new(plan),
             design_precision,
             files: files::HdlFiles::default(),
             file_monitors: Vec::new(),
@@ -1183,6 +1192,14 @@ impl HdlEffects {
             }
         };
         match site.kind {
+            Kind::ImmediateCover => {
+                let success = integer_argument(0)? == 1;
+                self.observe_cover(site.id, success)?;
+                Ok(DigitalFunctionOutcome {
+                    value: signed_word(i32::from(success)),
+                    outputs: Vec::new(),
+                })
+            }
             Kind::Random => {
                 if site.arguments.is_empty() {
                     let value = random::random(&mut self.random_seed);

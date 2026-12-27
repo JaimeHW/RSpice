@@ -1020,21 +1020,19 @@ impl DigitalHost {
         self.effects.has_journal()
     }
 
-    /// The run ended at `tick`, `seconds` into it, without the design's
-    /// `$finish`, `$stop` or `$fatal`: close its dump with that time.
+    /// Finalize outputs once the last time point has been accepted.
     pub(crate) fn end_hdl_run(&mut self, tick: u64, seconds: f64) {
-        self.effects.dump_run_end(
-            &self.plan,
-            Some(rspice_veriloga::canonical_ir::DigitalClock {
-                tick,
-                absolute_seconds: seconds,
-            }),
-        );
+        let clock = Some(rspice_veriloga::canonical_ir::DigitalClock {
+            tick,
+            absolute_seconds: seconds,
+        });
+        self.effects.report_coverage(&self.plan, clock);
+        self.effects.dump_run_end(&self.plan, clock);
     }
 
-    /// Whether [`Self::end_hdl_run`] has a dump to close.
-    pub(crate) fn hdl_dump_open(&self) -> bool {
-        self.effects.dump_open_at_run_end()
+    /// Whether [`Self::end_hdl_run`] has any work to do.
+    pub(crate) fn needs_hdl_run_end(&self) -> bool {
+        self.effects.coverage_pending() || self.effects.dump_open_at_run_end()
     }
 
     /// Whether a monitor region waits for time to leave its tick; see

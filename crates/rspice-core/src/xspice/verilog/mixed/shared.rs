@@ -2151,7 +2151,7 @@ impl MixedDigitalCoordinator {
     /// and the closing line is released with the run's output.
     pub(crate) fn end_hdl_run(&mut self, time: f64) -> Result<(), MixedSignalError> {
         self.end_hdl_step(time)?;
-        if !self.digital.hdl_dump_open() {
+        if !self.digital.needs_hdl_run_end() {
             return Ok(());
         }
         let tick = hdl_tick(time, |at| at.floor_tick(self.resolution))?;

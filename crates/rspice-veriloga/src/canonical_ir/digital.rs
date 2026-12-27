@@ -2020,7 +2020,12 @@ pub enum DigitalSystemCallKind {
         conditional: bool,
         overlap: bool,
     },
+    /// Record one immediate cover observation and return success.
+    ImmediateCover,
 }
+
+/// Whitespace prevents source text from spelling this internal function.
+pub(crate) const IMMEDIATE_COVER: &str = "$rspice immediate cover";
 
 impl DigitalSystemCallKind {
     /// The kind a `$name` spells, or `None` for a name outside the subset.
@@ -2078,6 +2083,7 @@ impl DigitalSystemCallKind {
             "$urandom" => Self::Urandom,
             "$urandom_range" => Self::UrandomRange,
             "$test$plusargs" => Self::TestPlusargs,
+            IMMEDIATE_COVER => Self::ImmediateCover,
             "$value$plusargs" => Self::ValuePlusargs,
             "$fopen" => Self::Fopen,
             "$fclose" => Self::Fclose,
@@ -2142,6 +2148,7 @@ impl DigitalSystemCallKind {
             Self::Urandom => "$urandom".into(),
             Self::UrandomRange => "$urandom_range".into(),
             Self::TestPlusargs => "$test$plusargs".into(),
+            Self::ImmediateCover => IMMEDIATE_COVER.into(),
             Self::ValuePlusargs => "$value$plusargs".into(),
             Self::Fopen => "$fopen".into(),
             Self::Fclose => "$fclose".into(),
@@ -2243,6 +2250,7 @@ impl DigitalSystemCallKind {
                 | Self::Urandom
                 | Self::UrandomRange
                 | Self::TestPlusargs
+                | Self::ImmediateCover
                 | Self::ValuePlusargs
                 | Self::Fopen
                 | Self::Fgetc
@@ -2324,7 +2332,7 @@ impl DigitalSystemCallKind {
                 (2, Some(2))
             }
             Self::UrandomRange => (1, Some(2)),
-            Self::TestPlusargs => (1, Some(1)),
+            Self::TestPlusargs | Self::ImmediateCover => (1, Some(1)),
             Self::ValuePlusargs => (2, Some(2)),
             Self::Fopen => (1, Some(2)),
             Self::Fclose | Self::Fgetc | Self::Ftell | Self::Rewind | Self::Feof => (1, Some(1)),

@@ -1212,6 +1212,73 @@ endmodule
     }
 
     #[test]
+    fn cover_counters_and_failure_records_follow_retry_and_checkpoint_boundaries() {
+        let source = "`timescale 1ns/1ns
+            module tb;
+                initial repeat(3) begin
+                    cover (1);
+                    #1;
+                    assert (0);
+                end
+            endmodule";
+        let compiler = rspice_veriloga::VerilogACompiler::default();
+        let unit = compiler
+            .prepare_testbench_roots(
+                &[("coverage.sv".into(), source.into())],
+                rspice_veriloga::ast::SourceLanguage::SystemVerilog,
+                None,
+            )
+            .unwrap();
+        let plan = unit.compile(Some("tb")).unwrap().digital;
+        let mut accepted = DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        );
+        accepted.start().unwrap();
+        accepted.advance_to(0).unwrap();
+        let saved = transport(&image(&accepted));
+        let mut retry = accepted.clone();
+        retry.advance_to(2).unwrap();
+        assert_eq!(retry.hdl_severities().errors, 2);
+        retry.clone_from(&accepted);
+        assert_eq!(retry.hdl_severities().errors, 0);
+        assert!(retry.drain_hdl_output().is_empty());
+        let mut restored = accepted
+            .fresh()
+            .restored_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for host in [&mut accepted, &mut retry, &mut restored] {
+            host.advance_to(3).unwrap();
+            host.end_hdl_run(3, 3e-9);
+            host.end_hdl_run(3, 3e-9);
+            let records = host.drain_hdl_output();
+            assert_eq!(host.hdl_severities().errors, 3);
+            assert_eq!(records.len(), 4);
+            assert_eq!(
+                records[3].text,
+                "immediate cover evaluations=3 successes=3"
+            );
+        }
+        let mut bad = saved;
+        bad.effects
+            .as_mut()
+            .unwrap()
+            .image
+            .coverage
+            .as_mut()
+            .unwrap()
+            .counts[0]
+            .succeeded = 2;
+        assert!(
+            accepted
+                .fresh()
+                .restored_checkpoint(&bad, HostCheckpointLimits::default())
+                .is_err()
+        );
+    }
+
+    #[test]
     fn qualified_reports_survive_held_checkpoints_once_and_validate_owners() {
         let source = "`timescale 1ns/1ns
             module tb;

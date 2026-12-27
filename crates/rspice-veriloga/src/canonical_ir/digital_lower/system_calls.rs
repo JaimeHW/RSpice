@@ -838,6 +838,16 @@ impl ProcessLowerer<'_> {
                 usage => usage,
             };
             match usage {
+                DigitalArgumentUse::Input if kind == DigitalSystemCallKind::ImmediateCover => {
+                    operands.push(self.condition(block, argument));
+                    arguments.push(DigitalSystemArgument::Value {
+                        operand: 0,
+                        class: DigitalValueClass::FourState {
+                            width: 1,
+                            signed: false,
+                        },
+                    });
+                }
                 DigitalArgumentUse::Input => {
                     let argument =
                         self.input_argument(block, argument, &mut operands, kind.formats());
