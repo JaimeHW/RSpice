@@ -98,6 +98,8 @@ pub struct TransientDigitalBus {
     pub members: Vec<crate::NodeId>,
     /// The numeric interpretation declared for these bits, if any.
     pub coding: crate::event_net::WordCoding,
+    /// Declared packed fields and enum encodings over the original member bits.
+    pub layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
 }
 
 /// An accepted event change on its own physical time axis.

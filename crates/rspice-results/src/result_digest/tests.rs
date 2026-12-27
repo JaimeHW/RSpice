@@ -130,6 +130,7 @@ fn bus_word_identity_preserves_uncoded_bytes_and_binds_sign_and_order() {
         members: vec![format!("{name}0"), format!("{name}1")],
         source: DigitalBusSourceEvidence::Engine,
         coding: WordCoding::Unstated,
+        layout: None,
     };
     let digest = |buses: &[DigitalBusEvidence]| {
         let mut writer = writer();
@@ -176,6 +177,27 @@ fn bus_word_identity_preserves_uncoded_bytes_and_binds_sign_and_order() {
     buses[0] = bus("a");
     buses[1].coding = WordCoding::TwosComplement;
     assert_ne!(signed, digest(&buses));
+
+    use rspice_core::engine::packed_word::{PackedKind, PackedLabel, PackedWordLayout};
+    let mut layout = PackedWordLayout {
+        kind: PackedKind::Enumeration(0),
+        fields: Vec::new(),
+        enumerations: vec![vec![PackedLabel {
+            name: "GO".into(),
+            bits: "10".into(),
+        }]],
+    };
+    let before = digest(&buses);
+    buses[1].layout = Some(layout.clone().into());
+    let typed = digest(&buses);
+    assert_ne!(before, typed);
+    layout.enumerations[0][0].bits = "01".into();
+    buses[1].layout = Some(layout.clone().into());
+    let recoded = digest(&buses);
+    assert_ne!(typed, recoded);
+    layout.enumerations[0][0].name = "HALT".into();
+    buses[1].layout = Some(layout.into());
+    assert_ne!(recoded, digest(&buses));
 }
 
 #[test]

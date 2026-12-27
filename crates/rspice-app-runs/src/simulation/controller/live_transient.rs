@@ -421,6 +421,7 @@ impl LiveTransientAccumulator {
                 members: bus.members,
                 source: crate::state::DigitalBusSourceEvidence::Engine,
                 coding: bus.coding,
+                layout: bus.layout,
             })
             .collect();
     }

@@ -50,6 +50,7 @@ pub(super) fn fixture() -> (Vec<DigitalEventTraceEvidence>, Vec<DigitalBusEviden
         members: (0..4).rev().map(|bit| format!("b[{bit}]")).collect(),
         source: DigitalBusSourceEvidence::Engine,
         coding: Default::default(),
+        layout: None,
     };
     (digital, vec![bus])
 }

@@ -1446,12 +1446,58 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                     });
                 }
             }
+            if digital_buses.iter().any(|bus| bus.layout.is_some()) {
+                writer.string("digital-bus-layout-v1");
+                writer.sequence(digital_buses.len());
+                for bus in digital_buses {
+                    writer.option(bus.layout.as_deref(), encode_packed_layout);
+                }
+            }
             // A typed extension, so every result without a source map keeps
             // the digest it had before the map was retained.
             if !hdl_sources.is_empty() {
                 writer.string("hdl-sources-v1");
                 encode_hdl_sources(writer, hdl_sources);
             }
+        }
+    }
+}
+
+fn encode_packed_layout(
+    writer: &mut ResultDigestWriter,
+    layout: &rspice_core::engine::packed_word::PackedWordLayout,
+) {
+    use rspice_core::engine::packed_word::PackedKind;
+    fn kind(writer: &mut ResultDigestWriter, kind: PackedKind) {
+        match kind {
+            PackedKind::Bits => writer.u8(0),
+            PackedKind::Struct => writer.u8(1),
+            PackedKind::Union => writer.u8(2),
+            PackedKind::Enumeration(index) => {
+                writer.u8(3);
+                writer.u64(index.into());
+            }
+        }
+    }
+    kind(writer, layout.kind);
+    writer.sequence(layout.fields.len());
+    for field in &layout.fields {
+        writer.option(field.parent.as_ref(), |w, &index| w.u64(index.into()));
+        writer.string(&field.name);
+        writer.u64(field.offset.into());
+        writer.option(field.range.as_ref(), |w, &(left, right)| {
+            w.i64(left);
+            w.i64(right);
+        });
+        writer.bool(field.signed);
+        kind(writer, field.kind);
+    }
+    writer.sequence(layout.enumerations.len());
+    for table in &layout.enumerations {
+        writer.sequence(table.len());
+        for label in table {
+            writer.string(&label.name);
+            writer.string(&label.bits);
         }
     }
 }

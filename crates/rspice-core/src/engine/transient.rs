@@ -1745,6 +1745,7 @@ fn transient_sample_buses(
             lsb: bus.lsb,
             members,
             coding: bus.coding,
+            layout: bus.layout.clone(),
         });
     }
     Ok(resolved)
@@ -1792,7 +1793,8 @@ fn mixed_module_bus_declarations(
                         bus.name
                     ))
                 })?
-                .with_coding(bus.coding),
+                .with_coding(bus.coding)
+                .with_layout(bus.layout.clone()),
         );
     }
     Ok(declarations)
@@ -21751,6 +21753,7 @@ mod bus_retention_tests {
                 lsb: 0,
                 members: vec![1, 2, 3, 4],
                 coding,
+                layout: None,
             }]),
             "the hook keys by node id, one-based, in declaration order"
         );

@@ -1276,6 +1276,8 @@ pub struct BoundaryBus {
     /// Circuit-node ids of the members, declared MSB first.
     pub members: Vec<usize>,
     pub coding: crate::xspice::WordCoding,
+    /// Declared packed fields and enum encodings over the original member bits.
+    pub layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
 }
 
 impl BoundaryBus {
@@ -1283,7 +1285,7 @@ impl BoundaryBus {
         signal: &rspice_veriloga::canonical_ir::digital::DigitalSignal,
     ) -> crate::xspice::WordCoding {
         use crate::xspice::WordCoding;
-        if !signal.sv_word {
+        if !signal.sv_word && signal.sv_layout.is_none() {
             WordCoding::Unstated
         } else if signal.signed {
             WordCoding::TwosComplement

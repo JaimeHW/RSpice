@@ -11,7 +11,8 @@
 //! The encoding is little-endian: strings are a `u32` byte length and UTF-8, sequences a `u32`
 //! count, options a `u8` flag. A version byte leads. Version 4 ends with the run's energy ledger
 //! and its efficiency report; a version-3 shell is the same without them and reads as a run that
-//! kept no ledger. A reader refuses any other version.
+//! kept no ledger. Version 5 adds an optional packed layout to each bus. A run
+//! without any such layouts still writes the exact version-4 encoding.
 
 use crate::CurrentImpulseOwner;
 use crate::analysis::transient::energy::{
@@ -31,6 +32,7 @@ use crate::{CurrentImpulseTrace, VoltageImpulseTrace};
 pub const TRANSIENT_SHELL_ANNOTATION: &str = "rspice.transient.shell";
 
 const SHELL_VERSION: u8 = 4;
+const SHELL_WITH_PACKED_LAYOUTS: u8 = 5;
 
 /// The last version without the energy ledger.
 const SHELL_VERSION_WITHOUT_LEDGER: u8 = 3;
@@ -39,7 +41,12 @@ const SHELL_VERSION_WITHOUT_LEDGER: u8 = 3;
 /// spectra.
 pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
     let mut out = Out(Vec::new());
-    out.u8(SHELL_VERSION);
+    let packed = result.digital_buses.iter().any(|bus| bus.layout.is_some());
+    out.u8(if packed {
+        SHELL_WITH_PACKED_LAYOUTS
+    } else {
+        SHELL_VERSION
+    });
     out.u64(result.num_nodes as u64);
     out.strings(&result.node_names);
     out.strings(&result.branch_names);
@@ -106,6 +113,12 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
             WordCoding::Unsigned => 1,
             WordCoding::TwosComplement => 2,
         });
+        if packed {
+            out.option(bus.layout.as_deref(), |out, layout| {
+                let json = serde_json::to_string(layout).expect("packed layout is JSON data");
+                out.str(&json);
+            });
+        }
     });
     out.seq(&result.real_traces, |out, trace| out.str(&trace.node_name));
     out.seq(&result.hdl_sources, |out, source| {
@@ -162,10 +175,10 @@ pub fn encode_transient_shell(result: &TransientResult) -> Vec<u8> {
 pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
     let mut input = In { bytes, at: 0 };
     let version = input.u8()?;
-    if version != SHELL_VERSION && version != SHELL_VERSION_WITHOUT_LEDGER {
+    if !(SHELL_VERSION_WITHOUT_LEDGER..=SHELL_WITH_PACKED_LAYOUTS).contains(&version) {
         return Err(format!(
             "a transient shell of version {version}; this build reads versions \
-             {SHELL_VERSION_WITHOUT_LEDGER} and {SHELL_VERSION}"
+             {SHELL_VERSION_WITHOUT_LEDGER} through {SHELL_WITH_PACKED_LAYOUTS}"
         ));
     }
     let num_nodes = usize::try_from(input.u64()?).map_err(|_| input.error("node count"))?;
@@ -226,7 +239,7 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
         })
     })?;
     let digital_buses = input.seq(|input| {
-        Ok(DigitalBusDeclaration {
+        let bus = DigitalBusDeclaration {
             name: input.string()?,
             msb: input.i64()?,
             lsb: input.i64()?,
@@ -243,7 +256,20 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
                 2 => WordCoding::TwosComplement,
                 _ => return Err(input.error("bus coding")),
             },
-        })
+            layout: if version == SHELL_WITH_PACKED_LAYOUTS {
+                input.option(|input| {
+                    let len = input.u32()? as usize;
+                    serde_json::from_slice(input.take(len)?)
+                        .map_err(|_| input.error("packed layout"))
+                })?
+            } else {
+                None
+            },
+        };
+        if bus.layout.is_some() {
+            bus.validate().map_err(|error| error.to_string())?;
+        }
+        Ok(bus)
     })?;
     let real_traces = input.seq(|input| {
         Ok(RealTrace {
@@ -304,7 +330,7 @@ pub fn decode_transient_shell(bytes: &[u8]) -> Result<TransientResult, String> {
             warning: input.option(In::string)?,
         })
     })?;
-    let energy = if version == SHELL_VERSION {
+    let energy = if version >= SHELL_VERSION {
         input.option(In::ledger)?
     } else {
         None

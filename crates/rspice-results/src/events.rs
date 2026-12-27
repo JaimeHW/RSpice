@@ -111,6 +111,8 @@ pub struct DigitalBusEvidence {
         skip_serializing_if = "rspice_core::engine::WordCoding::is_unstated"
     )]
     pub coding: rspice_core::engine::WordCoding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<std::sync::Arc<rspice_core::engine::packed_word::PackedWordLayout>>,
 }
 
 impl From<&rspice_core::engine::DigitalBusDeclaration> for DigitalBusEvidence {
@@ -122,6 +124,7 @@ impl From<&rspice_core::engine::DigitalBusDeclaration> for DigitalBusEvidence {
             members: value.members.clone(),
             source: value.source.into(),
             coding: value.coding,
+            layout: value.layout.clone(),
         }
     }
 }
@@ -135,6 +138,7 @@ impl From<&DigitalBusEvidence> for rspice_core::engine::DigitalBusDeclaration {
             members: value.members.clone(),
             source: value.source.into(),
             coding: value.coding,
+            layout: value.layout.clone(),
         }
     }
 }

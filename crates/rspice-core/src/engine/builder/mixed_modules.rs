@@ -645,7 +645,10 @@ fn classify_boundary_ports(
                 real: signal.kind.is_real(),
             });
         }
-        if let Some((msb, lsb)) = signal.bounds {
+        if let Some((msb, lsb)) = signal
+            .bounds
+            .or_else(|| signal.sv_layout.as_ref().map(|_| (0, 0)))
+        {
             layout.buses.push(BoundaryBus {
                 // Only the X-card instance is a SPICE name.
                 name: format!("{}.{}", element.name, port.name),
@@ -653,6 +656,7 @@ fn classify_boundary_ports(
                 lsb,
                 members: terminal_nodes[first..first + bits.len()].to_vec(),
                 coding: BoundaryBus::coding_for(signal),
+                layout: signal.sv_layout.clone(),
             });
         }
     }

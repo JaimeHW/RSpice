@@ -139,6 +139,8 @@ pub struct HdlVariable {
     /// `[msb:lsb]` as declared, for a vector; a scalar and a real have none.
     pub range: Option<(i64, i64)>,
     pub coding: crate::xspice::WordCoding,
+    /// Declared packed fields and enum encodings over the original member bits.
+    pub layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
 }
 
 impl HdlVariable {
@@ -296,7 +298,10 @@ impl MixedSignalHost {
         } else {
             signal
                 .bounds
-                .or_else(|| (signal.width > 1).then(|| (i64::from(signal.width) - 1, 0)))
+                .or_else(|| {
+                    (signal.width > 1 || signal.sv_layout.is_some())
+                        .then(|| (i64::from(signal.width) - 1, 0))
+                })
         };
         HdlVariable {
             signal: signal.id,
@@ -304,6 +309,7 @@ impl MixedSignalHost {
             real,
             range,
             coding: super::BoundaryBus::coding_for(signal),
+            layout: signal.sv_layout.clone(),
         }
     }
 

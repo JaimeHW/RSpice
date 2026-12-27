@@ -133,6 +133,7 @@ mod step;
 mod transfer;
 mod transient;
 pub use crate::analysis::transient::waveform;
+pub use rspice_veriloga_runtime::packed_word;
 // CI ratchets on the XSPICE settle loop's dispatch and copy-on-write cost.
 // Nothing but tests lives here, and it lives at rank 12 because it drives a
 // whole transient run through `Engine` to take its measurement.

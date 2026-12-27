@@ -146,7 +146,8 @@ impl HdlVariableCapture {
                 .map_err(|error| {
                     SimulationError::Circuit(format!("esave: HDL vector '{name}': {error}"))
                 })?
-                .with_coding(variable.coding),
+                .with_coding(variable.coding)
+                .with_layout(variable.layout.clone()),
             );
         }
         capture.traces = vec![None; capture.slots.len()];

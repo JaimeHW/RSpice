@@ -390,6 +390,99 @@ fn a_transient_carries_the_source_map_of_its_hdl_traces() {
 /// The left bound of each vector is its high bit, including an ascending
 /// port and a descending .ESAVE variable. Only SV adds a numeric coding.
 #[test]
+fn sv_packed_layout_survives_boundary_and_internal_worker_evidence() {
+    use crate::runner::worker_contract::WorkerSimulationResult;
+    use rspice_core::engine::packed_word::PackedKind;
+    use rspice_results::analysis_payload::AnalysisResultPayload;
+
+    let directory = std::env::temp_dir().join(format!("rspice-sv-layout-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("words.sv");
+    std::fs::write(
+        &path,
+        r#"`timescale 1ns/1ps
+package ctl;
+    typedef enum logic [1:0] {IDLE=0, RUN=2, LOST=2'b1x} state_t;
+    typedef struct packed {
+        state_t state;
+        logic signed [0:1] step;
+    } data_t;
+endpackage
+module words(output ctl::data_t q);
+    ctl::state_t inner;
+    initial begin
+        inner=ctl::IDLE;
+        q.state=inner;
+        q.step=1;
+        #3 inner=ctl::RUN;
+        q.state=inner;
+        q.step=-1;
+    end
+endmodule"#,
+    )
+    .unwrap();
+    let deck = format!(
+        "* packed\n.hdl \"{}\"\nx1 a b c d words\nra a 0 1k\nrb b 0 1k\nrc c 0 1k\nrd d 0 1k\n\
+         .esave x1.inner\n.tran 1n 6n\n.end\n",
+        path.display().to_string().replace('\\', "/")
+    );
+    let result = EngineBridge::new()
+        .run(
+            &AnalysisConfig::Transient(TransientAnalysisConfig {
+                stop_time: 6e-9,
+                step_time: 1e-9,
+                ..TransientAnalysisConfig::default()
+            }),
+            &deck,
+        )
+        .expect("a transient");
+    let wire = serde_json::to_string(&WorkerSimulationResult::try_from(result).unwrap()).unwrap();
+    let result = SimulationResult::from(serde_json::from_str::<WorkerSimulationResult>(&wire).unwrap());
+    let analysis = crate::result_conversion::convert(result, AnalysisType::Transient, "words", || 0.0);
+    let Some(AnalysisResultPayload::TransientEvents {
+        digital_buses,
+        digital_traces,
+        ..
+    }) = analysis.result_payload
+    else {
+        panic!("expected packed events");
+    };
+    let bus = |name: &str| {
+        digital_buses
+            .iter()
+            .find(|bus| bus.name.eq_ignore_ascii_case(name))
+            .unwrap()
+    };
+    let (q, inner) = (bus("x1.q"), bus("x1.inner"));
+    assert_eq!(q.members, ["A", "B", "C", "D"]);
+    assert_eq!(inner.members, ["x1.inner[1]", "x1.inner[0]"]);
+    let packet = q.layout.as_ref().unwrap();
+    assert_eq!(packet.kind, PackedKind::Struct);
+    assert_eq!(packet.fields[0].kind, PackedKind::Enumeration(0));
+    assert_eq!(packet.fields[0].offset, 2);
+    assert_eq!(packet.fields[1].range, Some((0, 1)));
+    assert!(packet.fields[1].signed);
+    let state = inner.layout.as_ref().unwrap();
+    assert_eq!(state.kind, PackedKind::Enumeration(0));
+    assert_eq!(packet.enumerations, state.enumerations);
+    assert_eq!(state.enumerations[0][2].name, "LOST");
+    assert_eq!(state.enumerations[0][2].bits, "1x");
+    let last = |member: &String| {
+        digital_traces
+            .iter()
+            .find(|trace| trace.node_name == *member)
+            .unwrap()
+            .points
+            .last()
+            .unwrap()
+            .value_code
+    };
+    assert_eq!(q.members.iter().map(last).collect::<Vec<_>>(), [1, 0, 1, 1]);
+    assert_eq!(inner.members.iter().map(last).collect::<Vec<_>>(), [1, 0]);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn sv_word_sign_and_order_survive_the_worker_and_retained_result() {
     use crate::runner::worker_contract::WorkerSimulationResult;
     use rspice_results::analysis_payload::AnalysisResultPayload;
@@ -426,6 +519,7 @@ fn sv_word_sign_and_order_survive_the_worker_and_retained_result() {
             serde_json::to_string(&WorkerSimulationResult::try_from(native.clone()).unwrap())
                 .unwrap();
         assert_eq!(wire.contains("\"coding\""), extension == "sv");
+        assert!(!wire.contains("\"layout\""));
         let worker =
             SimulationResult::from(serde_json::from_str::<WorkerSimulationResult>(&wire).unwrap());
         for result in [native, worker] {

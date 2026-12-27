@@ -2668,6 +2668,7 @@ fn a_bus_is_judged_against_the_traces_it_declares_over() {
         members,
         source: DigitalBusSourceTag::Schematic,
         coding: Default::default(),
+        layout: None,
     };
     let with_bus = |traces: Vec<DigitalEventTrace>, buses: Vec<DigitalEventBus>| {
         let mut document = document_for(AnalysisResultKind::Transient);

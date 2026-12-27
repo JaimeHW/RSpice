@@ -1093,6 +1093,15 @@ pub enum DigitalBusError {
         listed: usize,
     },
 
+    /// An invalid member slice or enum encoding.
+    #[error("digital bus '{bus}' has invalid packed metadata: {reason}")]
+    PackedLayout {
+        /// Bus that carries the layout.
+        bus: String,
+        /// The failed layout invariant.
+        reason: &'static str,
+    },
+
     /// The declaration is wider than [`MAX_DIGITAL_BUS_WIDTH`].
     #[error(
         "digital bus '{bus}' is {width} members wide; at most {MAX_DIGITAL_BUS_WIDTH} are carried"
@@ -1197,6 +1206,8 @@ pub struct DigitalBusDeclaration {
     pub source: DigitalBusSource,
     /// How its words read as numbers, where the declarer knows.
     pub coding: WordCoding,
+    /// Declared packed fields and enum encodings over the original member bits.
+    pub layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
 }
 
 /// The numeric interpretation of the bus, shared with the live observer.
@@ -1206,6 +1217,14 @@ impl DigitalBusDeclaration {
     /// This declaration, stating how its words read as numbers.
     pub fn with_coding(mut self, coding: WordCoding) -> Self {
         self.coding = coding;
+        self
+    }
+
+    pub(crate) fn with_layout(
+        mut self,
+        layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
+    ) -> Self {
+        self.layout = layout;
         self
     }
 
@@ -1229,6 +1248,7 @@ impl DigitalBusDeclaration {
             members,
             source,
             coding: WordCoding::Unstated,
+            layout: None,
         };
         declaration.validate()?;
         Ok(declaration)
@@ -1256,6 +1276,14 @@ impl DigitalBusDeclaration {
                 bus: self.name.clone(),
                 width: declared,
             });
+        }
+        if let Some(layout) = &self.layout {
+            layout
+                .validate(declared as u32)
+                .map_err(|reason| DigitalBusError::PackedLayout {
+                    bus: self.name.clone(),
+                    reason,
+                })?;
         }
         if declared != self.members.len() as u64 {
             return Err(DigitalBusError::WidthMismatch {
@@ -2872,6 +2900,64 @@ impl TryFrom<TransientResultCompressed> for TransientResult {
 mod tests {
     use super::*;
 
+    #[test]
+    fn packed_shell_retains_enum_layout_and_checks_untrusted_lengths_and_codes() {
+        use crate::engine::{decode_transient_shell, encode_transient_shell};
+        use rspice_veriloga_runtime::packed_word::{PackedKind, PackedLabel, PackedWordLayout};
+
+        let mut result = result_on_grid(Vec::new());
+        let bus = DigitalBusDeclaration::new(
+            "state",
+            0,
+            1,
+            vec!["hi".into(), "lo".into()],
+            DigitalBusSource::Engine,
+        )
+        .unwrap()
+        .with_coding(WordCoding::Unsigned);
+        result.digital_buses.push(bus);
+        let mut legacy = encode_transient_shell(&result);
+        assert_eq!(legacy[0], 4);
+        assert_eq!(
+            decode_transient_shell(&legacy).unwrap().digital_buses,
+            result.digital_buses
+        );
+        assert_eq!(legacy.pop(), Some(0));
+        legacy[0] = 3;
+        assert_eq!(
+            decode_transient_shell(&legacy).unwrap().digital_buses,
+            result.digital_buses
+        );
+
+        let layout = PackedWordLayout {
+            kind: PackedKind::Enumeration(0),
+            fields: Vec::new(),
+            enumerations: vec![vec![PackedLabel {
+                name: "READY".into(),
+                bits: "1z".into(),
+            }]],
+        };
+        let json = serde_json::to_vec(&layout).unwrap();
+        result.digital_buses[0].layout = Some(layout.into());
+        let bytes = encode_transient_shell(&result);
+        assert_eq!(bytes[0], 5);
+        assert_eq!(
+            decode_transient_shell(&bytes).unwrap().digital_buses,
+            result.digital_buses
+        );
+        let start = bytes.windows(json.len()).position(|s| s == json).unwrap();
+        let mut invalid = bytes.clone();
+        invalid[start - 4..start].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_transient_shell(&invalid).is_err());
+        invalid = bytes.clone();
+        invalid[start] = b'?';
+        assert!(decode_transient_shell(&invalid).is_err());
+        invalid = bytes;
+        let offset = json.windows(2).position(|s| s == b"1z").unwrap();
+        invalid[start + offset] = b'q';
+        assert!(decode_transient_shell(&invalid).is_err());
+    }
+
     fn result_on_grid(time: Vec<Value>) -> TransientResult {
         let values = time.iter().map(|time| 2.0 * time).collect::<Vec<_>>();
         TransientResult {
@@ -3260,6 +3346,7 @@ mod bus_tests {
             members: members(names),
             source: DigitalBusSource::Schematic,
             coding: WordCoding::Unstated,
+            layout: None,
         }
     }
 

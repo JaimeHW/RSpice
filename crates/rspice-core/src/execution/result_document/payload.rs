@@ -818,6 +818,9 @@ pub struct DigitalEventBus {
     /// How its words read as numbers, where the declarer said.
     #[serde(default, skip_serializing_if = "WordCoding::is_unstated")]
     pub coding: WordCoding,
+    /// SystemVerilog packed views of the same member bits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
 }
 
 impl From<&DigitalBusDeclaration> for DigitalEventBus {
@@ -829,6 +832,7 @@ impl From<&DigitalBusDeclaration> for DigitalEventBus {
             members: bus.members.clone(),
             source: bus.source.into(),
             coding: bus.coding,
+            layout: bus.layout.clone(),
         }
     }
 }
@@ -842,6 +846,7 @@ impl From<&DigitalEventBus> for DigitalBusDeclaration {
             members: bus.members.clone(),
             source: bus.source.into(),
             coding: bus.coding,
+            layout: bus.layout.clone(),
         }
     }
 }

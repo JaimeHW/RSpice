@@ -24,6 +24,8 @@ pub struct WorkerDigitalBus {
         skip_serializing_if = "rspice_core::engine::WordCoding::is_unstated"
     )]
     pub coding: rspice_core::engine::WordCoding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<std::sync::Arc<rspice_core::engine::packed_word::PackedWordLayout>>,
 }
 
 /// Every event node a transient run committed, on the wire.
@@ -67,6 +69,7 @@ impl From<TransientEventHistory> for WorkerEventHistory {
                     members: bus.members,
                     source: bus.source,
                     coding: bus.coding,
+                    layout: bus.layout,
                 })
                 .collect(),
             hdl_sources: value.hdl_sources,
@@ -91,6 +94,7 @@ impl From<WorkerEventHistory> for TransientEventHistory {
                     members: bus.members,
                     source: bus.source,
                     coding: bus.coding,
+                    layout: bus.layout,
                 })
                 .collect(),
             hdl_sources: value.hdl_sources,
