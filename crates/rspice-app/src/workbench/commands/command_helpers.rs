@@ -546,6 +546,7 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             pruned,
             mutation,
             remove_placements,
+            deleted_symbols,
             notice,
         } => {
             void_veriloga_evidence(&mut app.state, &removed_sources);
@@ -559,6 +560,9 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
                     target.view(),
                     &target.display_path(),
                 );
+            }
+            for deleted in &deleted_symbols {
+                app.state.model.redraw_instances_of(deleted);
             }
             publish_reserved_revision(app, mutation);
             app.state

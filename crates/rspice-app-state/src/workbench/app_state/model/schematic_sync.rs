@@ -43,6 +43,19 @@ impl SyncFailures {
     }
 }
 
+/// Where Undo holds what a change of a cell's symbol does to a sheet that
+/// places the cell.
+#[derive(Debug, Clone, Copy)]
+pub enum SheetSteps {
+    /// In a step of the sheet's own.
+    Own,
+    /// In a step of the sheet's that joins the edit at this place in the
+    /// undo order, so one Undo anywhere takes all of it back.
+    Joined(UndoSequence),
+    /// In the project's step now being made, which holds the sheet.
+    Project,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// How many times this thread has copied the editor's drawing into the
@@ -364,15 +377,16 @@ impl Model {
                                 // placing the cell; one an undo or redo of
                                 // this sheet brought back is already theirs.
                                 let history = self.schematic.history();
-                                let gesture = history
+                                let steps = history
                                     .undo_sequence()
-                                    .filter(|_| history.redo_sequence().is_none());
+                                    .filter(|_| history.redo_sequence().is_none())
+                                    .map_or(SheetSteps::Own, SheetSteps::Joined);
                                 self.carry_placed_instances(
                                     &symbol,
                                     Some(&drawn),
                                     Some(&redrawn),
                                     &renames,
-                                    gesture,
+                                    steps,
                                 );
                             }
                         } else if !self.generated_symbol_ports.contains_key(&key) {
@@ -390,20 +404,8 @@ impl Model {
                 None
             }
             None => {
-                let mut view = View::new(GENERATED_SYMBOL_VIEW, ViewType::Symbol);
-                match store_generated_symbol(&mut view, &ports, |_| None) {
-                    Err(error) => Some(format!("Generated symbol could not be created: {error}")),
-                    Ok(()) => {
-                        if let Some(mut library) =
-                            self.library_manager.edit_library(&reference.library)
-                        {
-                            library.add_view(&reference.cell, view);
-                        }
-                        let named = named_ports(self.schematic.document());
-                        self.generated_symbol_ports.insert(key, named);
-                        None
-                    }
-                }
+                let named = named_ports(self.schematic.document());
+                self.add_generated_symbol(&reference, &ports, named).err()
             }
         };
         if SyncFailures::observe(
@@ -414,6 +416,25 @@ impl Model {
             self.report_warning("Symbol not generated", error);
         }
         notice
+    }
+
+    /// Give the cell of `schematic`, which has no symbol, the one generated
+    /// from the `ports` that drawing declares, `named` by the objects
+    /// declaring them.
+    pub(super) fn add_generated_symbol(
+        &mut self,
+        schematic: &CellViewRef,
+        ports: &[PortSpec],
+        named: Vec<(u64, String)>,
+    ) -> Result<(), String> {
+        let mut view = View::new(GENERATED_SYMBOL_VIEW, ViewType::Symbol);
+        store_generated_symbol(&mut view, ports, |_| None)
+            .map_err(|error| format!("Generated symbol could not be created: {error}"))?;
+        if let Some(mut library) = self.library_manager.edit_library(&schematic.library) {
+            library.add_view(&schematic.cell, view);
+        }
+        self.generated_symbol_ports.insert(schematic.key(), named);
+        Ok(())
     }
 
     /// What the status line says when a port added, removed or renamed
@@ -482,17 +503,15 @@ impl Model {
     /// wire nowhere: its terminal comes off each instance and the wire is
     /// left where it was, attached to nothing, for the checks to report. No
     /// instance is left needing a repair for a change the app made itself.
-    /// Each sheet that changes, the drawing in front included, records the
-    /// change as one step of its own; with `gesture`, the place in the undo
-    /// order of the edit that changed the cell, each step joins that edit, so
-    /// one Undo anywhere takes all of it back.
+    /// `steps` says where Undo holds the change of each sheet, the drawing in
+    /// front included.
     pub fn carry_placed_instances(
         &mut self,
         symbol: &CellViewRef,
         drawn: Option<&SymbolDocument>,
         redrawn: Option<&SymbolDocument>,
         renames: &BTreeMap<String, String>,
-        gesture: Option<UndoSequence>,
+        steps: SheetSteps,
     ) {
         const STEP: &str = "update instances to the cell's pins";
         let remaps = match (drawn, redrawn) {
@@ -547,13 +566,14 @@ impl Model {
             let relabelled = schematic.rename_instance_terminals(symbol, &renamed) > 0;
             let rebound = schematic.rebind_instance_interfaces(symbol, &interfaces);
             if moved || relabelled || rebound {
-                match gesture {
-                    Some(gesture) => join_undo_step(gesture, || {
+                match steps {
+                    SheetSteps::Joined(edit) => join_undo_step(edit, || {
                         schematic.commit_undo_from(before, STEP);
                     }),
-                    None => {
+                    SheetSteps::Own => {
                         schematic.commit_undo_from(before, STEP);
                     }
+                    SheetSteps::Project => {}
                 }
             }
         };
@@ -600,7 +620,7 @@ impl Model {
 }
 
 /// The named ports of `document`, each by the object that declares it.
-fn named_ports(document: &SchematicDocument) -> Vec<(u64, String)> {
+pub(super) fn named_ports(document: &SchematicDocument) -> Vec<(u64, String)> {
     document
         .components
         .iter()

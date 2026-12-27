@@ -279,10 +279,10 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
     deck_line(&user, "X1").expect("the deck is written");
 }
 
-/// A plain cell with a generated symbol, placed and wired, gains a port: its
-/// wires follow the pins the redrawn symbol moves and lie square.
-#[test]
-fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
+/// A new project whose top places the cell `amp`, with inputs `a` and `b` and
+/// output `y`, as `X1` and draws a wire outward from each pin: the top, the
+/// cell's schematic and the instance.
+fn placed_amp() -> (User, CellViewRef, CellViewRef, u64) {
     let mut user = new_project();
     let top = user.app.state.model.workspace.content.active_view.clone();
     let library = top.library.clone();
@@ -337,7 +337,14 @@ fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
     }
     user.app.state.sync_active_schematic_to_workspace();
     user.settle();
+    (user, top, amp, x1)
+}
 
+/// A plain cell with a generated symbol, placed and wired, gains a port: its
+/// wires follow the pins the redrawn symbol moves and lie square.
+#[test]
+fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
+    let (mut user, top, amp, x1) = placed_amp();
     user.app.state.open_workspace_view(amp);
     user.settle();
     declare(&mut user, &[("en", PortDirection::In)]);
@@ -361,6 +368,113 @@ fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
         user.app.state.model.schematic.undo_description(),
         Some(STEP)
     );
+}
+
+/// Deleting the hand-drawn symbol the instances draw, open in front, is one
+/// step: the cell gets its generated symbol at once and each wire follows
+/// its pin there. Undo puts the drawn symbol and the wires back, also after
+/// frames that showed the cell's schematic.
+#[test]
+fn deleting_a_drawn_symbol_carries_the_wires_and_undoes_as_one_step() {
+    let (mut user, top, amp, x1) = placed_amp();
+    let symbol = CellViewRef::new(&amp.library, &amp.cell, "symbol");
+    draw_by_hand(&mut user, &symbol);
+    user.settle();
+    let drawn = drawn_pins(&user, x1);
+    let drawn_wires = wires(&user);
+    for (name, _, at) in &drawn {
+        assert_eq!(ends_at(&user, *at), 1, "{name}'s wire is on it");
+    }
+    let sheet_step = user
+        .app
+        .state
+        .model
+        .schematic
+        .undo_description()
+        .map(str::to_owned);
+    user.app.state.open_workspace_view(symbol.clone());
+    user.settle();
+
+    user.app.state.project.pending_delete_view = Some((
+        symbol.library.clone(),
+        symbol.cell.clone(),
+        symbol.view.clone(),
+    ));
+    user.settle();
+    for front in [&amp, &top] {
+        user.app.state.open_workspace_view(front.clone());
+        user.settle();
+    }
+
+    let generated = drawn_pins(&user, x1);
+    assert_ne!(generated, drawn, "the instance draws the generated symbol");
+    for (name, _, at) in &generated {
+        assert_eq!(ends_at(&user, *at), 1, "{name}'s wire follows it");
+    }
+    assert_eq!(
+        user.app.state.model.schematic.undo_description(),
+        sheet_step.as_deref(),
+        "the sheet has no step of its own for it"
+    );
+
+    user.app
+        .state
+        .undo_project_design()
+        .expect("the deletion undoes")
+        .expect("the deletion is the last step");
+    user.settle();
+    assert_eq!(drawn_pins(&user, x1), drawn);
+    assert_eq!(wires(&user), drawn_wires);
+
+    user.app
+        .state
+        .redo_project_design()
+        .expect("the deletion redoes")
+        .expect("the deletion is the next step");
+    user.settle();
+    assert_eq!(drawn_pins(&user, x1), generated);
+}
+
+/// Draw `symbol` by hand: the generated one with `a` standing further out
+/// and `y` lower.
+fn draw_by_hand(user: &mut User, symbol: &CellViewRef) {
+    let model = &mut user.app.state.model;
+    let mut document = model
+        .load_symbol_document(symbol)
+        .expect("the generated symbol is read");
+    for pin in &mut document.pins {
+        let by = match pin.name.as_str() {
+            "a" => Point::new(-20, 0),
+            "y" => Point::new(0, 40),
+            _ => Point::origin(),
+        };
+        pin.position = pin.position.map(|at| at + by);
+    }
+    let mut view = model
+        .library_manager
+        .get_library(&symbol.library)
+        .and_then(|library| library.get_cell(&symbol.cell))
+        .and_then(|cell| cell.get_view(&symbol.view))
+        .expect("the generated symbol")
+        .clone();
+    document
+        .store_in_view(&mut view)
+        .expect("the symbol is stored");
+    view.metadata.remove("generated");
+    view.metadata.remove("ports");
+    let mut candidate = model.library_manager.clone();
+    candidate
+        .edit_library(&symbol.library)
+        .expect("the project library")
+        .replace_view_metadata(&symbol.cell, &symbol.view, view.metadata);
+    rspice_app_state::workbench::app_state::design_history::publish_symbol_definition_candidate(
+        model,
+        candidate,
+        &symbol.library,
+        &symbol.cell,
+        "draw the symbol",
+    )
+    .expect("the drawn symbol is saved");
 }
 
 /// `flow::MODULE` with an input `en` declared after `inn`.

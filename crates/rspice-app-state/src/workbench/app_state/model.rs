@@ -10,6 +10,7 @@
 
 mod cross_probe;
 mod definition_index;
+mod deleted_symbol;
 mod design_management;
 mod design_net;
 mod drawing_sheet;
@@ -44,6 +45,7 @@ mod veriloga_run_sources;
 
 pub use cross_probe::SignalPlace;
 pub use definition_index::DefinitionRow;
+pub use deleted_symbol::DeletedSymbol;
 pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
 pub use generated_instance::{GeneratedInstanceLocation, GeneratedNetLocation};
 pub use in_place_layout::InPlaceLayout;
@@ -70,6 +72,7 @@ pub use plan_outcome::AnalysisLifecycleOutcome;
 pub use rspice_project::UnsavedModelEdit;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
+pub use schematic_sync::SheetSteps;
 pub use veriloga_compile::{
     CompileRecordInputs, compile_project_bundle_receipt, compile_record,
     diagnostic_capacity_failure, receipt_from_report, record_starter_compile, recorded_findings,

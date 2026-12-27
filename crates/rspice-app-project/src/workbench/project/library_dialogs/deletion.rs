@@ -9,7 +9,7 @@
 use egui::Context;
 
 use super::UNDOABLE;
-use crate::state::{ProjectSourceId, ProjectSourceOwner};
+use crate::state::{CellViewRef, ProjectSourceId, ProjectSourceOwner};
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
@@ -407,6 +407,7 @@ fn delete_staged_cell(cx: &mut Cx<'_, ProjectFeature>, lib_name: String, cell_na
         } else {
             Vec::new()
         },
+        deleted_symbols: Vec::new(),
         notice: format!("Deleted cell '{cell_name}' from library '{lib_name}'."),
     });
 }
@@ -452,6 +453,9 @@ fn delete_staged_view(
             return;
         }
     };
+    let deleted_symbol = cx
+        .model
+        .symbol_instances_draw(&CellViewRef::new(&lib_name, &cell_name, &view_name));
     let Some(mut lib) = cx.model.library_manager.edit_library(&lib_name) else {
         return;
     };
@@ -473,6 +477,7 @@ fn delete_staged_view(
         } else {
             Vec::new()
         },
+        deleted_symbols: deleted_symbol.into_iter().collect(),
         notice: format!("Deleted view '{view_name}' from cell '{cell_name}'."),
     });
 }
@@ -528,6 +533,13 @@ fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDele
             return;
         }
     };
+    let deleted_symbols = targets
+        .iter()
+        .filter_map(|target| {
+            let view = CellViewRef::new(target.library(), target.cell(), target.view()?);
+            cx.model.symbol_instances_draw(&view)
+        })
+        .collect();
     let mut removed_sources = Vec::new();
     let mut pruned = Vec::new();
     for target in &targets {
@@ -579,6 +591,7 @@ fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDele
         } else {
             Vec::new()
         },
+        deleted_symbols,
         notice,
     });
 }

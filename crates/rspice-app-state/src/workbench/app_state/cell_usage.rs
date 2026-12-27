@@ -20,8 +20,9 @@ use std::sync::Arc;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_project::ProjectWorkspace;
 
-use crate::state::{CellViewRef, Component, ViewType};
+use crate::state::{Cell, CellViewRef, Component, View, ViewType};
 use crate::workbench::app_state::model::Model;
+use rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -431,6 +432,18 @@ impl Model {
 pub struct CellRemovalScope {
     pub active_removed: bool,
     pub hierarchy_pruned: bool,
+}
+
+/// The symbol view an instance of `cell` draws: the one named for symbols,
+/// else the first, as the symbol resolver reads the cell.
+pub(crate) fn drawn_symbol_view(cell: &Cell) -> Option<&View> {
+    cell.get_view(GENERATED_SYMBOL_VIEW)
+        .filter(|view| view.view_type == ViewType::Symbol)
+        .or_else(|| {
+            cell.views_sorted()
+                .into_iter()
+                .find(|view| view.view_type == ViewType::Symbol)
+        })
 }
 
 /// Whether `component` is a placement of `library`/`cell`, or of its `view`

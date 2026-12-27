@@ -660,7 +660,7 @@ impl Model {
                 drawn.as_ref(),
                 redrawn.as_ref(),
                 &BTreeMap::new(),
-                None,
+                super::schematic_sync::SheetSteps::Own,
             );
         }
         if let VerilogAInterfaceOutcome::Defined(change) = &mut outcome {

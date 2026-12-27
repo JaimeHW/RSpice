@@ -14,7 +14,9 @@ use std::rc::Rc;
 
 use egui::Key;
 use rspice_app_services::services::recent_files::RecentKind;
-use rspice_app_state::workbench::app_state::model::{PreparedLibraryOperation, WorkspacePruned};
+use rspice_app_state::workbench::app_state::model::{
+    DeletedSymbol, PreparedLibraryOperation, WorkspacePruned,
+};
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
 use crate::state::command_catalog::{
@@ -404,14 +406,16 @@ pub enum ProjectRequest {
     /// its catalog change, in the order the deletion once did it: compile
     /// evidence naming a source it removed is dropped, what the catalog
     /// change left is carried out for each object in turn, the placements
-    /// of each object are removed when the reader chose that, then the
-    /// revision it reserved is published, so its one step of Undo holds
-    /// them, then its own line in the log.
+    /// of each object are removed when the reader chose that, the instances
+    /// that drew a deleted symbol are drawn without it, then the revision
+    /// it reserved is published, so its one step of Undo holds them, then
+    /// its own line in the log.
     CellOrViewDeleted {
         removed_sources: Vec<ProjectSourceId>,
         pruned: Vec<WorkspacePruned>,
         mutation: ReservedLibraryRevision,
         remove_placements: Vec<LibraryDeletionTarget>,
+        deleted_symbols: Vec<DeletedSymbol>,
         notice: String,
     },
     /// Create the project the New project dialog names, which replaces the

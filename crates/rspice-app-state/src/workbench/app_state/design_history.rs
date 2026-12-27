@@ -65,7 +65,6 @@ use crate::state::{
     ModelLibraryManager, OpenCellView, SchematicSnapshot, SchematicState, SymbolDocument,
     UndoSequence,
 };
-use rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW;
 
 use crate::workbench::app_state::model::Model;
 
@@ -515,7 +514,7 @@ pub fn publish_symbol_definition_candidate(
             drawn.as_ref().map(|(_, drawn)| drawn),
             Some(&redrawn),
             &BTreeMap::new(),
-            None,
+            super::model::SheetSteps::Own,
         );
     }
     state.workspace.content.project_metadata_dirty = true;
@@ -530,22 +529,13 @@ pub fn publish_symbol_definition_candidate(
     Ok(committed_revision)
 }
 
-/// The symbol an instance of `cell` draws, and the view that holds it: the
-/// one named for symbols, else the first symbol view, as the resolver reads.
+/// The symbol an instance of `cell` draws, and the view that holds it.
 fn drawn_symbol(
     cell: Option<&Cell>,
     library: &str,
     cell_name: &str,
 ) -> Option<(CellViewRef, SymbolDocument)> {
-    let cell = cell?;
-    let view = cell
-        .get_view(GENERATED_SYMBOL_VIEW)
-        .filter(|view| view.view_type == ViewType::Symbol)
-        .or_else(|| {
-            cell.views_sorted()
-                .into_iter()
-                .find(|view| view.view_type == ViewType::Symbol)
-        })?;
+    let view = super::cell_usage::drawn_symbol_view(cell?)?;
     let document = SymbolDocument::load_from_view(view).ok()?;
     Some((CellViewRef::new(library, cell_name, &view.name), document))
 }
