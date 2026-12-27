@@ -20,6 +20,10 @@ pub struct Net {
     /// Whether that name is one node in every cell that writes it.
     pub global: bool,
 
+    /// The number an unnamed net is called by: its identity, unless a name
+    /// written in the drawing reads the same.
+    pub number: usize,
+
     /// Conductors belonging to this net, for a finding or a highlight that has
     /// to name the drawn object rather than the node.
     pub wires: Vec<u64>,
@@ -33,6 +37,7 @@ impl Net {
             points: HashSet::new(),
             label: None,
             global: false,
+            number: id,
             wires: Vec::new(),
         }
     }
@@ -47,7 +52,7 @@ impl Net {
     /// Returns:
     /// - "0" for ground nets
     /// - User label if provided
-    /// - "net{id}" otherwise
+    /// - "net{number}" otherwise
     pub fn spice_name(&self) -> String {
         if let Some(ref label) = self.label {
             // The extractor merges these same nets into the ground net.
@@ -56,6 +61,6 @@ impl Net {
             }
             return label.clone();
         }
-        format!("net{}", self.id)
+        format!("net{}", self.number)
     }
 }

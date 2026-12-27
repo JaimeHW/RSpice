@@ -201,6 +201,35 @@ fn second_node(netlist: &str, name: &str) -> String {
         .unwrap_or_else(|| panic!("no card {name}\n{netlist}"))
 }
 
+/// Two dividers hang on one supply. The first one's middle is not named, and
+/// the second one's is labelled with the very name the netlist gives the
+/// first: they stay two nets.
+#[test]
+fn a_label_spelled_like_an_automatic_name_is_a_net_of_its_own() {
+    let drawn = |middle: &str| {
+        let mut sheet = Sheet::default();
+        sheet.source("V1", "10", ["in", "0"]);
+        let upper = sheet.resistor("R1", "1k", ["in", ""]);
+        let lower = sheet.resistor("R2", "1k", ["", "0"]);
+        sheet.wire(upper[1], lower[0]);
+        sheet.resistor("R3", "3k", ["in", middle]);
+        sheet.resistor("R4", "1k", [middle, "0"]);
+        sheet
+    };
+    let automatic = second_node(&netlisted(&drawn("mid"), &[]).netlist, "R1");
+    assert!(automatic.starts_with("net"), "{automatic}");
+
+    for label in [automatic.clone(), automatic.to_uppercase()] {
+        let sheet = drawn(&label);
+        let unnamed = second_node(&netlisted(&sheet, &[]).netlist, "R1");
+        assert!(
+            !unnamed.eq_ignore_ascii_case(&label),
+            "{unnamed} and {label}"
+        );
+        assert_volts(solved(&sheet, &[], [&unnamed, &label]), [5.0, 2.5], &label);
+    }
+}
+
 /// Two rails tied by a wire that carries both names are one net at every
 /// place either name is written, whichever label is the oldest.
 #[test]

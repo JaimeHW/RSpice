@@ -323,3 +323,23 @@ fn every_name_of_a_joined_net_leads_to_it() {
         }
     }
 }
+
+/// One name that reads like an automatic one moves the net it would have met
+/// and no other.
+#[test]
+fn a_written_automatic_name_moves_only_the_net_that_had_it() {
+    let row = |id: u64| {
+        let y = 40 * i32::try_from(id).expect("a small id");
+        Wire::segment(id, Point::new(0, y), Point::new(40, y))
+    };
+    let document = SchematicDocument {
+        wires: (1..=4).map(row).collect(),
+        net_labels: vec![NetLabel::new(9, Point::new(20, 160), "NET2")],
+        ..SchematicDocument::default()
+    };
+    let extracted = extracted(&document);
+    let names: Vec<_> = (1..=4)
+        .map(|wire| extracted.net_of_wire(wire).expect("a net").spice_name())
+        .collect();
+    assert_eq!(names, ["net1", "net5", "net3", "NET2"]);
+}

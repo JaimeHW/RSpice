@@ -1044,7 +1044,39 @@ where
             .filter(|name| name.right == Right::Global)
             .map(|name| (name.spelling.clone(), name.net))
             .collect();
+        self.number_unnamed_nets(&mut of_name);
         (of_name, renamed_globals)
+    }
+
+    /// Give each net nobody named a number whose name the drawing does not
+    /// write. A net keeps its own number where that is free, so one name taken
+    /// moves one net, and the net it moves goes past every other.
+    fn number_unnamed_nets(&mut self, of_name: &mut HashMap<String, usize>) {
+        let promote = self.promote_label;
+        // An unconnected vector pin writes its bits on its net's name, so a
+        // bus of that name would meet them.
+        let buses: FastSet<String> = self
+            .schematic
+            .buses
+            .iter()
+            .filter_map(|bus| bus.declaration.as_ref())
+            .map(|declaration| net_name_key(&declaration.name))
+            .collect();
+        let mut next = self.nets.last().map_or(1, |net| net.id + 1);
+        for net in self.nets.iter_mut().filter(|net| net.label.is_none()) {
+            let taken = |number: usize| {
+                let name = format!("net{number}");
+                of_name.contains_key(&name) || buses.contains(&name) || promote(&name).is_some()
+            };
+            if taken(net.number) {
+                while taken(next) {
+                    next += 1;
+                }
+                net.number = next;
+                next += 1;
+            }
+            of_name.insert(net.spice_name(), net.id);
+        }
     }
 
     /// Report what is wrong with the names one net carries, given in the order
@@ -1264,10 +1296,7 @@ where
                 component_id: terminal.component_id,
                 pin: terminal.pin,
                 point: terminal.point,
-                net_name: names
-                    .get(&terminal.net)
-                    .cloned()
-                    .unwrap_or_else(|| format!("net{}", terminal.net)),
+                net_name: names[&terminal.net].clone(),
                 attached: terminal.attached,
             })
             .collect();
