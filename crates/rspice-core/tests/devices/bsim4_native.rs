@@ -592,6 +592,32 @@ fn bsim4_respects_dialect_finger_counts() {
     }
 }
 
+#[test]
+fn bsim4_stress_defaults_sd_to_twice_drawn_dmcg() {
+    let net = Netlist::parse(
+        "* BSIM4 stress\nVg g 0 1.1 AC 1\nVb b 0 -.15\nVd d 0 1\nVz z 0 1\n\
+         M1 d g 0 b mx W=10u L=1u NF=2 SA=1u SB=2u\n\
+         M2 z g 0 b mx W=10u L=1u NF=2 SA=1u SB=2u SD=0\n\
+         .model mx NMOS(level=54 TOXE=8n VTH0=.45 DMCG=.1u DMCGT=.05u KVTH0=4e-8)\n.end\n",
+    )
+    .unwrap();
+    let op = engine().run_dc_op(&net).unwrap();
+    let ac = engine().run_ac(&net, &[1e9]).unwrap().remove(0);
+    // Xyce 7.10 and ngspice 46. Only an explicit SD=0 disables stress.
+    for (name, dc, gm) in [
+        ("vd", -214.366925e-6, -773.147225e-6),
+        ("vz", -199.022210e-6, -750.186703e-6),
+    ] {
+        let i = ac
+            .branch_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(name))
+            .unwrap();
+        assert!((op.branch_current_named(name).unwrap() - dc).abs() < 1e-10);
+        assert!((ac.currents[i].re - gm).abs() < 1e-10);
+    }
+}
+
 fn bsim4_nmos_op_id(instance_suffix: &str) -> Result<f64, String> {
     let deck = format!(
         "* bsim4 native multiplier op\n\

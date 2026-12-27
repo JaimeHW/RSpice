@@ -1258,7 +1258,8 @@ impl Engine {
             mulu0: given(&["MULU0"]).unwrap_or(1.0),
             sa: given(&["SA"]).unwrap_or(0.0),
             sb: given(&["SB"]).unwrap_or(0.0),
-            sd: given(&["SD"]).unwrap_or(0.0),
+            // b4set.c uses the drawn spacing, before the DMCGT correction.
+            sd: given(&["SD"]).unwrap_or(2.0 * entry.model.dmcg),
             sc: given(&["SC"]).unwrap_or(0.0),
             sc_given: given(&["SC"]).is_some(),
             sca: given(&["SCA"]).unwrap_or(0.0),
