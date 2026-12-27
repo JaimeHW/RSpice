@@ -344,6 +344,7 @@ pub(super) fn iteration_parameter(name: &SmolStr, value: i64, span: Span) -> Par
         is_given: false,
         param_type: ParamType::Integer,
         type_is_explicit: true,
+        sv_integral: None,
         signedness: None,
         packed_range: None,
         name: name.clone(),

@@ -151,6 +151,7 @@ impl ParameterAssignments {
                 let mut operand = parameter.clone();
                 operand.param_type = ParamType::Real;
                 operand.type_is_explicit = false;
+                operand.sv_integral = None;
                 operand.signedness = None;
                 operand.packed_range = None;
                 operand.dimensions.clear();

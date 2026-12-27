@@ -553,10 +553,14 @@ impl<'a> Parser<'a> {
     }
 
     fn sv_integral(&self) -> Option<SvIntegralType> {
-        if !self.check(TokenKind::SvReserved) {
+        Self::integral_token(self.current())
+    }
+
+    fn integral_token(token: &Token) -> Option<SvIntegralType> {
+        if token.kind != TokenKind::SvReserved {
             return None;
         }
-        Some(match self.current().text.as_deref()? {
+        Some(match token.text.as_deref()? {
             "logic" => SvIntegralType::Logic,
             "bit" => SvIntegralType::Bit,
             "byte" => SvIntegralType::Byte,
@@ -2296,11 +2300,18 @@ impl<'a> Parser<'a> {
     fn parse_parameter_port_list(&mut self, module: &mut Module) -> Result<(), ParseError> {
         self.expect(TokenKind::Hash)?;
         self.expect(TokenKind::LParen)?;
+        let sv = module.language == SourceLanguage::SystemVerilog;
+        if sv && self.match_token(TokenKind::RParen) {
+            return Ok(());
+        }
+        let mut local = false;
         loop {
             let attributes = self.parse_attributes()?;
-            let local = module.language == SourceLanguage::SystemVerilog
-                && self.check(TokenKind::Localparam);
-            if !local && !self.check(TokenKind::Parameter) {
+            if self.check(TokenKind::Parameter) {
+                local = false;
+            } else if sv && self.check(TokenKind::Localparam) {
+                local = true;
+            } else if !sv {
                 return Err(ParseError::expected(
                     "`parameter`, which opens each declaration of a module parameter port list \
                      (IEEE 1364-2005 A.1.3)"
@@ -2354,18 +2365,57 @@ impl<'a> Parser<'a> {
         in_port_list: bool,
     ) -> Result<Vec<ParameterDecl>, ParseError> {
         let start = self.current_span();
-        self.advance(); // consume 'parameter' or 'localparam'
+        if !in_port_list
+            || matches!(
+                self.current().kind,
+                TokenKind::Parameter | TokenKind::Localparam
+            )
+        {
+            self.advance();
+        }
+
+        let sv = self.language == SourceLanguage::SystemVerilog;
+        let sv_integral = self
+            .sv_integral()
+            .or_else(|| (sv && self.check(TokenKind::Reg)).then_some(SvIntegralType::Logic));
+        let packed = if let Some(ty) = sv_integral {
+            let span = self.current_span();
+            self.advance();
+            let (sign, range) = self.sv_integral_shape(ty, span)?;
+            // An explicit vector type without dimensions is one bit.
+            Some((
+                sign,
+                range.unwrap_or_else(|| digital_routines::fixed_range(0, span)),
+            ))
+        } else if sv
+            && (self.check(TokenKind::Integer) || self.digital_keyword_is("time"))
+            && (self.peek_is(TokenKind::Signed) || self.peek_is(TokenKind::Unsigned))
+        {
+            let span = self.current_span();
+            let high = if self.check(TokenKind::Integer) {
+                31
+            } else {
+                63
+            };
+            self.advance();
+            Some((
+                self.parse_signedness(),
+                digital_routines::fixed_range(high, span),
+            ))
+        } else {
+            None
+        };
 
         // IEEE 1364 time and realtime have the same representations as
         // unsigned [63:0] and real, including assignment conversion.
-        let time_range = if self.digital_keyword_is("time") {
+        let time_range = if packed.is_none() && self.digital_keyword_is("time") {
             let span = self.current_span();
             self.advance();
             Some(digital_routines::time_range(span))
         } else {
             None
         };
-        let (param_type, type_is_explicit) = if time_range.is_some() {
+        let (param_type, type_is_explicit) = if time_range.is_some() || packed.is_some() {
             (ParamType::Real, false)
         } else if self.check(TokenKind::Real) || self.digital_keyword_is("realtime") {
             self.advance();
@@ -2380,16 +2430,22 @@ impl<'a> Parser<'a> {
             (ParamType::Real, false)
         };
 
-        let signedness = if time_range.is_some() {
+        let signedness = if let Some((sign, _)) = &packed {
+            Some(*sign)
+        } else if time_range.is_some() {
             Some(Signedness::Unsigned)
-        } else if !type_is_explicit && self.check(TokenKind::Signed) {
+        } else if !type_is_explicit
+            && (self.check(TokenKind::Signed) || (sv && self.check(TokenKind::Unsigned)))
+        {
             let before = self.pos;
             let signing = self.parse_signedness();
             (self.pos != before).then_some(signing)
         } else {
             None
         };
-        let packed_range = if type_is_explicit || time_range.is_some() {
+        let packed_range = if let Some((_, range)) = packed {
+            Some(range)
+        } else if type_is_explicit || time_range.is_some() {
             time_range
         } else {
             self.parse_optional_vector_range()?
@@ -2474,6 +2530,7 @@ impl<'a> Parser<'a> {
                 is_given: false,
                 param_type,
                 type_is_explicit,
+                sv_integral,
                 signedness,
                 packed_range: packed_range.clone(),
                 name: self
@@ -2491,8 +2548,22 @@ impl<'a> Parser<'a> {
             if in_port_list
                 && self.check(TokenKind::Comma)
                 && (self.peek_is(TokenKind::Parameter)
-                    || (self.language == SourceLanguage::SystemVerilog
-                        && self.peek_is(TokenKind::Localparam)))
+                    || (sv
+                        && self.tokens.get(self.pos + 1).is_some_and(|token| {
+                            matches!(
+                                token.kind,
+                                TokenKind::Localparam
+                                    | TokenKind::Integer
+                                    | TokenKind::Reg
+                                    | TokenKind::Real
+                                    | TokenKind::String
+                                    | TokenKind::Signed
+                                    | TokenKind::Unsigned
+                                    | TokenKind::LBracket
+                            ) || Self::integral_token(token).is_some()
+                                || (token.kind == TokenKind::AmsDigital
+                                    && matches!(token.text.as_deref(), Some("time" | "realtime")))
+                        })))
             {
                 break;
             }

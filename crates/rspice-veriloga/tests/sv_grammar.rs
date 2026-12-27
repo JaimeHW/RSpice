@@ -14,6 +14,54 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn typed_parameter_specializations_rebuild_widths_values_and_plan_identity() {
+    use rspice_veriloga::{ScalarParameterValue, canonical_ir::digital::DigitalInitialValue};
+    let files = Sources::new();
+    files.write(
+        "typed.sv",
+        "module typed #(parameter int unsigned WIDTH=4, parameter bit [WIDTH-1:0] CODE='1,
+                        localparam int AW=$clog2(WIDTH)) (output logic [WIDTH-1:0] q);
+           logic [WIDTH-1:0] saved=CODE;
+           logic [31:0] address_bits=AW;
+           always_comb q=saved;
+         endmodule",
+    );
+    let compiler = compiler();
+    let unit = files.unit_with(&compiler, &["typed.sv"]).unwrap();
+    let base = unit.compile_runtime(Some("typed")).unwrap();
+    let specialize = |width, code| {
+        let overrides = [
+            ("WIDTH", ScalarParameterValue::Integer(width)),
+            ("CODE", ScalarParameterValue::Integer(code)),
+        ];
+        let report = compiler
+            .specialize_mixed_runtime_typed(&base.canonical_ir, &overrides, &NoPipelineControl)
+            .unwrap();
+        let plan = &report.canonical_ir.digital;
+        let read = |name| {
+            let entry = plan.signals.iter().find(|s| s.name == name).unwrap();
+            let Some(DigitalInitialValue::FourState(bits)) = &entry.initial_value else {
+                panic!("missing initializer {name}");
+            };
+            (bits.width(), bits.to_u64().unwrap())
+        };
+        assert_eq!(
+            read("saved"),
+            (width as u32, code as u64 & ((1 << width) - 1))
+        );
+        assert_eq!(
+            read("address_bits"),
+            (32, u64::from((width as u64).ilog2()))
+        );
+        plan.content_identity
+    };
+    let narrow = specialize(4, 0x123);
+    assert_ne!(narrow, specialize(8, 0x123));
+    assert_ne!(narrow, specialize(4, 0x101));
+    assert_eq!(narrow, specialize(4, 0x123));
+}
+
+#[test]
 fn loaded_testbench_roots_keep_order_locations_and_keyword_boundaries() {
     let compiler = compiler();
     let roots = [

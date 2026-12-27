@@ -28,6 +28,76 @@ fn signal<'a>(plan: &'a CanonicalDigitalPlan, name: &str) -> &'a DigitalSignal {
         .unwrap_or_else(|| panic!("missing {name}"))
 }
 
+fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
+    use rspice_veriloga::canonical_ir::digital::DigitalInitialValue;
+    let Some(DigitalInitialValue::FourState(bits)) = &signal(plan, name).initial_value else {
+        panic!("missing packed initializer for {name}");
+    };
+    bits.spelling()
+}
+
+#[test]
+fn packed_parameters_convert_before_reuse_and_preserve_their_own_sign() {
+    let source = "module top #(
+        parameter bit [3:0] CODE=4'b1xz1, MASK='1,
+        localparam logic [3:0] COPY=4'b1xz1,
+        int unsigned COUNT=8'hff+8'h01, byte S=8'hff,
+        byte unsigned U=S, bit LOW=2'b10, HIGH=2'b11,
+        parameter longint unsigned WIDE=64'h8000000000000001
+    ) ();
+        localparam shortint S16=4'sbz110;
+        localparam integer unsigned LEGACY='1;
+        localparam time signed CLOCKS=-1;
+        localparam bit [0:3] REVERSED=4'bx101;
+        logic [7:0] packed_code={CODE,MASK}, packed_copy={COPY,REVERSED};
+        logic [15:0] n=COUNT, a=S, b=U, c=S16;
+        logic [2:0] flags={LOW,HIGH,REVERSED[2]};
+        logic [63:0] exact=WIDE;
+        logic [64:0] padded=LEGACY, extended=CLOCKS;
+    endmodule";
+    let plan = compile(source).unwrap();
+    assert_eq!(initial(&plan, "packed_code"), "10011111");
+    assert_eq!(initial(&plan, "packed_copy"), "1xz10101");
+    assert_eq!(initial(&plan, "n"), "0000000100000000");
+    assert_eq!(initial(&plan, "a"), "1111111111111111");
+    assert_eq!(initial(&plan, "b"), "0000000011111111");
+    assert_eq!(initial(&plan, "c"), "0000000000000110");
+    assert_eq!(initial(&plan, "flags"), "010");
+    assert_eq!(initial(&plan, "exact"), format!("1{}1", "0".repeat(62)));
+    assert_eq!(initial(&plan, "padded"), format!("{:065b}", u32::MAX));
+    assert_eq!(initial(&plan, "extended"), "1".repeat(65));
+}
+
+#[test]
+fn typed_header_parameters_specialize_independent_child_ranges_and_generate_branches() {
+    let source = "module child #(int unsigned WIDTH=4, localparam int AW=$clog2(WIDTH),
+        bit [AW:0] LAST=WIDTH-1, parameter byte unsigned OFFSET=1) ();
+        logic [WIDTH-1:0] result=LAST+OFFSET;
+        if (WIDTH>8) begin : big
+            logic [AW-1:0] selected=AW;
+        end
+    endmodule
+    module top;
+        child #(5,2) small_child();
+        child #(.WIDTH(129),.OFFSET(3)) large_child();
+    endmodule";
+    let plan = compile(source).unwrap();
+    assert_eq!(initial(&plan, "small_child.result"), "00110");
+    assert_eq!(
+        initial(&plan, "large_child.result"),
+        format!("{:0129b}", 131)
+    );
+    assert_eq!(initial(&plan, "large_child.big.selected"), "00001000");
+    assert!(
+        plan.signals
+            .iter()
+            .all(|s| !s.name.starts_with("small_child.big."))
+    );
+    for invalid in [".AW(7)", ".LAST(7)"] {
+        assert!(compile(&source.replace(".OFFSET(3)", invalid)).is_err());
+    }
+}
+
 #[test]
 fn typed_ports_inherit_sign_shape_and_direction_without_changing_object_kind() {
     let sources = [

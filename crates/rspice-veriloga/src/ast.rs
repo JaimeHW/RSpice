@@ -1110,10 +1110,11 @@ pub struct ParameterDecl {
     pub is_given: bool,
     /// Parameter type (real, integer, string)
     pub param_type: ParamType,
-    /// Whether the source wrote an explicit parameter type. Scalar parameters
-    /// retain the language default when this is false; parameter arrays require
-    /// an explicit element type so later storage lowering cannot guess it.
+    /// Whether the source selected a scalar ABI type (integer, real, string).
+    /// Packed integral declarations retain their exact range and domain below.
     pub type_is_explicit: bool,
+    /// SystemVerilog packed integral type, independent of the numeric ABI.
+    pub sv_integral: Option<SvIntegralType>,
     /// Optional packed signing and range, distinct from unpacked array dimensions.
     pub signedness: Option<Signedness>,
     pub packed_range: Option<VectorRange>,

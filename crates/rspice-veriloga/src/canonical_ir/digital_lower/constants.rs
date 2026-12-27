@@ -739,7 +739,10 @@ fn resolve_one(
     resolved.reals.remove(name);
     resolved.non_finite_reals.remove(name);
     match value {
-        DigitalScalar::FourState(value) => {
+        DigitalScalar::FourState(mut value) => {
+            if declaration.sv_integral.is_some_and(|ty| ty.is_two_state()) {
+                value.coerce_two_state();
+            }
             if let Some(integer) = value
                 .to_integer(signed)
                 .and_then(|value| i64::try_from(value).ok())
