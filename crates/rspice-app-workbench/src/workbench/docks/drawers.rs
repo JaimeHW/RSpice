@@ -6,6 +6,7 @@ use crate::state::command_catalog::CommandKey;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Mode;
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::app_state::session::shortcuts::escape_is_in_use;
 use crate::workbench::chrome::toolbar::drawer_owner;
 use crate::workbench::framework::command_registry::{CommandAvailability, ids};
 use crate::workbench::framework::workbench_host::WorkbenchHost;
@@ -32,11 +33,20 @@ pub fn show(ctx: &Context, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
         clear_side_drawer_focus_session(ctx);
         return;
     };
-    if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+    // What is in use in the drawer has Escape first: a field gives up what was
+    // typed in it, and a list closes.
+    let escape_in_use = escape_is_in_use(ctx, &app.workbench().open_field);
+    show_drawer(ctx, app, layout, drawer);
+    if !escape_in_use
+        && app.workbench().drawer == Some(drawer)
+        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
         app.workbench_mut().close_drawer();
         return_drawer_focus(ctx, drawer);
-        return;
     }
+}
+
+fn show_drawer(ctx: &Context, app: &mut impl WorkbenchHost, layout: LayoutSpec, drawer: Drawer) {
     let screen = ctx.content_rect();
     let top = layout.title_bar_height + layout.toolbar_height;
     let bottom = layout.status_bar_height

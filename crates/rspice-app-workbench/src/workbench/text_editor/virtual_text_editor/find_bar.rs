@@ -16,6 +16,7 @@ pub use crate::state::FindOptions;
 use crate::state::{FindError, find_all_in_source_bounded, replace_source_ranges};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{Button, compact_height};
+use crate::workbench::app_state::session::shortcuts::report_escape_owner;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
 use crate::workbench::localization::MessageId;
 
@@ -444,6 +445,7 @@ fn bar_rows(
             field.request_focus();
             select_all(ui.ctx(), query_id, &bar.query);
         }
+        report_escape_owner(&field);
         if field.lost_focus() {
             // Shift as the Enter press carried it, whatever the frame's
             // modifiers say.
@@ -610,6 +612,7 @@ fn bar_rows(
                     .margin(egui::Margin::symmetric(6, 2)),
                 Vec2::new(field_width, control),
             );
+            report_escape_owner(&field);
             if field.lost_focus() {
                 let (enter, escape) = ui.input(|input| {
                     (

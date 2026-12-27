@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
-use egui::{Key, Modifiers};
-use rspice_app_state::state::{SimulationPage, VerificationPage};
+use egui::{Key, Modifiers, vec2};
+use rspice_app_state::state::{ComponentType, Point, SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::state::Drawer;
 
 use super::commit_rule::{analyses_page, anything_ran, field_and_focus, type_into};
 use crate::feature_tests::replay::{PRIMARY, Replay};
@@ -233,4 +234,82 @@ fn a_safe_operating_area_threshold_is_taken_as_it_is_left() {
     type_into(&mut replay, "Critical at", "115");
     save(&mut replay);
     assert_eq!(thresholds(&replay.app), ("61".to_owned(), "115".to_owned()));
+}
+
+/// Escape in a drawer gives up what is typed in a field first, and closes the
+/// drawer at the next press, or at the first where nothing is being typed.
+/// Full screen gives way in the same order, once the drawing has let go of
+/// its selection.
+#[test]
+fn escape_gives_up_the_field_before_the_drawer_or_full_screen() {
+    let mut replay = Replay::of(RSpiceApp::test_instance()).sized(vec2(1000.0, 900.0));
+    let state = &mut replay.app.state;
+    state.workbench.activate(Workspace::Design);
+    let schematic = &mut state.model.schematic;
+    let resistor = schematic.add_component(ComponentType::Resistor, Point::new(0, 0));
+    schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(resistor);
+    let value = |app: &RSpiceApp| {
+        app.state.model.schematic.document().components[0]
+            .value
+            .clone()
+    };
+    let before = value(&replay.app);
+    let escape = |replay: &mut Replay| {
+        replay.key(Key::Escape, Modifiers::NONE);
+    };
+
+    replay.app.state.workbench.toggle_drawer(Drawer::Inspector);
+    replay.frames(Vec::new());
+    let open = |replay: &Replay| replay.app.state.workbench.drawer.is_some();
+    assert!(open(&replay), "the inspector is a drawer at this width");
+    type_into(&mut replay, "Resistance, \u{3a9}", "47");
+    escape(&mut replay);
+    assert!(open(&replay), "the field has the first Escape");
+    assert!(replay.app.state.commit_pending_inspector_edit());
+    assert_eq!(value(&replay.app), before, "what was typed is given up");
+    escape(&mut replay);
+    assert!(!open(&replay), "the next one closes the drawer");
+    replay.app.state.workbench.toggle_drawer(Drawer::Inspector);
+    replay.frames(Vec::new());
+    escape(&mut replay);
+    assert!(
+        !open(&replay),
+        "nothing is typed, so the first press closes it"
+    );
+
+    let mut replay = replay.sized(vec2(1600.0, 1000.0));
+    replay.app.state.workbench.full_screen_presentation = true;
+    replay.app.state.workbench.inspector_visible = true;
+    replay.frames(Vec::new());
+    let full = |replay: &Replay| replay.app.state.workbench.full_screen_presentation;
+    type_into(&mut replay, "Resistance, \u{3a9}", "47");
+    escape(&mut replay);
+    assert!(full(&replay), "the field has the first Escape");
+    assert_eq!(value(&replay.app), before);
+    let selected = |replay: &Replay| {
+        let editor = &replay.app.state.model.schematic.session.editor;
+        !editor.selection.is_empty()
+    };
+    assert!(selected(&replay), "and nothing else takes it as well");
+    escape(&mut replay);
+    assert!(
+        full(&replay) && !selected(&replay),
+        "the selection goes next"
+    );
+    escape(&mut replay);
+    assert!(
+        !full(&replay),
+        "nothing is left to let go, so full screen ends"
+    );
+    replay.app.state.workbench.full_screen_presentation = true;
+    replay.frames(Vec::new());
+    escape(&mut replay);
+    assert!(
+        !full(&replay),
+        "and at the first press where nothing is in use"
+    );
 }

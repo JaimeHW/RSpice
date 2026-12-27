@@ -7,6 +7,7 @@ use egui::{Id, Response};
 
 use crate::state::ViewType;
 use crate::workbench::state::Workspace;
+use crate::workbench::state::open_field::OpenField;
 
 const CANVAS_FOCUS_RECORD_ID: &str = "rspice-engineering-canvas-focus-owner";
 const CANVAS_FOCUS_REQUEST_ID: &str = "rspice-engineering-canvas-focus-request";
@@ -161,6 +162,20 @@ pub fn escape_owner_was_let_go(ctx: &egui::Context) -> bool {
     };
     ctx.input(|input| input.key_pressed(egui::Key::Escape))
         && ctx.memory(|memory| memory.had_focus_last_frame(owner) && memory.focused().is_none())
+}
+
+/// Whether this pass's Escape is for something in use on the page: an open
+/// list or menu, a field something was typed in, or a widget that takes
+/// Escape itself. What holds the page, a drawer or full screen, then leaves
+/// the key to it.
+///
+/// Asked before the page is drawn: a list is closed once it has drawn the
+/// key. A widget that uses the key up as it is drawn needs no more than that.
+pub fn escape_is_in_use(ctx: &egui::Context, open_field: &OpenField) -> bool {
+    ctx.input(|input| input.key_pressed(egui::Key::Escape))
+        && (egui::Popup::is_any_open(ctx)
+            || open_field.takes_escape()
+            || escape_owner_was_let_go(ctx))
 }
 
 pub fn engineering_canvas_has_focus(

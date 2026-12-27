@@ -66,6 +66,28 @@ impl EditorSession {
         self.tool = Tool::Select;
     }
 
+    /// Whether Escape has anything on the canvas to let go of: a route or a
+    /// drawing under way, a tool armed to put down, a selection or its box,
+    /// or a lit net.
+    pub fn cancellable(&self) -> bool {
+        self.wire_drawing.active
+            || self.bus_drawing.active
+            || self.tool_in_hand()
+            || !self.selection.is_empty()
+            || self.selection_rect.is_active()
+            || self.net_highlight.active
+    }
+
+    /// Whether a tool is armed, or what it was armed with still waits.
+    fn tool_in_hand(&self) -> bool {
+        self.tool != Tool::Select
+            || self.pending_bus_tap.is_some()
+            || self.pending_port_sequence.is_some()
+            || self.pending_design_note.is_some()
+            || self.pending_documentation_shape.is_some()
+            || !self.documentation_shape_drawing.points.is_empty()
+    }
+
     /// Handle one local Escape stage when the host has no pending document transaction.
     ///
     /// With nothing in flight, Escape lets go of the selection and the net
@@ -76,13 +98,7 @@ impl EditorSession {
             self.cancel_routing_gestures();
             return;
         }
-        if self.tool != Tool::Select
-            || self.pending_bus_tap.is_some()
-            || self.pending_port_sequence.is_some()
-            || self.pending_design_note.is_some()
-            || self.pending_documentation_shape.is_some()
-            || !self.documentation_shape_drawing.points.is_empty()
-        {
+        if self.tool_in_hand() {
             self.cancel_tool();
             return;
         }

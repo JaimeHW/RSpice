@@ -18,6 +18,7 @@ use rspice_app_state::diagnostics::LogSeverity;
 use rspice_app_state::workbench::preferences::{BackgroundTaskAttention, TogglePreference};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
+use rspice_app_workbench::workbench::app_state::session::shortcuts::escape_is_in_use;
 use rspice_app_workbench::workbench::state::pane_focus::Pane;
 use rspice_app_workbench::workbench::{docks, surfaces};
 
@@ -148,14 +149,18 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
         layout.inspector_uses_drawer,
         layout.workspaces_uses_drawer,
     );
-    if app.state.workbench.full_screen_presentation
-        && !app.state.application_modal_open()
-        && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
-        app.state.exit_full_screen_presentation();
-    }
     if app.state.workbench.full_screen_presentation {
+        // What is in use on the page has Escape first: a field gives up what
+        // was typed in it, a list or the find bar closes.
+        let escape_in_use = app.state.application_modal_open()
+            || escape_is_in_use(ctx, &app.state.workbench.open_field);
         show_full_screen_presentation(root, app, layout);
+        if !escape_in_use
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            app.state.exit_full_screen_presentation();
+            ctx.request_repaint();
+        }
         return;
     }
 

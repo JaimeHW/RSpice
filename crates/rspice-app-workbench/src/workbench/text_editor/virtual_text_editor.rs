@@ -156,6 +156,9 @@ struct InputOutcome {
     /// Rows the view scrolls by with the caret, for PageUp and PageDown.
     page_rows: isize,
     release_focus: bool,
+    /// Escape took back carets or a selection: the key is used up, and what
+    /// holds the page leaves it alone.
+    escape_used: bool,
     toggle_tab_moves_focus: bool,
     /// Text was typed or pasted into a document that cannot be edited.
     refused_edit: bool,
@@ -737,6 +740,9 @@ pub fn show_virtual_text_editor(
     }
     if input.release_focus {
         ui.memory_mut(|memory| memory.surrender_focus(editor_id));
+    }
+    if input.escape_used {
+        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     }
     let tab_moves_focus = tab_moves_focus_mode(ui.ctx());
     let mut caret_anchor = None;
@@ -2287,12 +2293,14 @@ fn apply_key_action(
                     .copied()
                     .unwrap_or(TextSelection::caret(0));
                 session.model.set_selections(vec![primary]);
+                outcome.escape_used = true;
             } else if let Some(primary) = selections.last().copied()
                 && !primary.range().is_empty()
             {
                 session
                     .model
                     .set_selections(vec![TextSelection::caret(primary.cursor)]);
+                outcome.escape_used = true;
             } else {
                 outcome.release_focus = true;
             }

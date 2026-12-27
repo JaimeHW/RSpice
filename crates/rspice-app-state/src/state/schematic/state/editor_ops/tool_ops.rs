@@ -15,6 +15,11 @@ impl SchematicState {
         self.session.editor.cancel_tool();
     }
 
+    /// Whether [`Self::cancel_interaction_step`] has anything to let go of.
+    pub fn cancellable(&self) -> bool {
+        self.has_pending_operation() || self.session.editor.cancellable()
+    }
+
     /// A pending document transaction owns Escape before local draft cancellation.
     pub fn cancel_interaction_step(&mut self) {
         if self.cancel_operation() {

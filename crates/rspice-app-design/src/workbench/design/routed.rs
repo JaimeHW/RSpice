@@ -969,6 +969,16 @@ fn cancel_step(state: &DesignState, model: &Model, wb: &WorkbenchSession) -> Opt
     })
 }
 
+/// Whether Cancel changes anything on the drawing in front: there is a step
+/// for it to take, or the canvas holds a tool, a selection or a lit net.
+pub fn cancel_lets_go(state: &DesignState, model: &Model, wb: &WorkbenchSession) -> bool {
+    match cancel_step(state, model, wb) {
+        Some(CancelStep::SymbolDraft) => state.symbol.editor.cancellable(),
+        Some(_) => true,
+        None => schematic_editor(wb.workspace, model) && model.schematic.cancellable(),
+    }
+}
+
 fn cancel(cx: &mut Cx<'_, DesignFeature>) {
     let Some(step) = cancel_step(cx.state, cx.model, cx.wb) else {
         return;

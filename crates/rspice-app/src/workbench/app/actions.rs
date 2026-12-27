@@ -18,11 +18,15 @@ use crate::workbench::commands::vocabulary::{CommandRegistry, ShellCommand};
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
+use crate::workbench::features;
+use rspice_app_design::workbench::design::cancel_lets_go;
+use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::{
     KeyFocus, ShortcutEnvironment, ShortcutInputSnapshot, ShortcutResolverState,
-    engineering_canvas_has_focus, escape_owner_was_let_go, runtime_command_platform,
+    engineering_canvas_has_focus, escape_is_in_use, runtime_command_platform,
 };
+use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_ui_kit::input::{CommandKeys, command_keys_claimed};
 
 fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
@@ -33,8 +37,9 @@ fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
 ///
 /// A text field, or a widget that takes every key held with Command itself,
 /// keeps every key but those that act everywhere. An Escape that let go of a
-/// widget which takes Escape itself is that widget's key, as it would be had
-/// egui not dropped the focus first. Any other widget keeps the keys pressed
+/// widget which takes Escape itself, or of a field something was typed in, is
+/// that widget's key, as it would be had egui not dropped the focus first. Any
+/// other widget keeps the keys pressed
 /// without Command or Option and the Command keys it claimed, a table's Copy:
 /// a click on a table row, a tab or a switch leaves Undo and the other Edit
 /// keys acting on the document. Results says itself when its keys stand
@@ -61,7 +66,7 @@ fn key_focus(
     if source_editor_focus
         || ctx.text_edit_focused()
         || claimed == Some(CommandKeys::All)
-        || escape_owner_was_let_go(ctx)
+        || escape_is_in_use(ctx, &state.workbench.open_field)
     {
         KeyFocus::Owner
     } else if state.workbench.drawing_plot_window {
@@ -146,6 +151,7 @@ impl RSpiceApp {
             canvas_focus,
             source_editor_focus,
         };
+        let ends_full_screen = self.escape_ends_full_screen(ctx);
         let mut resolver = std::mem::take(&mut self.state.shortcut_resolver);
         let resolution = resolver.resolve(
             &snapshot,
@@ -154,7 +160,11 @@ impl RSpiceApp {
             platform,
             environment,
             injected_now,
-            |command| self.command_key_answers(command) && (!plot || self.plot_takes(command)),
+            |command| {
+                self.command_key_answers(command)
+                    && (!plot || self.plot_takes(command))
+                    && !(ends_full_screen && command == ids::CANCEL)
+            },
         );
         self.state.shortcut_resolver = resolver;
 
@@ -197,6 +207,18 @@ impl RSpiceApp {
                 self.state.shortcut_resolver.reset();
             }
         }
+    }
+
+    /// Whether this frame's Escape is left for full screen to end on. Cancel
+    /// has the key first, as long as it has anything to let go of: the
+    /// drawing's, or the cursors on a result.
+    fn escape_ends_full_screen(&self, ctx: &Context) -> bool {
+        let state = &self.state;
+        state.workbench.full_screen_presentation
+            && !state.workbench.drawing_plot_window
+            && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+            && !cancel_lets_go(&state.design, &state.model, &state.workbench)
+            && !features::takes::<ResultsFeature>(self, ids::CANCEL)
     }
 
     /// Help's key while a dialog holds the keyboard: it still opens the

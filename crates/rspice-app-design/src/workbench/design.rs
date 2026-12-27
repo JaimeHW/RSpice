@@ -10,6 +10,8 @@ pub mod surface;
 pub mod test_host;
 pub mod toolbar;
 
+pub use routed::cancel_lets_go;
+
 use egui::Context;
 use rspice_schematic_editor::symbol_editor::commands::{
     SymbolEditAction, SymbolTransform, activate_tool,
