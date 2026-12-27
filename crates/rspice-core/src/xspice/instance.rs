@@ -1025,6 +1025,21 @@ struct DigitalDriverTaps {
     drivers: Vec<super::event::XspiceDriverId>,
 }
 
+#[cfg(feature = "veriloga")]
+impl DigitalDriverTaps {
+    fn sample(
+        &self,
+        index: usize,
+        node: usize,
+        drivers: &super::event::XspiceDigitalDrivers,
+    ) -> DigitalValue {
+        self.drivers
+            .get(index)
+            .and_then(|driver| drivers.get(&node)?.get(driver).copied())
+            .unwrap_or_else(DigitalValue::high_z)
+    }
+}
+
 /// Who puts a failed evaluation's context back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EvaluationRecovery {
@@ -2636,11 +2651,7 @@ impl XspiceInstance {
         {
             let context = &mut self.context;
             for_each_event_connection_node(connection, |index, node| {
-                let value = taps
-                    .drivers
-                    .get(index)
-                    .and_then(|driver| drivers.get(&node)?.get(driver).copied())
-                    .unwrap_or_else(DigitalValue::high_z);
+                let value = taps.sample(index, node, drivers);
                 context.set_other_digital_drivers(&taps.port, index, value, time);
             });
         }

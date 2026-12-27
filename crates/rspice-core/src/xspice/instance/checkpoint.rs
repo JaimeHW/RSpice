@@ -162,7 +162,21 @@ impl XspiceInstance {
             ),
         )
         .map_err(|error| error.to_string())?;
+        #[cfg(feature = "veriloga")]
+        if let Some(taps) = &self.driver_taps {
+            serde_json::to_writer(&mut writer, &(&taps.port, &taps.drivers))
+                .map_err(|error| error.to_string())?;
+        }
         Ok(*writer.0.finalize().as_bytes())
+    }
+
+    fn checkpoint_ports(&self) -> Result<ContextPortLayout, String> {
+        let ports = ContextPortLayout::from_ports(&self.ports, &self.connections)?;
+        #[cfg(feature = "veriloga")]
+        if let Some(taps) = &self.driver_taps {
+            return ports.with_driver_tap(&taps.port, taps.drivers.len());
+        }
+        Ok(ports)
     }
 
     fn require_runtime_checkpoint_support(&self) -> Result<(), String> {
@@ -236,7 +250,7 @@ impl XspiceInstance {
             self.last_event_input_signature.as_ref().map_or(0, Vec::len),
             limits,
         )?;
-        let ports = ContextPortLayout::from_ports(&self.ports, &self.connections)?;
+        let ports = self.checkpoint_ports()?;
         let context = ContextRuntimeCheckpoint::capture(
             &self.context,
             &ports,
@@ -289,7 +303,7 @@ impl XspiceInstance {
         }
         let context_limits =
             remaining_budget(image.signature.as_ref().map_or(0, Vec::len), limits)?;
-        let ports = ContextPortLayout::from_ports(&self.ports, &self.connections)?;
+        let ports = self.checkpoint_ports()?;
         let mut restored = self.clone();
         restored.solution_num_nodes = num_nodes;
         restored.port_context_solution_num_nodes = None;
@@ -417,6 +431,19 @@ impl XspiceInstance {
                     {
                         return Err(
                             "code-model checkpoint digital input differs from circuit".into()
+                        );
+                    }
+                    #[cfg(feature = "veriloga")]
+                    if let Some(taps) = &self.driver_taps
+                        && taps.port == port.name
+                        && self
+                            .context
+                            .other_digital_drivers(&port.name, index)
+                            .map(|(v, _)| v)
+                            != Some(taps.sample(index, node, drivers))
+                    {
+                        return Err(
+                            "code-model checkpoint tapped driver differs from circuit".into()
                         );
                     }
                     if port.direction == PortDirection::InOut {

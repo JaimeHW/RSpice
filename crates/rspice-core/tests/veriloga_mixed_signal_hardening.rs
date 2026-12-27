@@ -1082,6 +1082,23 @@ fn a_mixed_checkpoint_on_a_d_a_edge_resumes_onto_the_edge_completion() {
 }
 
 #[test]
+fn a_mixed_checkpoint_restores_a_loaded_adc_output_and_its_driver_tap() {
+    let divider = ModelFile::new("tapped_divider", CEIL_DIVIDER);
+    // The resistor makes the ADC output feed both the HDL input and
+    // an automatically inserted driver-sensitive D/A converter.
+    let deck = format!(
+        "loaded ADC output\n\
+         .param vcc=2\nV1 a 0 pwl(0 0 40n 2 100n 0 160n 2)\n\
+         A1 [a] [d] ad\n\
+         .model ad adc_bridge(in_low=1 in_high=1 rise_delay=37p fall_delay=61p)\n\
+         Rd d 0 1k\nXdivider d qdiv ceil_divider\nR1 qdiv 0 1k\n\
+         .va \"{}\" ceil_divider\n.end\n",
+        divider.deck_path()
+    );
+    assert_mixed_persisted_restart_at(&deck, "qdiv", 50e-9);
+}
+
+#[test]
 fn a_mixed_checkpoint_restores_pending_xspice_events_through_disk() {
     let clock = ModelFile::new("restart_clock", CEIL_CLOCK);
     let divider = ModelFile::new("restart_divider", CEIL_DIVIDER);

@@ -40,9 +40,26 @@ struct ContextPortShape {
 pub(crate) struct ContextPortLayout {
     inputs: BTreeMap<String, ContextPortShape>,
     outputs: BTreeMap<String, ContextPortShape>,
+    tapped_input: Option<String>,
 }
 
 impl ContextPortLayout {
+    /// A driver-sensitive D/A observes one driver per input element in
+    /// the same bank used by bidirectional ports. Only the elaborated
+    /// converter can authorize this extra bank on an input-only port.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn with_driver_tap(mut self, name: &str, width: usize) -> Result<Self, String> {
+        if self.outputs.contains_key(name)
+            || !self.inputs.get(name).is_some_and(|shape| {
+                shape.domain == 1 && shape.vector && shape.width == width && width != 0
+            })
+        {
+            return Err("invalid code-model driver tap layout".into());
+        }
+        self.tapped_input = Some(name.to_owned());
+        Ok(self)
+    }
+
     pub(crate) fn from_ports(
         ports: &[crate::xspice::PortSpec],
         connections: &[crate::xspice::PortConnection],
@@ -814,12 +831,18 @@ impl ContextRuntimeCheckpoint {
                 return Err("invalid code-model committed inout bank".into());
             }
         }
+        if let Some(name) = &ports.tapped_input
+            && !self.other.iter().any(|(key, _)| key == name)
+        {
+            return Err("missing code-model tapped driver observations".into());
+        }
         for (name, v) in &self.other {
             let Some(shape) = ports.inputs.get(name) else {
                 return Err("unknown code-model other-driver observation".into());
             };
             if shape.domain != 1
-                || ports.outputs.get(name) != Some(shape)
+                || (ports.outputs.get(name) != Some(shape)
+                    && ports.tapped_input.as_ref() != Some(name))
                 || v.len() != shape.width
                 || v.iter()
                     .flatten()
