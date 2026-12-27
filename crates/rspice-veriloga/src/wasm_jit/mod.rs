@@ -4550,11 +4550,12 @@ endmodule
                 Ok(Run {
                     tape,
                     entries: vec![h.read_f64(FRAME_RESULT_OFFSET as usize)],
-                    probe_origin: None,
+                    probe_origin: Default::default(),
                 })
             };
             let mut base = run(Seed::Zero).unwrap();
-            base.probe_origin = Some(Box::new(run(Seed::Isolated).unwrap()));
+            base.probe_origin =
+                crate::small_signal::ProbeOrigin::Isolated(Box::new(run(Seed::Isolated).unwrap()));
             let dynamics =
                 SmallSignalDynamics::measure(&base, run, |cut| Transfer::freeze(cut, &[], &[]))
                     .unwrap();

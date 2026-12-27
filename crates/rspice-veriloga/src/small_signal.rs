@@ -1161,18 +1161,33 @@ impl AcStimulus {
 /// The dynamic part of a linearization, as the extraction measured it.
 pub(crate) struct SmallSignalDynamics(Dynamics);
 
+#[derive(Default)]
+pub(crate) enum ProbeOrigin {
+    /// The physical zero-cut measurement is a suitable reference.
+    #[default]
+    Physical,
+    /// With all independent directions off, every tangent is zero.
+    Zero,
+    /// Physical directions are off but an independent term can remain.
+    Isolated(Box<Run>),
+}
+
 /// What one seeded run returned: each entry's value and the cuts it met.
 pub(crate) struct Run {
     pub(crate) entries: Vec<f64>,
     pub(crate) tape: SmallSignalTape,
     /// Baseline with physical directions off, when a direct term could
     /// mask a dynamic one even at the largest finite probe.
-    pub(crate) probe_origin: Option<Box<Run>>,
+    pub(crate) probe_origin: ProbeOrigin,
 }
 
 impl Run {
-    fn origin(&self) -> &Self {
-        self.probe_origin.as_deref().unwrap_or(self)
+    fn origin(&self) -> Option<&Self> {
+        match &self.probe_origin {
+            ProbeOrigin::Physical => Some(self),
+            ProbeOrigin::Zero => None,
+            ProbeOrigin::Isolated(run) => Some(run),
+        }
     }
 
     pub(crate) fn is_finite(&self) -> bool {
@@ -1199,27 +1214,27 @@ impl Run {
 
     // Dividing a small coefficient by a large probe now could round it
     // away before the rest of the frequency response is applied.
-    fn needs_wide_gain(&self, base: &Self, scale: f64) -> bool {
+    fn needs_wide_gain(&self, base: Option<&Self>, scale: f64) -> bool {
         let tiny = f64::MIN_POSITIVE * scale;
         let loses_bits = |after: f64, before: f64| after != before && (after - before).abs() < tiny;
         self.entries
             .iter()
-            .zip(&base.entries)
-            .any(|(&a, &b)| loses_bits(a, b))
+            .enumerate()
+            .any(|(i, &a)| loses_bits(a, base.map_or(0., |b| b.entries[i])))
             || self
                 .tape
                 .cuts
                 .iter()
-                .zip(&base.tape.cuts)
-                .any(|(a, b)| loses_bits(a.1, b.1))
+                .enumerate()
+                .any(|(i, a)| loses_bits(a.1, base.map_or(0., |b| b.tape.cuts[i].1)))
     }
 
-    fn moves_input(&self, base: &Self) -> bool {
+    fn moves_input(&self, base: Option<&Self>) -> bool {
         self.tape
             .cuts
             .iter()
-            .zip(&base.tape.cuts)
-            .any(|(after, before)| after.1 != before.1)
+            .enumerate()
+            .any(|(i, after)| after.1 != base.map_or(0., |b| b.tape.cuts[i].1))
     }
 }
 
@@ -1287,10 +1302,7 @@ impl SmallSignalDynamics {
                             .all(|(&value, total)| value.abs() == total.abs())
                     })
                 {
-                    return Ok((
-                        Self::deltas(&origin.entries, &first.entries, 1.).collect(),
-                        false,
-                    ));
+                    return Ok((Self::deltas(origin, &first.entries, 1.).collect(), false));
                 }
             }
         }
@@ -1309,7 +1321,7 @@ impl SmallSignalDynamics {
                 && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
             {
                 let mut keep_calls = probe.moves_input(origin);
-                let terms: EntryTerms = Self::deltas(&origin.entries, &probe.entries, Self::WIDE)
+                let terms: EntryTerms = Self::deltas(origin, &probe.entries, Self::WIDE)
                     .filter(|&(_, value)| {
                         keep_calls |= sweep && value.abs() < f64::MIN_POSITIVE;
                         value != 0.
@@ -1335,7 +1347,7 @@ impl SmallSignalDynamics {
                 return Ok((Vec::new(), true));
             }
             nested |= probe.moves_input(origin);
-            for (entry, gain) in Self::deltas(&origin.entries, &probe.entries, scale) {
+            for (entry, gain) in Self::deltas(origin, &probe.entries, scale) {
                 weights.push((entry, gain, cut.1));
             }
         }
@@ -1524,15 +1536,17 @@ impl SmallSignalDynamics {
     }
 
     fn deltas<'a>(
-        base: &'a [f64],
+        base: Option<&'a Run>,
         seeded: &'a [f64],
         scale: f64,
     ) -> impl Iterator<Item = (usize, f64)> + 'a {
-        base.iter()
-            .zip(seeded)
+        seeded
+            .iter()
             .enumerate()
-            .filter(|(_, (before, after))| before != after)
-            .map(move |(entry, (&before, &after))| (entry, Self::difference(before, after, scale)))
+            .filter_map(move |(entry, &after)| {
+                let before = base.map_or(0., |run| run.entries[entry]);
+                (before != after).then(|| (entry, Self::difference(before, after, scale)))
+            })
     }
 }
 
@@ -2293,9 +2307,8 @@ impl Calls {
                 factors[index] = 1. / scale;
                 scale = 1.;
             }
-            for (later, (&(_, after), &(_, before))) in
-                seeded.tape.cuts.iter().zip(&origin.tape.cuts).enumerate()
-            {
+            for (later, &(_, after)) in seeded.tape.cuts.iter().enumerate() {
+                let before = origin.map_or(0., |run| run.tape.cuts[later].1);
                 if after == before {
                     continue;
                 }
@@ -2306,9 +2319,8 @@ impl Calls {
                 }
                 feeds[later].push((index, SmallSignalDynamics::difference(before, after, scale)));
             }
-            for (entry, value) in
-                SmallSignalDynamics::deltas(&origin.entries, &seeded.entries, scale)
-                    .filter(|(_, v)| *v != 0.)
+            for (entry, value) in SmallSignalDynamics::deltas(origin, &seeded.entries, scale)
+                .filter(|(_, v)| *v != 0.)
             {
                 entries.push((entry, index, value));
             }

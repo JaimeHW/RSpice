@@ -9396,7 +9396,7 @@ impl VerilogADevice {
             Ok(Run {
                 entries,
                 tape,
-                probe_origin: None,
+                probe_origin: Default::default(),
             })
         };
         let measured = (|| {
@@ -9407,17 +9407,30 @@ impl VerilogADevice {
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();
             if probe_slot.is_some() && !base.tape.cuts.is_empty() {
-                // Use the same excitation for both ends of the difference.
-                // The physical zero-cut run still supplies G and the true
-                // direct inputs to each operator.
-                let origin = run(self, Seed::Isolated, true)?;
-                origin.check_layout(&base)?;
-                if !origin.is_finite() {
-                    return Err(VmError::InvalidNumericResult(
-                        "non-finite isolated AC reference".into(),
-                    ));
+                // First-order Jacobians are homogeneous in their physical
+                // directions and cut outputs. With both off we can skip an
+                // entire evaluation. Structural stamps, periodic site seeds,
+                // row-integrated charges and readbacks have other inputs.
+                if structural_values.is_empty()
+                    && !self.model.has_ddx
+                    && self.model.row_charges.is_none()
+                    && self.context.periodic_frame.is_none()
+                {
+                    base.probe_origin = crate::small_signal::ProbeOrigin::Zero;
+                } else {
+                    // Use the same excitation for both ends of the difference.
+                    // The physical zero-cut run still supplies G and the true
+                    // direct inputs to each operator.
+                    let origin = run(self, Seed::Isolated, true)?;
+                    origin.check_layout(&base)?;
+                    if !origin.is_finite() {
+                        return Err(VmError::InvalidNumericResult(
+                            "non-finite isolated AC reference".into(),
+                        ));
+                    }
+                    base.probe_origin =
+                        crate::small_signal::ProbeOrigin::Isolated(Box::new(origin));
                 }
-                base.probe_origin = Some(Box::new(origin));
             }
             measure(
                 &layout,
@@ -13292,7 +13305,7 @@ impl VerilogADevice {
             Ok(Run {
                 entries,
                 tape,
-                probe_origin: None,
+                probe_origin: Default::default(),
             })
         };
         let measured = (|| {
@@ -13310,7 +13323,7 @@ impl VerilogADevice {
                         "non-finite isolated noise reference".into(),
                     ));
                 }
-                base.probe_origin = Some(Box::new(origin));
+                base.probe_origin = crate::small_signal::ProbeOrigin::Isolated(Box::new(origin));
             }
             measure(&base, &mut |seed| run(&mut *self, seed), &|cut| {
                 Transfer::freeze(cut, &laplace, &zi)
