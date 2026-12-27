@@ -3474,6 +3474,39 @@ X4 a4 g 0 RSPICE_FN_SCR
 }
 
 #[test]
+fn thyristors_fire_into_a_coil_that_carries_their_cathode() {
+    // 100 V through the thyristor, a coil and 10 Ohm to ground. The coil
+    // lets the cathode, and the gate's supply with it, jump by the whole
+    // 100 V as the thyristor fires. The current then rises to the supply
+    // less the knee VTM - RT*ITM, over the 10 Ohm and RT, with the time
+    // constant of the coil.
+    for (part, gate_ohms, knee, slope) in [
+        ("RSPICE_FN_SCR", 1e3, 1.7 - 0.6 * 1.2, 0.6),
+        ("RSPICE_FN_TRIAC", 1e2, 1.4 - 0.1 * 5.0, 0.1),
+    ] {
+        for coil in [1e-6_f64, 1e-3, 1.0] {
+            let deck = format!(
+                "* coil under a thyristor\nV1 v 0 100\nX1 v g k {part}\nL1 k c {coil}\n\
+                 R1 c 0 10\nVG h k PULSE(0 5 100u 1u 1u 500u 5m)\nRG h g {gate_ohms}\n.end\n"
+            );
+            let tran = transient(&deck, 1e-3, 1e-6);
+            let ohms = 10.0 + slope;
+            let current = (100.0 - knee) / ohms * -(-900e-6 * ohms / coil).exp_m1();
+            // The current starts as late as the pulse's rise, the gate's
+            // charge time and TON take, 4 us at most, and is short of this
+            // by what it rises in that time at the end.
+            let late = 4e-6 * (100.0 - knee) / coil * (-900e-6 * ohms / coil).exp();
+            assert_close(
+                &format!("{part} into {coil} H"),
+                value_at(&tran.time, waveform(&tran, "c"), 1e-3),
+                10.0 * current,
+                10.0 * late + 1e-3,
+            );
+        }
+    }
+}
+
+#[test]
 fn triac_fires_in_quadrants_one_and_three_and_commutates_at_the_zero_crossing() {
     // 100 V, 50 Hz into 100 Ohm. X1's gate takes 1.5 IGT in the sense of
     // the supply (quadrants I and III) for 100 us from 2 ms into each half

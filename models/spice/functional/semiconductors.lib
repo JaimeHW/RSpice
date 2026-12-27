@@ -53,8 +53,11 @@ CX NX 0 {max(TON,1n)}
 
 * SCR. Pins: A G K.
 * The gate is a junction conducting IGT at VGT, falling e-fold every 26 mV
-* below it, with the gate charge IGT*TON stored on it at VGT. The thyristor
-* turns on, over TON, while its gate current exceeds IGT, and latches once
+* below it, with the gate charge IGT*TON stored on it at VGT, in series with
+* 0.3 % of VGT/IGT, so that no time step is short enough for the charge to
+* tie the gate to the cathode. The thyristor turns on, over TON, while its
+* gate current exceeds IGT. Its conductance grows by equal ratios meanwhile,
+* over e^16, so that its voltage does not fall all at once. It latches once
 * its anode current reaches IL: it then conducts with the gate removed until
 * its current falls under IH. Conducting, it drops VTM at ITM along a slope
 * resistance RT from a junction knee VTM-RT*ITM; off, it leaks IDRM at VDRM
@@ -68,12 +71,15 @@ CX NX 0 {max(TON,1n)}
 .param RS={max(min(RT,0.7*VTM/max(ITM,1u)),100u)} ILL={max(IL,IH)} TS={max(TON,1n)}
 .func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
 VS A N1 0
-BA N1 K I=V(NS)*26m/RS*sp((V(N1,K)-VTM+RS*ITM)/26m)+V(N1,K)*IDRM/VDRM+uramp(V(N1,K)-VDRM)*ILL/(1m*VDRM)
+BA N1 K I=(exp(16*V(NS))-1)/(exp(16)-1)*26m/RS*sp((V(N1,K)-VTM+RS*ITM)/26m)+V(N1,K)*IDRM/VDRM+uramp(V(N1,K)-VDRM)*ILL/(1m*VDRM)
 BG G K I=IGT/ln(2)*sp((V(G,K)-VGT)/26m)
-CG G K {IGT*TS/max(VGT,1m)}
+CG G NG {IGT*TS/max(VGT,1m)}
+RG NG K {3m*max(VGT,1m)/max(IGT,1n)} NOISY=0
 BI NI 0 V=I(VS)
 A1 G K 0 0 0 0 NTG 0 SCHMITT VT={VGT-0.5m} VH=0.5m VHIGH=1 VLOW=0
++ TRISE={10m*TS} TFALL={10m*TS}
 A2 NI 0 0 0 0 0 NLT 0 SCHMITT VT={(ILL+IH)/2} VH={(ILL-IH)/2} VHIGH=1 VLOW=0
++ TRISE={10m*TS} TFALL={10m*TS}
 A3 NTG NLT 0 0 0 0 NS 0 OR VHIGH=1 VLOW=0 TRISE={TS} TFALL={TS}
 RNS NS 0 1Meg NOISY=0
 .ends RSPICE_FN_SCR
@@ -84,21 +90,24 @@ RNS NS 0 1Meg NOISY=0
 * while its gate current exceeds IGT either way, latching once its current
 * reaches IL either way and turning off once it falls under IH. Conducting,
 * it drops VTM at ITM either way along the slope resistance RT. It breaks
-* over beyond VDRM, and holds RT, IL and TON, as the SCR does. The defaults
-* are a BT136-class 600 V, 4 A triac.
+* over beyond VDRM, turns on and stores its gate charge, and holds RT, IL and
+* TON, as the SCR does. The defaults are a BT136-class 600 V, 4 A triac.
 .subckt RSPICE_FN_TRIAC MT2 G MT1 VDRM=600 IDRM=5u VGT=0.7 IGT=10m IH=15m
 + IL=20m VTM=1.4 ITM=5 RT=0.1 TON=2u
 .param RS={max(min(RT,0.7*VTM/max(ITM,1u)),100u)} ILL={max(IL,IH)} TS={max(TON,1n)}
 .func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
 VS MT2 N1 0
-BA N1 MT1 I=V(NS)*26m/RS*(sp((V(N1,MT1)-VTM+RS*ITM)/26m)-sp((V(MT1,N1)-VTM+RS*ITM)/26m))+V(N1,MT1)*IDRM/VDRM
+BA N1 MT1 I=(exp(16*V(NS))-1)/(exp(16)-1)*26m/RS*(sp((V(N1,MT1)-VTM+RS*ITM)/26m)-sp((V(MT1,N1)-VTM+RS*ITM)/26m))+V(N1,MT1)*IDRM/VDRM
 + +(uramp(V(N1,MT1)-VDRM)-uramp(V(MT1,N1)-VDRM))*ILL/(1m*VDRM)
 BG G MT1 I=IGT/ln(2)*(sp((V(G,MT1)-VGT)/26m)-sp((V(MT1,G)-VGT)/26m))
-CG G MT1 {IGT*TS/max(VGT,1m)}
+CG G NG {IGT*TS/max(VGT,1m)}
+RG NG MT1 {3m*max(VGT,1m)/max(IGT,1n)} NOISY=0
 BGV NGV 0 V=abs(V(G,MT1))
 BI NI 0 V=abs(I(VS))
 A1 NGV 0 0 0 0 0 NTG 0 SCHMITT VT={VGT-0.5m} VH=0.5m VHIGH=1 VLOW=0
++ TRISE={10m*TS} TFALL={10m*TS}
 A2 NI 0 0 0 0 0 NLT 0 SCHMITT VT={(ILL+IH)/2} VH={(ILL-IH)/2} VHIGH=1 VLOW=0
++ TRISE={10m*TS} TFALL={10m*TS}
 A3 NTG NLT 0 0 0 0 NS 0 OR VHIGH=1 VLOW=0 TRISE={TS} TFALL={TS}
 RNS NS 0 1Meg NOISY=0
 .ends RSPICE_FN_TRIAC
