@@ -2,8 +2,13 @@
 use super::*;
 use crate::canonical_ir::digital_lower::ParameterAssignment;
 
-fn requires_type_scope(expr: &Expression, module: &Module) -> bool {
-    matches!(expr, Expression::SystemFunction(call) if call.is_object_query())
+fn needs_digital_value(expr: &Expression, module: &Module, scalar: bool) -> bool {
+    // Unsized local parameters such as {1'b1,{N-1{1'b0}}} still have
+    // a packed width. Preserve the elaboration dependencies and fold the
+    // concatenation before a scalar analog slot can discard that width.
+    matches!(expr, Expression::ArrayLiteral(literal)
+        if scalar && module.language == SourceLanguage::SystemVerilog && !literal.assignment_pattern)
+        || matches!(expr, Expression::SystemFunction(call) if call.is_object_query())
         || matches!(expr, Expression::Digital(DigitalExpr::IntegralCast(c)) if c.type_name(module.sv_types.as_deref()).is_some())
 }
 
@@ -42,7 +47,7 @@ impl ParameterAssignments {
         for parameter in &declarations {
             if let Some(default) = &parameter.default {
                 visit_expression(default, &mut |expr| {
-                    if requires_type_scope(expr, module)
+                    if needs_digital_value(expr, module, parameter.dimensions.is_empty())
                         || Self::selected_parameter(expr).is_some_and(|name| {
                             by_name
                                 .get_or_insert_with(build_index)
@@ -138,7 +143,7 @@ impl ParameterAssignments {
         if !selected_defaults.is_empty() {
             let mut source = None;
             let scalar_select = |value: &Expression| {
-                requires_type_scope(value, module)
+                needs_digital_value(value, module, true)
                     || Self::selected_parameter(value)
                         .and_then(|name| by_name.get(name))
                         .is_some_and(|p| p.dimensions.is_empty())

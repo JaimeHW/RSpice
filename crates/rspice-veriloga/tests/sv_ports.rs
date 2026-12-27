@@ -475,3 +475,31 @@ fn local_types_shadow_wildcards_but_not_explicit_imports_or_prior_uses() {
         );
     }
 }
+
+#[test]
+fn inferred_concatenation_parameters_obey_each_instance_replication_count() {
+    let plan = compile(
+        "module scale #(parameter int N=4)();
+            localparam HALF={1'b1,{N-1{1'b0}}};
+            localparam int SIZE=$bits(HALF);
+            logic [N-1:0] mask=HALF;
+            int width=SIZE;
+         endmodule
+         module top;
+            scale #(.N(1)) low();
+            scale #(.N(4)) normal();
+            scale #(.N(65)) high();
+         endmodule",
+    )
+    .unwrap();
+    for (name, width) in [("low", 1), ("normal", 4), ("high", 65)] {
+        assert_eq!(
+            initial(&plan, &format!("{name}.mask")),
+            format!("1{}", "0".repeat(width - 1))
+        );
+        assert_eq!(
+            initial(&plan, &format!("{name}.width")),
+            format!("{width:032b}")
+        );
+    }
+}
