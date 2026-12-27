@@ -1,8 +1,16 @@
 //! Shared value and Jacobian oracles for the VM, native and Wasm plans
 //! (including forced postfix), and the generated Rust device ABI.
-pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 8] {
+pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 9] {
     let e = 1e-307 * 708f64.exp();
     [
+        // Distributing the scale must preserve both the DC offset and slope.
+        (
+            "affine",
+            "analog I(y)<+0.5*(2.0*V(x)+2.0);",
+            0.25,
+            1.25,
+            1.,
+        ),
         (
             "compose",
             "analog I(y)<+sqrt(pow(abs(max(V(x),0)),2));",
