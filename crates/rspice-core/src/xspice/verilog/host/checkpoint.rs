@@ -2728,6 +2728,135 @@ endmodule"#;
     }
 
     #[test]
+    fn two_state_analog_stimulus_notifies_only_effective_transitions() {
+        use rspice_veriloga::four_state::FourStateBit::{HighImpedance, One, Unknown, Zero};
+        let mut original = host(
+            r#"`timescale 1ns/1ns
+`begin_keywords "1800-2017"
+module tb;
+  logic src=0;
+  bit dst;
+  integer raw=0, effective=0;
+  always @(src) raw=raw+1;
+  always @(dst) effective=effective+1;
+endmodule
+`end_keywords
+"#,
+        );
+        original.start().unwrap();
+        original.advance_to(0).unwrap();
+        let mut resumed = original
+            .restored_checkpoint(
+                &transport(&image(&original)),
+                HostCheckpointLimits::default(),
+            )
+            .unwrap();
+        for (tick, bit, expected) in [
+            (1, Unknown, 0),
+            (2, One, 1),
+            (3, HighImpedance, 2),
+            (4, Zero, 2),
+        ] {
+            for host in [&mut original, &mut resumed] {
+                let drives =
+                    ["src", "dst"].map(|name| (signal(host, name), FourStateValue::splat(1, bit)));
+                host.force_many_from_analog_with(
+                    &drives,
+                    tick,
+                    tick as f64 * 1e-9,
+                    &mut NoActiveParticipant,
+                )
+                .unwrap();
+                let read = |name| host.read(signal(host, name)).unwrap().to_u64();
+                assert_eq!(
+                    (read("raw"), read("effective")),
+                    (Some(tick), Some(expected))
+                );
+            }
+            assert_eq!(image(&original), image(&resumed));
+        }
+    }
+
+    #[test]
+    fn two_state_restore_preserves_converted_updates_and_rejects_unknown_planes() {
+        let source = r#"`timescale 1ns/1ns
+            module tb;
+                logic src = 0;
+                bit dst, held;
+                integer changes = 0;
+                initial begin
+                    force held = src;
+                    #1 src = 1'bx;
+                    #2 src = 1;
+                    #2 src = 1'bz;
+                    #2 src = 0;
+                end
+                always @(src) dst <= #2 src;
+                always @(dst) changes = changes + 1;
+            endmodule"#;
+        let compiler = rspice_veriloga::VerilogACompiler::default();
+        let unit = compiler
+            .prepare_testbench_roots(
+                &[("tb.sv".into(), source.into())],
+                rspice_veriloga::ast::SourceLanguage::Verilog2005,
+                None,
+            )
+            .unwrap();
+        let plan = unit.compile(Some("tb")).unwrap().digital;
+        let mut original = DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        );
+        original.start().unwrap();
+        original.advance_to(0).unwrap();
+        let mut restored = original
+            .restored_checkpoint(
+                &transport(&image(&original)),
+                HostCheckpointLimits::default(),
+            )
+            .unwrap();
+        for host in [&mut original, &mut restored] {
+            host.advance_to(1).unwrap();
+            assert_eq!(host.read(signal(host, "src")).unwrap().spelling(), "x");
+            assert_eq!(host.read(signal(host, "held")).unwrap().spelling(), "0");
+        }
+        let saved = transport(&image(&original));
+        assert_eq!(image(&restored), saved);
+        let dst = usize::from(signal(&original, "dst"));
+        for path in [
+            format!("/store/values/{dst}/FourState/bval"),
+            "/delayed/0/1/0/value/FourState/bval".into(),
+            "/forces/image/signals/0/forced/FourState/bval".into(),
+            "/forces/image/signals/0/base/FourState/bval".into(),
+        ] {
+            let mut bad = serde_json::to_value(&saved).unwrap();
+            let plane = bad.pointer_mut(&path).unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(*plane, json!([0]));
+            *plane = json!([1]);
+            let bad = serde_json::from_value(bad).unwrap();
+            assert!(
+                restored
+                    .restore_checkpoint(&bad, HostCheckpointLimits::default())
+                    .is_err(),
+                "{path}"
+            );
+            assert_eq!(image(&restored), saved);
+        }
+        restored
+            .restore_checkpoint(&saved, HostCheckpointLimits::default())
+            .unwrap();
+        for host in [&mut original, &mut restored] {
+            for (tick, data, changes) in [(3, 0, 0), (5, 1, 1), (7, 0, 2), (9, 0, 2)] {
+                host.advance_to(tick).unwrap();
+                let read = |name| host.read(signal(host, name)).unwrap().to_u64();
+                assert_eq!((read("dst"), read("changes")), (Some(data), Some(changes)));
+            }
+        }
+        assert_eq!(image(&restored), image(&original));
+    }
+
+    #[test]
     fn host_checkpoint_rejects_orphaned_frames_wakeups_and_subscriptions_atomically() {
         let mut receiver = prepared();
         let before = image(&receiver);
