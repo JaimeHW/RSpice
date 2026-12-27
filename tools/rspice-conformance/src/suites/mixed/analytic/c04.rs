@@ -8,7 +8,10 @@
 use num_complex::Complex64;
 
 use super::{Context, Registry, complex, points, values};
-use crate::suites::mixed::compare::Expected;
+use crate::suites::mixed::case::Observation;
+use crate::suites::mixed::compare::{Expected, Verdict};
+use crate::suites::mixed::measure::event_trace;
+use crate::suites::perturb;
 
 pub const REGISTRY: Registry = &[
     ("codes", codes),
@@ -54,6 +57,126 @@ fn codes(_: &Context<'_>) -> Result<Expected, String> {
 /// One conversion, samp's fall to eoc's rise: nine clock periods, 900 ns.
 fn tconv(_: &Context<'_>) -> Result<Expected, String> {
     Ok(values(vec![CONVERSION_CLOCKS * CLOCK_PERIOD]))
+}
+
+/// Drive the reference DAC from the known input code. Before each
+/// comparison the trial bit is high and all less significant bits are low.
+fn trial(code: u8, step: usize) -> u8 {
+    if step == 8 {
+        return code;
+    }
+    let bit = 0x80 >> step;
+    (code & !(bit | (bit - 1))) | bit
+}
+
+pub(in crate::suites::mixed) fn trial_words(obs: &Observation) -> Result<Verdict, String> {
+    let mut bits = ["b7", "b6", "b5", "b4", "b3", "b2", "b1", "b0"]
+        .map(|name| {
+            event_trace(obs, name)
+                .map(|trace| trace.as_slice())
+                .map_err(|e| e.to_string())
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    for (k, code) in STAIRCASE.into_iter().enumerate() {
+        for step in 0..=8 {
+            let sample = (k * 1_000_000 + step * 100_000 + 50_500) as f64 * 1e-12;
+            let mut word = 0_u8;
+            for trace in &mut bits {
+                while trace.len() > 1 && trace[1].0 <= sample {
+                    *trace = &trace[1..];
+                }
+                let Some((t, level)) = trace.first() else {
+                    return Ok(Verdict::fail("missing SAR bit data"));
+                };
+                if !t.is_finite() || *t > sample || !matches!(level.as_str(), "0" | "1") {
+                    return Ok(Verdict::fail(format!(
+                        "unknown SAR bit at conversion {k}, step {step}"
+                    )));
+                }
+                word = (word << 1) | u8::from(level == "1");
+            }
+            let expected = trial(code, step);
+            if perturb::actual(f64::from(word)) != f64::from(expected) {
+                return Ok(Verdict::fail(format!(
+                    "conversion {k}, step {step}: DAC word {word}, expected {expected}"
+                )));
+            }
+        }
+    }
+    Ok(Verdict::pass(
+        0.0,
+        "256 SAR trials and 32 settled results".into(),
+    ))
+}
+
+/// The .measure sees only conversion zero. A shifted conversion can also
+/// keep the right interval, so derive both edge grids from sar_ports.cir.
+pub(in crate::suites::mixed) fn port_edges(
+    obs: &Observation,
+    tolerance: f64,
+) -> Result<Verdict, String> {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err("port_edges needs a positive timing tolerance".into());
+    }
+    let samp = event_trace(obs, "samp").map_err(|e| e.to_string())?;
+    let eoc = event_trace(obs, "eoc").map_err(|e| e.to_string())?;
+    for (name, trace, initial, count) in [
+        ("samp", samp, "1", 2 * STAIRCASE.len() + 1),
+        ("eoc", eoc, "0", 2 * STAIRCASE.len()),
+    ] {
+        if trace.len() != count
+            || trace[0].0 != 0.0
+            || trace[0].1 != initial
+            || trace
+                .iter()
+                .any(|(t, v)| !t.is_finite() || !matches!(v.as_str(), "0" | "1"))
+            || trace
+                .windows(2)
+                .any(|pair| pair[0].0 >= pair[1].0 || pair[0].1 == pair[1].1)
+        {
+            return Ok(Verdict::fail(format!(
+                "{name}: expected {count} alternating samples starting at {initial} at time zero"
+            )));
+        }
+    }
+    let mut misses = [0; 3];
+    let mut first = None;
+    let mut worst = 0.0_f64;
+    for k in 0..STAIRCASE.len() {
+        let fall = perturb::actual(samp[2 * k + 1].0);
+        let rise = perturb::actual(eoc[2 * k + 1].0);
+        let start = 0.5e-9 + k as f64 * 1e-6;
+        let width = CONVERSION_CLOCKS * CLOCK_PERIOD;
+        for (index, (label, delta)) in [
+            ("samp fall", fall - start),
+            ("eoc rise", rise - (start + width)),
+            ("interval", rise - fall - width),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            worst = worst.max(delta.abs());
+            // Bound the roundoff of seconds subtraction at the last edge.
+            if delta.abs() > tolerance + 4.0 * f64::EPSILON * (start + width) {
+                misses[index] += 1;
+                first.get_or_insert((k, label, delta));
+            }
+        }
+    }
+    if let Some((k, label, delta)) = first {
+        return Ok(Verdict::fail(format!(
+            "{} samp falls, {} eoc rises, {} intervals outside tolerance. First at conversion {k}, {label} {:+.3} ps",
+            misses[0],
+            misses[1],
+            misses[2],
+            delta * 1e12
+        )));
+    }
+    Ok(Verdict::pass(
+        (worst / tolerance).min(1.0),
+        "32 absolute sample and completion pairs on schedule".into(),
+    ))
 }
 
 /// `b7` is driven from sar8's initial block onward (`net/sar8.v`), so the
@@ -127,6 +250,61 @@ fn mon(context: &Context<'_>) -> Result<Expected, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sar_reference_retains_only_the_decided_prefix() {
+        let values: Vec<_> = (0..=8).map(|step| trial(0xa5, step)).collect();
+        assert_eq!(
+            values,
+            [0x80, 0xc0, 0xa0, 0xb0, 0xa8, 0xa4, 0xa6, 0xa5, 0xa5]
+        );
+    }
+
+    #[test]
+    fn absolute_timing_detects_late_odd_codes_and_common_mode_shifts() {
+        let mut obs = Observation::default();
+        let mut samp = vec![(0.0, "1".into())];
+        let mut eoc = vec![(0.0, "0".into())];
+        for k in 0..32 {
+            let start = (k * 1_000_000 + 500) as f64 * 1e-12;
+            let done = start + 900e-9;
+            samp.extend([(start, "0".into()), (done, "1".into())]);
+            if k != 0 {
+                eoc.push((start, "0".into()));
+            }
+            eoc.push((done, "1".into()));
+        }
+        obs.events.insert("samp".into(), samp);
+        obs.events.insert("eoc".into(), eoc);
+        let check = |obs: &Observation| port_edges(obs, 2e-12).unwrap();
+        assert!(check(&obs).pass);
+        let mut late = obs.clone();
+        for (k, code) in STAIRCASE.iter().enumerate() {
+            if code & 1 == 1 {
+                late.events.get_mut("eoc").unwrap()[2 * k + 1].0 += 10e-9;
+            }
+        }
+        let result = check(&late);
+        assert!(
+            !result.pass
+                && result.detail.contains("16 eoc rises")
+                && result.detail.contains("+10000.000 ps"),
+            "{result:?}"
+        );
+        for trace in obs.events.values_mut() {
+            for (time, _) in trace.iter_mut().skip(1) {
+                *time += 1e-9;
+            }
+        }
+        let result = check(&obs);
+        assert!(
+            !result.pass && result.detail.contains("32 eoc rises, 0 intervals"),
+            "{result:?}"
+        );
+        let eoc = obs.events.get_mut("eoc").unwrap();
+        eoc.pop();
+        assert!(!check(&obs).pass);
+    }
 
     #[test]
     fn the_monitor_counts_ten_rises_a_microsecond() {

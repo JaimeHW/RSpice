@@ -26,8 +26,10 @@ use super::measure::real_series;
 pub const REGISTRY: Registry = &[("first_rise", first_rise), ("ivp", ivp)];
 
 /// Probe assertions evaluated by [`assert`] (`kind = "assert"`).
-pub const ASSERTIONS: [&str; 4] = [
+pub const ASSERTIONS: [&str; 6] = [
+    "c04::trial_words",
     "p06c::one_step",
+    "c04::port_edges",
     "c08::sv_clock",
     "c08::sv_biquad",
     "c08::sv_codes",
@@ -53,7 +55,12 @@ fn ivp(context: &Context<'_>) -> Result<Expected, String> {
 /// Evaluate a probe assertion (`kind = "assert"`).
 pub fn assert(quantity: &Quantity, observation: &Observation) -> Result<Verdict, String> {
     match quantity.expect.as_deref() {
+        Some("c04::trial_words") => super::analytic::c04::trial_words(observation),
         Some("p06c::one_step") => one_step(quantity, observation),
+        Some("c04::port_edges") => super::analytic::c04::port_edges(
+            observation,
+            quantity.abs.ok_or("port_edges needs a timing tolerance")?,
+        ),
         Some("c08::sv_clock") => super::analytic::c08::sv_clock(observation),
         Some("c08::sv_biquad") => {
             super::analytic::c08::sv_biquad(observation, quantity.abs.unwrap_or(0.0))

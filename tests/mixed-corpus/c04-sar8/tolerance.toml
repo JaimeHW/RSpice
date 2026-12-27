@@ -17,6 +17,27 @@ expect = "c04::codes"
 why = "the register's own bits at each eoc rise, read on the design's nets: a bit net carries what sar8 drove and eoc is the testbench's own event net in full, so neither is named by a converter endpoint, which only a variant with a converter there has; every input is mid-code, half an LSB (1.95 mV) from both decision levels: v(xcmp.o1) = 0.195 V, tanh(9.8), so every decision is unambiguous"
 
 [[q]]
+id = "trial_words"
+analysis = "tran"
+variants = ["ports"]
+kind = "assert"
+nets = ["b7","b6","b5","b4","b3","b2","b1","b0"]
+oracle = "O6"
+expect = "c04::trial_words"
+why = "Halfway through each SAR decision interval the previously accepted prefix must drive the DAC together with the current trial bit. Check all eight trials and the final word independently of eoc."
+
+[[q]]
+id = "port_edges"
+analysis = "tran"
+variants = ["ports"]
+kind = "assert"
+nets = ["samp", "eoc"]
+oracle = "O6"
+expect = "c04::port_edges"
+abs = 2e-12
+why = "The independent SPICE clock crosses 0.9 V at 0.5 ns plus each 100 ns. Check all 32 sample falls, completion rises and paired intervals on the absolute clock grid."
+
+[[q]]
 id = "tconv"
 analysis = "tran"
 variants = ["ports", "vcd", "vec"]
