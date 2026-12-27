@@ -123,7 +123,7 @@ fn immediate_assertion_severity_controls_exit_status_at_the_source_site() {
         "`timescale 1ns/1ns\nmodule tb;\ninitial begin\n#3 assert (1'bx);\nend endmodule",
     )
     .unwrap();
-    let doc = summary(&dir, &["checks.sv"], 3);
+    let doc = summary(&dir, &["--top", "tb", "checks.sv"], 3);
     assert_eq!(doc["end_tick"], 3);
     assert_eq!(doc["hdl_diagnostics"][0]["file"], "checks.sv");
     assert_eq!(doc["hdl_diagnostics"][0]["line"], 4);
@@ -133,7 +133,7 @@ fn immediate_assertion_severity_controls_exit_status_at_the_source_site() {
         "module tb; initial assume(0) else $warning(\"handled\"); endmodule",
     )
     .unwrap();
-    let doc = summary(&dir, &["checks.sv"], 0);
+    let doc = summary(&dir, &["--top", "tb", "checks.sv"], 0);
     assert_eq!(doc["hdl_output"]["diagnostics"]["warnings"], 1);
 }
 
