@@ -6154,6 +6154,40 @@ endmodule
         "a simultaneous 00 -> 11 must not trigger 01: {bad:?}"
     );
     assert_eq!(bad[0].value.state, rspice_core::xspice::DigitalState::Zero);
+
+    // The independently interpolated crossings at 10 ns can differ by
+    // a time ulp. The slowest ramp can also still read exactly 1 V a
+    // few ulps past the crossing. A real 125 fs skew, even inside one
+    // HDL tick, must still expose 01.
+    for (ramp, skew) in [
+        ("0 0.5 20n 1.5", false),
+        ("0 0.984375 20n 1.015625", false),
+        ("0 0.984375 20.00025n 1.015625", true),
+    ] {
+        for (ports, converters) in [
+            ("slow fast", ""),
+            (
+                "msb lsb",
+                "A1 [slow fast] [msb lsb] adc\n\
+                 .model adc adc_bridge(in_low=1 in_high=1 rise_delay=37p fall_delay=61p)",
+            ),
+        ] {
+            let deck = format!(
+                "* independent ramps\n.param vcc=2\nV1 fast 0 pwl(0 0 20n 2)\n\
+                 V2 slow 0 pwl({ramp})\n{converters}\n\
+                 X1 {ports} bad atomic_adc\nRbad bad 0 1k\n.va \"{}\" atomic_adc\n.end\n",
+                model.deck_path()
+            );
+            let result = run(&deck, 30e-9, 5e-9);
+            let bad = result.digital_trace_named("bad").unwrap();
+            use rspice_core::xspice::DigitalState::{One, Zero};
+            assert_eq!(
+                bad.last().unwrap().value.state,
+                if skew { One } else { Zero },
+                "{deck}{bad:?}"
+            );
+        }
+    }
 }
 
 #[test]

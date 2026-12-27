@@ -687,6 +687,22 @@ impl Trial<'_> {
                 earliest = Some(earliest.map_or(target, |current: Value| current.min(target)));
             }
         }
+        // Converter roots can live on different instances. A slow input
+        // indistinguishable from the earliest crossing can need more than
+        // a few ulps of time to read past its threshold. Keep independently
+        // scheduled observations and the first step after a drive exact.
+        if let Some(landing) = earliest
+            && !opened_on_drive_step
+        {
+            let (mut requested, mut limit) = (landing, Value::INFINITY);
+            for index in self.participants.iter() {
+                let (target, observation) =
+                    self.hosts[index].adc_landing_limits(landing, minimum_timestep);
+                requested = requested.max(target);
+                limit = limit.min(observation);
+            }
+            return Ok(Some(requested.min(limit)));
+        }
         Ok(earliest)
     }
 
@@ -993,6 +1009,7 @@ fn settle_lanes(
             }
         }
         let mut moved = false;
+        let mut landing: Option<(Value, Value)> = None;
         for &index in open {
             let host = &mut hosts[index as usize];
             let sampled = host.sample_converter_inputs(|instance, port, element, threshold| {
@@ -1003,14 +1020,29 @@ fn settle_lanes(
             named(host, sampled)?;
             let settled = host.settle_analog_bridges_in(solution, pass);
             moved |= named(host, settled)?;
-            if let Some(participant) = participant.as_deref_mut() {
+            if let Some((lower, at)) = host.landed_converter_time() {
+                landing = Some((lower, landing.map_or(at, |(_, previous)| previous.max(at))));
+            }
+        }
+        if let Some(participant) = participant.as_deref_mut() {
+            // Independently interpolated crossings at this one endpoint
+            // can differ by a few ulps. Use one queue key before each
+            // converter adds its own delay, or a bus can expose a word
+            // that was never on its pins.
+            for &index in open {
+                let host = &hosts[index as usize];
                 host.hand_located_crossings(|instance, port, element, threshold, crossing| {
                     participant.locate_analog_crossing(
                         instance,
                         port,
                         element,
                         threshold,
-                        crossing.map(|located| (located.time, located.state, located.threshold)),
+                        crossing.map(|located| {
+                            let at = landing
+                                .filter(|(lower, _)| located.time >= *lower)
+                                .map_or(located.time, |(_, at)| at);
+                            (at, located.state, located.threshold)
+                        }),
                     );
                 });
             }

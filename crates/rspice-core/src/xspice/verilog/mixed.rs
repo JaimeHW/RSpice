@@ -635,8 +635,8 @@ struct HeldCrossing {
     threshold: f64,
     /// Which way the input crossed it: `1.0` upward, `-1.0` downward.
     direction: f64,
-    /// The latest candidate that is the root's landing: where
-    /// [`MixedSignalHost::boundary_refinement_time`] puts it. For a crossing
+    /// The latest landing still on the root, including the allowance
+    /// for voltage roundoff on a shallow crossing. For a crossing
     /// before the first instant the root may land on, the candidate that
     /// found it.
     landing: f64,
@@ -3714,6 +3714,25 @@ impl MixedSignalHost {
         Ok(())
     }
 
+    /// Start of this endpoint's root window and the latest crossing in
+    /// it that actually decided the landed sample. A quiet converter can
+    /// also decide an earlier crossing here; that keeps its own date.
+    pub(crate) fn landed_converter_time(&self) -> Option<(f64, f64)> {
+        let time = self.trial.as_ref()?.time_seconds;
+        let lower =
+            time - endpoint_root_window(time, self.state.accepted_time, self.analog_step_floor);
+        let latest = self
+            .scratch
+            .ledger
+            .located
+            .iter()
+            .flatten()
+            .filter(|root| root.decided_at == Some(time) && root.time >= lower)
+            .map(|root| root.time)
+            .reduce(f64::max)?;
+        Some((lower, latest))
+    }
+
     /// Hand every converter whose root's located crossing decided this
     /// candidate that crossing, and take it back from every other, before
     /// the converters are evaluated here; see
@@ -4673,6 +4692,56 @@ impl MixedSignalHost {
         Ok(earliest)
     }
 
+    /// The landing needed to move a shallow ramp past its threshold, and
+    /// the first independent observation that landing must not skip.
+    ///
+    /// A few ulps of time past the earliest root need not move every input
+    /// by even half an ulp of voltage. Without this clearance simultaneous
+    /// ramps can publish a spurious intermediate word for a whole solver
+    /// step. Project two voltage ulps onto each crossing's chord. Only a
+    /// crossing indistinguishable from the requested landing can extend it,
+    /// by at most half the existing root window. No decision is made here:
+    /// every landed input must still read strictly past its threshold.
+    pub(crate) fn adc_landing_limits(&self, landing: f64, minimum_timestep: f64) -> (f64, f64) {
+        let Some(trial) = &self.trial else {
+            return (landing, f64::INFINITY);
+        };
+        let limit = trial
+            .observation_refinement
+            .unwrap_or(f64::INFINITY)
+            .max(landing);
+        let start = self.state.accepted_time;
+        if landing <= first_landing_after(start, minimum_timestep) {
+            return (landing, limit);
+        }
+        let half_window = 0.5 * endpoint_root_window(landing, start, minimum_timestep);
+        let mut requested = landing;
+        for (index, &moved) in trial.vectors.adc_moved.iter().enumerate() {
+            let Some(Some(root)) = self.scratch.ledger.located.get(index) else {
+                continue;
+            };
+            if !moved
+                || trial.vectors.transition_times[index] != Some(root.time)
+                || root.decided_at == Some(trial.time_seconds)
+                || (root.time - landing).abs() > half_window
+            {
+                continue;
+            }
+            let delta = (trial.vectors.sampled_adc_voltages[index]
+                - self.state.accepted_adc_voltages[index])
+                .abs();
+            if delta > 0.0 {
+                let clearance = (2.0 * f64::EPSILON * root.threshold.abs() / delta
+                    * (trial.time_seconds - start))
+                    .min(half_window);
+                if (root.time - landing).abs() < clearance {
+                    requested = requested.max((root.time + clearance).min(landing + half_window));
+                }
+            }
+        }
+        (requested, limit)
+    }
+
     /// Read every converter root from one converged candidate, publish what the
     /// analog half's own events write, and settle every same-time delta cycle.
     /// Returns true when digital activity changed something the analog
@@ -4957,7 +5026,12 @@ impl MixedSignalHost {
                         landing: if decided_here {
                             time_seconds
                         } else {
-                            root_landing(crossing, start, first_landing)
+                            // A simultaneous root can require extra voltage
+                            // clearance within this same window.
+                            first_landing.max(
+                                crossing
+                                    + endpoint_root_window(crossing, start, self.analog_step_floor),
+                            )
                         },
                         decided_at: decided_here.then_some(time_seconds),
                     },
