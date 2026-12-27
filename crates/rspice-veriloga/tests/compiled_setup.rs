@@ -83,6 +83,42 @@ fn parameter_defaults_use_the_configured_device_context() {
 }
 
 #[test]
+fn constructor_rejects_mixing_parameter_names_within_one_override() {
+    let fixture = DeviceFixture::compile(
+        "module setup(p,n); inout p,n; electrical p,n;
+         parameter real gain=1;
+         aliasparam a=gain;
+         aliasparam b=gain;
+         parameter real scaled=2*gain;
+         analog I(p,n)<+scaled*V(p,n); endmodule",
+    );
+    let build = |parameters: &[(&str, f64)]| {
+        VerilogADevice::try_new_with_parameters_and_control(
+            "X",
+            fixture.model.clone(),
+            Some(&fixture.canonical_ir),
+            &[1, 0],
+            parameters,
+            &rspice_veriloga::NoPipelineControl,
+        )
+    };
+    for (first, second, value) in [("gain", "a", 7.0), ("A", "gain", 7.0), ("a", "b", 2.0)] {
+        let Err(VmError::ParameterValue(error)) = build(&[(first, 2.0), (second, value)]) else {
+            panic!("accepted conflicting overrides {first} and {second}");
+        };
+        assert!(error.contains(&format!(
+            "parameter 'gain' is set twice, as '{first}' and as '{second}'"
+        )));
+    }
+    let mut device = build(&[("a", 2.0), ("A", 3.0)]).unwrap();
+    assert_eq!(device.parameter_state("gain"), Some((3.0, true)));
+    assert_eq!(device.parameter_state("scaled"), Some((6.0, false)));
+    assert!(device.try_set_parameter("b", 5.0).unwrap());
+    device.try_resolve_parameter_defaults().unwrap();
+    assert_eq!(device.parameter_state("scaled"), Some((10.0, false)));
+}
+
+#[test]
 fn validate_only_the_complete_instance_and_roll_back_failed_updates() {
     let fixture = DeviceFixture::compile(
         "module setup(p,n); inout p,n; electrical p,n;

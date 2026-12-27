@@ -466,6 +466,33 @@ impl<'a> GeneratedParameterAssignment<'a> {
     }
 }
 
+/// Verilog-AMS 2.4 §3.4.7 forbids mixing names for a parameter in one
+/// override, even when the values agree. A model default and an instance
+/// override occupy different storage. Keep this table local to one batch
+/// and only visit slots with aliases so ordinary assignments need no heap.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ParameterOverrideNames<'a>(std::collections::BTreeMap<(usize, bool), &'a str>);
+
+impl<'a> ParameterOverrideNames<'a> {
+    pub fn record(
+        &mut self,
+        index: usize,
+        model_storage: bool,
+        declared: &str,
+        written: &'a str,
+    ) -> Result<(), String> {
+        let previous = *self.0.entry((index, model_storage)).or_insert(written);
+        // SPICE cards can repeat the same spelling with different casing.
+        if !previous.eq_ignore_ascii_case(written) {
+            return Err(format!(
+                "parameter '{declared}' is set twice, as '{previous}' and as '{written}'"
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Installs one generated invalidation stage into its canonical destination
 /// slots. The generator proves the mapping shape, while these checks keep a
 /// stale or corrupt generated table from becoming unchecked memory access.

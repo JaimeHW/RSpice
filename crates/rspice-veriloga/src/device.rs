@@ -4173,16 +4173,23 @@ impl VerilogADevice {
         device.resolve_dynamic_charge_slots();
         device.context.branch_current_values = vec![0.0; num_branch_unknowns];
         device.rebuild_matrix_indices();
+        let mut overrides = rspice_veriloga_runtime::ParameterOverrideNames::default();
         for &(parameter, value) in parameters {
-            if !device
-                .try_set_parameter(parameter, value)
-                .map_err(|error| VmError::ParameterValue(error.to_string()))?
-            {
+            let Some(index) = device.model.parameter_index(parameter) else {
                 return Err(VmError::ParameterValue(format!(
                     "unknown parameter '{parameter}' for model '{}'",
                     device.model.name,
                 )));
+            };
+            let declared = &device.model.parameters[index];
+            if parameters.len() > 1 && !declared.aliases.is_empty() {
+                overrides
+                    .record(index, false, &declared.name, parameter)
+                    .map_err(VmError::ParameterValue)?;
             }
+            device
+                .try_set_parameter_at(index, value)
+                .map_err(|error| VmError::ParameterValue(error.to_string()))?;
         }
         // A failed construction discards the device, so no rollback copy
         // of the newly allocated context is needed.
@@ -4937,9 +4944,15 @@ impl VerilogADevice {
         name: &str,
         value: f64,
     ) -> Result<bool, ParameterValueError> {
-        let index = self.model.parameter_index(name);
+        let Some(index) = self.model.parameter_index(name) else {
+            return Ok(false);
+        };
+        self.try_set_parameter_at(index, value)?;
+        Ok(true)
+    }
+
+    fn try_set_parameter_at(&mut self, i: usize, value: f64) -> Result<(), ParameterValueError> {
         let params = &self.model.parameters;
-        let Some(i) = index else { return Ok(false) };
         if params[i].is_array {
             return Err(ParameterValueError::ArrayRequiresSpecialization {
                 parameter: params[i].name.clone(),
@@ -4969,7 +4982,7 @@ impl VerilogADevice {
         for filter in &mut self.context.zi_filters {
             filter.invalidate_definition();
         }
-        Ok(true)
+        Ok(())
     }
 
     fn validate_parameter_value(
