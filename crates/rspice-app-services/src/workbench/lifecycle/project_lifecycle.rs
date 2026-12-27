@@ -2547,7 +2547,15 @@ pub fn revert_document_model(
 pub fn finish_netlist_source_revert(model: &mut Model) {
     model.simulation.source.netlist_content.set(String::new());
     model.simulation.execution.trigger_simulation = false;
+    retire_prepared_runs(model);
+}
+
+/// The design a run may have been prepared from is no longer the project's:
+/// a run or a check prepared from it is dropped, and the netlist is made
+/// again. The runs kept in the history stay.
+fn retire_prepared_runs(model: &mut Model) {
     model.design_execution_epoch = model.design_execution_epoch.wrapping_add(1);
+    model.netlist_artifacts.current_generation_input_digest = None;
 }
 
 /// The project documents with unsaved changes, in registry order.
@@ -2744,6 +2752,7 @@ pub fn revert_cell_view(
         if !removed {
             return Err(ProjectLifecycleError::NoAcceptedBaseline);
         }
+        retire_prepared_runs(model);
         let source_changed = revert_cell_view_sources(model, baseline, reference)?;
         return Ok(CellViewRevert::Removed { source_changed });
     };
@@ -2792,6 +2801,7 @@ pub fn replace_project_structure(
 ) -> Vec<CellViewRef> {
     let previous_references = library_view_references(&model.library_manager);
     model.library_manager = baseline.with_document_content_from(&model.library_manager);
+    retire_prepared_runs(model);
     previous_references
         .into_iter()
         .filter(|reference| {

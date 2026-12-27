@@ -63,7 +63,6 @@ impl Model {
             ..self.restore_valid_workspace_focus_after_prune(
                 removal.active_removed,
                 removal.hierarchy_pruned,
-                true,
             )
         }
     }
@@ -99,7 +98,6 @@ impl Model {
                 active_removed,
                 hierarchy_pruned,
                 preferred,
-                true,
             )
         }
     }
@@ -108,19 +106,13 @@ impl Model {
         &mut self,
         active_removed: bool,
         hierarchy_pruned: bool,
-        clear_execution_context: bool,
     ) -> WorkspacePruned {
-        self.restore_valid_workspace_focus_with_preferred(
-            active_removed,
-            hierarchy_pruned,
-            None,
-            clear_execution_context,
-        )
+        self.restore_valid_workspace_focus_with_preferred(active_removed, hierarchy_pruned, None)
     }
 
     /// Bring the workspace's focus back to a view the catalog still holds,
-    /// and hand back the editor's reload and the execution context's
-    /// retirement for the caller to carry out after it.
+    /// and hand back the editor's reload for the caller to carry out after
+    /// it. The checks of views the catalog no longer holds go with them.
     ///
     /// The focus falls back to the preferred view, else an open tab, else
     /// the project top's schematic, which a deletion never takes. The
@@ -130,8 +122,8 @@ impl Model {
         active_removed: bool,
         hierarchy_pruned: bool,
         preferred: Option<CellViewRef>,
-        clear_execution_context: bool,
     ) -> WorkspacePruned {
+        self.forget_checks_of_removed_views();
         let libraries = &self.library_manager;
         self.workspace
             .content
@@ -195,7 +187,6 @@ impl Model {
         }
         WorkspacePruned {
             restore_active_schematic: true,
-            clear_execution_context,
             ..WorkspacePruned::default()
         }
     }

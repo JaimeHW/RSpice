@@ -815,6 +815,27 @@ impl Model {
         }
     }
 
+    /// Forget the checks of every view the catalog no longer holds, with the
+    /// findings they published: there is no drawing left to mend.
+    pub(in crate::workbench::app_state) fn forget_checks_of_removed_views(&mut self) {
+        let mut removed: Vec<CellViewRef> = self
+            .design_checks
+            .receipts
+            .values()
+            .chain(self.design_checks.live.values())
+            .map(|receipt| receipt.subject.clone())
+            .filter(|subject| self.cell_view_type(subject).is_none())
+            .collect();
+        removed.dedup();
+        for subject in removed {
+            self.design_checks.clear_subject(&subject);
+            self.withdraw_diagnostics(&DiagnosticInputs::LiveCheck {
+                subject: subject.clone(),
+            });
+            self.withdraw_diagnostics(&DiagnosticInputs::DesignCheck { subject });
+        }
+    }
+
     /// Keep the legacy interactive DRC projection scoped to the exact active
     /// schematic. Remaining canvas/status consumers can therefore never show
     /// a different cell/view's findings while they are migrated to receipts.

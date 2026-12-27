@@ -369,3 +369,67 @@ fn a_run_after_an_unsaved_model_file_is_written_by_the_save() {
     );
     remove(&path);
 }
+
+/// Deleting a cell nothing uses, or a library, leaves every run, its deck
+/// and its test's place in the history, in the window and in the file. So
+/// does Undo, which puts the cell back.
+#[test]
+fn deleting_an_unused_cell_or_library_keeps_every_run() {
+    use rspice_app_state::state::{Cell, Library, View, ViewType};
+
+    let (mut user, path) = saved_example("run-results-deleted-cell");
+    let mut library = Library::new("spares");
+    for name in ["first", "second"] {
+        let mut cell = Cell::new(name);
+        cell.add_view(View::new("schematic", ViewType::Schematic));
+        library.add_cell(cell);
+    }
+    user.app.state.model.library_manager.add_library(library);
+    user.settle();
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
+    for _ in 0..2 {
+        run(&mut user);
+        written(&mut user);
+    }
+    let kept = |app: &RSpiceApp| {
+        let retained = &app.state.model.simulation.retained;
+        let decks = retained
+            .runs
+            .iter()
+            .map(|run| retained.executed_decks.get(run.id).is_some())
+            .collect::<Vec<_>>();
+        (run_ids(app), decks)
+    };
+    let before = kept(&user.app);
+    assert_eq!(before.1, [true, true], "each run keeps its deck");
+    let test = user.app.state.model.sim_setup.active_plan_name().to_owned();
+
+    user.app.state.project.pending_delete_cell = Some(("spares".into(), "first".into()));
+    user.settle();
+    let holds = |app: &RSpiceApp, cell: &str| {
+        app.state
+            .model
+            .library_manager
+            .get_library("spares")
+            .is_some_and(|library| library.get_cell(cell).is_some())
+    };
+    assert!(!holds(&user.app, "first"), "the cell is deleted");
+    assert_eq!(kept(&user.app), before, "after the cell");
+    user.app.execute_command_key(ids::UNDO);
+    user.settle();
+    assert!(holds(&user.app, "first"), "Undo puts the cell back");
+    assert_eq!(kept(&user.app), before, "after Undo");
+    user.app
+        .state
+        .delete_library("spares")
+        .expect("the library is deleted");
+    user.settle();
+    assert_eq!(kept(&user.app), before, "after the library");
+    assert_eq!(*user.app.state.model.sim_setup.active_plan_name(), test);
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
+    drop(user);
+    assert_eq!(kept(&reopened(&path)), before, "in the file");
+    remove(&path);
+}

@@ -41,9 +41,10 @@ use crate::workbench::app_state::design_history::LibraryOperationStart;
 
 /// What a change to the catalog leaves for the application to do outside
 /// the model, in the order of its fields: the sync's prompt is stated, the
-/// editor is brought to the schematic now in front, everything run against
-/// the previous design is retired, and Verilog-A compile evidence naming a
-/// moved source is dropped.
+/// editor is brought to the schematic now in front, and Verilog-A compile
+/// evidence naming a moved source is dropped. The runs, the decks and the
+/// tests stay as they are: they belong to the project, not to the cells a
+/// change took away.
 #[must_use = "a pruned workspace leaves work outside the model"]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkspacePruned {
@@ -52,8 +53,6 @@ pub struct WorkspacePruned {
     /// The workspace's focus moved, so the editor reloads the active
     /// schematic from it.
     pub restore_active_schematic: bool,
-    /// The design that ran is gone, so its execution context goes with it.
-    pub clear_execution_context: bool,
     /// The project sources whose owner moved. Compile evidence naming one of
     /// them no longer describes its source.
     pub void_veriloga_evidence: Vec<ProjectSourceId>,

@@ -515,7 +515,7 @@ impl Model {
                 .iter()
                 .any(|open| open.reference.library == library);
         let pruned = if shown {
-            self.restore_valid_workspace_focus_after_prune(false, false, false)
+            self.restore_valid_workspace_focus_after_prune(false, false)
         } else {
             WorkspacePruned::default()
         };

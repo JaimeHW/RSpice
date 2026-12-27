@@ -1773,14 +1773,12 @@ impl AppState {
 
 /// Carry out what a catalog change left outside the model, in the order
 /// of [`WorkspacePruned`]'s fields: the drawing sync's prompt, the
-/// editor's reload of the schematic now in front, the retirement of
-/// everything run against the previous design, and the Verilog-A compile
+/// editor's reload of the schematic now in front, and the Verilog-A compile
 /// evidence that names a source whose owner moved.
 pub(crate) fn apply_workspace_pruned(state: &mut AppState, pruned: WorkspacePruned) {
     let WorkspacePruned {
         prompt,
         restore_active_schematic,
-        clear_execution_context,
         void_veriloga_evidence: voided,
     } = pruned;
     if let Some(prompt) = prompt {
@@ -1788,9 +1786,6 @@ pub(crate) fn apply_workspace_pruned(state: &mut AppState, pruned: WorkspacePrun
     }
     if restore_active_schematic {
         state.restore_active_schematic_from_workspace();
-    }
-    if clear_execution_context {
-        state.clear_design_execution_context();
     }
     void_veriloga_evidence(state, &voided);
 }
