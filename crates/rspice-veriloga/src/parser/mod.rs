@@ -542,6 +542,12 @@ impl<'a> Parser<'a> {
         self.check(TokenKind::Identifier) && self.current().text.as_deref() == Some(expected)
     }
 
+    // Keep the token distinct from reg. On a port the direction and any
+    // explicit net kind determine ownership independently of the data type.
+    fn sv_logic(&self) -> bool {
+        self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("logic")
+    }
+
     fn parse_default_nettype(&mut self) -> Result<(), ParseError> {
         let start = self.current_span().start;
         self.advance();
@@ -1237,7 +1243,7 @@ impl<'a> Parser<'a> {
                 let net = self.parse_digital_net_decl(module)?;
                 module.digital_nets.push(net);
             }
-            TokenKind::Reg => {
+            kind if kind == TokenKind::Reg || self.sv_logic() => {
                 let variable = self.parse_digital_variable_decl(Some(module))?;
                 module.digital_variables.push(variable);
             }
@@ -1883,6 +1889,19 @@ impl<'a> Parser<'a> {
         direction: PortDirection,
     ) -> Result<(Option<PortNetType>, Option<SmolStr>), ParseError> {
         let mut net_type = self.parse_port_storage_type();
+        if self.sv_logic() {
+            // IEEE 1800-2017 23.2.2.3. With an explicit data type an
+            // output defaults to a variable. Inputs and inouts retain
+            // their ordinary implicit net kind. An explicit wire wins.
+            let storage = match net_type {
+                Some(PortNetType::Wire(_)) => net_type,
+                None if direction == PortDirection::Output => Some(PortNetType::Reg),
+                None => None,
+                _ => return Err(self.error(ParseErrorKind::InvalidPort)),
+            };
+            self.advance();
+            return Ok((storage, None));
+        }
         let discipline = if self.is_discipline_keyword()
             || (matches!(
                 self.current().kind,

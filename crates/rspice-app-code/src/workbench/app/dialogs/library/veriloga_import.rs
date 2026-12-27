@@ -1530,13 +1530,41 @@ mod tests {
     }
 
     #[test]
+    fn systemverilog_import_accepts_a_four_state_register() {
+        let mut h = harness();
+        let editor = &mut h.state.source_editing.veriloga;
+        let source = "module dff(input logic clk, d, output logic q); always @(posedge clk) q <= d; endmodule";
+        import_dropped_veriloga_sources(
+            &h.model,
+            editor,
+            vec![PickedSource {
+                name: "dff.sv".to_owned(),
+                contents: source.to_owned(),
+                folder: None,
+            }],
+        )
+        .unwrap();
+        let first = publish_veriloga_import(&mut h.model, editor).unwrap().first;
+        assert_eq!(first.view, "systemverilog");
+        assert_eq!(first.cell, "dff");
+        let saved = h
+            .model
+            .workspace
+            .content
+            .project_sources
+            .bundle_for_owner(&ProjectSourceOwner::cell_view(first))
+            .unwrap();
+        assert_eq!(saved.root().content(), source);
+    }
+
+    #[test]
     fn systemverilog_refusals_name_the_missing_or_unsupported_input_before_publishing() {
         for (source, reason) in [
             (
                 "`include \"missing.svh\"\nmodule bad; endmodule\n",
                 "missing.svh",
             ),
-            ("module bad;\n  logic l;\nendmodule\n", "SV-RNM subset"),
+            ("module bad;\n  bit l;\nendmodule\n", "SV-RNM subset"),
             ("module bad;\n  missing_type x;\nendmodule\n", "nettype"),
         ] {
             let mut h = harness();

@@ -148,7 +148,7 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Analog branches | A [switch](#switch-branches-and-loops) can open or impose a zero voltage. A runtime loop may sum several fixed branches. | [Device stamps](tests/branch_matrix.rs), [circuit solutions](../rspice-core/tests/veriloga/branch_sources.rs) |
 | Mixed events | An analog block can sample [selected and computed digital expressions](#mixed-event-controls). | [Bit edges and retries](../rspice-core/tests/veriloga/analog_event_subscriptions.rs), [hierarchy and indexing](../rspice-core/tests/veriloga/analog_change_events.rs) |
 | Digital timing | The IEEE 1364-2005 subset includes conditional and edge-sensitive `specify` paths and pulse limits. [SDF annotation](#sdf-annotation) can change delays and timing checks. | [Paths](../rspice-core/src/xspice/verilog/tests/specify.rs), [SDF](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
-| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports and real nettypes. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
+| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports, real nettypes and four-state `logic` declarations. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
 | Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can carry X and Z. | [Numeric](tests/digital_process_execution.rs), [four-state](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 | Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs), [supplies](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
 | Bias and transient | `.op` settles the coupled circuit at time zero. `.dc` carries discrete state between points unless `RESTART=YES`. `.tran` advances events. | [DC latch](../rspice-core/tests/veriloga/mixed_dc_sweep_state.rs), [bus run](../rspice-cli/tests/veriloga_diagnostics.rs) |
@@ -761,6 +761,13 @@ variable overrides and, in plain Verilog, redundant routine terminators.
 The [Icarus selection](../../tests/verilog/ivtest-review.md) specifies the
 mode used for each group.
 
+* SystemVerilog `logic` module variables retain X and Z, packed bounds
+  and signedness. `input logic` and `inout logic` are net ports.
+  `output logic` is a variable for procedural writes. Use `wire logic`
+  or `output wire logic` for continuous drivers. The supported declarations
+  work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
+  Two-state `bit`, variable input ports and integral user-defined nettypes
+  remain outside this subset.
 * [Structural digital ports](../rspice-core/src/xspice/verilog/tests.rs)
   accept non-ANSI header aliases, repeated names, constant selections and
   same-direction concatenations. Leave empty slots unconnected. Use ordinary

@@ -127,6 +127,51 @@ fn standalone_diagnostics_keep_the_second_roots_own_lines() {
 }
 
 #[test]
+fn sv_four_state_ports_variables_and_resolved_nets() {
+    let dir = common::test_dir("SV four-state data");
+    let sv = r#"module dff(input logic clk, input logic signed [0:3] d, output logic signed [3:0] q);
+  always @(posedge clk) q <= d;
+endmodule
+module tb;
+  logic clk;
+  logic signed [0:3] d;
+  wire logic signed [3:0] q;
+  wire logic [3:0] resolved;
+  logic signed [7:0] wide;
+  dff dut(clk,d,q);
+  assign resolved = q;
+  assign resolved = 4'bz10z;
+  initial begin
+    $display("initial=%b", d);
+    clk=0; d=4'b10xz;
+    #1 clk=1;
+    #1 $display("q=%b bus=%b", q, resolved);
+    clk=0; d=4'b1011;
+    #1 clk=1;
+    #1 wide=q;
+    $display("wide=%b", wide);
+  end
+endmodule"#;
+    fs::write(dir.join("tb.sv"), sv).unwrap();
+    let out = invoke(&dir, &["--isolated", "--top", "tb", "tb.sv"], 0);
+    assert_eq!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .trim(),
+        "initial=xxxx\nq=10xz bus=1xxz\nwide=11111011"
+    );
+    for source in [
+        "module tb(input logic a); initial a=0; endmodule",
+        "module tb(output wire logic q); initial q=1; endmodule",
+        "module tb; reg logic q; initial q=0; endmodule",
+    ] {
+        fs::write(dir.join("bad.sv"), source).unwrap();
+        invoke(&dir, &["--isolated", "--top", "tb", "bad.sv"], 65);
+    }
+}
+
+#[test]
 fn a_delta_pulse_runs_its_handler_before_the_inactive_write() {
     let dir = common::test_dir("hdl delta pulse");
     // Both controls settle to the same value at every reported VCD time.

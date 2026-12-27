@@ -520,6 +520,11 @@ impl Parser<'_> {
             self.advance();
             keyword
         });
+        // A four-state element type does not change the declared net's
+        // resolution, driver strengths or delay.
+        if self.sv_logic() {
+            self.advance();
+        }
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
         let inner = self.parse_inner_packed_range(Some(module))?;
@@ -740,7 +745,13 @@ impl Parser<'_> {
         module: Option<&mut Module>,
     ) -> Result<DigitalVariableDecl, ParseError> {
         let start = self.current_span();
-        self.expect(TokenKind::Reg)?;
+        // IEEE 1800-2017 6.11.2 gives logic and reg the same four-state
+        // variable semantics. Keep the declared bounds and signedness.
+        if self.sv_logic() {
+            self.advance();
+        } else {
+            self.expect(TokenKind::Reg)?;
+        }
         // The corresponding Icarus variable spelling explicitly selects
         // discrete ownership even when the module has an analog block.
         if module
