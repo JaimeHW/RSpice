@@ -26,7 +26,7 @@
 //! the same accepted/candidate transaction boundary as the circuit solver.
 
 use crate::PortableMath as _;
-use crate::arithmetic::ArithmeticError;
+use crate::arithmetic::{ArithmeticError, Phasor};
 use crate::polynomial::bounded_complex_polynomial_ratio;
 mod generated;
 pub use generated::GeneratedLaplace;
@@ -1288,29 +1288,78 @@ impl StateSpaceFilter {
     /// Returning the rectangular value directly avoids the avoidable
     /// magnitude/phase round trip needed by AC matrix stamping.
     pub fn frequency_response_rectangular(&self, freq_hz: f64) -> Result<(f64, f64), LaplaceError> {
+        let value = self
+            .evaluate_frequency(2. * PI * freq_hz, Some(freq_hz), false)?
+            .finish(1.);
+        Ok((value.re, value.im))
+    }
+
+    /// Keep both response components scaled until downstream filters and
+    /// gains have been applied.
+    #[doc(hidden)]
+    pub fn frequency_response_scaled(&self, freq_hz: f64) -> Result<Phasor, LaplaceError> {
+        self.evaluate_frequency(2. * PI * freq_hz, Some(freq_hz), true)
+    }
+
+    /// Evaluate at a supplied signed angular frequency without converting
+    /// through Hz. Rounding that conversion can move a pole or zero.
+    #[doc(hidden)]
+    pub fn transfer_at_scaled(&self, omega: f64) -> Result<Phasor, LaplaceError> {
+        if !omega.is_finite() {
+            return Err(LaplaceError::InvalidEvaluation(format!(
+                "angular frequency must be finite, got {omega}"
+            )));
+        }
+        let mut value = self.evaluate_frequency(omega.abs(), None, true)?;
+        if omega < 0. {
+            value.im = value.im.negated();
+        }
+        Ok(value)
+    }
+
+    fn evaluate_frequency(
+        &self,
+        omega: f64,
+        hz: Option<f64>,
+        retain_range: bool,
+    ) -> Result<Phasor, LaplaceError> {
         self.validate_structure()?;
-        if !freq_hz.is_finite() || freq_hz < 0.0 {
+        if let Some(freq_hz) = hz
+            && (!freq_hz.is_finite() || freq_hz < 0.0)
+        {
             return Err(LaplaceError::InvalidEvaluation(format!(
                 "frequency must be finite and nonnegative, got {freq_hz}"
             )));
         }
-        let omega = 2.0 * PI * freq_hz;
-        if !omega.is_finite() {
+        if !omega.is_finite()
+            && !(retain_range && (self.order == 0 || self.transfer_function.is_some()))
+        {
             return Err(LaplaceError::InvalidEvaluation(format!(
-                "angular frequency overflows f64 for {freq_hz} Hz"
+                "angular frequency overflows f64 for {} Hz",
+                hz.unwrap_or_default()
             )));
         }
 
         if self.order == 0 {
-            return Ok((self.d, 0.0));
+            return Ok(Phasor::new(self.d, 0.0));
         }
 
         if let Some(transfer) = &self.transfer_function {
-            let [real, imaginary] = bounded_complex_polynomial_ratio(
-                &transfer.numerator,
-                &transfer.denominator,
-                [0.0, omega],
-            )
+            return if retain_range {
+                crate::polynomial::scaled_laplace_ratio(
+                    &transfer.numerator,
+                    &transfer.denominator,
+                    omega,
+                    hz,
+                )
+            } else {
+                bounded_complex_polynomial_ratio(
+                    &transfer.numerator,
+                    &transfer.denominator,
+                    [0., omega],
+                )
+                .map(|[re, im]| Phasor::new(re, im))
+            }
             .map_err(|error| match error {
                 ArithmeticError::ZeroDenominator => {
                     LaplaceError::SingularSystem("frequency-response")
@@ -1324,8 +1373,7 @@ impl StateSpaceFilter {
                 other => LaplaceError::InvalidEvaluation(format!(
                     "frequency-response polynomial evaluation failed: {other:?}"
                 )),
-            })?;
-            return Ok((real, imaginary));
+            });
         }
 
         // Evaluate H(jw) = C * (jwI - A)^(-1) * B + D directly from the
@@ -1343,7 +1391,7 @@ impl StateSpaceFilter {
                 "frequency response is non-finite".into(),
             ));
         }
-        Ok((response.re, response.im))
+        Ok(Phasor::new(response.re, response.im))
     }
 
     /// `H(jω)` at a signed angular frequency, as `(re, im)`. A real filter's
@@ -2468,6 +2516,28 @@ mod tests {
             }
         }
         check_permutations(&mut roots, 0, &expected);
+    }
+
+    #[test]
+    fn authored_filter_intermediates_retain_independent_exponents() {
+        let filter = StateSpaceFilter::from_transfer_function(&[1.], &[1., 1.]).unwrap();
+        let tau = std::f64::consts::TAU;
+        for f in [1e200, 1e307, 1e308] {
+            let h = filter.frequency_response_scaled(f).unwrap().finish(f);
+            assert!((h.re / (1. / f / tau / tau) - 1.).abs() < 5e-14);
+            assert!((h.im * tau + 1.).abs() < 1e-14);
+        }
+        let tiny = filter
+            .transfer_at_scaled(-f64::from_bits(1))
+            .unwrap()
+            .finish(1e300);
+        assert_eq!(tiny.im, f64::from_bits(1) * 1e300);
+        let dc = StateSpaceFilter::from_transfer_function(&[2.], &[1.]).unwrap();
+        assert_eq!(
+            dc.frequency_response_scaled(1e308).unwrap().finish(1.).re,
+            2.
+        );
+        assert!(filter.frequency_response_scaled(f64::INFINITY).is_err());
     }
 
     #[test]

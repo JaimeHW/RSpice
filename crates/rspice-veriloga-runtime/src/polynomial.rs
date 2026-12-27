@@ -281,6 +281,11 @@ fn rotate_exact([real, imaginary]: [Dyadic; 2], quarter: u8) -> [Dyadic; 2] {
 }
 
 fn exact_complex_ratio(n: [Dyadic; 2], d: [Dyadic; 2]) -> Result<[f64; 2], ArithmeticError> {
+    let [real, imaginary, norm] = exact_quotient_terms(n, d)?;
+    Ok([real.divide(&norm)?, imaginary.divide(&norm)?])
+}
+
+fn exact_quotient_terms(n: [Dyadic; 2], d: [Dyadic; 2]) -> Result<[Dyadic; 3], ArithmeticError> {
     let norm = d[0].multiply(&d[0])?.add(&d[1].multiply(&d[1])?)?;
     if norm.magnitude.is_zero() {
         return Err(ArithmeticError::ZeroDenominator);
@@ -289,7 +294,58 @@ fn exact_complex_ratio(n: [Dyadic; 2], d: [Dyadic; 2]) -> Result<[f64; 2], Arith
     let imaginary = n[1]
         .multiply(&d[0])?
         .add(&n[0].multiply(&d[1])?.negated())?;
-    Ok([real.divide(&norm)?, imaginary.divide(&norm)?])
+    Ok([real, imaginary, norm])
+}
+
+/// An authored filter can have an unrepresentable intermediate response
+/// even though the full admittance is finite. Keep the bounded fast path
+/// at normal frequencies and use the same exact dyadic polynomial on a
+/// range failure, dividing each component with an independent exponent.
+pub(crate) fn scaled_laplace_ratio(
+    n: &[f64],
+    d: &[f64],
+    omega: f64,
+    frequency_hz: Option<f64>,
+) -> Result<Phasor, ArithmeticError> {
+    let imaginary = if let Some(hz) = frequency_hz
+        && omega != 0.
+        && !omega.is_normal()
+    {
+        SmallExact::product(hz, std::f64::consts::TAU).ok_or(ArithmeticError::MantissaBounds)?
+    } else {
+        match bounded_complex_polynomial_ratio(n, d, [0., omega]) {
+            Ok([re, im]) if !re.is_subnormal() && !im.is_subnormal() => {
+                return Ok(Phasor::new(re, im));
+            }
+            Ok(_) | Err(ArithmeticError::Overflow { .. } | ArithmeticError::Underflow) => {}
+            Err(error) => return Err(error),
+        }
+        small_finite(omega)
+    };
+    scaled_polynomial_ratio(n, d, [SmallExact::ZERO, imaginary])
+}
+
+fn scaled_polynomial_ratio(
+    n: &[f64],
+    d: &[f64],
+    argument: [SmallExact; 2],
+) -> Result<Phasor, ArithmeticError> {
+    let argument = argument.map(Dyadic::from_small);
+    let [real, imaginary, norm] = exact_quotient_terms(
+        exact_polynomial(trim_coefficients(n), &argument)?,
+        exact_polynomial(trim_coefficients(d), &argument)?,
+    )?;
+    let ratio = |part: Dyadic| {
+        ScaledValue::exact_ratio(
+            (&part.magnitude, i64::from(part.exponent)),
+            (&norm.magnitude, i64::from(norm.exponent)),
+            part.negative,
+        )
+    };
+    Ok(Phasor {
+        re: ratio(real)?,
+        im: ratio(imaginary)?,
+    })
 }
 
 /// Evaluate a complex polynomial response with a checked relative error bound.

@@ -43,17 +43,29 @@ impl ScaledValue {
     ) -> Result<Self, ArithmeticError> {
         let (numerator, numerator_floor) = Self::exact_sum(numerator)?;
         let (denominator, denominator_floor) = Self::exact_sum(denominator)?;
-        let Some(denominator_top) = denominator.magnitude.top_bit() else {
+        Self::exact_ratio(
+            (&numerator.magnitude, numerator_floor),
+            (&denominator.magnitude, denominator_floor),
+            numerator.negative ^ denominator.negative,
+        )
+    }
+
+    pub(crate) fn exact_ratio(
+        (numerator, numerator_floor): (&BigMagnitude, i64),
+        (denominator, denominator_floor): (&BigMagnitude, i64),
+        negative: bool,
+    ) -> Result<Self, ArithmeticError> {
+        let Some(denominator_top) = denominator.top_bit() else {
             return Err(ArithmeticError::ZeroDenominator);
         };
-        let Some(numerator_top) = numerator.magnitude.top_bit() else {
+        let Some(numerator_top) = numerator.top_bit() else {
             return Ok(Self::new(0.0));
         };
         let adjustment = numerator_top as i32 - denominator_top as i32;
         let value = super::scalar::scaled_exact_ratio_to_f64(
-            &numerator.magnitude,
-            &denominator.magnitude,
-            numerator.negative ^ denominator.negative,
+            numerator,
+            denominator,
+            negative,
             -adjustment,
         )?;
         let exponent = numerator_floor

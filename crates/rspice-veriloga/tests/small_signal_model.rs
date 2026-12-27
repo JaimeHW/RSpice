@@ -617,6 +617,12 @@ fn nested_transfers_keep_range_and_cancellation_to_the_final_entry() {
         ),
         ("idt(1e-250*ddt(1e250*V(a)),0)", 1e160, 1., 0.),
         ("1e200*absdelay(V(a),1e-210)", 1e-200, 1e200, -TAU * 1e-210),
+        (
+            "1e308*laplace_nd(V(a), {1}, {1,1})",
+            1e307,
+            1e-306 / (TAU * TAU),
+            -10. / TAU,
+        ),
         ("1e-308*ddt(V(a))", 1e308, 0., TAU),
         ("1e-320*idt(V(a),0)", 1e-320, 0., -1. / TAU),
         (

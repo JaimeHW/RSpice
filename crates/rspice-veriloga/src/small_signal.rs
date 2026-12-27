@@ -433,15 +433,16 @@ impl Transfer {
                 }
                 Ok(Phasor::angular(frequency_hz, true))
             }
-            Self::Laplace(id, filter) => filter
-                .frequency_response_rectangular(frequency_hz)
-                .map(|(re, im)| Phasor::new(re, im))
-                .map_err(|error| {
-                    VmError::classified(
-                        error.is_iterate_dependent(),
-                        format!("Laplace filter {id}: {error}"),
-                    )
-                }),
+            Self::Laplace(id, filter) => {
+                filter
+                    .frequency_response_scaled(frequency_hz)
+                    .map_err(|error| {
+                        VmError::classified(
+                            error.is_iterate_dependent(),
+                            format!("Laplace filter {id}: {error}"),
+                        )
+                    })
+            }
             Self::Zi(id, filter) => filter
                 .frequency_response_rectangular(frequency_hz)
                 .map(|(re, im)| Phasor::new(re, im))
@@ -483,6 +484,35 @@ enum Dynamics {
         /// Each entry's dependence on calls' outputs: (entry, call, value).
         entries: Vec<(usize, usize, f64)>,
     },
+}
+
+impl Dynamics {
+    // The public Laplace and Zi APIs distinguish an exact zero from an
+    // unrepresentable final component. An unrelated filter on another row
+    // must not change how a plain derivative or delay rounds.
+    #[cold]
+    fn filtered(&self, group: &[(usize, usize, f64)]) -> bool {
+        let filter = |t: &Transfer| matches!(t, Transfer::Laplace(..) | Transfer::Zi(..));
+        match self {
+            Self::Flat { classes, .. } => group
+                .iter()
+                .any(|&(_, class, _)| filter(&classes[class].transfer)),
+            Self::Nested {
+                transfers,
+                calls,
+                feeds,
+                ..
+            } => {
+                let mut depends = Vec::with_capacity(calls.len());
+                for (&class, feed) in calls.iter().zip(feeds) {
+                    depends
+                        .push(filter(&transfers[class]) || feed.iter().any(|&(i, _)| depends[i]));
+                }
+                group.iter().any(|&(_, call, _)| depends[call])
+            }
+            Self::Static => false,
+        }
+    }
 }
 
 type EntryTerms = Vec<(usize, f64)>;
@@ -711,7 +741,18 @@ impl SmallSignalModel {
                     outputs,
                 )
                 .map_err(transfer_error)?;
-                values[entry] = total.finish(scales.get(entry).copied().unwrap_or(1.));
+                let scale = scales.get(entry).copied().unwrap_or(1.);
+                let result = total.finish(scale);
+                if scale != 0.
+                    && ((result.re == 0. && !total.re.is_zero())
+                        || (result.im == 0. && !total.im.is_zero()))
+                    && self.dynamics.filtered(group)
+                {
+                    return Err(VmError::InvalidNumericResult(format!(
+                        "small-signal filter component underflows f64 at {frequency_hz} Hz"
+                    )));
+                }
+                values[entry] = result;
             }
             Ok(with(values))
         })
