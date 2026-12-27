@@ -438,19 +438,19 @@ impl SheetTransaction {
 
 /// The format `transaction` writes to its sheet: the project's values moved
 /// to the project, following the project default only while it still
-/// matches it.
+/// matches it. A value the project already holds is replaced only by one the
+/// edit itself types.
 fn edited_sheet_format(
     candidate: &mut crate::state::DesignManagementCatalog,
     transaction: &SheetTransaction,
     format: SchematicSheetFormat,
-    target_authority: Option<&SchematicSheetFormat>,
 ) -> Result<SchematicSheetFormat, String> {
     let mut sheet_format = format;
     publish_staged_document_control(candidate, transaction.staged_document_control.as_ref())?;
     migrate_and_canonicalize_project_title_values(
         candidate,
         &mut sheet_format,
-        target_authority.is_none() || transaction.staged_project_title_values.is_some(),
+        transaction.staged_project_title_values.is_some(),
     )?;
     if sheet_format.inheritance != DrawingSheetInheritance::Explicit
         && !same_setup_ignoring_inheritance(
@@ -479,8 +479,7 @@ fn apply_governed_sheet_edit(
         .map(|sheet| sheet.page_format().clone())
         .ok_or_else(|| "The governed active sheet is unavailable.".to_owned())?;
     let mut candidate = before.clone();
-    let sheet_format =
-        edited_sheet_format(&mut candidate, transaction, format, Some(&target_authority))?;
+    let sheet_format = edited_sheet_format(&mut candidate, transaction, format)?;
     let unchanged = target_authority == sheet_format
         || inherited_sheet_owned_state_matches(&target_authority, &sheet_format);
     let project_settings_changed =
@@ -533,7 +532,7 @@ fn apply_first_sheet_edit(
             all_stable_object_ids(&model.schematic),
         )
         .map_err(|error| error.to_string())?;
-    let sheet_format = edited_sheet_format(&mut candidate, transaction, format, None)?;
+    let sheet_format = edited_sheet_format(&mut candidate, transaction, format)?;
     let (sheet_revision, current_page_format) = candidate
         .sheet_catalog(&owner_key)
         .and_then(|catalog| catalog.find(sheet_id))

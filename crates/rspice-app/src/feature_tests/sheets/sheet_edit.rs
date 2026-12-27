@@ -8,6 +8,7 @@ use rspice_app_state::state::{
     DrawingSheetTitleFieldId, DrawingSheetTransactionKind, DrawingSheetZoneMode,
     SchematicPageOrientation, SchematicSheetFormat, SheetDefinition, SheetId,
 };
+use rspice_app_state::state::{Cell, CellViewRef, View, ViewType};
 
 fn governed_app_with_sheets(count: usize) -> (RSpiceApp, String, Vec<SheetId>) {
     let mut app = RSpiceApp::test_instance();
@@ -332,6 +333,61 @@ fn the_first_edit_gives_the_schematic_its_governed_sheet() {
         .clone();
     assert_eq!(sheet.inheritance, DrawingSheetInheritance::Explicit);
     assert_eq!(sheet.orientation, SchematicPageOrientation::Portrait);
+    assert_eq!(
+        app.state.model.active_drawing_sheet().format.orientation,
+        SchematicPageOrientation::Portrait
+    );
+}
+
+/// The first edit to the sheet of a drawing that has none of its own leaves
+/// the values every sheet shares as the project holds them.
+#[test]
+fn the_first_edit_of_another_drawings_sheet_keeps_the_projects_title_values() {
+    let mut app = RSpiceApp::test_instance();
+    let owner = DrawingSheetTitleFieldId::Organization;
+    apply_drawing_sheet_edit(
+        &mut app.state,
+        DrawingSheetEdit::TitleField(owner, "Acme".to_owned()),
+    )
+    .unwrap();
+    let shared = |app: &RSpiceApp| {
+        app.state
+            .model
+            .workspace
+            .content
+            .design_management
+            .drawing_sheet_settings()
+            .title_block_field_values
+            .clone()
+    };
+    let before = shared(&app);
+    assert_eq!(before[&owner], "Acme");
+
+    let second = CellViewRef::new("user", "second", "schematic");
+    let mut cell = Cell::new("second");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
+    app.state
+        .model
+        .library_manager
+        .get_library_mut("user")
+        .expect("user library")
+        .add_cell(cell);
+    app.state
+        .model
+        .workspace
+        .open_view(second.clone(), ViewType::Schematic);
+    app.state.restore_active_schematic_from_workspace();
+    assert_eq!(
+        app.state.model.workspace.content.active_key(),
+        second.key(),
+        "the second drawing is in front"
+    );
+    apply_drawing_sheet_edit(
+        &mut app.state,
+        DrawingSheetEdit::Orientation(SchematicPageOrientation::Portrait),
+    )
+    .unwrap();
+    assert_eq!(shared(&app), before);
     assert_eq!(
         app.state.model.active_drawing_sheet().format.orientation,
         SchematicPageOrientation::Portrait
