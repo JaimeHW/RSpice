@@ -2489,6 +2489,9 @@ fn generated_frequency_keeps_gain_products_and_cancelling_charge_terms() {
         ),
         ("I(p,n)<+a*ddt(b*ddt(V(p,n)))", 1e150, -1e-200, false),
         ("I(p,n)<+ddt(V(p,n))/1e-310", 1e-300, 1e-300 / 1e-310, true),
+        ("I(p,n)<+ddt(V(p,n))*1e250*1e250", 1e-300, 1e200, true),
+        ("I(p,n)<+1e250*ddt(1e250*V(p,n))", 1e-300, 1e200, true),
+        ("I(p,n)<+ddt(V(p,n))/1e-250/1e-250", 1e-300, 1e200, true),
         (
             "I(p,n)<+(a>0 ? ddt(V(p,n)) : 0)/1e-310",
             1e-300,
@@ -2620,6 +2623,59 @@ assert!((actual-({expected:?}f64)).abs()<=1e-14*({expected:?}f64).abs(),"{{respo
         );
         run_generated_main(&name, &state, &stamp, &noise, &body)
             .unwrap_or_else(|report| panic!("{statements}: {report}"));
+    }
+}
+
+#[test]
+fn generated_scaled_rates_keep_extreme_gains_out_of_charge_history() {
+    for (name, expression, inverse) in [
+        ("scaled rate", "ddt(V(p,n))*g*g", false),
+        ("divided rate", "ddt(V(p,n))/g/g", true),
+    ] {
+        let source = format!(
+            "module rate(p,n); inout p,n; electrical p,n; parameter real g=1.0;
+            analog I(p,n)<+{expression}; endmodule"
+        );
+        let (state, stamp, noise) = generated_parts(&source, name);
+        let main = r#"
+for (g, scale, expected) in [(1e250_f64,1e-300_f64,1e200_f64),(1e-250,1e300,1e-200),(2.,4.,16.)] {
+    let mut instance=device::state::Instance::new(&[0,1]);
+    instance.set_parameter("g",if INVERSE {g.recip()} else {g}).unwrap();
+    instance.finalize_parameters().unwrap();
+    runtime::set_dynamic_operators_enabled(false);
+    let ctx=runtime::GeneratedEvalContext {voltages:&[0.5,0.],temperature:300.15};
+    instance.stamp(&ctx,&mut runtime::GeneratedStamper::default());
+    runtime::FREQUENCY_OMEGA.store(scale.to_bits(),std::sync::atomic::Ordering::SeqCst);
+    let mut response=[0.;6];
+    instance.stamp_reactive(&ctx,&mut runtime::GeneratedReactiveStamper {sink:Some(&mut response)});
+    assert!(!ctx.evaluation_failed());
+    assert!((response[0]/expected-1.).abs()<1e-14,"{response:?}");
+
+    runtime::set_dynamic_operators_enabled(true);
+    let be=runtime::GeneratedDdtCoefficients {
+        active:true, derivative_scale:scale, previous_value_scale:scale,
+        older_value_scale:0., previous_derivative_scale:0.,
+    };
+    for (time,v) in [(1.,0.),(2.,0.5)] {
+        instance.set_timepoint(time/scale,1./scale,be);
+        instance.begin_stateful_evaluation();
+        let ctx=runtime::GeneratedEvalContext {voltages:&[v,0.],temperature:300.15};
+        let mut dc=[0.;32];
+        instance.stamp(&ctx,&mut runtime::GeneratedStamper {sink:Some(&mut dc)});
+        assert!(!ctx.evaluation_failed());
+        if v!=0. {
+            assert!((dc[9]/expected-v).abs()<1e-14,"{dc:?}");
+            assert!((dc[12]/expected-1.).abs()<1e-14,"{dc:?}");
+            assert_eq!(dc[13],-dc[12]);
+        }
+        instance.validate_advance_state().unwrap();
+        instance.apply_validated_advance_state();
+    }
+}
+"#
+        .replace("INVERSE", &inverse.to_string());
+        run_generated_main(name, &state, &stamp, &noise, &main)
+            .unwrap_or_else(|report| panic!("{name}: {report}"));
     }
 }
 

@@ -1298,6 +1298,69 @@ struct FrequencyEntry {
     extended: Option<Box<frequency_scale::Coefficient>>,
 }
 
+/// Moving a gain across ddt to integrate a row fabricates g*q and g*dq.
+/// Those can overflow at DC, or underflow before a transient derivative or
+/// frequency factor rescales them. Keep the authored rate for unbounded
+/// gains, products of gains, and literal scales outside the range in which
+/// their square is normal. Parameter defaults do not constrain overrides.
+fn rate_history_roots<'a>(
+    artifact: &CanonicalIrArtifact,
+    function: &CfgFunction,
+    reaches: &[bool],
+    outputs: &'a [ValueId],
+) -> std::borrow::Cow<'a, [ValueId]> {
+    let mut roots = std::borrow::Cow::Borrowed(outputs);
+    // Explicit terminal-charge models integrate the routed charge itself.
+    if artifact.metadata.terminal_charges() {
+        return roots;
+    }
+    for value in &function.values {
+        let CfgValueKind::Binary { op, left, right } = value.kind else {
+            continue;
+        };
+        let (rate, mut gain) = match op {
+            CfgBinaryOp::Mul | CfgBinaryOp::Div if reaches[usize::from(left)] => (left, right),
+            CfgBinaryOp::Mul if reaches[usize::from(right)] => (right, left),
+            _ => continue,
+        };
+        while let CfgValueKind::Unary {
+            op: CfgUnaryOp::Neg,
+            input,
+        } = function.value(gain).kind
+        {
+            gain = input;
+        }
+        let keep = match function.value(gain).kind {
+            CfgValueKind::RealConstant(v) => {
+                if v == 0.0 || v.abs() == 1.0 || !v.is_finite() {
+                    continue;
+                }
+                let scale = if op == CfgBinaryOp::Div { v.recip() } else { v };
+                let inner = match function.value(rate).kind {
+                    CfgValueKind::Ddt { input, .. } => input,
+                    _ => rate,
+                };
+                !(scale * scale).is_normal()
+                    || matches!(
+                        function.value(inner).kind,
+                        CfgValueKind::Binary {
+                            op: CfgBinaryOp::Mul | CfgBinaryOp::Div,
+                            ..
+                        }
+                    )
+            }
+            CfgValueKind::Parameter(id) => {
+                artifact.mir.parameters[usize::from(id)].value_type == CanonicalValueType::Real
+            }
+            _ => function.value(gain).value_type == CfgValueType::Real,
+        };
+        if keep {
+            roots.to_mut().push(rate);
+        }
+    }
+    roots
+}
+
 impl ModelPlan {
     fn build(
         artifact: &CanonicalIrArtifact,
@@ -1541,46 +1604,12 @@ impl ModelPlan {
             .as_ref()
             .zip(transient_carried.as_deref())
             .and_then(|(unrecovered, carried)| {
-                // Moving ddt(q)/r into a row history fabricates q/r and
-                // dq/r. Both can overflow at DC even when the authored
-                // rate and the final AC slope are finite. Read the rate
-                // from its original site in that case. A real parameter
-                // may be overridden after generation in either direction.
-                let mut readbacks = std::borrow::Cow::Borrowed(output_roots.as_slice());
-                let function = &unrecovered.function;
-                for value in &function.values {
-                    let CfgValueKind::Binary {
-                        op: CfgBinaryOp::Div,
-                        left,
-                        mut right,
-                    } = value.kind
-                    else {
-                        continue;
-                    };
-                    if !values_reaching_ddt[usize::from(left)] {
-                        continue;
-                    }
-                    while let CfgValueKind::Unary {
-                        op: CfgUnaryOp::Neg,
-                        input,
-                    } = function.value(right).kind
-                    {
-                        right = input;
-                    }
-                    let may_overflow = match function.value(right).kind {
-                        CfgValueKind::RealConstant(r) => r != 0.0 && r.recip().is_infinite(),
-                        CfgValueKind::Parameter(id) => {
-                            artifact.mir.parameters[usize::from(id)].value_type
-                                == CanonicalValueType::Real
-                        }
-                        // Expressions involving a parameter (including
-                        // conditional choices) can also produce tiny values.
-                        _ => function.value(right).value_type == CfgValueType::Real,
-                    };
-                    if may_overflow {
-                        readbacks.to_mut().push(left);
-                    }
-                }
+                let readbacks = rate_history_roots(
+                    artifact,
+                    &unrecovered.function,
+                    &values_reaching_ddt,
+                    &output_roots,
+                );
                 crate::canonical_ir::charge::per_site_derivative_operators(
                     artifact,
                     unrecovered,
