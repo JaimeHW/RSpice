@@ -478,23 +478,8 @@ impl Instance {
 	#[doc(hidden)]
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
 		let mut values = Vec::with_capacity(16);
-		values.extend_from_slice(&self.stamp_state.ddt_current);
-		values.extend_from_slice(&self.stamp_state.ddt_previous);
-		values.extend_from_slice(&self.stamp_state.ddt_older);
-		values.extend_from_slice(&self.stamp_state.ddt_derivative_current);
-		values.extend_from_slice(&self.stamp_state.ddt_derivative_previous);
-		values.extend_from_slice(&self.stamp_state.idt_current);
-		values.extend_from_slice(&self.stamp_state.idt_candidate_previous);
-		values.extend_from_slice(&self.stamp_state.idt_input_current);
-		values.extend_from_slice(&self.stamp_state.idt_previous);
-		values.extend_from_slice(&self.stamp_state.idt_older);
-		values.extend_from_slice(&self.stamp_state.idt_input_previous);
 		values.extend_from_slice(&*self.canonical_output_record);
 		let mut flags = Vec::with_capacity(0);
-		flags.extend_from_slice(&self.stamp_state.ddt_initialized);
-		flags.extend_from_slice(&self.stamp_state.idt_initialized);
-		flags.extend_from_slice(&self.stamp_state.ddt_candidate_valid);
-		flags.extend_from_slice(&self.stamp_state.idt_candidate_valid);
 		GeneratedVerilogARollbackState { values, flags, analog_effects: self.analog_effects.clone(), ..Default::default() }
 	}
 
@@ -504,52 +489,7 @@ impl Instance {
 		debug_assert_eq!(state.flags.len(), 0);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
-		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_current.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_previous.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_older.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_derivative_current.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_derivative_previous.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_current.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_candidate_previous.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_input_current.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_previous.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_older.copy_from_slice(field);
-		rollback_values = remaining;
-		let (field, remaining) = rollback_values.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_input_previous.copy_from_slice(field);
-		rollback_values = remaining;
 		let mut rollback_flags = state.flags.as_slice();
-		let (field, remaining) = rollback_flags.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_initialized.copy_from_slice(field);
-		rollback_flags = remaining;
-		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_initialized.copy_from_slice(field);
-		rollback_flags = remaining;
-		let (field, remaining) = rollback_flags.split_at(Self::DDT_STATE_COUNT);
-		self.stamp_state.ddt_candidate_valid.copy_from_slice(field);
-		rollback_flags = remaining;
-		let (field, remaining) = rollback_flags.split_at(Self::IDT_STATE_COUNT);
-		self.stamp_state.idt_candidate_valid.copy_from_slice(field);
-		rollback_flags = remaining;
 		let (record, remaining) = rollback_values.split_at(16);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
@@ -876,30 +816,6 @@ impl Instance {
 	}
 
 	pub fn validate_advance_state(&self) -> Result<(), String> {
-		let mut index = 0usize;
-		while index < Self::DDT_STATE_COUNT {
-			for (lane, value) in [("previous", self.stamp_state.ddt_previous[index]), ("older", self.stamp_state.ddt_older[index]), ("derivative_previous", self.stamp_state.ddt_derivative_previous[index])] {
-				if !value.is_finite() {
-					return Err(format!("generated ddt accepted state slot {index} lane {lane} is non-finite"));
-				}
-			}
-			if self.stamp_state.ddt_candidate_valid[index] && (!self.stamp_state.ddt_current[index].is_finite() || !self.stamp_state.ddt_derivative_current[index].is_finite()) {
-				return Err(format!("generated ddt candidate state slot {index} is non-finite"));
-			}
-			index += 1;
-		}
-		let mut index = 0usize;
-		while index < Self::IDT_STATE_COUNT {
-			for (lane, value) in [("previous", self.stamp_state.idt_previous[index]), ("older", self.stamp_state.idt_older[index]), ("input_previous", self.stamp_state.idt_input_previous[index])] {
-				if !value.is_finite() {
-					return Err(format!("generated idt accepted state slot {index} lane {lane} is non-finite"));
-				}
-			}
-			if self.stamp_state.idt_candidate_valid[index] && (!self.stamp_state.idt_current[index].is_finite() || !self.stamp_state.idt_candidate_previous[index].is_finite() || !self.stamp_state.idt_input_current[index].is_finite()) {
-				return Err(format!("generated idt candidate state slot {index} is non-finite"));
-			}
-			index += 1;
-		}
 		if let Some(journal) = self.analog_effects.as_ref() { journal.validate_candidate().map_err(|error| error.to_string())?; }
 		Ok(())
 	}
@@ -907,76 +823,12 @@ impl Instance {
 	pub fn apply_validated_advance_state(&mut self) {
 		debug_assert!(self.validate_advance_state().is_ok());
 		if let Some(journal) = self.analog_effects.as_mut() { journal.apply_validated_acceptance(); }
-		let mut index = 0usize;
-		while index < Self::DDT_STATE_COUNT {
-			if self.stamp_state.ddt_candidate_valid[index] {
-				self.stamp_state.ddt_older[index] = if self.stamp_state.ddt_initialized[index] { self.stamp_state.ddt_previous[index] } else { self.stamp_state.ddt_current[index] };
-				self.stamp_state.ddt_previous[index] = self.stamp_state.ddt_current[index];
-				self.stamp_state.ddt_derivative_previous[index] = self.stamp_state.ddt_derivative_current[index];
-				self.stamp_state.ddt_initialized[index] = true;
-			}
-			self.stamp_state.ddt_current[index] = self.stamp_state.ddt_previous[index];
-			self.stamp_state.ddt_derivative_current[index] = self.stamp_state.ddt_derivative_previous[index];
-			self.stamp_state.ddt_candidate_valid[index] = false;
-			index += 1;
-		}
-		let mut index = 0usize;
-		while index < Self::IDT_STATE_COUNT {
-			if self.stamp_state.idt_candidate_valid[index] {
-				self.stamp_state.idt_older[index] = if self.stamp_state.idt_initialized[index] { self.stamp_state.idt_previous[index] } else { self.stamp_state.idt_candidate_previous[index] };
-				self.stamp_state.idt_previous[index] = self.stamp_state.idt_current[index];
-				self.stamp_state.idt_input_previous[index] = self.stamp_state.idt_input_current[index];
-				self.stamp_state.idt_initialized[index] = true;
-			}
-			self.stamp_state.idt_current[index] = self.stamp_state.idt_previous[index];
-			self.stamp_state.idt_candidate_previous[index] = self.stamp_state.idt_previous[index];
-			self.stamp_state.idt_input_current[index] = self.stamp_state.idt_input_previous[index];
-			self.stamp_state.idt_candidate_valid[index] = false;
-			index += 1;
-		}
 	}
 
 	fn normalize_integration_candidates(&mut self) {
-		let mut index = 0usize;
-		while index < Self::DDT_STATE_COUNT {
-			self.stamp_state.ddt_current[index] = self.stamp_state.ddt_previous[index];
-			self.stamp_state.ddt_derivative_current[index] = self.stamp_state.ddt_derivative_previous[index];
-			self.stamp_state.ddt_candidate_valid[index] = false;
-			index += 1;
-		}
-		let mut index = 0usize;
-		while index < Self::IDT_STATE_COUNT {
-			self.stamp_state.idt_current[index] = self.stamp_state.idt_previous[index];
-			self.stamp_state.idt_candidate_previous[index] = self.stamp_state.idt_previous[index];
-			self.stamp_state.idt_input_current[index] = self.stamp_state.idt_input_previous[index];
-			self.stamp_state.idt_candidate_valid[index] = false;
-			index += 1;
-		}
 	}
 
 	fn promote_operating_point_candidates(&mut self) {
-		let mut index = 0usize;
-		while index < Self::DDT_STATE_COUNT {
-			let finite = self.stamp_state.ddt_previous[index].is_finite() && self.stamp_state.ddt_older[index].is_finite() && self.stamp_state.ddt_derivative_previous[index].is_finite() && self.stamp_state.ddt_current[index].is_finite() && self.stamp_state.ddt_derivative_current[index].is_finite();
-			if self.stamp_state.ddt_candidate_valid[index] && finite {
-				self.stamp_state.ddt_older[index] = if self.stamp_state.ddt_initialized[index] { self.stamp_state.ddt_previous[index] } else { self.stamp_state.ddt_current[index] };
-				self.stamp_state.ddt_previous[index] = self.stamp_state.ddt_current[index];
-				self.stamp_state.ddt_derivative_previous[index] = self.stamp_state.ddt_derivative_current[index];
-				self.stamp_state.ddt_initialized[index] = true;
-			}
-			index += 1;
-		}
-		let mut index = 0usize;
-		while index < Self::IDT_STATE_COUNT {
-			let finite = self.stamp_state.idt_previous[index].is_finite() && self.stamp_state.idt_older[index].is_finite() && self.stamp_state.idt_input_previous[index].is_finite() && self.stamp_state.idt_current[index].is_finite() && self.stamp_state.idt_candidate_previous[index].is_finite() && self.stamp_state.idt_input_current[index].is_finite();
-			if self.stamp_state.idt_candidate_valid[index] && finite {
-				self.stamp_state.idt_older[index] = if self.stamp_state.idt_initialized[index] { self.stamp_state.idt_previous[index] } else { self.stamp_state.idt_candidate_previous[index] };
-				self.stamp_state.idt_previous[index] = self.stamp_state.idt_current[index];
-				self.stamp_state.idt_input_previous[index] = self.stamp_state.idt_input_current[index];
-				self.stamp_state.idt_initialized[index] = true;
-			}
-			index += 1;
-		}
 		self.normalize_integration_candidates();
 	}
 
