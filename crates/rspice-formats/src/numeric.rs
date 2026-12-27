@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "project-results")]
+pub(crate) mod extended_serde;
 pub mod nullable;
 pub mod sample_serde;
 

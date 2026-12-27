@@ -258,6 +258,10 @@ pub fn format_engineering_value_with(value: f64, precision: EngineeringPrecision
     if abs_value == 0.0 {
         return "0".to_string();
     }
+    // Neither does a value that is no number on the scale: `inf`, `-inf`, `NaN`.
+    if !abs_value.is_finite() {
+        return value.to_string();
+    }
 
     // Below femto the ladder runs out. The decade under it was spelled `a`,
     // which no reader in the toolchain takes any more — not this module's

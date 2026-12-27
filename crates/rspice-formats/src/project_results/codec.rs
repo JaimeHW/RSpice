@@ -426,6 +426,9 @@ pub struct ProjectModuleOp {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectModuleQuantity {
     pub name: String,
+    /// What the model reported, which need not be a finite number: `gm/id` of
+    /// a device that carries no current has none.
+    #[serde(with = "crate::numeric::extended_serde")]
     pub value: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub units: String,
@@ -445,7 +448,6 @@ impl ProjectModuleOp {
             if quantity.name.trim().is_empty() {
                 return Err(format!("{prefix}.name is empty"));
             }
-            require_finite(quantity.value, &format!("{prefix}.value"))?;
         }
         Ok(())
     }
@@ -558,16 +560,32 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectMeasurement {
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "crate::numeric::extended_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "crate::numeric::extended_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub raw_value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub passed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "crate::numeric::extended_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub expected: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "crate::numeric::extended_serde::option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub tolerance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_limit: Option<f64>,
@@ -602,15 +620,11 @@ impl ProjectMeasurement {
                 .validate()
                 .map_err(|error| format!("{prefix}.units: {error}"))?;
         }
-        require_optional_finite(self.value, &format!("{prefix}.value"))?;
-        require_optional_finite(self.raw_value, &format!("{prefix}.raw_value"))?;
         if self.value.is_some() != self.raw_value.is_some() {
             return Err(format!(
                 "{prefix}.raw_value must be present exactly when value is present"
             ));
         }
-        require_optional_finite(self.expected, &format!("{prefix}.expected"))?;
-        require_optional_finite(self.tolerance, &format!("{prefix}.tolerance"))?;
         require_optional_finite(self.failure_limit, &format!("{prefix}.failure_limit"))?;
         let expected_exceeded = match (self.raw_value, self.failure_limit) {
             (Some(raw_value), Some(limit)) => raw_value.abs() >= limit,

@@ -1443,13 +1443,10 @@ fn publication_fail_value_evidence(
             reason: "the published and raw values must be present together",
         });
     }
-    if measure.value.is_some_and(|value| !value.is_finite())
-        || measure.raw_value.is_some_and(|value| !value.is_finite())
-    {
-        return Err(PublicationBuildError::MeasurementEvidence {
-            name: measure.name.clone(),
-            reason: "the published and raw values must be finite",
-        });
+    if measure.raw_value.is_some_and(|value| !value.is_finite()) {
+        // The published evidence holds numbers a reader can compare with the limit. An infinite
+        // or undefined value is published as it reads, with its verdict.
+        return Ok(None);
     }
     let computed_exceeded = measure
         .raw_value

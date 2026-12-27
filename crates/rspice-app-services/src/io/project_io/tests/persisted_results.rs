@@ -53,6 +53,85 @@ fn current_project_results_preserve_projected_failvalue_evidence_without_synthes
     assert!(!measurement.failure_limit_exceeded);
 }
 
+/// A measured value that is not a finite number is saved and opened as it was:
+/// the level of a silent node in decibels is minus infinite, a ratio over
+/// nothing is undefined, and so is what a Verilog-A model reports of a device
+/// that carries no current. A FAILVALUE limit and a goal stay finite.
+#[test]
+fn a_run_that_measured_an_infinite_or_undefined_value_is_saved_and_opened() {
+    let mut run = SimulationRun::new(3);
+    let measured = |name: &str, value: f64| rspice_core::MeasureResult {
+        name: name.to_owned(),
+        value: Some(value),
+        raw_value: Some(value),
+        error: None,
+        passed: true,
+        expected: None,
+        tolerance: None,
+        failure_limit: None,
+        failure_limit_exceeded: false,
+        event_axis: None,
+        units: None,
+    };
+    let device_op = rspice_core::circuit::DeviceOpReport {
+        entries: vec![rspice_core::circuit::DeviceOpEntry {
+            name: "X1".to_owned(),
+            device_kind: "VERILOGA",
+            region: None,
+            params: Vec::new(),
+            module: Some(rspice_core::circuit::ModuleOpReport {
+                module: "amp".to_owned(),
+                quantities: vec![rspice_core::circuit::ModuleOpQuantity {
+                    name: "gm_over_id".to_owned(),
+                    value: f64::NAN,
+                    units: "1/V".to_owned(),
+                    description: String::new(),
+                    port: None,
+                }],
+            }),
+        }],
+    };
+    let mut analysis = AnalysisResult::new(1, AnalysisType::Ac, "AC").with_measurements(vec![
+        measured("silent", f64::NEG_INFINITY),
+        measured("open", f64::INFINITY),
+        measured("ratio", f64::NAN),
+        measured("gain", 20.0),
+    ]);
+    analysis.device_op = Some(device_op);
+    run.add_analysis(analysis);
+    seal_legacy_unattributed(&mut run);
+    let mut simulation = SimulationState::default();
+    simulation.retained.runs = vec![run].into();
+    simulation.retained.next_run_id = 3;
+    let mut libraries = LibraryManager::with_primitives();
+    let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
+    let project = ProjectSnapshot::new_with_simulation_results(
+        workspace,
+        libraries,
+        crate::io::capture_simulation_results(&simulation),
+    );
+    let saved = project.file.savable().expect("the project saves");
+    assert_eq!(saved.refused_runs, Vec::new());
+    let text = serialize_project_file(&project).expect("the project serializes");
+    let opened = load_project_text(&text, None).expect("the project opens");
+    assert_eq!(opened.file.simulation_results_warning, None);
+    let opened = crate::io::simulation_state_from_results(opened.file.simulation_results)
+        .expect("the history opens");
+    let analysis = &opened.retained.runs[0].analyses[0];
+    let device = &analysis.device_op.as_ref().expect("the devices").entries[0];
+    let reported = device.module.as_ref().expect("the module's quantities");
+    assert!(reported.quantities[0].value.is_nan());
+    let values: Vec<_> = analysis
+        .measurements
+        .iter()
+        .map(|measurement| measurement.value.expect("a value").to_bits())
+        .collect();
+    assert_eq!(
+        values,
+        [f64::NEG_INFINITY, f64::INFINITY, f64::NAN, 20.0].map(f64::to_bits)
+    );
+}
+
 #[test]
 fn current_project_results_preserve_unevaluated_failvalue_metadata_without_raw_synthesis() {
     let mut persisted = current_projected_failvalue_results();
