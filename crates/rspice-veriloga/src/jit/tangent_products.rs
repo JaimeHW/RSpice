@@ -36,9 +36,11 @@ pub(super) fn mark(
     use NativeOp::*;
     let product = match *op {
         LoadVariable(i) | LoadVariableDyn { base: i, .. } => {
-            return variables
-                .get(i)
-                .is_some_and(|name| name == crate::ir::CUT_PROBE || name.contains(SHADOW_MARKER));
+            return variables.get(i).is_some_and(|name| {
+                name == crate::ir::CUT_PROBE
+                    || name == crate::ir::NOISE_PROBE
+                    || name.contains(SHADOW_MARKER)
+            });
         }
         DdtDerivativeState(_)
         | IdtDerivativeState(_)

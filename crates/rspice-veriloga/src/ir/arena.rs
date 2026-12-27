@@ -1080,7 +1080,9 @@ impl ExprArena {
     pub(crate) fn ac_tangent_flags(&self) -> Vec<bool> {
         let mut flags = Vec::with_capacity(self.len() as usize);
         let shadow = |name: &SmolStr| {
-            name == super::CUT_PROBE || name.contains(crate::derivative_rules::SHADOW_MARKER)
+            name == super::CUT_PROBE
+                || name == super::NOISE_PROBE
+                || name.contains(crate::derivative_rules::SHADOW_MARKER)
         };
         for node in self.chunks.iter().flatten() {
             let tangent = match *node {

@@ -13251,12 +13251,18 @@ impl VerilogADevice {
         let operating_point = self.context.variables.clone();
         let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
-        // What the first run found each process to add to a solved operator.
-        let mut into_operators = None;
+        let probe = crate::ir::noise_probe_slot(&self.model.variable_names);
+        // A periodic operator's physical drive and its isolated reference
+        // need independent checks. Publish only the physical drive.
+        let mut into_operators = [None, None];
         let mut run = |device: &mut Self, seed| -> Result<Run, VmError> {
             device.context.variables.clear();
             device.context.variables.extend_from_slice(variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
+            let isolate = probe.is_some() && !matches!(seed, Seed::Zero | Seed::Readback);
+            if let Some(slot) = probe {
+                device.context.variables[slot] = f64::from(isolate);
+            }
             device.context.small_signal_tape = Some(replay.begin(seed));
             let entries = Self::run_noise_gains(device, gains);
             let mut tape = *device
@@ -13273,7 +13279,8 @@ impl VerilogADevice {
             if !tape.capturing_readbacks()
                 && let Some(record) = device.periodic_operator_record()
             {
-                let first = into_operators.get_or_insert_with(|| record.noise_partials.clone());
+                let first = into_operators[usize::from(isolate)]
+                    .get_or_insert_with(|| record.noise_partials.clone());
                 if *first != record.noise_partials {
                     return Err(VmError::InvalidRuntimeConfiguration(format!(
                         "a noise source of Verilog-A module '{}' reaches the input of an operator \
@@ -13292,13 +13299,29 @@ impl VerilogADevice {
             if capture {
                 run(self, Seed::Readback)?;
             }
-            let base = run(self, Seed::Zero)?;
+            let mut base = run(self, Seed::Zero)?;
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();
+            if probe.is_some() && !base.tape.cuts.is_empty() {
+                let origin = run(self, Seed::Isolated)?;
+                origin.check_layout(&base)?;
+                if !origin.is_finite() {
+                    return Err(VmError::InvalidNumericResult(
+                        "non-finite isolated noise reference".into(),
+                    ));
+                }
+                base.probe_origin = Some(Box::new(origin));
+            }
             measure(&base, &mut |seed| run(&mut *self, seed), &|cut| {
                 Transfer::freeze(cut, &laplace, &zi)
             })
         })();
+        if probe.is_some()
+            && let Some(partials) = into_operators[0].take()
+            && let Some(frame) = self.context.periodic_frame.as_deref_mut()
+        {
+            frame.record.noise_partials = partials;
+        }
         self.context.small_signal_tape = None;
         self.context.variables.clone_from(&operating_point);
         measured

@@ -16,7 +16,7 @@ impl Paths {
     }
 }
 
-struct Analysis<'a> {
+struct Analysis<'a, const NOISE: bool> {
     arena: &'a ExprArena,
     families: &'a HashMap<SmolStr, SmolStr>,
     num_nodes: usize,
@@ -26,7 +26,7 @@ struct Analysis<'a> {
     pending: Vec<(NodeId, Option<Paths>)>,
 }
 
-impl Analysis<'_> {
+impl<const NOISE: bool> Analysis<'_, NOISE> {
     fn read(&self, name: &SmolStr) -> Paths {
         self.paths
             .get(self.families.get(name).unwrap_or(name))
@@ -58,6 +58,15 @@ impl Analysis<'_> {
                 continue;
             }
             match *node {
+                Node::Voltage(..) | Node::BranchCurrent(_) if NOISE => {}
+                Node::Heavy(_, payload)
+                    if NOISE
+                        && let Heavy::WhiteNoise { site, .. }
+                        | Heavy::FlickerNoise { site, .. }
+                        | Heavy::NoiseTable { site, .. } = arena.heavy(payload) =>
+                {
+                    paths.direct |= node_bit(site.ordinal as usize);
+                }
                 Node::Voltage(pos, neg) => {
                     paths.direct |= node_bit(unpack_index(pos)) | node_bit(unpack_index(neg));
                 }
@@ -125,7 +134,7 @@ impl Analysis<'_> {
 /// Isolate only if direct and dynamic terms can add in one column.
 /// The second flag identifies products of tangents from a differentiated
 /// dynamic readback. Those need independent product measurements.
-pub(super) fn classify(
+pub(super) fn classify<const NOISE: bool>(
     ir: &DeviceIR,
     contributions: &[NodeId],
     equation_of: &[usize],
@@ -137,7 +146,7 @@ pub(super) fn classify(
     if !arena.has_ac_cut() {
         return Ok((false, false));
     }
-    let mut analysis = Analysis {
+    let mut analysis = Analysis::<NOISE> {
         arena,
         families,
         num_nodes,
@@ -151,12 +160,13 @@ pub(super) fn classify(
     for (index, &expr) in contributions.iter().enumerate() {
         code_generation_checkpoint(control)?;
         // Multiple statements for one branch are added before its stamp.
-        if index > 0 && equation_of.get(index) != equation_of.get(index - 1) {
+        // Noise and ac_stim keep an independent gain per statement.
+        if NOISE || (index > 0 && equation_of.get(index) != equation_of.get(index - 1)) {
             sum = Paths::default();
         }
         sum.include(analysis.expression(expr));
         analysis.mixed |= sum.direct & sum.dynamic != 0;
-        if analysis.dynamic_ddx || (analysis.mixed && !arena.has_ddx()) {
+        if (!NOISE && analysis.dynamic_ddx) || (analysis.mixed && (NOISE || !arena.has_ddx())) {
             break;
         }
     }

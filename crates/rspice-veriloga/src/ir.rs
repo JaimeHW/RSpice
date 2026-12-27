@@ -11,6 +11,16 @@ pub mod arena;
 /// every primal value (and hence every local slope) at the operating point.
 /// The embedded space cannot appear in a Verilog identifier.
 pub(crate) const CUT_PROBE: &str = " $rspice$cut_probe";
+/// Mask only a unit noise or AC source. A physical ddx may contribute to
+/// the same injection and must retain its own bias and seed.
+pub(crate) const NOISE_PROBE: &str = " $rspice$noise_probe";
+
+pub(crate) fn noise_probe_slot(names: &[SmolStr]) -> Option<usize> {
+    cut_probe_slot(names)
+        .unwrap_or(names.len())
+        .checked_sub(1)
+        .filter(|&i| names[i] == NOISE_PROBE)
+}
 
 pub(crate) fn cut_probe_slot(names: &[SmolStr]) -> Option<usize> {
     names
@@ -1495,6 +1505,13 @@ impl DeviceIR {
         crate::metrics::report_fine_span("ir.equation_reactive", reactive_elapsed, &detail);
         crate::metrics::report_fine_span("ir.equation_noise_gains", noise_gain_elapsed, &detail);
 
+        if shadows.noise_seed.is_some() {
+            ir.variables.push(VarDef {
+                name: NOISE_PROBE.into(),
+                is_state: false,
+                evaluation_input: None,
+            });
+        }
         // Keep this slot last. No user variable or derivative shadow can
         // alias the switch, and reading the binding is constant-time.
         if shadows.physical_seed.is_some() {
@@ -2464,6 +2481,7 @@ pub mod autodiff {
     #[derive(Debug, Default)]
     pub struct ShadowContext {
         pub(super) physical_seed: Option<NodeId>,
+        pub(super) noise_seed: Option<NodeId>,
         /// Dependency axes per voltage-dependent variable. For arrays, the
         /// array name and every element name share one mask: a runtime
         /// index may select any slot.
@@ -3754,7 +3772,7 @@ pub mod autodiff {
                 )
             })
             .collect();
-        let (mixed, dynamic_ddx) = probes::classify(
+        let (mixed, dynamic_ddx) = probes::classify::<false>(
             ir,
             contributions,
             equation_of,
@@ -3765,6 +3783,18 @@ pub mod autodiff {
         ir.has_dynamic_ddx = dynamic_ddx;
         // Only the complete device builder supplies the final probe slot.
         let isolate = !equation_of.is_empty() && (mixed || dynamic_ddx);
+        let isolate_noise = !equation_of.is_empty()
+            && !ir.noise_sources.is_empty()
+            && (dynamic_ddx
+                || probes::classify::<true>(
+                    ir,
+                    contributions,
+                    equation_of,
+                    &families,
+                    num_nodes,
+                    control,
+                )?
+                .0);
         let DeviceIR {
             exprs,
             assignments,
@@ -3812,15 +3842,18 @@ pub mod autodiff {
             orders.values().copied().max().unwrap_or(0),
             second_axes.count_ones()
         ));
-        let physical_seed = isolate.then(|| {
-            let slot = exprs.intern(super::CUT_PROBE);
+        let mut seed = |name: &str| {
+            let slot = exprs.intern(name);
             let probe = exprs.push(Node::Var(slot));
             let one = exprs.push(Node::Const(1.));
             exprs.push(Node::Binary(BinaryOp::Sub, one, probe))
-        });
+        };
+        let physical_seed = isolate.then(|| seed(super::CUT_PROBE));
+        let noise_seed = isolate_noise.then(|| seed(super::NOISE_PROBE));
         if orders.is_empty() {
             return Ok(ShadowContext {
                 physical_seed,
+                noise_seed,
                 ..Default::default()
             });
         }
@@ -3843,6 +3876,7 @@ pub mod autodiff {
             .collect();
         let mut ctx = ShadowContext {
             physical_seed,
+            noise_seed,
             num_nodes,
             ..ShadowContext::default()
         };
@@ -6712,7 +6746,7 @@ pub mod autodiff {
                     | Heavy::FlickerNoise { site, .. }
                     | Heavy::NoiseTable { site, .. } => match wrt {
                         DerivativeWrt::Noise(process) if *process == site.ordinal as usize => {
-                            constant!(1.0)
+                            shadows.noise_seed.unwrap_or_else(|| constant!(1.0))
                         }
                         _ => constant!(0.0),
                     },

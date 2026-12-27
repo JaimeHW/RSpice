@@ -380,6 +380,79 @@ fn stimulus_multiplicity_can_recover_a_tiny_or_large_dynamic_gain() {
 }
 
 #[test]
+fn source_seeds_isolate_small_dynamic_gains_from_static_paths() {
+    let frequency = 1e180 / TAU;
+    for source in ["ac_stim()", "V(a)+ac_stim()"] {
+        let fixture = Fixture::two_terminal(&format!("x={source}; I(a)<+1e200*x+1e-180*ddt(x);"));
+        let mut d = fixture.device();
+        let mut rhs = [Complex64::default(); 2];
+        d.try_ac_stimulus(fixture.bias)
+            .unwrap()
+            .add_to_rhs(frequency, &mut rhs)
+            .unwrap();
+        assert_eq!(rhs[0].re, -1e200);
+        assert!((rhs[0].im + 1.).abs() < 1e-14, "{source}: {rhs:?}");
+    }
+    for source in [
+        "white_noise(1)",
+        "V(a)+white_noise(1)",
+        "flicker_noise(1,1)",
+    ] {
+        let fixture =
+            Fixture::two_terminal(&format!("x={source}; y=ddt(x); I(a)<+1e200*x+1e-180*y;"));
+        let mut d = fixture.device();
+        d.set_analysis_type(3);
+        let process = d
+            .try_noise_processes_at_frequency(fixture.bias, frequency)
+            .unwrap();
+        let gain = process[0].injections[0].gain;
+        assert_eq!(gain.re, -1e200);
+        assert!((gain.im + 1.).abs() < 1e-14, "{source}: {gain:?}");
+        let real = d.try_noise_process_realizations(fixture.bias).unwrap();
+        let entry = real[0].descriptor.entries[0];
+        assert_eq!((entry.g, entry.c), (-1e200, -1e-180));
+    }
+}
+
+#[test]
+fn independent_noise_paths_keep_their_original_bindings() {
+    for body in [
+        "I(a)<+white_noise(1)+ddt(V(a));",
+        "x=white_noise(1); I(a)<+ddt(x);",
+        "I(a)<+white_noise(1)+ddt(white_noise(1));",
+        "x=ac_stim(); I(a)<+x; I(a)<+ddt(x);",
+    ] {
+        let fixture = Fixture::two_terminal(body);
+        let compiled = DeviceFixture::compile(&fixture.source);
+        assert!(
+            !compiled
+                .model
+                .variable_names
+                .iter()
+                .any(|s| s == " $rspice$noise_probe"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn isolated_source_seeds_keep_physical_derivative_readbacks() {
+    for body in [
+        "x=ac_stim(); y=V(a)*V(a); I(a)<+ddx(y,V(a))*(x+ddt(x));",
+        "x=V(a)*V(a); y=V(a)+ddt(V(a)); I(a)<+ddx(x,V(a))*ddx(y*ac_stim(),V(a));",
+    ] {
+        let fixture = Fixture::two_terminal(body);
+        let mut d = fixture.device();
+        let mut rhs = [Complex64::default(); 2];
+        d.try_ac_stimulus(fixture.bias)
+            .unwrap()
+            .add_to_rhs(TAU.recip(), &mut rhs)
+            .unwrap();
+        assert_eq!(rhs[0], Complex64::new(-0.5, -0.5), "{body}");
+    }
+}
+
+#[test]
 fn raw_noise_power_survives_an_extreme_copy_count() {
     for (copies, psd) in [(1e200, 1e150), (1e-200, 1e-150)] {
         let fixture = Fixture::two_terminal(&format!("I(a)<+white_noise({psd:e});"));
