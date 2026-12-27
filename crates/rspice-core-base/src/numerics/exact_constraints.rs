@@ -368,10 +368,15 @@ impl<K: Ord + Copy> ExactElimination<K> {
         abort: &dyn AbortSignal,
     ) -> Result<(), ConstraintError> {
         self.check_cost(row.words().saturating_mul(3))?;
+        // Each saved row is free of earlier pivots, but can contain
+        // later ones. In column order a single substitution can restore
+        // every pivot just eliminated. Use admission order so each
+        // pivot is visited at most once, even for reverse-numbered nodes.
         while let Some((node, pivot)) = row
             .nodes
             .keys()
-            .find_map(|&node| self.pivots[node].map(|pivot| (node, pivot)))
+            .filter_map(|&node| self.pivots[node].map(|pivot| (node, pivot)))
+            .min_by_key(|&(_, pivot)| pivot)
         {
             if abort.is_aborted() {
                 return Err(ConstraintError::Aborted);
@@ -495,6 +500,33 @@ mod rank_tests {
         ] {
             assert!(!has_full_rank(2, entries, limits, &NoAbort).unwrap());
         }
+    }
+
+    #[test]
+    fn descending_pivots_do_not_reintroduce_eliminated_nodes() {
+        // Each pivot depends on all lower numbered nodes. Visiting the
+        // smallest column first expands all paths through this graph.
+        let n = 20;
+        let mut system = ExactElimination::<()>::new(n, ResourceLimits::default()).unwrap();
+        for i in (0..n).rev() {
+            let mut row = ExactRow::default();
+            row.nodes.insert(i, BigInt::from(2));
+            for j in 0..i {
+                row.nodes.insert(j, BigInt::from(-1));
+            }
+            row.values.insert((), BigInt::from(i as i32 - 2));
+            system.admit(row, 0, &NoAbort).unwrap();
+        }
+        // All x_i = 1. Bound the cancellation polls generously above
+        // the cost of one normalized elimination per pivot.
+        let mut sum = ExactRow::default();
+        sum.nodes.extend((0..n).map(|i| (i, BigInt::from(-1))));
+        sum.query = BigInt::from(1);
+        system
+            .reduce(&mut sum, &CountingAbort::new(100 * n * n))
+            .unwrap();
+        assert!(sum.nodes.is_empty());
+        assert_eq!(sum.values[&()], -sum.query * n);
     }
 
     #[test]
