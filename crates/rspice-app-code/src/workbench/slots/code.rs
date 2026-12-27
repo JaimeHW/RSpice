@@ -31,6 +31,11 @@ pub struct SourceState {
     /// follows the answer is done.
     #[cfg(not(target_arch = "wasm32"))]
     pub deck_choice: Option<Box<crate::workbench::documents::deck_files::discard::DeckChoice>>,
+    /// The save that waits for the reader to choose which text to keep of a
+    /// source file changed on disk, until it goes on or is stopped.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub held_source_save:
+        Option<Box<crate::workbench::documents::source_editing::disk_changes::HeldSave>>,
     /// A file of the open deck being read again from disk to take the
     /// place of its tab's text, until the frame loop takes it in.
     #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +125,7 @@ impl SourceState {
             self.save_as_review = None;
             self.save_as_form = None;
             self.deck_choice = None;
+            self.held_source_save = None;
             if let Some(reread) = self.deck_reread.take() {
                 reread.cancel();
             }

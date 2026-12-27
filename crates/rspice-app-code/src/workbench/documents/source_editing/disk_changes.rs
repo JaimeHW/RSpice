@@ -10,6 +10,17 @@ use crate::state::ProjectSourceId;
 use crate::workbench::MessageCatalog;
 use crate::workbench::app_state::Model;
 
+/// A save that waits for the reader to choose, of each source file changed
+/// on disk while an edit of it is not saved yet, which text to keep.
+#[derive(Debug, Clone)]
+pub struct HeldSave {
+    pub transaction: crate::product::TransactionId,
+    /// The files not answered yet. The question is about the first.
+    pub files: Vec<crate::state::workspace::ChangedSourceFile>,
+    /// Whether the reader stopped the save instead.
+    pub stopped: bool,
+}
+
 /// Take the file's text from disk in place of the unsaved edit, in every
 /// cell whose source holds the file. One step, which Undo takes back as an
 /// edit over the text just read.

@@ -62,6 +62,10 @@ use rspice_app_workbench::workbench::app::dialogs::confirmation_state::Confirmat
 
 #[cfg(not(target_arch = "wasm32"))]
 mod canonical_save;
+#[cfg(not(target_arch = "wasm32"))]
+mod changed_sources;
+#[cfg(all(not(target_arch = "wasm32"), test))]
+pub(crate) use changed_sources::ChangedSourceAnswer;
 mod file_review;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use canonical_save::PendingProjectSave;
@@ -1312,6 +1316,7 @@ impl AppState {
         if self.shell.project_save.is_some()
             || self.code.file_save.is_some()
             || self.code.save_as_task.is_some()
+            || self.code.held_source_save.is_some()
         {
             let message = ProjectLifecycleError::TransactionInProgress.to_string();
             self.prompt(message.clone());
@@ -1320,6 +1325,10 @@ impl AppState {
         if let Err(error) = self.commit_inline_component_edit() {
             self.prompt(format!("Inspector edit was not applied: {error}"));
             return SaveRequestOutcome::Failed(error);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(asked) = self.hold_save_for_changed_sources() {
+            return asked;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if rspice_app_code::workbench::documents::deck_files::unsaved_files(&self.code.netlist) > 0

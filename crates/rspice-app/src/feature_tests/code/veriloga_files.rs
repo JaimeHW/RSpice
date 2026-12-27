@@ -6,15 +6,18 @@ use std::path::{Path, PathBuf};
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::services_access::{restore_checkpoint_in_place, revert_document};
+use crate::workbench::session::project_transactions::ChangedSourceAnswer;
 use rspice_app_code::workbench::documents::source_editing::read_veriloga_files;
+use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointReason, create, load, publish_recovery_copy,
 };
-use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectDocumentId;
+use rspice_app_services::workbench::lifecycle::project_lifecycle::{ProjectDocumentId, SaveScope};
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_state::state::{
     Cell, CellViewRef, ProjectSourceBundle, ProjectSourceOwner, View, ViewType,
 };
+use rspice_project::lifecycle::SaveContinuationEvent;
 
 const RESISTOR: &str = "`include \"disciplines.vams\"\nmodule vres(p, n);\n  inout p, n;\n  electrical p, n;\n  analog I(p, n) <+ V(p, n) / 1k;\nendmodule\n";
 
@@ -197,6 +200,55 @@ fn an_older_version_opened_beside_its_project_holds_its_own_veriloga_text() {
         "the save asks before it writes over the newer text"
     );
     assert_eq!(kept.on_disk(), newer);
+}
+
+/// Save all asks whose text to keep of a source changed on disk under an
+/// unsaved edit, writes nothing while it asks or when the reader cancels, and
+/// goes on once it is answered.
+#[test]
+fn a_save_asks_whose_text_to_keep_of_a_source_changed_on_disk() {
+    let mut kept = Kept::new("veriloga-asked");
+    let (mine, outside) = (with_line("// mine"), with_line("// outside"));
+    kept.type_text(&mine);
+    std::fs::write(kept.file(), &outside).expect("the file changes outside");
+
+    for (answer, saved) in [
+        (ChangedSourceAnswer::Cancel, None),
+        (ChangedSourceAnswer::KeepMine, Some(&mine)),
+    ] {
+        let outcome = kept.app.state.save_project_scope(SaveScope::AllDocuments);
+        let SaveRequestOutcome::CanonicalPending(held) = outcome else {
+            panic!("the save waits for the answer: {outcome:?}");
+        };
+        assert_eq!(
+            kept.app
+                .state
+                .changed_source_asked()
+                .and_then(|file| file.path.file_name()),
+            kept.file().file_name()
+        );
+        assert!(kept.app.state.poll_external_save().is_none());
+        assert_eq!(kept.on_disk(), outside);
+        kept.app.state.answer_changed_source(answer);
+        let ended = kept.app.state.poll_external_save();
+        match saved {
+            None => {
+                assert!(
+                    matches!(ended, Some(SaveContinuationEvent::Cancelled(id)) if id == held),
+                    "{ended:?}"
+                );
+                assert_eq!(kept.on_disk(), outside);
+                assert_eq!(kept.text(), mine);
+            }
+            Some(text) => {
+                assert!(
+                    matches!(ended, Some(SaveContinuationEvent::Saved(id)) if id == held),
+                    "{ended:?}"
+                );
+                assert_eq!(kept.on_disk(), *text);
+            }
+        }
+    }
 }
 
 /// Revert gives a source kept in a file what the file holds, and an edit

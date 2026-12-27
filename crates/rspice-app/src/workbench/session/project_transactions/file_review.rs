@@ -28,6 +28,7 @@ impl AppState {
                     .deck_choice
                     .as_ref()
                     .is_some_and(|choice| choice.answer.is_none())
+                || self.changed_source_asked().is_some()
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -199,6 +200,9 @@ impl AppState {
         if self.shell.project_save.is_some() {
             return self.poll_project_save();
         }
+        if self.code.held_source_save.is_some() {
+            return self.poll_held_source_save();
+        }
         let transaction = self.code.file_save.as_ref()?.transaction;
         let written = self.code.poll_file_save()?;
         let Some(transaction) = transaction else {
@@ -219,32 +223,45 @@ impl AppState {
             }
             return None;
         };
-        Some(
-            match self.save_after_files(SaveScope::AllDocuments, written) {
-                // The reader typed in a deck while its file was written.
-                SaveRequestOutcome::CanonicalComplete
-                    if deck_files::unsaved_files(&self.code.netlist) != 0 =>
-                {
-                    SaveContinuationEvent::SavedWithNewerChanges(transaction)
+        let outcome = self.save_after_files(SaveScope::AllDocuments, written);
+        match self.went_on_as(transaction, outcome) {
+            // The reader typed in a deck while its file was written.
+            Some(SaveContinuationEvent::Saved(_))
+                if deck_files::unsaved_files(&self.code.netlist) != 0 =>
+            {
+                Some(SaveContinuationEvent::SavedWithNewerChanges(transaction))
+            }
+            went_on => went_on,
+        }
+    }
+
+    /// The save `transaction` waited, and went on as `outcome` says: what
+    /// waits for it waits for the transaction it went on as, or is told how
+    /// it ended.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn went_on_as(
+        &mut self,
+        transaction: TransactionId,
+        outcome: SaveRequestOutcome,
+    ) -> Option<SaveContinuationEvent> {
+        Some(match outcome {
+            SaveRequestOutcome::CanonicalComplete => SaveContinuationEvent::Saved(transaction),
+            SaveRequestOutcome::CanonicalPending(next) => {
+                let dialog = &mut self.workbench.confirmation_dialog;
+                if let Some(pending) = dialog.take_canonical_save(transaction) {
+                    dialog.await_canonical_save(
+                        next,
+                        pending.action,
+                        pending.path,
+                        pending.recent_kind,
+                        pending.example,
+                    );
                 }
-                SaveRequestOutcome::CanonicalComplete => SaveContinuationEvent::Saved(transaction),
-                SaveRequestOutcome::CanonicalPending(next) => {
-                    let dialog = &mut self.workbench.confirmation_dialog;
-                    if let Some(pending) = dialog.take_canonical_save(transaction) {
-                        dialog.await_canonical_save(
-                            next,
-                            pending.action,
-                            pending.path,
-                            pending.recent_kind,
-                            pending.example,
-                        );
-                    }
-                    return None;
-                }
-                SaveRequestOutcome::Failed(why) => SaveContinuationEvent::Failed(transaction, why),
-                _ => SaveContinuationEvent::Cancelled(transaction),
-            },
-        )
+                return None;
+            }
+            SaveRequestOutcome::Failed(why) => SaveContinuationEvent::Failed(transaction, why),
+            _ => SaveContinuationEvent::Cancelled(transaction),
+        })
     }
 
     /// Before the tab `tab` closes with unsaved work in the files behind
@@ -503,6 +520,10 @@ impl RSpiceApp {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if self.state.ask_about_changed_source(_ctx) {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(form) = &mut self.state.code.save_as_form {
             match show_save_as(_ctx, form, self.state.workbench.messages()) {
                 DialogChoice::Primary => {
@@ -615,7 +636,7 @@ impl RSpiceApp {
 /// The question's sentence, and the files it names, one per line, when it
 /// names more than one.
 #[cfg(not(target_arch = "wasm32"))]
-fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String]) {
+pub(super) fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String]) {
     use rspice_app_workbench::ui::theme::{self, FontWeight};
     use rspice_app_workbench::ui::tokens::{self, Tokens};
     let t = Tokens::get(ui.ctx());
