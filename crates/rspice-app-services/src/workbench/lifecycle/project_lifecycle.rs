@@ -1049,6 +1049,7 @@ pub fn save_native(
     path: &Path,
     authority: DestinationAuthority,
 ) -> Result<Vec<String>, ProjectLifecycleError> {
+    let _save = crate::io::durable_file::OneSave::begin();
     let destination = {
         let state = &mut state.lifecycle_parts();
         require_open_project(state.platform)?;

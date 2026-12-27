@@ -792,7 +792,8 @@ fn read_as_a_backup_program_does(path: &Path) -> File {
 
 /// A backup program that has the project open for a moment delays a save and
 /// does not fail it. One that keeps it open fails the save with the file as it
-/// was, and the save goes through once the program lets go.
+/// was, after one wait for all the save does, and the save goes through once
+/// the program lets go.
 #[cfg(windows)]
 #[test]
 fn a_save_waits_for_a_program_reading_the_file_and_can_be_repeated() {
@@ -810,8 +811,18 @@ fn a_save_waits_for_a_program_reading_the_file_and_can_be_repeated() {
     letting_go.join().expect("the reader ends");
 
     let reader = read_as_a_backup_program_does(&target);
+    let save = OneSave::begin();
+    let since = std::time::Instant::now();
+    for _ in 0..2 {
+        compare_exchange_bytes(&target, digest(b"two"), b"three")
+            .expect_err("the file is still in use");
+    }
     let error = compare_exchange_bytes(&target, digest(b"two"), b"three")
         .expect_err("the file is still in use");
+    let waited = since.elapsed();
+    drop(save);
+    assert!(waited >= OTHER_READERS_PATIENCE, "{waited:?}");
+    assert!(waited < OTHER_READERS_PATIENCE * 2, "{waited:?}");
     assert!(
         matches!(&error, CompareExchangeError::Io(error) if is_held_elsewhere(error)),
         "{error}"

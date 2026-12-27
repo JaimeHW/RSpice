@@ -230,6 +230,8 @@ const fn replacement_failure_recovery(observation: ReplaceObservation) -> Replac
 struct DestinationLease {
     path: PathBuf,
     file: File,
+    /// What is done to the destination while it is held is one save.
+    _save: OneSave,
 }
 
 impl DestinationLease {
@@ -251,6 +253,7 @@ impl DestinationLease {
     /// left is locked by nobody, so the next writer takes it over and
     /// removes it when it is done.
     fn acquire_without_reconciliation(target: &Path) -> Result<Self, CompareExchangeError> {
+        let save = OneSave::begin();
         let path = lease_path(target);
         let target_binding = lease_target_binding(target);
         loop {
@@ -273,7 +276,11 @@ impl DestinationLease {
                 continue;
             }
             validate_open_lease(&path, &mut file, target_binding)?;
-            return Ok(Self { path, file });
+            return Ok(Self {
+                path,
+                file,
+                _save: save,
+            });
         }
     }
 }
@@ -999,22 +1006,78 @@ fn hash_file(path: &Path) -> io::Result<[u8; 32]> {
     hash_open_file(&mut past_other_readers(|| File::open(path))?)
 }
 
-/// How long a save waits for another program to let go of a file.
+/// How long one save waits, in all, for other programs to let go of its files.
 #[cfg(windows)]
-const OTHER_READERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+const OTHER_READERS_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// Do `act`, and again for up to a second while another program that has the
-/// file open keeps it from being done: a virus scanner, an indexer, a backup
-/// or a sync tool opens a file for a moment as it appears or changes, and
-/// Windows then refuses whatever that program did not agree to share.
+/// How long each step of a save waits when the steps before it have used the
+/// save's patience up, so that one is not left half done over a moment.
+#[cfg(windows)]
+const STEP_PATIENCE: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[cfg(windows)]
+thread_local! {
+    /// What the save under way on this thread has waited so far.
+    static WAITED: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// One save, as the reader who waits for it counts it: whatever this thread
+/// reads, writes, moves and removes while the outermost of these is held
+/// shares one limit on the wait for other programs.
+#[must_use]
+pub struct OneSave {
+    #[cfg(windows)]
+    outermost: bool,
+    _this_thread: std::marker::PhantomData<*const ()>,
+}
+
+impl OneSave {
+    pub fn begin() -> Self {
+        #[cfg(windows)]
+        let outermost = WAITED.get().is_none();
+        #[cfg(windows)]
+        if outermost {
+            WAITED.set(Some(std::time::Duration::ZERO));
+        }
+        Self {
+            #[cfg(windows)]
+            outermost,
+            _this_thread: std::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OneSave {
+    fn drop(&mut self) {
+        if self.outermost {
+            WAITED.set(None);
+        }
+    }
+}
+
+/// Do `act`, and again while another program that has the file open keeps it
+/// from being done and the save has patience left: a virus scanner, an
+/// indexer, a backup or a sync tool opens a file for a moment as it appears or
+/// changes, and Windows then refuses whatever that program did not agree to
+/// share.
 #[cfg(windows)]
 fn past_other_readers<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let until = std::time::Instant::now() + OTHER_READERS_PATIENCE;
+    let _save = OneSave::begin();
+    let mut waited_here = std::time::Duration::ZERO;
     let mut pause = std::time::Duration::from_millis(5);
     loop {
+        let waited = WAITED.get().unwrap_or_default();
         match act() {
-            Err(error) if is_held_elsewhere(&error) && std::time::Instant::now() < until => {
+            Err(error)
+                if is_held_elsewhere(&error)
+                    && (waited < OTHER_READERS_PATIENCE || waited_here < STEP_PATIENCE) =>
+            {
+                let since = std::time::Instant::now();
                 std::thread::sleep(pause);
+                waited_here += since.elapsed();
+                WAITED.set(Some(waited + since.elapsed()));
                 pause = (pause * 2).min(std::time::Duration::from_millis(100));
             }
             outcome => return outcome,
