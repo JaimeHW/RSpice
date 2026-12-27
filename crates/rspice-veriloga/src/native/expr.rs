@@ -8940,10 +8940,28 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         Ok(Some(self.node(name)?.id))
     }
 
+    /// A derivative scale may itself depend on the direction, for example
+    /// sqrt(max(1, abs(dx))) in tanh. Freeze the physical scale before AC
+    /// replay changes dx, just as we freeze the primal of a ddx readback.
+    fn lower_frozen_derivative(
+        &mut self,
+        emit: impl FnOnce(&mut Self) -> JitResult<()>,
+    ) -> JitResult<()> {
+        if !self.limits.dynamic_ddx {
+            return emit(self);
+        }
+        self.push(NativeOp::Const(0.0))?;
+        emit(self)?;
+        self.append_checked_value()
+    }
+
     fn lower_unary(&mut self, op: &str, operand: ExprId) -> JitResult<()> {
+        if op == FROZEN_DERIVATIVE_UNARY {
+            return self.lower_frozen_derivative(|this| this.lower(operand));
+        }
         self.lower(operand)?;
         match op {
-            "Pos" | FROZEN_DERIVATIVE_UNARY => Ok(()),
+            "Pos" => Ok(()),
             "ToInteger" => self.append_unary(NativeOp::IntegerCast),
             "Neg" => {
                 if lower_constant_neg(&mut self.ops) {

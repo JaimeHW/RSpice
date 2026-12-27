@@ -154,6 +154,8 @@ pub(crate) struct CfgRuntimeBindings {
     /// An evaluation plan may not: a module with a filter keeps the postfix
     /// route, whose assignment pass owns the filter's one step per evaluation.
     pub(crate) reads_filters: bool,
+    /// Preserve the physical derivative scales in the AC tape.
+    pub(crate) dynamic_ddx: bool,
 }
 
 /// One current contribution, as the runtime stores it.
@@ -213,6 +215,7 @@ impl CfgRuntimeBindings {
                 .map(|branch| (branch.pos_node, branch.neg_node))
                 .collect(),
             reads_filters: false,
+            dynamic_ddx: false,
         }
     }
 }
@@ -1661,7 +1664,15 @@ impl Lowerer<'_> {
             CfgValueKind::Unary {
                 op: CfgUnaryOp::FreezeDerivative,
                 input,
-            } => self.read(lowered, *input),
+            } => {
+                let scale = operand(*input)?;
+                if self.bindings.dynamic_ddx {
+                    let zero = push(NativeOp::Const(0.0), &[])?;
+                    push(NativeOp::CheckedValue, &[zero, scale])
+                } else {
+                    Ok(scale)
+                }
+            }
             // Boolean SSA values are already 0.0 or 1.0. Reuse that
             // representation for double negation and conjunction. A real
             // operand still needs its own conversion to a truth value.
@@ -2663,6 +2674,7 @@ pub(crate) mod tests {
             contributed_currents: Vec::new(),
             branch_endpoints: Vec::new(),
             reads_filters: false,
+            dynamic_ddx: false,
         }
     }
 

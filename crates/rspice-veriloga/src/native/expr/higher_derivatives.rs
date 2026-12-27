@@ -313,7 +313,9 @@ impl Algebra {
                 }
                 lowerer.lower_opaque_mixed_derivative(leaf.expression, &leaf.axes)
             }
-            Node::FreezeDerivative(inner) => self.emit(lowerer, inner),
+            Node::FreezeDerivative(inner) => {
+                lowerer.lower_frozen_derivative(|this| self.emit(this, inner))
+            }
             Node::TableGrid {
                 table,
                 args,

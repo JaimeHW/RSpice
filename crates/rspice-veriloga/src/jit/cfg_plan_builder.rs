@@ -1180,12 +1180,13 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
         }
         event_state_variables.push(probe);
     }
-    let bindings = CfgRuntimeBindings::from_mir(
+    let mut bindings = CfgRuntimeBindings::from_mir(
         module.as_str(),
         &artifact.mir,
         branch_unknowns,
         event_state_variables,
     );
+    bindings.dynamic_ddx = model.has_dynamic_ddx;
     let slots = StateSlotMapping::build(model, &artifact.hir, &artifact.mir);
 
     let mut report = CfgPlanReport::default();
