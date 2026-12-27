@@ -2715,6 +2715,45 @@ assert!((actual-({expected:?}f64)).abs()<=1e-14*({expected:?}f64).abs(),"{{respo
 }
 
 #[test]
+fn generated_deep_product_rules_reuse_the_last_bias_in_ac() {
+    // At bias each update maps zero to zero with slope one. Shared product
+    // rules therefore leave a*b*s² intact even when a*b underflows in f64.
+    let source = format!(
+        "module m(p,n); inout p,n; electrical p,n;
+        parameter real a=1e-250,b=1e-250; real x;
+        analog begin x=a*ddt(b*ddt(V(p,n))); {}
+        I(p,n)<+(1+V(p,n))*x; end endmodule",
+        "x=x*(1+x);".repeat(18)
+    );
+    let name = "deep product rules";
+    let (state, stamp, noise) = generated_parts(&source, name);
+    run_generated_main(
+        name,
+        &state,
+        &stamp,
+        &noise,
+        r#"
+let mut instance=device::state::Instance::new(&[0,1]);
+runtime::set_dynamic_operators_enabled(false);
+let ac=runtime::GeneratedEvalContext{voltages:&[7.,0.],temperature:123.};
+for v in [0.,1.,0.] {
+    let dc=runtime::GeneratedEvalContext{voltages:&[v,0.],temperature:300.15};
+    instance.stamp(&dc,&mut runtime::GeneratedStamper{sink:None});
+    assert!(!dc.evaluation_failed());
+    for (omega,expected) in [(1e150_f64,-1e-200_f64),(2e150,-4e-200),(1e150,-1e-200)] {
+        runtime::FREQUENCY_OMEGA.store(omega.to_bits(), std::sync::atomic::Ordering::SeqCst);
+        let mut response=[0.;6];
+        instance.stamp_reactive(&ac,&mut runtime::GeneratedReactiveStamper{sink:Some(&mut response)});
+        assert!(!ac.evaluation_failed());
+        assert!((response[3]/(expected*(1.+v))-1.).abs()<1e-13,"{response:?}");
+    }
+}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn generated_scaled_rates_keep_extreme_gains_out_of_charge_history() {
     for (name, expression, inverse) in [
         ("scaled rate", "ddt(V(p,n))*g*g", false),

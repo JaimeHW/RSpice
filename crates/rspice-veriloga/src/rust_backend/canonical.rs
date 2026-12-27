@@ -1134,6 +1134,7 @@ struct ModelPlan {
     /// Output positions of the distinct integral-activation flags.
     frequency_activity: Vec<usize>,
     frequency_exponents: usize,
+    frequency_inputs: Option<Vec<usize>>,
     /// The conduction body cut by invalidation class, or empty when the split
     /// was measured not to be worth taking for this model.
     stages: Vec<Stage>,
@@ -2083,12 +2084,13 @@ impl ModelPlan {
         let row_charges = Stamps::place(row_stamps, &mut outputs);
         let mut frequency_activity = Vec::new();
         let mut frequency_exponents = 0;
+        let mut deferred = frequency_scale::DeferredInputs::default();
         let mut activity_indices = HashMap::new();
         for entry in &mut frequency {
             entry.position = outputs.len();
             outputs.push(entry.value);
             if let Some(extended) = &mut entry.extended {
-                extended.place(&mut outputs, frequency_exponents);
+                extended.place(&mut outputs, frequency_exponents, &mut deferred);
                 frequency_exponents += 1;
             }
             entry.active_position = entry.active.map(|active| {
@@ -2405,6 +2407,7 @@ impl ModelPlan {
             filters,
             frequency_activity,
             frequency_exponents,
+            frequency_inputs: deferred.positions,
             stages,
             slots,
             node_count: artifact.mir.nodes.len(),
@@ -4313,6 +4316,9 @@ fn canonical_model_cache_intern(
         for (index, entry) in self.frequency.iter().enumerate() {
             let at = self.reactive.width() + index;
             if let Some(extended) = &entry.extended {
+                if extended.deferred() {
+                    continue;
+                }
                 let exponent = self.frequency_exponent_slot(extended);
                 let _ = writeln!(
                     out,
@@ -4334,6 +4340,20 @@ fn canonical_model_cache_intern(
                 "        self.canonical_reactive[{at}] = {};",
                 values[position]
             );
+        }
+        // Nested products can require many scaled dot products. Snapshot the
+        // operands even at a DC bias, but only evaluate them if AC follows.
+        if let Some(inputs) = &self.frequency_inputs {
+            let pending = self.frequency_pending_slot();
+            for (index, &position) in inputs.iter().enumerate() {
+                let at = pending + 1 + index;
+                let _ = writeln!(
+                    out,
+                    "        self.canonical_reactive[{at}] = {};",
+                    self.numeric_newton_output(newton, &values, position)
+                );
+            }
+            let _ = writeln!(out, "        self.canonical_reactive[{pending}] = 1.0;");
         }
         if self.has_newton_tasks() {
             out.push_str("        if ctx.analog_tasks_enabled() && !ctx.evaluation_failed() { self.analog_effects.as_mut().expect(\"task evaluation began\").complete_evaluation(); }\n");
@@ -4432,6 +4452,13 @@ fn canonical_model_cache_intern(
         self.reactive.width() + self.frequency.len() + self.frequency_activity.len() + extended.slot
     }
 
+    fn frequency_pending_slot(&self) -> usize {
+        self.reactive.width()
+            + self.frequency.len()
+            + self.frequency_activity.len()
+            + self.frequency_exponents
+    }
+
     /// The reactive matrix, written from what `stamp` already worked out.
     ///
     /// First-order charge models cache C and stamp jωC. General expressions
@@ -4449,6 +4476,30 @@ fn canonical_model_cache_intern(
         out.push_str("        let multiplicity = self.multiplicity;\n");
         if self.filters.active() {
             out.push_str("        if !ctx.analysis_smallsig() || ctx.integration_operators_enabled() { ctx.report_small_signal_error(\"filter frequency stamping requires a frozen AC or noise context\"); return; }\n");
+        }
+        if self.frequency_inputs.is_some() {
+            let pending = self.frequency_pending_slot();
+            let _ = writeln!(
+                out,
+                "        if self.canonical_reactive[{pending}] != 0.0 {{"
+            );
+            for (index, entry) in self.frequency.iter().enumerate() {
+                let Some(extended) = entry.extended.as_ref().filter(|v| v.deferred()) else {
+                    continue;
+                };
+                let at = self.reactive.width() + index;
+                let exponent = self.frequency_exponent_slot(extended);
+                let gain = extended
+                    .emit(|index| format!("self.canonical_reactive[{}]", pending + 1 + index));
+                let _ = writeln!(
+                    out,
+                    "            [self.canonical_reactive[{at}], self.canonical_reactive[{exponent}]] = {gain};"
+                );
+            }
+            let _ = writeln!(
+                out,
+                "            self.canonical_reactive[{pending}] = 0.0;\n        }}"
+            );
         }
         out.push_str("        let cached = &*self.canonical_reactive;\n");
         for (index, row) in self.reactive.rows.iter().enumerate() {
@@ -6358,10 +6409,11 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         extensions
             .impl_methods
             .push_str("        Ok(())\n    }\n\n");
-        let reactive = self.reactive.width()
-            + self.frequency.len()
-            + self.frequency_activity.len()
-            + self.frequency_exponents;
+        let reactive = self.frequency_pending_slot()
+            + self
+                .frequency_inputs
+                .as_ref()
+                .map_or(0, |inputs| inputs.len() + 1);
         if reactive > 0 {
             extensions
                 .after_begin_analysis

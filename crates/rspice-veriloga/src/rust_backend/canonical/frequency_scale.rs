@@ -135,9 +135,17 @@ pub(super) fn choices(function: &CfgFunction) -> Choices {
 
 pub(super) struct Coefficient {
     terms: Vec<Term>,
-    temporaries: Vec<Temporary>,
+    temporaries: Vec<(usize, Temporary)>,
     constant: Option<ScaledValue>,
     pub slot: usize,
+}
+
+/// The bias load caches shared input values. Only the first reactive stamp
+/// at that bias needs to evaluate the nested gain program.
+#[derive(Default)]
+pub(super) struct DeferredInputs {
+    slots: HashMap<ValueId, usize>,
+    pub positions: Option<Vec<usize>>,
 }
 
 /// Explicit terminal-charge devices use the charge-routing arithmetic.
@@ -165,29 +173,82 @@ struct Recovery<'a> {
     primal: &'a [bool],
     gains: &'a RateGains,
     remaining: usize,
-    temporaries: Vec<Temporary>,
+    parts: Vec<Part>,
+    references: Vec<usize>,
     cached: HashMap<Part, usize>,
     dynamic: bool,
 }
 
 impl Recovery<'_> {
-    // The ordinary gain walk is iterative. Limit only the additional
-    // recursion needed for nested dot operands in the polynomial path.
-    const MAX_DEPTH: u8 = 16;
-
-    fn save(&mut self, part: Part, value: Temporary) -> Factor {
-        let index = self.temporaries.len();
-        self.temporaries.push(value);
-        self.cached.insert(part, index);
+    fn defer(&mut self, part: Part) -> Factor {
+        let index = *self.cached.entry(part).or_insert_with(|| {
+            self.parts.push(part);
+            self.parts.len() - 1
+        });
+        self.references.push(index);
         self.dynamic = true;
         Factor::Temporary(index)
+    }
+
+    /// Visit the shared operands bottom-up. A chain of product rules can be
+    /// deep even for a linear-sized DAG. Keep both the walk and the emitted
+    /// bindings iterative and use the same work budget as the outer gains.
+    fn temporaries(&mut self) -> Option<Vec<(usize, Temporary)>> {
+        enum Step {
+            Visit(usize),
+            Emit(usize, Temporary),
+        }
+        let mut stack: Vec<_> = self.references.drain(..).map(Step::Visit).collect();
+        let mut ordered = Vec::new();
+        let mut active = Vec::new();
+        let mut emitted = Vec::new();
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Visit(index) => {
+                    emitted.resize(self.parts.len(), false);
+                    active.resize(self.parts.len(), false);
+                    if emitted[index] {
+                        continue;
+                    }
+                    if std::mem::replace(&mut active[index], true) {
+                        return None; // a loop-carried gain has no finite expansion
+                    }
+                    let part = self.parts[index];
+                    let function = self.function;
+                    let value = match &function.value(part.id).kind {
+                        Kind::LaneSumProductsDiv { terms, divisor }
+                        | Kind::SumProductsDiv { terms, divisor } => {
+                            let mut pairs = Vec::new();
+                            for &(v, k) in terms {
+                                if !part.at(v).absent(function) {
+                                    pairs.push([
+                                        self.terms(&[(v, false)], part.lane, true)?,
+                                        self.terms(&[(k, false)], None, true)?,
+                                    ]);
+                                }
+                            }
+                            let divisor = self.terms(&[(*divisor, false)], None, true)?;
+                            Temporary::Dot { pairs, divisor }
+                        }
+                        _ => Temporary::Sum(self.terms(&[(part.id, false)], part.lane, true)?),
+                    };
+                    stack.push(Step::Emit(index, value));
+                    stack.extend(self.references.drain(..).map(Step::Visit));
+                }
+                Step::Emit(index, value) => {
+                    emitted[index] = true;
+                    ordered.push((index, value));
+                }
+            }
+        }
+        Some(ordered)
     }
 
     fn terms(
         &mut self,
         roots: &[(ValueId, bool)],
         lane: Option<u32>,
-        depth: u8,
+        nested: bool,
     ) -> Option<Vec<Term>> {
         let function = self.function;
         let primal = self.primal;
@@ -202,7 +263,7 @@ impl Recovery<'_> {
                         negative,
                         ..Term::default()
                     },
-                    depth > 0,
+                    nested,
                 )
             })
             .collect();
@@ -212,10 +273,6 @@ impl Recovery<'_> {
             while let Some((part, divide)) = operands.pop() {
                 self.remaining = self.remaining.checked_sub(1)?;
                 extended |= self.gains.applies(part.id);
-                if extended && let Some(&index) = self.cached.get(&part) {
-                    term.factors.push((Factor::Temporary(index), divide));
-                    continue;
-                }
                 let value = function.value(part.id);
                 let factor = match value.kind {
                     // An authored gain, e.g. (a*b)*ddt(q), has already
@@ -255,15 +312,13 @@ impl Recovery<'_> {
                         ..
                     }
                     | Kind::Select { .. }
-                        if depth > 0
-                            && depth < Self::MAX_DEPTH
+                        if nested
                             && !divide
                             && (!operands.is_empty() || !term.factors.is_empty())
                             && (part.lane.is_some()
                                 || matches!(value.kind, Kind::Binary { .. })) =>
                     {
-                        let sum = self.terms(&[(part.id, false)], part.lane, depth + 1)?;
-                        self.save(part, Temporary::Sum(sum))
+                        self.defer(part)
                     }
                     Kind::Binary {
                         op: op @ (Op::Add | Op::Sub),
@@ -305,29 +360,19 @@ impl Recovery<'_> {
                         let mut active = terms
                             .iter()
                             .copied()
-                            .filter(|&(v, _)| !part.at(v).absent(function))
-                            .peekable();
+                            .filter(|&(v, _)| !part.at(v).absent(function));
                         let (vector, scalar) = active.next()?;
-                        if active.peek().is_none() {
+                        if active.next().is_none() {
                             operands.push((Part::scalar(divisor), true));
                             operands.push((Part::scalar(scalar), false));
                             operands.push((part.at(vector), false));
                             continue;
                         }
-                        // Bound recursion as well as the shared unfolding budget.
-                        if !extended || depth >= Self::MAX_DEPTH {
+                        if !extended {
                             return None;
                         }
-                        let mut pairs = Vec::new();
-                        for (v, k) in std::iter::once((vector, scalar)).chain(active) {
-                            pairs.push([
-                                self.terms(&[(v, false)], part.lane, depth + 1)?,
-                                self.terms(&[(k, false)], None, depth + 1)?,
-                            ]);
-                        }
-                        let divisor = self.terms(&[(divisor, false)], None, depth + 1)?;
                         product = true;
-                        self.save(part, Temporary::Dot { pairs, divisor })
+                        self.defer(part)
                     }
                     Kind::Unary {
                         op: op @ (CfgUnaryOp::Neg | CfgUnaryOp::FreezeDerivative),
@@ -439,7 +484,7 @@ impl Recovery<'_> {
             product |= term.factors.len() > 1 || matches!(term.factors.as_slice(), [(_, true)]);
             terms.push(term);
         }
-        if depth == 0 && !product && (addends < 3 || terms.len() < 3) {
+        if !nested && !product && (addends < 3 || terms.len() < 3) {
             return None;
         }
         Some(terms)
@@ -479,11 +524,13 @@ impl Coefficient {
                 .len()
                 .saturating_mul(2)
                 .saturating_add(roots.len()),
-            temporaries: Vec::new(),
+            parts: Vec::new(),
+            references: Vec::new(),
             cached: HashMap::new(),
             dynamic: false,
         };
-        let terms = recovery.terms(roots, None, 0)?;
+        let terms = recovery.terms(roots, None, false)?;
+        let temporaries = recovery.temporaries()?;
         let constant = if recovery.dynamic {
             None
         } else {
@@ -491,26 +538,47 @@ impl Coefficient {
         };
         Some(Box::new(Self {
             terms,
-            temporaries: recovery.temporaries,
+            temporaries,
             constant,
             slot: 0,
         }))
     }
 
-    pub(super) fn place(&mut self, outputs: &mut Vec<ValueId>, slot: usize) {
+    pub(super) fn deferred(&self) -> bool {
+        !self.temporaries.is_empty()
+    }
+
+    pub(super) fn place(
+        &mut self,
+        outputs: &mut Vec<ValueId>,
+        slot: usize,
+        cache: &mut DeferredInputs,
+    ) {
         self.slot = slot;
+        let DeferredInputs { slots, positions } = cache;
+        let mut deferred = self.deferred().then(|| positions.get_or_insert_default());
         let mut place = |terms: &mut [Term]| {
             for term in terms {
                 for (factor, _) in term.factors.iter_mut().chain(&mut term.guards) {
                     if let Factor::Input(id) = *factor {
-                        *factor = Factor::Output(outputs.len());
-                        outputs.push(id);
+                        let position = if let Some(inputs) = &mut deferred {
+                            *slots.entry(id).or_insert_with(|| {
+                                inputs.push(outputs.len());
+                                outputs.push(id);
+                                inputs.len() - 1
+                            })
+                        } else {
+                            let position = outputs.len();
+                            outputs.push(id);
+                            position
+                        };
+                        *factor = Factor::Output(position);
                     }
                 }
             }
         };
         place(&mut self.terms);
-        for temporary in &mut self.temporaries {
+        for (_, temporary) in &mut self.temporaries {
             match temporary {
                 Temporary::Sum(terms) => place(terms),
                 Temporary::Dot { pairs, divisor } => {
@@ -532,7 +600,7 @@ impl Coefficient {
             return format!("{}.parts()", self.sum(&self.terms, &value));
         }
         let mut bindings = String::new();
-        for (index, temporary) in self.temporaries.iter().enumerate() {
+        for (index, temporary) in &self.temporaries {
             let expression = match temporary {
                 Temporary::Sum(terms) => self.sum(terms, &value),
                 Temporary::Dot { pairs, divisor } => {
