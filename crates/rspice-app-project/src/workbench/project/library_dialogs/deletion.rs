@@ -6,6 +6,8 @@
 //! it: they answer what becomes of the placements first, and that answer
 //! travels with the staged deletion.
 
+use std::collections::BTreeSet;
+
 use egui::Context;
 
 use super::UNDOABLE;
@@ -216,7 +218,8 @@ impl ProjectFeature {
         let revision_current = cx.model.library_manager.revision()
             == cx.state.library_deletion_review.expected_library_revision;
         let deletable = revision_current && gate.is_ok();
-        let placements = impact.instance_references;
+        let bound = impact.instance_references;
+        let placements = placements_shown(cx.model, &targets);
         let target_path = if several {
             deletion_list(&targets)
         } else {
@@ -299,7 +302,12 @@ impl ProjectFeature {
                 rows.value("Source views", &source_count);
                 rows.value("Configurations starting here", &root_count);
                 rows.value("Placements in this project", &reference_count);
-                if placements > 0 {
+                if placements > bound {
+                    rows.derived(
+                        "Placed parts that draw this symbol are drawn with a generated one instead. Their wires follow its pins.",
+                    );
+                }
+                if bound > 0 {
                     rows.choice(
                         "Placements",
                         &["Keep, unresolved", "Remove from sheets"],
@@ -789,6 +797,22 @@ pub fn library_deletion_impact(
         configuration_roots,
         project_root,
     }
+}
+
+/// How many placed instances show one of `targets`: those bound to it, and
+/// those that draw it as their cell's symbol.
+pub fn placements_shown(model: &Model, targets: &[LibraryDeletionTarget]) -> usize {
+    targets
+        .iter()
+        .flat_map(|target| match target.view() {
+            Some(view) => {
+                model.view_placements(&CellViewRef::new(target.library(), target.cell(), view))
+            }
+            None => model.cell_instances(target.library(), target.cell(), None),
+        })
+        .map(|usage| (usage.schematic.key(), usage.component_id))
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 struct PendingDesignManagementRemoval {

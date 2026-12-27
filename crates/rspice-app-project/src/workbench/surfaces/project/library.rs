@@ -140,20 +140,17 @@ struct LibraryUsageReport {
 
 impl LibraryUsageReport {
     fn of(model: &Model, subject: UsageSubject) -> Self {
-        let schematic = |library: &str, cell: &str, view: Option<&str>| {
-            model
-                .cell_instances(library, cell, view)
-                .into_iter()
-                .map(|usage| (usage.schematic.display_path(), usage.instance))
-                .collect::<Vec<_>>()
-        };
+        let named =
+            |uses: Vec<rspice_app_state::workbench::app_state::cell_usage::CellInstanceUse>| {
+                uses.into_iter()
+                    .map(|usage| (usage.schematic.display_path(), usage.instance))
+                    .collect::<Vec<_>>()
+            };
         let placements = match &subject {
-            UsageSubject::View(reference) => schematic(
-                &reference.library,
-                &reference.cell,
-                Some(reference.view.as_str()),
-            ),
-            UsageSubject::Cell { library, cell } => schematic(library, cell, None),
+            UsageSubject::View(reference) => named(model.view_placements(reference)),
+            UsageSubject::Cell { library, cell } => {
+                named(model.cell_instances(library, cell, None))
+            }
             UsageSubject::Library(library) => model
                 .library_external_placements(library)
                 .into_iter()
@@ -2001,6 +1998,34 @@ mod tests {
                 reference.display_path()
             )
         );
+    }
+
+    /// An instance bound to a cell's schematic draws the cell's symbol, so
+    /// the symbol is used wherever the cell is placed.
+    #[test]
+    fn where_used_of_a_symbol_counts_every_instance_drawing_it() {
+        let mut harness = harness();
+        let placed = harness.model.workspace.content.active_view.clone();
+        harness
+            .model
+            .library_manager
+            .edit_library(&placed.library)
+            .and_then(|mut library| {
+                library.add_view(
+                    &placed.cell,
+                    crate::state::View::new("symbol", ViewType::Symbol),
+                )
+            })
+            .expect("the cell takes a symbol");
+        harness.model.schematic.add_library_cell_component(
+            crate::state::Point::origin(),
+            crate::state::LibraryCellInstance::new(&placed.library, &placed.cell, &placed.view),
+        );
+        let symbol = CellViewRef::new(&placed.library, &placed.cell, "symbol");
+
+        let report = LibraryUsageReport::of(&harness.model, UsageSubject::View(symbol));
+
+        assert_eq!(report.placements.len(), 1);
     }
 
     #[test]

@@ -190,6 +190,22 @@ impl Model {
         self.cell_uses(library, cell, view).instances.clone()
     }
 
+    /// Every instance that shows `view`: those bound to it and, where it is
+    /// the symbol its cell's instances draw, every instance of the cell.
+    pub fn view_placements(&self, view: &CellViewRef) -> Vec<CellInstanceUse> {
+        let drawn = self
+            .library_manager
+            .get_library(&view.library)
+            .and_then(|library| library.get_cell(&view.cell))
+            .and_then(drawn_symbol_view)
+            .is_some_and(|drawn| drawn.name.eq_ignore_ascii_case(&view.view));
+        self.cell_instances(
+            &view.library,
+            &view.cell,
+            (!drawn).then_some(view.view.as_str()),
+        )
+    }
+
     /// Every placement of a cell of `library` made from outside it: the
     /// schematic instances with the cell each places, by schematic and then
     /// by instance name. A library's own cells placing each other is its own
