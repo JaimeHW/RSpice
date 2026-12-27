@@ -1832,6 +1832,13 @@ impl CodeGenerator {
                         .push(Instruction::IdtModState(state_id));
                 }
                 Node::FreezeDerivative(inner) => {
+                    // A balancing factor such as sqrt(max(1, |dx|)) is
+                    // constant throughout AD. Recompute it only at bias:
+                    // the probes can dwarf the tangent it normalizes.
+                    let hold = emit_ctx.has_tangent(inner);
+                    if hold {
+                        program.instructions.push(Instruction::PushConst(0.));
+                    }
                     self.emit_with_sharing(
                         arena,
                         inner,
@@ -1839,6 +1846,9 @@ impl CodeGenerator {
                         program,
                         sharing.as_deref_mut(),
                     )?;
+                    if hold {
+                        program.instructions.push(Instruction::CheckedValue);
+                    }
                 }
                 Node::DdtDerivative {
                     primal,

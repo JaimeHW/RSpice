@@ -770,6 +770,37 @@ fn products_of_tangents_retain_static_linear_and_higher_frequency_terms() {
 }
 
 #[test]
+fn tanh_balancing_scale_is_frozen_at_bias_in_each_derivative() {
+    for (drive, gain, offset, delay) in [
+        ("V(a,b)", 1., 0., 0.),
+        ("4*V(a,b)", 4., 0., 0.),
+        ("1", 0., 1., 0.),
+        ("absdelay(V(a,b),0.08)", 1., 0., 0.08),
+    ] {
+        let t = (0.75_f64 * gain + offset).tanh();
+        let slope = 1. - t * t;
+        for (expr, order, factor) in [
+            ("ddx(tanh(x),V(a,b))", 2, -2. * t * slope),
+            (
+                "ddx(ddx(tanh(x),V(a,b)),V(a,b))",
+                3,
+                2. * slope * (3. * t * t - 1.),
+            ),
+        ] {
+            let body = format!("x={drive}+ddt(V(a,b)); I(a,b)<+{expr};");
+            let fixture = Fixture::two_terminal(&body);
+            let frequencies = [0.23 / TAU, 1. / TAU, 3.];
+            for (f, y) in frequencies.into_iter().zip(fixture.measured(&frequencies)) {
+                let s = jw(f);
+                let a = gain * (-s * delay).exp() + s;
+                let expected = factor * a.powu(order);
+                assert_close(&body, f, &y, &branch_admittance(expected), 2e-12);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_reactive_term_survives_cancellation_inside_the_transfer() {
     for scale in [100, 200, 290] {
         let body = format!("I(a,b)<+1e{scale}*(V(a,b)+1e-{scale}*ddt(V(a,b)))-1e{scale}*V(a,b);");

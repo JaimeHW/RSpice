@@ -1096,7 +1096,8 @@ impl ExprArena {
                 ) => true,
                 Node::Var(name) => shadow(self.name(name)),
                 Node::VarIndexed { payload, .. } => shadow(self.name(self.indexed(payload).array)),
-                Node::Binary(crate::ast::BinaryOp::CheckedValue, ..) => false,
+                Node::FreezeDerivative(_)
+                | Node::Binary(crate::ast::BinaryOp::CheckedValue, ..) => false,
                 Node::Conditional(_, yes, no) => {
                     flags[yes.index() as usize] || flags[no.index() as usize]
                 }
